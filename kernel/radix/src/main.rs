@@ -328,6 +328,14 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     acpi::thermal::start();
     hwmon::find();
     check_timers(online);
+    // MEASUREMENT ONLY.
+    {
+        let number = |name: &str| flags.value(name).and_then(|value| value.parse::<u64>().ok());
+        let keeps = number("keep").unwrap_or(0) as u8;
+        let poll_max_ns = number("poll-max").map_or(u64::MAX, |us| us.saturating_mul(1000));
+        sched::measure(keeps, poll_max_ns);
+        info!("Measuring: keep={keeps} poll-max={poll_max_ns} ns");
+    }
     if flags.value("tick") == Some("always") {
         info!("Timer: idle CPUs keep their tick (tick=always)");
     } else {

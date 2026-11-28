@@ -210,6 +210,16 @@ pub const FLAGS: &[Flag] = &[
                   cores are all of one kind",
     },
     Flag {
+        name: "keep",
+        value: Some("bits"),
+        summary: "MEASUREMENT ONLY: which wakers keep the threads they wake on their CPU",
+    },
+    Flag {
+        name: "poll-max",
+        value: Some("microseconds"),
+        summary: "MEASUREMENT ONLY: the longest an idle CPU polls before it halts",
+    },
+    Flag {
         name: "tick",
         value: Some("always"),
         summary: "keep the timer's tick on idle CPUs, which otherwise pause it until they have \
