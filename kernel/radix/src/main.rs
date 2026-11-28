@@ -328,6 +328,12 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     acpi::thermal::start();
     hwmon::find();
     check_timers(online);
+    // MEASUREMENT ONLY.
+    {
+        let bits = flags.value("handon").and_then(|value| value.parse::<u8>().ok()).unwrap_or(0);
+        sched::measure(bits);
+        info!("Measuring: handon={bits}");
+    }
     if flags.value("tick") == Some("always") {
         info!("Timer: idle CPUs keep their tick (tick=always)");
     } else {
