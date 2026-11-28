@@ -1094,7 +1094,6 @@ fn wake_masked(thread: &ThreadRef, mut count: Count) -> bool {
         if CPUS.get(previous).resched.hand_over_to_idle(entry) {
             // The thread's lock goes as the idle CPU starts its switch,
             // before that CPU takes it to queue the thread.
-            log_wake(thread, previous, Placed::Previous);
             return true;
         }
     }
@@ -1129,20 +1128,15 @@ fn place_woken(
 ) {
     if target == Arch::current_cpu() || CPUS.get(target).running.load(Ordering::Relaxed) != 0 {
         bump(&thread.stats.wakeups, 1);
-        let placed = if target == Arch::current_cpu() { Placed::Here } else { Placed::Busy };
-        log_wake(thread, target, placed);
         enqueue_counted(thread, counted(thread, count), &mut state, false, target);
         return;
     }
     // Another CPU, idle, unless the waker keeps the thread by it.
     if let Some(here) = kept_by_waker(&state) {
         bump(&thread.stats.wakeups, 1);
-        KEPT.fetch_add(1, Ordering::Relaxed);
-        log_wake(thread, here, Placed::Kept);
         enqueue_counted(thread, counted(thread, count), &mut state, false, here);
         return;
     }
-    log_wake(thread, target, Placed::Idle);
     if target != thread.cpu.load(Ordering::Relaxed) {
         count_migration(thread);
     }
@@ -1170,7 +1164,7 @@ fn kept_by_waker(state: &State) -> Option<usize> {
     let kept = fastest
         && state.rt_prio() == 0
         && state.affinity.contains(here)
-        && slot.running.load(Ordering::Relaxed) <= if keeps(KEEP_MANY) { 2 } else { 1 };
+        && slot.running.load(Ordering::Relaxed) <= 1;
     kept.then_some(here)
 }
 
@@ -2015,133 +2009,6 @@ pub fn lazily_handing_on(wake: impl FnOnce()) {
     Arch::restore_interrupts(were);
 }
 
-// ---- MEASUREMENT ONLY, never merged ----
-
-/// Which wakers keep the thread they wake by them (the kernel flag
-/// `keep=`): a bit each.
-static KEEPS: AtomicU8 = AtomicU8::new(0);
-/// A Unix socket's writer.
-pub const KEEP_SOCKETS: u8 = 1;
-/// A display card's thread, as it tells the holders at its beat.
-pub const KEEP_BEAT: u8 = 2;
-/// A holder that asks the card's thread for a change.
-pub const KEEP_ASK: u8 = 4;
-/// A pipe's writer.
-pub const KEEP_PIPES: u8 = 8;
-/// A waker keeps up to two threads by it.
-pub const KEEP_MANY: u8 = 16;
-/// The longest an idle CPU polls (the kernel flag `poll-max=`, in µs).
-static POLL_MAX_NS: AtomicU64 = AtomicU64::new(u64::MAX);
-/// How many threads their wakers kept.
-static KEPT: AtomicU64 = AtomicU64::new(0);
-
-/// Sets what is measured.
-pub fn measure(keeps: u8, poll_max_ns: u64) {
-    KEEPS.store(keeps, Ordering::Relaxed);
-    POLL_MAX_NS.store(poll_max_ns, Ordering::Relaxed);
-}
-
-/// Whether the wakers of `bit` keep their wakees.
-pub fn keeps(bit: u8) -> bool {
-    KEEPS.load(Ordering::Relaxed) & bit != 0
-}
-
-/// How many threads their wakers kept.
-pub fn kept() -> u64 {
-    KEPT.load(Ordering::Relaxed)
-}
-
-/// As [`lazily_handing_on`], without the laziness: a thread kept here
-/// takes the CPU when the fair class says so.
-pub fn handing_on(wake: impl FnOnce()) {
-    Arch::preempt_disable();
-    let were = Arch::disable_interrupts();
-    let slot = CPUS.this();
-    slot.handing_on.store(true, Ordering::Relaxed);
-    wake();
-    slot.handing_on.store(false, Ordering::Relaxed);
-    Arch::restore_interrupts(were);
-    preempt_enable();
-}
-
-/// How many wake-ups the log holds.
-const WAKES: usize = 128;
-
-/// One wake-up: when, who woke whom (thread numbers), and from which CPU
-/// to which, how.
-struct Woke {
-    at: AtomicU64,
-    who: AtomicU64,
-    how: AtomicU64,
-}
-
-static WOKE: [Woke; WAKES] =
-    [const { Woke { at: AtomicU64::new(0), who: AtomicU64::new(0), how: AtomicU64::new(0) } };
-        WAKES];
-static WOKE_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-/// How a woken thread was placed.
-#[derive(Clone, Copy)]
-enum Placed {
-    Here = 0,
-    Busy = 1,
-    Kept = 2,
-    Previous = 3,
-    Idle = 4,
-}
-
-/// Logs a wake-up of `thread` placed on `target`.
-fn log_wake(thread: &Thread, target: usize, placed: Placed) {
-    let at = WOKE_NEXT.fetch_add(1, Ordering::Relaxed) % WAKES;
-    let waker = borrow(CPUS.this().current.load(Ordering::Relaxed)).map_or(0, |me| me.id());
-    let irq = u64::from(Arch::interrupt_depth() > 0);
-    let entry = &WOKE[at];
-    entry.at.store(Arch::now_ns(), Ordering::Relaxed);
-    entry.who.store((waker << 32) | (thread.id() & 0xffff_ffff), Ordering::Relaxed);
-    let how = (irq << 24) | ((Arch::current_cpu() as u64) << 16) | ((target as u64) << 8);
-    entry.how.store(how | placed as u64, Ordering::Relaxed);
-}
-
-/// Writes the log of wake-ups, oldest first.
-pub fn write_wakes(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
-    let next = WOKE_NEXT.load(Ordering::Relaxed);
-    let name_of = |id: u64| {
-        let mut found = None;
-        for_each_thread(|thread| {
-            if thread.id() == id {
-                found = Some(thread.name());
-            }
-        });
-        found
-    };
-    for turn in 0..WAKES {
-        let entry = &WOKE[(next + turn) % WAKES];
-        let at = entry.at.load(Ordering::Relaxed);
-        if at == 0 {
-            continue;
-        }
-        let who = entry.who.load(Ordering::Relaxed);
-        let how = entry.how.load(Ordering::Relaxed);
-        let (waker, woken) = (who >> 32, who & 0xffff_ffff);
-        let placed = ["here", "busy", "kept", "previous", "idle"][(how & 0xff) as usize % 5];
-        let irq = if how >> 24 != 0 { " irq" } else { "" };
-        match (name_of(waker), name_of(woken)) {
-            (Some(by), Some(of)) => line(format_args!(
-                "wake {at} {by}[{waker}] > {of}[{woken}] cpu {} > {} {placed}{irq}",
-                (how >> 16) & 0xff,
-                (how >> 8) & 0xff
-            )),
-            _ => line(format_args!(
-                "wake {at} [{waker}] > [{woken}] cpu {} > {} {placed}{irq}",
-                (how >> 16) & 0xff,
-                (how >> 8) & 0xff
-            )),
-        }
-    }
-}
-
-// ---- end of MEASUREMENT ONLY ----
-
 /// Gives the CPU to a thread [`lazily`] woke here, if one is owed it:
 /// for the waker, once it lets go of the lock. A thread that moved to
 /// another CPU since only gives way there, if one is owed it too; the
@@ -2364,7 +2231,7 @@ fn idle_loop(cpu: usize) -> ! {
         slot.idling.store(true, Ordering::Relaxed);
         let started = Arch::now_ns();
         slot.idle_since.store(started, Ordering::Relaxed);
-        let limit_ns = haltpoll.limit_ns().min(POLL_MAX_NS.load(Ordering::Relaxed));
+        let limit_ns = haltpoll.limit_ns();
         // When the poll ended, if a wake-up did not end it.
         let mut polled_until = None;
         if poll(cpu, slot, started.saturating_add(limit_ns)) {

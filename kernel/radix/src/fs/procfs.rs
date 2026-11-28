@@ -692,8 +692,6 @@ fn stat(text: &mut Text) -> fmt::Result {
     writeln!(text, "halts: {}", events.halts)?;
     writeln!(text, "polls: {}", events.polls)?;
     writeln!(text, "poll_ns: {}", events.poll_ns)?;
-    // MEASUREMENT ONLY.
-    writeln!(text, "kept: {}", sched::kept())?;
     // What leaves a thread's memory out of the CPU's caches and TLB: a
     // switch away from a thread that could have gone on, a move to
     // another CPU, and a page fault, all since boot.
@@ -715,15 +713,7 @@ fn stat(text: &mut Text) -> fmt::Result {
     writeln!(text, "cap_cache_flushes: {}", crate::caps::cached_departures())?;
     writeln!(text, "cap_cache_fills: {}", crate::user::objects::fills())?;
     let now = <crate::Arch as radix_hal::Timer>::wall_clock_ns().unwrap_or(0);
-    writeln!(text, "boot_time_ns: {}", now.saturating_sub(sched::now_ns()))?;
-    // MEASUREMENT ONLY: the last wake-ups.
-    let mut wrote = Ok(());
-    sched::write_wakes(&mut |line| {
-        if wrote.is_ok() {
-            wrote = writeln!(text, "{line}");
-        }
-    });
-    wrote
+    writeln!(text, "boot_time_ns: {}", now.saturating_sub(sched::now_ns()))
 }
 
 /// `/processes/loadavg`: the averages, with two decimals as Linux prints them.

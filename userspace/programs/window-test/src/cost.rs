@@ -214,17 +214,12 @@ fn frames(client: &mut Client) -> Outcome {
         frame(client)?;
     }
     say("drew the frames");
-    // The last wake-ups of the frames, before the tally's own.
-    let wakes = std::fs::read_to_string("/processes/stat").unwrap_or_default();
     let after = Tally::now();
     for line in rest.lines_until(&before, "rest, a second", seconds) {
         println!("{line}");
     }
     for line in before.lines_until(&after, "frames", FRAMES) {
         println!("{line}");
-    }
-    for line in wakes.lines().filter(|line| line.starts_with("wake ")) {
-        println!("window-test: tally {line}");
     }
     // The key was let go meanwhile.
     while key(client)?.2 {}

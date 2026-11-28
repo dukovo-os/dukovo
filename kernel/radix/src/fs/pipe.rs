@@ -676,13 +676,7 @@ impl Pipe {
                     }
                     self.len.store(buffer.ring.len(), Ordering::Release);
                     drop(buffer);
-                    // MEASUREMENT ONLY: the reader stays by its writer.
-                    let keep = if self.own { sched::KEEP_PIPES } else { sched::KEEP_SOCKETS };
-                    if sched::keeps(keep) {
-                        sched::handing_on(|| self.changed());
-                    } else {
-                        self.changed();
-                    }
+                    self.changed();
                     match wrote {
                         Ok(n) => done += n,
                         Err(err) if done == 0 => return Err(super::status(err)),

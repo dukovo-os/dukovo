@@ -153,20 +153,10 @@ pub fn command(
     let (mut ours, mut theirs) = (Vec::new(), Vec::new());
     for run in 1..=runs {
         step(&format!("Booting Radix with the desktop's rows, run {run} of {runs}"));
-        // MEASUREMENT ONLY: every run's rows, not only the best.
-        let said = |system: &str, rows: &[Measurement]| {
-            for row in rows {
-                step(&format!("MEASURE run {run} {system} {} {:.1} ns", row.name, row.ns));
-            }
-        };
-        let rows = radix_numbers(ctx, dir, image, kvm)?;
-        said("Radix", &rows);
-        bench::keep_best(&mut ours, rows);
+        bench::keep_best(&mut ours, radix_numbers(ctx, dir, image, kvm)?);
         if let Some((kernel, initrd)) = &linux {
             step(&format!("Booting Linux with the desktop's rows, run {run} of {runs}"));
-            let rows = linux_numbers(ctx, dir, kernel, initrd, kvm)?;
-            said("Linux", &rows);
-            bench::keep_best(&mut theirs, rows);
+            bench::keep_best(&mut theirs, linux_numbers(ctx, dir, kernel, initrd, kvm)?);
         }
     }
     let report = report(&bench::commit(ctx), &ours, &theirs, release.as_deref(), runs, kvm);
@@ -308,11 +298,7 @@ fn trace_said(what: &str, count: u32) {
 fn radix_numbers(ctx: &Ctx, dir: &Path, base: &[u8], kvm: bool) -> Result<Vec<Measurement>> {
     let name = "desktop-bench";
     let image = dir.join("desktop-bench.img");
-    // MEASUREMENT ONLY: kernel flags from the environment, before the rest.
-    let flags = std::env::var("OB_MEASURE").unwrap_or_default();
-    let cmdline = format!("{flags} {RADIX_CMDLINE}");
-    step(&format!("Radix command line: {}", cmdline.trim()));
-    let bytes = test::with_cmdline(base, cmdline.trim()).map_err(crate::Error::new)?;
+    let bytes = test::with_cmdline(base, RADIX_CMDLINE).map_err(crate::Error::new)?;
     std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
     let ovmf = qemu::prepare_ovmf(ctx, name)?;
     let machine = machine(dir, name, kvm, image.clone(), Some(ovmf), None);

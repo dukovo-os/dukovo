@@ -409,12 +409,7 @@ impl Card<Picture> for CardRun {
     fn wake_for(&self, at_ns: u64) {
         let sleeping = self.sleeping.load(Ordering::Acquire);
         if sleeping == 0 || at_ns < sleeping {
-            // MEASUREMENT ONLY: the card's thread stays by who asks.
-            if sched::keeps(sched::KEEP_ASK) {
-                sched::lazily_handing_on(|| self.wake());
-            } else {
-                self.wake();
-            }
+            self.wake();
         }
     }
 }
@@ -423,12 +418,6 @@ impl Card<Picture> for CardRun {
 /// for what it changed: the threads that wait in a request, and the
 /// polls of the holders with a new event to read.
 fn with_layer<R>(with: impl FnOnce(&mut Layer) -> R) -> R {
-    with_layer_from(false, with)
-}
-
-/// MEASUREMENT ONLY: [`with_layer`], from a card's thread at its `beat`
-/// or not.
-fn with_layer_from<R>(beat: bool, with: impl FnOnce(&mut Layer) -> R) -> R {
     let mut layer = LAYER.lock();
     layer.set_time(sched::now_ns());
     let result = with(&mut layer);
@@ -442,18 +431,11 @@ fn with_layer_from<R>(beat: bool, with: impl FnOnce(&mut Layer) -> R) -> R {
     drop(layer);
     if news {
         PROGRESS.fetch_add(1, Ordering::AcqRel);
-        let wake = || {
-            wait::wake_all(progress_key());
-            for (slot, polled) in POLLED.iter().enumerate() {
-                if posted & (1 << slot) != 0 {
-                    polled.changed();
-                }
+        wait::wake_all(progress_key());
+        for (slot, polled) in POLLED.iter().enumerate() {
+            if posted & (1 << slot) != 0 {
+                polled.changed();
             }
-        };
-        if beat && sched::keeps(sched::KEEP_BEAT) {
-            sched::handing_on(wake);
-        } else {
-            wake();
         }
     }
     result
@@ -584,7 +566,7 @@ fn beat_thread(card: usize) {
         run.wakes.fetch_add(1, Ordering::Relaxed);
         run.sleeping.store(0, Ordering::Release);
         run.kick.store(false, Ordering::Release);
-        let woken = with_layer_from(true, |layer| {
+        let woken = with_layer(|layer| {
             layer.card(card)?;
             let look = run.driver.look(layer);
             layer.log_urgent(console::error_at());
