@@ -94,11 +94,6 @@ impl HandOn {
         self.count(waker) >= LIKELY
     }
 
-    /// MEASUREMENT ONLY: whether the thread's count is at its top.
-    pub const fn sure(self, waker: usize) -> bool {
-        self.count(waker) == SURE
-    }
-
     /// Learns from a hand-on of the thread at address `waker`: it
     /// `waited` in time after it, or went on.
     pub fn record(&mut self, waker: usize, waited: bool) {

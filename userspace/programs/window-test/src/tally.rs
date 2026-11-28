@@ -141,7 +141,7 @@ impl Tally {
             })
             .filter(|(ns, _, _)| *ns > 0)
             .collect();
-        programs.sort_by_key(|one| std::cmp::Reverse(one.0));
+        programs.sort_by(|one, other| other.0.cmp(&one.0));
         for (ns, runs, (number, name)) in programs.into_iter().take(20) {
             lines.push(format!(
                 "window-test: tally {step}: program {name}[{number}] {ns} ns ({:.1} us a turn), \

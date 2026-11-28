@@ -414,12 +414,7 @@ impl Card<Picture> for CardRun {
     fn wake_for(&self, at_ns: u64) {
         let sleeping = self.sleeping.load(Ordering::Acquire);
         if sleeping == 0 || at_ns < sleeping {
-            // MEASUREMENT ONLY: the switch.
-            if sched::measuring(sched::MEASURE_NO_ASK) {
-                self.wake();
-            } else {
-                sched::maybe_handing_on(|| self.wake());
-            }
+            sched::maybe_handing_on(|| self.wake());
         }
     }
 }
@@ -463,8 +458,7 @@ fn on_layer<R>(with: impl FnOnce(&mut Layer) -> R, waits: bool) -> R {
                 }
             }
         };
-        // MEASUREMENT ONLY: the switch.
-        if waits && !sched::measuring(sched::MEASURE_NO_BEAT) {
+        if waits {
             sched::lazily_handing_on(wake);
         } else {
             wake();

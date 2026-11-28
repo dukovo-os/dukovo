@@ -209,8 +209,6 @@ struct CpuSched {
     /// another CPU when their grace was over.
     kept: AtomicU64,
     let_go: AtomicU64,
-    /// MEASUREMENT ONLY: the timer may be armed for a grace that ended.
-    grace_armed: AtomicBool,
     /// This CPU's sleepers.
     timers: SpinLock<Option<Vec<(u64, ThreadRef), Kmalloc>>>,
     /// Balancing attempts that found nothing to move, by level.
@@ -297,7 +295,6 @@ impl CpuSched {
             kept_until: AtomicU64::new(u64::MAX),
             kept: AtomicU64::new(0),
             let_go: AtomicU64::new(0),
-            grace_armed: AtomicBool::new(false),
         }
     }
 
@@ -313,29 +310,6 @@ impl CpuSched {
             balance::waiting_changed(waiting);
         }
     }
-}
-
-/// MEASUREMENT ONLY: the kernel flag `handon=`'s bits.
-static MEASURE: AtomicU8 = AtomicU8::new(0);
-/// A socket's writer does not hand on.
-pub const MEASURE_NO_SOCKETS: u8 = 1;
-/// A holder that asks the card's thread for a beat does not hand on.
-pub const MEASURE_NO_ASK: u8 = 2;
-/// The card's thread does not hand on.
-pub const MEASURE_NO_BEAT: u8 = 4;
-/// A thread whose count is at its top keeps without a grace.
-pub const MEASURE_SURE_UNTIMED: u8 = 8;
-/// The timer armed for a grace is taken back only as the CPU goes idle.
-pub const MEASURE_LATE_TAKE_BACK: u8 = 16;
-
-/// MEASUREMENT ONLY: sets the bits.
-pub fn measure(bits: u8) {
-    MEASURE.store(bits, Ordering::Relaxed);
-}
-
-/// MEASUREMENT ONLY: whether `bit` is set.
-pub fn measuring(bit: u8) -> bool {
-    MEASURE.load(Ordering::Relaxed) & bit != 0
 }
 
 /// [`CpuSched::handing_on`]: the wake-ups a CPU makes now are not those
@@ -1266,12 +1240,7 @@ fn kept_by_waker(state: &State) -> Option<Kept> {
         slot.handed_at.store(Arch::now_ns().max(1), Ordering::Relaxed);
     }
     let guess = HandOn::from_bits(slot.hand_on.load(Ordering::Relaxed));
-    let waker = slot.current.load(Ordering::Relaxed);
-    // MEASUREMENT ONLY: the variant without a grace.
-    if measuring(MEASURE_SURE_UNTIMED) && guess.sure(waker) {
-        return Some(Kept::Surely);
-    }
-    guess.keeps(waker).then_some(Kept::WithGrace)
+    guess.keeps(slot.current.load(Ordering::Relaxed)).then_some(Kept::WithGrace)
 }
 
 /// Teaches this CPU's guess, kept in `slot`, that the thread at address
@@ -2042,26 +2011,16 @@ fn reschedule(mut why: Switch) {
     let prev_ptr = ThreadRef::as_ptr(&me);
     let next_ptr = ThreadRef::as_ptr(&next);
     rq.current = next;
-    // MEASUREMENT ONLY.
-    let idles = rq.idling();
     slot.current.store(next_ptr as usize, Ordering::Relaxed);
     Arch::set_running_word(next_ptr as usize);
     slot.slice_end.store(rq.slice_end(now), Ordering::Relaxed);
     slot.publish(rq);
     drop(guard);
     drop(state);
-    // MEASUREMENT ONLY: the variant that takes the timer back late.
-    let late = measuring(MEASURE_LATE_TAKE_BACK);
-    if late && grace_ended {
-        slot.grace_armed.store(true, Ordering::Relaxed);
-    }
-    let take_back =
-        if late { idles && slot.grace_armed.load(Ordering::Relaxed) } else { grace_ended };
-    if take_back {
+    if grace_ended {
         // Armed for the grace, maybe, and nothing is due then now: left
         // so, the timer would interrupt the thread that was kept, or
         // bring the CPU out of the halt that follows it.
-        slot.grace_armed.store(false, Ordering::Relaxed);
         Arch::put_off_deadline(next_deadline(slot));
     } else {
         arm(cpu);

@@ -210,12 +210,6 @@ pub const FLAGS: &[Flag] = &[
                   cores are all of one kind",
     },
     Flag {
-        name: "handon",
-        value: Some("bits"),
-        summary: "MEASUREMENT ONLY: which wakers do not hand on, and how a kept thread's grace is \
-                  timed",
-    },
-    Flag {
         name: "tick",
         value: Some("always"),
         summary: "keep the timer's tick on idle CPUs, which otherwise pause it until they have \

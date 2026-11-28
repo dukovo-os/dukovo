@@ -332,8 +332,7 @@ impl Pipe {
     /// often one stage of a pipeline feeding the next, which go on side
     /// by side: its reader is placed as any thread.
     fn wrote(&self) {
-        // MEASUREMENT ONLY: the switch.
-        if self.own || sched::measuring(sched::MEASURE_NO_SOCKETS) {
+        if self.own {
             self.changed();
         } else {
             sched::maybe_handing_on(|| self.changed());
