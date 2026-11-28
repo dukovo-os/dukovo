@@ -23,6 +23,13 @@
 //! kept thread to the idle CPU when the grace is over, so a wrong guess
 //! costs the woken thread that long and no more, and the count learns
 //! from it.
+//!
+//! The kernel's side is `sched::maybe_handing_on` and what it leads to.
+//! `/processes/stat` counts the threads kept (`kept`) and those given to
+//! another CPU after all (`let_go`): many of the second beside the first
+//! say that the guess is often wrong for what the machine runs. The boot
+//! test `sched-hand-on` has two threads take turns, and one of them then
+//! go on.
 
 /// How long a thread has, once it has handed on, to wait for the guess
 /// that it would to have been right, and how long a thread it kept stays

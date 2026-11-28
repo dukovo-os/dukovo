@@ -415,14 +415,14 @@ static void bystanders(void) {
 	close(to_parent[1]);
 }
 
-// A read wakes only who waits to write (ADR 0830). A read from a socket
-// used to wake every poll of the connection, so a process that waited for
-// the other end to write woke each time that end read. Here the child
-// writes into a socket and sleeps in poll for an answer while the parent
-// reads what it wrote a byte at a time; the sleeper's voluntary switches
-// may move by at most 2 (a late first sleep) over all the reads. A poll
-// that waits to write still hears of a read: the parent fills the
-// socket, and its poll for room ends when a child reads.
+// A read wakes only who waits to write (ADR 0830): a process that waits
+// for the other end of its socket to write sleeps through that end's
+// reads of what the process wrote itself. Here the child writes into a
+// socket and sleeps in poll for an answer while the parent reads what it
+// wrote a byte at a time; the sleeper's voluntary switches may move by at
+// most 2 (a late first sleep) over all the reads. A poll that waits to
+// write still hears of a read: the parent fills the socket, and its poll
+// for room ends when a child reads.
 static void readers(void) {
 	enum { READS = 2000, PIECE = 4096 };
 	int pair[2];

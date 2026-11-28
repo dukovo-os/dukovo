@@ -1064,6 +1064,30 @@ fn ho_thread(index: usize) {
     }
 }
 
+/// Runs the two threads, allowed on the CPUs of `pair`, through their
+/// turns. Returns the turn they came to, [`HO_END`] if all went well, or
+/// nothing if they could not be started.
+fn ho_turns(pair: CpuSet) -> Option<u64> {
+    HO_TURN.store(0, Ordering::SeqCst);
+    for shared in &HO_SHARED {
+        shared.store(0, Ordering::SeqCst);
+    }
+    let mut crew = Crew::new();
+    let second = crew.spawn("hand-on", ho_thread, 1, Options::new().affinity(pair));
+    let waits = second.as_ref().is_some_and(wait_blocked);
+    let first =
+        waits.then(|| crew.spawn("hand-on", ho_thread, 0, Options::new().affinity(pair))).flatten();
+    // Up to 20 seconds: the middle part alone takes `HO_ROUNDS` times
+    // `HO_GOES_ON_NS`, and an emulated machine is slow.
+    let done = (0..10).any(|_| wait_for(|| HO_TURN.load(Ordering::Acquire) == HO_END));
+    if let Some(first) = first.as_ref().filter(|_| done) {
+        sched::join(first);
+    }
+    let started = !crew.failed && first.is_some();
+    crew.join();
+    started.then(|| HO_TURN.load(Ordering::Acquire))
+}
+
 /// `selftest=sched-hand-on`.
 pub fn hand_on() {
     let mut outcome = Outcome::new("sched-hand-on");
@@ -1077,30 +1101,16 @@ pub fn hand_on() {
     for cpu in online.iter().skip(online.len() - 2) {
         pair.insert(cpu);
     }
-    HO_TURN.store(0, Ordering::SeqCst);
-    for shared in &HO_SHARED {
-        shared.store(0, Ordering::SeqCst);
-    }
-    let mut crew = Crew::new();
-    let second = crew.spawn("hand-on", ho_thread, 1, Options::new().affinity(pair));
-    let waits = second.as_ref().is_some_and(wait_blocked);
-    let first =
-        waits.then(|| crew.spawn("hand-on", ho_thread, 0, Options::new().affinity(pair))).flatten();
-    // The middle part alone takes `HO_ROUNDS` times `HO_GOES_ON_NS`.
-    let done = (0..10).any(|_| wait_for(|| HO_TURN.load(Ordering::Acquire) == HO_END));
-    if let Some(first) = first.as_ref().filter(|_| done) {
-        sched::join(first);
-    }
-    let started = !crew.failed && first.is_some();
-    crew.join();
-    if !started {
-        outcome.fail(format_args!("could not start the two threads"));
-        return;
-    }
-    if !done {
-        let turn = HO_TURN.load(Ordering::Acquire);
-        outcome.fail(format_args!("the threads stopped taking turns after {turn} of {HO_END}"));
-        return;
+    match ho_turns(pair) {
+        Some(HO_END) => {}
+        Some(turn) => {
+            outcome.fail(format_args!("the threads stopped taking turns after {turn} of {HO_END}"));
+            return;
+        }
+        None => {
+            outcome.fail(format_args!("could not start the two threads"));
+            return;
+        }
     }
     let part = |counts: &[AtomicU64; 4], part: usize| {
         counts[part + 1].load(Ordering::Relaxed) - counts[part].load(Ordering::Relaxed)
@@ -1112,7 +1122,8 @@ pub fn hand_on() {
         outcome.check(
             kept[i] >= HO_ROUNDS && shared[i] >= HO_ROUNDS / 2,
             format_args!(
-                "{when}, two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds,                  and {} of {HO_PART} wake-ups kept the woken thread by its waker",
+                "{when}, two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds, \
+                 and {} of {HO_PART} wake-ups kept the woken thread by its waker",
                 shared[i], kept[i]
             ),
         );
@@ -1124,12 +1135,15 @@ pub fn hand_on() {
     outcome.check(
         kept[1] <= HO_ROUNDS / 4 && shared[1] <= HO_ROUNDS / 4,
         format_args!(
-            "a waker that went on kept the thread it woke {} times in {HO_ROUNDS}, which ran on              the waker's CPU {} times",
+            "a waker that went on kept the thread it woke {} times in {HO_ROUNDS}, which ran on \
+             the waker's CPU {} times",
             kept[1], shared[1]
         ),
     );
     outcome.finish(format_args!(
-        "two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds, kept by their          wakers {} times; while one went on, the other was kept {} times and let go {}, and ran          beside it in {} rounds; then they shared a CPU in {} rounds again, kept {} times",
+        "two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds, kept by their \
+         wakers {} times; while one went on, the other was kept {} times and let go {}, and ran \
+         beside it in {} rounds; then they shared a CPU in {} rounds again, kept {} times",
         shared[0],
         kept[0],
         kept[1],
