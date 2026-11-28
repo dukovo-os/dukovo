@@ -405,11 +405,16 @@ impl Card<Picture> for CardRun {
         self.driver.latch_ns()
     }
 
-    /// Wakes the card's thread if it sleeps past `at_ns`.
+    /// Wakes the card's thread if it sleeps past `at_ns`. A holder that
+    /// asks for a beat has most often shown what it had and waits for
+    /// that beat, so the card's thread may stay on its CPU
+    /// (`sched::maybe_handing_on`, ADR 0831). The caller holds the
+    /// layer's lock, which the card's thread wants first: kept, it runs
+    /// once the holder waits, with the lock long free.
     fn wake_for(&self, at_ns: u64) {
         let sleeping = self.sleeping.load(Ordering::Acquire);
         if sleeping == 0 || at_ns < sleeping {
-            self.wake();
+            sched::maybe_handing_on(|| self.wake());
         }
     }
 }
@@ -418,6 +423,20 @@ impl Card<Picture> for CardRun {
 /// for what it changed: the threads that wait in a request, and the
 /// polls of the holders with a new event to read.
 fn with_layer<R>(with: impl FnOnce(&mut Layer) -> R) -> R {
+    on_layer(with, false)
+}
+
+/// As [`with_layer`], from a card's thread, which has nothing to do but
+/// wait for its next beat once it has told the holders of this one. A
+/// holder it wakes then runs after it on its CPU if nothing else waits
+/// there, and no idle CPU is interrupted and brought out of its sleep
+/// for it (`sched::lazily_handing_on`).
+fn with_layer_then_waits<R>(with: impl FnOnce(&mut Layer) -> R) -> R {
+    on_layer(with, true)
+}
+
+/// [`with_layer`], or with `waits` [`with_layer_then_waits`].
+fn on_layer<R>(with: impl FnOnce(&mut Layer) -> R, waits: bool) -> R {
     let mut layer = LAYER.lock();
     layer.set_time(sched::now_ns());
     let result = with(&mut layer);
@@ -431,11 +450,18 @@ fn with_layer<R>(with: impl FnOnce(&mut Layer) -> R) -> R {
     drop(layer);
     if news {
         PROGRESS.fetch_add(1, Ordering::AcqRel);
-        wait::wake_all(progress_key());
-        for (slot, polled) in POLLED.iter().enumerate() {
-            if posted & (1 << slot) != 0 {
-                polled.changed();
+        let wake = || {
+            wait::wake_all(progress_key());
+            for (slot, polled) in POLLED.iter().enumerate() {
+                if posted & (1 << slot) != 0 {
+                    polled.changed();
+                }
             }
+        };
+        if waits {
+            sched::lazily_handing_on(wake);
+        } else {
+            wake();
         }
     }
     result
@@ -566,7 +592,7 @@ fn beat_thread(card: usize) {
         run.wakes.fetch_add(1, Ordering::Relaxed);
         run.sleeping.store(0, Ordering::Release);
         run.kick.store(false, Ordering::Release);
-        let woken = with_layer(|layer| {
+        let woken = with_layer_then_waits(|layer| {
             layer.card(card)?;
             let look = run.driver.look(layer);
             layer.log_urgent(console::error_at());

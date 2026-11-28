@@ -28,6 +28,11 @@
 //!   waits long for it.
 //! - `sched-balance`: threads started on one CPU spread over every CPU, on
 //!   both NUMA nodes.
+//! - `sched-hand-on`: two threads that take turns, each waking the other
+//!   and then waiting, come to share a CPU (ADR 0831); while one of them
+//!   goes on working after it wakes the other, the other runs on a CPU of
+//!   its own and is soon no longer kept back; and they share a CPU again
+//!   once both wait.
 //! - `lockdep`: the lock checker reports a seeded AB-BA deadlock between
 //!   spin locks and one between mutexes, each half in its own thread, and
 //!   a mutex taken under a spin lock.
@@ -51,7 +56,7 @@ use radix_hal::{CpuLocal, Smp, Threads};
 use radix_klog::{error, info, warn};
 use radix_lockdep::Problem;
 use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, Owner};
-use radix_sched::CpuSet;
+use radix_sched::{CpuSet, handon};
 use radix_sync::{Mutex, SpinLock};
 
 use crate::Arch;
@@ -998,6 +1003,141 @@ impl Pulled {
     fn map2(self, before: Pulled) -> [u64; 4] {
         core::array::from_fn(|i| self.0[i].saturating_sub(before.0[i]))
     }
+}
+
+// ---- sched-hand-on ----
+
+/// The times each of the two threads hands on in each of the test's three
+/// parts.
+const HO_ROUNDS: u64 = 100;
+/// The turns in one part: one a hand-on.
+const HO_PART: u64 = 2 * HO_ROUNDS;
+/// The turn at which the test is over.
+const HO_END: u64 = 3 * HO_PART;
+/// How long thread 0 goes on once it has handed on, in the middle part:
+/// several times the grace of a thread it keeps.
+const HO_GOES_ON_NS: u64 = 10 * handon::GRACE_NS;
+/// How many turns there have been; thread 0 has the even ones.
+static HO_TURN: AtomicU64 = AtomicU64::new(0);
+/// The CPU thread 0 handed on from last.
+static HO_FROM: AtomicUsize = AtomicUsize::new(0);
+/// The turns thread 1 had on the CPU thread 0 handed on from, by part.
+static HO_SHARED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The threads kept so far, and those let go, as each part started and
+/// as the last one ended.
+static HO_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static HO_LET_GO: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// One of the two threads that take turns: waits for its turn, hands the
+/// next one on to the other, and waits again. In the middle part thread 0
+/// goes on working instead, as one that fills a pipe faster than its
+/// reader empties it.
+fn ho_thread(index: usize) {
+    loop {
+        wait::wait_until(key(&HO_TURN), "selftest", || {
+            HO_TURN.load(Ordering::Acquire) % 2 == index as u64 || STOP.load(Ordering::Acquire)
+        });
+        if STOP.load(Ordering::Acquire) {
+            return;
+        }
+        let turn = HO_TURN.load(Ordering::Acquire);
+        let part = (turn / HO_PART) as usize;
+        let here = Arch::current_cpu();
+        if index == 0 {
+            if turn.is_multiple_of(HO_PART) {
+                let counters = sched::counters();
+                HO_KEPT[part].store(counters.kept, Ordering::Relaxed);
+                HO_LET_GO[part].store(counters.let_go, Ordering::Relaxed);
+            }
+            if turn == HO_END {
+                return;
+            }
+            HO_FROM.store(here, Ordering::Relaxed);
+        } else if here == HO_FROM.load(Ordering::Relaxed) {
+            HO_SHARED[part].fetch_add(1, Ordering::Relaxed);
+        }
+        HO_TURN.store(turn + 1, Ordering::Release);
+        sched::maybe_handing_on(|| wait::wake_all(key(&HO_TURN)));
+        if index == 0 && part == 1 {
+            spin_until(sched::now_ns() + HO_GOES_ON_NS);
+        }
+    }
+}
+
+/// `selftest=sched-hand-on`.
+pub fn hand_on() {
+    let mut outcome = Outcome::new("sched-hand-on");
+    let online = sched::online();
+    if online.len() < 3 {
+        warn!("selftest sched-hand-on: skipped; it needs three CPUs");
+        return;
+    }
+    // The last two CPUs, away from `kmain`, which looks in now and then.
+    let mut pair = CpuSet::EMPTY;
+    for cpu in online.iter().skip(online.len() - 2) {
+        pair.insert(cpu);
+    }
+    HO_TURN.store(0, Ordering::SeqCst);
+    for shared in &HO_SHARED {
+        shared.store(0, Ordering::SeqCst);
+    }
+    let mut crew = Crew::new();
+    let second = crew.spawn("hand-on", ho_thread, 1, Options::new().affinity(pair));
+    let waits = second.as_ref().is_some_and(wait_blocked);
+    let first =
+        waits.then(|| crew.spawn("hand-on", ho_thread, 0, Options::new().affinity(pair))).flatten();
+    // The middle part alone takes `HO_ROUNDS` times `HO_GOES_ON_NS`.
+    let done = (0..10).any(|_| wait_for(|| HO_TURN.load(Ordering::Acquire) == HO_END));
+    if let Some(first) = first.as_ref().filter(|_| done) {
+        sched::join(first);
+    }
+    let started = !crew.failed && first.is_some();
+    crew.join();
+    if !started {
+        outcome.fail(format_args!("could not start the two threads"));
+        return;
+    }
+    if !done {
+        let turn = HO_TURN.load(Ordering::Acquire);
+        outcome.fail(format_args!("the threads stopped taking turns after {turn} of {HO_END}"));
+        return;
+    }
+    let part = |counts: &[AtomicU64; 4], part: usize| {
+        counts[part + 1].load(Ordering::Relaxed) - counts[part].load(Ordering::Relaxed)
+    };
+    let kept: [u64; 3] = core::array::from_fn(|i| part(&HO_KEPT, i));
+    let let_go: [u64; 3] = core::array::from_fn(|i| part(&HO_LET_GO, i));
+    let shared: [u64; 3] = core::array::from_fn(|i| HO_SHARED[i].load(Ordering::Relaxed));
+    for (i, when) in [(0, "at first"), (2, "once both waited again")] {
+        outcome.check(
+            kept[i] >= HO_ROUNDS && shared[i] >= HO_ROUNDS / 2,
+            format_args!(
+                "{when}, two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds,                  and {} of {HO_PART} wake-ups kept the woken thread by its waker",
+                shared[i], kept[i]
+            ),
+        );
+    }
+    outcome.check(
+        let_go[1] >= 1,
+        format_args!("no thread kept by a waker that went on was given to another CPU"),
+    );
+    outcome.check(
+        kept[1] <= HO_ROUNDS / 4 && shared[1] <= HO_ROUNDS / 4,
+        format_args!(
+            "a waker that went on kept the thread it woke {} times in {HO_ROUNDS}, which ran on              the waker's CPU {} times",
+            kept[1], shared[1]
+        ),
+    );
+    outcome.finish(format_args!(
+        "two threads that take turns shared a CPU in {} of {HO_ROUNDS} rounds, kept by their          wakers {} times; while one went on, the other was kept {} times and let go {}, and ran          beside it in {} rounds; then they shared a CPU in {} rounds again, kept {} times",
+        shared[0],
+        kept[0],
+        kept[1],
+        let_go[1],
+        HO_ROUNDS - shared[1],
+        shared[2],
+        kept[2]
+    ));
 }
 
 // ---- lockdep ----

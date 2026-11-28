@@ -239,7 +239,10 @@ hands on what an interrupt brought and then waits for the next
 too, where it would have been handed to an idle one, if that thread may
 run here and the waker is all the CPU runs: the reader of a virtio
 input device runs after the device's thread, and no sleeping CPU is
-interrupted for a key or a motion. An idle CPU with a switch pending
+interrupted for a key or a motion. A thread that may wait once it has
+handed on, as a socket's writer, keeps the thread it wakes when the
+CPU's guess says so (`maybe_handing_on`, ADR 0831; see *Placement and
+balancing*). An idle CPU with a switch pending
 does not balance, since a thread on its way is on no queue yet.
 
 **Layout.** What a wake-up reads and writes of a thread (its lock and
@@ -403,6 +406,51 @@ Two cases need none of that and skip it (ADR 0042): a thread allowed on
 one CPU goes there if it is online, and a thread whose last CPU is idle
 and allowed goes back to it, which is what both functions would choose
 first; only otherwise does the waker read every CPU's load.
+
+**A thread that hands on keeps the thread it wakes** (ADR 0831). An
+idle CPU is the right place for a woken thread whose waker goes on
+working: the two run side by side. It is the wrong place when the waker
+has handed its work on and waits for the answer, as a window's program
+does once it has sent the desktop a frame and the desktop once it has
+answered. The idle CPU is interrupted and brought out of its sleep, an
+exit to the host and a virtual CPU woken under a hypervisor and the way
+out of an idle state on a machine of its own, for a thread that could
+have had the waker's CPU a few microseconds later with its caches warm,
+and the answer brings the waker's CPU out of its sleep in turn.
+
+A wake-up says what its waker does next in one of three ways. An IPC
+call's caller waits by construction (`wake_sync`). A driver's thread
+that waits for its next event says that it does
+(`lazily_handing_on`): the display card's thread, once it has told the
+holders that their frame shows, and an input device's. A socket's
+writer, and a program that asks the display card's thread for its next
+frame, often wait next and sometimes go on, and nothing says which this
+time (`maybe_handing_on`). For those each CPU keeps a guess
+(`radix_sched::HandOn`): 32 counts of two bits in one word, found by a
+hash of the waker's address, as a processor guesses a branch by its
+address. A count goes up when its thread waits within the grace
+(`GRACE_NS`, 100 µs) of handing on and down when it goes on; from 2 the
+thread keeps the thread it wakes.
+
+A kept thread is queued on the waker's CPU, with no interrupt to any
+CPU, and runs when the waker waits. Where the guess decided, the CPU's
+timer is armed for the end of the grace (`CpuSched::kept_until`). If the
+waker waits first, the switch takes the timer back (`hand_on_ends`,
+`Timer::put_off_deadline`) and the count goes up. If the timer finds the
+waker still running, it went on: the count goes down, and the kept
+thread goes to an idle CPU it may use, which is told to run it
+(`grace_over`, `balance::send_on`), or, if none is idle any more, has
+this CPU as soon as the queue gives it. So a wrong guess costs the woken
+thread the grace and no more, and two in a row end the keeping until
+the thread waits again. A waker keeps nothing while its CPU runs
+anything else, when the woken thread may not run there or is real-time,
+and, on cores of more than one kind, on a core that is not of the
+fastest. The guess is the CPU's, not the thread's: a thread's record
+has no room to spare in the lines a wake-up touches, and the CPU's word
+is in a line it owns. Two threads that take turns across two CPUs come
+to share one within about six turns, since each has to be seen waiting
+twice on the CPU it runs on. `kept` and `let_go` in `/processes/stat`
+count the threads kept and those the timer gave away.
 
 **Balancing.** Each CPU walks its levels from the closest out
 (`sched/balance.rs`). At a level it compares its own group (the level
@@ -838,7 +886,8 @@ back.)*
 | Exhaustive `pulling_never_reverses_the_imbalance`, property `pulling_evens_without_reversing` | Step 9 | `ob test unit` |
 | Property `placement_respects_affinity` | A woken thread goes only to a CPU it may use | `ob test unit` |
 | Host tests of `radix-lockdep` | Step 12: cycles, recursion, interrupt safety, sleeping in atomic context | `ob test unit` |
-| Boot tests `fpu`, `sched-fair`, `sched-rt`, `sched-pi`, `sched-balance`, `lockdep`, `rcu`, `oom` | Each step on 4 CPUs, under QEMU with KVM in CI | `ob test boot` |
+| Host tests of `handon` | The guess of which threads wait once they have handed on: what it starts from, how fast it learns and unlearns, that threads' counts stay apart | `ob test unit` |
+| Boot tests `fpu`, `sched-fair`, `sched-rt`, `sched-pi`, `sched-balance`, `sched-hand-on`, `lockdep`, `rcu`, `oom` | Each step on 4 CPUs, under QEMU with KVM in CI | `ob test boot` |
 
 **The TLA+ model.** `kernel/sched/tla/Scheduler.tla` models threads
 that each wait for a condition several times, a waker that makes the

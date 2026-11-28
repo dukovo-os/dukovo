@@ -439,6 +439,10 @@ impl Timer for Arch {
         time::set_deadline(deadline_ns);
     }
 
+    fn put_off_deadline(deadline_ns: u64) {
+        time::put_off_deadline(deadline_ns);
+    }
+
     fn tick_pause(until_ns: u64, at_once: bool) {
         time::tick_pause(until_ns, at_once);
     }

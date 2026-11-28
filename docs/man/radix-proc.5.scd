@@ -246,6 +246,10 @@ _/processes/stat_
 	*moves_up*, the moves of a thread running alone on a slower core to
 	a faster idle one, on a processor whose cores differ in speed
 	(*dukovo-boot*(7)'s *hybrid*), since boot;
+	*kept* and *let_go*, the threads that stayed on the CPU of the
+	thread that woke them while another CPU sat idle, because that
+	thread had handed its work on and was to wait, and those of them
+	that went to an idle CPU after all because it went on, since boot;
 	*mutex_contended*, *mutex_waits*, *mutex_handoffs* and *mutex_wakes*,
 	the times a thread found a kernel mutex taken, the times it slept
 	waiting for one, the times a mutex was handed to a sleeping waiter,
