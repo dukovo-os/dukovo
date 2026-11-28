@@ -7,7 +7,8 @@
 // and removing, times, symbolic links, `..` beneath directory
 // descriptors and fchdir, each form of path, reading into and writing
 // from memory not made yet, the root's folders by their names and by
-// Unix's, descriptors by their names in /devices/fd, and owners, groups
+// Unix's, descriptors by their names in /devices/fd, the kernel's count
+// of its devices' changes, and owners, groups
 // and modes, extended attributes and access lists, on the tmpfs at /tmp
 // and the read-only /system; what each refuses, with Linux's errors; the
 // owners of descriptions and the modes of stdio streams; absolute links
@@ -23,6 +24,7 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <ftw.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -1434,6 +1436,43 @@ static void named_descriptors(void) {
 	CHECK(unlink("/tmp/named") == 0);
 }
 
+// /kernel/device_changes (ADR 0821): each open of it reads the count of
+// the devices' changes once, then nothing until the count moves, and
+// poll finds it readable only while a read would give the count.
+static void device_changes(void) {
+	// A device that changes between the two reads makes the second give
+	// a count too: tried again, as nothing changes devices for long.
+	int settled = 0;
+	for(int try = 0; try < 20 && !settled; try++) {
+		int fd = open("/kernel/device_changes", O_RDONLY);
+		CHECK(fd >= 0);
+		struct pollfd waited = {.fd = fd, .events = POLLIN};
+		// A new open has read no count: there is one to read.
+		CHECK(poll(&waited, 1, 0) == 1 && (waited.revents & POLLIN));
+		char text[32];
+		ssize_t got = read(fd, text, sizeof(text));
+		CHECK(got >= 2 && text[got - 1] == '\n');
+		for(ssize_t i = 0; i + 1 < got; i++)
+			CHECK(isdigit((unsigned char)text[i]));
+		ssize_t again = read(fd, text, sizeof(text));
+		waited.revents = 0;
+		int ready = poll(&waited, 1, 0);
+		settled = again == 0 && ready == 0;
+		if(settled) {
+			// It is no file to seek in, and a buffer too small for the
+			// count takes none of it.
+			CHECK_ERROR(lseek(fd, 0, SEEK_SET), ESPIPE);
+			int other = open("/kernel/device_changes", O_RDONLY);
+			CHECK(other >= 0);
+			CHECK_ERROR(read(other, text, 1), EINVAL);
+			CHECK(read(other, text, sizeof(text)) == got);
+			close(other);
+		}
+		close(fd);
+	}
+	CHECK(settled);
+}
+
 // The permission bits and owners of `path` (without following a link
 // there) are `mode`, `uid` and `gid`.
 static int has(const char *path, mode_t mode, uid_t uid, gid_t gid) {
@@ -2036,6 +2075,7 @@ int main(void) {
 	RUN(large_folder);
 	RUN(folder_names);
 	RUN(named_descriptors);
+	RUN(device_changes);
 	RUN(modes);
 	RUN(attributes);
 	RUN(refusals);

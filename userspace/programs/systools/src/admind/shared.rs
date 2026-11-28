@@ -455,8 +455,10 @@ impl Shared {
         super::mcp::upkeep(self, now);
     }
 
-    /// What is looked at every moment the server wakes: the terminals'
-    /// [`Terminals::tick`], with the sessions unlocked now.
+    /// What is looked at every moment the server wakes (for a signal, for
+    /// its upkeep, and twice a second while a terminal's rules are timed
+    /// in seconds): the terminals' [`Terminals::tick`], with the sessions
+    /// unlocked now.
     pub fn look_at_terminals(&self) {
         let now = unix_now();
         let unlocked = |authd: &str| self.unlocked_at(authd, now);

@@ -188,6 +188,7 @@ send-receive 150
 service-bundle 74
 service-update 147
 services 12
+services-at-rest 80
 signin 115
 smap 11
 smb 21

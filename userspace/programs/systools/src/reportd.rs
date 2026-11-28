@@ -55,6 +55,7 @@ use crate::reports::protocol::{
 };
 use crate::reports::{draft, facts, redact};
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 use crate::{notifyd, sign_in_notices};
 use parts::Asker;
 use queue::{Entry, Queue};
@@ -591,7 +592,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
-    install_signals();
+    let wake = install_signals().map_err(|err| util::failed(&"a pipe", err))?;
     let (settings, problems) = Settings::load();
     for problem in &problems {
         log(4, problem);
@@ -606,17 +607,21 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         6,
         &format!("keeping crashes in {}; reports go to {}", store::DIR, reportd.settings().server),
     );
-    let served = socket::serve(&reportd, &listener, &STOP);
+    let served = socket::serve(&reportd, &listener, &STOP, &wake);
     let _ = fs::remove_file(SOCKET);
     served.map_err(|err| util::failed(&"reportd", err))?;
     Ok(0)
 }
 
-fn install_signals() {
+/// Has SIGTERM set its flag, and gives what it wakes the wait for a
+/// connection through.
+fn install_signals() -> io::Result<Wake> {
     // A client that goes away must not end reportd: the write to it fails
     // instead.
     let _ = signal::ignore(libc::SIGPIPE);
+    let wake = Wake::on_each(&[&STOP])?;
     let _ = signal::catch(libc::SIGTERM, &STOP, 0);
+    Ok(wake)
 }
 
 /// The threads that read crash records, follow the log for panics, and

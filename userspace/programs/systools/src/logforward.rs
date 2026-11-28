@@ -54,11 +54,13 @@ use sysapi::signal::{self, Caught};
 use crate::args::{Arg, Args};
 use crate::logd;
 use crate::util::{self, Fail, fail, usage};
+use crate::wake::Wake;
 
 /// How long a stopped service waits for its threads to save their
 /// positions before it ends without them.
 const STOP_WAIT: Duration = Duration::from_secs(5);
-/// How often the service looks at whether a signal came.
+/// How often a service that is stopping looks at whether its time for the
+/// threads is up.
 const WATCH: Duration = Duration::from_millis(100);
 /// How long `logforward test` waits to see whether a server that took the
 /// test record closed the connection: a TLS 1.3 server tells a client
@@ -112,6 +114,7 @@ fn run(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
         let _ = signal::catch(number, caught, 0);
     }
@@ -126,9 +129,9 @@ fn run(args: &mut Args) -> Result<i32, Fail> {
                 "logforward: no destinations in {}; waiting for service reload",
                 settings::FILE
             );
-            wait_for_signal();
+            wait_for_signal(&wake);
         } else {
-            serve(&destinations, &places);
+            serve(&destinations, &places, &wake);
         }
     }
     Ok(0)
@@ -152,9 +155,11 @@ fn read_destinations() -> Vec<Destination> {
     destinations
 }
 
-fn wait_for_signal() {
+/// Waits until SIGTERM or SIGHUP has come, for as long as that takes: a
+/// service with no destinations does nothing at all meanwhile.
+fn wait_for_signal(wake: &Wake) {
     while !STOP.is_set() && !RELOAD.is_set() {
-        thread::sleep(WATCH);
+        wake.wait(None);
     }
 }
 
@@ -162,7 +167,7 @@ fn wait_for_signal() {
 /// them save their positions and end. After SIGTERM it waits for them
 /// [`STOP_WAIT`] at most: a thread that is in the middle of connecting
 /// to a server that does not answer has nothing to save.
-fn serve(destinations: &[Destination], places: &Places) {
+fn serve(destinations: &[Destination], places: &Places, wake: &Wake) {
     let stop = Arc::new(AtomicBool::new(false));
     let (ended, ends) = mpsc::channel();
     let mut running = 0;
@@ -183,7 +188,7 @@ fn serve(destinations: &[Destination], places: &Places) {
             ),
         }
     }
-    wait_for_signal();
+    wait_for_signal(wake);
     stop.store(true, Ordering::Relaxed);
     let mut give_up = None;
     while running > 0 {

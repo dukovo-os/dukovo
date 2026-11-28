@@ -47,6 +47,7 @@ use sysapi::signal::{self, Caught};
 use crate::args::{Arg, Args};
 use crate::logtrim::{Limits, Policy, Trimmed};
 use crate::util::{self, Fail, fail};
+use crate::wake::{Poke, Wake};
 use crate::{df, dmesg, logtrim, proc, sys};
 
 /// Where the log is kept.
@@ -498,6 +499,12 @@ impl Writer {
         }
     }
 
+    /// How long until [`Writer::sync_due`] has something to flush; None
+    /// when all that was written is on the disk.
+    fn sync_wait(&self) -> Option<Duration> {
+        self.dirty.map(|since| SYNC_AFTER.saturating_sub(since.elapsed()))
+    }
+
     /// Removes the day files `policy` has no room for, or only says which
     /// if `dry_run`, never the ones being written. A removal is a security
     /// event, saying `why`.
@@ -589,6 +596,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     // A reader that goes away must not end logd: the write to it fails
     // instead.
     let _ = signal::ignore(libc::SIGPIPE);
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
+    let poke = wake.poke().map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
         let _ = signal::catch(number, caught, 0);
     }
@@ -615,7 +624,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let shared = Arc::new(Shared { written: Mutex::new(0), changed: Condvar::new() });
     let (trims, asked) = mpsc::channel();
-    let answering = Answering { dir: dir.clone(), boot: boot.clone(), boot_ns, trims };
+    let answering = Answering { dir: dir.clone(), boot: boot.clone(), boot_ns, trims, poke };
     {
         let shared = shared.clone();
         let answering = Arc::new(answering);
@@ -671,7 +680,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             let _ = answer.send(writer.trim(&policy, dry_run, &why));
         }
         match kmsg.read(&mut buffer) {
-            Ok(0) => wait_readable(&kmsg, Duration::from_secs(1)),
+            Ok(0) => {
+                wait_for_work(&kmsg, &wake, writer.sync_wait());
+                writer.sync_due();
+            }
             Ok(n) => {
                 let Some(line) = dmesg::parse(&buffer[..n]) else { continue };
                 if line.seq < next {
@@ -731,7 +743,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             // how many.
             Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                wait_readable(&kmsg, Duration::from_secs(1));
+                wait_for_work(&kmsg, &wake, writer.sync_wait());
                 writer.sync_due();
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -740,9 +752,18 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
 }
 
-/// Waits up to `wait` for `file` to have something to read, or a signal.
-fn wait_readable(file: &File, wait: Duration) {
-    let _ = poll::poll(&mut [PollFd::new(file.as_fd(), libc::POLLIN)], Some(wait));
+/// Waits for the kernel's log `kmsg` to have a record, for `wake` (a
+/// signal, or a trim that was asked for), or for `time` to pass: none
+/// waits for as long as the others take, which is what a logd with all it
+/// wrote on the disk does.
+fn wait_for_work(kmsg: &File, wake: &Wake, time: Option<Duration>) {
+    let mut fds = [PollFd::new(kmsg.as_fd(), libc::POLLIN), PollFd::new(wake.fd(), libc::POLLIN)];
+    // A wait that failed is as one that ended: the writer looks at
+    // everything again.
+    let _ = poll::poll(&mut fds, time);
+    if fds[1].revents() != 0 {
+        wake.clear();
+    }
 }
 
 /// A request to logd, as log(1) sends it: a line of JSON.
@@ -823,6 +844,9 @@ struct Answering {
     boot_ns: u64,
     /// Where trims are asked of the writer, which makes them.
     trims: mpsc::Sender<TrimAsk>,
+    /// Wakes the writer, which waits for the kernel's log, to take an
+    /// ask.
+    poke: Poke,
 }
 
 /// Sends `error` as the answer.
@@ -1181,6 +1205,7 @@ fn trim(
     if answering.trims.send(ask).is_err() {
         return Err(Answer::Refused("logd is ending".into()));
     }
+    answering.poke.wake();
     let trimmed = answered
         .recv_timeout(Duration::from_secs(60))
         .map_err(|_| Answer::Refused("logd did not trim in time".into()))?;

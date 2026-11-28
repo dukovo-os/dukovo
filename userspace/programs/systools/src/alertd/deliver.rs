@@ -190,6 +190,32 @@ impl Outbox {
         due
     }
 
+    /// When [`Outbox::due`] next has something to do, if the outbox stays
+    /// as it is: when the oldest message of a channel is due, or when a
+    /// message is too old to keep. None when nothing waits but what is
+    /// being sent, whose outcome changes the outbox.
+    pub fn next_look(&self) -> Option<u64> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut next: Option<u64> = None;
+        for message in &self.messages {
+            let oldest = !seen.contains(&message.channel.as_str());
+            if oldest {
+                seen.push(&message.channel);
+            }
+            if message.sending {
+                continue;
+            }
+            let mut at = message.created.saturating_add(GIVE_UP);
+            // Only a channel's oldest message goes, as in `due`, and
+            // nothing behind one that is being sent.
+            if oldest {
+                at = at.min(message.next);
+            }
+            next = Some(next.map_or(at, |next| next.min(at)));
+        }
+        next
+    }
+
     /// Takes the outcome of sending message `id`: it is gone when it was
     /// sent, tried again later when it was not, and dropped when it is
     /// too old. Lines for the log.
@@ -508,6 +534,63 @@ mod tests {
         assert_eq!(outbox.due(129).send, []);
         let message = only(outbox.due(130));
         assert_eq!((message.channel.as_str(), message.changes.len()), ("a", 1));
+    }
+
+    #[test]
+    fn an_empty_outbox_has_no_next_look() {
+        assert_eq!(Outbox::default().next_look(), None);
+    }
+
+    #[test]
+    fn the_next_look_is_when_the_message_is_due() {
+        let mut outbox = Outbox::default();
+        outbox.add(&[open("a")], &raised("k", 100), 100);
+        assert_eq!(outbox.next_look(), Some(130));
+    }
+
+    #[test]
+    fn a_message_being_sent_asks_for_no_look_and_one_behind_it_only_for_its_age() {
+        let mut outbox = Outbox::default();
+        let channels = [open("a")];
+        outbox.add(&channels, &raised("one", 100), 100);
+        let first = only(outbox.due(130));
+        assert_eq!(outbox.next_look(), None);
+        outbox.add(&channels, &raised("two", 131), 131);
+        // The second is not due at 161 while the first is being sent.
+        assert_eq!(outbox.next_look(), Some(131 + GIVE_UP));
+        outbox.finish(&first.id, Ok(()), 140);
+        assert_eq!(outbox.next_look(), Some(161));
+    }
+
+    #[test]
+    fn the_next_look_after_a_failure_is_the_retry() {
+        let mut outbox = Outbox::default();
+        outbox.add(&[open("a")], &raised("k", 100), 100);
+        let message = only(outbox.due(130));
+        outbox.finish(&message.id, Err("down".into()), 131);
+        assert_eq!(outbox.next_look(), Some(131 + RETRY[0]));
+    }
+
+    #[test]
+    fn the_next_look_is_never_at_a_time_due_has_dealt_with() {
+        let mut outbox = Outbox::default();
+        let channels = [open("a"), open("b")];
+        let mut sending: Vec<Message> = Vec::new();
+        for now in 100..100 + GIVE_UP + 4000 {
+            if now % 997 == 0 && now < 3000 {
+                outbox.add(&channels, &raised("k", now), now);
+            }
+            // A message fails a little after it went, every time.
+            for message in sending.extract_if(.., |message| message.next + 7 <= now) {
+                outbox.finish(&message.id, Err("down".into()), now);
+            }
+            sending.extend(outbox.due(now).send);
+            if let Some(at) = outbox.next_look() {
+                assert!(at > now, "a look at {at} asked for at {now}");
+            }
+        }
+        assert_eq!(outbox.waiting(), 0);
+        assert_eq!(outbox.next_look(), None);
     }
 
     #[test]

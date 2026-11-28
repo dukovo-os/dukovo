@@ -37,6 +37,24 @@ _/kernel/version_
 _/kernel/cmdline_
 	The kernel command line the boot loader gave (*dukovo-boot*(7)).
 
+_/kernel/device_changes_
+	How many times the devices the kernel shows have changed since it
+	started (ADR 0821): a file of _/devices_ that came or went, such as
+	a disk, a partition or a terminal; a medium that went into a drive
+	or came out, and a drive's eject button; a USB device plugged in or
+	unplugged, or what the files here say of one; a sound output that
+	came or went; and a filesystem mounted or unmounted. A service
+	waits on it in place of looking at its devices again and again:
+	*poll*(2) finds the file readable while the count is not the one
+	this open of it read last. So a program reads the count, looks at
+	what it cares for, and polls; a change made at any time after the
+	read ends the poll, and the count says that something changed, not
+	what. A read gives the count as a line, and nothing, as at the end
+	of a file, while the count is still the one it gave. The file
+	cannot be written or sought in. *volumed*(8), *audiod*(8) and
+	*brailled*(8) wait on it. Radix's own: Linux tells udev of each
+	change in a message.
+
 _/kernel/boot/times_
 	How long starting took before Spark (ADR 0474), in nanoseconds, a line
 	each, where it is known: *firmware_ns* and *loader_ns*, from the
@@ -79,7 +97,8 @@ _/kernel/block/_*name*_/removable_
 _/kernel/block/_*name*_/media_changes_
 	For a drive whose medium comes and goes: how many times a medium
 	went in or came out since the drive was found. *volumed*(8) mounts
-	and unmounts when it moves. Radix's own: Linux tells udev instead.
+	and unmounts when it moves, and _/kernel/device_changes_ moves with
+	it. Radix's own: Linux tells udev instead.
 
 _/kernel/block/_*name*_/disc_
 	For a CD, DVD or Blu-ray drive (ADR 0431): what is in it. *none*

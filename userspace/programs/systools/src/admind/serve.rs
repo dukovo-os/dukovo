@@ -51,6 +51,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use sysapi::signal::{self, Caught};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
@@ -68,6 +69,7 @@ use super::trials;
 use crate::admin_settings::{Reach, Settings};
 use crate::logd;
 use crate::util::{self, Fail, fail};
+use crate::wake::Wake;
 
 /// How long a connection has for its TLS handshake and the head of its
 /// first request together. Browsers open connections ahead of need and
@@ -99,8 +101,9 @@ const STREAMS_MAX: u32 = 64;
 /// How often the server looks after itself.
 const UPKEEP_EVERY: Duration = Duration::from_secs(30);
 
-/// How often it looks at the signals that came.
-const SIGNALS_EVERY: Duration = Duration::from_millis(500);
+/// How often it looks at the terminals while one has an administrator's
+/// pane or a socket, whose rules are timed in seconds.
+const TERMINALS_EVERY: Duration = Duration::from_millis(500);
 
 /// The file consoled shows at its sign-in prompt: where to open the console.
 /// `admin fingerprint` reads it too.
@@ -112,11 +115,36 @@ static STOP: Caught = Caught::new();
 static RELOAD: Caught = Caught::new();
 
 /// Has the signals admind answers set the flags above, and a browser that
-/// goes away not end it: the write to it fails instead.
-fn install_signals() {
+/// goes away not end it: the write to it fails instead. The signals wake
+/// through what it gives, which [`tell_server`] waits on.
+///
+/// # Errors
+///
+/// When the process may hold no more descriptors.
+fn install_signals() -> io::Result<Wake> {
     let _ = signal::ignore(libc::SIGPIPE);
+    let wake = Wake::on_each(&[&STOP, &RELOAD])?;
     let _ = signal::catch(libc::SIGTERM, &STOP, 0);
     let _ = signal::catch(libc::SIGHUP, &RELOAD, 0);
+    Ok(wake)
+}
+
+/// Notifies `server` when a signal has set a flag, so that the server
+/// waits for a signal and does not look for one again and again: a
+/// thread waits where a signal's handler can wake it, `signals`, and
+/// tells the runtime, which a handler cannot.
+///
+/// # Errors
+///
+/// When the process may have no more threads.
+fn tell_server(signals: Wake, server: Arc<Notify>) -> io::Result<()> {
+    std::thread::Builder::new().name("signals".into()).spawn(move || {
+        loop {
+            signals.wait(None);
+            server.notify_one();
+        }
+    })?;
+    Ok(())
 }
 
 /// The certificate that `admin.toml` names.
@@ -756,8 +784,13 @@ fn start_line(address: &str, fingerprint: &str, kind: Reach) -> String {
     )
 }
 
-/// Serves until SIGTERM.
-async fn serve(shared: Rc<Shared>) -> Result<(), String> {
+/// Serves until SIGTERM; `woken` is notified when a signal came
+/// ([`tell_server`]), and when the terminals come to have a rule timed
+/// in seconds ([`Terminals::server`]). With no such terminal, it wakes
+/// for a signal and for its upkeep alone.
+///
+/// [`Terminals::server`]: super::terminal::Terminals::server
+async fn serve(shared: Rc<Shared>, woken: Arc<Notify>) -> Result<(), String> {
     let sockets = listen(shared.port)?;
     let mut upkeep = Upkeep::default();
     // The files as they are now are what later changes are compared with;
@@ -774,15 +807,20 @@ async fn serve(shared: Rc<Shared>) -> Result<(), String> {
         tokio::task::spawn_local(accepting(Rc::clone(&shared), socket));
     }
     mcp::start(&shared);
-    let mut last = Instant::now();
+    let mut upkeep_at = Instant::now() + UPKEEP_EVERY;
     while !STOP.is_set() {
-        tokio::time::sleep(SIGNALS_EVERY).await;
+        let quick = shared.terminals.borrow().timed_in_seconds();
+        let until = if quick { upkeep_at.min(Instant::now() + TERMINALS_EVERY) } else { upkeep_at };
+        // A signal, or a terminal, that came before the wait left its
+        // notice, so the wait ends at once; whatever ended it, the same
+        // is looked at.
+        let _ = tokio::time::timeout_at(until, woken.notified()).await;
         if RELOAD.take() {
             upkeep.reload(&shared);
         }
         shared.look_at_terminals();
-        if last.elapsed() >= UPKEEP_EVERY {
-            last = Instant::now();
+        if Instant::now() >= upkeep_at {
+            upkeep_at = Instant::now() + UPKEEP_EVERY;
             upkeep.tick(&shared);
             upkeep.hand_edits(&shared);
         }
@@ -806,7 +844,7 @@ async fn serve(shared: Rc<Shared>) -> Result<(), String> {
 /// If `admin.toml` or the certificate does not read, or admind cannot
 /// listen.
 pub fn run() -> Result<i32, Fail> {
-    install_signals();
+    let signals = install_signals().map_err(|err| util::failed(&"a pipe", err))?;
     let settings = Settings::read().map_err(fail)?;
     let certificate = certificate_named(&settings.console.certificate).map_err(fail)?;
     let mut said = Vec::new();
@@ -828,7 +866,9 @@ pub fn run() -> Result<i32, Fail> {
         .build()
         .map_err(|err| util::failed(&"the runtime", err))?;
     let local = tokio::task::LocalSet::new();
-    local.block_on(&runtime, serve(shared)).map_err(fail)?;
+    let woken = shared.terminals.borrow().server();
+    tell_server(signals, Arc::clone(&woken)).map_err(|err| util::failed(&"a thread", err))?;
+    local.block_on(&runtime, serve(shared, woken)).map_err(fail)?;
     Ok(0)
 }
 

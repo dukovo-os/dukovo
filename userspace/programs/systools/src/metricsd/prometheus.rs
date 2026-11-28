@@ -34,6 +34,7 @@ use super::settings::Network;
 use crate::alerts::protocol::{Active, End, Refusal, Request, Severity};
 use crate::deadline::Deadline;
 use crate::util;
+use crate::wake::{Poke, Wake};
 use sysapi::poll::{self, PollFd};
 
 /// The longest a request's head may be, and how long it has to arrive.
@@ -43,10 +44,6 @@ pub const HEAD_TIME: Duration = Duration::from_secs(5);
 const ANSWER_TIME: Duration = Duration::from_secs(5);
 /// How often an address that could not be bound is tried again.
 pub const BIND_EVERY: Duration = Duration::from_secs(10);
-/// How long the thread waits for a connection before it looks at
-/// whether it is to stop.
-const WATCH: Duration = Duration::from_millis(500);
-
 /// The type of the answer.
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
@@ -75,7 +72,8 @@ impl Config {
 /// The thread that answers, which runs until it is stopped.
 pub struct Endpoint {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    /// The thread, and what wakes it from its wait for a connection.
+    thread: Option<(JoinHandle<()>, Poke)>,
 }
 
 impl Endpoint {
@@ -84,9 +82,14 @@ impl Endpoint {
     pub fn start(config: Config, scrape: Scrape) -> Endpoint {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let thread = thread::Builder::new()
-            .name("prometheus".into())
-            .spawn(move || serve(&config, &scrape, &flag))
+        let thread = Wake::new()
+            .and_then(|wake| Ok((wake.poke()?, wake)))
+            .and_then(|(poke, wake)| {
+                let thread = thread::Builder::new()
+                    .name("prometheus".into())
+                    .spawn(move || serve(&config, &scrape, &flag, &wake))?;
+                Ok((thread, poke))
+            })
             .map_err(|error| {
                 eprintln!(
                     "<3>metricsd: cannot start the Prometheus endpoint's thread: {}",
@@ -101,7 +104,8 @@ impl Endpoint {
     /// may then bind.
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
+        if let Some((thread, poke)) = self.thread.take() {
+            poke.wake();
             // A thread that panicked has nothing left to say.
             let _ = thread.join();
         }
@@ -109,8 +113,8 @@ impl Endpoint {
 }
 
 /// The thread: binds the addresses, as they become possible, and answers
-/// on them until `stop`.
-fn serve(config: &Config, scrape: &Scrape, stop: &AtomicBool) {
+/// on them until `stop`, which `wake` tells it to look at.
+fn serve(config: &Config, scrape: &Scrape, stop: &AtomicBool, wake: &Wake) {
     let mut listeners: Vec<TcpListener> = Vec::new();
     let mut waiting: Vec<SocketAddr> = config.listen.clone();
     let mut tried: Option<Instant> = None;
@@ -120,7 +124,12 @@ fn serve(config: &Config, scrape: &Scrape, stop: &AtomicBool) {
             tried = Some(Instant::now());
             bind_waiting(&mut waiting, &mut listeners, &mut said);
         }
-        for listener in ready(&listeners) {
+        // With every address bound nothing is due: the wait is for a
+        // connection or the stop, however long either takes.
+        let bind_due = tried
+            .filter(|_| !waiting.is_empty())
+            .map(|at| config.bind_every.saturating_sub(at.elapsed()));
+        for listener in ready(&listeners, wake, bind_due) {
             // Another connection may have been taken since, and an
             // accept that failed is another's to try.
             if let Ok((stream, peer)) = listener.accept() {
@@ -167,21 +176,24 @@ fn bind_waiting(
     });
 }
 
-/// The listeners with a connection to accept, after waiting up to half a
-/// second for one; with no listener it only waits.
-fn ready(listeners: &[TcpListener]) -> Vec<&TcpListener> {
-    if listeners.is_empty() {
-        thread::sleep(WATCH);
+/// The listeners with a connection to accept, after waiting for one, for
+/// `wake` or for `time` to pass (none waits for as long as it takes).
+fn ready<'a>(
+    listeners: &'a [TcpListener],
+    wake: &Wake,
+    time: Option<Duration>,
+) -> Vec<&'a TcpListener> {
+    let mut fds = vec![PollFd::new(wake.fd(), libc::POLLIN)];
+    fds.extend(listeners.iter().map(|listener| PollFd::new(listener.as_fd(), libc::POLLIN)));
+    if !poll::poll(&mut fds, time).is_ok_and(|found| found > 0) {
         return Vec::new();
     }
-    let mut fds: Vec<PollFd> =
-        listeners.iter().map(|listener| PollFd::new(listener.as_fd(), libc::POLLIN)).collect();
-    if !poll::poll(&mut fds, Some(WATCH)).is_ok_and(|found| found > 0) {
-        return Vec::new();
+    if fds[0].revents() != 0 {
+        wake.clear();
     }
     listeners
         .iter()
-        .zip(&fds)
+        .zip(&fds[1..])
         .filter(|(_, fd)| fd.revents() & libc::POLLIN != 0)
         .map(|(l, _)| l)
         .collect()

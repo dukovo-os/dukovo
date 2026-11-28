@@ -87,10 +87,17 @@ fn card_reader(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[&format!("{RELEASE} {VERSION} (tty1)"), "# "])?;
     reader_says(vm, "0", 0)?;
 
+    // The kernel's count of its devices' changes, which volumed waits on
+    // (ADR 0821): a card that goes in moves it.
+    vm.type_text("before=$(cat /kernel/device_changes)\n")?;
     let card = vm.dir().join("card-reader-card.img");
     make_card(&card)?;
     put_in(vm, &card)?;
     reader_says(vm, "65536", 1)?;
+    vm.type_text(
+        "clear; [ \"$(cat /kernel/device_changes)\" -gt \"$before\" ] && echo \"the count moved $((6 * 7))\"\n",
+    )?;
+    vm.expect_screen(&["the count moved 42"])?;
     vm.type_text(&format!(
         "clear; echo '{TEXT}' > /volumes/{LABEL}/card.txt; sync; echo \"status $(( $? + 100 ))\"\n"
     ))?;

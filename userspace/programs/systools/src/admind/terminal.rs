@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -323,6 +324,9 @@ pub struct Terminals {
     /// The administrators' panes that ended in the last [`ROOTED_KEPT`]
     /// seconds, oldest first.
     rooted: VecDeque<Rooted>,
+    /// What the server waits on between its looks at the terminals
+    /// ([`Terminals::server`]).
+    server: Arc<Notify>,
 }
 
 /// The failure for a terminal or pane that is not there, or not the
@@ -404,17 +408,21 @@ impl Terminals {
 
     /// Keeps `terminal`, with its first pane `pane`.
     pub fn add_terminal(&mut self, mut terminal: Terminal, pane: Pane) {
+        let timed = self.timed_in_seconds();
         terminal.panes = vec![pane.id];
         self.terminals.insert(terminal.id, terminal);
         self.panes.insert(pane.id, pane);
+        self.tell_server_if_newly_timed(timed);
     }
 
     /// Adds `pane` to its terminal, which is there.
     pub fn add_pane(&mut self, pane: Pane) {
+        let timed = self.timed_in_seconds();
         if let Some(terminal) = self.terminals.get_mut(&pane.terminal) {
             terminal.panes.push(pane.id);
             self.panes.insert(pane.id, pane);
         }
+        self.tell_server_if_newly_timed(timed);
     }
 
     /// Gives pane `id` the tasks that read and write its master.
@@ -534,7 +542,9 @@ impl Terminals {
             wake: Rc::new(Notify::new()),
             stop: Rc::new(Notify::new()),
         };
+        let timed = self.timed_in_seconds();
         self.sockets.insert(self.next_socket, socket);
+        self.tell_server_if_newly_timed(timed);
         Ok(self.next_socket)
     }
 
@@ -985,11 +995,37 @@ impl Terminals {
         }
     }
 
-    /// What is looked at every second: the administrators' panes whose
-    /// session is not unlocked now, as `unlocked` says, end; a socket that
-    /// has been past [`PAUSE_AT`] of a pane for [`SLOW_FOR`] no longer
-    /// shows it; and a terminal no page shows, not opened for its days,
-    /// ends.
+    /// Whether [`Terminals::tick`] has a rule that is timed in seconds to
+    /// keep: an administrator's pane, which ends when its session locks,
+    /// or a socket, which stops showing a pane it is too slow for. A
+    /// terminal that only waits out its days is looked at with the
+    /// server's upkeep.
+    pub fn timed_in_seconds(&self) -> bool {
+        !self.sockets.is_empty() || self.panes.values().any(|pane| pane.admin.is_some())
+    }
+
+    /// What the server waits on between its looks at the terminals. It is
+    /// notified when a pane or a socket comes that gives them their first
+    /// rule timed in seconds: the server, which may be waiting half a
+    /// minute for its upkeep, looks twice a second from then on.
+    pub fn server(&self) -> Arc<Notify> {
+        Arc::clone(&self.server)
+    }
+
+    /// Notifies the server if the terminals have a rule timed in seconds
+    /// now and had none before, as `timed` says.
+    fn tell_server_if_newly_timed(&self, timed: bool) {
+        if !timed && self.timed_in_seconds() {
+            self.server.notify_one();
+        }
+    }
+
+    /// What is looked at every moment the server wakes, which is twice a
+    /// second while [`Terminals::timed_in_seconds`]: the administrators'
+    /// panes whose session is not unlocked now, as `unlocked` says, end; a
+    /// socket that has been past [`PAUSE_AT`] of a pane for [`SLOW_FOR`]
+    /// no longer shows it; and a terminal no page shows, not opened for
+    /// its days, ends.
     pub fn tick(&mut self, now: (Instant, i64), unlocked: impl Fn(&str) -> bool) {
         let locked: Vec<String> = self
             .panes

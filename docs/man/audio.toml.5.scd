@@ -44,6 +44,10 @@ muted = false
 A value that cannot be read is the default. Comments and other keys are
 kept when audio or audiod change the file.
 
+audio applies what it changes at once. A file changed by hand is applied
+by *service audiod reload*, and at the latest when an output next comes
+or goes.
+
 # SEE ALSO
 
 *audio*(1), *audiod*(8)
