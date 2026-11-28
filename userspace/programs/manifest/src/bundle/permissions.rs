@@ -3,10 +3,12 @@
 
 //! The permission list (ADR 0221): every permission a bundle may ask for,
 //! the words the system shows for it, which an app cannot reword, how it
-//! is asked for, and what it takes. Manifest version 1 defines those that
-//! arrive before Dukovo 1.0; the rest are reserved, so that no bundle uses
-//! the name for something else, and are defined in the manifest version
-//! of the release that brings them.
+//! is asked for, and what it takes. The list defines those this Dukovo
+//! gives; the rest are reserved, so that no bundle uses the name for
+//! something else, each until the release that brings it. That release
+//! defines it here, in the manifest version there is then: a permission
+//! is a name, which a system that lacks it refuses by that name, and no
+//! change to the manifest's shape (ADR 0842).
 
 /// How a permission is given (the security design's five tiers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +67,7 @@ pub struct Permission {
     /// What it takes besides `need` and `why`.
     pub takes: Takes,
     /// The Dukovo release that defines it, for a reserved one; none for
-    /// one manifest version 1 defines.
+    /// one this Dukovo defines.
     pub reserved_until: Option<&'static str>,
 }
 
@@ -116,6 +118,8 @@ pub const LIST: &[Permission] = &[
     defined("devices.serial", "Use a serial port or USB serial device", FirstUse, Nothing),
     defined("start-at-login", "Start when you sign in", AtInstall, Nothing),
     defined("notifications", "Show notifications", Always, Nothing),
+    defined("display", "Show windows", AtInstall, Nothing),
+    defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),
     defined(
         "runs-with-your-access",
@@ -144,7 +148,6 @@ pub const LIST: &[Permission] = &[
     reserved("devices.scanner", "Use a scanner directly", FirstUse, "1.7.1"),
     reserved("devices.gpu-compute", "Compute on the GPU or NPU without a window", AtInstall, "1.6"),
     reserved("devices.hardware", "Drive hardware directly, as a driver", Admin, "1.8"),
-    reserved("display", "Show windows", AtInstall, "1.1"),
     reserved("screen.capture", "Record or share the screen", FirstUse, "1.5.2"),
     reserved("input.control", "Control other apps' input", Warning, "1.5"),
     reserved(
@@ -153,8 +156,7 @@ pub const LIST: &[Permission] = &[
         FirstUse,
         "1.5",
     ),
-    reserved("clipboard.read", "Read the clipboard while not in front", FirstUse, "1.1"),
-    reserved("background", "Keep running when its windows are closed", AtInstall, "1.1"),
+    reserved("background", "Keep running when its windows are closed", AtInstall, "1.6"),
     reserved("location", "Know where the computer is", FirstUse, "1.6"),
     reserved("contacts", "Use your contacts", FirstUse, "1.5.6"),
     reserved("calendar", "Use your calendars", FirstUse, "1.5.6"),

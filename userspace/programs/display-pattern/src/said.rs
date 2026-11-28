@@ -15,7 +15,7 @@
 //! display-test: fill virtio0/0 1024x768 colour 12161e
 //! display-test: patch virtio0/0 200x100 at 300,200 seed 4
 //! display-test: pointer firmware0/0 32x32 at 196,144 seed 5
-//! window-test: frame virtio0/0 320x240 at 352,279 normal active hot none title A window
+//! window-test: frame virtio0/0 320x240 at 352,279 normal active ordinary hot none title A window
 //! display-test: dark virtio0/1
 //! display-test: step shown.
 //! display-test: passed
@@ -157,6 +157,8 @@ pub enum Said {
         maximized: bool,
         /// Whether it is the window the person works in.
         active: bool,
+        /// Whether its frame is an elevated program's.
+        elevated: bool,
         /// The button the pointer is on.
         hot: Option<FrameButton>,
         /// The window's title.
@@ -208,10 +210,11 @@ impl Said {
             }
             Said::Patch { screen, rect, seed } => placed("patch", screen, rect, seed),
             Said::Pointer { screen, rect, seed } => placed("pointer", screen, rect, seed),
-            Said::Frame { screen, rect, maximized, active, hot, title } => {
+            Said::Frame { screen, rect, maximized, active, elevated, hot, title } => {
                 let Rect { x, y, width, height } = rect;
                 let shape = if *maximized { "maximized" } else { "normal" };
                 let active = if *active { "active" } else { "inactive" };
+                let kind = if *elevated { "elevated" } else { "ordinary" };
                 let word = |button: &FrameButton| {
                     FrameButton::WORDS
                         .iter()
@@ -220,7 +223,8 @@ impl Said {
                 };
                 let hot = hot.as_ref().and_then(word).unwrap_or("none");
                 format!(
-                    "frame {screen} {width}x{height} at {x},{y} {shape} {active} hot {hot} title {title}"
+                    "frame {screen} {width}x{height} at {x},{y} {shape} {active} {kind} hot {hot} \
+                     title {title}"
                 )
             }
             Said::Dark { screen } => format!("dark {screen}"),
@@ -272,10 +276,10 @@ impl Said {
                 })
             }
             "frame"
-                if words.len() >= 10
+                if words.len() >= 11
                     && words[3] == "at"
-                    && words[7] == "hot"
-                    && words[9] == "title" =>
+                    && words[8] == "hot"
+                    && words[10] == "title" =>
             {
                 let ((width, height), (x, y)) = (pair(words[2], 'x')?, pair(words[4], ',')?);
                 let either = |word: &str, yes: &str, no: &str| match word {
@@ -283,7 +287,7 @@ impl Said {
                     word if word == no => Some(false),
                     _ => None,
                 };
-                let hot = match words[8] {
+                let hot = match words[9] {
                     "none" => None,
                     word => Some(FrameButton::WORDS.iter().find(|(_, other)| *other == word)?.0),
                 };
@@ -294,6 +298,7 @@ impl Said {
                     rect: Rect { x, y, width, height },
                     maximized: either(words[5], "maximized", "normal")?,
                     active: either(words[6], "active", "inactive")?,
+                    elevated: either(words[7], "elevated", "ordinary")?,
                     hot,
                     title: title.to_owned(),
                 })
@@ -329,6 +334,7 @@ mod tests {
                 rect,
                 maximized: false,
                 active: true,
+                elevated: false,
                 hot: None,
                 title: "A window  of two words".into(),
             },
@@ -337,6 +343,7 @@ mod tests {
                 rect,
                 maximized: true,
                 active: false,
+                elevated: true,
                 hot: Some(FrameButton::Close),
                 title: String::new(),
             },
@@ -367,12 +374,14 @@ mod tests {
             rect,
             maximized: false,
             active: true,
+            elevated: false,
             hot: Some(FrameButton::Maximize),
             title: "A window".into(),
         };
         assert_eq!(
             frame.said_by(WINDOW_START),
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot maximize title A window"
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot maximize \
+             title A window"
         );
         assert!(Said::Failed("why".into()).to_string().starts_with(&failure(START)));
         assert!(
@@ -389,10 +398,12 @@ mod tests {
             "display-test: shows virtio0/0 1024 by 768 seed 3",
             "display-test: patch virtio0/0 200x100 to 300,200 seed 4",
             "display-test: step shown",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal lively hot none title A",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot all title A",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none named A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal lively ordinary hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active root's hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot all title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none named A",
             "display-test: passed by",
             "display-test: ",
         ] {

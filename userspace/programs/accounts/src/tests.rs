@@ -346,6 +346,7 @@ fn requests_go_and_come_back() {
             ask: false,
             term: "linux".into(),
             directory: b"/users/alice".to_vec(),
+            display: b"/tmp/runtime-1000/wayland-0".to_vec(),
             language: vec!["LANG=C.UTF-8".into()],
             command: vec![b"dmesg".to_vec(), b"--".to_vec(), b"\xff".to_vec()],
         },
@@ -355,6 +356,7 @@ fn requests_go_and_come_back() {
             ask: false,
             term: String::new(),
             directory: b"/".to_vec(),
+            display: Vec::new(),
             language: Vec::new(),
             command: Vec::new(),
         },
@@ -364,6 +366,7 @@ fn requests_go_and_come_back() {
             ask: true,
             term: "linux".into(),
             directory: b"/".to_vec(),
+            display: Vec::new(),
             language: Vec::new(),
             command: Vec::new(),
         },
@@ -621,11 +624,15 @@ fn requests_go_and_come_back() {
         ask: true,
         term: "linux".into(),
         directory: b"/x".to_vec(),
+        display: b"/d/wayland-0".to_vec(),
         language: vec!["LANG=C".into()],
         command: vec![b"id".to_vec()],
     };
     // A password typed is sent whatever `ask` says.
-    assert_eq!(elevate.encode(), b"elevate\0shell\0password\0pw\0linux\0/x\0LANG=C\0--\0id\0");
+    assert_eq!(
+        elevate.encode(),
+        b"elevate\0shell\0password\0pw\0linux\0/x\0/d/wayland-0\0LANG=C\0--\0id\0"
+    );
     assert_eq!(Request::Unlock { password: None, ask: true }.encode(), b"unlock\0ask\0\0");
     assert_eq!(Request::Disable { name: "bob".into() }.encode(), b"disable\0bob\0");
     assert_eq!(Request::StepsOf { name: "bob".into() }.encode(), b"steps-of\0bob\0");
@@ -812,12 +819,12 @@ fn requests_go_and_come_back() {
         // A command, with nothing to run; no `--`; an unknown kind of
         // password; a password with `none`; a language setting that is
         // not one.
-        b"elevate\0command\0none\0\0linux\0/\0--\0",
-        b"elevate\0command\0none\0\0linux\0/\0id\0",
-        b"elevate\0command\0maybe\0\0linux\0/\0--\0id\0",
-        b"elevate\0command\0none\0x\0linux\0/\0--\0id\0",
-        b"elevate\0command\0none\0\0linux\0/\0LANG\0--\0id\0",
-        b"elevate\0root\0none\0\0linux\0/\0--\0id\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0--\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0id\0",
+        b"elevate\0command\0maybe\0\0linux\0/\0\0--\0id\0",
+        b"elevate\0command\0none\0x\0linux\0/\0\0--\0id\0",
+        b"elevate\0command\0none\0\0linux\0/\0\0LANG\0--\0id\0",
+        b"elevate\0root\0none\0\0linux\0/\0\0--\0id\0",
         b"unlock\0none\0",
         b"unlock\0ask\0x\0",
         b"forget\0now\0",
@@ -1038,6 +1045,7 @@ fn debug_leaves_out_passwords() {
         ask: false,
         term: "linux".into(),
         directory: b"/".to_vec(),
+        display: Vec::new(),
         language: Vec::new(),
         command: vec![b"id".to_vec()],
     };

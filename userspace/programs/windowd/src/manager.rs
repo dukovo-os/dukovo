@@ -44,7 +44,7 @@ use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
 use crate::titlebar::TitleBar;
 use crate::windows::zones::{self, Fills, Then, Zone};
-use crate::windows::{Desk, Framed, Restore, Split, Under};
+use crate::windows::{Desk, Framed, Restore, Split, Under, elevated};
 
 /// How far the pointer moves with a button held on a title bar before
 /// the window follows it, and how far apart the two presses of a double
@@ -676,9 +676,9 @@ impl Manager {
         let Some(framed) = shell.windows.framed(&window) else { return };
         let fills = framed.fills();
         // An application of no name has no entry in the settings to
-        // change.
+        // change, and an elevated program's bar is never shared.
         let app = window.toplevel().map(app_of).filter(|app| !app.is_empty());
-        let shares = app.filter(|_| TitleBar::of(&window).asked());
+        let shares = app.filter(|_| TitleBar::of(&window).asked() && !elevated(&window));
         let full = shares.as_ref().map(|app| !shell.title_bars.lets(app));
         let mut items = Vec::new();
         let mut rows = Vec::new();

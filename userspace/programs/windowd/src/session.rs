@@ -11,8 +11,10 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
+use std::sync::Arc;
 use std::time::Duration;
 
 use display::abi::DisplayEvent;
@@ -21,6 +23,7 @@ use sysapi::signal::Caught;
 use sysapi::{process, time};
 
 use crate::borrowed::Borrowed;
+use crate::clients::{App, Who};
 use crate::desktop::Desktop;
 use crate::devices::Devices;
 use crate::keys::Chord;
@@ -56,6 +59,9 @@ struct Woke {
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
     programs: Vec<usize>,
+    /// The runners' and the apps' sockets that spoke, as places in
+    /// [`Apps::waited_on`](crate::apps::Apps::waited_on).
+    apps: Vec<usize>,
 }
 
 /// A desktop that runs.
@@ -66,7 +72,7 @@ pub struct Session {
     pub devices: Devices,
     /// The loan of the screens.
     pub borrowed: Borrowed,
-    /// The socket the programs connect to.
+    /// The sockets the programs and the runners of apps connect to.
     pub listening: Listening,
     /// The command the desktop was started with, while it runs.
     pub command: Option<Child>,
@@ -164,6 +170,8 @@ impl Session {
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
         let devices = fds.len() - fixed;
         fds.extend(self.desktop.waited_on().map(|fd| PollFd::new(fd, heard)));
+        let programs = fds.len() - fixed - devices;
+        fds.extend(self.listening.apps.waited_on().map(|fd| PollFd::new(fd, heard)));
         match poll(&mut fds, until) {
             // A signal's byte is in the pipe, which the next wait finds.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(Woke::default()),
@@ -182,7 +190,8 @@ impl Session {
             inputd: spoke(&fds[3]),
             program_came: spoke(&fds[4]),
             devices: places(&fds[fixed..fixed + devices]),
-            programs: places(&fds[fixed + devices..]),
+            programs: places(&fds[fixed + devices..fixed + devices + programs]),
+            apps: places(&fds[fixed + devices + programs..]),
         })
     }
 
@@ -221,6 +230,7 @@ impl Session {
         if woke.program_came {
             self.take_in();
         }
+        self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);
         self.desktop.programs_wrote(woke.programs);
         Ok(None)
@@ -252,12 +262,31 @@ impl Session {
         }
     }
 
-    /// Takes in the programs that connected.
+    /// Takes in the programs that connected to the desktop's socket.
     fn take_in(&mut self) {
         while let Ok((stream, _)) = self.listening.listener.accept() {
-            if let Err(error) = self.desktop.take_in(stream) {
-                eprintln!("desktop: a program that connected was not taken in: {error}");
-            }
+            self.take_in_from(stream, None);
+        }
+    }
+
+    /// Hears the runners and the apps' sockets that spoke, and takes in
+    /// the programs that came through an app's socket.
+    fn hear_apps(&mut self, spoke: Vec<usize>) {
+        // A runner is a program that could show windows itself.
+        let user = process::euid();
+        let may_bring = |runner: &UnixStream| Who::connected(runner, user, None).is_ok();
+        for (stream, app) in self.listening.apps.hear(spoke, may_bring) {
+            self.take_in_from(stream, Some(app));
+        }
+    }
+
+    /// Takes in the program at the other end of `stream`, which came
+    /// through the socket of `app` if that is one.
+    fn take_in_from(&mut self, stream: UnixStream, app: Option<Arc<App>>) {
+        let taken = Who::connected(&stream, process::euid(), app)
+            .and_then(|who| self.desktop.take_in(stream, who));
+        if let Err(error) = taken {
+            eprintln!("desktop: a program that connected was not taken in: {error}");
         }
     }
 

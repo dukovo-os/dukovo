@@ -18,8 +18,9 @@ const FULL: (u32, u32) = (600, 400);
 const SHARED: (u32, u32) = (600, 436);
 
 /// What a program is told of a shared bar in the Basic look.
-const SHARED_BAR: BarSaid = BarSaid { mode: Mode::Shared, height: 36, left: 30, right: 226 };
-const FULL_BAR: BarSaid = BarSaid { mode: Mode::Full, ..SHARED_BAR };
+pub(super) const SHARED_BAR: BarSaid =
+    BarSaid { mode: Mode::Shared, height: 36, left: 30, right: 226 };
+pub(super) const FULL_BAR: BarSaid = BarSaid { mode: Mode::Full, ..SHARED_BAR };
 
 /// The part of the bar the test program asks for, from its window's
 /// corner.
@@ -80,7 +81,7 @@ impl World {
 
     /// Chooses the line for the full bar in the menu of the window in
     /// front, by the keys.
-    fn choose_full_bar(&mut self) {
+    pub(super) fn choose_full_bar(&mut self) {
         self.chord(KEY_LEFTALT, KEY_SPACE);
         // Up from no line is the last, Close; the one above it is the
         // bar's.

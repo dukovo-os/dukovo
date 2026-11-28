@@ -53,6 +53,7 @@ use desks::Row;
 use resize::Resize;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
+use crate::clients;
 use crate::places::Place;
 use crate::screens::layout;
 
@@ -272,6 +273,8 @@ pub struct Framed {
     desk: usize,
     /// The window's title, as its program last gave it.
     title: String,
+    /// Whether its program is elevated: its frame says so (ADR 0843).
+    elevated: bool,
     /// Where a maximized window goes when it is restored.
     restore: Restore,
     /// The area a window that was asked to be maximized or snapped
@@ -446,7 +449,8 @@ impl Framed {
         hot: Option<Button>,
         pressed: Option<Button>,
     ) -> bool {
-        let look = Look { title: &self.title, active, hot, pressed };
+        let elevated = self.elevated;
+        let look = Look { title: &self.title, active, elevated, hot, pressed };
         let before = self.shown.as_ref();
         let framed =
             before.is_some_and(|shown| shown.layout == self.layout && shown.active == active);
@@ -1237,6 +1241,7 @@ impl Windows {
             screen: on.clone(),
             desk,
             title,
+            elevated: elevated(&window),
             restore: Restore::default(),
             fills: screen,
             zone: None,
@@ -1722,6 +1727,13 @@ impl Windows {
         }
         changed
     }
+}
+
+/// Whether the program of `window` is elevated: root's, in a desktop
+/// that is not root's.
+pub fn elevated(window: &Window) -> bool {
+    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
+    kind.is_some_and(|kind| kind.elevated())
 }
 
 /// The title the program of `window` gave it, or none.

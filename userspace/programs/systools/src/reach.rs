@@ -382,8 +382,9 @@ struct Attached {
 /// What a sandboxed program given `given` has attached for the person
 /// whose home is `home`, besides what every app has ([`run::ALWAYS`]):
 /// as the runner's `build_and_start` attaches it, which this follows
-/// place for place. Its keyring's folder is left out: it holds a socket
-/// the runner serves, and none of the person's files.
+/// place for place. Its keyring's folder and its way to the desktop are
+/// left out: each holds a socket of the runner's, and none of the
+/// person's files.
 fn attached(given: &Given, home: &str, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
         path,

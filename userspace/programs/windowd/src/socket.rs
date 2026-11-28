@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Where programs find the desktop: its socket.
+//! Where programs find the desktop: its sockets.
 //!
 //! A program connects to the socket WAYLAND_DISPLAY names in the folder
 //! XDG_RUNTIME_DIR names. windowd listens at `wayland-0` there, or at
@@ -11,6 +11,10 @@
 //! `/tmp/runtime-N` for the person of number N, which windowd makes.
 //! Whoever can open the folder can draw windows and read the keys they
 //! get, so a folder that others can open is not used.
+//!
+//! Beside the desktop's socket lies the one the runners of bundles'
+//! programs bring their apps' sockets to (`crate::apps`): `wayland-0.apps`
+//! beside `wayland-0`.
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -18,14 +22,19 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
+use crate::apps::Apps;
+
 /// How many names are tried.
 const NAMES: u32 = 32;
 
-/// The socket, and what the programs' environment says to find it.
+/// The sockets, and what the programs' environment says to find the
+/// desktop's.
 #[derive(Debug)]
 pub struct Listening {
-    /// The socket.
+    /// The desktop's socket.
     pub listener: UnixListener,
+    /// The runners' socket, and the apps' sockets they brought.
+    pub apps: Apps,
     /// XDG_RUNTIME_DIR.
     pub folder: PathBuf,
     /// WAYLAND_DISPLAY.
@@ -76,9 +85,27 @@ fn listen_in(folder: &Path) -> io::Result<(UnixListener, String)> {
     Err(io::Error::new(io::ErrorKind::AddrInUse, "every name for a desktop's socket is taken"))
 }
 
+/// Where the runners' socket of the desktop that listens at `name` in
+/// `folder` lies.
+fn runners_path(folder: &Path, name: &str) -> PathBuf {
+    folder.join(format!("{name}{}", display::apps::SUFFIX))
+}
+
+/// Listens for runners beside the desktop's socket `name` in `folder`.
+/// The name is this desktop's from the moment it listens there, so
+/// what lies at the runners' path was left by a desktop that ended.
+fn listen_for_runners(folder: &Path, name: &str) -> io::Result<UnixListener> {
+    let path = runners_path(folder, name);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => UnixListener::bind(&path),
+    }
+}
+
 impl Listening {
     /// Listens for the programs of the person of number `uid`, whose
-    /// environment names the folder `named`, if any.
+    /// environment names the folder `named`, if any, and for the
+    /// runners of their bundles' programs.
     ///
     /// # Errors
     ///
@@ -87,8 +114,17 @@ impl Listening {
     pub fn start(named: Option<PathBuf>, uid: u32) -> io::Result<Listening> {
         let folder = folder(named, uid)?;
         let (listener, name) = listen_in(&folder)?;
-        listener.set_nonblocking(true)?;
-        Ok(Listening { listener, folder, name })
+        let apps = listener
+            .set_nonblocking(true)
+            .and_then(|()| listen_for_runners(&folder, &name))
+            .and_then(Apps::new);
+        match apps {
+            Ok(apps) => Ok(Listening { listener, apps, folder, name }),
+            Err(error) => {
+                let _ = fs::remove_file(folder.join(&name));
+                Err(error)
+            }
+        }
     }
 }
 
@@ -96,6 +132,7 @@ impl Drop for Listening {
     fn drop(&mut self) {
         // A socket that stays is taken away by the next desktop.
         let _ = fs::remove_file(self.folder.join(&self.name));
+        let _ = fs::remove_file(runners_path(&self.folder, &self.name));
     }
 }
 
@@ -134,7 +171,7 @@ mod tests {
         let second = Listening::start(Some(scratch.0.clone()), uid()).unwrap();
         assert_eq!(second.name, "wayland-1");
         // A desktop that ended tidies up, and one that was killed left
-        // a socket nothing listens at.
+        // sockets nothing listens at.
         drop(first);
         assert!(!scratch.0.join("wayland-0").exists());
         drop(UnixListener::bind(scratch.0.join("wayland-0")).unwrap());
@@ -142,6 +179,23 @@ mod tests {
         let third = Listening::start(Some(scratch.0.clone()), uid()).unwrap();
         assert_eq!(third.name, "wayland-0");
         assert!(UnixStream::connect(scratch.0.join("wayland-0")).is_ok());
+    }
+
+    #[test]
+    fn each_desktop_listens_for_runners_beside_its_own_socket() {
+        let scratch = Scratch::new("runners");
+        let first = Listening::start(Some(scratch.0.clone()), uid()).unwrap();
+        let second = Listening::start(Some(scratch.0.clone()), uid()).unwrap();
+        assert!(UnixStream::connect(scratch.0.join("wayland-0.apps")).is_ok());
+        assert!(UnixStream::connect(scratch.0.join("wayland-1.apps")).is_ok());
+        drop((first, second));
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        // What a desktop that was killed left is taken over with its
+        // name.
+        drop(UnixListener::bind(scratch.0.join("wayland-0")).unwrap());
+        drop(UnixListener::bind(scratch.0.join("wayland-0.apps")).unwrap());
+        let _third = Listening::start(Some(scratch.0.clone()), uid()).unwrap();
+        assert!(UnixStream::connect(scratch.0.join("wayland-0.apps")).is_ok());
     }
 
     #[test]

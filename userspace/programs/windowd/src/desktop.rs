@@ -32,7 +32,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 
-use crate::clients::Clients;
+use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::keys::{self, Ask, Chord};
@@ -264,13 +264,13 @@ where
         self.screens.point(middle.to_f64());
     }
 
-    /// Takes the program in that connected as `stream`.
+    /// Takes the program `who` in, which connected as `stream`.
     ///
     /// # Errors
     ///
     /// As [`Clients::take_in`].
-    pub fn take_in(&mut self, stream: UnixStream) -> io::Result<()> {
-        self.clients.take_in(&self.display, stream)
+    pub fn take_in(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
+        self.clients.take_in(&self.display, stream, who)
     }
 
     /// What to wait on for each program, in an order that holds until

@@ -26,7 +26,9 @@ stays until its key ends it.
 The desktop is the window server, *windowd*(1), which says what a
 program in it is given and how its windows show. A program draws its
 windows as a Wayland client: it finds the desktop through the
-environment _command_ is started with (*ENVIRONMENT*).
+environment _command_ is started with (*ENVIRONMENT*). What a program
+may do there follows from who it is: the person's own, a bundle's in
+its sandbox, or root's (*APPS*, *ELEVATED WINDOWS*).
 
 desktop is typed at a console of the machine, by the person signed in
 there: *consoled*(8) lends the screens to a program of the console that
@@ -124,6 +126,90 @@ Each screen has a row of desktops of its own, of which one shows
 list of windows has the windows that show. The keys act on the screen
 the pointer is on (*KEYS*). A row has at most 16 desktops, and its
 last one does not close.
+
+# APPS
+
+The desktop has who a program is from the kernel, by the program's
+connection, and never from the program (ADR 0840):
+
+- A program of the person's own, as _command_ and what it starts, runs
+  with all the person can reach. It shows windows, and may watch the
+  clipboard (*CLIPBOARD*).
+- A bundle's program runs in its sandbox, which holds nothing of the
+  desktop (*bundle*(1)). If its bundle was given the permission
+  *display*, _Show windows_, which is given at install, and it is
+  started where the environment names a desktop, bundle gives it a way
+  to that desktop which is the bundle's alone (ADR 0841). The desktop
+  then knows its windows as that bundle's, whatever the program says of
+  itself: the bundle's choice of title bar and the places of its named
+  windows go by the bundle's ID. Without *display* the program runs and
+  finds no desktop.
+- A program run through *elevate*(8) is root's, and its windows are
+  kept apart (*ELEVATED WINDOWS*).
+
+A program of any other account is turned away.
+
+A bundle's command is started in the desktop as anywhere: by its name,
+or with *bundle run*. The programs of at most 64 runs have a way to a
+desktop at one time; a run past that goes on without windows, and
+bundle says why.
+
+# ELEVATED WINDOWS
+
+A command run through *elevate*(8) by a program in the desktop finds
+that desktop, and its windows show there. The program is root's, and
+the desktop keeps its windows apart from every other program's
+(ADR 0843):
+
+- An elevated window's frame is amber on every side, with a shield
+  where the icon is and the word *Administrator* before the title. The
+  frame is the desktop's to draw. An elevated window always has the
+  desktop's whole title bar, of which its program draws no part, and no
+  other program's window is given that frame.
+- What an elevated program copies is offered to elevated programs
+  alone (*CLIPBOARD*).
+- The desktop offers no program a way to send another program keys or
+  pointer events, to take the keyboard from it, or to read its
+  windows.
+
+In root's own desktop every program is root's, and none is marked.
+
+The desktop runs as the person (ADR 0713). A bundle's program cannot
+reach the desktop's process from its sandbox, so against a bundle the
+separation holds. A program that runs with the person's own access can
+do to the desktop's process what the person can: against such a
+program the separation is as strong as the desktop's interfaces, and
+no stronger. No password is typed into a window. elevate asks for one
+at the console the desktop was started at, which the desktop covers:
+*elevate -v*, typed there before the desktop is started, unlocks the
+console for the commands run in the desktop.
+
+# CLIPBOARD
+
+The desktop has one clipboard, which holds what a program last copied
+(ADR 0844):
+
+- A program copies while one of its windows has the keyboard. Its copy
+  takes the place of the one before.
+- The program whose window has the keyboard is told what the clipboard
+  holds, when it gets the keyboard and at each copy, and may paste it.
+- A program that watches the clipboard is told of every copy, and may
+  paste and copy while another program's window has the keyboard, as a
+  clipboard manager does. The person's own programs and elevated ones
+  may watch; a bundle's may if the person gave it the permission
+  *clipboard.read*, which is asked about on first use (*bundle*(1)).
+- What an elevated program copied is told to elevated programs alone.
+  Every other program is told that the clipboard is empty, and has
+  nothing left of what was copied before.
+
+A copy is its program's own data until another pastes it: the desktop
+hands the pasting program's pipe to the program that copied, and none
+of the data passes through the desktop. When the program that copied
+ends, the clipboard is empty.
+
+There is one clipboard: what is selected is not pasted with the middle
+button. A drag out of a window ends as it starts, and carries nothing
+to another window.
 
 # KEYS
 
@@ -234,5 +320,5 @@ desktop /users/ada/apps/editor notes.txt
 
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *consoled*(8), *inputd*(8), *keymap*(1),
-*radix-display*(2)
+*windowd*(1), *windowd.json*(5), *bundle*(1), *manifest.json*(5),
+*elevate*(8), *consoled*(8), *inputd*(8), *keymap*(1), *radix-display*(2)

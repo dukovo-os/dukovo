@@ -327,14 +327,14 @@ impl Watch {
             Said::Pointer { screen, rect, seed } => {
                 self.paint(screen, rect, |x, y| pattern::colour(*seed, x, y))?;
             }
-            Said::Frame { screen, rect, maximized, active, hot, title } => {
+            Said::Frame { screen, rect, maximized, active, elevated, hot, title } => {
                 let shape = if *maximized { Shape::Maximized } else { Shape::Normal };
                 let hot = hot.map(|button| match button {
                     FrameButton::Minimize => Button::Minimize,
                     FrameButton::Maximize => Button::Maximize,
                     FrameButton::Close => Button::Close,
                 });
-                let look = Look { title, active: *active, hot, pressed: None };
+                let look = Look { title, active: *active, elevated: *elevated, hot, pressed: None };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
             }
@@ -540,7 +540,7 @@ mod tests {
     fn a_frame_is_drawn_around_a_window_over_what_the_screen_showed() {
         let watch = watched(&[
             "fill virtio0/0 400x300 colour 12161e",
-            "frame virtio0/0 200x100 at 100,80 normal active hot none title A window",
+            "frame virtio0/0 200x100 at 100,80 normal active ordinary hot none title A window",
             "pointer virtio0/0 200x100 at 100,80 seed 5",
         ])
         .unwrap();
@@ -563,11 +563,22 @@ mod tests {
         // A frame at the screen's corner is cut by it.
         let cut = watched(&[
             "fill virtio0/0 400x300 colour 12161e",
-            "frame virtio0/0 400x264 at 0,36 maximized inactive hot close title",
+            "frame virtio0/0 400x264 at 0,36 maximized inactive ordinary hot close title",
         ]);
         assert!(cut.is_ok(), "{cut:?}");
-        let early = watched(&["frame virtio0/0 200x100 at 100,80 normal active hot none title A"]);
+        let early =
+            watched(&["frame virtio0/0 200x100 at 100,80 normal active ordinary hot none title A"]);
         assert!(early.unwrap_err().contains("before it showed a picture"));
+        // An elevated program's frame is drawn in its own colours.
+        let elevated = watched(&[
+            "fill virtio0/0 400x300 colour 12161e",
+            "frame virtio0/0 200x100 at 100,80 normal active elevated hot none title A window",
+        ])
+        .unwrap();
+        let Expected::Picture(400, marked) = &elevated.screens["virtio0/0"] else {
+            panic!("no picture of 400 across");
+        };
+        assert_ne!(marked[((80 - theme.bar + 2) * 400 + 200) as usize], bar);
     }
 
     #[test]

@@ -17,7 +17,8 @@ windowd is the desktop: it shows the windows of programs on the
 screens, and gives the keyboard and the pointer to the window the person
 works in (ADR 0712). People start it by its other name, *desktop*(1),
 which this page's synopsis, keys, environment and exit status are
-those of. This page says what a program in the desktop is given.
+those of. This page says what a program in the desktop is given, and
+how windowd knows which program it is (*PROGRAMS*).
 
 A program speaks Wayland to windowd, on a socket (*FILES*). windowd is
 a compositor built from Smithay, and draws with pixman on the
@@ -71,6 +72,13 @@ windowd offers these Wayland globals:
 |  *zwp_input_timestamps_manager_v1*
 :  The time of each key and pointer event to the nanosecond (*KEYBOARD
    AND POINTER*).
+|  *wl_data_device_manager*
+:  The clipboard, for the program whose window has the keyboard
+   (*CLIPBOARD*).
+|  *ext_data_control_manager_v1*
+:  The clipboard at any time, for a program that may watch it
+   (*CLIPBOARD*). It is the one global that not every program is
+   offered.
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -105,6 +113,93 @@ protocol says. One that makes the memory of a picture it gave shorter
 than the picture is disconnected when windowd reads past its end, and
 the frame is drawn again without it (ADR 0717). At most 256 programs
 are connected; one more is turned away.
+
+# PROGRAMS
+
+When a program connects, windowd asks the kernel who is at the other
+end: the account the program runs as, and its process (ADR 0840).
+With the socket the program came through, that makes it one of three
+kinds for as long as it is connected:
+
+[[ *Kind*
+:[ *Which programs*
+|  the person's own
+:  A program of the account windowd runs as, through windowd's own
+   socket.
+|  an app
+:  A program of that account through the socket a bundle's runner
+   brought (*APPS' SOCKETS*): that bundle's, with the grants the
+   runner named.
+|  elevated
+:  Root's, in a desktop that is not root's, through whichever socket.
+
+A connection of any other account is closed at once. The folder the
+sockets are in keeps such a program out already; windowd does not rest
+on the folder's mode alone. Nothing a program says of itself changes
+its kind: an app's application, for the choice of title bar and for
+its named windows' places, is its bundle's ID, whatever application id
+it sets.
+
+An elevated program's windows are drawn in a frame of their own, in
+the theme's elevated tones with a shield and the word *Administrator*
+(*desktop*(1), *ELEVATED WINDOWS*, ADR 0843). A program that asks for
+the bar of such a window is answered that the bar is full, whatever
+the settings say, and the window's menu does not offer the choice.
+
+# APPS' SOCKETS
+
+A bundle's program runs in a sandbox that holds no path to windowd's
+socket. windowd listens at a second socket beside its own,
+_wayland-N.apps_, for the runners of bundles' programs (*bundle*(1),
+ADR 0841). A runner connects there and writes one line with a listening
+socket of its own as a descriptor (SCM_RIGHTS):
+
+```
+app org.example.notes
+app org.example.notes clipboard.read
+```
+
+The first word after *app* is the bundle's ID; *clipboard.read* says
+that the person gave the app that permission. windowd answers with a
+line, *ok* or *refused* and why, and from *ok* on takes in each program
+that connects to the runner's socket as that app. A line is at most
+512 bytes, and a runner says one.
+
+The runner keeps its connection for as long as its program runs. When
+the connection ends, windowd stops listening at that socket; the
+programs that came through it stay until they end. A runner is a
+program that could connect to windowd itself: the person's own, or
+root's. At most 64 runners are connected, and one more is refused.
+
+# CLIPBOARD
+
+windowd keeps what was last copied as the source its program made and
+the kind of that program (ADR 0844). It speaks *wl_data_device_manager*
+(version 3) and *ext_data_control_manager_v1* itself, over one
+clipboard:
+
+- A *wl_data_device.set_selection* is taken from the program whose
+  window has the keyboard; another program's source is cancelled.
+- The data devices of the program with the keyboard are sent the
+  selection when it gets the keyboard, and at each change while it has
+  it.
+- Every *ext_data_control_device_v1* is sent each change, and its
+  program may set the selection at any time. The global shows to the
+  person's own programs, to elevated ones, and to an app whose runner
+  named *clipboard.read*.
+- A program is sent a selection only if it may read it: every program
+  may read what a program that is not elevated copied, and elevated
+  programs alone what an elevated one did. A device whose program may
+  not is sent an empty selection.
+- A paste (*receive*) hands the descriptor to the source that is the
+  clipboard's at that moment, if it offered that type. windowd reads
+  and keeps none of the data.
+
+When the source is destroyed or its program ends, the clipboard is
+empty and the devices are told. Of a source's types the first 128 are
+kept. A drag (*wl_data_device.start_drag*) is not carried out: its
+source is cancelled at once. The primary selection is not served, and
+a control device is told that it is empty.
 
 # TITLE BARS
 
@@ -258,6 +353,10 @@ _$XDG_RUNTIME_DIR/wayland-N_
 	alone (*desktop*(1), *ENVIRONMENT*). Whoever can open the folder can
 	draw windows and read the keys typed into them.
 
+_$XDG_RUNTIME_DIR/wayland-N.apps_
+	The socket the runners of bundles' programs bring their apps'
+	sockets to (*APPS' SOCKETS*).
+
 _/system/live/consoled/display_
 	Where windowd asks for the screens (*consoled*(8)).
 
@@ -281,5 +380,6 @@ _/system/resources/xkb_
 
 # SEE ALSO
 
-*desktop*(1), *windowd.json*(5), *consoled*(8), *inputd*(8),
-*keymap*(1), *radix-display*(2), *radix-input*(2)
+*desktop*(1), *windowd.json*(5), *bundle*(1), *elevate*(8),
+*consoled*(8), *inputd*(8), *keymap*(1), *radix-display*(2),
+*radix-input*(2)

@@ -245,6 +245,7 @@ impl Desk {
                         rect,
                         maximized: pane.maximized,
                         active: pane.active,
+                        elevated: false,
                         hot: pane.hot,
                         title: pane.title.to_owned(),
                     });

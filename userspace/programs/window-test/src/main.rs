@@ -22,7 +22,8 @@
 //! test of the desktop on two screens ([`screens`]). `cost` does the
 //! work `ob bench --desktop` measures ([`cost`]). `panes` shows three
 //! windows that stay, for a person who tries the desktop by hand
-//! ([`panes`]).
+//! ([`panes`]). `apps` is the boot test of who a program is to the
+//! desktop, which a person signed in at a console starts ([`apps`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -31,13 +32,17 @@
 
 #![forbid(unsafe_code)]
 
+mod apps;
 mod cost;
 mod panes;
 mod screens;
 mod windows;
 
+use std::fs::File;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use display_pattern::said::{Rect, Said, WINDOW_START};
@@ -66,9 +71,21 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// first, and waits for what it looks for.
 const STEP_PATIENCE: Duration = Duration::from_secs(180);
 
-/// Says `line` in the log.
+/// The system's log, for a program whose output is not put there: one
+/// a person started in a desktop of their own ([`apps`]).
+static LOG: OnceLock<File> = OnceLock::new();
+
+/// Says `line` in the log: on the program's output, which Spark puts
+/// there for a program it started, or in the log itself.
 fn say(line: &Said) {
-    println!("{}", line.said_by(WINDOW_START));
+    let line = line.said_by(WINDOW_START);
+    match LOG.get() {
+        // One write is one line of the log.
+        Some(mut log) => {
+            let _ = log.write_all(line.as_bytes());
+        }
+        None => println!("{line}"),
+    }
 }
 
 /// Fails with `why` unless `holds`.
@@ -167,6 +184,7 @@ impl Shown {
                 rect: window,
                 maximized: false,
                 active: true,
+                elevated: false,
                 hot: None,
                 title: TITLE.to_owned(),
             });
@@ -367,13 +385,15 @@ fn main() -> ExitCode {
         ["windows"] => windows::run(),
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
+        ["apps"] => apps::run(),
+        [mode @ ("app" | "no-display" | "as-root")] => return apps::child(mode),
         // The program in the desktop has said whether it passed.
         ["in-desktop", ref inside @ ..] => match in_desktop(inside) {
             Ok(()) => return ExitCode::SUCCESS,
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | screens | panes | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | screens | panes | apps | alone | cost"
                 .into())
         }
     };

@@ -2367,8 +2367,7 @@ impl<'de> Deserialize<'de> for RawPermissions {
                     })?;
                     if let Some(release) = permission.reserved_until {
                         return Err(de::Error::custom(format!(
-                            "{name} comes with Dukovo {release}, in a later manifest version: \
-                             version {VERSION} reserves its name"
+                            "{name} comes with Dukovo {release}: this Dukovo reserves its name"
                         )));
                     }
                     asked.push((name, map.next_value()?));

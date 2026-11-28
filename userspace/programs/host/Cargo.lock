@@ -5414,6 +5414,7 @@ dependencies = [
  "bytes",
  "catalog-repo",
  "disk",
+ "display",
  "dkv",
  "gimli",
  "http",

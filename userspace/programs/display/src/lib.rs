@@ -14,6 +14,8 @@
 //!   one, and builds the change that puts a picture on each.
 //! - [`loan`] is the lines a program and consoled(8) say to each other
 //!   when the program borrows the screens.
+//! - [`apps`] is the lines a bundle's runner and the window server say
+//!   to each other when the runner brings its app's socket.
 //!
 //! Nothing here opens a file or makes a system call of its own, so its
 //! tests run on the build machine, where they check each record against
@@ -23,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apps;
 pub mod loan;
 pub mod outputs;
 pub mod wire;

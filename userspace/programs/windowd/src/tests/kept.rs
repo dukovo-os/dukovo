@@ -25,7 +25,7 @@ const BY: (i32, i32) = (60, 40);
 
 /// The file the places are kept in for the test named `test`, in a
 /// folder of its own, which is not there yet.
-fn file(test: &str) -> PathBuf {
+pub(super) fn file(test: &str) -> PathBuf {
     let folder = format!("windowd-kept-{}-{test}", std::process::id());
     let folder = std::env::temp_dir().join(folder);
     let _ = std::fs::remove_dir_all(&folder);
@@ -33,7 +33,7 @@ fn file(test: &str) -> PathBuf {
 }
 
 /// A desktop on `screens` that keeps its windows' places in `file`.
-fn world_on(file: &Path, screens: &[Option<(u32, u32)>]) -> World {
+pub(super) fn world_on(file: &Path, screens: &[Option<(u32, u32)>]) -> World {
     let mut world = World::new(screens, false);
     world.desktop.keep_places(file.to_owned());
     assert_eq!(world.desktop.said(), Vec::<String>::new());
@@ -45,7 +45,7 @@ fn world_on(file: &Path, screens: &[Option<(u32, u32)>]) -> World {
 /// the program is `own`'s. Returns the size drawn and whether the
 /// window was asked for maximized, once the frame that shows it has
 /// shown.
-fn opens(
+pub(super) fn opens(
     world: &mut World,
     program: &Program,
     name: &'static str,
@@ -71,7 +71,7 @@ fn opens(
 }
 
 /// Has `program` take its window away.
-fn closes(world: &mut World, program: &Program) {
+pub(super) fn closes(world: &mut World, program: &Program) {
     world.ask(program, Client::close_window).unwrap();
     world.settle();
 }
@@ -79,7 +79,7 @@ fn closes(world: &mut World, program: &Program) {
 /// Drags the window whose frame's corner is at `corner` by its title
 /// bar, [`BY`] to the right and down, and returns where the corner is
 /// then.
-fn drags(world: &mut World, corner: (i32, i32)) -> (i32, i32) {
+pub(super) fn drags(world: &mut World, corner: (i32, i32)) -> (i32, i32) {
     let held = (corner.0 + 100, corner.1 + 15);
     world.point(held.0, held.1);
     world.button(BTN_LEFT, true);

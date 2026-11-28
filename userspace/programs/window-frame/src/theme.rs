@@ -100,6 +100,41 @@ pub struct Tone {
     pub close: Glass,
 }
 
+/// What marks the frame of an elevated window, which a program of
+/// root's shows in a desktop that is not root's (ADR 0843): colours of
+/// its own, which no window colour a person chooses comes near, a
+/// shield in the icon's place and a word before the title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Elevated {
+    /// The frame of an elevated window the person works in.
+    pub active: Tone,
+    /// The frames of the other elevated windows.
+    pub inactive: Tone,
+    /// The ring just outside the content.
+    pub content_ring: Colour,
+    /// The line at the buttons' sides and bottom.
+    pub button_line: Colour,
+    /// The shield's fill, in the window the person works in and in the
+    /// others.
+    pub shield: [Colour; 2],
+    /// The shield's edge and the tick on it.
+    pub shield_edge: Colour,
+    /// The word before the title.
+    pub word: &'static str,
+    /// The fill of the box the word stands in.
+    pub word_fill: Colour,
+    /// The line around that box, in the window the person works in and
+    /// in the others.
+    pub word_line: [Colour; 2],
+    /// The word's colour, likewise.
+    pub word_colour: [Colour; 2],
+    /// The radius of the box's corners.
+    pub word_radius: i32,
+    /// The room between the box's line and the word, at its sides and
+    /// above and below it.
+    pub word_room: (i32, i32),
+}
+
 /// The sizes and colours of the boxes windowd shows over the windows:
 /// the window menu, the list of windows and the picker of layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +202,8 @@ pub struct Theme {
     pub active: Tone,
     /// The frames of the other windows.
     pub inactive: Tone,
+    /// What an elevated window's frame has in their place, and more.
+    pub elevated: Elevated,
     /// Where the icon's top left corner is in the frame.
     pub icon_at: (i32, i32),
     /// The icon's side.
@@ -259,6 +296,52 @@ impl Theme {
                     ring: rgb(0x84_97ae),
                 },
             },
+            elevated: Elevated {
+                active: Tone {
+                    fill: Fill {
+                        top: rgb(0x9a_7230),
+                        knee: Some((41, rgb(0x5c_3f12))),
+                        bottom: rgb(0x3d_2a0c),
+                    },
+                    line: rgb(0xd9_a441),
+                    title: Colour::WHITE,
+                    shadow_rows: 6,
+                    shadow: Colour::BLACK.covering(89),
+                    buttons: Glass {
+                        stops: [rgb(0xe6_d3a6), rgb(0xb8_944e), rgb(0x80_591a), rgb(0xa9_813a)],
+                        ring: rgb(0xf4_e3bc),
+                    },
+                    close: Glass {
+                        stops: [rgb(0xef_a996), rgb(0xde_7056), rgb(0xc4_2e16), rgb(0xe2_6848)],
+                        ring: rgb(0xff_d2c3),
+                    },
+                },
+                inactive: Tone {
+                    fill: Fill { top: rgb(0x6b_5327), knee: None, bottom: rgb(0x3a_2a10) },
+                    line: rgb(0x8f_7234),
+                    title: rgb(0xe6_d7b8),
+                    shadow_rows: 4,
+                    shadow: Colour::BLACK.covering(77),
+                    buttons: Glass {
+                        stops: [rgb(0x9c_8a63), rgb(0x75_603a), rgb(0x55_411c), rgb(0x6c_5730)],
+                        ring: rgb(0xb3_a27c),
+                    },
+                    close: Glass {
+                        stops: [rgb(0x9c_8a63), rgb(0x75_603a), rgb(0x55_411c), rgb(0x6c_5730)],
+                        ring: rgb(0xb3_a27c),
+                    },
+                },
+                content_ring: rgb(0x6b_4e1b),
+                button_line: rgb(0x1a_1003),
+                shield: [rgb(0xf2_cb78), rgb(0xb8_944e)],
+                shield_edge: rgb(0x1a_1003),
+                word: "Administrator",
+                word_fill: rgb(0x2a_1c06),
+                word_line: [rgb(0xd9_a441), rgb(0x8f_7234)],
+                word_colour: [rgb(0xff_e2a6), rgb(0xe6_d7b8)],
+                word_radius: 3,
+                word_room: (7, 2),
+            },
             icon_at: (8, 8),
             icon_side: 19,
             icon: [rgb(0x17_2e4a), rgb(0x6c_b2ff), rgb(0xe8_f0fa)],
@@ -305,9 +388,26 @@ impl Theme {
         }
     }
 
-    /// The tone of a window's frame: the active one's or the others'.
-    pub fn tone(&self, active: bool) -> &Tone {
-        if active { &self.active } else { &self.inactive }
+    /// The tone of a window's frame: that of the window the person
+    /// works in or the others', of an elevated window or of any other.
+    pub fn tone(&self, active: bool, elevated: bool) -> &Tone {
+        match (elevated, active) {
+            (false, true) => &self.active,
+            (false, false) => &self.inactive,
+            (true, true) => &self.elevated.active,
+            (true, false) => &self.elevated.inactive,
+        }
+    }
+
+    /// The ring just outside the content of a window, elevated or not.
+    pub fn content_ring_of(&self, elevated: bool) -> Colour {
+        if elevated { self.elevated.content_ring } else { self.content_ring }
+    }
+
+    /// The line at the sides and bottom of the buttons of a window,
+    /// elevated or not.
+    pub fn button_line_of(&self, elevated: bool) -> Colour {
+        if elevated { self.elevated.button_line } else { self.button_line }
     }
 }
 
@@ -358,10 +458,42 @@ mod tests {
         let theme = Theme::basic();
         assert_eq!((theme.border, theme.bar, theme.radius), (5, 36, 8));
         assert_eq!(theme.button_widths.iter().sum::<i32>(), 120);
-        assert_eq!(theme.tone(true).shadow_rows, 6);
-        assert_eq!(theme.tone(false).shadow_rows, 4);
+        assert_eq!(theme.tone(true, false).shadow_rows, 6);
+        assert_eq!(theme.tone(false, false).shadow_rows, 4);
         // 35% and 30% of black.
         assert_eq!(theme.active.shadow.cover, 89);
         assert_eq!(theme.inactive.shadow.cover, 77);
+    }
+
+    #[test]
+    fn an_elevated_window_s_frame_is_the_approved_amber_at_the_same_sizes() {
+        let theme = Theme::basic();
+        let (front, behind) = (theme.tone(true, true), theme.tone(false, true));
+        assert_eq!(front.fill.at(0, 400), Colour::rgb(0x9a_7230));
+        assert_eq!(front.fill.at(41, 400), Colour::rgb(0x5c_3f12));
+        assert_eq!(front.fill.at(399, 400), Colour::rgb(0x3d_2a0c));
+        assert_eq!((front.line, behind.line), (Colour::rgb(0xd9_a441), Colour::rgb(0x8f_7234)));
+        assert_eq!(behind.fill.at(0, 100), Colour::rgb(0x6b_5327));
+        // Its shadow is any window's, and its close is as red.
+        for active in [true, false] {
+            let (plain, marked) = (theme.tone(active, false), theme.tone(active, true));
+            assert_eq!((plain.shadow_rows, plain.shadow), (marked.shadow_rows, marked.shadow));
+        }
+        assert_eq!(front.close, theme.active.close);
+        // Every colour of the frame is warmer than it is blue, which no
+        // other frame's is.
+        let warm = |colour: Colour| colour.red > colour.blue;
+        for tone in [front, behind] {
+            assert!(warm(tone.fill.top) && warm(tone.fill.bottom) && warm(tone.line));
+            assert!(tone.buttons.stops.iter().all(|stop| warm(*stop)));
+        }
+        for tone in [theme.tone(true, false), theme.tone(false, false)] {
+            assert!(!warm(tone.fill.top) && !warm(tone.fill.bottom) && !warm(tone.line));
+        }
+        assert_eq!(theme.content_ring_of(true), Colour::rgb(0x6b_4e1b));
+        assert_eq!(theme.content_ring_of(false), theme.content_ring);
+        assert_eq!(theme.button_line_of(true), Colour::rgb(0x1a_1003));
+        assert_eq!(theme.button_line_of(false), theme.button_line);
+        assert_eq!(theme.elevated.word, "Administrator");
     }
 }

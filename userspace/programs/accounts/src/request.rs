@@ -21,7 +21,7 @@
 //! remove\0bob\0
 //! rename\0bob\0robert\0
 //! set\0bob\0full-name\0Bob Smith\0admin\0no\0
-//! elevate\0command\0ask\0\0linux\0/users/alice\0LANG=C.UTF-8\0--\0dmesg\0-w\0
+//! elevate\0command\0ask\0\0linux\0/users/alice\0\0LANG=C.UTF-8\0--\0dmesg\0-w\0
 //! unlock\0password\0secret\0
 //! forget\0
 //! prompts\0
@@ -367,6 +367,10 @@ pub enum Request {
         term: String,
         /// The directory the command starts in.
         directory: Vec<u8>,
+        /// The path of the socket of the desktop the asker is in, for
+        /// the command's windows to show there (ADR 0843); empty for
+        /// none.
+        display: Vec<u8>,
         /// The asker's language settings, `LANG`, `LANGUAGE` and `LC_*`,
         /// as `NAME=value`.
         language: Vec<String>,
@@ -1432,10 +1436,19 @@ impl Request {
                 }
                 fields
             }
-            Request::Elevate { mode, password, ask, term, directory, language, command } => {
+            Request::Elevate {
+                mode,
+                password,
+                ask,
+                term,
+                directory,
+                display,
+                language,
+                command,
+            } => {
                 let mut fields: Vec<&[u8]> = vec![b"elevate", mode.word()];
                 fields.extend(password_fields(password, *ask));
-                fields.extend([term.as_bytes(), directory.as_slice()]);
+                fields.extend([term.as_bytes(), directory.as_slice(), display.as_slice()]);
                 fields.extend(language.iter().map(String::as_bytes));
                 fields.push(b"--");
                 fields.extend(command.iter().map(Vec::as_slice));
@@ -1736,7 +1749,7 @@ impl Request {
                     command,
                 })
             }
-            [b"elevate", mode, kind, password, term, directory, ref rest @ ..] => {
+            [b"elevate", mode, kind, password, term, directory, display, ref rest @ ..] => {
                 let mode = Mode::of(mode).ok_or_else(malformed)?;
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 // The language settings, up to the first `--`; the command
@@ -1756,6 +1769,7 @@ impl Request {
                     ask,
                     term: text(term)?,
                     directory: directory.to_vec(),
+                    display: display.to_vec(),
                     language,
                     command,
                 })

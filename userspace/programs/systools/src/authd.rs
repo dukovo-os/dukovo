@@ -799,8 +799,18 @@ impl Authd {
                     }
                     (answer, at)
                 }
-                Request::Elevate { mode, password, ask, term, directory, language, command } => {
-                    let asked = Elevation { mode: *mode, term, directory, language, command };
+                Request::Elevate {
+                    mode,
+                    password,
+                    ask,
+                    term,
+                    directory,
+                    display,
+                    language,
+                    command,
+                } => {
+                    let mode = *mode;
+                    let asked = Elevation { mode, term, directory, display, language, command };
                     self.elevate(i, &files, &asked, password.as_deref(), *ask, peer, now)
                 }
                 Request::Unlock { password, ask } => {
@@ -1468,7 +1478,9 @@ impl Authd {
             }
         };
         let relay = descriptors.pop();
-        let env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        let mut env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        // A help screen is a console's: its commands show no windows.
+        env.extend(elevate::display(asked.display, peer.user).filter(|_| !in_help));
         let process = match elevate::start(&descriptors, &plan, &env, help_domain) {
             Ok(process) => process as i32,
             Err(why) => return (Answer::Refused(why), now),
@@ -3140,6 +3152,8 @@ struct Elevation<'a> {
     mode: Mode,
     term: &'a str,
     directory: &'a [u8],
+    /// The socket of the desktop the asker is in; empty for none.
+    display: &'a [u8],
     language: &'a [String],
     command: &'a [Vec<u8>],
 }

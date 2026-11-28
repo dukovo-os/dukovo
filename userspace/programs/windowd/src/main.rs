@@ -12,8 +12,10 @@
 
 #![forbid(unsafe_code)]
 
+mod apps;
 mod borrowed;
 mod clients;
+mod clipboard;
 mod constraints;
 mod curve;
 mod desktop;

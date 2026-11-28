@@ -20,7 +20,9 @@
 //! folder, read-only, its data folder, `~/app-data/ID`, which it may
 //! change, and a `/tmp` of its own, each at its real path; with the
 //! network only as its manifest asks, a clean environment, and the
-//! terminal as descriptors 0 to 2.
+//! terminal as descriptors 0 to 2. One that was given `display` also
+//! finds the desktop it was started in, through a socket of its own
+//! (`bundles::desktop`, ADR 0841).
 //!
 //! What else it gets is what the person allowed (ADR 0224,
 //! `bundles::grants`): bundled says what they said of the app's
@@ -49,6 +51,7 @@ use manifest::bundle::{
 };
 use manifest::service::Ports;
 
+use super::desktop;
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
 use super::protocol::{AddOn, Answer, Find, Found, Lines, Request};
@@ -113,6 +116,10 @@ pub const SHARED: &str = "/shared";
 /// The serial ports' terminals that `devices.serial` gives, by the
 /// beginnings of their names in `/devices` (ADR 0246).
 pub const SERIAL: &[&str] = &["ttyACM", "ttyUSB"];
+
+/// The folder in its `/tmp` that a program with a desktop has as its
+/// XDG_RUNTIME_DIR.
+const RUNTIME: &str = "runtime";
 
 /// `bundle run [--command NAME] ID [ARGUMENT...]`.
 pub fn run(id: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
@@ -557,6 +564,12 @@ pub struct Given {
     /// `keyring.shared`: every entry of your keyring, beside its own
     /// (ADR 0396).
     pub keyring_shared: bool,
+    /// `display`: to show windows in the desktop it is started in (ADR
+    /// 0841).
+    pub display: bool,
+    /// `clipboard.read`: to read the clipboard while another program's
+    /// window has the keyboard (ADR 0844).
+    pub clipboard_read: bool,
     /// The permissions given, by name: taking one away stops the program.
     pub names: Vec<String>,
     /// The optional permissions it runs without, by name.
@@ -598,6 +611,8 @@ pub fn give(given: &mut Given, name: &str, request: &Asked, words: &[String]) {
         "files.app-data" => given.app_data.extend(words.iter().cloned()),
         "devices.serial" => given.serial = true,
         "keyring.shared" => given.keyring_shared = true,
+        "display" => given.display = true,
+        "clipboard.read" => given.clipboard_read = true,
         // Notifications are always allowed; starting at sign-in is the
         // session's to do, not the program's.
         _ => {}
@@ -767,6 +782,26 @@ fn folder_of(path: &str, uid: u32, mode: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The way to the desktop for a program of `found`'s bundle that was
+/// `given` `display`, if the environment `caller` names a desktop: a
+/// folder of the person's alone beside the app's `/tmp`, `tmp`, with
+/// the socket the window server now listens at. Without one the program
+/// runs and finds no desktop, and the runner says why.
+fn shown(
+    found: &Found,
+    given: &Given,
+    tmp: &str,
+    uid: u32,
+    caller: &[(String, String)],
+) -> Option<desktop::Shown> {
+    let runners = desktop::runners_socket(caller).filter(|_| given.display)?;
+    let folder = format!("{tmp}.display-{}", std::process::id());
+    own_folder(&folder, uid)
+        .and_then(|()| desktop::hand_over(folder, &found.id, given.clipboard_read, &runners))
+        .inspect_err(|why| eprintln!("bundle: {}: no windows: {why}", found.id))
+        .ok()
+}
+
 /// The serial ports' terminals there are now, by path.
 fn serial_ports() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir("/devices") else { return Vec::new() };
@@ -840,7 +875,17 @@ fn start(
         .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
-    let env = environment(&user, &data, &caller_environment());
+    let caller = caller_environment();
+    let mut env = environment(&user, &data, &caller);
+    let shown = shown(found, &given, &tmp, uid, &caller);
+    if shown.is_some() {
+        env.push(desktop::Shown::environment());
+        // A folder of its own for what a toolkit keeps beside a
+        // desktop's socket, in its /tmp.
+        if own_folder(&format!("{tmp}/{RUNTIME}"), uid).is_ok() {
+            env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
+        }
+    }
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
     let plan = Plan {
@@ -855,6 +900,7 @@ fn start(
         tmp: &tmp,
         serial: &serial,
         keyring: served.as_ref(),
+        shown: shown.as_ref(),
     };
     // Opened before the sandbox takes its slots, as reading anything is.
     // Every run follows bundled, for a withdrawal of its version (ADR
@@ -884,6 +930,9 @@ pub struct Plan<'a> {
     /// The keyring served for it, whose folder its view holds at authd's
     /// path; the sandbox opens it once it is built.
     pub keyring: Option<&'a super::keyring::Served>,
+    /// Its way to the desktop, whose folder its view holds at
+    /// [`desktop::AT`].
+    pub shown: Option<&'a desktop::Shown>,
 }
 
 #[cfg(not(target_os = "radix"))]
@@ -915,8 +964,8 @@ mod sandbox {
 
     use super::{ALWAYS, DISCOVERY, NETWORK, Plan, SHARED, VOLUMES, stopped_line};
     use crate::bundled::APP_DATA;
-    use crate::bundles::keyring;
     use crate::bundles::protocol::Answer;
+    use crate::bundles::{desktop, keyring};
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
 
@@ -1172,14 +1221,17 @@ mod sandbox {
         let attached = directory::attach(&SYS, s.view, b"tmp", s.scratch);
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed("attaching /tmp".into()))?;
-        // Its keyring, which the runner serves, where authd is: to reach,
-        // not to change.
-        if let Some(folder) = plan.keyring.map(keyring::Served::folder) {
+        // Its keyring, which the runner serves, where authd is, and its
+        // way to the desktop, which the window server listens at: each
+        // a folder of the runner's with a socket, to reach, not to
+        // change.
+        let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
+        let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
+        for (folder, at) in keyring.into_iter().chain(desktop) {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
                 .map_err(failed(format!("opening {folder}")))?;
-            let at = keyring::AT.as_bytes();
-            let attached = directory::attach(&SYS, s.view, at, s.scratch);
+            let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch);
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {folder}")))?;
         }
@@ -1497,6 +1549,31 @@ mod tests {
         assert!(g.home && g.volumes && g.serial && g.keyring_shared);
         assert_eq!(g.shared, [("team".to_string(), false)]);
         assert_eq!(g.app_data, ["org.example.mail"]);
+    }
+
+    #[test]
+    fn the_desktop_is_given_with_the_bundle_and_the_clipboard_once_allowed() {
+        let windows = r#"{"display": {"need": "required"},
+            "clipboard.read": {"need": "optional"}}"#;
+        let m = manifest("", windows);
+        // Windows come with the install; the clipboard is asked about.
+        let mut asked = Vec::new();
+        let g = given(&m, "notes", &[], |name| {
+            asked.push(name.to_string());
+            Ok("never".into())
+        })
+        .unwrap();
+        assert_eq!(asked, ["clipboard.read"]);
+        assert!(g.display && !g.clipboard_read);
+        assert_eq!((g.names, g.without), (vec!["display".into()], vec!["clipboard.read".into()]));
+        let g = given(&m, "notes", &[], |_| Ok("always".into())).unwrap();
+        assert!(g.display && g.clipboard_read);
+        // Either taken away stops a run that holds it, as its name is
+        // among those given.
+        assert_eq!(g.names, ["display", "clipboard.read"]);
+        let off = [grant("display", Said::Never, &[])];
+        let why = given(&m, "notes", &off, nobody).unwrap_err();
+        assert!(why.contains("bundle grant org.example.notes display"), "{why}");
     }
 
     #[test]

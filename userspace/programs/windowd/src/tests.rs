@@ -5,6 +5,7 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod clipboard;
 mod desks;
 mod direct;
 mod feedback;
@@ -17,6 +18,7 @@ mod rig;
 mod screens;
 mod shared;
 mod snap;
+mod who;
 
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
@@ -31,10 +33,14 @@ use window_frame::panel::Entry;
 use window_frame::{Bar, Canvas, Layout, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard};
 
+use crate::clients::{Kind, Who};
 use crate::desktop::Desktop;
 use crate::keys::Chord;
 use crate::screens::BACKGROUND;
 use rig::{FakeCard, FakeKernel, Showed, Wire};
+
+/// The number of the account the tests' desktops are of.
+const PERSON: u32 = 1000;
 
 /// How long a program waits for the desktop before a test fails.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -115,10 +121,17 @@ impl World {
         }
     }
 
-    /// Starts a program.
+    /// Starts a program of the person's own.
     fn program(&mut self) -> Program {
+        self.program_as(Kind::Own)
+    }
+
+    /// Starts a program that is `kind` to the desktop. On the build
+    /// machine no kernel says who a program is, so the test does.
+    fn program_as(&mut self, kind: Kind) -> Program {
         let (ours, theirs) = UnixStream::pair().unwrap();
-        self.desktop.take_in(ours).unwrap();
+        let user = if kind.elevated() { 0 } else { PERSON };
+        self.desktop.take_in(ours, Who { user, process: 0, kind }).unwrap();
         let (jobs, todo) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
             let mut client = Client::on(theirs).expect("the program could not start");
@@ -388,7 +401,7 @@ fn middle(size: (u32, u32)) -> (u32, u32) {
 /// The look of the test program's window with nothing of it under the
 /// pointer.
 fn look(active: bool) -> Look<'static> {
-    Look { title: "window-test", active, hot: None, pressed: None }
+    Look { title: "window-test", active, elevated: false, hot: None, pressed: None }
 }
 
 #[test]

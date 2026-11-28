@@ -43,7 +43,18 @@ const ABS_MOST: f64 = 32767.0;
 /// The first window's title, and where the pointer rests on no frame:
 /// near the screen's bottom left corner.
 const TITLE: &str = "window-test";
-const REST: (i32, i32) = (8, 759);
+pub(super) const REST: (i32, i32) = (8, 759);
+
+/// The machine's graphics card and its tablet, as QEMU is told of
+/// them.
+pub(super) const CARD_AND_TABLET: &[&str] = &[
+    "-vga",
+    "none",
+    "-device",
+    "virtio-gpu-pci,id=gpu0,xres=1024,yres=768",
+    "-device",
+    "virtio-tablet-pci,display=gpu0",
+];
 
 /// The test.
 pub const CASE: Case = Case {
@@ -57,14 +68,7 @@ pub const CASE: Case = Case {
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,
-    qemu: &[
-        "-vga",
-        "none",
-        "-device",
-        "virtio-gpu-pci,id=gpu0,xres=1024,yres=768",
-        "-device",
-        "virtio-tablet-pci,display=gpu0",
-    ],
+    qemu: CARD_AND_TABLET,
     script: desktop_windows,
     disks: &[],
     second: None,
@@ -78,7 +82,7 @@ fn pointing(at: i32, size: i32) -> i32 {
 }
 
 /// Points at the pixel `at` of the screen.
-fn point(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
+pub(super) fn point(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
     vm.input_events(CARD, &[abs("x", pointing(at.0, SCREEN.0)), abs("y", pointing(at.1, SCREEN.1))])
 }
 

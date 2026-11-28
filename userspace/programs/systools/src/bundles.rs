@@ -40,6 +40,7 @@ pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
 pub(crate) mod as_service;
 pub(crate) mod catalogs;
 pub(crate) mod confine;
+pub(crate) mod desktop;
 pub(crate) mod documents;
 pub(crate) mod feeds;
 pub(crate) mod folder;

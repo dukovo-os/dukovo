@@ -65,6 +65,19 @@ that nothing of theirs, such as a command of their own named like a
 system one, runs as an administrator by accident. To give a command a
 variable, run it through *env*(1): *elevate env NAME=value command*.
 
+One thing more passes when elevate is run where the environment names
+a desktop (*WAYLAND_DISPLAY*, with *XDG_RUNTIME_DIR* unless it is a
+whole path): the desktop, so that the command's windows show in it
+(*desktop*(1), ELEVATED WINDOWS). elevate sends authd the path of the
+desktop's socket. authd takes it only if it is a socket of the person
+who asked, in a folder of theirs that nobody else can open, and sets
+*WAYLAND_DISPLAY* to the socket's whole path as root sees it: a path
+in the person's _/tmp_ is under _/system/live/authd/tmp/_ and their
+number there. A path that fails the check is left out, and the command
+runs with no desktop, as it does in a help session. The desktop draws
+the command's windows in a frame that says *Administrator*, and keeps
+them apart from other programs' windows.
+
 When the standard input, output or error is a terminal, the command
 gets a new pseudo-terminal of its own in its place, and elevate copies
 between it and its own, as sudo's *use_pty* does: the command and what

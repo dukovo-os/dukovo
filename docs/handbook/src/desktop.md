@@ -11,7 +11,8 @@ move, resize, maximize, minimize and close it with the mouse or the
 keys; the console is back when the desktop's program ends. You snap
 windows side by side, sort them into several desktops, and say where
 your monitors stand. The full references are desktop(1), windowd(1),
-windowd.json(5), consoled(8), inputd(8) and ADRs 0712 to 0729.
+windowd.json(5), consoled(8), inputd(8), ADRs 0712 to 0729 and, for
+apps, elevated windows and the clipboard, ADRs 0840 to 0844.
 
 ## Starting it
 
@@ -248,6 +249,75 @@ the desktop with the same two variables.
 windowd(1) lists the protocols a program can use. A program that breaks
 a rule of the protocol loses its connection and its windows, and the
 desktop and the other programs go on.
+
+## Apps
+
+The desktop knows three kinds of program, and learns which one a
+program is from the kernel, never from the program:
+
+- **Yours.** The program `desktop` started and what it starts run with
+  all you can reach, as a command typed in a shell does.
+- **An app.** A bundle's program runs in its sandbox
+  ([Bundles and permissions](bundles.md)), which holds nothing of the
+  desktop. A bundle that asks to show
+  windows says so on its install sheet, *Show windows*, and is given
+  the permission `display` with the install. Started from the desktop,
+  by its command's name or with `bundle run`, its windows show like
+  any other. The desktop knows them as that bundle's whatever the
+  program calls itself. A bundle without the permission runs and finds
+  no desktop.
+- **Root's.** A command run through `elevate` (next section).
+
+To take a bundle's windows away, `bundle revoke ID display`; a run of
+it that shows windows stops at once.
+
+## Windows that run as root
+
+`elevate` in the desktop works as at a console, and the command's
+windows show on your desktop. So that you can tell them from every
+other window, the desktop draws their frame itself, in amber on every
+side, with a shield in place of the icon and the word *Administrator*
+before the title. No program can draw that frame or any part of it: a
+window that paints an amber bar of its own has it inside an ordinary
+frame.
+
+The desktop also keeps such a window apart. What you copy in it can be
+pasted only into another window that runs as root, and no program can
+send it keys or clicks or read what it shows.
+
+Two things to know:
+
+- `elevate` asks for your password at the console, which the desktop
+  covers. Type `elevate -v` at the console before you start the
+  desktop: the commands you run in the desktop need no password for
+  the next 15 minutes.
+- The desktop runs as you. An app in its sandbox cannot get at it, so
+  against apps the separation holds. A program that runs with your own
+  rights could interfere with the desktop itself, as it could with any
+  program of yours, so run as root only what you would trust at a
+  console. Your password is safe either way: it is never typed into a
+  window.
+
+## Copy and paste
+
+Programs copy and paste between their windows with the keys their
+toolkit uses, Ctrl+C and Ctrl+V in most. The desktop has one
+clipboard:
+
+- A program copies while its window has the keyboard, and the window
+  that has the keyboard pastes.
+- A program in the background is told nothing of what you copy. A
+  clipboard manager, which has to see every copy, is one of your own
+  programs, or an app with the permission `clipboard.read`, *Read the
+  clipboard while not in front*, which you are asked about the first
+  time the app runs.
+- What a window that runs as root copies stays among such windows.
+- The copy lives in the program that made it. When that program ends,
+  the clipboard is empty.
+
+There is no second clipboard for selected text and the middle mouse
+button, and dragging something from one window into another does
+nothing yet.
 
 ## If consoled is restarted
 
