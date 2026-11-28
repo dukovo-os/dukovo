@@ -140,6 +140,13 @@ impl Device {
             .open(path)?;
         Ok(Device { file, lends: lends.to_path_buf() })
     }
+
+    /// `file` in the layer's place, for the tests of what keeps a
+    /// borrower's description.
+    #[cfg(test)]
+    pub fn standing_in(file: File) -> Device {
+        Device { file, lends: PathBuf::new() }
+    }
 }
 
 impl AsFd for Device {

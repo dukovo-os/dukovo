@@ -16,7 +16,14 @@
 //! connection has the screens until it gives them back or ends, and is
 //! not lent them again.
 //!
+//! On the same connection consoled writes the borrower a [`Told`] when
+//! what is asked for on its console changes: a password, an answer, or
+//! nothing any more (ADR 0846). The borrower shows the person that one
+//! waits, and the person presses the secure key to answer it at
+//! consoled's own prompt.
+//!
 //! Every line ends with a newline and is no longer than [`LINE_MAX`].
+//! Each end puts the other's lines together with [`said`].
 
 /// Where consoled listens for a program that asks for the screens.
 pub const SOCKET: &str = "/system/live/consoled/display";
@@ -96,6 +103,70 @@ impl Ask {
     }
 }
 
+/// What is asked for at consoled's own prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A password.
+    Password,
+    /// The answer to a question, such as whether an app may have what
+    /// it asks for.
+    Question,
+}
+
+/// What consoled tells a borrower on the connection it kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// What is asked for on the borrower's console, at consoled's own
+    /// prompt there: what the prompt shows first when several wait. Or
+    /// that nothing is asked for any more.
+    Prompt(Option<Asked>),
+}
+
+impl Told {
+    /// The line that says it.
+    pub fn line(self) -> &'static str {
+        match self {
+            Told::Prompt(Some(Asked::Password)) => "prompt password\n",
+            Told::Prompt(Some(Asked::Question)) => "prompt question\n",
+            Told::Prompt(None) => "prompt none\n",
+        }
+    }
+
+    /// What `line` tells, with or without its newline, if it is a line
+    /// consoled may send a borrower.
+    pub fn parse(line: &str) -> Option<Told> {
+        match line.strip_suffix('\n').unwrap_or(line) {
+            "prompt password" => Some(Told::Prompt(Some(Asked::Password))),
+            "prompt question" => Some(Told::Prompt(Some(Asked::Question))),
+            "prompt none" => Some(Told::Prompt(None)),
+            _ => None,
+        }
+    }
+}
+
+/// Takes `bytes`, which the other end wrote on the connection, after
+/// what `line` holds of a line that was not whole, and returns what its
+/// whole lines say, each as `parse` reads it: `None` if one of them is
+/// no line of that end's, or is longer than a line is. That end is then
+/// heard no more, as nothing says where its next line would start.
+pub fn said<T>(
+    line: &mut Vec<u8>,
+    bytes: &[u8],
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<Vec<T>> {
+    let mut said = Vec::new();
+    for &byte in bytes {
+        line.push(byte);
+        if byte == b'\n' {
+            said.push(parse(str::from_utf8(line).ok()?)?);
+            line.clear();
+        } else if line.len() >= LINE_MAX {
+            return None;
+        }
+    }
+    Some(said)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +185,13 @@ mod tests {
             assert!(line.len() <= LINE_MAX);
             assert_eq!(Ask::parse(&line), Some(Ask::Console(console)));
         }
+        let asked = [Some(Asked::Password), Some(Asked::Question), None];
+        for told in asked.map(Told::Prompt) {
+            let line = told.line();
+            assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
+            assert_eq!(Told::parse(line), Some(told));
+            assert_eq!(Told::parse(line.trim_end()), Some(told));
+        }
     }
 
     #[test]
@@ -127,5 +205,31 @@ mod tests {
         for line in ["console", "console 0", "console 13", "console -1", "console 2 ", "lent 2"] {
             assert_eq!(Ask::parse(line), None, "{line:?}");
         }
+        for line in ["prompt", "prompt 1", "prompt none ", "prompt  none", "Prompt password"] {
+            assert_eq!(Told::parse(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_are_put_together_however_the_socket_cuts_them() {
+        let mut line = Vec::new();
+        assert_eq!(said(&mut line, b"cons", Ask::parse), Some(vec![]));
+        assert_eq!(
+            said(&mut line, b"ole 3\nconsole 1\ncon", Ask::parse),
+            Some(vec![Ask::Console(3), Ask::Console(1)])
+        );
+        assert_eq!(said(&mut line, b"sole 12\n", Ask::parse), Some(vec![Ask::Console(12)]));
+        assert!(line.is_empty());
+        assert_eq!(
+            said(&mut line, b"prompt password\nprompt none\n", Told::parse),
+            Some(vec![Told::Prompt(Some(Asked::Password)), Told::Prompt(None)])
+        );
+        // What is no line of that end's, and a line with no end.
+        assert_eq!(said(&mut Vec::new(), b"console 0\n", Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), b"lent 2\n", Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), b"console 2\n", Told::parse), None);
+        assert_eq!(said(&mut Vec::new(), &[0xff, b'\n'], Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), &[b'c'; LINE_MAX], Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), &[b'c'; LINE_MAX - 1], Ask::parse), Some(vec![]));
     }
 }

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod apps;
+mod banners;
 mod borrowed;
 mod clients;
 mod clipboard;
@@ -23,6 +24,7 @@ mod devices;
 mod keys;
 mod link;
 mod manager;
+mod notices;
 mod panel;
 mod picker;
 mod places;
@@ -49,12 +51,13 @@ use std::os::fd::AsFd;
 use std::process::{Child, Command, ExitCode};
 
 use display::Holder;
-use sysapi::{fd, process, signal};
+use sysapi::{fd, process, signal, time};
 
 use borrowed::Borrowed;
 use desktop::Desktop;
 use devices::Devices;
 use link::Card;
+use notices::Notices;
 use session::{CHILD, END, RELOAD, Session};
 use socket::Listening;
 
@@ -144,6 +147,7 @@ fn run() -> Result<ExitCode, String> {
         woken,
         inputd_there: true,
         personal: settings::personal(),
+        notices: Notices::new(process::euid(), time::monotonic_ns()),
     };
     let ended = start(&command, &session.listening).and_then(|started| {
         session.command = started;

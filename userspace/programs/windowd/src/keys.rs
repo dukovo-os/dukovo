@@ -12,7 +12,12 @@
 //!
 //! Some chords never reach a program. Ctrl+Alt+F1 to F12 shows the
 //! console of that number, as it does at a console (consoled(8)).
-//! Ctrl+Alt+Backspace ends the desktop. The window manager's own are
+//! Ctrl+Alt+Backspace ends the desktop. Ctrl+Alt+Delete is the secure
+//! key (ADR 0708): the kernel keeps it from every program and puts
+//! consoled in front, so windowd seldom reads it at all. Where it does,
+//! as while no consoled runs, it asks nothing and still reaches no
+//! program: one that never reads the key cannot tell when to draw what
+//! the key brings up. The window manager's own are
 //! Alt+Tab and Alt+Shift+Tab for the list of windows, Alt+F4 to close
 //! a window, Alt+Space for its menu, and the Super key: with an arrow
 //! to snap a window to a side of its screen or a part of one, to
@@ -22,10 +27,10 @@
 //! shows the list.
 
 use input::abi::{
-    KEY_BACKSPACE, KEY_CAPSLOCK, KEY_D, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12,
-    KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_NUMLOCK, KEY_RIGHT,
-    KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
-    KEY_UP,
+    KEY_BACKSPACE, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10, KEY_F11,
+    KEY_F12, KEY_KPDOT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
+    KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use smithay::input::keyboard::{LedState, ModifiersState};
 
@@ -61,6 +66,17 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
         KEY_BACKSPACE => Some(Chord::End),
         _ => None,
     }
+}
+
+/// Whether pressing the key of Linux code `code` is the secure key
+/// while the keys `down` says are down: Delete, of the keys or the
+/// keypad, with a Ctrl and an Alt, whatever else is held. The rule is
+/// the kernel's (radix-input(2)), which goes by the keys and not by
+/// what a layout makes of them.
+pub fn secure(code: u16, down: impl Fn(u16) -> bool) -> bool {
+    matches!(code, KEY_DELETE | KEY_KPDOT)
+        && (down(KEY_LEFTCTRL) || down(KEY_RIGHTCTRL))
+        && (down(KEY_LEFTALT) || down(KEY_RIGHTALT))
 }
 
 /// What a key asks of the window manager.
@@ -166,6 +182,21 @@ pub fn light_bits(lights: LedState) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_secure_key_is_delete_with_a_ctrl_and_an_alt_whatever_else_is_held() {
+        let with = |held: &'static [u16]| move |code: u16| held.contains(&code);
+        assert!(secure(KEY_DELETE, with(&[KEY_LEFTCTRL, KEY_LEFTALT])));
+        assert!(secure(KEY_KPDOT, with(&[KEY_RIGHTCTRL, KEY_RIGHTALT])));
+        assert!(secure(
+            KEY_DELETE,
+            with(&[KEY_RIGHTCTRL, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_LEFTMETA])
+        ));
+        assert!(!secure(KEY_DELETE, with(&[KEY_LEFTCTRL])));
+        assert!(!secure(KEY_DELETE, with(&[KEY_LEFTALT, KEY_RIGHTALT])));
+        assert!(!secure(KEY_DELETE, with(&[])));
+        assert!(!secure(KEY_BACKSPACE, with(&[KEY_LEFTCTRL, KEY_LEFTALT])));
+    }
 
     #[test]
     fn a_built_in_layout_is_its_xkb_layout_and_variant() {

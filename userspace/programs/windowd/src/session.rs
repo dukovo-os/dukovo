@@ -5,8 +5,8 @@
 //! it does when each speaks.
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
-//! consoled, inputd, each device, each program and the next frame's
-//! time. Nothing it does between two waits waits itself.
+//! consoled, inputd, notifyd, each device, each program and the next
+//! frame's time. Nothing it does between two waits waits itself.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use display::abi::DisplayEvent;
+use display::loan::Told;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
 use sysapi::{process, time};
@@ -28,6 +29,7 @@ use crate::desktop::Desktop;
 use crate::devices::Devices;
 use crate::keys::Chord;
 use crate::link::Card;
+use crate::notices::Notices;
 use crate::settings::{self, Settings};
 use crate::socket::Listening;
 
@@ -55,6 +57,7 @@ struct Woke {
     consoled: bool,
     inputd: bool,
     program_came: bool,
+    notifyd: bool,
     /// The devices that wrote, as places in [`Devices::waited_on`].
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
@@ -82,6 +85,8 @@ pub struct Session {
     pub inputd_there: bool,
     /// The person's settings file, if their home folder is known.
     pub personal: Option<PathBuf>,
+    /// The connection to notifyd.
+    pub notices: Notices,
 }
 
 impl Session {
@@ -111,7 +116,9 @@ impl Session {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
                 continue;
             }
-            let until = self.desktop.due(now).map(|due| Duration::from_nanos(due - now));
+            self.notices.tick(now);
+            let due = [self.desktop.due(now), self.notices.due()].into_iter().flatten().min();
+            let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
             let woke = self.wait(until).map_err(|err| format!("poll: {err}"))?;
             if let Some(ended) = self.hear(woke)? {
                 return Ok(ended);
@@ -165,6 +172,7 @@ impl Session {
             PollFd::optional(self.borrowed.consoled(), heard),
             PollFd::optional(inputd, heard),
             PollFd::new(self.listening.listener.as_fd(), heard),
+            PollFd::optional(self.notices.waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -189,6 +197,7 @@ impl Session {
             consoled: spoke(&fds[2]),
             inputd: spoke(&fds[3]),
             program_came: spoke(&fds[4]),
+            notifyd: spoke(&fds[5]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
@@ -217,7 +226,10 @@ impl Session {
             self.hear_layer()?;
         }
         if woke.consoled {
-            self.borrowed.consoled_ended();
+            let now = time::monotonic_ns();
+            for Told::Prompt(asked) in self.borrowed.hear() {
+                self.desktop.asks(now, asked);
+            }
         }
         if woke.inputd
             && let Err(error) = self.devices.inputd_wrote()
@@ -229,6 +241,12 @@ impl Session {
         }
         if woke.program_came {
             self.take_in();
+        }
+        if woke.notifyd {
+            let now = time::monotonic_ns();
+            for notice in self.notices.read(now) {
+                self.desktop.notified(now, notice);
+            }
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);

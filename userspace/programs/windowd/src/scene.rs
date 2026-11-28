@@ -3,8 +3,8 @@
 
 //! What a screen's frame is drawn from.
 //!
-//! From the front: the box windowd shows over the windows, then each
-//! window in the windows' order, and of each window its popups, the
+//! From the front: the banners, the box windowd shows over the
+//! windows, then each window in the windows' order, and of each window its popups, the
 //! strips of its frame and its own surface. Under a window that is
 //! dragged to an edge of the desktop lies the preview of what it will
 //! fill there (ADR 0727). The surface is cut to the
@@ -39,13 +39,15 @@ use window_frame::{Colour, Shape, Theme};
 
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
+use crate::banners::Banners;
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows};
 
 render_elements! {
     /// One thing a screen's frame is drawn from.
     pub Piece<=PixmanRenderer>;
-    /// windowd's own pixels: a strip of a window's frame, or a panel.
+    /// windowd's own pixels: a strip of a window's frame, a panel or
+    /// a banner.
     Own=MemoryRenderBufferRenderElement<PixmanRenderer>,
     /// A surface of a popup, whole.
     Popup=WaylandSurfaceRenderElement<PixmanRenderer>,
@@ -241,7 +243,8 @@ fn solid(colour: Colour) -> Color32F {
     Color32F::new(part(colour.red), part(colour.green), part(colour.blue), cover)
 }
 
-/// A box of windowd's own over the windows: a panel or the picker.
+/// A box of windowd's own over the windows: a panel, the picker or a
+/// banner.
 #[derive(Debug, Clone, Copy)]
 pub struct Over<'a> {
     /// Where its top left corner is on the desktop.
@@ -259,6 +262,8 @@ pub struct Scene<'a> {
     pub over: Option<Over<'a>>,
     /// The preview under one of them.
     pub preview: Option<Preview<'a>>,
+    /// The banners, which are over everything.
+    pub banners: &'a Banners,
 }
 
 /// A screen as a frame is drawn for it: where the top left corner of
@@ -284,6 +289,22 @@ impl Onto {
         let (from, to) = (self.place(rect.loc), self.place(rect.loc + rect.size.to_point()));
         Rectangle::new(from, (to - from).to_size())
     }
+
+    /// The box `over` as a piece of the frame.
+    fn own(self, renderer: &mut PixmanRenderer, over: Over<'_>) -> Result<Piece, PixmanError> {
+        let at = self.place(over.at).to_f64();
+        let kind = Kind::Unspecified;
+        let own = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            at,
+            over.pixels,
+            None,
+            None,
+            None,
+            kind,
+        )?;
+        Ok(Piece::Own(own))
+    }
 }
 
 impl Scene<'_> {
@@ -301,18 +322,8 @@ impl Scene<'_> {
     ) -> Result<Vec<Piece>, PixmanError> {
         let onto = Onto { corner: screen.loc, zoom };
         let mut pieces = Vec::new();
-        if let Some(over) = self.over {
-            let at = onto.place(over.at).to_f64();
-            let own = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                at,
-                over.pixels,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            )?;
-            pieces.push(Piece::Own(own));
+        for over in self.banners.overs().chain(self.over) {
+            pieces.push(onto.own(renderer, over)?);
         }
         let theme = self.windows.theme();
         for framed in self.windows.stacked() {
@@ -334,10 +345,11 @@ impl Scene<'_> {
     /// `screen` shows, if one surface is: the only surface of a window
     /// that fills the screen with no frame, with no popup, in front of
     /// every other window that reaches the screen, and with nothing of
-    /// windowd's over it. A frame of that screen is that surface's
-    /// pixels and nothing else, if they are as many as the screen's.
+    /// windowd's over it, on this screen or another. A frame of that
+    /// screen is that surface's pixels and nothing else, if they are as
+    /// many as the screen's.
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
-        if self.over.is_some() || self.preview.is_some() {
+        if self.over.is_some() || self.preview.is_some() || !self.banners.is_empty() {
             return None;
         }
         for framed in self.windows.stacked() {

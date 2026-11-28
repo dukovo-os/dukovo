@@ -14,6 +14,7 @@ mod held;
 mod kept;
 mod laid;
 mod managed;
+mod notices;
 mod rig;
 mod screens;
 mod shared;
@@ -27,7 +28,10 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::time::Duration;
 
 use display_pattern::pattern;
-use input::abi::{BTN_LEFT, KEY_A, KEY_F2, KEY_LEFTALT, KEY_LEFTCTRL};
+use input::abi::{
+    BTN_LEFT, KEY_A, KEY_DELETE, KEY_F2, KEY_KPDOT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT,
+    KEY_RIGHTALT, KEY_RIGHTCTRL,
+};
 use sysapi::poll::{PollFd, poll};
 use window_frame::panel::Entry;
 use window_frame::{Bar, Canvas, Layout, Look, Rect, Shape, Theme};
@@ -573,6 +577,51 @@ fn keys_reach_the_window_with_the_keyboard_and_windowd_s_chords_reach_none() {
             last,
         ]
     );
+}
+
+#[test]
+fn the_secure_key_reaches_no_program_even_where_the_kernel_did_not_keep_it() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    let key = |code: u16, pressed| Heard::Key { code: u32::from(code), pressed };
+    let mut expected = Vec::new();
+    // Either Ctrl with either Alt, Delete of the keys or of the keypad,
+    // and with Shift held too: the program reads the keys held, and
+    // never the Delete.
+    let chords = [
+        (KEY_LEFTCTRL, KEY_LEFTALT, KEY_DELETE, None),
+        (KEY_RIGHTCTRL, KEY_RIGHTALT, KEY_KPDOT, None),
+        (KEY_LEFTCTRL, KEY_RIGHTALT, KEY_DELETE, Some(KEY_LEFTSHIFT)),
+    ];
+    for (ctrl, alt, delete, shift) in chords {
+        let held: Vec<u16> = [Some(ctrl), Some(alt), shift].into_iter().flatten().collect();
+        for &code in &held {
+            world.key(code, true);
+            expected.push(key(code, true));
+        }
+        world.tap(delete);
+        for &code in held.iter().rev() {
+            world.key(code, false);
+            expected.push(key(code, false));
+        }
+        assert_eq!(world.desktop.asked(), None);
+    }
+    // Delete with Ctrl or Alt alone is the program's, as Delete is.
+    for held in [KEY_LEFTCTRL, KEY_LEFTALT] {
+        world.chord(held, KEY_DELETE);
+        expected.extend([key(held, true), key(KEY_DELETE, true)]);
+        expected.extend([key(KEY_DELETE, false), key(held, false)]);
+    }
+    world.tap(KEY_DELETE);
+    expected.extend([key(KEY_DELETE, true), key(KEY_DELETE, false)]);
+    world.tap(KEY_A);
+    expected.extend([key(KEY_A, true), key(KEY_A, false)]);
+    let ends = key(KEY_A, false);
+    let heard = world.heard(&program, move |heard| *heard == ends);
+    let keys: Vec<Heard> =
+        heard.into_iter().filter(|heard| matches!(heard, Heard::Key { .. })).collect();
+    assert_eq!(keys, expected);
 }
 
 #[test]

@@ -17,6 +17,11 @@
 //! goes to consoled. A terminal that is not a console's is answered
 //! `elsewhere`, and elevate then asks itself. While authd is not running,
 //! consoled tries again every 5 seconds.
+//!
+//! Where prompt.toml(5) says the secure key is required (ADR 0846), a
+//! password prompt takes no character until Ctrl+Alt+Delete was pressed
+//! while it showed, and its line says so: what a person types after the
+//! key is never typed into a line a program drew to look like this one.
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -25,6 +30,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use accounts::request::{Answer, Choice, Prompt, Prompted, Question, Request};
+use display::loan::Asked;
 
 use crate::notices::connect_now;
 use crate::term::{self, BOLD, Cell, REVERSE, WIDE_TAIL};
@@ -47,6 +53,9 @@ const BG: u8 = 6;
 const WARNING_FG: u8 = 15;
 const WARNING_BG: u8 = 1;
 
+/// The keys of a password prompt that waits for the secure key.
+const LOCKED_KEYS: &str = "      Ctrl+Alt+Delete: type it    Esc: close";
+
 /// A password or a question asked on a console.
 pub struct Ask {
     /// authd's number for it.
@@ -55,6 +64,10 @@ pub struct Ask {
     console: usize,
     /// What it asks.
     what: Asking,
+    /// Whether it is a password's that takes no character yet: the
+    /// secure key is required (prompt.toml(5)) and was not pressed
+    /// while it showed.
+    locked: bool,
 }
 
 /// What an [`Ask`] asks.
@@ -119,8 +132,17 @@ impl Ask {
     /// The bottom line's `cols` cells.
     pub fn cells(&self, cols: usize) -> Vec<Cell> {
         match &self.what {
+            Asking::Password { name, shown, .. } if self.locked => locked_cells(cols, name, shown),
             Asking::Password { name, shown, .. } => password_cells(cols, name, shown),
             Asking::Choose { question, text } => question_cells(cols, *question, text),
+        }
+    }
+
+    /// What it asks for, as a program that has the screens is told.
+    pub fn asked(&self) -> Asked {
+        match self.what {
+            Asking::Password { .. } => Asked::Password,
+            Asking::Choose { .. } => Asked::Question,
         }
     }
 
@@ -133,11 +155,17 @@ impl Ask {
     /// none of them cut, and the keys that answer it.
     pub fn spoken(&self) -> String {
         match &self.what {
-            Asking::Password { name, shown, .. } if shown.is_empty() => {
-                format!("Elevate. Password for {name}, to unlock elevate in this pane.")
-            }
             Asking::Password { name, shown, .. } => {
-                format!("Elevate. Password for {name}, to run {shown}.")
+                let asked = if shown.is_empty() {
+                    format!("Elevate. Password for {name}, to unlock elevate in this pane.")
+                } else {
+                    format!("Elevate. Password for {name}, to run {shown}.")
+                };
+                if self.locked {
+                    format!("{asked} Ctrl+Alt+Delete: type it. Esc: close.")
+                } else {
+                    asked
+                }
             }
             Asking::Choose { question, text } => {
                 let (label, keys) = match question {
@@ -186,18 +214,41 @@ fn question_cells(cols: usize, question: Question, text: &str) -> Vec<Cell> {
     cells
 }
 
+/// What a password prompt's line says is asked: the words that always
+/// show, and the command, which is cut if the line is too short.
+fn password_words(name: &str, shown: &str) -> (String, String) {
+    let lead = format!("[elevate] Password for {name}, to ");
+    if shown.is_empty() {
+        (format!("{lead}unlock elevate in this pane"), String::new())
+    } else {
+        (format!("{lead}run "), shown.to_string())
+    }
+}
+
+/// The line of a password prompt that waits for the secure key: what is
+/// asked, cut with `...` if it does not fit, then its keys, which always
+/// show. It has no block: nothing is typed there yet.
+fn locked_cells(cols: usize, name: &str, shown: &str) -> Vec<Cell> {
+    let (lead, command) = password_words(name, shown);
+    let blank = Cell { c: ' ', fg: FG, bg: BG, flags: BOLD };
+    let mut words = widths(&lead);
+    words.extend(widths(&command));
+    let keys = widths(LOCKED_KEYS);
+    // A space in front.
+    cut(&mut words, cols.saturating_sub(1 + width(&keys)));
+    let mut cells = vec![blank];
+    put(&mut cells, &words, blank, cols);
+    put(&mut cells, &keys, blank, cols);
+    cells.resize(cols, blank);
+    cells.truncate(cols);
+    cells
+}
+
 /// A password prompt's line: the prompt, the command cut with `...` if it
 /// does not fit, `:` and a block where the password goes, which never
 /// shows.
 fn password_cells(cols: usize, name: &str, shown: &str) -> Vec<Cell> {
-    let (lead, command) = {
-        let lead = format!("[elevate] Password for {name}, to ");
-        if shown.is_empty() {
-            (format!("{lead}unlock elevate in this pane"), String::new())
-        } else {
-            (format!("{lead}run "), shown.to_string())
-        }
-    };
+    let (lead, command) = password_words(name, shown);
     let blank = Cell { c: ' ', fg: FG, bg: BG, flags: BOLD };
     let lead = widths(&lead);
     let mut command = widths(&command);
@@ -238,6 +289,9 @@ pub struct Prompts {
     answered: bool,
     /// The prompts, oldest first: a console shows its oldest.
     asks: Vec<Ask>,
+    /// Whether a password asked from now on waits for the secure key
+    /// (prompt.toml(5)).
+    required: bool,
 }
 
 impl Prompts {
@@ -250,7 +304,19 @@ impl Prompts {
             said_gone: false,
             answered: false,
             asks: Vec::new(),
+            required: false,
         }
+    }
+
+    /// Whether a password asked from now on takes no character until
+    /// the secure key is pressed, as prompt.toml(5) says. One that
+    /// waits already stays as it was asked.
+    pub fn require_key(&mut self, required: bool) {
+        if required != self.required {
+            let word = if required { "required" } else { "optional" };
+            eprintln!("consoled: Ctrl+Alt+Delete is {word} before a password is typed");
+        }
+        self.required = required;
     }
 
     /// The connection's descriptor, to poll, while there is one.
@@ -335,7 +401,7 @@ impl Prompts {
                 Some(Prompt::Ask { id, terminal, name, shown }) => match console_of(&terminal) {
                     Some(console) => {
                         let what = Asking::Password { name, shown, typed: Vec::new() };
-                        self.asks.push(Ask { id, console, what });
+                        self.asks.push(Ask { id, console, what, locked: self.required });
                     }
                     None => answer(id, Prompted::Elsewhere),
                 },
@@ -343,7 +409,7 @@ impl Prompts {
                     match console_of(&terminal) {
                         Some(console) => {
                             let what = Asking::Choose { question, text };
-                            self.asks.push(Ask { id, console, what });
+                            self.asks.push(Ask { id, console, what, locked: false });
                         }
                         None => answer(id, Prompted::Elsewhere),
                     }
@@ -363,7 +429,8 @@ impl Prompts {
     }
 
     /// Clears what was typed at console `console`'s prompt, for
-    /// Ctrl+Alt+Delete. Whether one waits there.
+    /// Ctrl+Alt+Delete, which a password prompt that waited for the key
+    /// is typed at from then on. Whether one waits there.
     pub fn clear(&mut self, console: usize) -> bool {
         match self.asks.iter_mut().find(|ask| ask.console == console) {
             Some(ask) => {
@@ -371,6 +438,7 @@ impl Prompts {
                     accounts::wipe(typed);
                     typed.clear();
                 }
+                ask.locked = false;
                 true
             }
             None => false,
@@ -381,7 +449,8 @@ impl Prompts {
     /// waits. At a password prompt Enter answers it, Esc or Ctrl+C closes
     /// it, Backspace takes back a character and Ctrl+U all of them; at a
     /// question its letters answer it, and Esc or Ctrl+C close it. Other
-    /// keys go nowhere.
+    /// keys go nowhere, as every key but Esc and Ctrl+C does at a
+    /// password prompt that waits for the secure key.
     pub fn key(&mut self, console: usize, bytes: &[u8]) -> Typed {
         let Some(at) = self.asks.iter().position(|ask| ask.console == console) else {
             return Typed::NotTaken;
@@ -403,17 +472,18 @@ impl Prompts {
             }
             return Typed::Taken;
         }
-        let id = self.asks[at].id;
+        let (id, locked) = (self.asks[at].id, self.asks[at].locked);
         let Asking::Password { typed, .. } = &mut self.asks[at].what else { return Typed::Taken };
         match bytes {
+            b"\x1b" | b"\x03" => {
+                self.asks.remove(at);
+                answer(id, Prompted::Cancelled);
+            }
+            _ if locked => {}
             b"\r" | b"\n" => {
                 let password = Prompted::Password(typed.clone());
                 self.asks.remove(at);
                 answer(id, password);
-            }
-            b"\x1b" | b"\x03" => {
-                self.asks.remove(at);
-                answer(id, Prompted::Cancelled);
             }
             b"\x7f" | b"\x08" => {
                 // A whole character, however many bytes it took.
@@ -505,11 +575,11 @@ mod tests {
     fn ask(console: usize, shown: &str) -> Ask {
         let what =
             Asking::Password { name: "alice".into(), shown: shown.into(), typed: Vec::new() };
-        Ask { id: 3, console, what }
+        Ask { id: 3, console, what, locked: false }
     }
 
     fn question(console: usize, question: Question, text: &str) -> Ask {
-        Ask { id: 4, console, what: Asking::Choose { question, text: text.into() } }
+        Ask { id: 4, console, what: Asking::Choose { question, text: text.into() }, locked: false }
     }
 
     #[test]
@@ -595,6 +665,78 @@ mod tests {
         assert!(prompts.clear(1));
         assert!(prompts.shown(1).unwrap().typed().is_empty());
         assert!(!prompts.clear(0));
+    }
+
+    #[test]
+    fn where_the_secure_key_is_required_a_password_is_typed_only_after_it() {
+        let mut prompts = Prompts::new(Instant::now());
+        prompts.require_key(true);
+        let console_of = |terminal: &str| (terminal == "pts/4").then_some(1);
+        let now = Instant::now();
+        prompts.take(b"ok\nask 7 pts/4 alice /system/commands/id\n", now, &console_of);
+        // Before the key nothing is typed and Enter answers nothing; the
+        // keys stay the prompt's all the same.
+        for key in [&b"p"[..], b"w", b"\r", b"\x7f", b"\x15", b"\x1b[A"] {
+            assert_eq!(prompts.key(1, key), Typed::Taken);
+        }
+        let shown = prompts.shown(1).unwrap();
+        assert!(shown.typed().is_empty());
+        let line = text(&shown.cells(120));
+        assert!(
+            line.starts_with(
+                " [elevate] Password for alice, to run /system/commands/id      Ctrl+"
+            ),
+            "{line}"
+        );
+        assert!(line.trim_end().ends_with("Ctrl+Alt+Delete: type it    Esc: close"), "{line}");
+        assert!(shown.cells(120).iter().all(|cell| cell.flags & REVERSE == 0));
+        assert_eq!(
+            shown.spoken(),
+            "Elevate. Password for alice, to run /system/commands/id. Ctrl+Alt+Delete: type it. \
+             Esc: close."
+        );
+        // A line too short for the command keeps the keys.
+        let short = text(&shown.cells(80));
+        assert_eq!(short.chars().count(), 80);
+        assert!(short.contains("...      Ctrl+Alt+Delete: type it    Esc: close"), "{short}");
+        // The key: the prompt is the usual one, and takes what is typed.
+        assert!(prompts.clear(1));
+        let shown = prompts.shown(1).unwrap();
+        assert!(text(&shown.cells(100)).contains("/system/commands/id: "));
+        assert_eq!(shown.spoken(), "Elevate. Password for alice, to run /system/commands/id.");
+        assert_eq!(prompts.key(1, b"pw"), Typed::Taken);
+        assert_eq!(prompts.shown(1).unwrap().typed(), b"pw");
+        // The next one waits for a key of its own, and Esc closes it
+        // without one.
+        prompts.take(b"ask 8 pts/4 alice \n", now, &console_of);
+        assert_eq!(prompts.key(1, b"\r"), Typed::Taken);
+        assert_eq!(prompts.shown(1).unwrap().id(), 8);
+        assert_eq!(prompts.key(1, b"x"), Typed::Taken);
+        assert!(prompts.shown(1).unwrap().typed().is_empty());
+        assert_eq!(prompts.key(1, b"\x1b"), Typed::Taken);
+        assert!(prompts.shown(1).is_none());
+    }
+
+    #[test]
+    fn a_question_waits_for_no_key_and_a_prompt_asked_before_the_setting_stays_as_it_was() {
+        let mut prompts = Prompts::new(Instant::now());
+        let console_of = |terminal: &str| (terminal == "pts/4").then_some(1);
+        let now = Instant::now();
+        prompts.take(b"ok\nask 7 pts/4 alice /system/commands/id\n", now, &console_of);
+        prompts.require_key(true);
+        assert_eq!(prompts.key(1, b"pw"), Typed::Taken);
+        assert_eq!(prompts.shown(1).unwrap().typed(), b"pw");
+        assert_eq!(prompts.shown(1).unwrap().asked(), Asked::Password);
+        prompts.key(1, b"\x1b");
+        prompts.take(b"choose 9 pts/4 alice grant Give Notes: x\n", now, &console_of);
+        assert_eq!(prompts.shown(1).unwrap().asked(), Asked::Question);
+        assert_eq!(prompts.key(1, b"y"), Typed::Taken);
+        assert!(prompts.shown(1).is_none());
+        // Optional again: a password is typed at once.
+        prompts.require_key(false);
+        prompts.take(b"ask 10 pts/4 alice \n", now, &console_of);
+        assert_eq!(prompts.key(1, b"pw"), Typed::Taken);
+        assert_eq!(prompts.shown(1).unwrap().typed(), b"pw");
     }
 
     #[test]

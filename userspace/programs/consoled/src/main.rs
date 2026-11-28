@@ -16,7 +16,9 @@
 //! the bottom line, where no program draws or reads (`prompts`, ADR
 //! 0251). Ctrl+Alt+Delete, which no program ever receives, brings that
 //! prompt back cleared, or else consoled's own menu: sign in, on a console
-//! where nobody is, restart or power off. The keys type in the layout
+//! where nobody is, restart or power off. Where prompt.toml(5) says the
+//! key is required, a password is typed only after it (`required`, ADR
+//! 0846). The keys type in the layout
 //! _/system/settings/keyboard_ names (keymap(1), ADR 0149), read again on
 //! SIGHUP, which `service consoled reload` sends. With the kernel flag
 //! `install`, tty1 runs the installer's screens before its shell
@@ -33,7 +35,11 @@
 //! writes new ones, and the log says "ttyN: drawing the sign-in screen
 //! again for the web console's address". A program that draws the screens
 //! itself, such as a desktop, borrows them from consoled (`lend`, ADR
-//! 0702), and no key is typed into a console while it has them.
+//! 0702), and no key is typed into a console while it has them. What is
+//! asked for on a terminal the desktop's programs made is asked for on
+//! the desktop's console (`descent`), and consoled tells the desktop
+//! that a prompt waits there, which the person answers after the secure
+//! key (ADR 0846).
 //! Ctrl+Alt+Delete is the secure key (ADR 0708): the kernel sees it
 //! before any program and puts consoled, the holder of
 //! _/devices/display/attention_, in front of whatever has the screens,
@@ -48,11 +54,13 @@
 
 mod access;
 mod braille;
+mod descent;
 mod keys;
 mod lend;
 mod notices;
 mod prompts;
 mod reader;
+mod required;
 mod screen;
 mod session;
 mod term;
@@ -595,6 +603,20 @@ impl Consoled {
         }
     }
 
+    /// The console a password or a question asked for on `terminal`,
+    /// named as `pts/N`, is asked on: the console whose terminal it is,
+    /// or the console a desktop stands in if the session on the
+    /// terminal was started from that console, as a terminal window's
+    /// was (ADR 0846).
+    fn console_of(consoles: &[Console], stands_in: Option<usize>, terminal: &str) -> Option<usize> {
+        let own = consoles.iter().position(|console| console.terminal() == Some(terminal));
+        own.or_else(|| {
+            let console = stands_in?;
+            let session = consoles.get(console)?.session()?;
+            descent::started_from(terminal, session).then_some(console)
+        })
+    }
+
     /// accessibility.toml(5) again, on SIGHUP: its text size, sticky keys
     /// and slow keys from now on.
     fn reload_access(&mut self) {
@@ -907,6 +929,9 @@ impl Consoled {
             if RELOAD.take() {
                 self.keyboard.set_keymap(chosen_keymap());
                 self.reload_access();
+                if let Some(prompts) = self.prompts.as_mut() {
+                    prompts.require_key(required::read());
+                }
             }
             self.reap();
             let typed = self.takes_keys();
@@ -946,10 +971,8 @@ impl Consoled {
             if revents[3] != 0
                 && let Some(prompts) = self.prompts.as_mut()
             {
-                let consoles = &self.consoles;
-                prompts.read(now, |terminal| {
-                    consoles.iter().position(|c| c.terminal() == Some(terminal))
-                });
+                let (consoles, stands_in) = (&self.consoles, self.lender.stands_in());
+                prompts.read(now, |terminal| Consoled::console_of(consoles, stands_in, terminal));
             }
             if revents[4] != 0 {
                 self.reader.read(now);
@@ -996,6 +1019,10 @@ impl Consoled {
                 prompts.tick(now);
             }
             self.redraw_sign_ins(now);
+            // Before the screens go back to a desktop whose prompt was
+            // answered, so that its first frame shows no notice of it.
+            let prompts = self.prompts.as_ref();
+            self.lender.tell(|console| prompts?.shown(console).map(prompts::Ask::asked));
             self.settle_key();
             self.speak(now);
             // Only the cells that changed are drawn.
@@ -1102,7 +1129,11 @@ fn main() -> ExitCode {
     let notices = Notices::new(Instant::now());
     // Passwords are asked on the consoles only where people sign in;
     // root's shells need none.
-    let prompts = shell.sign_in.then(|| Prompts::new(Instant::now()));
+    let prompts = shell.sign_in.then(|| {
+        let mut prompts = Prompts::new(Instant::now());
+        prompts.require_key(required::read());
+        prompts
+    });
     let mut consoled = Consoled {
         screen,
         consoles,

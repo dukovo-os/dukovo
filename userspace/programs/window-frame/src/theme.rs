@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The one table of a frame's sizes and colours (ADR 0719).
+//! The one table of a frame's sizes and colours (ADR 0719), and of
+//! those of what windowd shows over the windows.
 //!
 //! Nothing else in the library or in windowd holds a size or a colour
 //! of the frame, so that the theme file of the looks (docs/deferred.md)
@@ -183,6 +184,78 @@ pub struct Panel {
     pub target: Colour,
 }
 
+/// The sizes and colours of a banner, which shows a notification over
+/// the windows (ADR 0845), and of the notice that a password is asked
+/// for (ADR 0846), which is a banner in colours of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Banner {
+    /// The room between a screen's edges and its banners.
+    pub margin: i32,
+    /// A banner's width.
+    pub width: i32,
+    /// The room between two banners.
+    pub gap: i32,
+    /// The radius of a banner's corners.
+    pub radius: i32,
+    /// The room between a banner's edge and what it holds: at its
+    /// sides, above and below.
+    pub padding: (i32, i32, i32),
+    /// The side of the icon's box.
+    pub icon_side: i32,
+    /// How far under the room above the icon's box starts.
+    pub icon_down: i32,
+    /// The room between the icon and the words.
+    pub icon_gap: i32,
+    /// The room between the sender's name, the title and the body.
+    pub line_gap: i32,
+    /// The room between two lines of the body.
+    pub body_gap: i32,
+    /// The most lines of the body.
+    pub body_lines: usize,
+    /// How many rows under a banner its shadow shows.
+    pub shadow_rows: i32,
+    /// The shadow.
+    pub shadow: Colour,
+    /// The line outside a banner.
+    pub outline: Colour,
+    /// A notification's fill.
+    pub fill: Fill,
+    /// The line just inside a notification's edge.
+    pub line: Colour,
+    /// The width of the ring that is in that line's place in a
+    /// critical notification and in the notice.
+    pub ring: i32,
+    /// A critical notification's ring.
+    pub critical_ring: Colour,
+    /// The sender's name.
+    pub from: Colour,
+    /// The title.
+    pub title: Colour,
+    /// The body.
+    pub body: Colour,
+    /// A notification's icon: its fill, its edge and its tick.
+    pub icon: [Colour; 3],
+    /// A critical notification's: its fill, its edge and its mark.
+    pub warning: [Colour; 3],
+    /// The notice's fill.
+    pub ask_fill: Fill,
+    /// The notice's ring.
+    pub ask_ring: Colour,
+    /// The sender's name in the notice.
+    pub ask_from: Colour,
+    /// The notice's icon, a key.
+    pub ask_icon: Colour,
+    /// The fill of the box a key's name stands in, in the body.
+    pub key_fill: Colour,
+    /// The key's name.
+    pub key_words: Colour,
+    /// The radius of that box's corners.
+    pub key_radius: i32,
+    /// The room between the box's edge and the name, at its sides and
+    /// above and below it.
+    pub key_room: (i32, i32),
+}
+
 /// Every size and colour of a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -249,6 +322,8 @@ pub struct Theme {
     pub drag_strip: i32,
     /// The menu and the list.
     pub panel: Panel,
+    /// The banners.
+    pub banner: Banner,
 }
 
 impl Theme {
@@ -385,6 +460,39 @@ impl Theme {
                 picture_room: 2,
                 target: rgb(0x2c_4a6e),
             },
+            banner: Banner {
+                margin: 14,
+                width: 372,
+                gap: 10,
+                radius: 5,
+                padding: (14, 11, 12),
+                icon_side: 22,
+                icon_down: 1,
+                icon_gap: 12,
+                line_gap: 2,
+                body_gap: 3,
+                body_lines: 3,
+                shadow_rows: 5,
+                shadow: Colour::BLACK.covering(84),
+                outline: Colour::BLACK,
+                fill: Fill { top: rgb(0x1e_3a5b), knee: None, bottom: rgb(0x17_2e4a) },
+                line: rgb(0x3a_5677),
+                ring: 2,
+                critical_ring: rgb(0xe2_6848),
+                from: rgb(0xa2_b5cc),
+                title: Colour::WHITE,
+                body: rgb(0xd3_deea),
+                icon: [rgb(0x17_2e4a), rgb(0x6c_b2ff), rgb(0xe8_f0fa)],
+                warning: [rgb(0xe2_6848), rgb(0x2a_0b05), Colour::WHITE],
+                ask_fill: Fill { top: rgb(0x0f_4c5a), knee: None, bottom: rgb(0x0b_3944) },
+                ask_ring: rgb(0x49_c5d6),
+                ask_from: rgb(0xa9_dde5),
+                ask_icon: rgb(0xbd_ebf2),
+                key_fill: rgb(0xbd_ebf2),
+                key_words: rgb(0x06_262c),
+                key_radius: 3,
+                key_room: (5, 1),
+            },
         }
     }
 
@@ -495,5 +603,27 @@ mod tests {
         assert_eq!(theme.button_line_of(true), Colour::rgb(0x1a_1003));
         assert_eq!(theme.button_line_of(false), theme.button_line);
         assert_eq!(theme.elevated.word, "Administrator");
+    }
+
+    #[test]
+    fn a_banner_is_the_approved_sizes_and_the_notice_is_no_notification_s_colours() {
+        let banner = Theme::basic().banner;
+        assert_eq!((banner.margin, banner.width, banner.gap, banner.radius), (14, 372, 10, 5));
+        assert_eq!(banner.padding, (14, 11, 12));
+        assert_eq!((banner.icon_side, banner.icon_gap, banner.body_lines), (22, 12, 3));
+        // 33% of black, five rows under it.
+        assert_eq!((banner.shadow_rows, banner.shadow.cover), (5, 84));
+        // A notification is a panel's blue.
+        assert_eq!(
+            (banner.fill, banner.line),
+            (Theme::basic().panel.fill, Theme::basic().panel.line)
+        );
+        assert_eq!(banner.critical_ring, Colour::rgb(0xe2_6848));
+        // The notice's ring is cyan, the colour of the console's own
+        // prompt, which neither kind of notification has.
+        let ring = banner.ask_ring;
+        assert!(ring.green > ring.red && ring.blue > ring.red);
+        assert!(banner.critical_ring.red > banner.critical_ring.blue);
+        assert_ne!(banner.ask_fill, banner.fill);
     }
 }

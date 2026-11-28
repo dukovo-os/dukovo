@@ -47,7 +47,7 @@ const CUT: &str = "...";
 const MARK_BOX: f32 = 10.0;
 
 /// A stroke of a mark, from one point of the mark's box to another.
-type Stroke = ((f32, f32), (f32, f32));
+pub(crate) type Stroke = ((f32, f32), (f32, f32));
 
 /// Minimize: a line along the bottom.
 const MINIMIZE: [Stroke; 1] = [((1.0, 8.0), (9.0, 8.0))];

@@ -49,6 +49,10 @@ const REPEAT_DELAY_MS: RangeInclusive<u32> = 100..=2000;
 /// How many times a second a held key may be set to repeat.
 const REPEAT_RATE: RangeInclusive<u32> = 1..=100;
 
+/// How many seconds a notification whose sender did not say how long
+/// may be set to show.
+const TIMEOUT_SECONDS: RangeInclusive<u32> = 1..=60;
+
 /// Which applications may draw a part of their windows' title bars
 /// (ADR 0720).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,6 +89,61 @@ impl TitleBars {
     }
 }
 
+/// The corner of a screen the notifications' banners stack from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    /// The top right corner.
+    #[default]
+    TopRight,
+    /// The top left corner.
+    TopLeft,
+    /// The bottom right corner.
+    BottomRight,
+    /// The bottom left corner.
+    BottomLeft,
+}
+
+impl Corner {
+    /// The corner windowd.json(5) names `name`.
+    fn named(name: &str) -> Option<Corner> {
+        match name {
+            "top-right" => Some(Corner::TopRight),
+            "top-left" => Some(Corner::TopLeft),
+            "bottom-right" => Some(Corner::BottomRight),
+            "bottom-left" => Some(Corner::BottomLeft),
+            _ => None,
+        }
+    }
+
+    /// Whether the corner is at a screen's left edge.
+    pub fn left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
+
+    /// Whether the corner is at a screen's bottom edge.
+    pub fn bottom(self) -> bool {
+        matches!(self, Corner::BottomRight | Corner::BottomLeft)
+    }
+}
+
+/// What the person has set of notifications (ADR 0845).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Notifications {
+    /// The corner their banners stack from.
+    pub position: Corner,
+    /// How many seconds a banner shows whose sender did not say how
+    /// long.
+    pub timeout_seconds: u32,
+    /// Whether only the critical ones show.
+    pub do_not_disturb: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Notifications {
+        Notifications { position: Corner::TopRight, timeout_seconds: 5, do_not_disturb: false }
+    }
+}
+
 /// What the person has set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -102,6 +161,8 @@ pub struct Settings {
     pub repeat_rate: u32,
     /// What is set of the screens (ADR 0725).
     pub screens: ScreensSet,
+    /// What is set of notifications.
+    pub notifications: Notifications,
 }
 
 impl Default for Settings {
@@ -113,6 +174,7 @@ impl Default for Settings {
             repeat_delay_ms: 250,
             repeat_rate: 30,
             screens: ScreensSet::default(),
+            notifications: Notifications::default(),
         }
     }
 }
@@ -159,6 +221,15 @@ impl Reading<'_> {
             self.complain(key, format_args!("is {value}, not a number from {least} to {most}"));
         }
         number
+    }
+
+    /// `value`, which is to be true or false.
+    fn flag(&mut self, key: &str, value: &Value) -> Option<bool> {
+        let flag = value.as_bool();
+        if flag.is_none() {
+            self.complain(key, format_args!("is {value}, not true or false"));
+        }
+        flag
     }
 
     /// `value`, which is to be a list of applications' names.
@@ -232,6 +303,26 @@ impl Settings {
                     "keyboard.repeat_rate" => {
                         let rate = reading.whole(&key, value, &REPEAT_RATE);
                         self.repeat_rate = rate.unwrap_or(self.repeat_rate);
+                    }
+                    "notifications.position" => match value.as_str().and_then(Corner::named) {
+                        Some(corner) => self.notifications.position = corner,
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not \"top-right\", \"top-left\", \"bottom-right\" \
+                                 or \"bottom-left\""
+                            ),
+                        ),
+                    },
+                    "notifications.timeout_seconds" => {
+                        let seconds = reading.whole(&key, value, &TIMEOUT_SECONDS);
+                        let set = &mut self.notifications.timeout_seconds;
+                        *set = seconds.unwrap_or(*set);
+                    }
+                    "notifications.do_not_disturb" => {
+                        let only_critical = reading.flag(&key, value);
+                        let set = &mut self.notifications.do_not_disturb;
+                        *set = only_critical.unwrap_or(*set);
                     }
                     _ => reading.complain(&key, "is not a setting windowd knows"),
                 }
@@ -453,6 +544,45 @@ mod tests {
         assert_eq!((settings.double_click_ms, settings.repeat_delay_ms), (500, 250));
         assert!(settings.title_bars.shared.contains("a.b"));
         assert!(!settings.title_bars.all_full);
+    }
+
+    #[test]
+    fn notifications_show_top_right_for_five_seconds_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        let as_built =
+            Notifications { position: Corner::TopRight, timeout_seconds: 5, do_not_disturb: false };
+        assert_eq!(settings.notifications, as_built);
+        let system = r#"{ "notifications": { "position": "bottom-left", "timeout_seconds": 10 } }"#;
+        let personal = r#"{ "notifications": { "do_not_disturb": true, "timeout_seconds": 60 } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        let set = Notifications {
+            position: Corner::BottomLeft,
+            timeout_seconds: 60,
+            do_not_disturb: true,
+        };
+        assert_eq!(settings.notifications, set);
+        assert!(set.position.left() && set.position.bottom());
+        assert!(!Corner::TopRight.left() && !Corner::TopRight.bottom());
+        assert!(Corner::TopLeft.left() && Corner::BottomRight.bottom());
+        // What is wrong is named, and stays as it was.
+        let wrong_ones = r#"{ "notifications": {
+            "position": "middle", "timeout_seconds": 0, "do_not_disturb": "yes", "sound": true
+        } }"#;
+        let (settings, wrong) = laid(&[system, wrong_ones]);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `notifications.do_not_disturb` is \"yes\", not true or false",
+                "personal: `notifications.position` is \"middle\", not \"top-right\", \
+                 \"top-left\", \"bottom-right\" or \"bottom-left\"",
+                "personal: `notifications.sound` is not a setting windowd knows",
+                "personal: `notifications.timeout_seconds` is 0, not a whole number from 1 to 60",
+            ]
+        );
+        let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10, ..as_built };
+        assert_eq!(settings.notifications, kept);
     }
 
     #[test]

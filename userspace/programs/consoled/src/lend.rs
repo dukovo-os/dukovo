@@ -54,20 +54,35 @@
 //! too, until the borrower closes the connection, which a borrower that
 //! ends does. One that says anything else is not heard again.
 //!
+//! consoled writes such a borrower a line when what is asked for on its
+//! console changes: what the prompt there shows first, or that nothing
+//! is asked for any more (ADR 0846):
+//!
+//! ```text
+//! prompt password
+//! prompt question
+//! prompt none
+//! ```
+//!
+//! The borrower shows the person that one waits. It reads no key of the
+//! answer: the person presses the secure key, and consoled, in front,
+//! asks on the console's bottom line as on any console.
+//!
 //! While the screens are lent, and through those five seconds, what is
 //! typed on the keyboard is not typed into a console.
 
 use std::fs::Permissions;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 pub use display::loan::SOCKET;
-use display::loan::{Answer, Ask, LINE_MAX};
+use display::loan::{self, Answer, Ask, Asked, LINE_MAX, Told};
 use sysapi::{Pid, kernel, net};
 
 use crate::braille;
+use crate::descent::session_of;
 use crate::screen::{Device, Screen};
 
 /// A borrower that kept its connection: it stands in a console.
@@ -84,6 +99,8 @@ struct Loan {
     console: usize,
     /// What the borrower wrote of a line that is not whole yet.
     line: Vec<u8>,
+    /// What the borrower was last told is asked for on its console.
+    prompt: Option<Asked>,
 }
 
 /// What a borrower's connection had to say.
@@ -181,8 +198,13 @@ impl Lender {
         match sent {
             Ok(()) => {
                 eprintln!("consoled: the screens are lent to another program");
-                self.loan =
-                    Some(Loan { stream: client, holder: borrower, console: shown, line: vec![] });
+                self.loan = Some(Loan {
+                    stream: client,
+                    holder: borrower,
+                    console: shown,
+                    line: vec![],
+                    prompt: None,
+                });
             }
             // consoled's copy of the borrower's description closes
             // here: the layer then knows the borrower by its own alone.
@@ -203,7 +225,7 @@ impl Lender {
         loop {
             match (&loan.stream).read(&mut bytes) {
                 Ok(0) => heard.left = true,
-                Ok(read) => match asks(&mut loan.line, &bytes[..read]) {
+                Ok(read) => match loan::said(&mut loan.line, &bytes[..read], Ask::parse) {
                     Some(asks) => {
                         for Ask::Console(console) in asks {
                             heard.console = Some(console as usize - 1);
@@ -224,6 +246,35 @@ impl Lender {
         heard
     }
 
+    /// Tells the borrower that stands in a console what is asked for
+    /// there, if that is not what it was last told. `asked` gives what
+    /// the prompt of the console of an index shows, if one waits there.
+    ///
+    /// A borrower that does not read its lines is told when it has: the
+    /// line is tried again on the next turn. One that took part of a
+    /// line cannot be told the rest where a line starts, so it is told
+    /// nothing more, as one that closed its connection.
+    pub fn tell(&mut self, asked: impl FnOnce(usize) -> Option<Asked>) {
+        let Some(loan) = &mut self.loan else { return };
+        let asked = asked(loan.console);
+        if asked == loan.prompt {
+            return;
+        }
+        let line = Told::Prompt(asked).line().as_bytes();
+        match (&loan.stream).write(line) {
+            Ok(written) if written == line.len() => loan.prompt = asked,
+            Ok(_) => {
+                eprintln!(
+                    "consoled: the program that has the screens does not read what it is told"
+                );
+                self.loan = None;
+            }
+            // Full, which it is told again for; or closed, which
+            // `hear` finds.
+            Err(_) => {}
+        }
+    }
+
     /// Lends `screen` again to the borrower that stands in a console:
     /// the person chose its console. Returns whether it has the screens;
     /// if not, the console itself shows.
@@ -241,24 +292,6 @@ impl Lender {
     }
 }
 
-/// Takes `bytes`, which a borrower wrote, after what `line` holds of a
-/// line that was not whole, and returns what its whole lines ask: `None`
-/// if one of them is no line of a borrower's, or is longer than a line
-/// is.
-fn asks(line: &mut Vec<u8>, bytes: &[u8]) -> Option<Vec<Ask>> {
-    let mut asks = Vec::new();
-    for &byte in bytes {
-        line.push(byte);
-        if byte == b'\n' {
-            asks.push(Ask::parse(str::from_utf8(line).ok()?)?);
-            line.clear();
-        } else if line.len() >= LINE_MAX {
-            return None;
-        }
-    }
-    Some(asks)
-}
-
 /// The process at the other end of a connection, as the kernel has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Asker {
@@ -272,16 +305,6 @@ struct Asker {
 fn asker(client: &UnixStream) -> Option<Asker> {
     let state = radix_abi::file::socket_state(&kernel::SYS, kernel::slot_of(client)).ok()?;
     Some(Asker { user: state.user, process: state.peer })
-}
-
-/// The session process `number` is of, as _/processes_ has it.
-fn session_of(number: u64) -> Option<Pid> {
-    session_in(&std::fs::read_to_string(format!("/processes/{number}/status")).ok()?)
-}
-
-/// The session a process's `status` names.
-fn session_in(status: &str) -> Option<Pid> {
-    status.lines().find_map(|line| line.strip_prefix("session: "))?.trim().parse().ok()
 }
 
 /// Whether `asker` may have the screens: root's program, or one of
@@ -380,29 +403,91 @@ mod tests {
         assert!(!may_borrow(None, Some(12), in_session(12)));
     }
 
-    #[test]
-    fn a_process_s_session_is_read_from_its_status() {
-        let status = "number: 77\nname: windowd\nparent: 70\ngroup: 77\nsession: 61\n";
-        assert_eq!(session_in(status), Some(61));
-        assert_eq!(session_in("number: 77\nterminal_session: 4\n"), None);
-        assert_eq!(session_in("session: none\n"), None);
+    /// A lender whose borrower, the other end returned, stands in the
+    /// console of index `console`.
+    fn lent(console: usize) -> (Lender, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        let loan = Loan {
+            stream: ours,
+            holder: Device::standing_in(tempfile()),
+            console,
+            line: vec![],
+            prompt: None,
+        };
+        (Lender { listener: None, loan: Some(loan) }, theirs)
+    }
+
+    /// What the borrower's end has to read.
+    fn read(mut borrower: &UnixStream) -> String {
+        let mut bytes = [0u8; 4 * LINE_MAX];
+        match borrower.read(&mut bytes) {
+            Ok(read) => String::from_utf8_lossy(&bytes[..read]).into_owned(),
+            Err(err) if err.kind() == ErrorKind::WouldBlock => String::new(),
+            Err(err) => panic!("{err}"),
+        }
     }
 
     #[test]
-    fn a_borrower_s_lines_are_put_together_however_the_socket_cuts_them() {
-        let mut line = Vec::new();
-        assert_eq!(asks(&mut line, b"cons"), Some(vec![]));
-        assert_eq!(
-            asks(&mut line, b"ole 3\nconsole 1\ncon"),
-            Some(vec![Ask::Console(3), Ask::Console(1)])
-        );
-        assert_eq!(asks(&mut line, b"sole 12\n"), Some(vec![Ask::Console(12)]));
-        assert!(line.is_empty());
-        // What is no line of a borrower's, and a line with no end.
-        assert_eq!(asks(&mut Vec::new(), b"console 0\n"), None);
-        assert_eq!(asks(&mut Vec::new(), b"lent 2\n"), None);
-        assert_eq!(asks(&mut Vec::new(), &[0xff, b'\n']), None);
-        assert_eq!(asks(&mut Vec::new(), &[b'c'; LINE_MAX]), None);
-        assert_eq!(asks(&mut Vec::new(), &[b'c'; LINE_MAX - 1]), Some(vec![]));
+    fn a_borrower_s_lines_are_heard_however_the_socket_cuts_them() {
+        let (mut lender, mut borrower) = lent(1);
+        borrower.write_all(b"cons").unwrap();
+        assert_eq!(lender.hear(), Heard::default());
+        borrower.write_all(b"ole 3\nconsole 1\ncon").unwrap();
+        assert_eq!(lender.hear(), Heard { console: Some(0), left: false });
+        borrower.write_all(b"sole 12\n").unwrap();
+        assert_eq!(lender.hear(), Heard { console: Some(11), left: false });
+        assert_eq!(lender.stands_in(), Some(1));
+        // What is no line of a borrower's: it is heard no more.
+        borrower.write_all(b"prompt none\n").unwrap();
+        assert!(lender.hear().left);
+        assert_eq!(lender.stands_in(), None);
+        let (mut lender, borrower) = lent(1);
+        drop(borrower);
+        assert!(lender.hear().left);
+    }
+
+    #[test]
+    fn the_borrower_is_told_what_is_asked_for_on_its_console_when_that_changes() {
+        let (mut lender, borrower) = lent(2);
+        // Nothing is, which it was not told otherwise.
+        lender.tell(|_| None);
+        assert_eq!(read(&borrower), "");
+        let password = |console| (console == 2).then_some(Asked::Password);
+        lender.tell(password);
+        lender.tell(password);
+        assert_eq!(read(&borrower), "prompt password\n");
+        // The password is typed, and a question was asked meanwhile.
+        lender.tell(|_| Some(Asked::Question));
+        lender.tell(|_| None);
+        assert_eq!(read(&borrower), "prompt question\nprompt none\n");
+        // A borrower that left is told nothing, and `hear` finds it gone.
+        drop(borrower);
+        lender.tell(|_| Some(Asked::Password));
+        assert!(lender.hear().left);
+        lender.tell(|_| panic!("nobody stands in a console"));
+        Lender::default().tell(|_| panic!("nobody stands in a console"));
+    }
+
+    #[test]
+    fn a_borrower_that_reads_nothing_is_told_once_it_does() {
+        let (mut lender, borrower) = lent(0);
+        // Its end fills with lines it does not read.
+        let mut asked = None;
+        let mut told = 0usize;
+        while lender.loan.as_ref().is_some_and(|loan| loan.prompt == asked) {
+            asked = if asked.is_none() { Some(Asked::Password) } else { None };
+            lender.tell(|_| asked);
+            told += 1;
+            assert!(told < 1 << 20, "the socket never filled");
+        }
+        // Still standing unless it took part of a line, and then it is
+        // told nothing more.
+        let Some(last) = lender.loan.as_ref().map(|loan| loan.prompt) else { return };
+        assert_ne!(last, asked);
+        while !read(&borrower).is_empty() {}
+        lender.tell(|_| asked);
+        assert_eq!(read(&borrower), Told::Prompt(asked).line());
     }
 }

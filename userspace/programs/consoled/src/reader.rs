@@ -92,7 +92,7 @@ pub struct Reader {
     /// is said then.
     settle_at: Option<Instant>,
     /// The prompt last said, so that each is said once.
-    said_prompt: Option<u64>,
+    said_prompt: Option<(u64, String)>,
     /// The bottom line consoled last said: its menu or a note.
     said_bar: Option<String>,
     /// The notification last said.
@@ -426,15 +426,16 @@ impl Reader {
     }
 
     /// Says the prompt of consoled's on the shown console once, as
-    /// trusted: `id` tells one from the next. None when there is none, so
-    /// that a prompt is said again when its console is shown again.
+    /// trusted: its number tells one from the next, and one whose words
+    /// change, as when the secure key it waited for is pressed, is said
+    /// again. None when there is none, so that a prompt is said again
+    /// when its console is shown again.
     pub fn prompt(&mut self, prompt: Option<(u64, String)>) {
-        let id = prompt.as_ref().map(|(id, _)| *id);
-        if self.said_prompt != id {
-            self.said_prompt = id;
-            if let Some((_, text)) = prompt {
-                self.trusted(&text);
+        if self.said_prompt != prompt {
+            if let Some((_, text)) = &prompt {
+                self.trusted(text);
             }
+            self.said_prompt = prompt;
         }
     }
 
@@ -809,6 +810,11 @@ mod tests {
         reader.prompt(None);
         reader.prompt(Some((7, "Elevate.".to_string())));
         assert_eq!(heard(&mut theirs), "trusted Elevate.\n");
+        // And when its words change, as after the secure key it waited
+        // for.
+        reader.prompt(Some((7, "Elevate. Type it.".to_string())));
+        reader.prompt(Some((7, "Elevate. Type it.".to_string())));
+        assert_eq!(heard(&mut theirs), "trusted Elevate. Type it.\n");
     }
 
     #[test]
