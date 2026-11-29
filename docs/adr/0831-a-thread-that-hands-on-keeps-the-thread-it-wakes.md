@@ -138,6 +138,17 @@ that is not kept moves a thread away and the kept ones follow it.
   interrupts a frame go from one CPU to another where 4.6 went. The
   idle poll spins for 2 µs a frame where it spun for 82 (ADR 0813). A
   resize costs 0.84 to 0.93 times labwc's.
+- Measured once more in one hour, without the build that counts, a
+  frame costs 399 µs where the tree before cost 532, beside labwc's
+  472 and 434: 0.84 times, from 1.23, each the fastest of three runs.
+  A resize costs 944 µs from 1,095 (0.89 times labwc's, from 1.05), a
+  window moved 203 µs from 253, and a key from its driver to the
+  program 54 µs from 58; the key that 99 in 100 beat takes 86 µs
+  where it took 82.
+- The benchmark gate's rows beside Linux are as they were on that
+  machine: a round trip on two CPUs takes 0.05 to 0.07 times Linux's
+  time and halts no CPU, and the three rows over Linux's there are
+  over by as much without this rule (`docs/deferred.md`).
 - Two programs that answer each other over a socket share one CPU, as
   a program and its IPC server do. When both have work of their own
   between the answers, the first hand-on that is not followed by a
