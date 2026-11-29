@@ -19,6 +19,8 @@
 //! - [`draw`] is the frame itself.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
 //!   and its list.
+//! - [`banner`] is a notification as windowd shows it, and the notice
+//!   that a password is asked for.
 //! - [`picker`] is the picker of layouts a window snaps to.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
@@ -27,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod banner;
 pub mod canvas;
 pub mod draw;
 pub mod layout;

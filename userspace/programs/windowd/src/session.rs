@@ -1,38 +1,51 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A desktop from its start to its end: what windowd waits on, and what
-//! it does when each speaks.
+//! A window server from its start to its end: what windowd waits on,
+//! and what it does when each speaks.
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
-//! consoled, inputd, each device, each program and the next frame's
-//! time. Nothing it does between two waits waits itself.
+//! consoled, inputd, notifyd, each device, each program and the next
+//! frame's time. Nothing it does between two waits waits itself.
+//!
+//! It goes on without consoled, inputd and notifyd, and asks each
+//! again when it is away (ADRs 0845 and 0849).
+//!
+//! It ends when the person ends the desktop, with Ctrl+Alt+Backspace or
+//! a signal, or when it is asked to be started again, with SIGUSR2:
+//! `desktop`, which started it, then starts another in its place
+//! (ADR 0847).
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitCode};
+use std::sync::Arc;
 use std::time::Duration;
 
 use display::abi::DisplayEvent;
+use display::loan::Told;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
 use sysapi::{process, time};
 
-use crate::borrowed::Borrowed;
+use crate::borrowed::{self, Borrowed};
+use crate::clients::{App, Who};
 use crate::desktop::Desktop;
-use crate::devices::Devices;
+use crate::devices::{self, Devices};
 use crate::keys::Chord;
 use crate::link::Card;
+use crate::notices::Notices;
 use crate::settings::{self, Settings};
 use crate::socket::Listening;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
 pub static END: Caught = Caught::new();
 
-/// SIGCHLD came: the command may have ended.
-pub static CHILD: Caught = Caught::new();
+/// SIGUSR2 came: the window server is to end so that `desktop` starts
+/// it again, as after an update.
+pub static AGAIN: Caught = Caught::new();
 
 /// SIGUSR1 came: the settings files changed, and are to be read again
 /// (windowd.json(5)).
@@ -41,8 +54,14 @@ pub static RELOAD: Caught = Caught::new();
 /// How many of the layer's events are read at once.
 const EVENTS: usize = 32;
 
-/// The exit status of a command a signal ended, as the shell gives it.
-const SIGNALLED: u8 = 128;
+/// How a window server that ran ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The person ended the desktop.
+    ByPerson,
+    /// It was asked to be started again.
+    ToStartAgain,
+}
 
 /// What a wait ended for.
 #[derive(Debug, Default)]
@@ -52,13 +71,17 @@ struct Woke {
     consoled: bool,
     inputd: bool,
     program_came: bool,
+    notifyd: bool,
     /// The devices that wrote, as places in [`Devices::waited_on`].
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
     programs: Vec<usize>,
+    /// The runners' and the apps' sockets that spoke, as places in
+    /// [`Apps::waited_on`](crate::apps::Apps::waited_on).
+    apps: Vec<usize>,
 }
 
-/// A desktop that runs.
+/// A window server that runs.
 pub struct Session {
     /// The desktop.
     pub desktop: Desktop<Card>,
@@ -66,26 +89,23 @@ pub struct Session {
     pub devices: Devices,
     /// The loan of the screens.
     pub borrowed: Borrowed,
-    /// The socket the programs connect to.
+    /// The sockets the programs and the runners of apps connect to.
     pub listening: Listening,
-    /// The command the desktop was started with, while it runs.
-    pub command: Option<Child>,
     /// The read end of the pipe the signals wake the wait through.
     pub woken: File,
-    /// Whether inputd is still there to say which devices come and go.
-    pub inputd_there: bool,
     /// The person's settings file, if their home folder is known.
     pub personal: Option<PathBuf>,
+    /// The connection to notifyd.
+    pub notices: Notices,
 }
 
 impl Session {
-    /// Runs the desktop to its end. Returns the exit status: the
-    /// command's if the desktop ended because it did.
+    /// Runs the window server to its end. Returns how it ended.
     ///
     /// # Errors
     ///
     /// Why the desktop cannot go on, for the person to read.
-    pub fn run(&mut self) -> Result<ExitCode, String> {
+    pub fn run(&mut self) -> Result<Ended, String> {
         self.lay_settings()?;
         loop {
             for said in self.desktop.said() {
@@ -96,7 +116,7 @@ impl Session {
             }
             self.keep_choices();
             match self.desktop.asked() {
-                Some(Chord::End) => return Ok(ExitCode::SUCCESS),
+                Some(Chord::End) => return Ok(Ended::ByPerson),
                 Some(Chord::Console(console)) => self.leave_for(console)?,
                 None => {}
             }
@@ -105,7 +125,16 @@ impl Session {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
                 continue;
             }
-            let until = self.desktop.due(now).map(|due| Duration::from_nanos(due - now));
+            self.notices.tick(now);
+            self.ask_again(now);
+            let due = [
+                self.desktop.due(now),
+                self.notices.due(),
+                self.borrowed.due(),
+                self.devices.due(),
+            ];
+            let due = due.into_iter().flatten().min();
+            let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
             let woke = self.wait(until).map_err(|err| format!("poll: {err}"))?;
             if let Some(ended) = self.hear(woke)? {
                 return Ok(ended);
@@ -139,6 +168,16 @@ impl Session {
         }
     }
 
+    /// Asks consoled and inputd again, whichever is away and due to be
+    /// asked at `now_ns`: consoled to let the desktop stand in its
+    /// console again, inputd for the keyboards and pointers.
+    fn ask_again(&mut self, now_ns: u64) {
+        let Session { desktop, borrowed, devices, .. } = self;
+        let holder = || desktop.holder().file().as_fd();
+        borrowed.stand_again(now_ns, || borrowed::lendable(holder()));
+        devices.ask_again(now_ns, || devices::named(holder()));
+    }
+
     /// Gives the screens back so that `console` shows.
     fn leave_for(&mut self, console: u32) -> Result<(), String> {
         let leaves = self.borrowed.leaves_for(console);
@@ -152,18 +191,20 @@ impl Session {
     /// Waits until something windowd waits on speaks, or `until` passes.
     fn wait(&self, until: Option<Duration>) -> io::Result<Woke> {
         let heard = libc::POLLIN;
-        let inputd = self.inputd_there.then(|| self.devices.inputd());
         let mut fds = vec![
             PollFd::new(self.woken.as_fd(), heard),
             PollFd::new(self.desktop.holder().file().as_fd(), heard),
             PollFd::optional(self.borrowed.consoled(), heard),
-            PollFd::optional(inputd, heard),
+            PollFd::optional(self.devices.inputd(), heard),
             PollFd::new(self.listening.listener.as_fd(), heard),
+            PollFd::optional(self.notices.waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
         let devices = fds.len() - fixed;
         fds.extend(self.desktop.waited_on().map(|fd| PollFd::new(fd, heard)));
+        let programs = fds.len() - fixed - devices;
+        fds.extend(self.listening.apps.waited_on().map(|fd| PollFd::new(fd, heard)));
         match poll(&mut fds, until) {
             // A signal's byte is in the pipe, which the next wait finds.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(Woke::default()),
@@ -181,25 +222,26 @@ impl Session {
             consoled: spoke(&fds[2]),
             inputd: spoke(&fds[3]),
             program_came: spoke(&fds[4]),
+            notifyd: spoke(&fds[5]),
             devices: places(&fds[fixed..fixed + devices]),
-            programs: places(&fds[fixed + devices..]),
+            programs: places(&fds[fixed + devices..fixed + devices + programs]),
+            apps: places(&fds[fixed + devices + programs..]),
         })
     }
 
-    /// Hears what `woke` says spoke. Returns the exit status if the
-    /// desktop is to end.
-    fn hear(&mut self, woke: Woke) -> Result<Option<ExitCode>, String> {
+    /// Hears what `woke` says spoke. Returns how the window server is
+    /// to end, if it is.
+    fn hear(&mut self, woke: Woke) -> Result<Option<Ended>, String> {
         if woke.signal {
             // The bytes only woke the wait: the flags say which came.
             let _ = (&self.woken).read(&mut [0u8; 64]);
         }
+        // A person who ends the desktop is not answered with another.
         if END.take() {
-            return Ok(Some(ExitCode::SUCCESS));
+            return Ok(Some(Ended::ByPerson));
         }
-        if CHILD.take()
-            && let Some(ended) = self.command_ended()
-        {
-            return Ok(Some(ended));
+        if AGAIN.take() {
+            return Ok(Some(Ended::ToStartAgain));
         }
         if RELOAD.take() {
             self.lay_settings()?;
@@ -208,33 +250,27 @@ impl Session {
             self.hear_layer()?;
         }
         if woke.consoled {
-            self.borrowed.consoled_ended();
+            let now = time::monotonic_ns();
+            for Told::Prompt(asked) in self.borrowed.hear(now) {
+                self.desktop.asks(now, asked);
+            }
         }
-        if woke.inputd
-            && let Err(error) = self.devices.inputd_wrote()
-        {
-            // The devices it handed out are heard on. Those that come
-            // from here on are not (docs/deferred.md).
-            eprintln!("desktop: inputd: {error}");
-            self.inputd_there = false;
+        if woke.inputd {
+            self.devices.inputd_wrote(time::monotonic_ns(), &mut self.desktop);
         }
         if woke.program_came {
             self.take_in();
         }
+        if woke.notifyd {
+            let now = time::monotonic_ns();
+            for notice in self.notices.read(now) {
+                self.desktop.notified(now, notice);
+            }
+        }
+        self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);
         self.desktop.programs_wrote(woke.programs);
         Ok(None)
-    }
-
-    /// The exit status the desktop ends with if the command ended.
-    fn command_ended(&mut self) -> Option<ExitCode> {
-        let status = self.command.as_mut()?.try_wait().ok()??;
-        self.command = None;
-        let signalled = || {
-            use std::os::unix::process::ExitStatusExt;
-            status.signal().map_or(1, |signal| SIGNALLED.saturating_add(signal as u8))
-        };
-        Some(ExitCode::from(status.code().map_or_else(signalled, |code| code as u8)))
     }
 
     /// Tells the desktop the events of the display layer that wait.
@@ -252,27 +288,47 @@ impl Session {
         }
     }
 
-    /// Takes in the programs that connected.
+    /// Takes in the programs that connected to the desktop's socket.
     fn take_in(&mut self) {
         while let Ok((stream, _)) = self.listening.listener.accept() {
-            if let Err(error) = self.desktop.take_in(stream) {
-                eprintln!("desktop: a program that connected was not taken in: {error}");
-            }
+            self.take_in_from(stream, None);
         }
     }
 
-    /// Ends the desktop: gives the screens back, and asks the command,
-    /// if it still runs, to end.
-    pub fn end(&mut self) {
+    /// Hears the runners and the apps' sockets that spoke, and takes in
+    /// the programs that came through an app's socket.
+    fn hear_apps(&mut self, spoke: Vec<usize>) {
+        // A runner is a program that could show windows itself.
+        let user = process::euid();
+        let may_bring = |runner: &UnixStream| Who::connected(runner, user, None).is_ok();
+        for (stream, app) in self.listening.apps.hear(spoke, may_bring) {
+            self.take_in_from(stream, Some(app));
+        }
+    }
+
+    /// Takes in the program at the other end of `stream`, which came
+    /// through the socket of `app` if that is one.
+    fn take_in_from(&mut self, stream: UnixStream, app: Option<Arc<App>>) {
+        let taken = Who::connected(&stream, process::euid(), app)
+            .and_then(|who| self.desktop.take_in(stream, who));
+        if let Err(error) = taken {
+            eprintln!("desktop: a program that connected was not taken in: {error}");
+        }
+    }
+
+    /// Ends the window server, which ended as `ended` says, or with an
+    /// error if it says nothing. The screens are given back, but not
+    /// by a server that is started again: its last picture stays on
+    /// them until the next one's first (consoled(8)), with no console
+    /// between.
+    pub fn end(&mut self, ended: Option<Ended>) {
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");
         }
-        // In the back there is nothing to give back.
-        let _ = self.desktop.holder().give_back();
-        if let Some(command) = self.command.take() {
-            // A command that ended since is not there to be asked.
-            let _ = process::kill(command.id() as sysapi::Pid, libc::SIGTERM);
+        if ended != Some(Ended::ToStartAgain) {
+            // In the back there is nothing to give back.
+            let _ = self.desktop.holder().give_back();
         }
     }
 }

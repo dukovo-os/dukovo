@@ -34,12 +34,15 @@
 //! itself, with the same path and environment.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use accounts::User;
@@ -229,6 +232,63 @@ pub fn environment(
     ];
     env.extend(language.iter().filter(|entry| language_setting(entry)).cloned());
     env
+}
+
+/// The socket of the desktop this program was started in, as its
+/// environment names it; empty when it names none.
+fn own_display() -> Vec<u8> {
+    let (named, folder) =
+        (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("XDG_RUNTIME_DIR"));
+    let socket = display::apps::socket_named(named.as_deref(), folder.as_deref());
+    socket.map_or_else(Vec::new, |socket| socket.into_os_string().into_vec())
+}
+
+/// What an elevated command's environment says of the desktop its
+/// asker, of number `asker`, is in, so that its windows show there (ADR
+/// 0843): WAYLAND_DISPLAY with the whole path of the desktop's socket
+/// `asked`, as the command sees it.
+///
+/// `None`, and the command has no desktop, unless the path is a socket
+/// of the asker's in a folder of theirs that nobody else opens, which
+/// is how a desktop keeps its socket. This keeps a slip from showing
+/// root's windows in another person's desktop; it is no wall, as
+/// whoever may run a command as root may tell it any socket. Root's
+/// command shows in any desktop, as root reaches any socket.
+pub fn display(asked: &[u8], asker: u32) -> Option<String> {
+    let socket = seen_by_root(asked, asker)?;
+    let found = asker == 0 || is_kept_by(&socket, asker);
+    (found && is_socket(&socket)).then(|| format!("WAYLAND_DISPLAY={}", socket.display()))
+}
+
+/// Where a command of root's finds the whole path `asked` of a program
+/// of the account of number `asker`: a person's `/tmp` is their own
+/// (ADR 0255), which root has under [`signin::TMP`], and the rest is
+/// one tree. `None` for a path that is not whole, or that climbs.
+fn seen_by_root(asked: &[u8], asker: u32) -> Option<PathBuf> {
+    let asked = Path::new(std::str::from_utf8(asked).ok()?);
+    let plain = |part: Component<'_>| matches!(part, Component::RootDir | Component::Normal(_));
+    if !asked.is_absolute() || !asked.components().all(plain) {
+        return None;
+    }
+    Some(match asked.strip_prefix("/tmp") {
+        Ok(within) if asker != 0 => Path::new(signin::TMP).join(asker.to_string()).join(within),
+        _ => asked.to_path_buf(),
+    })
+}
+
+/// Whether `path` is a socket, and no link to one.
+fn is_socket(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket())
+}
+
+/// Whether `path` is the account of number `owner`'s, in a folder of
+/// theirs that nobody else opens.
+fn is_kept_by(path: &Path, owner: u32) -> bool {
+    let own = |found: &fs::Metadata| found.uid() == owner;
+    let folder = path.parent().and_then(|folder| fs::symlink_metadata(folder).ok());
+    let alone =
+        folder.is_some_and(|folder| folder.is_dir() && own(&folder) && folder.mode() & 0o077 == 0);
+    alone && fs::symlink_metadata(path).is_ok_and(|found| own(&found))
 }
 
 /// Root's account in `users`, or the one every image has if it is
@@ -553,7 +613,8 @@ fn as_root(action: Action) -> Result<i32, Fail> {
         std::env::current_dir().map_or_else(|_| b"/".to_vec(), |d| d.into_os_string().into_vec());
     let plan = plan(options.mode, &options.command, &here, &root).map_err(fail)?;
     let term = std::env::var("TERM").unwrap_or_default();
-    let env = environment(&root, &root, &term, &own_language(), &plan.shown);
+    let mut env = environment(&root, &root, &term, &own_language(), &plan.shown);
+    env.extend(display(&own_display(), 0));
     if let Err(err) = std::env::set_current_dir(OsStr::from_bytes(&plan.directory)) {
         eprintln!(
             "elevate: cannot go to {}: {}; starting in /",
@@ -828,6 +889,7 @@ fn run(options: &Options) -> Result<i32, Fail> {
         std::env::current_dir().map_or_else(|_| b"/".to_vec(), |d| d.into_os_string().into_vec());
     let term = std::env::var("TERM").unwrap_or_default();
     let language = own_language();
+    let shown_in = own_display();
     let mut typed: Option<Vec<u8>> = None;
     let mut console = console_asks(options);
     let mut wrong = 0;
@@ -840,6 +902,7 @@ fn run(options: &Options) -> Result<i32, Fail> {
             ask: asks,
             term: term.clone(),
             directory: here.clone(),
+            display: shown_in.clone(),
             language: language.clone(),
             command: options.command.clone(),
         };
@@ -1054,6 +1117,52 @@ mod tests {
         }
         assert!(!env.iter().any(|e| e.starts_with("EVIL")));
         assert!(environment(&root(), &alice, "x\ny", &[], "").iter().any(|e| e == "TERM=dumb"));
+    }
+
+    #[test]
+    fn a_person_s_desktop_is_found_where_root_has_their_tmp() {
+        let seen = |asked: &str, asker| seen_by_root(asked.as_bytes(), asker);
+        let own = PathBuf::from(format!("{}/1000/runtime-1000/wayland-0", signin::TMP));
+        assert_eq!(seen("/tmp/runtime-1000/wayland-0", 1000), Some(own));
+        // Root's `/tmp` is the one tree's, and so is what is not in `/tmp`.
+        let roots = "/tmp/runtime-0/wayland-0";
+        assert_eq!(seen(roots, 0), Some(PathBuf::from(roots)));
+        for elsewhere in ["/users/alice/run/wayland-0", "/tmpfiles/wayland-0"] {
+            assert_eq!(seen(elsewhere, 1000), Some(PathBuf::from(elsewhere)), "{elsewhere}");
+        }
+        for refused in ["", "wayland-0", "tmp/wayland-0", "/tmp/../users/bob/run/wayland-0"] {
+            assert_eq!(seen(refused, 1000), None, "{refused}");
+        }
+        assert_eq!(seen_by_root(b"/tmp/\xff/wayland-0", 1000), None);
+    }
+
+    #[test]
+    fn a_desktop_s_socket_is_the_asker_s_in_a_folder_of_theirs_alone() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::net::UnixListener;
+        let me = sysapi::process::euid();
+        let folder = std::env::temp_dir().join(format!("elevate-display-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        let socket = folder.join("wayland-0");
+        let _listening = UnixListener::bind(&socket).unwrap();
+        let asked = socket.as_os_str().as_bytes();
+        assert!(is_socket(&socket) && is_kept_by(&socket, me));
+        // Not another account's, and not in a folder others open.
+        assert!(!is_kept_by(&socket, me + 1));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(!is_kept_by(&socket, me));
+        // Root's command shows in any desktop there is.
+        assert_eq!(display(asked, 0), Some(format!("WAYLAND_DISPLAY={}", socket.display())));
+        // A file is no desktop, and neither is a link to one's socket.
+        let (file, link) = (folder.join("file"), folder.join("link"));
+        fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        for not_one in [&file, &link, &folder.join("gone")] {
+            assert_eq!(display(not_one.as_os_str().as_bytes(), 0), None, "{}", not_one.display());
+        }
+        assert_eq!(display(b"", 0), None);
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

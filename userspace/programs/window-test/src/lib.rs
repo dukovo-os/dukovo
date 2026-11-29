@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod bar;
+mod clipboard;
 mod named;
 
 use std::collections::VecDeque;
@@ -58,6 +59,7 @@ use wayland_protocols::xdg::shell::client::{
 };
 
 pub use bar::{BarSaid, Mode};
+pub use clipboard::KINDS;
 
 /// How a test's failure is told.
 pub type Outcome<T = ()> = Result<T, String>;
@@ -165,6 +167,16 @@ pub enum Heard {
         /// Whether the window server does.
         by_server: bool,
     },
+    /// The program, whose window has the keyboard, was told what the
+    /// clipboard holds ([`Client::use_clipboard`]): the kinds of data,
+    /// or `None` for an empty clipboard.
+    Clipboard(Option<Vec<String>>),
+    /// As [`Heard::Clipboard`], told to the program as one that watches
+    /// the clipboard ([`Client::watch`]).
+    Watched(Option<Vec<String>>),
+    /// What the program copied is in the clipboard no longer, or never
+    /// was; or what it dragged was not taken.
+    CopyOver,
 }
 
 /// How a window is asked for.
@@ -285,6 +297,11 @@ struct Told {
     /// pointer shows what it was given until it leaves, so the program
     /// gives it again each time the pointer comes onto the window.
     pointer_surface: Option<wl_surface::WlSurface>,
+    /// The clipboard's objects, and what the program copied.
+    clipboard: clipboard::Kept,
+    /// The interface of each global the window server offers the
+    /// program.
+    offered: Vec<String>,
     heard: VecDeque<Heard>,
 }
 
@@ -442,6 +459,12 @@ impl Client {
     /// and how many times a second it repeats, if told.
     pub fn repeat(&self) -> Option<(i32, i32)> {
         self.told.repeat
+    }
+
+    /// The interface of each global the window server offers the
+    /// program, in the order it told of them.
+    pub fn offered(&self) -> Vec<String> {
+        self.told.offered.clone()
     }
 
     /// Whether the seat has a keyboard, and whether it has a pointer.
@@ -1500,6 +1523,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
         _connection: &Connection,
         handle: &QueueHandle<Told>,
     ) {
+        if let wl_registry::Event::Global { interface, .. } = &event {
+            told.offered.push(interface.clone());
+        }
         match event {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "wl_compositor" => {
@@ -1510,6 +1536,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
                 "zxdg_decoration_manager_v1" => {
                     told.decorations = Some(registry.bind(name, 1, handle, ()));
+                }
+                "wl_data_device_manager" => {
+                    told.clipboard.copies = Some(registry.bind(name, version.min(3), handle, ()));
+                }
+                "ext_data_control_manager_v1" => {
+                    told.clipboard.watching = Some(registry.bind(name, 1, handle, ()));
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some(name),
                 "dukovo_session_manager_v1" => told.names = Some(name),

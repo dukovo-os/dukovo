@@ -28,10 +28,10 @@
 
 pub mod desks;
 mod known;
+pub use known::Known;
 pub mod resize;
 pub mod zones;
 
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use smithay::backend::allocator::Fourcc;
@@ -49,11 +49,11 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
 use window_frame::{Bar, Button, Canvas, Edge, Layout, Look, Margins, Part, Rect, Shape, Theme};
 
-use desks::Row;
+use desks::{Desks, Row};
 use resize::Resize;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
-use crate::places::Place;
+use crate::clients;
 use crate::screens::layout;
 
 use crate::titlebar::TitleBar;
@@ -272,6 +272,8 @@ pub struct Framed {
     desk: usize,
     /// The window's title, as its program last gave it.
     title: String,
+    /// Whether its program is elevated: its frame says so (ADR 0843).
+    elevated: bool,
     /// Where a maximized window goes when it is restored.
     restore: Restore,
     /// The area a window that was asked to be maximized or snapped
@@ -446,7 +448,8 @@ impl Framed {
         hot: Option<Button>,
         pressed: Option<Button>,
     ) -> bool {
-        let look = Look { title: &self.title, active, hot, pressed };
+        let elevated = self.elevated;
+        let look = Look { title: &self.title, active, elevated, hot, pressed };
         let before = self.shown.as_ref();
         let framed =
             before.is_some_and(|shown| shown.layout == self.layout && shown.active == active);
@@ -517,13 +520,8 @@ pub struct Windows {
     shown: i32,
     /// Counts the times a window was given the keyboard.
     uses: u64,
-    /// Each screen's desktops, by the screen's name. A screen with no
-    /// entry has the one desktop, and one that went keeps its entry
-    /// for when it is there again.
-    rows: BTreeMap<String, Row>,
-    /// Where the zones meet of a screen's desktop, by the screen's
-    /// name and the desktop's place: in the middle with no entry.
-    splits: BTreeMap<(String, usize), Splits>,
+    /// Each screen's desktops, and where the zones of each meet.
+    desks: Desks,
 }
 
 impl Default for Windows {
@@ -534,8 +532,7 @@ impl Default for Windows {
             framed: Vec::new(),
             shown: 0,
             uses: 0,
-            rows: BTreeMap::new(),
-            splits: BTreeMap::new(),
+            desks: Desks::default(),
         }
     }
 }
@@ -584,7 +581,20 @@ impl Windows {
 
     /// The desktops of the screen named `screen`.
     fn row(&self, screen: &str) -> Row {
-        self.rows.get(screen).copied().unwrap_or_default()
+        self.desks.rows.get(screen).copied().unwrap_or_default()
+    }
+
+    /// Each screen's desktops, and where the zones of each meet.
+    pub fn desks(&self) -> &Desks {
+        &self.desks
+    }
+
+    /// Has the screens' desktops be `desks`, before any window shows:
+    /// as they were under the window server this one was started in
+    /// the place of (ADR 0848).
+    pub fn set_desks(&mut self, desks: Desks) {
+        debug_assert!(self.framed.is_empty(), "the desktops are laid before any window shows");
+        self.desks = desks;
     }
 
     /// Whether the desktop `framed` is on is the one its screen shows.
@@ -636,16 +646,16 @@ impl Windows {
                 framed.desk = row.shown();
             }
         }
-        self.rows.insert(screen.clone(), row);
+        self.desks.rows.insert(screen.clone(), row);
         // Each desktop's splits go where the desktop does: a new one
         // has none, and a closed one's are let go.
-        let splits = core::mem::take(&mut self.splits);
+        let splits = core::mem::take(&mut self.desks.splits);
         let kept = splits.into_iter().filter_map(|((name, desk), splits)| {
             let closed = change == Desk::Close && desk == changed;
             let desk = if name == screen { moved(desk, changed) } else { desk };
             (!closed || name != screen).then_some(((name, desk), splits))
         });
-        self.splits = kept.collect();
+        self.desks.splits = kept.collect();
         // The windows that show now are over one another as they were
         // last used.
         let mut order: Vec<usize> =
@@ -834,7 +844,7 @@ impl Windows {
     /// Where the zones meet on the desktop at `desk` of the screen
     /// named `screen`.
     fn splits_of(&self, screen: &str, desk: usize) -> Splits {
-        self.splits.get(&(screen.to_owned(), desk)).copied().unwrap_or_default()
+        self.desks.splits.get(&(screen.to_owned(), desk)).copied().unwrap_or_default()
     }
 
     /// The area of `zone` on the screen whose area is `screen`, for
@@ -1088,7 +1098,7 @@ impl Windows {
         if let Some(side) = split.down {
             splits.meet_down(area, side, to.y.min(bottom).max(top));
         }
-        self.splits.insert((split.screen.clone(), split.desk), splits);
+        self.desks.splits.insert((split.screen.clone(), split.desk), splits);
         for index in along {
             let framed = &mut self.framed[index];
             let Some(zone) = framed.zone else { continue };
@@ -1205,8 +1215,11 @@ impl Windows {
 
     /// A program drew `window` for the first time: it shows on the
     /// screen the pointer, at `pointer`, is on, in front. A window that
-    /// was at `place` before shows there ([`known`]).
-    pub fn show(&mut self, window: Window, pointer: Point<f64, Logical>, place: Option<&Place>) {
+    /// is known again shows as `known` says ([`known`]): where it was,
+    /// and for one that is put back on its desktop, which may not be
+    /// the one that shows, and minimized if it was.
+    pub fn show(&mut self, window: Window, pointer: Point<f64, Logical>, known: Option<Known<'_>>) {
+        let place = known.map(|known| known.place);
         let shape = Framed::drawn_shape(&window);
         let layout = Windows::layout_of(&self.theme, &window, shape);
         // A window that first shows full screen does on the screen its
@@ -1214,8 +1227,8 @@ impl Windows {
         let named = window.user_data().get::<FullOn>().and_then(|on| on.0.take());
         let named = named.filter(|_| shape == Shape::Full);
         let named = named.and_then(|name| self.screens().into_iter().find(|(on, _)| *on == name));
-        let known = place.map(|place| self.screen_for(place, pointer));
-        let (on, screen) = named.or(known).unwrap_or_else(|| {
+        let was_on = place.map(|place| self.screen_for(place, pointer));
+        let (on, screen) = named.or(was_on).unwrap_or_else(|| {
             (self.screen_name_at(pointer).unwrap_or_default(), self.screen_at(pointer))
         });
         let at = match shape {
@@ -1228,15 +1241,16 @@ impl Windows {
             }
         };
         let title = title_of(&window);
-        let desk = self.row(&on).shown();
+        let desk = self.desk_for(known, &on);
         self.framed.push(Framed {
             window: window.clone(),
             at,
             layout,
-            minimized: false,
+            minimized: known.is_some_and(|known| known.back && known.place.minimized),
             screen: on.clone(),
             desk,
             title,
+            elevated: elevated(&window),
             restore: Restore::default(),
             fills: screen,
             zone: None,
@@ -1251,14 +1265,16 @@ impl Windows {
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
-        self.space.map_element(window, at + within, false);
+        if self.showing(&window) {
+            self.space.map_element(window, at + within, false);
+        }
         let last = self.framed.len() - 1;
         if shape == Shape::Full {
             self.framed[last].at = self.framed[last].full_at();
             self.put(last);
         }
-        if let Some(place) = place {
-            self.settle_known(last, place, &(on, screen));
+        if let Some(known) = known {
+            self.settle_known(last, known, &(on, screen));
         }
     }
 
@@ -1722,6 +1738,13 @@ impl Windows {
         }
         changed
     }
+}
+
+/// Whether the program of `window` is elevated: root's, in a desktop
+/// that is not root's.
+pub fn elevated(window: &Window) -> bool {
+    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
+    kind.is_some_and(|kind| kind.elevated())
 }
 
 /// The title the program of `window` gave it, or none.

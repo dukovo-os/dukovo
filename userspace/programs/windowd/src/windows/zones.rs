@@ -115,6 +115,20 @@ impl Default for Splits {
 }
 
 impl Splits {
+    /// The shares the splits are: how far across the sides meet, and
+    /// how far down the left side's parts and the right side's do, each
+    /// in parts of 65536.
+    pub fn shares(self) -> [i64; 3] {
+        [self.across, self.left, self.right]
+    }
+
+    /// The splits of the shares `[across, left, right]`, if each
+    /// leaves an eighth on either side of it, as a split does.
+    pub fn of_shares([across, left, right]: [i64; 3]) -> Option<Splits> {
+        let may = |share: i64| (LEAST..=WHOLE - LEAST).contains(&share);
+        (may(across) && may(left) && may(right)).then_some(Splits { across, left, right })
+    }
+
     /// The column of `screen` the sides meet at.
     fn column(self, screen: Rectangle<i32, Logical>) -> i32 {
         screen.loc.x + (i64::from(screen.size.w) * self.across / WHOLE) as i32

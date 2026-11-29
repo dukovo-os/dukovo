@@ -11,23 +11,34 @@ windowd - the window server
 
 *windowd* [_command_ [_argument_...]]
 
+*windowd* *--serve* _socket_,_runners_,_up_ [*--again*]
+
 # DESCRIPTION
 
 windowd is the desktop: it shows the windows of programs on the
 screens, and gives the keyboard and the pointer to the window the person
 works in (ADR 0712). People start it by its other name, *desktop*(1),
-which this page's synopsis, keys, environment and exit status are
-those of. This page says what a program in the desktop is given.
+which this page's first synopsis, keys, environment and exit status
+are those of. This page says what a program in the desktop is given,
+and how windowd knows which program it is (*PROGRAMS*).
+
+The program is two things (ADR 0847). Started as *desktop* is, it
+keeps a desktop's session: it makes the sockets, starts the window
+server and the person's command, and draws nothing. Started with
+*--serve*, as desktop starts it, it is the window server this page
+describes (*THE WINDOW SERVER'S START*).
 
 A program speaks Wayland to windowd, on a socket (*FILES*). windowd is
 a compositor built from Smithay, and draws with pixman on the
 processor, straight into the pictures the display layer shows
 (*radix-display*(2)): a frame is copied nowhere on its way to a screen.
 
-windowd is one process of one thread, which runs as the person and
-holds no right of its own. It has the screens by a loan of
+The window server is one process of one thread, which runs as the
+person and holds no right of its own. It has the screens by a loan of
 *consoled*(8), and the keyboards and pointers by descriptors *inputd*(8)
-hands it, which read only while the desktop is in front.
+hands it, which read only while the desktop is in front. It goes on
+without either, and without *notifyd*(8), and asks each again when it
+is away (*SERVICES THAT GO AWAY*).
 
 # PROTOCOLS
 
@@ -71,6 +82,13 @@ windowd offers these Wayland globals:
 |  *zwp_input_timestamps_manager_v1*
 :  The time of each key and pointer event to the nanosecond (*KEYBOARD
    AND POINTER*).
+|  *wl_data_device_manager*
+:  The clipboard, for the program whose window has the keyboard
+   (*CLIPBOARD*).
+|  *ext_data_control_manager_v1*
+:  The clipboard at any time, for a program that may watch it
+   (*CLIPBOARD*). It is the one global that not every program is
+   offered.
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -105,6 +123,93 @@ protocol says. One that makes the memory of a picture it gave shorter
 than the picture is disconnected when windowd reads past its end, and
 the frame is drawn again without it (ADR 0717). At most 256 programs
 are connected; one more is turned away.
+
+# PROGRAMS
+
+When a program connects, windowd asks the kernel who is at the other
+end: the account the program runs as, and its process (ADR 0840).
+With the socket the program came through, that makes it one of three
+kinds for as long as it is connected:
+
+[[ *Kind*
+:[ *Which programs*
+|  the person's own
+:  A program of the account windowd runs as, through windowd's own
+   socket.
+|  an app
+:  A program of that account through the socket a bundle's runner
+   brought (*APPS' SOCKETS*): that bundle's, with the grants the
+   runner named.
+|  elevated
+:  Root's, in a desktop that is not root's, through whichever socket.
+
+A connection of any other account is closed at once. The folder the
+sockets are in keeps such a program out already; windowd does not rest
+on the folder's mode alone. Nothing a program says of itself changes
+its kind: an app's application, for the choice of title bar and for
+its named windows' places, is its bundle's ID, whatever application id
+it sets.
+
+An elevated program's windows are drawn in a frame of their own, in
+the theme's elevated tones with a shield and the word *Administrator*
+(*desktop*(1), *ELEVATED WINDOWS*, ADR 0843). A program that asks for
+the bar of such a window is answered that the bar is full, whatever
+the settings say, and the window's menu does not offer the choice.
+
+# APPS' SOCKETS
+
+A bundle's program runs in a sandbox that holds no path to windowd's
+socket. windowd listens at a second socket beside its own,
+_wayland-N.apps_, for the runners of bundles' programs (*bundle*(1),
+ADR 0841). A runner connects there and writes one line with a listening
+socket of its own as a descriptor (SCM_RIGHTS):
+
+```
+app org.example.notes
+app org.example.notes clipboard.read
+```
+
+The first word after *app* is the bundle's ID; *clipboard.read* says
+that the person gave the app that permission. windowd answers with a
+line, *ok* or *refused* and why, and from *ok* on takes in each program
+that connects to the runner's socket as that app. A line is at most
+512 bytes, and a runner says one.
+
+The runner keeps its connection for as long as its program runs. When
+the connection ends, windowd stops listening at that socket; the
+programs that came through it stay until they end. A runner is a
+program that could connect to windowd itself: the person's own, or
+root's. At most 64 runners are connected, and one more is refused.
+
+# CLIPBOARD
+
+windowd keeps what was last copied as the source its program made and
+the kind of that program (ADR 0844). It speaks *wl_data_device_manager*
+(version 3) and *ext_data_control_manager_v1* itself, over one
+clipboard:
+
+- A *wl_data_device.set_selection* is taken from the program whose
+  window has the keyboard; another program's source is cancelled.
+- The data devices of the program with the keyboard are sent the
+  selection when it gets the keyboard, and at each change while it has
+  it.
+- Every *ext_data_control_device_v1* is sent each change, and its
+  program may set the selection at any time. The global shows to the
+  person's own programs, to elevated ones, and to an app whose runner
+  named *clipboard.read*.
+- A program is sent a selection only if it may read it: every program
+  may read what a program that is not elevated copied, and elevated
+  programs alone what an elevated one did. A device whose program may
+  not is sent an empty selection.
+- A paste (*receive*) hands the descriptor to the source that is the
+  clipboard's at that moment, if it offered that type. windowd reads
+  and keeps none of the data.
+
+When the source is destroyed or its program ends, the clipboard is
+empty and the devices are told. Of a source's types the first 128 are
+kept. A drag (*wl_data_device.start_drag*) is not carried out: its
+source is cancelled at once. The primary selection is not served, and
+a control device is told that it is empty.
 
 # TITLE BARS
 
@@ -240,13 +345,102 @@ shows, and never minimized. If its screen is not there it shows on the
 screen the pointer is on, and goes to its own when that is back.
 
 The places are in a file of the person's (*FILES*), written a second
-after the windows last changed and when the desktop ends. It holds the
-last 256 windows that changed, and outlives the desktop.
+after the windows last changed and when the window server ends. It
+holds the last 256 windows that changed, and outlives the desktop.
+
+The file also holds what a window server needs that is started again
+in its desktop (ADR 0848): for each named window its desktop, whether
+it was minimized and whether it was open; for each screen how many
+desktops its row has and which showed; and for each desktop where its
+snapped windows' zones meet. Such a window server has the rows and
+the zones as they were, and for 30 seconds from its start it awaits
+the windows that were open. One of them that shows within that time
+is put back on its desktop, minimized if it was; it is given the
+keyboard only if it shows on the desktop the person is on. A window
+that was closed, and one that shows after the 30 seconds, shows where
+the person is, as in a desktop's first window server, which reads
+neither the rows nor which windows were open. The rows of at most 64
+screens are read.
+
+# NOTIFICATIONS AND THE NOTICE
+
+windowd follows *notifyd*(8) over one connection, asking for every
+notification from then on and none from before, and shows those of its
+own person and of the system as banners (*desktop*(1), *NOTIFICATIONS*,
+ADR 0845). Whose a notification is, is the *user* notifyd puts on its
+line from what the kernel says of the sender: the number of the
+account windowd runs as, or 0. A line without it is not shown. A line
+longer than 64 KiB is not read.
+
+The banners are windowd's own pixels over the windows, and belong to
+no program. A press of a button on a banner is the banner's, unless
+another button is held already, as during a drag. Where a banner is,
+the pointer is over no window.
+
+consoled tells windowd, on the connection of the loan, when a password
+or a question waits at the prompt of the console the desktop stands in
+(*consoled*(8), *LENDING THE SCREENS*, ADR 0846). windowd shows its
+notice for as long as one waits. windowd reads Ctrl+Alt+Delete from no
+keyboard as a key for a program: the kernel keeps it for consoled, and
+where a keyboard's events reached windowd all the same, the press is
+given to no window.
+
+# THE WINDOW SERVER'S START
+
+*desktop*(1) starts the window server as
+
+```
+windowd --serve 5,6,9
+windowd --serve 5,6,9 --again
+```
+
+The three numbers are descriptors it hands down: the listening socket
+programs connect to, the listening socket of the bundles' runners
+(*APPS' SOCKETS*), and the writing end of a pipe. Once the window
+server has the screens and listens, it writes one line, *up*, on the
+pipe and closes it; desktop starts the person's command only then.
+*--again* says that it is not the desktop's first window server: it
+puts back what the one before kept (*WINDOWS' PLACES*), and draws its
+first frame over that one's last picture.
+
+A window server that is sent SIGUSR2 writes the places and ends with
+status 75, without giving the screens back, and desktop starts another
+(*desktop*(1), *THE SESSION*). Nobody else starts windowd with
+*--serve*: without the descriptors it says so and ends.
+
+# SERVICES THAT GO AWAY
+
+The window server waits for no service (ADR 0849):
+
+- When its connection to consoled ends, it keeps the screens and
+  the keys. It then asks consoled to stand in its console again, on
+  _/system/live/consoled/stands_, with a descriptor of its holder
+  that consoled may read and pass on. From consoled's *stands* on,
+  Ctrl+Alt+F1 to F12 work as before, and windowd logs *the desktop
+  stands in console N again*. At *refused* it asks no more.
+- When inputd's connection ends, it reads the devices it has until
+  inputd answers again, then lets those go and reads the ones inputd
+  hands it anew, and logs *inputd is back*. inputd is given a
+  descriptor that names the holder and can do nothing else.
+- When notifyd's connection ends, no notification shows until it is
+  there again.
+
+consoled and inputd are asked a second after they went, and after
+each try that fails twice as long after as the time before, up to a
+minute; notifyd from five seconds on, likewise. A desktop on which
+nothing changes is woken for nothing else.
 
 # SIGNALS
 
+Sent to *desktop*, which passes the first two on to its window server,
+or to the window server itself:
+
 *SIGUSR1*
 	windowd reads its settings again (*windowd.json*(5)).
+
+*SIGUSR2*
+	The window server ends so that another is started in its place
+	(*THE WINDOW SERVER'S START*).
 
 *SIGTERM*, *SIGHUP*, *SIGINT*
 	End the desktop (*desktop*(1), *EXIT STATUS*).
@@ -258,11 +452,22 @@ _$XDG_RUNTIME_DIR/wayland-N_
 	alone (*desktop*(1), *ENVIRONMENT*). Whoever can open the folder can
 	draw windows and read the keys typed into them.
 
+_$XDG_RUNTIME_DIR/wayland-N.apps_
+	The socket the runners of bundles' programs bring their apps'
+	sockets to (*APPS' SOCKETS*).
+
 _/system/live/consoled/display_
 	Where windowd asks for the screens (*consoled*(8)).
 
+_/system/live/consoled/stands_
+	Where windowd asks to stand in its console again, under a consoled
+	that was started again.
+
 _/system/live/inputd/devices_
 	Where windowd asks for the keyboards and pointers (*inputd*(8)).
+
+_/system/live/notify/socket_
+	Where windowd follows the notifications (*notifyd*(8)).
 
 _/system/settings/keyboard_
 	The layout of the keyboard.
@@ -272,14 +477,16 @@ _/system/settings/windowd.json_, _~/.config/windowd.json_
 	(*windowd.json*(5)).
 
 _~/.config/windowd-session.json_
-	Where the named windows were (*WINDOWS' PLACES*). The file is
-	windowd's to write and the person's alone to read; taking it away
-	has every window placed as new.
+	Where the named windows were, and what a window server that is
+	started again puts back (*WINDOWS' PLACES*). The file is windowd's
+	to write and the person's alone to read; taking it away has every
+	window placed as new.
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.
 
 # SEE ALSO
 
-*desktop*(1), *windowd.json*(5), *consoled*(8), *inputd*(8),
-*keymap*(1), *radix-display*(2), *radix-input*(2)
+*desktop*(1), *windowd.json*(5), *bundle*(1), *elevate*(8),
+*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1),
+*radix-display*(2), *radix-input*(2)

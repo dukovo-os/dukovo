@@ -171,14 +171,16 @@ closes the connection, but for a session (below):
 	Someone who may no longer sign in to the web console is signed out
 	of it.
 
-*session* _name_ _password_ _term_ [_command_]
+*session* _name_ _password_ _term_ [_command_ [_console_]]
 	Starts _name_'s session, if _password_ is theirs, on the terminal
 	sent with the request as a descriptor (*SCM_RIGHTS*), with *TERM*
 	set to _term_. With a _command_, the session runs it with the shell's
 	*-c*, as *login --session --command* does, and ends with it: *login*(1)
 	sends *report failure* when an administrator asks at the failure
-	notice to report the failed start. A request without a _command_
-	starts the person's shell. Only root may, as *login*(1) runs. A wrong password
+	notice to report the failed start. A request without a _command_,
+	or with an empty one, starts the person's shell. _console_ is the
+	number of the console the terminal is, where it is one of
+	*consoled*(8)'s: the session's *XDG_VTNR*. Only root may, as *login*(1) runs. A wrong password
 	waits as *check*'s does. The answer is *ok* _process_, the number
 	of the session's first process, and the connection stays open: when
 	that process ends, authd writes *ended* _status_, its wait status,
@@ -705,7 +707,8 @@ service holds:
   right;
 - it runs *login --session* in it, with the environment *HOME*,
   *SHELL*, *USER*, *LOGNAME*, *PATH=/system/commands*, *TERM*,
-  *LANG=C.UTF-8* and *EDITOR=nano*; login makes the terminal the
+  *LANG=C.UTF-8* and *EDITOR=nano*, and *XDG_VTNR*, the console's
+  number, for a sign-in at a console; login makes the terminal the
   controlling terminal of a new session and runs the user's shell in
   their home.
 

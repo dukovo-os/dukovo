@@ -15,7 +15,7 @@ use super::{Program, World, framed, middle};
 use crate::screens::BACKGROUND;
 
 /// Presses `key` with `held` down, and lets all go.
-fn chord(world: &mut World, held: &[u16], key: u16) {
+pub(super) fn chord(world: &mut World, held: &[u16], key: u16) {
     for held in held {
         world.key(*held, true);
     }
@@ -26,12 +26,12 @@ fn chord(world: &mut World, held: &[u16], key: u16) {
     world.settle();
 }
 
-const SUPER_CTRL: [u16; 2] = [KEY_LEFTMETA, KEY_LEFTCTRL];
+pub(super) const SUPER_CTRL: [u16; 2] = [KEY_LEFTMETA, KEY_LEFTCTRL];
 const SUPER_CTRL_SHIFT: [u16; 3] = [KEY_LEFTMETA, KEY_LEFTCTRL, KEY_LEFTSHIFT];
 
 /// Whether the window of `program` is the one the person works in, as
 /// the program was last told.
-fn active(world: &mut World, program: &Program) -> bool {
+pub(super) fn active(world: &mut World, program: &Program) -> bool {
     world.ask(program, |client| {
         client.caught_up().unwrap();
         client.active()

@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
-use display_pattern::said::{self, FrameButton, Rect, Said};
+use display_pattern::said::{self, BannerSaid, FrameButton, Rect, Said};
+use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::{Bar, Button, Canvas, Layout, Look, Shape, Theme};
 
 use super::{Case, QEMU_EXIT_RESET, Qmp, Vm, boot_report, screen_shows, viewer};
@@ -204,6 +205,9 @@ pub(super) struct Watch {
     /// Each window the program last said the frame of, by its title:
     /// its own pixels on the screen, and whether it is maximized.
     windows: BTreeMap<String, (Rect, bool)>,
+    /// Where the corner of the box of the banner the program last said
+    /// is on its screen.
+    banner: Option<(u32, u32)>,
 }
 
 /// A window on the screen, for a test that points at its frame.
@@ -225,7 +229,13 @@ impl Framed {
 impl Default for Watch {
     /// A watch of what `display-test` says.
     fn default() -> Watch {
-        Watch { start: said::START, read: 0, screens: BTreeMap::new(), windows: BTreeMap::new() }
+        Watch {
+            start: said::START,
+            read: 0,
+            screens: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            banner: None,
+        }
     }
 }
 
@@ -264,28 +274,22 @@ impl Watch {
         Ok(())
     }
 
-    /// Draws the frame of a window whose own pixels are `rect` of
-    /// `screen` over the screen's picture, as windowd draws it for
-    /// `look`. What of it is off the screen is left out.
-    fn frame(
+    /// Lays what windowd draws itself over `screen`'s picture, as
+    /// windowd lays it over what is under it: `drawn` is the pixels of
+    /// the rectangle `bounds`, whose places are from a corner that is
+    /// at `corner` of the screen. What of them is off the screen is
+    /// left out.
+    fn lay_over(
         &mut self,
         screen: &str,
-        rect: &Rect,
-        shape: Shape,
-        look: &Look<'_>,
+        corner: (i32, i32),
+        bounds: window_frame::Rect,
+        drawn: &[u8],
     ) -> Result<(), String> {
         let Some(Expected::Picture(width, pixels)) = self.screens.get_mut(screen) else {
             return Err(format!("{screen} was drawn on before it showed a picture"));
         };
-        let theme = Theme::basic();
-        let size = (rect.width as i32, rect.height as i32);
-        let layout = Layout::of(&theme, size, shape, Bar::Full, None);
-        let bounds = layout.bounds();
-        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        window_frame::draw::frame(&theme, &layout, look, &mut Canvas::over(bounds, &mut drawn));
-        // Where the corner of what was drawn is on the screen.
-        let left = rect.x as i32 - layout.surface.x + bounds.x;
-        let top = rect.y as i32 - layout.surface.y + bounds.y;
+        let (left, top) = (corner.0 + bounds.x, corner.1 + bounds.y);
         let (width, height) = (*width as i32, (pixels.len() / (*width).max(1)) as i32);
         for (index, pixel) in drawn.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (left + index as i32 % bounds.w, top + index as i32 / bounds.w);
@@ -295,6 +299,47 @@ impl Watch {
             }
         }
         Ok(())
+    }
+
+    /// Draws the frame of a window whose own pixels are `rect` of
+    /// `screen` over the screen's picture, as windowd draws it for
+    /// `look`.
+    fn frame(
+        &mut self,
+        screen: &str,
+        rect: &Rect,
+        shape: Shape,
+        look: &Look<'_>,
+    ) -> Result<(), String> {
+        let theme = Theme::basic();
+        let size = (rect.width as i32, rect.height as i32);
+        let layout = Layout::of(&theme, size, shape, Bar::Full, None);
+        let bounds = layout.bounds();
+        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+        window_frame::draw::frame(&theme, &layout, look, &mut Canvas::over(bounds, &mut drawn));
+        // The corner of the frame's box on the screen.
+        let corner = (rect.x as i32 - layout.surface.x, rect.y as i32 - layout.surface.y);
+        self.lay_over(screen, corner, bounds, &drawn)
+    }
+
+    /// Draws a banner whose box has its corner at `at` of `screen` over
+    /// the screen's picture, as windowd draws it.
+    fn banner(&mut self, screen: &str, at: (u32, u32), said: &BannerSaid) -> Result<(), String> {
+        let theme = Theme::basic();
+        let body;
+        let shown = match said {
+            BannerSaid::Password => banner::PASSWORD,
+            BannerSaid::Question => banner::QUESTION,
+            BannerSaid::Notification { critical, from, title, body: words } => {
+                body = [Run::Words(words)];
+                let kind = if *critical { Kind::Critical } else { Kind::Notification };
+                Banner { kind, from, title, body: &body }
+            }
+        };
+        let bounds = banner::place(&theme, &shown).bounds;
+        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+        banner::draw(&theme, &shown, &mut Canvas::over(bounds, &mut drawn));
+        self.lay_over(screen, (at.0 as i32, at.1 as i32), bounds, &drawn)
     }
 
     /// The window titled `title`, as the program last said it shows.
@@ -307,6 +352,13 @@ impl Watch {
         let layout = Layout::of(&Theme::basic(), size, shape, Bar::Full, None);
         let corner = (rect.x as i32 - layout.surface.x, rect.y as i32 - layout.surface.y);
         Ok(Framed { layout, corner })
+    }
+
+    /// The place (`x`, `y`) of the box of the banner the program last
+    /// said, on the screen, for a test that points at it.
+    pub(super) fn banner_at(&self, x: i32, y: i32) -> Result<(i32, i32), String> {
+        let corner = self.banner.ok_or_else(|| format!("{} said no banner", self.program()))?;
+        Ok((corner.0 as i32 + x, corner.1 as i32 + y))
     }
 
     /// Takes in one line of the program's.
@@ -327,16 +379,20 @@ impl Watch {
             Said::Pointer { screen, rect, seed } => {
                 self.paint(screen, rect, |x, y| pattern::colour(*seed, x, y))?;
             }
-            Said::Frame { screen, rect, maximized, active, hot, title } => {
+            Said::Frame { screen, rect, maximized, active, elevated, hot, title } => {
                 let shape = if *maximized { Shape::Maximized } else { Shape::Normal };
                 let hot = hot.map(|button| match button {
                     FrameButton::Minimize => Button::Minimize,
                     FrameButton::Maximize => Button::Maximize,
                     FrameButton::Close => Button::Close,
                 });
-                let look = Look { title, active: *active, hot, pressed: None };
+                let look = Look { title, active: *active, elevated: *elevated, hot, pressed: None };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
+            }
+            Said::Banner { screen, at, banner } => {
+                self.banner(screen, *at, banner)?;
+                self.banner = Some(*at);
             }
             Said::Dark { screen } => {
                 self.screens.insert(screen.clone(), Expected::Dark);
@@ -430,6 +486,20 @@ pub(super) fn passed(vm: &mut Vm) -> Result<(), String> {
 /// `window-test` passed.
 pub(super) fn desktop_passed(vm: &mut Vm) -> Result<(), String> {
     ended_well(vm, DESKTOP_ENDED, said::WINDOW_START)
+}
+
+/// Waits until `window-test` says in the log how it went, and fails
+/// unless it passed: for one a person started in a desktop of their
+/// own, of whose end Spark says nothing.
+pub(super) fn desktop_program_passed(vm: &mut Vm) -> Result<(), String> {
+    let passed = Said::Passed.said_by(said::WINDOW_START);
+    if vm.expect_first(&[&passed, &said::failure(said::WINDOW_START)])? != 0 {
+        let from = vm.cursor;
+        vm.expect("\n")?;
+        let why = vm.log().get(from..vm.cursor).unwrap_or_default().trim_end().to_string();
+        return Err(format!("window-test failed after its last step{why}"));
+    }
+    Ok(())
 }
 
 /// Waits for Spark's line `ended`, and fails unless the code on it is 0
@@ -540,7 +610,7 @@ mod tests {
     fn a_frame_is_drawn_around_a_window_over_what_the_screen_showed() {
         let watch = watched(&[
             "fill virtio0/0 400x300 colour 12161e",
-            "frame virtio0/0 200x100 at 100,80 normal active hot none title A window",
+            "frame virtio0/0 200x100 at 100,80 normal active ordinary hot none title A window",
             "pointer virtio0/0 200x100 at 100,80 seed 5",
         ])
         .unwrap();
@@ -563,10 +633,70 @@ mod tests {
         // A frame at the screen's corner is cut by it.
         let cut = watched(&[
             "fill virtio0/0 400x300 colour 12161e",
-            "frame virtio0/0 400x264 at 0,36 maximized inactive hot close title",
+            "frame virtio0/0 400x264 at 0,36 maximized inactive ordinary hot close title",
         ]);
         assert!(cut.is_ok(), "{cut:?}");
-        let early = watched(&["frame virtio0/0 200x100 at 100,80 normal active hot none title A"]);
+        let early =
+            watched(&["frame virtio0/0 200x100 at 100,80 normal active ordinary hot none title A"]);
+        assert!(early.unwrap_err().contains("before it showed a picture"));
+        // An elevated program's frame is drawn in its own colours.
+        let elevated = watched(&[
+            "fill virtio0/0 400x300 colour 12161e",
+            "frame virtio0/0 200x100 at 100,80 normal active elevated hot none title A window",
+        ])
+        .unwrap();
+        let Expected::Picture(400, marked) = &elevated.screens["virtio0/0"] else {
+            panic!("no picture of 400 across");
+        };
+        assert_ne!(marked[((80 - theme.bar + 2) * 400 + 200) as usize], bar);
+    }
+
+    #[test]
+    fn a_banner_is_drawn_over_what_the_screen_showed() {
+        let desktop = [0x12, 0x16, 0x1e];
+        let shown = |banner: &str| {
+            let watch = watched(&["fill virtio0/0 1024x768 colour 12161e", banner]).unwrap();
+            let Some(Expected::Picture(1024, pixels)) = watch.screens.get("virtio0/0") else {
+                panic!("no picture of 1024 across");
+            };
+            pixels.clone()
+        };
+        let theme = Theme::basic();
+        let sizes = &theme.banner;
+        let (left, top) = (1024 - sizes.margin - sizes.width, sizes.margin);
+        let notification = shown(&format!(
+            "banner virtio0/0 at {left},{top} notification from backup title Done body 3 disks."
+        ));
+        let at = |pixels: &[[u8; 3]], x: i32, y: i32| pixels[(y * 1024 + x) as usize];
+        // The black line outside the box, the box, the desktop beside
+        // it, and the shadow under it.
+        let middle = left + sizes.width / 2;
+        assert_eq!(at(&notification, middle, top - 1), [0, 0, 0]);
+        assert_eq!(at(&notification, middle, top - 2), desktop);
+        assert_ne!(at(&notification, middle, top + 3), desktop);
+        assert_eq!(at(&notification, left - 2, top + 20), desktop);
+        let body = [Run::Words("3 disks.")];
+        let said = Banner { kind: Kind::Notification, from: "backup", title: "Done", body: &body };
+        let rows = banner::place(&theme, &said).size.1;
+        let under = at(&notification, middle, top + rows + sizes.shadow_rows - 1);
+        assert!(under != desktop && under[2] < 0x1e, "{under:?}");
+        // The notice that a password is asked for is in colours of its
+        // own, and each banner is its own picture.
+        let password = shown(&format!("banner virtio0/0 at {left},{top} password"));
+        let question = shown(&format!("banner virtio0/0 at {left},{top} question"));
+        let critical = shown(&format!(
+            "banner virtio0/0 at {left},{top} critical from backup title Done body 3 disks."
+        ));
+        assert_ne!(at(&password, middle, top + 3), at(&notification, middle, top + 3));
+        assert!(password != question && notification != critical);
+        // A banner at the screen's corner is cut by it, and one on a
+        // screen that shows no picture is refused.
+        let cut = watched(&[
+            "fill virtio0/0 400x300 colour 12161e",
+            "banner virtio0/0 at 300,0 password",
+        ]);
+        assert!(cut.is_ok(), "{cut:?}");
+        let early = watched(&["banner virtio0/0 at 14,14 password"]);
         assert!(early.unwrap_err().contains("before it showed a picture"));
     }
 

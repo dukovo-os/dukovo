@@ -66,6 +66,9 @@ toml_edit = { version = "0.25.17", default-features = false, features = ["parse"
 # bundle feed signs a bundle's own update feed, a small TUF repository, as
 # the catalog's is signed (ADRs 0381 and 0390).
 catalog-repo = { path = "../catalog-repo" }
+# The lines `bundle run` and the window server say to each other when
+# a bundle's program is given `display` (ADR 0841).
+display = { path = "../display" }
 # The system call interface, generated from abi/*.ridl, for what the C
 # library does not wrap: affinity, I/O priority, tracing.
 radix-abi = { path = "../../../kernel/abi" }

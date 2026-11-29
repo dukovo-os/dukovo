@@ -68,8 +68,9 @@ until a monitor comes.
 
 tty1's sign-in starts with consoled; each other console's starts the
 first time it is shown. consoled runs _/system/commands/login_ as root
-on the console's terminal, in a session of its own, with *TERM=linux*
-and the screen's size on the terminal. Before it, the console shows
+on the console's terminal, in a session of its own, with *TERM=linux*,
+*XDG_VTNR* set to the console's number, and the screen's size on the
+terminal. Before it, the console shows
 _/system/settings/issue_, in which *\\s* is the system's name, *\\r* its
 release, *\\l* the console's name, *\\n* the host's name, *\\v* the
 kernel's version and *\\m* the machine:
@@ -81,7 +82,8 @@ Name:
 ```
 
 login asks for a name and a password, and *authd*(8) starts the
-person's session on that terminal, acting for them; on a machine with
+person's session on that terminal, acting for them, with the same
+*XDG_VTNR*; on a machine with
 no account yet it first makes the owner's (*login*(1), ADR 0250). Each
 console signs in on its own, so two people, or one person twice, can be
 signed in on two consoles at once.
@@ -225,6 +227,32 @@ meanwhile, and on any other terminal, as over SSH, elevate asks itself.
 With root's shell on each console and no sign-in, consoled asks for no
 passwords.
 
+An administrator may have a password typed only after the secure key
+(*prompt.toml*(5), ADR 0846). A password prompt then takes no
+character until *Ctrl+Alt+Delete* was pressed while it showed, and its
+line says so in place of the block that is typed at:
+
+```
+ [elevate] Password for alice, to run /system/commands/user add bob      Ctrl+Alt+Delete: type it    Esc: close
+```
+
+Until the key, every key typed is still the prompt's and reaches no
+program, *Esc* and *Ctrl+C* close it, and nothing else does anything.
+A question about a permission waits for no key: its answer is one
+letter and no secret. consoled logs *Ctrl+Alt+Delete is required
+before a password is typed* when the setting takes hold, and a prompt
+that waited already stays as it was asked.
+
+What is asked for on a terminal that is no console's own is asked on
+the console a desktop stands in (*LENDING THE SCREENS*), if the session
+on that terminal was started from that console: its leader descends,
+by *parent:* in _/processes/N/status_, from a process of the console's
+own session, within 32 steps. A terminal window of the desktop's is
+such a terminal. A terminal opened over the network descends from
+sshd, and a session whose parent ended from the first process: neither
+is the console's, and elevate asks there itself. The kernel writes
+those files, so no program chooses whose terminal its own is.
+
 # SCREEN READER
 
 While *readerd*(8) runs, consoled tells it what to say (ADR 0324):
@@ -359,6 +387,23 @@ person chooses the borrower's console again, consoled lends it the
 screens again, with what it last showed, and it reads EVENT_FRONT. A
 borrower that closes the connection, or ends, stands in no console.
 
+On the same connection consoled writes the borrower a line when what
+is asked for on its console changes (*PASSWORDS*, ADR 0846): what the
+prompt there asks for first, or that nothing is asked for any more:
+
+```
+prompt password
+prompt question
+prompt none
+```
+
+The borrower shows the person that a prompt waits, as *desktop*(1) does
+with a notice. It reads no key of the answer: the person presses
+*Ctrl+Alt+Delete*, and consoled, in front, asks on the console's bottom
+line as on any console. The line is written before the screens go back
+to the borrower, so that its first frame shows no notice of a prompt
+that was answered.
+
 The borrower gives the screens back with RETURN, and the consoles show
 again within a frame. A borrower that ends without giving them back, as
 one that crashes or is started again does, leaves its last picture on
@@ -380,8 +425,32 @@ is told too. *Esc* in consoled's menu gives it the front back as it was.
 A consoled that is started while a borrower has the screens, as Spark
 starts it again after it ended, stands under the borrower (STAND_UNDER,
 ADR 0716) and logs *a program has the screens*. The borrower goes on,
-and the consoles show when it is done. It does not stand in a console of
-the new consoled, which switches to none for it.
+and the consoles show when it is done.
+
+Such a borrower, whose connection went with the old consoled, asks the
+new one to stand in its console again (ADR 0849). It connects to
+_/system/live/consoled/stands_ and writes one line, with a descriptor
+(SCM_RIGHTS) of its own holder that consoled may read and pass on, as
+the display layer asks of the holder the screens are lent to:
+
+```
+stands 2
+```
+
+consoled answers with the same line if the program is one it would
+lend the screens to in that console, root's or one of the session
+whose terminal the console is, and no other program stands in a
+console; with *busy* if one does; and with *refused* otherwise. From
+its answer on the connection is the borrower's as the one above: the
+borrower's console is chosen and left as before, and it is told of
+prompts. Nothing is lent by the answer, unless that console shows and
+consoled has the screens. consoled logs *the program that has the
+screens stands in ttyN again*. One program asks at a time, and one that
+connects and says nothing is let go when the next connects.
+
+A person's desktop is of their console's session, which ends with the
+consoled that started it, so the desktop that stands again is root's,
+or one whose connection consoled dropped.
 
 # BRAILLE DISPLAYS
 
@@ -437,7 +506,12 @@ refused, and a line that is not one of these is dropped.
 	file it has open (*radix-input*(2)).
 
 	When the shown console asks for a password, the key clears what
-	was typed there, so that what is typed next goes to consoled alone.
+	was typed there, so that what is typed next goes to consoled alone,
+	and a prompt that waited for the key is typed at from then on
+	(*PASSWORDS*). When a prompt waits on the console a program that
+	has the screens stands in, the key shows that console with its
+	prompt, and the program has the screens back once the prompt is
+	answered or closed.
 	Otherwise it shows consoled's menu on the bottom line: *Enter*
 	shows the sign-in, on the shown console if nobody is signed in
 	there, or else on the first console where nobody is; *R* runs
@@ -462,7 +536,8 @@ refused, and a line that is not one of these is dropped.
 The keys type in the layout _/system/settings/keyboard_ names, US
 English unless it names another (*keymap*(1)), which every keyboard
 shares: consoled reads it when it starts and when it is sent SIGHUP,
-which *service consoled reload* does, as it does *accessibility.toml*(5). In a layout that has them, Right
+which *service consoled reload* does, as it does *accessibility.toml*(5)
+and *prompt.toml*(5). In a layout that has them, Right
 Alt is AltGr, and a dead key puts its accent on the letter typed after
 it (*keymap*(5)). Ctrl with a key whose character has no control
 character sends the control character of the key's US one. The other
@@ -533,6 +608,10 @@ _/system/settings/console/accessibility.toml_
 	(*accessibility.toml*(5)), which consoled writes as they are changed
 	from the keyboard.
 
+_/system/settings/console/prompt.toml_
+	Whether a password is typed only after the secure key
+	(*prompt.toml*(5)).
+
 _/system/settings/keyboard_
 	The keyboard layout's setting (*keymap*(1)).
 
@@ -557,11 +636,15 @@ _/system/live/consoled/braille_
 _/system/live/consoled/display_
 	The socket a program asks for the screens on.
 
+_/system/live/consoled/stands_
+	The socket a program that has the screens asks on to stand in its
+	console again, under a consoled that was started again.
+
 # SEE ALSO
 
 *login*(1), *authd*(8), *admind*(8), *elevate*(8), *spark*(8), *reboot*(8),
 *keymap*(1), *keymap*(5), *welcome.toml*(5), *accessibility.toml*(5),
-*nukesh*(1), *dmesg*(1),
+*prompt.toml*(5), *desktop*(1), *nukesh*(1), *dmesg*(1),
 *notifyd*(8), *notify-send*(1), *readerd*(8), *reader*(1), *brailled*(8), *inputd*(8),
 *braille*(1), *brltty*(1), *dukovo-boot*(7),
 *radix-display*(2), *radix-input*(2), *radix-files*(7),

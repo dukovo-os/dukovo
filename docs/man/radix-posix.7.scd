@@ -767,6 +767,18 @@ growing the file again gives zeros. A file opened for reading alone maps
 for reading alone. The filesystem holds files and hard links, not
 folders or symbolic links.
 
+Each *open* of */devices/memory/new* makes a memory file with no name
+(ADR 0851), as Linux's *memfd_create* does: a file as those of
+*/dev/shm*, which only the descriptor the open returned reaches, and the
+processes it is handed to. It belongs to the user that opened it, with
+mode 0600, and is gone with its last descriptor and mapping. Its pages
+are charged to the resource domain of the program that made it, not to
+the room of */dev/shm*: a *write* that its limit refuses fails with
+ENOSPC, and a page touched through a mapping gets SIGBUS, in whichever
+process touched it. A service has the file, and a bundle's program in
+its sandbox too, which has no */dev/shm*; a service that holds a class
+of devices in place of _/devices_ has neither (*service.toml*(5)).
+
 Named semaphores (*sem_open*, *sem_close*, *sem_unlink*) are files
 *sem.*_NAME_ there, which each process maps once however often it opens
 them.
@@ -914,7 +926,8 @@ foreground. The tests are:
 	shut down, the descriptors, sockets and credentials that ride on a
 	datagram, and that sockets in flight leave nothing behind when
 	closed. *shm* shares memory across processes: files in _/dev/shm_
-	opened by name, their sizes and SIGBUS, process-shared and named
+	opened by name, their sizes and SIGBUS, files with no name from
+	_/devices/memory/new_, process-shared and named
 	semaphores, and System V segments and semaphore sets with their
 	counts, waits, undos and removals. *events* makes event queues and
 	checks the descriptors they take and refuse, a change's errors and

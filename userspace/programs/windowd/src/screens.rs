@@ -51,6 +51,7 @@ use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 use sysapi::time::monotonic_ns;
 
+use crate::banners::Banners;
 use crate::link::Link;
 use crate::pointer::{self, Arrows, SIDE, Shown};
 use crate::scene::Scene;
@@ -380,7 +381,10 @@ where
         shell.windows.screens_changed(&screens_before);
         shell.windows.tell_all();
         self.pointed = None;
-        let scene = Scene { windows: &shell.windows, over: None, preview: None };
+        // The banners are put on the screens there are now once this is
+        // done, and show with the frame after these.
+        let banners = Banners::default();
+        let scene = Scene { windows: &shell.windows, over: None, preview: None, banners: &banners };
         self.first_frames(renderer, &scene)?;
         // The change above stopped showing them.
         for mut gone in before {

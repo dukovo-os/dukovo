@@ -21,7 +21,7 @@
 //! remove\0bob\0
 //! rename\0bob\0robert\0
 //! set\0bob\0full-name\0Bob Smith\0admin\0no\0
-//! elevate\0command\0ask\0\0linux\0/users/alice\0LANG=C.UTF-8\0--\0dmesg\0-w\0
+//! elevate\0command\0ask\0\0linux\0/users/alice\0\0LANG=C.UTF-8\0--\0dmesg\0-w\0
 //! unlock\0password\0secret\0
 //! forget\0
 //! prompts\0
@@ -230,6 +230,9 @@ pub enum Request {
         /// runs `report failure`; the session ends with it. A request
         /// without one, as older sign-in programs send, starts the shell.
         command: Option<String>,
+        /// The number of the console the terminal is, for `XDG_VTNR`, if
+        /// it is one of consoled's: a sign-in at a serial port has none.
+        console: Option<u32>,
     },
     /// Set administrator `name`'s password to `password`, from the
     /// startup-trouble menu (ADR 0253): root's to ask, and only while the
@@ -367,6 +370,10 @@ pub enum Request {
         term: String,
         /// The directory the command starts in.
         directory: Vec<u8>,
+        /// The path of the socket of the desktop the asker is in, for
+        /// the command's windows to show there (ADR 0843); empty for
+        /// none.
+        display: Vec<u8>,
         /// The asker's language settings, `LANG`, `LANGUAGE` and `LC_*`,
         /// as `NAME=value`.
         language: Vec<String>,
@@ -1384,10 +1391,20 @@ impl Request {
             Request::Owner { name, full_name, password } => {
                 vec![b"owner", name.as_bytes(), full_name.as_bytes(), password]
             }
-            Request::Session { name, password, term, command } => {
+            Request::Session { name, password, term, command, console } => {
                 let mut fields: Vec<&[u8]> =
                     vec![b"session", name.as_bytes(), password, term.as_bytes()];
-                fields.extend(command.iter().map(String::as_bytes));
+                // The console's number is the field after the command's,
+                // which is then there, empty for no command.
+                match (command, console) {
+                    (command, Some(console)) => {
+                        number = console.to_string();
+                        fields.push(command.as_deref().unwrap_or_default().as_bytes());
+                        fields.push(number.as_bytes());
+                    }
+                    (Some(command), None) => fields.push(command.as_bytes()),
+                    (None, None) => {}
+                }
                 fields
             }
             Request::Reset { name, password } => vec![b"reset", name.as_bytes(), password],
@@ -1432,10 +1449,19 @@ impl Request {
                 }
                 fields
             }
-            Request::Elevate { mode, password, ask, term, directory, language, command } => {
+            Request::Elevate {
+                mode,
+                password,
+                ask,
+                term,
+                directory,
+                display,
+                language,
+                command,
+            } => {
                 let mut fields: Vec<&[u8]> = vec![b"elevate", mode.word()];
                 fields.extend(password_fields(password, *ask));
-                fields.extend([term.as_bytes(), directory.as_slice()]);
+                fields.extend([term.as_bytes(), directory.as_slice(), display.as_slice()]);
                 fields.extend(language.iter().map(String::as_bytes));
                 fields.push(b"--");
                 fields.extend(command.iter().map(Vec::as_slice));
@@ -1718,15 +1744,20 @@ impl Request {
                 full_name: text(full_name)?,
                 password: password.to_vec(),
             }),
-            [b"session", name, password, term, ref command @ ..] => {
+            [b"session", name, password, term, ref rest @ ..] => {
                 // Older sign-in programs send no command, and a session
-                // runs one command at most.
-                let command = match command {
-                    [] => None,
+                // runs one command at most. The console's number comes
+                // after the command's field, which is empty for none.
+                let (command, console) = match rest {
+                    [] => (None, None),
                     [command] => match text(command)? {
                         command if command.is_empty() => return Err(malformed()),
-                        command => Some(command),
+                        command => (Some(command), None),
                     },
+                    [command, console] => {
+                        let console = text(console)?.parse().map_err(|_| malformed())?;
+                        (Some(text(command)?).filter(|c| !c.is_empty()), Some(console))
+                    }
                     _ => return Err(malformed()),
                 };
                 Ok(Request::Session {
@@ -1734,9 +1765,10 @@ impl Request {
                     password: password.to_vec(),
                     term: text(term)?,
                     command,
+                    console,
                 })
             }
-            [b"elevate", mode, kind, password, term, directory, ref rest @ ..] => {
+            [b"elevate", mode, kind, password, term, directory, display, ref rest @ ..] => {
                 let mode = Mode::of(mode).ok_or_else(malformed)?;
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 // The language settings, up to the first `--`; the command
@@ -1756,6 +1788,7 @@ impl Request {
                     ask,
                     term: text(term)?,
                     directory: directory.to_vec(),
+                    display: display.to_vec(),
                     language,
                     command,
                 })
@@ -2120,8 +2153,12 @@ impl std::fmt::Debug for Request {
             Request::Owner { name, full_name, .. } => {
                 write!(f, "Owner {{ name: {name:?}, full_name: {full_name:?} }}")
             }
-            Request::Session { name, term, command, .. } => {
-                write!(f, "Session {{ name: {name:?}, term: {term:?}, command: {command:?} }}")
+            Request::Session { name, term, command, console, .. } => {
+                write!(
+                    f,
+                    "Session {{ name: {name:?}, term: {term:?}, command: {command:?}, \
+                     console: {console:?} }}"
+                )
             }
             Request::Elevate { mode, password, ask, term, command, .. } => {
                 let typed = password.is_some();

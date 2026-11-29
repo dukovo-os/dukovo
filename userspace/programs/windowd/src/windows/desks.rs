@@ -9,9 +9,29 @@
 //! before it is made or closed: [`Row::add`] and [`Row::close`] say
 //! which, and [`after_add`] and [`after_close`] where a window's
 //! desktop is then.
+//!
+//! The rows, with where each desktop's zones meet, are the [`Desks`]:
+//! what a window server that is started again in its desktop finds as
+//! the one before it left it (ADR 0848).
+
+use std::collections::BTreeMap;
+
+use super::zones::Splits;
 
 /// How many desktops a screen has at most.
 pub const MOST: usize = 16;
+
+/// The desktops of every screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Desks {
+    /// Each screen's desktops, by the screen's name. A screen with no
+    /// entry has the one desktop, and one that went keeps its entry
+    /// for when it is there again.
+    pub rows: BTreeMap<String, Row>,
+    /// Where the zones meet of a screen's desktop, by the screen's
+    /// name and the desktop's place: in the middle with no entry.
+    pub splits: BTreeMap<(String, usize), Splits>,
+}
 
 /// A screen's desktops: how many there are, and which shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +53,14 @@ impl Row {
     }
 
     /// How many desktops there are.
-    #[cfg(test)]
     pub fn count(self) -> usize {
         self.count
+    }
+
+    /// A row of `count` desktops of which the one at `shown` shows, if
+    /// a screen can have such a row.
+    pub fn of(count: usize, shown: usize) -> Option<Row> {
+        ((1..=MOST).contains(&count) && shown < count).then_some(Row { count, shown })
     }
 
     /// Makes a desktop after the one that shows, and shows it. Returns
@@ -145,6 +170,17 @@ mod tests {
         assert_eq!((row.count(), row.shown()), (1, 0));
         assert_eq!([0, 1].map(|desk| after_close(desk, 0)), [0, 0]);
         assert_eq!(row.close(), None);
+    }
+
+    #[test]
+    fn a_row_is_made_of_one_to_sixteen_desktops_one_of_which_shows() {
+        let row = Row::of(3, 2).unwrap();
+        assert_eq!((row.count(), row.shown()), (3, 2));
+        assert_eq!(Row::of(1, 0), Some(Row::default()));
+        assert!(Row::of(MOST, MOST - 1).is_some());
+        for (count, shown) in [(0, 0), (3, 3), (MOST + 1, 0), (1, usize::MAX)] {
+            assert_eq!(Row::of(count, shown), None, "{count} {shown}");
+        }
     }
 
     #[test]

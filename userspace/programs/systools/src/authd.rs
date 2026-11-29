@@ -779,13 +779,14 @@ impl Authd {
                     };
                     (self.set(files, name, &change, peer), now)
                 }
-                Request::Session { name, password, term, command } => {
+                Request::Session { name, password, term, command, console } => {
+                    let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
                         i,
                         &files,
                         name,
                         password,
-                        term,
+                        at_terminal,
                         command.as_deref(),
                         peer,
                         now,
@@ -799,8 +800,18 @@ impl Authd {
                     }
                     (answer, at)
                 }
-                Request::Elevate { mode, password, ask, term, directory, language, command } => {
-                    let asked = Elevation { mode: *mode, term, directory, language, command };
+                Request::Elevate {
+                    mode,
+                    password,
+                    ask,
+                    term,
+                    directory,
+                    display,
+                    language,
+                    command,
+                } => {
+                    let mode = *mode;
+                    let asked = Elevation { mode, term, directory, display, language, command };
                     self.elevate(i, &files, &asked, password.as_deref(), *ask, peer, now)
                 }
                 Request::Unlock { password, ask } => {
@@ -1170,11 +1181,11 @@ impl Authd {
         }
     }
 
-    /// Starts `name`'s session on the terminal client `i` sent, if
-    /// `password` is theirs: root's to ask, as sign-in programs run as
-    /// root. It runs `command` with the shell's `-c` when there is one,
-    /// and the shell as a login shell otherwise. The client then waits
-    /// for the session's end.
+    /// Starts `name`'s session on the terminal client `i` sent, which is
+    /// as `at` says, if `password` is theirs: root's to ask, as sign-in
+    /// programs run as root. It runs `command` with the shell's `-c` when
+    /// there is one, and the shell as a login shell otherwise. The client
+    /// then waits for the session's end.
     #[allow(clippy::too_many_arguments)]
     fn session(
         &mut self,
@@ -1182,7 +1193,7 @@ impl Authd {
         files: &Files,
         name: &str,
         password: &[u8],
-        term: &str,
+        at: signin::At<'_>,
         command: Option<&str>,
         peer: Peer,
         now: Instant,
@@ -1242,7 +1253,7 @@ impl Authd {
             let text = format!("\n{}\n\n", lines.join("\n"));
             let _ = File::from(copy).write_all(text.as_bytes());
         }
-        match signin::start(names, user, &groups, &terminal, term, command) {
+        match signin::start(names, user, &groups, &terminal, at, command) {
             Ok(process) => {
                 audit!(
                     "{name} signed in on {tty}: session process {process}, for process {} (user {})",
@@ -1468,7 +1479,9 @@ impl Authd {
             }
         };
         let relay = descriptors.pop();
-        let env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        let mut env = elevate::environment(&root, &user, asked.term, asked.language, &plan.shown);
+        // A help screen is a console's: its commands show no windows.
+        env.extend(elevate::display(asked.display, peer.user).filter(|_| !in_help));
         let process = match elevate::start(&descriptors, &plan, &env, help_domain) {
             Ok(process) => process as i32,
             Err(why) => return (Answer::Refused(why), now),
@@ -3140,6 +3153,8 @@ struct Elevation<'a> {
     mode: Mode,
     term: &'a str,
     directory: &'a [u8],
+    /// The socket of the desktop the asker is in; empty for none.
+    display: &'a [u8],
     language: &'a [String],
     command: &'a [Vec<u8>],
 }

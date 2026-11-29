@@ -11,7 +11,10 @@ move, resize, maximize, minimize and close it with the mouse or the
 keys; the console is back when the desktop's program ends. You snap
 windows side by side, sort them into several desktops, and say where
 your monitors stand. The full references are desktop(1), windowd(1),
-windowd.json(5), consoled(8), inputd(8) and ADRs 0712 to 0729.
+windowd.json(5), consoled(8), inputd(8), prompt.toml(5), ADRs 0712 to
+0729, for apps, elevated windows and the clipboard ADRs 0840 to 0844,
+and for notifications, passwords, restarts and the desktop at sign-in
+ADRs 0845 to 0850.
 
 ## Starting it
 
@@ -36,6 +39,26 @@ program did, so a script can tell how it went.
 
 `desktop` alone shows an empty desktop, which stays until you end it
 with its key.
+
+### When you sign in
+
+To have the desktop there whenever you sign in at a console, tell it
+once which program it starts with:
+
+```
+$ desktop --at-sign-in /users/ada/apps/editor
+When you sign in at a console, the desktop starts with: /users/ada/apps/editor
+```
+
+From your next sign-in on, your shell starts the desktop before its
+first prompt. When the desktop ends you are at that prompt, and `exit`
+signs you out. `desktop --at-sign-in` alone says what is set, and
+`desktop --at-sign-in off` turns it off again.
+
+The setting is yours alone, kept in your `~/.config/windowd.json`, and
+it is off until you turn it on: nobody else, and no setting of the
+system's, starts a desktop for you. It holds for the consoles of the
+machine. A sign-in over SSH or on a serial line starts none.
 
 ## Windows
 
@@ -128,7 +151,7 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Ctrl with D, Left, Right or F4 | Make, show and close desktops ([Several desktops](#several-desktops)). |
 | Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
 | Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
-| Ctrl+Alt+Delete | The secure key, as everywhere: consoled's menu shows over the desktop, and Esc there shows the desktop again. |
+| Ctrl+Alt+Delete | The secure key, as everywhere. When a password or a question waits ([Passwords and questions](#passwords-and-questions)), the system's prompt shows over the desktop. Otherwise consoled's menu does, and Esc there shows the desktop again. |
 
 At a console, Alt and a function key switch consoles; in the desktop
 Ctrl is held too, so that Alt+F4 closes a window as people expect.
@@ -150,10 +173,11 @@ stroke.
 ## Settings
 
 How fast the pointer moves, how quick a double click has to be, how a
-held key repeats and which programs may share their title bars are
-settings, in a file of your own, `~/.config/windowd.json`, laid over
-the system's `/system/settings/windowd.json`. A pointer half as fast as
-built, and keys that repeat more slowly:
+held key repeats, which programs may share their title bars and how
+notifications show are settings, in a file of your own,
+`~/.config/windowd.json`, laid over the system's
+`/system/settings/windowd.json`. A pointer half as fast as built, and
+keys that repeat more slowly:
 
 ```
 {
@@ -249,10 +273,182 @@ windowd(1) lists the protocols a program can use. A program that breaks
 a rule of the protocol loses its connection and its windows, and the
 desktop and the other programs go on.
 
-## If consoled is restarted
+## Apps
 
-The desktop does not depend on consoled once it has the screens. If
-consoled ends, or an administrator restarts it, the desktop and its
-windows stay, and the keys keep reaching them. The new consoled waits
-under the desktop and shows its consoles when the desktop ends. Until
-then Ctrl+Alt+F1 to F12 show no console: end the desktop to get to one.
+The desktop knows three kinds of program, and learns which one a
+program is from the kernel, never from the program:
+
+- **Yours.** The program `desktop` started and what it starts run with
+  all you can reach, as a command typed in a shell does.
+- **An app.** A bundle's program runs in its sandbox
+  ([Bundles and permissions](bundles.md)), which holds nothing of the
+  desktop. A bundle that asks to show
+  windows says so on its install sheet, *Show windows*, and is given
+  the permission `display` with the install. Started from the desktop,
+  by its command's name or with `bundle run`, its windows show like
+  any other. The desktop knows them as that bundle's whatever the
+  program calls itself. A bundle without the permission runs and finds
+  no desktop.
+- **Root's.** A command run through `elevate` (next section).
+
+To take a bundle's windows away, `bundle revoke ID display`; a run of
+it that shows windows stops at once.
+
+## Windows that run as root
+
+`elevate` in the desktop works as at a console, and the command's
+windows show on your desktop. So that you can tell them from every
+other window, the desktop draws their frame itself, in amber on every
+side, with a shield in place of the icon and the word *Administrator*
+before the title. No program can draw that frame or any part of it: a
+window that paints an amber bar of its own has it inside an ordinary
+frame.
+
+The desktop also keeps such a window apart. What you copy in it can be
+pasted only into another window that runs as root, and no program can
+send it keys or clicks or read what it shows.
+
+Two things to know:
+
+- `elevate` asks for your password at the system's own prompt, never
+  in a window ([Passwords and questions](#passwords-and-questions)).
+- The desktop runs as you. An app in its sandbox cannot get at it, so
+  against apps the separation holds. A program that runs with your own
+  rights could interfere with the desktop itself, as it could with any
+  program of yours, so run as root only what you would trust at a
+  console. Your password is safe either way: it is never typed into a
+  window.
+
+## Passwords and questions
+
+No window ever asks for your password, and none asks whether an app
+may have a permission. Both are asked by the system itself, on the
+bottom line of the console the desktop stands in, where no program can
+draw or read a key.
+
+When `elevate` needs your password, or an app's permission is asked
+about, the desktop shows a notice in the corner where notifications
+show, in colours no notification has:
+
+> **A password is asked for**
+> Press Ctrl Alt Delete to type it at the system's own prompt.
+
+Press Ctrl+Alt+Delete. The console shows, with the prompt on its
+bottom line. Type the password and press Enter, or press Esc to close
+the prompt, and the desktop is back as it was. For a permission's
+question the notice says *An answer is asked for*, and you answer with
+the letter the prompt names.
+
+The notice is the desktop's own. No program can show it, and a click
+on it does nothing: it only tells you that the system is waiting. The
+key is what makes the prompt trustworthy. No program is ever given
+Ctrl+Alt+Delete and none can stop it, so whatever a window shows, what
+you type after pressing it goes to the system alone. If a window asks
+for your password, do not type it there.
+
+An administrator can make that a rule for the whole machine. With
+
+```
+secure-key = "required"
+```
+
+in `/system/settings/console/prompt.toml`, and `elevate service
+consoled reload`, a password prompt takes nothing typed until the key
+was pressed, at a console as well: its line says `Ctrl+Alt+Delete:
+type it` until then (prompt.toml(5)).
+
+## Notifications
+
+A notification a program sends, as with `notify-send`, shows as a
+banner in the top right corner of the screen the pointer is on: an
+icon, the program's name, the title and a few lines of the text.
+
+- A banner goes by itself after five seconds, or after the time its
+  program asked for. Click it to dismiss it sooner.
+- A critical one, with a red ring around it, stays until you click
+  it.
+- At most four show at a time, the newest nearest the corner. The rest
+  wait their turn, critical ones first.
+- A banner never takes the keyboard from the window you type in.
+
+You see your own programs' notifications and the system's. Another
+person's programs cannot put words on your screens. `notifications`
+lists everything that was sent, whoever it was for.
+
+Where and for how long they show is yours to set:
+
+```
+{
+  "notifications": {
+    "position": "bottom-right",
+    "timeout_seconds": 10,
+    "do_not_disturb": false
+  }
+}
+```
+
+With `do_not_disturb` set to `true`, only critical notifications
+show.
+
+## Copy and paste
+
+Programs copy and paste between their windows with the keys their
+toolkit uses, Ctrl+C and Ctrl+V in most. The desktop has one
+clipboard:
+
+- A program copies while its window has the keyboard, and the window
+  that has the keyboard pastes.
+- A program in the background is told nothing of what you copy. A
+  clipboard manager, which has to see every copy, is one of your own
+  programs, or an app with the permission `clipboard.read`, *Read the
+  clipboard while not in front*, which you are asked about the first
+  time the app runs.
+- What a window that runs as root copies stays among such windows.
+- The copy lives in the program that made it. When that program ends,
+  the clipboard is empty.
+
+There is no second clipboard for selected text and the middle mouse
+button, and dragging something from one window into another does
+nothing yet.
+
+## If something is restarted
+
+The desktop is made to outlast the parts it is built from.
+
+**The window server.** `desktop` is a small program that keeps your
+desktop and starts the window server, windowd, which draws it. If the
+window server ends without you having ended the desktop, as after an
+update of it or a fault, `desktop` starts another in its place. The
+screens keep the old picture until the new one draws, and no console
+shows between. A program has to connect again to show its windows; a
+window with a name of its own (windowd(1), *WINDOWS' PLACES*) that
+shows again within 30 seconds is put back on its desktop, at its place
+and size, maximized, snapped or minimized as it was. The desktops of
+each screen are as they were.
+
+To start the window server again yourself, as after installing a new
+one:
+
+```
+$ pkill -USR2 -x desktop
+```
+
+A window server that keeps failing is not started for ever: after
+three starts within a minute the desktop ends, and `desktop` says why
+at the console.
+
+**consoled.** The desktop does not depend on consoled once it has the
+screens. If consoled ends, or an administrator restarts it, the
+desktop and its windows stay, and the keys keep reaching them. About a
+second later the desktop asks the new consoled for its console again,
+and from then on Ctrl+Alt+F1 to F12 switch between the consoles and
+the desktop as before. That holds for a desktop root started. Your
+own desktop belongs to your sign-in at the console, which ends when
+consoled does, and the desktop ends with it.
+
+**inputd.** If inputd is restarted, the keyboards and mice you were
+using go on working, and the desktop asks the new inputd for them
+again. Devices you plug in afterwards work too.
+
+**notifyd.** While notifyd is away no notification shows. The desktop
+looks for it again by itself.

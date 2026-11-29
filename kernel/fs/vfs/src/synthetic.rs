@@ -332,7 +332,9 @@ impl Node for ListedDir {
     }
 }
 
-fn device_stat(id: u64, kind: Kind, size: u64) -> Stat {
+/// What a device node numbered `id` shows of itself: its `kind`, `size`
+/// bytes, one name and no times, which a kernel's device keeps none of.
+pub fn device_stat(id: u64, kind: Kind, size: u64) -> Stat {
     Stat {
         kind,
         size,

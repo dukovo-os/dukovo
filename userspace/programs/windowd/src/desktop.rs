@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use display::Holder;
 use display::abi::DisplayEvent;
+use display::loan::Asked;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
@@ -32,12 +33,14 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 
-use crate::clients::Clients;
+use crate::banners::Banners;
+use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::keys::{self, Ask, Chord};
 use crate::link::Link;
 use crate::manager::Manager;
+use crate::notices::Notice;
 use crate::places::Places;
 use crate::pointer::{Arrows, Picture, Shown};
 use crate::scene::Scene;
@@ -66,6 +69,9 @@ enum Kept {
     /// A key while the window manager has the keys, with Ctrl and Shift
     /// held or not.
     Key { ctrl: bool, shift: bool },
+    /// The secure key, where the kernel did not keep it: it asks
+    /// nothing.
+    Secure,
 }
 
 /// A time of the monotonic clock as the protocols carry it: in
@@ -108,6 +114,11 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The banners over the windows.
+    banners: Banners,
+    /// The buttons whose press was on a banner: their release reaches
+    /// nothing either.
+    on_banner: Vec<u16>,
     /// What a chord asked for, until `main` takes it.
     asked: Option<Chord>,
     /// How many frames in a row could not be drawn.
@@ -164,6 +175,8 @@ where
             super_alone: false,
             kept: Vec::new(),
             held: Vec::new(),
+            banners: Banners::default(),
+            on_banner: Vec::new(),
             asked: None,
             spoiled: 0,
         };
@@ -192,15 +205,23 @@ where
             self.screens_set = settings.screens.clone();
             self.arrange()?;
         }
+        let theme = *self.shell.windows.theme();
+        self.shell.changed.windows |=
+            self.banners.set(&theme, settings.notifications, monotonic_ns());
         self.settle();
         Ok(())
     }
 
     /// Keeps where the windows their programs name are in `file`, and
     /// shows those that were there before where the file has them
-    /// ([`crate::places`]).
-    pub fn keep_places(&mut self, file: PathBuf) {
-        let (places, wrong) = Places::read(file);
+    /// ([`crate::places`]). `again_at` is the time on the monotonic
+    /// clock, for a window server that is started again in its desktop:
+    /// the screens' desktops are then as the file has them, and the
+    /// windows that were open are put back on theirs when they show
+    /// again (ADR 0848). It is asked before any window shows.
+    pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>) {
+        let (places, wrong) = Places::read(file, again_at);
+        self.shell.windows.set_desks(places.desks().clone());
         self.shell.places = places;
         self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
     }
@@ -227,7 +248,41 @@ where
         let said = self.screens.arrange(renderer, shell, &display, &self.screens_set)?;
         self.said.extend(said);
         self.put_pointer();
+        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
+        self.banners.on(&theme, screen);
         Ok(())
+    }
+
+    /// The area of the screen the pointer is on.
+    fn pointer_screen(&self) -> Rectangle<i32, Logical> {
+        self.shell.windows.screen_at(self.shell.pointer_at())
+    }
+
+    /// What is under the place `at` of the desktop: nothing where a
+    /// banner is, which is over the windows and is none itself.
+    fn under_at(&self, at: Point<f64, Logical>) -> Under {
+        if self.banners.holds(at) { Under::Nothing } else { self.shell.windows.under(at) }
+    }
+
+    /// The notification `notice` came at `now_ns`: it shows as a
+    /// banner, or waits its turn (ADR 0845).
+    pub fn notified(&mut self, now_ns: u64, notice: Notice) {
+        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
+        if self.banners.notified(&theme, notice, now_ns, screen) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+    }
+
+    /// consoled said at `now_ns` what is asked for at the console's
+    /// prompt, or that nothing is any more: the notice of it shows for
+    /// as long as something is (ADR 0846).
+    pub fn asks(&mut self, now_ns: u64, asked: Option<Asked>) {
+        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
+        if self.banners.asks(&theme, asked, now_ns, screen) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
     }
 
     /// The applications the person chose, from a window's menu, to
@@ -264,13 +319,13 @@ where
         self.screens.point(middle.to_f64());
     }
 
-    /// Takes the program in that connected as `stream`.
+    /// Takes the program `who` in, which connected as `stream`.
     ///
     /// # Errors
     ///
     /// As [`Clients::take_in`].
-    pub fn take_in(&mut self, stream: UnixStream) -> io::Result<()> {
-        self.clients.take_in(&self.display, stream)
+    pub fn take_in(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
+        self.clients.take_in(&self.display, stream, who)
     }
 
     /// What to wait on for each program, in an order that holds until
@@ -306,7 +361,7 @@ where
         if changed.windows {
             self.find_under();
             let placed = self.shell.windows.placed();
-            self.shell.places.note(placed);
+            self.shell.places.note(placed, self.shell.windows.desks());
         }
         let stale = self.look() | changed.windows | changed.pointer;
         if changed.pointer {
@@ -400,7 +455,7 @@ where
     fn find_under(&mut self) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
-        self.under = self.shell.windows.under(at);
+        self.under = self.under_at(at);
         let focus = self.focus();
         if focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref() {
             return;
@@ -451,6 +506,8 @@ where
         let serial = SERIAL_COUNTER.next_serial();
         // XKB's codes are Linux's and 8.
         let xkb = (u32::from(code) + 8).into();
+        let down = keyboard.pressed_keys();
+        let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
         let (what, modifiers_changed) =
             keyboard.input_intercept(&mut self.shell, xkb, state, |_, held, _| {
                 if !pressed {
@@ -460,7 +517,9 @@ where
                         None => FilterResult::Forward,
                     };
                 }
-                let what = if let Some(chord) = keys::chord(held, code) {
+                let what = if secure {
+                    Kept::Secure
+                } else if let Some(chord) = keys::chord(held, code) {
                     Kept::Chord(chord)
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
@@ -494,7 +553,7 @@ where
             Some(Kept::Ask(ask)) => self.ask(ask, at),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
-            None => {}
+            Some(Kept::Secure) | None => {}
         }
         if !keyboard.modifier_state().alt {
             self.manager.alt_let_go(&mut self.shell);
@@ -509,14 +568,44 @@ where
         self.manager.ask(&mut self.shell, ask, at);
     }
 
+    /// Whether a button's press at `at`, or its release, is a
+    /// banner's, and so neither the window manager's nor a program's:
+    /// a press on a banner, which dismisses a notification, and the
+    /// release that follows it. A press while another button is held
+    /// belongs with that one.
+    fn banner_takes(
+        &mut self,
+        time_ns: u64,
+        at: Point<f64, Logical>,
+        code: u16,
+        pressed: bool,
+    ) -> bool {
+        if !pressed {
+            let was = self.on_banner.iter().position(|other| *other == code);
+            return was.map(|was| self.on_banner.swap_remove(was)).is_some();
+        }
+        let theme = *self.shell.windows.theme();
+        if !self.held.is_empty() || !self.banners.pressed(&theme, at, time_ns) {
+            return false;
+        }
+        self.on_banner.push(code);
+        self.shell.changed.windows = true;
+        self.settle();
+        true
+    }
+
     /// A pointer's button, of Linux code `code`, went down or up. A
     /// press on a window gives the window the keyboard and brings it
-    /// to the front; one on a frame is the window manager's.
+    /// to the front; one on a frame is the window manager's, and one
+    /// on a banner the banner's.
     pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
-        let under = self.shell.windows.under(at);
+        if self.banner_takes(time_ns, at, code, pressed) {
+            return;
+        }
+        let under = self.under_at(at);
         if pressed {
             self.manager.press(&mut self.shell, &under, at, code, time_ns);
         } else {
@@ -612,7 +701,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = self.screens.within(at);
         self.manager.motion(&mut self.shell, at);
-        self.under = self.shell.windows.under(at);
+        self.under = self.under_at(at);
         self.manager.rests(&self.under, time_ns);
         let focus = self.focus();
         let serial = SERIAL_COUNTER.next_serial();
@@ -658,6 +747,7 @@ where
             }
         }
         self.kept.clear();
+        self.on_banner.clear();
         if let Some(pointer) = self.shell.seat.get_pointer() {
             self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
             for button in self.held.drain(..).map(u32::from) {
@@ -670,17 +760,26 @@ where
     }
 
     /// When the next frame is to be drawn, the pointer has rested long
-    /// enough on a button for what that shows, or the windows have
-    /// stayed long enough for their places to be written, on the
-    /// monotonic clock, if any is due.
+    /// enough on a button for what that shows, the windows have stayed
+    /// long enough for their places to be written, the windows that
+    /// were open under the window server before are awaited no more, or
+    /// a notification's time is over, on the monotonic clock, if any is
+    /// due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
-        let due = [self.screens.due(now_ns), self.manager.due(), self.shell.places.due(now_ns)];
+        let due = [
+            self.screens.due(now_ns),
+            self.manager.due(),
+            self.shell.places.due(now_ns),
+            self.shell.places.awaited_until(),
+            self.banners.due(),
+        ];
         due.into_iter().flatten().min()
     }
 
     /// Draws the frames that are due at `now_ns`, after what a pointer
-    /// that has rested until then shows, and writes the windows'
-    /// places if they have stayed long enough.
+    /// that has rested until then shows and without the notifications
+    /// whose time is over then, and writes the windows' places if they
+    /// have stayed long enough.
     ///
     /// A frame that cannot be drawn because a program's pixels cannot
     /// be read, as when the program cut their file short, is drawn anew
@@ -694,6 +793,12 @@ where
         if self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
+        let theme = *self.shell.windows.theme();
+        if self.banners.passed(&theme, now_ns) {
+            self.shell.changed.windows = true;
+            self.settle();
+        }
+        self.shell.places.tick(now_ns);
         if self.shell.places.due(now_ns).is_some_and(|due| due <= now_ns) {
             self.write_places();
         }
@@ -712,6 +817,7 @@ where
             windows: &self.shell.windows,
             over: self.manager.over(),
             preview: self.manager.preview(),
+            banners: &self.banners,
         };
         match self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns) {
             Err(Failed::Renderer(_)) if self.spoiled < SPOILED_MOST => {

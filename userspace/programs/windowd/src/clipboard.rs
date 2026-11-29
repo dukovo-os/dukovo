@@ -1,0 +1,464 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The clipboard: what one program copied, for another to paste (ADR
+//! 0844).
+//!
+//! A program that copies keeps what it copied. It says which kinds of
+//! data it has, as MIME types, and the clipboard holds its word that
+//! it writes one out when asked: a program that pastes names a kind
+//! and brings a pipe, which windowd passes to the program that copied.
+//! No byte of what was copied passes through windowd.
+//!
+//! Two sets of programs are told what the clipboard holds:
+//!
+//! - the program with the keyboard (`wl_data_device`): when it gets
+//!   the keyboard, and whenever the clipboard changes while it has it.
+//!   A program copies through the same object, which takes the
+//!   keyboard too;
+//! - a program that watches the clipboard ([`control`]), whichever
+//!   window has the keyboard, which takes being the person's own, an
+//!   elevated one, or an app the person gave `clipboard.read`.
+//!
+//! One rule holds for both ([`may_read`]): what an elevated program
+//! copied is told to elevated programs only (ADR 0843). Every other
+//! program is told that the clipboard is empty for as long as that copy
+//! is in it, so that none pastes what was there before.
+//!
+//! The clipboard is empty again when the program that copied goes, or
+//! lets go of what it copied with: nothing outlives its program here.
+//!
+//! Left out, each a row of docs/deferred.md: a second clipboard that
+//! holds what is selected, for the middle button; and drags between
+//! windows, which are ended as they start, so that the program reads
+//! its drag as cancelled.
+
+pub mod control;
+
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::{Mutex, PoisonError};
+
+use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_device_v1::ExtDataControlDeviceV1;
+use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_source_v1::ExtDataControlSourceV1;
+use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
+use smithay::reexports::wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use smithay::reexports::wayland_server::protocol::wl_data_device_manager::{
+    self, WlDataDeviceManager,
+};
+use smithay::reexports::wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
+use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataSource};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+};
+
+use crate::clients::{Kind, Peer};
+use crate::shell::Shell;
+
+/// How many kinds of data one copy has at most: what a program says
+/// beyond them is not kept. Each is sent to every program that is told
+/// of the copy.
+pub const KINDS_MAX: usize = 128;
+
+/// Whether a program of the kind `reader` is told of what a program of
+/// the kind `by` copied, and may read it: all but what an elevated
+/// program copied, which is an elevated program's alone.
+pub fn may_read(by: &Kind, reader: &Kind) -> bool {
+    !by.elevated() || reader.elevated()
+}
+
+/// What a program did with what it copies with that the protocol has
+/// no place for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Misused {
+    /// It copied or dragged with it before.
+    Twice,
+    /// It said which actions a drop may take: it is a drag's.
+    ADrags,
+}
+
+/// What a program has said of what it copies with.
+#[derive(Debug, Default)]
+pub struct Said(Mutex<Saying>);
+
+#[derive(Debug, Default)]
+struct Saying {
+    /// The kinds of data it has.
+    kinds: Vec<String>,
+    /// Whether it copied or dragged with it: it serves once.
+    used: bool,
+    /// Whether it said which actions a drop may take.
+    drags: bool,
+}
+
+impl Said {
+    fn with<T>(&self, what: impl FnOnce(&mut Saying) -> T) -> T {
+        what(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The program has data of the kind `kind` too. `false` when it
+    /// says so after it copied, which is too late.
+    fn has(&self, kind: String) -> bool {
+        self.with(|saying| {
+            if saying.kinds.len() < KINDS_MAX && !saying.kinds.contains(&kind) {
+                saying.kinds.push(kind);
+            }
+            !saying.used
+        })
+    }
+
+    /// The program copies or drags with it, which it may once.
+    fn used(&self) -> Result<(), Misused> {
+        self.with(|saying| match (saying.used, saying.drags) {
+            (true, _) => Err(Misused::Twice),
+            (false, drags) => {
+                saying.used = true;
+                if drags { Err(Misused::ADrags) } else { Ok(()) }
+            }
+        })
+    }
+}
+
+/// What a program copied with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// As the program with the keyboard does.
+    Device(WlDataSource),
+    /// As a program that watches the clipboard does.
+    Watcher(ExtDataControlSourceV1),
+}
+
+impl Source {
+    fn said(&self) -> Option<&Said> {
+        match self {
+            Source::Device(source) => source.data(),
+            Source::Watcher(source) => source.data(),
+        }
+    }
+
+    /// The kinds of data its program has.
+    fn kinds(&self) -> Vec<String> {
+        self.said().map_or_else(Vec::new, |said| said.with(|saying| saying.kinds.clone()))
+    }
+
+    /// Its program, while it runs.
+    fn client(&self) -> Option<Client> {
+        match self {
+            Source::Device(source) => source.client(),
+            Source::Watcher(source) => source.client(),
+        }
+    }
+
+    /// Asks its program to write the data of the kind `kind` into
+    /// `pipe`.
+    fn write(&self, kind: String, pipe: &OwnedFd) {
+        match self {
+            Source::Device(source) => source.send(kind, pipe.as_fd()),
+            Source::Watcher(source) => source.send(kind, pipe.as_fd()),
+        }
+    }
+
+    /// Tells its program that the clipboard holds its copy no longer.
+    fn cancel(&self) {
+        match self {
+            Source::Device(source) => source.cancelled(),
+            Source::Watcher(source) => source.cancelled(),
+        }
+    }
+}
+
+/// What the clipboard holds.
+#[derive(Debug)]
+struct Copied {
+    source: Source,
+    /// What the program that copied is to the desktop.
+    by: Kind,
+}
+
+/// The clipboard, and the programs that are told what it holds.
+#[derive(Debug)]
+pub struct Clipboard {
+    copied: Option<Copied>,
+    /// What the programs are told through while they have the
+    /// keyboard.
+    devices: Vec<WlDataDevice>,
+    /// What the programs that watch are told through.
+    watchers: Vec<ExtDataControlDeviceV1>,
+    /// The program with the keyboard, once it was told what the
+    /// clipboard holds.
+    front: Option<ClientId>,
+    display: DisplayHandle,
+    /// Kept for as long as programs may copy and paste, and watch.
+    _offered: [GlobalId; 2],
+}
+
+impl Clipboard {
+    /// An empty clipboard, offered on `display`. The globals stay for
+    /// as long as the display does.
+    pub fn offer(display: &DisplayHandle) -> Clipboard {
+        let devices = display.create_global::<Shell, WlDataDeviceManager, ()>(3, ());
+        Clipboard {
+            copied: None,
+            devices: Vec::new(),
+            watchers: Vec::new(),
+            front: None,
+            display: display.clone(),
+            _offered: [devices, control::offer(display)],
+        }
+    }
+
+    /// The keyboard is with a window of `program`'s now, or with no
+    /// program's. A program that got it is told what the clipboard
+    /// holds: what it was told before held until it lost the keyboard.
+    pub fn keyboard_with(&mut self, program: Option<&Client>) {
+        let front = program.map(Client::id);
+        if front == self.front {
+            return;
+        }
+        self.front = front;
+        for device in self.devices.iter().filter(|device| self.is_front(device)) {
+            self.tell_device(device);
+        }
+    }
+
+    /// Whether the program of `device` has the keyboard.
+    fn is_front(&self, device: &WlDataDevice) -> bool {
+        self.front.is_some() && device.client().map(|client| client.id()) == self.front
+    }
+
+    /// What the clipboard holds as `program` may know it. A copy whose
+    /// program is on its way out is no copy: the windows of a program
+    /// that ends go before what it copied with does, and the program
+    /// that gets the keyboard for it is not told of what nobody
+    /// answers for.
+    fn readable_by(&self, program: &Client) -> Option<&Source> {
+        let copied = self.copied.as_ref().filter(|copied| copied.source.client().is_some())?;
+        may_read(&copied.by, &Peer::of(program).who.kind).then_some(&copied.source)
+    }
+
+    /// Tells `device`, whose program has the keyboard, what the
+    /// clipboard holds.
+    fn tell_device(&self, device: &WlDataDevice) {
+        let Some(program) = device.client() else { return };
+        let offer = self.readable_by(&program).and_then(|source| {
+            let offer = program.create_resource::<WlDataOffer, Source, Shell>(
+                &self.display,
+                device.version(),
+                source.clone(),
+            );
+            let offer = offer.ok()?;
+            device.data_offer(&offer);
+            for kind in source.kinds() {
+                offer.offer(kind);
+            }
+            Some(offer)
+        });
+        device.selection(offer.as_ref());
+    }
+
+    /// Tells each program that is told, what the clipboard holds now.
+    fn tell(&self) {
+        for device in self.devices.iter().filter(|device| self.is_front(device)) {
+            self.tell_device(device);
+        }
+        for watcher in &self.watchers {
+            self.tell_watcher(watcher);
+        }
+    }
+
+    /// The clipboard holds what `source`'s program copied from now on,
+    /// or nothing. The program whose copy it held is told that its
+    /// copy is in it no longer.
+    fn copy(&mut self, source: Option<Source>) {
+        let by = |source: &Source| Some(Peer::of(&source.client()?).who.kind.clone());
+        let copied = source.and_then(|source| Some(Copied { by: by(&source)?, source }));
+        let before = std::mem::replace(&mut self.copied, copied);
+        if let Some(before) = before {
+            before.source.cancel();
+        }
+        self.tell();
+    }
+
+    /// What `source` was is gone, with its program or before it.
+    fn gone(&mut self, source: &Source) {
+        if self.copied.as_ref().is_some_and(|copied| copied.source == *source) {
+            self.copied = None;
+            self.tell();
+        }
+    }
+
+    /// A program that was told of `from` pastes its data of the kind
+    /// `kind` into `pipe`. If the clipboard holds another copy by now,
+    /// or that copy has no such data, the pipe is closed with nothing
+    /// in it.
+    fn paste(&self, from: &Source, kind: String, pipe: &OwnedFd) {
+        let held = self.copied.as_ref().is_some_and(|copied| copied.source == *from);
+        if held && from.kinds().contains(&kind) {
+            from.write(kind, pipe);
+        }
+    }
+}
+
+impl Shell {
+    /// Whether a window of `program`'s has the keyboard.
+    fn has_keyboard(&self, program: &Client) -> bool {
+        let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+        with.and_then(|surface| surface.client()).is_some_and(|its| its == *program)
+    }
+}
+
+impl GlobalDispatch<WlDataDeviceManager, ()> for Shell {
+    fn bind(
+        _shell: &mut Shell,
+        _display: &DisplayHandle,
+        _client: &Client,
+        manager: New<WlDataDeviceManager>,
+        (): &(),
+        init: &mut DataInit<'_, Shell>,
+    ) {
+        init.init(manager, ());
+    }
+}
+
+impl Dispatch<WlDataDeviceManager, ()> for Shell {
+    fn request(
+        shell: &mut Shell,
+        _client: &Client,
+        _manager: &WlDataDeviceManager,
+        request: wl_data_device_manager::Request,
+        (): &(),
+        _display: &DisplayHandle,
+        init: &mut DataInit<'_, Shell>,
+    ) {
+        use wl_data_device_manager::Request;
+        match request {
+            Request::CreateDataSource { id } => {
+                init.init(id, Said::default());
+            }
+            // There is one seat.
+            Request::GetDataDevice { id, seat: _ } => {
+                let device = init.init(id, ());
+                // A program that has the keyboard already was not told
+                // when it got it.
+                if shell.clipboard.is_front(&device) {
+                    shell.clipboard.tell_device(&device);
+                }
+                shell.clipboard.devices.push(device);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, Said> for Shell {
+    fn request(
+        _shell: &mut Shell,
+        _client: &Client,
+        _source: &WlDataSource,
+        request: wl_data_source::Request,
+        said: &Said,
+        _display: &DisplayHandle,
+        _init: &mut DataInit<'_, Shell>,
+    ) {
+        use wl_data_source::Request;
+        match request {
+            // The protocol lets a program say more after it copied;
+            // who was told of the copy is not told again.
+            Request::Offer { mime_type } => {
+                said.has(mime_type);
+            }
+            Request::SetActions { .. } => said.with(|saying| saying.drags = true),
+            // `destroy` is told of in `destroyed`.
+            _ => {}
+        }
+    }
+
+    fn destroyed(shell: &mut Shell, _client: ClientId, source: &WlDataSource, _said: &Said) {
+        shell.clipboard.gone(&Source::Device(source.clone()));
+    }
+}
+
+/// Notes that a program copies with `source` through `device`, or
+/// drags with it. `false` when the protocol does not let it, which
+/// ends the program: it used `source` before, or copies with what it
+/// made for a drag.
+fn takes(device: &WlDataDevice, source: &WlDataSource, to_copy: bool) -> bool {
+    match source.data::<Said>().map(Said::used) {
+        Some(Err(Misused::Twice)) => {
+            let why = "the program copied or dragged with that before";
+            device.post_error(wl_data_device::Error::UsedSource, why);
+            false
+        }
+        Some(Err(Misused::ADrags)) if to_copy => {
+            let why = "what was made for a drag holds no copy";
+            source.post_error(wl_data_source::Error::InvalidSource, why);
+            false
+        }
+        _ => true,
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for Shell {
+    fn request(
+        shell: &mut Shell,
+        client: &Client,
+        device: &WlDataDevice,
+        request: wl_data_device::Request,
+        (): &(),
+        _display: &DisplayHandle,
+        _init: &mut DataInit<'_, Shell>,
+    ) {
+        use wl_data_device::Request;
+        match request {
+            Request::SetSelection { source, serial: _ } => {
+                if source.as_ref().is_some_and(|source| !takes(device, source, true)) {
+                    return;
+                }
+                // Copying takes the keyboard, as emptying the clipboard
+                // does: a program in the back changes nothing the
+                // person pastes.
+                if shell.has_keyboard(client) {
+                    shell.clipboard.copy(source.map(Source::Device));
+                } else if let Some(source) = source {
+                    source.cancelled();
+                }
+            }
+            // No drag leaves its window (docs/deferred.md): the program
+            // is told at once that this one is over. A drag with
+            // nothing to give is the program's own, which it goes on
+            // with by the pointer's events as before.
+            Request::StartDrag { source: Some(source), .. } if takes(device, &source, false) => {
+                source.cancelled();
+            }
+            // `release` is told of in `destroyed`.
+            _ => {}
+        }
+    }
+
+    fn destroyed(shell: &mut Shell, _client: ClientId, device: &WlDataDevice, (): &()) {
+        shell.clipboard.devices.retain(|kept| kept != device);
+    }
+}
+
+impl Dispatch<WlDataOffer, Source> for Shell {
+    fn request(
+        shell: &mut Shell,
+        _client: &Client,
+        offer: &WlDataOffer,
+        request: wl_data_offer::Request,
+        from: &Source,
+        _display: &DisplayHandle,
+        _init: &mut DataInit<'_, Shell>,
+    ) {
+        use wl_data_offer::Request;
+        match request {
+            Request::Receive { mime_type, fd } => shell.clipboard.paste(from, mime_type, &fd),
+            Request::Finish => {
+                let why = "nothing was dropped: what is offered is the clipboard's";
+                offer.post_error(wl_data_offer::Error::InvalidFinish, why);
+            }
+            // `accept` and `set_actions` are a drop's, and there is
+            // none; `destroy`.
+            _ => {}
+        }
+    }
+}

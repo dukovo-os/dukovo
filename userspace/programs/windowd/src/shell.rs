@@ -86,7 +86,8 @@ use smithay::{
 use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
 
-use crate::clients::Peer;
+use crate::clients::{self, Kind, Peer};
+use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
 use crate::manager::Asked;
 use crate::places::{self, Key, Places};
@@ -96,7 +97,7 @@ use crate::stamps::Stamps;
 use crate::tearing;
 use crate::titlebar::{self, TitleBar};
 use crate::windows::resize::answered;
-use crate::windows::{Desk, Windows};
+use crate::windows::{Desk, Known, Windows, elevated};
 
 /// What the programs' requests changed since the desktop last looked.
 #[derive(Clone, Copy, Debug, Default)]
@@ -166,6 +167,8 @@ pub struct Shell {
     pub held: Option<Held>,
     /// Where the windows their programs named were.
     pub places: Places,
+    /// What a program copied, for another to paste.
+    pub clipboard: Clipboard,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -205,6 +208,7 @@ impl Shell {
             files: Files::default(),
             held: None,
             places: Places::default(),
+            clipboard: Clipboard::offer(display),
             display: display.clone(),
             popups: PopupManager::default(),
             grabbed: None,
@@ -227,9 +231,12 @@ impl Shell {
         drawn.chain(&self.waiting).any(|window| places::key_of(window).as_ref() == Some(key))
     }
 
-    /// Where the window `window`, which is known by a key, was before.
-    fn before(&self, window: &Window) -> Option<places::Place> {
-        self.places.of(&places::key_of(window)?).cloned()
+    /// Where the window `window`, which is known by a key, was before,
+    /// and whether it is put back as it was there: a window server
+    /// that was started again awaits it (ADR 0848).
+    fn before(&self, window: &Window) -> Option<(places::Place, bool)> {
+        let key = places::key_of(window)?;
+        Some((self.places.of(&key)?.clone(), self.places.awaits(&key)))
     }
 
     /// The window whose own surface is `surface`, drawn or not yet.
@@ -246,14 +253,18 @@ impl Shell {
 
     /// Settles whose the title bar of `window` is: shared with its
     /// program if the program asks and the person's settings let its
-    /// application, and windowd's whole otherwise. A program that has
-    /// that to hear is told, and asked to draw the window so: with the
-    /// bar's rows more or fewer of its own, for the same frame.
+    /// application, and windowd's whole otherwise. An elevated
+    /// program's is always windowd's whole: what says that the window
+    /// is elevated is drawn where no program draws (ADR 0843). A
+    /// program that has that to hear is told, and asked to draw the
+    /// window so: with the bar's rows more or fewer of its own, for the
+    /// same frame.
     pub fn settle_bar(&mut self, window: &Window) {
         let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) else { return };
         let theme = *self.windows.theme();
         let mut bar = TitleBar::of(window);
-        let shared = bar.asked() && self.title_bars.lets(&app_of(toplevel));
+        let lets = !elevated(window) && self.title_bars.lets(&app_of(toplevel));
+        let shared = bar.asked() && lets;
         let wanted = if shared { Bar::Shared } else { Bar::Full };
         if !bar.owes(wanted) {
             return;
@@ -407,7 +418,10 @@ impl Shell {
             let bar = TitleBar::of(&self.waiting[at]).told();
             let pointer = self.pointer_at();
             let on = match self.before(&self.waiting[at]) {
-                Some(place) => self.windows.ask_as_before(&toplevel, &place, pointer, bar),
+                Some((place, back)) => {
+                    let known = Known { place: &place, back };
+                    self.windows.ask_as_before(&toplevel, known, pointer, bar)
+                }
                 None => {
                     let room = self.windows.room(pointer, bar);
                     toplevel.with_pending_state(|state| state.bounds = Some(room));
@@ -426,8 +440,14 @@ impl Shell {
         }
         let window = self.waiting.remove(at);
         let before = self.before(&window);
-        self.windows.show(window.clone(), self.pointer_at(), before.as_ref());
-        self.focus(Some(&window));
+        let known = before.as_ref().map(|(place, back)| Known { place, back: *back });
+        self.windows.show(window.clone(), self.pointer_at(), known);
+        // A window that is put back where the person is not, or
+        // minimized, leaves the keyboard where it is.
+        if self.windows.showing(&window) {
+            self.focus(Some(&window));
+        }
+        self.changed.windows = true;
     }
 
     /// The window of `toplevel`, if `serial` is that of a button's press
@@ -466,6 +486,10 @@ impl Shell {
             self.pointer = CursorImageStatus::default_named();
             self.changed.pointer = true;
         }
+        // Smithay says when a surface gets the keyboard
+        // (`focus_changed`) and not when none has it any more.
+        let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+        self.clipboard.keyboard_with(with.and_then(|surface| surface.client()).as_ref());
     }
 
     /// Whether `surface` is the picture the pointer shows.
@@ -554,8 +578,13 @@ fn root_of(surface: &WlSurface) -> WlSurface {
     root
 }
 
-/// The name the program of `toplevel` gave its application, or none.
+/// The name of the application `toplevel` is a window of: its bundle's
+/// ID for an app's, which no program chooses (ADR 0841), and otherwise
+/// the name its program gave, or none.
 pub fn app_of(toplevel: &ToplevelSurface) -> String {
+    if let Some(Kind::App(app)) = clients::kind_of(toplevel.wl_surface()) {
+        return app.id.clone();
+    }
     with_states(toplevel.wl_surface(), |states| {
         let role = states.data_map.get::<XdgToplevelSurfaceData>();
         role.and_then(|role| role.lock().ok()?.app_id.clone()).unwrap_or_default()
@@ -584,7 +613,7 @@ impl CompositorHandler for Shell {
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         // Every client is one windowd took in itself, with its state.
-        &client.get_data::<Peer>().expect("a client windowd did not take in").compositor
+        &Peer::of(client).compositor
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -850,6 +879,12 @@ impl SeatHandler for Shell {
 
     fn led_state_changed(&mut self, _seat: &Seat<Shell>, lights: LedState) {
         self.lights = Some(lights);
+    }
+
+    fn focus_changed(&mut self, _seat: &Seat<Shell>, with: Option<&WlSurface>) {
+        // The keyboard is locked while this runs: it is not to be
+        // asked who has it.
+        self.clipboard.keyboard_with(with.and_then(Resource::client).as_ref());
     }
 }
 

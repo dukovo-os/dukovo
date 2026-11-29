@@ -77,6 +77,12 @@ device when one comes and gone when one goes, for as long as the
 program keeps the connection. The program writes nothing more. When it
 closes the connection, inputd closes its copy of the holder.
 
+When inputd is started again, as Spark does after it ended, a program
+that had devices reads them on: the descriptions are the program's
+own. Its connection is gone, so it connects and asks again, and is
+sent every device anew; it then lets the old descriptions go, as
+*windowd*(1) does (ADR 0849).
+
 inputd refuses with *1* if nothing came with the first record, or what
 came is not a holder of the display layer; with *2* if the first record
 is not a holder of a version it knows; and with *3* if 16 programs are
@@ -126,5 +132,5 @@ it does not know.
 
 # SEE ALSO
 
-*radix-input*(2), *radix-display*(2), *consoled*(8), *hardware*(8),
-*spark*(8)
+*radix-input*(2), *radix-display*(2), *consoled*(8), *windowd*(1),
+*hardware*(8), *spark*(8)

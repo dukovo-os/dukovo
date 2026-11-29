@@ -28,7 +28,10 @@
 //! dump the previous boot left (ADR 0483, from `crashdump`), and `crashes`
 //! the records of programs that crashed (ADR 0530, from `crashes`). Since
 //! release 1.1, `display` holds the display layer's files (ADR 0700, from
-//! `crate::display`), which took the place of Phase 9's `fb0`.
+//! `crate::display`), which took the place of Phase 9's `fb0`, and
+//! `memory` holds `new`, whose every open makes a memory file with no
+//! name (ADR 0851, from `shm`): in a folder of its own, so that a view is
+//! given the folder and each open through it is a new one.
 
 use radix_block::DeviceRef;
 use radix_klog::{error, warn};
@@ -81,6 +84,9 @@ pub fn init() {
         root.add("display", display)?;
         // Where Spark mounts the memory filesystem (ADR 0490).
         root.add_dir("shm", next_id())?;
+        let memory = root.add_dir("memory", next_id())?;
+        let new: NodeRef = mem::arc(super::shm::New(next_id()))?;
+        memory.add("new", new)?;
         let ports = FixedDir::new(next_id())?;
         let node: NodeRef = ports.clone();
         root.add("virtio-ports", node)?;

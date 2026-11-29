@@ -5435,9 +5435,20 @@ fn run_case(
             .and_then(|()| kernel_complaints(&vm, case))
             .and_then(|()| vm.peer.as_deref().map_or(Ok(()), |peer| kernel_complaints(peer, case)))
             .map_err(|err| {
+                if vm.exited().is_some() {
+                    return err;
+                }
+                // What the screen shows at the failure, which the test's
+                // own screenshot may be from long before: a desktop says
+                // little on the serial port.
+                let screen = dir.join(format!("{name}-failed.ppm"));
+                let err = match vm.keep_screen(&screen) {
+                    Ok(()) => format!("{err}\n          screen: {}", ctx.display(&screen)),
+                    Err(_) => err,
+                };
                 // A machine that still runs may have hung: where its CPUs
                 // are. One whose test ran out of time was still working.
-                if vm.late || vm.exited().is_some() {
+                if vm.late {
                     return err;
                 }
                 let report = stall::report_path(&dir.join(format!("boot-{name}.log")));
@@ -7465,16 +7476,24 @@ impl Vm {
 
     /// Takes a screenshot, through QMP's `screendump`.
     pub fn screenshot(&mut self) -> Result<screen::Image, String> {
-        let socket = self.qmp.clone().ok_or("no QMP socket")?;
-        let _ = std::fs::remove_file(&self.screenshot);
-        let mut qmp = Qmp::connect(&socket)?;
+        let kept = self.screenshot.clone();
+        self.keep_screen(&kept)?;
+        let bytes =
+            std::fs::read(&kept).map_err(|err| format!("reading {}: {err}", kept.display()))?;
+        screen::Image::parse_ppm(&bytes)
+    }
+
+    /// Writes what the screen shows now to `to`, through QMP's
+    /// `screendump`.
+    fn keep_screen(&self, to: &Path) -> Result<(), String> {
+        let socket = self.qmp.as_deref().ok_or("no QMP socket")?;
+        let _ = std::fs::remove_file(to);
+        let mut qmp = Qmp::connect(socket)?;
         qmp.execute(&format!(
             r#"{{"execute":"screendump","arguments":{{"filename":{}}}}}"#,
-            crate::bench::json_string(&self.screenshot.to_string_lossy())
+            crate::bench::json_string(&to.to_string_lossy())
         ))?;
-        let bytes = std::fs::read(&self.screenshot)
-            .map_err(|err| format!("reading {}: {err}", self.screenshot.display()))?;
-        screen::Image::parse_ppm(&bytes)
+        Ok(())
     }
 
     fn stop(&mut self) {

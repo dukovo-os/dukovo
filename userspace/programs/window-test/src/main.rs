@@ -12,7 +12,10 @@
 //! screen (`pointer-drawn`). At each step it waits for the space bar,
 //! which reaches it through the kernel, inputd and windowd as any key
 //! does. Its last steps are after it has had Spark restart consoled,
-//! which lent the desktop the screens: the desktop goes on. `alone` goes
+//! which lent the desktop the screens, and then inputd, which handed it
+//! the keyboards: the desktop goes on, stands in its console under the
+//! new consoled and hears the keys the new inputd hands it (ADR 0849).
+//! `alone` goes
 //! through what needs nobody at the keyboard and leaves consoled be, for
 //! a machine in the lab: it also asks for its window to be maximized,
 //! which with its frame then fills the screen, and has it back.
@@ -22,7 +25,11 @@
 //! test of the desktop on two screens ([`screens`]). `cost` does the
 //! work `ob bench --desktop` measures ([`cost`]). `panes` shows three
 //! windows that stay, for a person who tries the desktop by hand
-//! ([`panes`]).
+//! ([`panes`]). `apps` is the boot test of who a program is to the
+//! desktop, which a person signed in at a console starts ([`apps`]).
+//! `session` is the boot test of a person's desktop from their sign-in
+//! to its end, and `session alone` what of it needs nobody at the
+//! keyboard ([`session`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -31,13 +38,18 @@
 
 #![forbid(unsafe_code)]
 
+mod apps;
 mod cost;
 mod panes;
 mod screens;
+mod session;
 mod windows;
 
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use display_pattern::said::{Rect, Said, WINDOW_START};
@@ -66,9 +78,88 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// first, and waits for what it looks for.
 const STEP_PATIENCE: Duration = Duration::from_secs(180);
 
-/// Says `line` in the log.
+/// How long a program takes in what the window server sent before it
+/// looks whether a command it runs has ended.
+const TURN: Duration = Duration::from_millis(20);
+
+/// The system's log, which takes a line from any program and says
+/// whose it is (radix-kernel-log(2)).
+const LOG_FILE: &str = "/devices/kmsg";
+
+/// The system's log, for a program whose output is not put there: one
+/// a person started in a desktop of their own ([`apps`], [`session`]).
+static LOG: OnceLock<File> = OnceLock::new();
+
+/// Names the calling thread `thread` for the log, which starts each
+/// line with the name of the thread that wrote it. A program whose
+/// output is the log already says its lines there from then on.
+fn name_thread(thread: &str) -> Outcome {
+    sysapi::process::set_thread_name(thread).map_err(|err| format!("naming the thread: {err}"))
+}
+
+/// Has the program say its lines in the system's log from now on, as
+/// the thread `thread`.
+fn say_in_log(thread: &str) -> Outcome {
+    name_thread(thread)?;
+    let log = OpenOptions::new().write(true).open(LOG_FILE);
+    let log = log.map_err(|err| format!("{LOG_FILE}: {err}"))?;
+    LOG.set(log).map_err(|_| "the log was opened twice".to_owned())
+}
+
+/// Starts `command` with the log for its output, for a program that
+/// says its own lines there.
+fn start(command: &[&str]) -> Outcome<Child> {
+    let log = || {
+        let log = LOG.get().ok_or("the log is not open")?;
+        log.try_clone().map(Stdio::from).map_err(|err| format!("{LOG_FILE}: {err}"))
+    };
+    Command::new(command[0])
+        .args(&command[1..])
+        .stdin(Stdio::null())
+        .stdout(log()?)
+        .stderr(log()?)
+        .spawn()
+        .map_err(|err| format!("{}: {err}", command.join(" ")))
+}
+
+/// Waits for `running`, which `command` started, to end, taking in what
+/// the window server sends `client` meanwhile.
+fn ended(command: &[&str], running: &mut Child, client: &mut Client) -> Outcome<ExitStatus> {
+    let line = command.join(" ");
+    let until = Instant::now() + STEP_PATIENCE * 3;
+    loop {
+        if let Some(ended) = running.try_wait().map_err(|err| format!("{line}: {err}"))? {
+            return Ok(ended);
+        }
+        if Instant::now() >= until {
+            let _ = running.kill();
+            let _ = running.wait();
+            return Err(format!("{line} did not end"));
+        }
+        client.listen(TURN)?;
+    }
+}
+
+/// Runs `command` to its end, with the program's own output, and fails
+/// unless it ended well.
+fn does(command: &[&str]) -> Outcome {
+    let line = command.join(" ");
+    let ended = Command::new(command[0]).args(&command[1..]).status();
+    let ended = ended.map_err(|err| format!("{line}: {err}"))?;
+    ensure(ended.success(), || format!("{line}: {ended}"))
+}
+
+/// Says `line` in the log: on the program's output, which Spark puts
+/// there for a program it started, or in the log itself.
 fn say(line: &Said) {
-    println!("{}", line.said_by(WINDOW_START));
+    let line = line.said_by(WINDOW_START);
+    match LOG.get() {
+        // One write is one line of the log.
+        Some(mut log) => {
+            let _ = log.write_all(line.as_bytes());
+        }
+        None => println!("{line}"),
+    }
 }
 
 /// Fails with `why` unless `holds`.
@@ -167,6 +258,7 @@ impl Shown {
                 rect: window,
                 maximized: false,
                 active: true,
+                elevated: false,
                 hot: None,
                 title: TITLE.to_owned(),
             });
@@ -289,17 +381,11 @@ impl Shown {
     }
 }
 
-/// The command that has Spark restart consoled (service(8)).
+/// The commands that have Spark restart consoled, and inputd
+/// (service(8)). Each returns once Spark has taken the request, and
+/// the host waits for the new service in the log.
 const RESTART_CONSOLED: [&str; 3] = ["/system/commands/service", "consoled", "restart"];
-
-/// Has Spark restart consoled. The command returns once Spark has taken
-/// the request, and the host waits for the new consoled in the log.
-fn restart_consoled() -> Outcome {
-    let [service, arguments @ ..] = RESTART_CONSOLED;
-    let ended = Command::new(service).args(arguments).status();
-    let ended = ended.map_err(|err| format!("{service}: {err}"))?;
-    ensure(ended.success(), || format!("{}: {ended}", RESTART_CONSOLED.join(" ")))
-}
+const RESTART_INPUTD: [&str; 3] = ["/system/commands/service", "inputd", "restart"];
 
 /// The steps a boot test goes through with the program.
 fn steps(pointer_drawn: bool) -> Outcome {
@@ -316,10 +402,16 @@ fn steps(pointer_drawn: bool) -> Outcome {
     shown.step("outlived")?;
     // The host switches consoles and comes back at the step before, while
     // the consoled that lent the screens is there to switch them.
-    restart_consoled()?;
+    does(&RESTART_CONSOLED)?;
     shown.step("restarted")?;
     shown.draw(8)?;
-    shown.step("stayed")
+    // And again at this one, once the desktop stands in its console
+    // under the consoled that Spark started.
+    shown.step("stayed")?;
+    // The host presses this step's key once the desktop has asked the
+    // inputd that Spark starts for the keyboards again.
+    does(&RESTART_INPUTD)?;
+    shown.step("heard")
 }
 
 /// What needs nobody at the keyboard.
@@ -367,13 +459,17 @@ fn main() -> ExitCode {
         ["windows"] => windows::run(),
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
+        ["apps"] => apps::run(),
+        [mode @ ("app" | "no-display" | "as-root")] => return apps::child(mode),
+        ["session"] => session::run(),
+        ["session", "alone"] => session::alone(),
         // The program in the desktop has said whether it passed.
         ["in-desktop", ref inside @ ..] => match in_desktop(inside) {
             Ok(()) => return ExitCode::SUCCESS,
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | screens | panes | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | screens | panes | apps | session [alone] | alone | cost"
                 .into())
         }
     };

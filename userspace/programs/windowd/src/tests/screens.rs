@@ -59,7 +59,7 @@ fn told(world: &mut World, program: &Program) -> Vec<Screen> {
 
 /// Points at the place (`x`, `y`) of the first screen, whose area of
 /// the desktop is `area` wide and tall.
-fn point_in(world: &mut World, area: (i32, i32), (x, y): (i32, i32)) {
+pub(super) fn point_in(world: &mut World, area: (i32, i32), (x, y): (i32, i32)) {
     let now = world.now();
     let share = |at: i32, side: i32| (f64::from(at) + 0.5) / f64::from(side - 1);
     world.desktop.pointed(now, Some(share(x, area.0)), Some(share(y, area.1)));

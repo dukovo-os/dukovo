@@ -120,8 +120,9 @@ pub trait Link: Control + Sized {
 }
 
 /// A description of one of the layer's files: consoled's own, of
-/// _/devices/display/attention_, or one of _/devices/display/control_
-/// that it opened to lend the front to.
+/// _/devices/display/attention_, one of _/devices/display/control_
+/// that it opened to lend the front to, or one a borrower handed it
+/// that names the borrower's own holder.
 #[derive(Debug)]
 pub struct Device {
     file: File,
@@ -139,6 +140,14 @@ impl Device {
             .custom_flags(libc::O_CLOEXEC | flags)
             .open(path)?;
         Ok(Device { file, lends: lends.to_path_buf() })
+    }
+
+    /// `file` as a borrower handed it to consoled, to name the holder
+    /// the front is lent to again (ADR 0849). It is never opened once
+    /// more. A file that is no holder of the layer's is found out when
+    /// the front is lent to it, which the layer refuses.
+    pub fn handed(file: File) -> Device {
+        Device { file, lends: PathBuf::new() }
     }
 }
 

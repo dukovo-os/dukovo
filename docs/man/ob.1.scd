@@ -351,7 +351,9 @@ _target/userspace/_).
 	text from QEMU screenshots by matching the kernel's own font. A case
 	passes when every expected line appears in order and QEMU exits as
 	expected, usually through the *qemu-exit* flag (see
-	*dukovo-boot*(7)). Serial logs and screenshots go to _out/test/_.
+	*dukovo-boot*(7)). Serial logs and screenshots go to _out/test/_; a
+	case that fails while its machine runs leaves what the screen showed
+	then in _out/test/NAME-failed.ppm_.
 	Give *unit* or *boot* to run only that part. Without KVM the boot
 	tests take a few minutes. *boot --case* _name_ *--image-only* boots
 	nothing: it writes each case's image, its command line in place, to

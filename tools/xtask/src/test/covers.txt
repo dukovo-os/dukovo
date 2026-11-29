@@ -380,6 +380,14 @@ crontab userspace/programs/systools/src/at/ userspace/programs/systools/src/time
 crontab userspace/programs/systools/src/timerd/ userspace/programs/systools/src/jobs.rs
 crontab userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 crontab userspace/defaults/spark/services/timerd.toml
+desktop-apps userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-apps userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-apps kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-apps kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-apps tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-apps userspace/programs/manifest/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+desktop-apps userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+desktop-apps userspace/programs/accounts/ userspace/programs/systools/src/signin.rs
 desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
@@ -390,6 +398,14 @@ desktop-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ 
 desktop-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-screens userspace/programs/systools/src/signals.rs
+desktop-session userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-session userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-session kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-session kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+desktop-session tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
+desktop-session userspace/programs/accounts/ userspace/programs/systools/src/signin.rs userspace/programs/systools/src/notifyd.rs
+desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/
 desktop-window userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
@@ -618,6 +634,7 @@ keyring userspace/programs/systools/src/authd.rs userspace/programs/systools/src
 keyring userspace/programs/systools/src/keyring.rs userspace/programs/systools/src/unlock.rs
 limits kernel/mm/ kernel/radix/src/domains.rs kernel/radix/src/user/posix/limits.rs
 limits userspace/posix/forkbomb.c userspace/posix/hog.c userspace/programs/manifest/src/service.rs
+limits userspace/posix/memoryfile.c kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/anon.rs
 limits userspace/programs/systools/src/service.rs userspace/spark/src/supervisor.rs
 limits userspace/spark/tests/services/limits/
 live-bios image/grub/live.cfg.in tools/xtask/src/release.rs userspace/programs/system-release/

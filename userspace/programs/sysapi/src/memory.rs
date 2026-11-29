@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
+#[cfg(not(target_os = "radix"))]
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// What the pages of a [`Mapping`] allow.
@@ -140,33 +141,30 @@ impl Drop for Mapping {
     }
 }
 
-/// Where memory files are made: the kernel's files of memory on Radix
-/// (ADR 0490), and the build machine's temporary folder for the unit
-/// tests.
+/// The kernel's file whose every open makes a memory file with no name
+/// (ADR 0851). A sandboxed program has it as every program does, and
+/// through it reaches no file but those it made.
 #[cfg(target_os = "radix")]
-fn memory_files() -> std::path::PathBuf {
-    "/devices/shm".into()
-}
-#[cfg(not(target_os = "radix"))]
-fn memory_files() -> std::path::PathBuf {
-    std::env::temp_dir()
-}
+const NEW: &str = "/devices/memory/new";
 
-/// Counts the memory files the process has made, for their names.
+/// Counts the memory files the process has made on the build machine,
+/// for their names.
+#[cfg(not(target_os = "radix"))]
 static MADE: AtomicU32 = AtomicU32::new(0);
 
-/// How many names [`MemoryFile::new`] tries: one that is taken was left
-/// by a process of the same number that was killed between making its
-/// file and taking the name away.
+/// How many names [`MemoryFile::new`] tries on the build machine: one
+/// that is taken was left by a process of the same number that was
+/// killed between making its file and taking the name away.
+#[cfg(not(target_os = "radix"))]
 const NAMES_TRIED: u32 = 64;
 
 /// A file of memory with no name: pages a program shares with the kernel
 /// by the file's slot, as it shares a picture's with the display layer
-/// (radix-display(2)). It is gone with its last descriptor and mapping.
+/// (radix-display(2)), or with another program by handing the file on.
+/// It is gone with its last descriptor and mapping.
 ///
-/// The file is made here, under a name nothing else had, which is taken
-/// away before the file is returned, and nothing gives its descriptor
-/// out. So the program reaches its pages only through the one
+/// The kernel makes the file with no name, and nothing here gives its
+/// descriptor out. So the program reaches its pages only through the one
 /// [`SharedMapping`] it may make, and whatever else reaches them was
 /// named the file's [`slot`](MemoryFile::slot) in a request of the
 /// kernel's. That is why the mapping lends them as slices: see there.
@@ -178,15 +176,32 @@ pub struct MemoryFile {
 }
 
 impl MemoryFile {
-    /// A new, empty memory file.
+    /// A new, empty memory file: the kernel's, with no name, charged to
+    /// the program's own domain.
     ///
     /// # Errors
     ///
-    /// What open(2) and unlink(2) fail with: ENOSPC when the system has
+    /// What open(2) fails with: ENOENT in a view without
+    /// `/devices/memory`, EMFILE when the process has too many files
+    /// open, ENOMEM when the kernel has no room for another.
+    #[cfg(target_os = "radix")]
+    pub fn new() -> io::Result<MemoryFile> {
+        let file = File::options().read(true).write(true).open(NEW)?;
+        Ok(MemoryFile { file, mapped: false })
+    }
+
+    /// A new, empty memory file: on the build machine, for the unit
+    /// tests, a file of its temporary folder under a name nothing else
+    /// had, which is taken away before the file is returned.
+    ///
+    /// # Errors
+    ///
+    /// What open(2) and unlink(2) fail with: ENOSPC when the folder has
     /// no room for another, EMFILE when the process has too many files
     /// open.
+    #[cfg(not(target_os = "radix"))]
     pub fn new() -> io::Result<MemoryFile> {
-        let folder = memory_files();
+        let folder = std::env::temp_dir();
         let mut taken = None;
         for _ in 0..NAMES_TRIED {
             let number = MADE.fetch_add(1, Ordering::Relaxed);
@@ -434,7 +449,7 @@ mod tests {
         let second = MemoryFile::new().unwrap();
         assert!(second.is_empty().unwrap());
         let ours = format!("memory-{}-", std::process::id());
-        let mut left = std::fs::read_dir(memory_files()).unwrap().flatten();
+        let mut left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
         assert!(!left.any(|entry| entry.file_name().to_string_lossy().starts_with(&ours)));
     }
 

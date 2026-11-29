@@ -27,6 +27,14 @@
 //! sandbox that has no `/devices/shm` has no System V IPC, and the
 //! permissions of each object are checked against the name of the
 //! capability it comes through (ADR 0214).
+//!
+//! A memory file with no name is no filesystem's (ADR 0851): each open
+//! of `/devices/memory/new` ([`New`]) makes one, which its maker alone
+//! holds, and hands on as it likes. Nothing looks it up, so a program
+//! that has only that file of `/devices`, as a sandboxed app has, shares
+//! memory with the programs it means to and reaches no other's. Its
+//! pages are charged to the domain of the program that made it, where a
+//! named file's are charged to the filesystem's room.
 
 pub mod ipc;
 
@@ -37,19 +45,25 @@ use radix_abi::address_space::PAGE_SIZE;
 use radix_hal::UserMode;
 use radix_sync::Mutex;
 use radix_vfs::path::check_name;
+use radix_vfs::synthetic::device_stat;
 use radix_vfs::{
     APPEND, Access, AccessChange, Error, FileSystem, FsInfo, FsKind, In, KArc, KVec, Kind, ListFn,
-    Node, NodeRef, Out, Result, Stat, mem, now,
+    Node, NodeRef, Out, Result, Stat, mem, next_id, now,
 };
 
 pub use ipc::{Attachment, SegmentRef};
 
 use crate::Arch;
+use crate::domains::DomainRef;
+use crate::sched;
 use crate::user::memory::{Lack, Room, RoomRef, SharedPages, SharedRef, unmap_past, unshare_page};
 
 /// The mode of the root: everyone makes files, and only a file's owner
 /// removes it.
 const ROOT_MODE: u16 = 0o1777;
+
+/// The mode of a file with no name: its maker's alone.
+const NAMELESS_MODE: u16 = 0o600;
 
 /// The largest a file may be, as Linux's MAX_LFS_FILESIZE.
 const MAX_SIZE: u64 = i64::MAX as u64;
@@ -311,7 +325,8 @@ impl Node for ShmDir {
     // A second name: `sem_open` publishes a semaphore's file with `link`.
     fn link(&self, name: &str, node: &NodeRef) -> Result<()> {
         let file = radix_vfs::downcast::<ShmFile>(&**node).ok_or(Error::CrossMount)?;
-        if !KArc::ptr_eq(&file.shared, &self.shared) {
+        // A file with no name is no filesystem's, and is given none.
+        if !file.shared.as_ref().is_some_and(|shared| KArc::ptr_eq(shared, &self.shared)) {
             return Err(Error::CrossMount);
         }
         let file = file.me.get().and_then(alloc::sync::Weak::upgrade).ok_or(Error::NotFound)?;
@@ -422,17 +437,39 @@ pub struct ShmFile {
     /// write past the end and a cut do not cross.
     resize: Mutex<()>,
     pages: SharedRef,
-    shared: KArc<Shared>,
+    /// The filesystem it is a file of, which counts it; none for a file
+    /// with no name ([`New`]), which no directory names.
+    shared: Option<KArc<Shared>>,
     /// Itself, so that `link` can name it again.
     me: radix_sync::Once<alloc::sync::Weak<ShmFile, radix_vfs::mem::Alloc>>,
 }
 
 impl ShmFile {
+    /// An empty file of `shared`'s filesystem, counted there already.
     fn new(shared: &KArc<Shared>, access: Access) -> Result<KArc<ShmFile>> {
         let pages = SharedPages::in_room(shared.room.clone(), 0).map_err(|_| Error::NoMemory)?;
+        let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+        Self::make(id, access, pages, Some(shared.clone()))
+    }
+
+    /// An empty file with no name, whose pages are charged to `maker`
+    /// (ADR 0851).
+    fn nameless(maker: DomainRef, access: Access) -> Result<KArc<ShmFile>> {
+        let pages = SharedPages::of_maker(maker).map_err(|_| Error::NoMemory)?;
+        Self::make(next_id(), access, pages, None)
+    }
+
+    /// An empty file numbered `id`, whose pages are `pages`, of the
+    /// filesystem `shared` or of none.
+    fn make(
+        id: u64,
+        access: Access,
+        pages: SharedRef,
+        shared: Option<KArc<Shared>>,
+    ) -> Result<KArc<ShmFile>> {
         let created = now();
         let file = mem::arc(ShmFile {
-            id: shared.next_id.fetch_add(1, Ordering::Relaxed),
+            id,
             created,
             accessed: AtomicU64::new(created),
             modified: AtomicU64::new(created),
@@ -442,7 +479,7 @@ impl ShmFile {
             size: AtomicU64::new(0),
             resize: Mutex::new(()),
             pages,
-            shared: shared.clone(),
+            shared,
             me: radix_sync::Once::new(),
         })?;
         let _ = file.me.set(KArc::downgrade(&file));
@@ -452,8 +489,10 @@ impl ShmFile {
     /// It has lost a name at `time`. A name past its first gives back what
     /// it counted.
     fn unnamed(&self, time: u64) {
-        if self.links.fetch_sub(1, Ordering::Relaxed) > 1 {
-            self.shared.files.fetch_sub(1, Ordering::Relaxed);
+        if self.links.fetch_sub(1, Ordering::Relaxed) > 1
+            && let Some(shared) = &self.shared
+        {
+            shared.files.fetch_sub(1, Ordering::Relaxed);
         }
         self.changed.store(time, Ordering::Relaxed);
     }
@@ -468,7 +507,46 @@ impl ShmFile {
 impl Drop for ShmFile {
     fn drop(&mut self) {
         // Its pages go with the last of its mappings, uncharged then.
-        self.shared.files.fetch_sub(1, Ordering::Relaxed);
+        if let Some(shared) = &self.shared {
+            shared.files.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// `/devices/memory/new`: opening it makes a memory file with no name
+/// (ADR 0851), as Linux's `memfd_create` does. The handle the open
+/// returns is the one way to the file: it is a file as any of
+/// `/devices/shm` is, sized, mapped shared, read and written, and gone
+/// with the last handle and mapping of it.
+///
+/// The file belongs to the name the program that opened it acts for, with
+/// mode 0600, and its pages are charged to that program's domain, so the
+/// limit of a sandbox bounds what its program keeps in such files, and
+/// what one program fills takes no room from another's.
+pub struct New(pub u64);
+
+impl Node for New {
+    fn stat(&self) -> Stat {
+        device_stat(self.0, Kind::CharDevice, 0)
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::CharDevice
+    }
+
+    fn open(&self) -> Result<Option<NodeRef>> {
+        // Only a program opens it: the kernel's own opens make none.
+        let thread = sched::running().ok_or(Error::NoDevice)?;
+        let user = thread.user().ok_or(Error::NoDevice)?;
+        let name = user.process.identity();
+        let access = Access { owner: name.user, group: name.group, mode: NAMELESS_MODE };
+        let maker = user.process.account().domain().clone();
+        let file: NodeRef = ShmFile::nameless(maker, access)?;
+        Ok(Some(file))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 

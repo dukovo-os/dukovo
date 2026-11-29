@@ -12,8 +12,8 @@
 //! Everything drawn is cut to the canvas, so the frame is drawn the
 //! same way into each of its strips and only what lies in a strip
 //! costs anything. A fill writes whole runs of a row; only the pixels
-//! of a round corner and of a stroke are reckoned one by one, by how
-//! much of each the shape covers.
+//! of a round corner, of a stroke and of a shape with slanted sides are
+//! reckoned one by one, by how much of each the shape covers.
 
 use radix_fbcon::Font;
 
@@ -341,13 +341,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Draws `lines` as strokes of `width` in `colour`, as one shape:
-    /// where two strokes cross, the colour is put once.
-    pub fn stroke(&mut self, lines: &[Line], width: f32, colour: Colour) {
-        let reach = width / 2.0;
-        let ends = lines.iter().flat_map(|line| [line.from, line.to]);
+    /// Puts `colour` over each pixel that lies no further than `reach`
+    /// from one of `points`, by how many of the pixel's samples
+    /// `inside` holds.
+    fn sampled(
+        &mut self,
+        points: impl Iterator<Item = (f32, f32)>,
+        reach: f32,
+        colour: Colour,
+        inside: impl Fn(f32, f32) -> bool,
+    ) {
         let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for (x, y) in ends {
+        for (x, y) in points {
             (left, top) = (left.min(x - reach), top.min(y - reach));
             (right, bottom) = (right.max(x + reach), bottom.max(y + reach));
         }
@@ -364,15 +369,37 @@ impl<'a> Canvas<'a> {
         let step = 1.0 / SAMPLES as f32;
         for y in drawn.y..drawn.bottom() {
             for x in drawn.x..drawn.right() {
-                let mut inside = 0;
+                let mut held = 0;
                 for sample in 0..SAMPLES * SAMPLES {
                     let at_x = x as f32 + ((sample % SAMPLES) as f32 + 0.5) * step;
                     let at_y = y as f32 + ((sample / SAMPLES) as f32 + 0.5) * step;
-                    inside += i32::from(lines.iter().any(|line| line.covers(width, at_x, at_y)));
+                    held += i32::from(inside(at_x, at_y));
                 }
-                self.put(x, y, colour, (inside * 255 / (SAMPLES * SAMPLES)) as u8);
+                self.put(x, y, colour, (held * 255 / (SAMPLES * SAMPLES)) as u8);
             }
         }
+    }
+
+    /// Draws `lines` as strokes of `width` in `colour`, as one shape:
+    /// where two strokes cross, the colour is put once.
+    pub fn stroke(&mut self, lines: &[Line], width: f32, colour: Colour) {
+        let ends = lines.iter().flat_map(|line| [line.from, line.to]);
+        self.sampled(ends, width / 2.0, colour, |x, y| {
+            lines.iter().any(|line| line.covers(width, x, y))
+        });
+    }
+
+    /// Fills the shape whose corners are `corners`, in their order
+    /// around it, with `colour`. The shape bulges nowhere inwards: a
+    /// point is in it when it is on the same side of every edge.
+    pub fn shape(&mut self, corners: &[(f32, f32)], colour: Colour) {
+        let edges = || corners.iter().zip(corners.iter().cycle().skip(1));
+        self.sampled(corners.iter().copied(), 0.0, colour, |x, y| {
+            let side = |(from, to): (&(f32, f32), &(f32, f32))| {
+                (to.0 - from.0) * (y - from.1) - (to.1 - from.1) * (x - from.0)
+            };
+            edges().all(|edge| side(edge) >= 0.0) || edges().all(|edge| side(edge) <= 0.0)
+        });
     }
 
     /// Writes `text` in `font` and `colour`, its first letter's top
@@ -546,6 +573,33 @@ mod tests {
         let half = Colour::WHITE.covering(128);
         let pixels = drawn(rect, |canvas| canvas.stroke(&cross, 2.0, half));
         assert_eq!(at(&pixels, rect, 4, 4), at(&pixels, rect, 1, 4));
+    }
+
+    #[test]
+    fn a_shape_is_filled_between_its_corners_whichever_way_round_they_go() {
+        let rect = Rect::new(0, 0, 8, 8);
+        let white = Colour::WHITE;
+        // A triangle with its tip at the top: half of the box under
+        // the tip, none of the corners beside it.
+        let corners = [(4.0, 0.0), (8.0, 8.0), (0.0, 8.0)];
+        let pixels = drawn(rect, |canvas| canvas.shape(&corners, white));
+        assert_eq!(at(&pixels, rect, 0, 0), [0; 4]);
+        assert_eq!(at(&pixels, rect, 7, 0), [0; 4]);
+        assert_eq!(at(&pixels, rect, 3, 7), [255; 4]);
+        assert_eq!(at(&pixels, rect, 4, 4), [255; 4]);
+        // A pixel a side crosses is covered in part.
+        let crossed = at(&pixels, rect, 1, 4)[3];
+        assert!(crossed > 0 && crossed < 255, "{crossed}");
+        let lit: u32 = pixels.as_chunks::<PIXEL>().0.iter().map(|pixel| u32::from(pixel[3])).sum();
+        assert!((lit / 255).abs_diff(32) <= 1, "{lit}");
+        // The same corners the other way round are the same shape.
+        let reversed = [corners[2], corners[1], corners[0]];
+        assert_eq!(drawn(rect, |canvas| canvas.shape(&reversed, white)), pixels);
+        // Cut to the canvas, as everything is.
+        let part = Rect::new(4, 4, 4, 4);
+        let cut = drawn(part, |canvas| canvas.shape(&corners, white));
+        assert_eq!(at(&cut, part, 4, 4), [255; 4]);
+        assert_eq!(at(&cut, part, 7, 7), at(&pixels, rect, 7, 7));
     }
 
     #[test]

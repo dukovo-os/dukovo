@@ -15,7 +15,9 @@
 //! display-test: fill virtio0/0 1024x768 colour 12161e
 //! display-test: patch virtio0/0 200x100 at 300,200 seed 4
 //! display-test: pointer firmware0/0 32x32 at 196,144 seed 5
-//! window-test: frame virtio0/0 320x240 at 352,279 normal active hot none title A window
+//! window-test: frame virtio0/0 320x240 at 352,279 normal active ordinary hot none title A window
+//! window-test: banner virtio0/0 at 663,16 notification from backup title Done body 3 disks copied.
+//! window-test: banner virtio0/0 at 663,16 password
 //! display-test: dark virtio0/1
 //! display-test: step shown.
 //! display-test: passed
@@ -38,6 +40,12 @@
 //!   `maximize`, `close` or `none`) and the title, which is the rest of
 //!   the line. What the rectangle itself shows is another line's to
 //!   say.
+//! - `banner`: a banner of windowd's lies over what the screen shows,
+//!   the top left corner of its box at this place (windowd(1)): a
+//!   `notification` or a `critical` one, from a program, with its title
+//!   and its body, which is the rest of the line; or the notice that a
+//!   `password` or the answer to a `question` is asked for at the
+//!   console's prompt.
 //! - `dark`: the screen shows nothing.
 //! - `step`: the program has done what the lines before say and waits
 //!   for a key. The host looks at the screens, does what the step is
@@ -90,6 +98,63 @@ impl FrameButton {
         (FrameButton::Maximize, "maximize"),
         (FrameButton::Close, "close"),
     ];
+}
+
+/// A banner of the desktop's, as a line says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BannerSaid {
+    /// A notification.
+    Notification {
+        /// Whether it is critical.
+        critical: bool,
+        /// Who it is from, as the banner says it.
+        from: String,
+        /// Its title.
+        title: String,
+        /// Its body.
+        body: String,
+    },
+    /// The notice that a password is asked for at the console's prompt.
+    Password,
+    /// The notice that the answer to a question is asked for there.
+    Question,
+}
+
+impl BannerSaid {
+    /// The words a line has for it.
+    fn words(&self) -> String {
+        match self {
+            BannerSaid::Notification { critical, from, title, body } => {
+                let kind = if *critical { "critical" } else { "notification" };
+                format!("{kind} from {from} title {title} body {body}")
+            }
+            BannerSaid::Password => "password".to_owned(),
+            BannerSaid::Question => "question".to_owned(),
+        }
+    }
+
+    /// The banner the words `said` say, which follow the banner's
+    /// place in a line.
+    fn read(said: &str) -> Option<BannerSaid> {
+        let critical = match said.split(' ').next()? {
+            "password" if said == "password" => return Some(BannerSaid::Password),
+            "question" if said == "question" => return Some(BannerSaid::Question),
+            "notification" => false,
+            "critical" => true,
+            _ => return None,
+        };
+        let (_, rest) = said.split_once(" from ")?;
+        let (from, rest) = rest.split_once(" title ")?;
+        // A line's end is cut off its spaces: a body may be empty.
+        let (title, body) =
+            rest.split_once(" body ").or_else(|| Some((rest.strip_suffix(" body")?, "")))?;
+        Some(BannerSaid::Notification {
+            critical,
+            from: from.to_owned(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+        })
+    }
 }
 
 /// How far the host drags the window by its title bar at the step
@@ -157,10 +222,22 @@ pub enum Said {
         maximized: bool,
         /// Whether it is the window the person works in.
         active: bool,
+        /// Whether its frame is an elevated program's.
+        elevated: bool,
         /// The button the pointer is on.
         hot: Option<FrameButton>,
         /// The window's title.
         title: String,
+    },
+    /// A banner lies over what the screen shows, the top left corner
+    /// of its box at `at`.
+    Banner {
+        /// The screen.
+        screen: String,
+        /// The corner of the banner's box.
+        at: (u32, u32),
+        /// The banner.
+        banner: BannerSaid,
     },
     /// The screen shows nothing.
     Dark {
@@ -208,10 +285,11 @@ impl Said {
             }
             Said::Patch { screen, rect, seed } => placed("patch", screen, rect, seed),
             Said::Pointer { screen, rect, seed } => placed("pointer", screen, rect, seed),
-            Said::Frame { screen, rect, maximized, active, hot, title } => {
+            Said::Frame { screen, rect, maximized, active, elevated, hot, title } => {
                 let Rect { x, y, width, height } = rect;
                 let shape = if *maximized { "maximized" } else { "normal" };
                 let active = if *active { "active" } else { "inactive" };
+                let kind = if *elevated { "elevated" } else { "ordinary" };
                 let word = |button: &FrameButton| {
                     FrameButton::WORDS
                         .iter()
@@ -220,8 +298,12 @@ impl Said {
                 };
                 let hot = hot.as_ref().and_then(word).unwrap_or("none");
                 format!(
-                    "frame {screen} {width}x{height} at {x},{y} {shape} {active} hot {hot} title {title}"
+                    "frame {screen} {width}x{height} at {x},{y} {shape} {active} {kind} hot {hot} \
+                     title {title}"
                 )
+            }
+            Said::Banner { screen, at: (x, y), banner } => {
+                format!("banner {screen} at {x},{y} {}", banner.words())
             }
             Said::Dark { screen } => format!("dark {screen}"),
             Said::Step(name) => format!("step {name}."),
@@ -272,10 +354,10 @@ impl Said {
                 })
             }
             "frame"
-                if words.len() >= 10
+                if words.len() >= 11
                     && words[3] == "at"
-                    && words[7] == "hot"
-                    && words[9] == "title" =>
+                    && words[8] == "hot"
+                    && words[10] == "title" =>
             {
                 let ((width, height), (x, y)) = (pair(words[2], 'x')?, pair(words[4], ',')?);
                 let either = |word: &str, yes: &str, no: &str| match word {
@@ -283,7 +365,7 @@ impl Said {
                     word if word == no => Some(false),
                     _ => None,
                 };
-                let hot = match words[8] {
+                let hot = match words[9] {
                     "none" => None,
                     word => Some(FrameButton::WORDS.iter().find(|(_, other)| *other == word)?.0),
                 };
@@ -294,9 +376,16 @@ impl Said {
                     rect: Rect { x, y, width, height },
                     maximized: either(words[5], "maximized", "normal")?,
                     active: either(words[6], "active", "inactive")?,
+                    elevated: either(words[7], "elevated", "ordinary")?,
                     hot,
                     title: title.to_owned(),
                 })
+            }
+            "banner" if words.len() >= 5 && words[2] == "at" => {
+                // What the banner is follows its place.
+                let place = format!(" at {} ", words[3]);
+                let banner = BannerSaid::read(said.split_once(&place)?.1)?;
+                Some(Said::Banner { screen: screen(1)?, at: pair(words[3], ',')?, banner })
             }
             "dark" if words.len() == 2 => Some(Said::Dark { screen: screen(1)? }),
             "step" if words.len() == 2 => Some(Said::Step(words[1].strip_suffix('.')?.to_string())),
@@ -329,6 +418,7 @@ mod tests {
                 rect,
                 maximized: false,
                 active: true,
+                elevated: false,
                 hot: None,
                 title: "A window  of two words".into(),
             },
@@ -337,8 +427,39 @@ mod tests {
                 rect,
                 maximized: true,
                 active: false,
+                elevated: true,
                 hot: Some(FrameButton::Close),
                 title: String::new(),
+            },
+            Said::Banner {
+                screen: screen("virtio0", 0),
+                at: (663, 16),
+                banner: BannerSaid::Notification {
+                    critical: false,
+                    from: "backup (notify-send)".into(),
+                    title: "The backup is done".into(),
+                    body: "All 3 disks are copied, from the first  to the last.".into(),
+                },
+            },
+            Said::Banner {
+                screen: screen("virtio0", 0),
+                at: (0, 0),
+                banner: BannerSaid::Notification {
+                    critical: true,
+                    from: "upsd".into(),
+                    title: "On battery".into(),
+                    body: String::new(),
+                },
+            },
+            Said::Banner {
+                screen: screen("virtio0", 1),
+                at: (663, 16),
+                banner: BannerSaid::Password,
+            },
+            Said::Banner {
+                screen: screen("virtio0", 1),
+                at: (663, 16),
+                banner: BannerSaid::Question,
             },
             Said::Step("shown".into()),
             Said::Passed,
@@ -367,13 +488,38 @@ mod tests {
             rect,
             maximized: false,
             active: true,
+            elevated: false,
             hot: Some(FrameButton::Maximize),
             title: "A window".into(),
         };
         assert_eq!(
             frame.said_by(WINDOW_START),
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot maximize title A window"
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot maximize \
+             title A window"
         );
+        let banner = Said::Banner {
+            screen: "virtio0/0".into(),
+            at: (663, 16),
+            banner: BannerSaid::Notification {
+                critical: false,
+                from: "backup".into(),
+                title: "Done".into(),
+                body: "3 disks copied.".into(),
+            },
+        };
+        assert_eq!(
+            banner.said_by(WINDOW_START),
+            "window-test: banner virtio0/0 at 663,16 notification from backup title Done body 3 \
+             disks copied."
+        );
+        for not_a_banner in [
+            "window-test: banner virtio0/0 at 663,16 password please",
+            "window-test: banner virtio0/0 at 663,16 notification title Done body 3",
+            "window-test: banner virtio0/0 at 663 password",
+            "window-test: banner virtio0/0 663,16 password",
+        ] {
+            assert_eq!(Said::read(not_a_banner), None, "{not_a_banner}");
+        }
         assert!(Said::Failed("why".into()).to_string().starts_with(&failure(START)));
         assert!(
             Said::Failed("why".into()).said_by(WINDOW_START).starts_with(&failure(WINDOW_START))
@@ -389,10 +535,12 @@ mod tests {
             "display-test: shows virtio0/0 1024 by 768 seed 3",
             "display-test: patch virtio0/0 200x100 to 300,200 seed 4",
             "display-test: step shown",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal lively hot none title A",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot all title A",
-            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none named A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal lively ordinary hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active root's hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot all title A",
+            "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none named A",
             "display-test: passed by",
             "display-test: ",
         ] {
