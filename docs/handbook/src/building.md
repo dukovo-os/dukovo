@@ -219,7 +219,9 @@ program on the standard library and the ported utilities, `ls`, `sort`,
 comparing QEMU screenshots with the kernel's own font, so what you would
 see on a laptop is tested too.
 
-Serial logs and screenshots are kept in `out/test/`. `./ob test unit` and
+Serial logs and screenshots are kept in `out/test/`, and a boot test that
+fails while its machine runs leaves what the screen showed then in
+`out/test/NAME-failed.ppm`. `./ob test unit` and
 `./ob test boot` run one half, and `./ob test boot --case kdb` runs one
 boot test; `./ob help test` lists them. Without KVM the boot tests take a
 few minutes.
