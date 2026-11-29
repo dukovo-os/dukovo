@@ -631,6 +631,7 @@ keyring userspace/programs/systools/src/authd.rs userspace/programs/systools/src
 keyring userspace/programs/systools/src/keyring.rs userspace/programs/systools/src/unlock.rs
 limits kernel/mm/ kernel/radix/src/domains.rs kernel/radix/src/user/posix/limits.rs
 limits userspace/posix/forkbomb.c userspace/posix/hog.c userspace/programs/manifest/src/service.rs
+limits userspace/posix/memoryfile.c kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/anon.rs
 limits userspace/programs/systools/src/service.rs userspace/spark/src/supervisor.rs
 limits userspace/spark/tests/services/limits/
 live-bios image/grub/live.cfg.in tools/xtask/src/release.rs userspace/programs/system-release/

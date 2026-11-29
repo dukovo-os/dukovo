@@ -138,6 +138,19 @@ the spaces list's lock (`unmap_past`), after storing the end, so that a
 fork in between copies none of them. The filesystem's room bounds the
 pages its files and segments hold together.
 
+A memory file with no name is the same file without a filesystem
+(ADR 0851): each open of `/devices/memory/new` makes one, which its
+handle alone reaches. Its `SharedPages` is charged to the domain of the
+program that opened it, one of three ways a `SharedPages` is charged
+(`Charge`): a shared mapping's to the domain of the space that made it,
+where a refused page is memory run out for the thread that touched it;
+a named file's or a segment's to its filesystem's room; and a file with
+no name's to its maker's domain, where a refused page is a full file
+(ENOSPC, SIGBUS) to whoever touched it, since that may be a program of
+another domain, as windowd is to an app whose pixels it reads. A view
+is given the folder `/devices/memory`, not the file: what a view holds
+was opened to be attached, and an open of `new` is one file already.
+
 System V shared memory and semaphores belong to a memory filesystem:
 each keeps a table of segments and one of semaphore sets, which the C
 library reaches by the path `/devices/shm` beneath the process's root,

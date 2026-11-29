@@ -435,7 +435,9 @@ machine asks for them.
 | A process's handles freed before its parent is told it ended | ADR 0309 |
 | System V message queues (`msgget`, `msgsnd`, `msgrcv`), which PHP's `sysvmsg` extension needs; libc-test's `ipc_msg` | ADR 0490, ADR 0499 |
 | Folders and symbolic links in `/dev/shm` | ADR 0490 |
-| A memory filesystem, and so System V keys, for each account or view, as Linux's IPC namespaces: every service shares `/devices/shm`, as Linux's services share one namespace unless told otherwise | ADRs 0490, 0522 |
+| A memory filesystem, and so System V keys, for each account or view, as Linux's IPC namespaces: every service shares `/devices/shm`, as Linux's services share one namespace unless told otherwise; a bundle's sandbox has none, so `shm_open` and System V IPC fail in it, and it shares memory through files with no name alone | ADRs 0490, 0522, 0851 |
+| Memory files with no name for a service whose `/devices` is a class of devices (`files.disks`, `files.efi-system`): its view has no `/devices/memory`, as it has no `/devices/shm` | ADRs 0473, 0851 |
+| `memfd_create` in the C library, over `/devices/memory/new`, with the name it shows in `/processes`, and a memory file's seals (`F_ADD_SEALS`), by which a program that is handed a file knows it cannot be cut short under it | ADR 0851 |
 | `ipcs` and `ipcrm`; `IPC_INFO`, `SHM_INFO`, `SEM_INFO` and the `*_STAT` commands that take an index | ADR 0490 |
 | `shmat`'s `SHM_EXEC` with write access, which Radix never maps together | ADR 0490 |
 | An event queue's watches ending when one descriptor of their description is closed, as on the BSDs: Radix ends a watch with the description, as Linux's `epoll` does | ADR 0353 |

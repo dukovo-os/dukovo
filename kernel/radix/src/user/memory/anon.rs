@@ -164,10 +164,53 @@ impl Room {
 pub enum Lack {
     /// The page is past the end of its file.
     Past,
-    /// Its filesystem's room is full.
+    /// Its filesystem's room is full, or the domain of the program that
+    /// made a file with no name has no room for another page.
     NoRoom,
-    /// Its domain has no room for another page, or memory ran out.
+    /// A mapping's domain has no room for another page, or memory ran
+    /// out.
     NoMemory,
+}
+
+/// What the pages of a [`SharedPages`] are charged to while it holds
+/// them, and so what refuses one more.
+enum Charge {
+    /// A shared mapping's: the domain of the space that made the mapping,
+    /// if it has one. Only programs of that domain or one beneath it map
+    /// its pages, so a page its limit refuses is memory run out for the
+    /// thread that touched it ([`Lack::NoMemory`]).
+    Mapping(Option<DomainRef>),
+    /// A memory file's or a System V segment's (ADR 0490): its
+    /// filesystem's room.
+    Room(RoomRef),
+    /// A memory file with no name's (ADR 0851): the domain of the program
+    /// that made the file. The file is handed to programs of other
+    /// domains, which map it too, so a page the limit refuses is a full
+    /// file to whoever touched it, as a full room is ([`Lack::NoRoom`]):
+    /// a fault there is SIGBUS, and never the end of a program whose own
+    /// domain has room.
+    Maker(DomainRef),
+}
+
+impl Charge {
+    /// Counts one more page, or says what refused it.
+    fn take(&self) -> core::result::Result<(), Lack> {
+        match self {
+            Charge::Mapping(None) => Ok(()),
+            Charge::Mapping(Some(domain)) => domain.charge(1).map_err(|_| Lack::NoMemory),
+            Charge::Room(room) => room.take().then_some(()).ok_or(Lack::NoRoom),
+            Charge::Maker(domain) => domain.charge(1).map_err(|_| Lack::NoRoom),
+        }
+    }
+
+    /// Gives back `pages` it counted.
+    fn give_back(&self, pages: u64) {
+        match self {
+            Charge::Mapping(None) => {}
+            Charge::Mapping(Some(domain)) | Charge::Maker(domain) => domain.uncharge(pages),
+            Charge::Room(room) => room.give_back(pages),
+        }
+    }
 }
 
 /// A shared mapping's pages: page `n` is the one at the region's offset
@@ -178,18 +221,18 @@ pub enum Lack {
 /// space while it maps the page.
 ///
 /// A memory file's or a System V segment's (ADR 0490) are charged to its
-/// filesystem's [`Room`] instead, and end where the file does: a fault on
-/// a page past the end is SIGBUS, and cutting the file short lets go of
-/// the pages past its new end ([`SharedPages::cut`]) and unmaps them from
-/// every space ([`super::unmap_past`]).
+/// filesystem's [`Room`] instead, and a memory file with no name's
+/// (ADR 0851) to the domain of the program that made the file
+/// ([`Charge`]). Either's end where the file does: a fault on a page past
+/// the end is SIGBUS, and cutting the file short lets go of the pages
+/// past its new end ([`SharedPages::cut`]) and unmaps them from every
+/// space ([`super::unmap_past`]).
 pub struct SharedPages {
     /// Its pages' frames in chunks of [`CHUNK`], each made with the first
     /// of its pages and kept in order of its number.
     chunks: Mutex<Vec<Chunk, Kmalloc>>,
-    /// The domain its pages are charged to.
-    domain: Option<DomainRef>,
-    /// The memory filesystem's room its pages are charged to.
-    room: Option<RoomRef>,
+    /// What its pages are charged to.
+    charge: Charge,
     /// How many pages it may have: [`u64::MAX`] for a mapping's, a file's
     /// size in pages for a memory file's. Changed with the chunks locked.
     end: AtomicU64,
@@ -203,20 +246,26 @@ impl SharedPages {
     /// A shared mapping's pages, none made yet, charged to `space`'s
     /// domain.
     pub fn new(space: &SpaceObject) -> Result<SharedRef> {
-        Self::make_ref(space.domain.clone(), None, u64::MAX)
+        Self::make_ref(Charge::Mapping(space.domain.clone()), u64::MAX)
     }
 
     /// A memory file's or segment's pages, none made yet, charged to
     /// `room`, `end` of them for now.
     pub fn in_room(room: RoomRef, end: u64) -> Result<SharedRef> {
-        Self::make_ref(None, Some(room), end)
+        Self::make_ref(Charge::Room(room), end)
     }
 
-    fn make_ref(domain: Option<DomainRef>, room: Option<RoomRef>, end: u64) -> Result<SharedRef> {
+    /// The pages of a memory file with no name (ADR 0851), none made yet
+    /// and none allowed for now, charged to `maker`, the domain of the
+    /// program that made the file.
+    pub fn of_maker(maker: DomainRef) -> Result<SharedRef> {
+        Self::make_ref(Charge::Maker(maker), 0)
+    }
+
+    fn make_ref(charge: Charge, end: u64) -> Result<SharedRef> {
         let pages = SharedPages {
             chunks: Mutex::new(Vec::new_in(super::kmalloc())),
-            domain,
-            room,
+            charge,
             end: AtomicU64::new(end),
             made: AtomicU64::new(0),
         };
@@ -276,28 +325,10 @@ impl SharedPages {
             }
             return Ok(*slot);
         }
-        if let Some(room) = &self.room
-            && !room.take()
-        {
-            return Err(Lack::NoRoom);
-        }
-        let give_back = || {
-            if let Some(room) = &self.room {
-                room.give_back(1);
-            }
-        };
-        if let Some(domain) = &self.domain
-            && domain.charge(1).is_err()
-        {
-            give_back();
-            return Err(Lack::NoMemory);
-        }
+        self.charge.take()?;
         let Ok(phys) = FRAMES.alloc(0, Flags { zero: true, ..Flags::MAY_SLEEP }, Owner::Anon)
         else {
-            if let Some(domain) = &self.domain {
-                domain.uncharge(1);
-            }
-            give_back();
+            self.charge.give_back(1);
             return Err(Lack::NoMemory);
         };
         // Its own share, and the caller's.
@@ -394,9 +425,7 @@ impl SharedPages {
         chunks.retain(|(_, chunk)| chunk.iter().any(|&phys| phys != 0));
         drop(chunks);
         self.made.fetch_sub(freed, Ordering::Relaxed);
-        if let Some(room) = &self.room {
-            room.give_back(freed);
-        }
+        self.charge.give_back(freed);
     }
 }
 
@@ -409,12 +438,7 @@ impl Drop for SharedPages {
                 made += 1;
             }
         }
-        if let Some(domain) = &self.domain {
-            domain.uncharge(made);
-        }
-        if let Some(room) = &self.room {
-            room.give_back(made);
-        }
+        self.charge.give_back(made);
     }
 }
 

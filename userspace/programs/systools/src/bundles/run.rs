@@ -77,7 +77,10 @@ pub const ARCH: Arch = Arch::X86_64;
 
 /// What a sandboxed program's view holds besides its bundle, its data
 /// and its `/tmp`, each at its path, and whether it may change it: the
-/// system's own, read-only, and the devices every program has. A place
+/// system's own, read-only, and the devices every program has, with the
+/// folder of the file that makes memory files with no name (ADR 0851),
+/// which a window's pixels are shared in. It has no `/devices/shm`,
+/// where it would find other programs' files by their names. A place
 /// this system lacks is left out.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 pub const ALWAYS: &[(&str, bool)] = &[
@@ -92,6 +95,7 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/devices/zero", false),
     ("/devices/random", false),
     ("/devices/urandom", false),
+    ("/devices/memory", true),
 ];
 
 /// What a bundle that connects out also gets: resolved's folder, which

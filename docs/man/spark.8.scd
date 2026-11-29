@@ -906,7 +906,9 @@ three kinds of thing that the tree keeps whole (ADR 0473):
 _/devices_, as they come and go, with the four devices every service
 has and nothing else of _/devices_; *files.efi-system*, the EFI system
 partitions alone, found by their partition type. Each is read-only or
-read-write. A view without them has only the four devices.
+read-write. A view without them has only the four devices, and the
+memory every service shares or makes (_/devices/shm_,
+_/devices/memory_).
 
 *Processes.* A service's _/processes_ lists its own processes and those
 of the domains below its own, and no other: not Spark, not another

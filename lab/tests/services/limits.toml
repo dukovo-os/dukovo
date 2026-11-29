@@ -4,21 +4,22 @@
 # What a service's limits do (ADR 0476), with the service files of the
 # limits boot test: a memory hog in a service with a 64 MiB limit is
 # stopped at it, which service status says, while another service goes on
-# running; a fork bomb in a service with 64 threads gets EAGAIN, and a
+# running; a program that fills a memory file with no name under the same
+# limit is told the file is full, and goes on (ADR 0851); a fork bomb in a service with 64 threads gets EAGAIN, and a
 # command still answers within 2 seconds; both at once; and a service with
 # open_files = 10000 starts a shell whose soft and hard limits are that.
-about = "a service's limits: a memory hog with a 64 MiB limit is stopped at it and service status says so while another service runs; a fork bomb with 64 threads gets EAGAIN and a command still answers within 2 seconds; both at once; open_files = 10000 sets the soft and hard limit (ADR 0476)"
+about = "a service's limits: a memory hog with a 64 MiB limit is stopped at it and service status says so while another service runs; a memory file with no name filled under the same limit is full at it (ENOSPC) and its program goes on (ADR 0851); a fork bomb with 64 threads gets EAGAIN and a command still answers within 2 seconds; both at once; open_files = 10000 sets the soft and hard limit (ADR 0476)"
 time = "5m"
 
 [[step]]
-run = "ls /system/tests/services/limits /system/tests/posix/hog /system/tests/posix/forkbomb"
-expect = ["limits-hog.toml", "limits-files.toml", "/system/tests/posix/hog", "/system/tests/posix/forkbomb"]
+run = "ls /system/tests/services/limits /system/tests/posix/hog /system/tests/posix/forkbomb /system/tests/posix/memoryfile"
+expect = ["limits-hog.toml", "limits-files.toml", "limits-memory-file.toml", "/system/tests/posix/hog", "/system/tests/posix/forkbomb", "/system/tests/posix/memoryfile"]
 or_skip = "needs the test programs and their service files in /system/tests"
 # From nothing: a run before may have left them.
 [[step]]
-run = '''sh -c 'for s in steady hog bomb files; do service limits-$s stop -q > /dev/null 2>&1; done; rm -f /system/settings/spark/services/limits-*.toml; cp /system/tests/services/limits/*.toml /system/settings/spark/services/ && echo "checked $(service check limits-hog limits-steady limits-bomb limits-files | grep -c ": ok")"' '''
+run = '''sh -c 'for s in steady hog bomb files memory-file; do service limits-$s stop -q > /dev/null 2>&1; done; rm -f /system/settings/spark/services/limits-*.toml; cp /system/tests/services/limits/*.toml /system/settings/spark/services/ && echo "checked $(service check limits-hog limits-steady limits-bomb limits-files limits-memory-file | grep -c ": ok")"' '''
 root = true
-expect = "checked 4"
+expect = "checked 5"
 [[step]]
 run = "service limits-steady start -q"
 root = true
@@ -38,6 +39,21 @@ expect = ["Limits: memory up to 64M", "refused; stopped at its memory limit"]
 run = "service limits-steady status -n 0"
 root = true
 expect = "Active: active (running)"
+# A memory file with no name is charged to its maker: the limit refuses a
+# page as a full file, and the program goes on and ends by itself.
+[[step]]
+run = "service limits-memory-file start --no-wait -q"
+root = true
+[[step]]
+wait = "10s"
+[[step]]
+run = "service limits-memory-file logs"
+root = true
+expect = ["memoryfile: full at ", "memoryfile: every check passed"]
+[[step]]
+run = "sh -c 'service limits-memory-file status -n 0 | grep Use: | grep -v \"stopped at\"'"
+root = true
+expect = "charges refused"
 # The bomb makes fewer than 64 children, and a command still answers.
 [[step]]
 run = "service limits-bomb start --no-wait -q"
@@ -85,6 +101,6 @@ run = "service limits-files status -n 0"
 root = true
 expect = "10000 open files"
 [[step]]
-run = '''sh -c 'for s in steady hog bomb files; do service limits-$s stop -q > /dev/null 2>&1; done; rm -f /system/settings/spark/services/limits-*.toml; echo "left: $(ls /system/settings/spark/services | grep -c limits-)"' '''
+run = '''sh -c 'for s in steady hog bomb files memory-file; do service limits-$s stop -q > /dev/null 2>&1; done; rm -f /system/settings/spark/services/limits-*.toml; echo "left: $(ls /system/settings/spark/services | grep -c limits-)"' '''
 root = true
 expect = "left: 0"

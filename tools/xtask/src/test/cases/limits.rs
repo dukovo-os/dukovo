@@ -6,6 +6,9 @@
 //! takes memory until the domain's limit refuses a page: Spark says it
 //! was stopped at its memory limit, `service status` says so and shows
 //! the refused charges, and another service goes on running. A service
+//! with the same limit fills a memory file with no name, whose pages are
+//! charged to it (ADR 0851): the limit refuses a page as a full file, the
+//! program goes on, and what it cuts and closes it fills again. A service
 //! with `threads = 64` forks until fork fails with EAGAIN, and a shell
 //! command still answers within 2 seconds. Both again at once, each
 //! stopped by its own limit. A service with `open_files = 10000` starts a
@@ -22,7 +25,7 @@ const FILES: &str = "/system/settings/spark/services";
 /// The test.
 pub const CASE: Case = Case {
     name: "limits",
-    about: "a service's limits (ADR 0476): a memory hog in a service with a 64 MiB limit is stopped at it, which Spark and service status say, while another service keeps running; a fork bomb in a service with 64 threads gets EAGAIN and a shell command still answers within 2 seconds; both at once; open_files = 10000 gives the program that soft and hard limit",
+    about: "a service's limits (ADR 0476): a memory hog in a service with a 64 MiB limit is stopped at it, which Spark and service status say, while another service keeps running; a program that fills a memory file with no name under the same limit gets ENOSPC at it, goes on, and fills again what it cut and closed (ADR 0851); a fork bomb in a service with 64 threads gets EAGAIN and a shell command still answers within 2 seconds; both at once; open_files = 10000 gives the program that soft and hard limit",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -72,10 +75,10 @@ fn limits(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "#",
         &format!(
             "clear; cp {TESTS}/*.toml {FILES}/; echo \"checked $(service check limits-hog \
-             limits-steady limits-bomb limits-files | grep -c ': ok')\""
+             limits-steady limits-bomb limits-files limits-memory-file | grep -c ': ok')\""
         ),
     )?;
-    vm.expect_screen(&["checked 4"])?;
+    vm.expect_screen(&["checked 5"])?;
     answer_prompt(vm, "#", "clear; service limits-steady start -q; echo \"steady $?\"")?;
     vm.expect_screen(&["steady 0"])?;
 
@@ -94,6 +97,20 @@ fn limits(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // Another service has gone on running.
     answer_prompt(vm, "#", "clear; service limits-steady status | grep Active:")?;
     vm.expect_screen(&["Active: active (running)"])?;
+
+    // A memory file with no name is charged to the domain of the program
+    // that made it (ADR 0851): the limit refuses a page of it as a full
+    // file, which the program is told and outlives. What it cut and what
+    // it closed were given back, so it filled as much again.
+    answer_prompt(vm, "#", "clear; service limits-memory-file start -q; echo \"file $?\"")?;
+    vm.expect("limits-memory-file: memoryfile: full at ")?;
+    vm.expect("limits-memory-file: memoryfile: every check passed")?;
+    answer_prompt(
+        vm,
+        "#",
+        "clear; service limits-memory-file status | grep Use: | grep -v 'stopped at'",
+    )?;
+    vm.expect_screen(&["charges refused"])?;
 
     // The fork bomb makes fewer than 64 children, as its own thread is the
     // first of the 64, and fork fails with EAGAIN. A shell command, which
