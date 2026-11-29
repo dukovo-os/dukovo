@@ -394,6 +394,13 @@ pub const TROUBLESHOOT_DIR: &str = "system/resources/troubleshoot";
 pub const TUNE: &str = "userspace/tune";
 pub const TUNE_DIR: &str = "system/resources/tune";
 
+/// The desktop's themes (windowd-theme(5), ADR 0870), and where in the
+/// boot archive they go: where windowd looks for a theme the person
+/// has no file of. The one built into windowd is there to be read, and
+/// copied to begin a theme of one's own from.
+pub const THEMES: &str = "userspace/programs/window-frame/themes";
+pub const THEMES_DIR: &str = "system/resources/themes";
+
 /// The security team's key that `report --security` seals reports to
 /// (reportd(8), ADR 0531), and where in the boot archive it goes: where
 /// reportd looks for it when report.toml(5) names no other file.
@@ -753,6 +760,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, REPORT, REPORT_DIR, &[], &mut files)?;
+    install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);
