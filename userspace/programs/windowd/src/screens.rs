@@ -57,18 +57,25 @@ use crate::pointer::{self, Arrows, SIDE, Shown};
 use crate::scene::Scene;
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
+use window_frame::Colour;
+
 use crate::tearing;
 use direct::{Direct, Fit};
 use feedback::Waiting;
 use pace::Pace;
 
-/// The colour of the desktop where no window is, a dark blue grey: red,
-/// green and blue.
+/// The colour of the desktop where no window is in the theme that is
+/// built in, as it is designed, a dark blue grey: red, green and blue.
+/// The theme the person set gives the colour that shows
+/// ([`window_frame::Theme::ground`]).
+#[cfg(test)]
 pub const BACKGROUND: [u8; 3] = [0x12, 0x16, 0x1e];
 
-/// [`BACKGROUND`] as the renderer takes a colour.
-fn background() -> Color32F {
-    let [red, green, blue] = BACKGROUND.map(|part| f32::from(part) / 255.0);
+/// `ground`, the colour of the desktop where no window is, as the
+/// renderer takes a colour.
+fn ground_of(ground: Colour) -> Color32F {
+    let [red, green, blue] =
+        [ground.red, ground.green, ground.blue].map(|part| f32::from(part) / 255.0);
     Color32F::new(red, green, blue, 1.0)
 }
 
@@ -822,10 +829,10 @@ where
         let filter = if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
         renderer.upscale_filter(filter)?;
         let (picture, pixels) = self.pictures.target();
+        let ground = ground_of(scene.windows.theme().ground);
         let changed = {
             let mut target = renderer.bind(pixels)?;
-            let drawn =
-                self.tracker.render_output(renderer, &mut target, age, &pieces, background())?;
+            let drawn = self.tracker.render_output(renderer, &mut target, age, &pieces, ground)?;
             drawn.damage.cloned().unwrap_or_default()
         };
         Ok((picture, changed.into_iter().map(|rect| self.turned(rect)).collect()))

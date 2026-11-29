@@ -24,6 +24,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use window_frame::theme::{Chosen, Scheme};
 
 pub mod at_sign_in;
 pub mod screens;
@@ -146,6 +147,49 @@ impl Default for Notifications {
     }
 }
 
+/// The theme that is built in, by its name.
+pub const BUILT_IN: &str = "dukovo";
+
+/// What the person has set of how the desktop looks (ADR 0870).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Looks {
+    /// The theme, by the name of its file.
+    pub name: String,
+    /// Which of the theme's schemes: dark, light or high contrast.
+    pub scheme: Scheme,
+    /// The window colour, as written: one of the theme's names or
+    /// `#RRGGBB`. Without one it is the colour the theme is designed
+    /// in.
+    pub colour: Option<String>,
+    /// How much of the window colour the frames take, from 15 to 85.
+    /// Without it, as much as the theme is designed with.
+    pub intensity: Option<u8>,
+    /// Whether what changes on the desktop changes at once, with
+    /// nothing fading or moving on the way.
+    pub still: bool,
+}
+
+impl Default for Looks {
+    fn default() -> Looks {
+        Looks {
+            name: BUILT_IN.to_owned(),
+            scheme: Scheme::Dark,
+            colour: None,
+            intensity: None,
+            still: false,
+        }
+    }
+}
+
+/// Whether `name` can be a theme's: the name of a file, of small
+/// letters, digits and hyphens.
+fn names_a_theme(name: &str) -> bool {
+    let plain = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+    name.len() <= 64
+        && name.starts_with(plain)
+        && name.chars().all(|letter| plain(letter) || letter == '-')
+}
+
 /// What the person has set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -165,6 +209,8 @@ pub struct Settings {
     pub screens: ScreensSet,
     /// What is set of notifications.
     pub notifications: Notifications,
+    /// What is set of how the desktop looks.
+    pub look: Looks,
 }
 
 impl Default for Settings {
@@ -177,6 +223,7 @@ impl Default for Settings {
             repeat_rate: 30,
             screens: ScreensSet::default(),
             notifications: Notifications::default(),
+            look: Looks::default(),
         }
     }
 }
@@ -334,6 +381,48 @@ impl Settings {
                         let set = &mut self.notifications.do_not_disturb;
                         *set = only_critical.unwrap_or(*set);
                     }
+                    "look.name" => match value.as_str().filter(|name| names_a_theme(name)) {
+                        Some(name) => name.clone_into(&mut self.look.name),
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not a theme's name: small letters, digits and hyphens"
+                            ),
+                        ),
+                    },
+                    "look.theme" => match value.as_str().and_then(Scheme::named) {
+                        Some(scheme) => self.look.scheme = scheme,
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not \"dark\", \"light\" or \"high-contrast\""
+                            ),
+                        ),
+                    },
+                    // Whether the theme names the colour is known when
+                    // the theme is read (windowd-theme(5)).
+                    "look.colour" => match value.as_str().filter(|name| !name.is_empty()) {
+                        Some(colour) => self.look.colour = Some(colour.to_owned()),
+                        None => reading.complain(
+                            &key,
+                            format_args!("is {value}, not a colour's name or \"#RRGGBB\""),
+                        ),
+                    },
+                    "look.intensity" => {
+                        let (least, most) = Chosen::INTENSITIES;
+                        let range = u32::from(least)..=u32::from(most);
+                        if let Some(intensity) = reading.whole(&key, value, &range) {
+                            self.look.intensity = u8::try_from(intensity).ok();
+                        }
+                    }
+                    "look.motion" => match value.as_str() {
+                        Some("full") => self.look.still = false,
+                        Some("reduced") => self.look.still = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"full\" or \"reduced\""),
+                        ),
+                    },
                     _ => reading.complain(&key, "is not a setting windowd knows"),
                 }
             }
@@ -609,6 +698,51 @@ mod tests {
         );
         let kept = Notifications { position: Corner::BottomLeft, timeout_seconds: 10, ..as_built };
         assert_eq!(settings.notifications, kept);
+    }
+
+    #[test]
+    fn the_look_is_the_built_in_theme_dark_as_designed_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&["{}"]);
+        assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
+        let (settings, wrong) = laid(&[
+            r#"{"look": {"name": "plum", "theme": "light", "colour": "duke", "intensity": 60}}"#,
+            r##"{"look": {"theme": "high-contrast", "colour": "#7A3FD0", "motion": "reduced"}}"##,
+        ]);
+        assert_eq!(wrong, Vec::<String>::new());
+        let set = Looks {
+            name: "plum".into(),
+            scheme: Scheme::HighContrast,
+            colour: Some("#7A3FD0".into()),
+            intensity: Some(60),
+            still: true,
+        };
+        assert_eq!(settings.look, set);
+        // What is wrong is named, and what was set before it stays.
+        let (settings, wrong) = laid(&[
+            r#"{"look": {"name": "plum", "theme": "light", "intensity": 60, "motion": "reduced"}}"#,
+            r#"{"look": {"name": "../plum", "theme": "dusk", "colour": 7, "intensity": 90,
+                "motion": "none", "frame": "wood"}}"#,
+        ]);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `look.colour` is 7, not a colour's name or \"#RRGGBB\"",
+                "personal: `look.frame` is not a setting windowd knows",
+                "personal: `look.intensity` is 90, not a whole number from 15 to 85",
+                "personal: `look.motion` is \"none\", not \"full\" or \"reduced\"",
+                "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \
+                 and hyphens",
+                "personal: `look.theme` is \"dusk\", not \"dark\", \"light\" or \"high-contrast\"",
+            ]
+        );
+        let kept = Looks {
+            name: "plum".into(),
+            scheme: Scheme::Light,
+            intensity: Some(60),
+            still: true,
+            ..Looks::default()
+        };
+        assert_eq!(settings.look, kept);
     }
 
     #[test]

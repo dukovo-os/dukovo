@@ -213,8 +213,17 @@ where
         Ok(())
     }
 
-    /// Has the desktop's own things drawn with `dress` from now on.
+    /// What the desktop's own things are drawn with.
+    pub fn dress(&self) -> &Dress {
+        self.shell.windows.dress()
+    }
+
+    /// Has the desktop's own things drawn with `dress` from now on, if
+    /// it is not what they are drawn with.
     pub fn dress_in(&mut self, dress: Dress) {
+        if dress == *self.dress() {
+            return;
+        }
         self.shell.windows.dress_in(dress);
         self.shell.changed.windows = true;
     }
