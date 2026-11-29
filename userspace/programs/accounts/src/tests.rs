@@ -333,12 +333,28 @@ fn requests_go_and_come_back() {
             password: b"s3cret".to_vec(),
             term: "linux".into(),
             command: None,
+            console: None,
         },
         Request::Session {
             name: "alice".into(),
             password: b"s3cret".to_vec(),
             term: "linux".into(),
             command: Some("report failure".into()),
+            console: None,
+        },
+        Request::Session {
+            name: "alice".into(),
+            password: b"s3cret".to_vec(),
+            term: "linux".into(),
+            command: None,
+            console: Some(2),
+        },
+        Request::Session {
+            name: "alice".into(),
+            password: b"s3cret".to_vec(),
+            term: "linux".into(),
+            command: Some("report failure".into()),
+            console: Some(12),
         },
         Request::Elevate {
             mode: Mode::Command,
@@ -595,25 +611,33 @@ fn requests_go_and_come_back() {
     assert_eq!(Request::NeedsOwner.encode(), b"needs-owner\0");
     // A session's command is one more field; a request without it, as
     // older sign-in programs send, still starts a shell.
-    let plain = Request::Session {
+    let session = |command: Option<&str>, console| Request::Session {
         name: "alice".into(),
         password: b"pw".to_vec(),
         term: "linux".into(),
-        command: None,
+        command: command.map(String::from),
+        console,
     };
+    let plain = session(None, None);
     assert_eq!(plain.encode(), b"session\0alice\0pw\0linux\0");
     assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0"), Ok(plain));
-    let reporting = Request::Session {
-        name: "alice".into(),
-        password: b"pw".to_vec(),
-        term: "linux".into(),
-        command: Some("report failure".into()),
-    };
+    let reporting = session(Some("report failure"), None);
     assert_eq!(reporting.encode(), b"session\0alice\0pw\0linux\0report failure\0");
     assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0report failure\0"), Ok(reporting));
-    // An empty command, or two, is no request.
+    // A console's number is one field more, after the command's, which
+    // is there and empty when the session runs the shell.
+    let at_console = session(None, Some(2));
+    assert_eq!(at_console.encode(), b"session\0alice\0pw\0linux\0\x002\0");
+    assert_eq!(Request::decode(b"session\0alice\0pw\0linux\0\x002\0"), Ok(at_console));
+    let reporting_there = session(Some("report failure"), Some(12));
+    assert_eq!(reporting_there.encode(), b"session\0alice\0pw\0linux\0report failure\x0012\0");
+    // An empty command alone, a console's number that is none, and a
+    // field after it are no request.
     assert!(Request::decode(b"session\0alice\0pw\0linux\0\0").is_err());
     assert!(Request::decode(b"session\0alice\0pw\0linux\0a\0b\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\0\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\0-1\0").is_err());
+    assert!(Request::decode(b"session\0alice\0pw\0linux\0\x002\x003\0").is_err());
     assert_eq!(
         Request::Reset { name: "alice".into(), password: b"pw".to_vec() }.encode(),
         b"reset\0alice\0pw\0"
@@ -1037,6 +1061,7 @@ fn debug_leaves_out_passwords() {
         password: b"hunter2".to_vec(),
         term: "linux".into(),
         command: None,
+        console: None,
     };
     assert!(!format!("{session:?}").contains("hunter2"));
     let elevate = Request::Elevate {

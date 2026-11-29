@@ -165,7 +165,10 @@ message if it cannot, and runs *SHELL*, *nukesh*(1) unless the account
 names another, as a login shell: its name starts with *-*. The
 environment authd gives it is *HOME*, *SHELL*, *USER* and *LOGNAME* from
 the account, *PATH=/system/commands*, *TERM* from the console,
-*LANG=C.UTF-8* and *EDITOR=nano*.
+*LANG=C.UTF-8* and *EDITOR=nano*. A session that signed in at a console
+also has *XDG_VTNR*, the console's number, as *consoled*(8) set it for
+the sign-in: login passes it on to authd with the name and the
+password.
 
 A session that signed in over SSH (*sshd*(8), ADR 0347) runs the same
 way, on the terminal sshd made for it, or on three pipes when the client

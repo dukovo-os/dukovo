@@ -68,8 +68,9 @@ until a monitor comes.
 
 tty1's sign-in starts with consoled; each other console's starts the
 first time it is shown. consoled runs _/system/commands/login_ as root
-on the console's terminal, in a session of its own, with *TERM=linux*
-and the screen's size on the terminal. Before it, the console shows
+on the console's terminal, in a session of its own, with *TERM=linux*,
+*XDG_VTNR* set to the console's number, and the screen's size on the
+terminal. Before it, the console shows
 _/system/settings/issue_, in which *\\s* is the system's name, *\\r* its
 release, *\\l* the console's name, *\\n* the host's name, *\\v* the
 kernel's version and *\\m* the machine:
@@ -81,7 +82,8 @@ Name:
 ```
 
 login asks for a name and a password, and *authd*(8) starts the
-person's session on that terminal, acting for them; on a machine with
+person's session on that terminal, acting for them, with the same
+*XDG_VTNR*; on a machine with
 no account yet it first makes the owner's (*login*(1), ADR 0250). Each
 console signs in on its own, so two people, or one person twice, can be
 signed in on two consoles at once.

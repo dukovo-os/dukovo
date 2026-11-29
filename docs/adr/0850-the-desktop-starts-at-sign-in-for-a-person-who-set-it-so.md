@@ -38,10 +38,19 @@ day does not type its command every day.
   from the person's file alone; in `/system/settings/windowd.json` it
   is looked over for mistakes and starts nothing.
 - **The person's shell starts it.** Nukesh, as the first sign-in
-  shell on a console (a login shell, `SHLVL` 1, `XDG_VTNR` set by
-  consoled), runs `desktop --signed-in` once its sign-in files are
-  read and before its first prompt, and waits for it. When the
-  desktop ends, the prompt is there.
+  shell on a console (a login shell, `SHLVL` 1, `XDG_VTNR` set), runs
+  `desktop --signed-in` once its sign-in files are read and before its
+  first prompt, and waits for it. When the desktop ends, the prompt is
+  there.
+- **A session that signed in at a console is told the console's
+  number.** consoled sets `XDG_VTNR` for the sign-in program it starts
+  on a console (ADR 0286). authd gives a session an environment of its
+  own making, so the number was lost at every sign-in: `login` now
+  passes it on with the name and the password (the `session` request's
+  last field), and authd sets it for the session. A sign-in at a
+  serial port or over SSH names no console. The shell's return to the
+  folder a console was last in (ADR 0286) reads the same variable, and
+  so works after a sign-in too.
 - **`desktop --signed-in` is quiet where there is nothing to start**:
   away from a console's session, in a desktop, and with no command
   kept it starts nothing, says nothing and ends with 0. Otherwise it

@@ -779,13 +779,14 @@ impl Authd {
                     };
                     (self.set(files, name, &change, peer), now)
                 }
-                Request::Session { name, password, term, command } => {
+                Request::Session { name, password, term, command, console } => {
+                    let at_terminal = signin::At { term, console: *console };
                     let (answer, at) = self.session(
                         i,
                         &files,
                         name,
                         password,
-                        term,
+                        at_terminal,
                         command.as_deref(),
                         peer,
                         now,
@@ -1180,11 +1181,11 @@ impl Authd {
         }
     }
 
-    /// Starts `name`'s session on the terminal client `i` sent, if
-    /// `password` is theirs: root's to ask, as sign-in programs run as
-    /// root. It runs `command` with the shell's `-c` when there is one,
-    /// and the shell as a login shell otherwise. The client then waits
-    /// for the session's end.
+    /// Starts `name`'s session on the terminal client `i` sent, which is
+    /// as `at` says, if `password` is theirs: root's to ask, as sign-in
+    /// programs run as root. It runs `command` with the shell's `-c` when
+    /// there is one, and the shell as a login shell otherwise. The client
+    /// then waits for the session's end.
     #[allow(clippy::too_many_arguments)]
     fn session(
         &mut self,
@@ -1192,7 +1193,7 @@ impl Authd {
         files: &Files,
         name: &str,
         password: &[u8],
-        term: &str,
+        at: signin::At<'_>,
         command: Option<&str>,
         peer: Peer,
         now: Instant,
@@ -1252,7 +1253,7 @@ impl Authd {
             let text = format!("\n{}\n\n", lines.join("\n"));
             let _ = File::from(copy).write_all(text.as_bytes());
         }
-        match signin::start(names, user, &groups, &terminal, term, command) {
+        match signin::start(names, user, &groups, &terminal, at, command) {
             Ok(process) => {
                 audit!(
                     "{name} signed in on {tty}: session process {process}, for process {} (user {})",

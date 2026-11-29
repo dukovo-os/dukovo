@@ -96,6 +96,12 @@ fn desktop_session(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     // Her program says how it went and ends, and the desktop with it.
     screens::desktop_program_passed(vm)?;
-    answer_prompt(vm, "$", "clear; desktop --at-sign-in off; echo \"status $?\"")?;
-    vm.expect_screen(&[STARTS_NOT, "status 0"])
+    // Her session was told which console it signed in at, which is how
+    // her shell knew to start the desktop there.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; desktop --at-sign-in off; echo \"status $? at console $XDG_VTNR\"",
+    )?;
+    vm.expect_screen(&[STARTS_NOT, "status 0 at console 1"])
 }

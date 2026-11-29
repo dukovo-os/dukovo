@@ -122,7 +122,7 @@ _~/.nukesh_profile_, _~/.nukesh_login_ and _~/.profile_ that exists (only
 _~/.profile_ in POSIX mode). When it ends it reads _~/.nukesh_logout_.
 
 The first login shell of a sign-in at a console (*SHLVL* is 1 and
-*XDG_VTNR* is set, as *consoled*(8) sets it) then starts the desktop
+*XDG_VTNR* is set, as a console's session has it) then starts the desktop
 for a person who set theirs to start at sign-in, by running
 *desktop --signed-in*, and waits for it to end before its first prompt
 (*desktop*(1), *AT SIGN-IN*). It runs the command only if the person
