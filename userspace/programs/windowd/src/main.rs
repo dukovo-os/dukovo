@@ -51,6 +51,7 @@ mod shm;
 mod socket;
 mod stamps;
 mod tearing;
+mod tips;
 mod titlebar;
 mod windows;
 

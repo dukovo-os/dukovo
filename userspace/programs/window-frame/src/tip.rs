@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The tip windowd shows under a button the pointer rests on: a small
+//! box with the name of what the button does (ADR 0874).
+//!
+//! [`size`] says how large a tip of a name is, and [`draw`] draws it.
+//! From the back: the shadow under the box, the line outside the box,
+//! the line inside it, the fill, the name. Where a tip shows, and when,
+//! is windowd's to know.
+
+use crate::canvas::{Canvas, Rect, all_round};
+use crate::letters::Letters;
+use crate::theme::Theme;
+
+/// The lines around a tip: the one outside the box and the one inside.
+const LINES: i32 = 2;
+
+/// The width and the height of the tip of `name` written in `letters`,
+/// with the rows of its shadow.
+pub fn size(theme: &Theme, letters: &dyn Letters, name: &str) -> (i32, i32) {
+    let (tip, face) = (&theme.tip, theme.text.tip_face());
+    let width = letters.width(face, name) + 2 * (LINES + tip.room.0);
+    let height = letters.rows(face) + 2 * (LINES + tip.room.1);
+    (width, height + tip.shadow_rows)
+}
+
+/// Draws the tip of `name`, written in `letters`, with its top left
+/// corner at the canvas's own. What the canvas held is gone.
+pub fn draw(theme: &Theme, letters: &dyn Letters, name: &str, canvas: &mut Canvas<'_>) {
+    let (tip, face) = (&theme.tip, theme.text.tip_face());
+    let (width, height) = size(theme, letters, name);
+    let around = Rect::new(0, 0, width, height - tip.shadow_rows);
+    canvas.clear();
+    if tip.shadow_rows > 0 {
+        canvas.round(around.moved(0, tip.shadow_rows), all_round(tip.radius + 1), |_| tip.shadow);
+    }
+    canvas.round(around, all_round(tip.radius + 1), |_| tip.outline);
+    canvas.round(around.grown(-1), all_round(tip.radius), |_| tip.line);
+    canvas.round(around.grown(-LINES), all_round(tip.radius - 1), |y| {
+        tip.fill.at(y - LINES, around.h - 2 * LINES)
+    });
+    let at = (LINES + tip.room.0, LINES + tip.room.1);
+    letters.write(canvas, at, face, name, tip.words);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::tests::at;
+    use crate::letters::Fixed;
+
+    fn rgb(value: u32) -> [u8; 4] {
+        [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
+    }
+
+    #[test]
+    fn a_tip_is_a_lined_box_around_its_name_with_a_shadow_under_it() {
+        let (theme, letters) = (Theme::basic(), Fixed::new());
+        // Five letters of 8 by 16, 11 and 4 of room, two lines, and
+        // three rows of shadow.
+        let (width, height) = size(&theme, &letters, "Close");
+        assert_eq!((width, height), (5 * 8 + 2 * 13, 16 + 2 * 6 + 3));
+        let rect = Rect::new(0, 0, width, height);
+        let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
+        draw(&theme, &letters, "Close", &mut Canvas::over(rect, &mut pixels));
+        let at = |x, y| at(&pixels, rect, x, y);
+        // The corners are round: nothing is there.
+        assert_eq!(at(0, 0), [0; 4]);
+        // The line outside, the line inside, and the fill from its top
+        // to its bottom.
+        assert_eq!(at(0, 14), rgb(0x00_0000));
+        assert_eq!(at(1, 14), rgb(0x3a_5677));
+        assert_eq!(at(width / 2, 2), rgb(0x1e_3a5b));
+        assert_eq!(at(width / 2, 26), rgb(0x3a_5677));
+        assert_eq!(at(width / 2, 27), rgb(0x00_0000));
+        // The shadow under the box covers in part.
+        let [_, _, _, cover] = at(width / 2, 30);
+        assert_eq!(cover, 0x4d);
+        // The name, in its colour, inside the room.
+        let named =
+            |from: i32, to: i32| (from..to).any(|x| (6..22).any(|y| at(x, y) == rgb(0xe8_f0fa)));
+        assert!(named(13, width - 13) && !named(2, 13) && !named(width - 13, width - 2));
+        // A longer name is a wider tip of the same height.
+        let (wider, same) = size(&theme, &letters, "Minimize");
+        assert_eq!((wider, same), (width + 3 * 8, height));
+    }
+}

@@ -10,10 +10,12 @@ use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT,
     KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
+use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
-use window_frame::{Bar, Button, Layout, Lit, Look, Shape, Theme};
+use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
+use super::snap::rest;
 use super::{PATIENCE, World, framed, look, middle};
 use crate::screens::BACKGROUND;
 
@@ -360,8 +362,10 @@ fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     let came = reds(&mut world);
     assert!(came.len() > 3 && came.is_sorted(), "{came:?}");
     world.shows_frame(&layout, (left, top), &hot);
-    // Once it is over the desktop is at rest: no frame is due.
-    assert_eq!(world.desktop.due(world.now()), None);
+    // Once it is over the desktop is at rest: no frame is due, and
+    // nothing is but the button's name, later.
+    let now = world.now();
+    assert!(world.desktop.due(now).is_none_or(|due| due > now + 100_000_000));
     // It goes as it came.
     world.point(left + 100, top + 15);
     let went = reds(&mut world);
@@ -374,6 +378,100 @@ fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     world.point(left + minimize.0, top + minimize.1);
     assert_eq!(reds(&mut world).len(), 2);
     world.shows_frame(&layout, (left, top), &hot);
+}
+
+/// Whether the first screen shows the tip of `name` under `button` of
+/// the frame of `layout` whose box has its corner at `corner`: in the
+/// middle of the button's width, six under it, as [`window_frame`]
+/// draws it.
+fn shows_tip(world: &mut World, layout: &Layout, corner: (i32, i32), button: Button) -> bool {
+    let name = match button {
+        Button::Minimize => "Minimize",
+        Button::Maximize => "Maximize",
+        Button::Close => "Close",
+    };
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    let (width, height) = window_frame::tip::size(&theme, &letters, name);
+    let all = Rect::new(0, 0, width, height);
+    let mut drawn = vec![0; Canvas::bytes_of(&all)];
+    window_frame::tip::draw(&theme, &letters, name, &mut Canvas::over(all, &mut drawn));
+    let button = layout.button(button);
+    let at = (corner.0 + button.x + (button.w - width) / 2, corner.1 + button.y + button.h + 6);
+    let (across, shows) = world.shows(0);
+    // Where the tip covers whole, the screen has its pixels.
+    drawn.as_chunks::<4>().0.iter().enumerate().all(|(index, [blue, green, red, cover])| {
+        let (x, y) = (at.0 + index as i32 % width, at.1 + index as i32 / width);
+        let place = ((y as u32 * across + x as u32) * 4) as usize;
+        *cover != 255 || shows[place..place + 3] == [*blue, *green, *red]
+    })
+}
+
+#[test]
+fn a_pointer_that_rests_on_minimize_or_close_is_shown_the_buttons_name() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    let minimize = on(&layout, Button::Minimize);
+    let shows = |world: &mut World, button| shows_tip(world, &layout, (left, top), button);
+    // Nothing shows until the pointer has been on the button half a
+    // second; then its name does, under it.
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close));
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Close));
+    // The tip is no hold: the program under it has the keys as before,
+    // and the tip stays while the pointer moves on the button.
+    world.point(left + close.0 + 2, top + close.1 + 1);
+    world.settle();
+    assert!(shows(&mut world, Button::Close));
+    // It goes when the pointer leaves the button, and the next button
+    // waits its own half second.
+    world.point(left + minimize.0, top + minimize.1);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close) && !shows(&mut world, Button::Minimize));
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Minimize));
+    // A key puts it away, and it does not come again while the pointer
+    // stays on the button.
+    world.tap(KEY_LEFTALT);
+    world.settle();
+    assert!(!shows(&mut world, Button::Minimize));
+    world.point(left + minimize.0 + 1, top + minimize.1);
+    rest(&mut world);
+    assert!(!shows(&mut world, Button::Minimize));
+    // Away and back, it comes again; a press puts it away, and the
+    // button does what it does.
+    world.point(left + 100, top + 15);
+    world.point(left + close.0, top + close.1);
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Close));
+    world.button(BTN_LEFT, true);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close));
+    world.button(BTN_LEFT, false);
+    assert!(world.told(&program).contains(&Heard::Close));
+    // At rest with a tip or without, no frame is due.
+    assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
+fn a_tip_goes_when_its_window_moves_or_goes() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    world.point(left + close.0, top + close.1);
+    rest(&mut world);
+    assert!(shows_tip(&mut world, &layout, (left, top), Button::Close));
+    // Super+Left snaps the window to the left side: its buttons are
+    // elsewhere, and the tip of the one that was here is gone.
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    world.settle();
+    assert!(!shows_tip(&mut world, &layout, (left, top), Button::Close));
 }
 
 #[test]

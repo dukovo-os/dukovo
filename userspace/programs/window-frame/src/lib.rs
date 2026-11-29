@@ -28,6 +28,7 @@
 //! - [`banner`] is a notification as windowd shows it, and the notice
 //!   that a password is asked for.
 //! - [`picker`] is the picker of layouts a window snaps to.
+//! - [`tip`] is the name of a button, shown under it.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
 //! which is what the frame's fill covers: a line and a shadow lie
@@ -44,6 +45,7 @@ pub mod letters;
 pub mod panel;
 pub mod picker;
 pub mod theme;
+pub mod tip;
 
 pub use canvas::{Canvas, Colour, Rect, shown_over};
 pub use draw::{Lit, Look};

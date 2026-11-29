@@ -226,6 +226,8 @@ where
             return;
         }
         self.shell.windows.dress_in(dress);
+        // A tip is drawn once, as the look was.
+        self.manager.hush(&mut self.shell);
         self.shell.changed.windows = true;
     }
 
@@ -517,6 +519,9 @@ where
     /// `time_ns`.
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if pressed {
+            self.manager.hush(&mut self.shell);
+        }
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (kept, takes) = (&mut self.kept, self.manager.takes_keys());
         let offers = self.manager.offers();
@@ -719,7 +724,7 @@ where
         let at = self.screens.within(at);
         self.manager.motion(&mut self.shell, at);
         self.under = self.under_at(at);
-        self.manager.rests(&self.under, time_ns);
+        self.manager.rests(&mut self.shell, &self.under, time_ns);
         let focus = self.focus();
         let serial = SERIAL_COUNTER.next_serial();
         let moved = MotionEvent { location: at, serial, time: ms(time_ns) };

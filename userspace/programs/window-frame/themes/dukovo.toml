@@ -220,6 +220,7 @@ chosen-key = "#A2B5CC"
 picture = [72, 48]
 picture-gap = 10
 picture-room = 2
+caption-room = 5
 target = "#2C4A6E"
 
 # A notification, and the notice that a password is asked for.
