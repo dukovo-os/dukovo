@@ -34,6 +34,8 @@ use std::time::Duration;
 
 use display::apps::{Answer, Ask, LINE_MAX, SUFFIX, socket_named};
 
+use crate::deadline::Deadline;
+
 /// The socket's name in its folder.
 const SOCKET: &str = "wayland-0";
 
@@ -92,18 +94,19 @@ pub fn runners_socket(caller: &[(String, String)]) -> Option<PathBuf> {
     Some(PathBuf::from(runners))
 }
 
-/// The window server's answer on `stream`: one line.
-fn answer(mut stream: &UnixStream) -> Result<Answer, String> {
+/// The window server's answer on `stream`, one line, if it comes
+/// within `patience`.
+fn answer(stream: &UnixStream, patience: Duration) -> Result<Answer, String> {
     let gone = "the desktop did not answer";
-    stream.set_read_timeout(Some(PATIENCE)).map_err(|err| err.to_string())?;
+    // Radix's Unix sockets take no SO_RCVTIMEO: the wait is by poll.
+    let mut timed = Deadline::new(stream, patience).map_err(|err| err.to_string())?;
     let mut line = Vec::new();
     let mut bytes = [0u8; LINE_MAX];
     while !line.contains(&b'\n') {
-        match stream.read(&mut bytes) {
+        match timed.read(&mut bytes) {
             Ok(read) if read > 0 && line.len() + read <= LINE_MAX => {
                 line.extend_from_slice(&bytes[..read]);
             }
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             _ => return Err(gone.into()),
         }
     }
@@ -135,7 +138,7 @@ pub fn hand_over(
         .map_err(|err| format!("the desktop is not reached at {}: {err}", runners.display()))?;
     sysapi::net::send_with_fds(&stream, line.as_bytes(), &[listener.as_fd()])
         .map_err(|err| format!("the desktop was not told: {err}"))?;
-    match answer(&stream)? {
+    match answer(&stream, PATIENCE)? {
         Answer::Ok => {
             shown.held = Some(stream);
             Ok(shown)
@@ -247,6 +250,25 @@ mod tests {
         let mut end = [0u8; 1];
         assert_eq!((&served.runner).read(&mut end).unwrap(), 0);
         assert!(!Path::new(&folder).exists());
+    }
+
+    #[test]
+    fn a_desktop_that_does_not_answer_in_time_is_not_waited_for() {
+        let (runner, desktop) = UnixStream::pair().unwrap();
+        let started = std::time::Instant::now();
+        let waited = answer(&runner, Duration::from_millis(50));
+        assert_eq!(waited.unwrap_err(), "the desktop did not answer");
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        // One that answers in time is heard, in two parts too.
+        let answering = std::thread::spawn(move || {
+            (&desktop).write_all(b"refused too many ").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            (&desktop).write_all(b"apps show windows\n").unwrap();
+            desktop
+        });
+        let heard = answer(&runner, Duration::from_secs(5));
+        assert_eq!(heard, Ok(Answer::Refused("too many apps show windows".into())));
+        drop(answering.join().unwrap());
     }
 
     #[test]
