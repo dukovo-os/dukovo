@@ -60,18 +60,14 @@ const IN_BANNER: (i32, i32) = (120, 30);
 
 fn desktop_session(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
-    answer_prompt(
-        vm,
-        "$",
-        "clear; desktop --at-sign-in /system/tests/posix/window-test session",
-    )?;
+    answer_prompt(vm, "$", "clear; desktop --at-sign-in /system/tests/posix/window-test session")?;
     vm.expect_screen(&[STARTS])?;
     // She signs out and in again: her shell starts the desktop before
     // its first prompt.
     answer_prompt(vm, "$", "exit")?;
     answer_prompt(vm, "Name:", "alice")?;
     answer_prompt(vm, "Password:", "queen of hearts")?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
     // The pointer starts in the screen's middle, where the window
     // shows: it rests on no frame from here on.
     watch.step(vm, "own")?;

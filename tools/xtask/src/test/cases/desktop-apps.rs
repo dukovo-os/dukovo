@@ -125,7 +125,7 @@ fn desktop_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "$",
         "clear; desktop /system/tests/posix/window-test apps; echo \"desktop $?\"",
     )?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
     // The pointer starts in the screen's middle, where the windows
     // show: it rests on no frame from here on.
     watch.step(vm, "own")?;

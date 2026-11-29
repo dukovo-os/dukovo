@@ -23,6 +23,7 @@ use toml::{Table, Value};
 
 use crate::canvas::Colour;
 use crate::colour::{Designed, Turn, close_in_hue};
+use crate::letters::Face;
 
 /// A fill that changes from the top of a box to its bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -229,6 +230,8 @@ pub struct Panel {
     pub chosen_line: Colour,
     /// That line's words.
     pub chosen_words: Colour,
+    /// The name of the keys on that line.
+    pub chosen_key: Colour,
     /// The width and the height of a picture of the picker of layouts.
     pub picture: (i32, i32),
     /// The room between two pictures.
@@ -361,6 +364,49 @@ pub struct Text {
     pub word: i32,
     /// How heavy that word is.
     pub word_weight: u16,
+}
+
+impl Text {
+    /// How a window's title is set.
+    pub const fn title_face(&self) -> Face {
+        Face::plain(self.title)
+    }
+
+    /// How a line of a menu or of a list is set.
+    pub const fn menu_face(&self) -> Face {
+        Face::plain(self.menu)
+    }
+
+    /// How the sender's name in a notification is set.
+    pub const fn from_face(&self) -> Face {
+        Face::plain(self.from)
+    }
+
+    /// How a notification's title is set.
+    pub const fn notice_title_face(&self) -> Face {
+        Face::of(self.notice_title, self.notice_title_weight)
+    }
+
+    /// How a notification's body is set.
+    pub const fn body_face(&self) -> Face {
+        Face::plain(self.body)
+    }
+
+    /// How the name of a key in a notification's body is set: as the
+    /// body, and as heavy as the title.
+    pub const fn key_face(&self) -> Face {
+        Face::of(self.body, self.notice_title_weight)
+    }
+
+    /// How a tip is set.
+    pub const fn tip_face(&self) -> Face {
+        Face::plain(self.tip)
+    }
+
+    /// How the word that marks an elevated window is set.
+    pub const fn word_face(&self) -> Face {
+        Face::of(self.word, self.word_weight)
+    }
 }
 
 /// Every size and colour of a frame.

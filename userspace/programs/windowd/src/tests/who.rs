@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use input::abi::{KEY_LEFTALT, KEY_SPACE};
+use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Canvas, Layout, Look, Theme};
 use window_test::Open;
@@ -48,7 +49,7 @@ impl World {
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
         let canvas = &mut Canvas::over(bounds, &mut drawn);
-        window_frame::draw::frame(&Theme::basic(), layout, look, canvas);
+        window_frame::draw::frame(&Theme::basic(), &Fixed::new(), layout, look, canvas);
         self.shows_drawn((bounds, &drawn), corner, &[layout.content], false);
     }
 }

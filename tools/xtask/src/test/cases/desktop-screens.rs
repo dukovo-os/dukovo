@@ -64,7 +64,7 @@ pub const CASE: Case = Case {
 fn desktop_screens(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
 
     watch.step(vm, "shown")?;
     vm.plug_monitor(case, 1, SECOND)?;

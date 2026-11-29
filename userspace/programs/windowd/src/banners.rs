@@ -32,6 +32,7 @@ use smithay::utils::{Logical, Point, Rectangle, Transform};
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::{Canvas, Theme};
 
+use crate::look::Dress;
 use crate::notices::Notice;
 use crate::scene::Over;
 use crate::settings::Notifications;
@@ -61,8 +62,8 @@ struct Shown {
 
 impl Shown {
     /// `banner` drawn, to go at `until`.
-    fn new(theme: &Theme, banner: &Banner<'_>, until: Option<u64>) -> Shown {
-        let placed = banner::place(theme, banner);
+    fn new(dress: &Dress, banner: &Banner<'_>, until: Option<u64>) -> Shown {
+        let placed = banner::place(&dress.theme, &*dress.letters, banner);
         let bounds = placed.bounds;
         let size = (bounds.w, bounds.h);
         let mut pixels =
@@ -70,7 +71,7 @@ impl Shown {
         let mut context = pixels.render();
         context.resize(size);
         let drawn = context.draw(|pixels| {
-            banner::draw(theme, banner, &mut Canvas::over(bounds, pixels));
+            banner::draw(&dress.theme, &*dress.letters, banner, &mut Canvas::over(bounds, pixels));
             Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
         });
         let Ok(()) = drawn;
@@ -179,7 +180,7 @@ impl Banners {
     /// Shows the notifications that wait and have room now, a critical
     /// one first and then the one that waited longest. Returns whether
     /// any came to show.
-    fn fill(&mut self, theme: &Theme, now_ns: u64) -> bool {
+    fn fill(&mut self, dress: &Dress, now_ns: u64) -> bool {
         let mut came = false;
         while self.shown.len() < SHOWN_MOST {
             let first = (!self.waiting.is_empty()).then_some(0);
@@ -187,16 +188,18 @@ impl Banners {
             let Some(notice) = next.map(|next| &self.waiting[next]) else { break };
             let body = [Run::Words(notice.body.as_str())];
             let banner = banner_of(notice, &body);
-            if !self.fits(theme, banner::place(theme, &banner).size.1) {
+            if !self
+                .fits(&dress.theme, banner::place(&dress.theme, &*dress.letters, &banner).size.1)
+            {
                 break;
             }
-            let shown = Shown::new(theme, &banner, self.until(notice, now_ns));
+            let shown = Shown::new(dress, &banner, self.until(notice, now_ns));
             self.shown.insert(0, shown);
             self.waiting.remove(next.unwrap_or_default());
             came = true;
         }
         if came {
-            self.stack(theme);
+            self.stack(&dress.theme);
         }
         came
     }
@@ -206,7 +209,7 @@ impl Banners {
     /// changed.
     pub fn notified(
         &mut self,
-        theme: &Theme,
+        dress: &Dress,
         notice: Notice,
         now_ns: u64,
         screen: Rectangle<i32, Logical>,
@@ -222,7 +225,7 @@ impl Banners {
             self.waiting.remove(plain.unwrap_or_default());
         }
         self.waiting.push_back(notice);
-        self.fill(theme, now_ns)
+        self.fill(dress, now_ns)
     }
 
     /// `asked` is asked for at the console's prompt, or nothing is any
@@ -230,7 +233,7 @@ impl Banners {
     /// is `screen`. Returns whether what shows changed.
     pub fn asks(
         &mut self,
-        theme: &Theme,
+        dress: &Dress,
         asked: Option<Asked>,
         now_ns: u64,
         screen: Rectangle<i32, Logical>,
@@ -246,43 +249,43 @@ impl Banners {
                 Asked::Password => &banner::PASSWORD,
                 Asked::Question => &banner::QUESTION,
             };
-            (asked, Shown::new(theme, notice, None))
+            (asked, Shown::new(dress, notice, None))
         });
-        self.stack(theme);
-        self.fill(theme, now_ns);
+        self.stack(&dress.theme);
+        self.fill(dress, now_ns);
         true
     }
 
     /// Takes away the notifications whose time is over at `now_ns`,
     /// and shows those that waited for their room. Returns whether what
     /// shows changed.
-    pub fn passed(&mut self, theme: &Theme, now_ns: u64) -> bool {
+    pub fn passed(&mut self, dress: &Dress, now_ns: u64) -> bool {
         let before = self.shown.len();
         self.shown.retain(|shown| shown.until.is_none_or(|until| until > now_ns));
         let went = self.shown.len() != before;
         if went {
-            self.stack(theme);
+            self.stack(&dress.theme);
         }
-        self.fill(theme, now_ns) || went
+        self.fill(dress, now_ns) || went
     }
 
     /// A button was pressed at the place `at` of the desktop, at
     /// `now_ns`. Returns whether the press was on a banner, which is
     /// then nothing else's: a notification is dismissed by it.
-    pub fn pressed(&mut self, theme: &Theme, at: Point<f64, Logical>, now_ns: u64) -> bool {
+    pub fn pressed(&mut self, dress: &Dress, at: Point<f64, Logical>, now_ns: u64) -> bool {
         if self.ask.as_ref().is_some_and(|(_, notice)| notice.holds(at)) {
             return true;
         }
         let Some(on) = self.shown.iter().position(|shown| shown.holds(at)) else { return false };
         self.shown.remove(on);
-        self.stack(theme);
-        self.fill(theme, now_ns);
+        self.stack(&dress.theme);
+        self.fill(dress, now_ns);
         true
     }
 
     /// Has the banners be as `set`, the person's settings, say, from
     /// `now_ns` on. Returns whether what shows changed.
-    pub fn set(&mut self, theme: &Theme, set: Notifications, now_ns: u64) -> bool {
+    pub fn set(&mut self, dress: &Dress, set: Notifications, now_ns: u64) -> bool {
         if set == self.set {
             return false;
         }
@@ -291,8 +294,8 @@ impl Banners {
             self.shown.retain(|shown| shown.kind == Kind::Critical);
             self.waiting.retain(|notice| notice.critical);
         }
-        self.stack(theme);
-        self.fill(theme, now_ns);
+        self.stack(&dress.theme);
+        self.fill(dress, now_ns);
         true
     }
 
@@ -324,18 +327,18 @@ mod tests {
 
     #[test]
     fn no_more_wait_than_the_most_and_a_critical_one_is_the_last_to_be_dropped() {
-        let theme = Theme::basic();
+        let dress = Dress::default();
         let mut banners = Banners::default();
         // Four show, and the others wait in the order they came.
         for at in 0..SHOWN_MOST + WAITING_MOST {
-            banners.notified(&theme, notice(&format!("{at}"), at == SHOWN_MOST), 0, screen());
+            banners.notified(&dress, notice(&format!("{at}"), at == SHOWN_MOST), 0, screen());
         }
         assert_eq!((banners.shown.len(), banners.waiting.len()), (SHOWN_MOST, WAITING_MOST));
         assert_eq!(banners.waiting[0].title, "4");
         assert!(banners.waiting[0].critical);
         // One more: the plain one that waited longest gives way, not
         // the critical one before it.
-        banners.notified(&theme, notice("late", false), 0, screen());
+        banners.notified(&dress, notice("late", false), 0, screen());
         assert_eq!(banners.waiting.len(), WAITING_MOST);
         let titles: Vec<&str> =
             banners.waiting.iter().map(|notice| notice.title.as_str()).collect();
@@ -344,7 +347,7 @@ mod tests {
         // longest gives way.
         let mut banners = Banners::default();
         for at in 0..=(SHOWN_MOST + WAITING_MOST) {
-            banners.notified(&theme, notice(&format!("{at}"), true), 0, screen());
+            banners.notified(&dress, notice(&format!("{at}"), true), 0, screen());
         }
         assert_eq!(banners.waiting.len(), WAITING_MOST);
         assert_eq!(banners.waiting[0].title, "5");
@@ -352,9 +355,9 @@ mod tests {
 
     #[test]
     fn a_banner_s_pixels_reach_one_past_its_box_and_down_to_its_shadow() {
-        let theme = Theme::basic();
+        let dress = Dress::default();
         let mut banners = Banners::default();
-        banners.notified(&theme, notice("One", false), 0, screen());
+        banners.notified(&dress, notice("One", false), 0, screen());
         let overs: Vec<Over<'_>> = banners.overs().collect();
         assert_eq!(overs.len(), 1);
         // The box is 14 from the top and the right, and 372 wide.

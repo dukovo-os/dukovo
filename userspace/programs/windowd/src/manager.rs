@@ -367,7 +367,7 @@ impl Manager {
                 // chooses the line it is on, which the release does.
                 if !panel.holds(at) {
                     self.let_go(shell);
-                } else if panel.choose(shell.windows.theme(), panel.row_at(at)) {
+                } else if panel.choose(shell.windows.dress(), panel.row_at(at)) {
                     shell.changed.windows = true;
                 }
                 return;
@@ -500,7 +500,7 @@ impl Manager {
                 // The pointer chooses the line it comes to, and leaves
                 // the keys' choice when it is on none.
                 let row = panel.row_at(at);
-                if row.is_some() && panel.choose(shell.windows.theme(), row) {
+                if row.is_some() && panel.choose(shell.windows.dress(), row) {
                     shell.changed.windows = true;
                 }
             }
@@ -511,7 +511,7 @@ impl Manager {
     /// A key that is no modifier, of Linux code `code`, went down while
     /// windowd has the keys, with Ctrl or Shift held or not.
     pub fn key(&mut self, shell: &mut Shell, code: u16, ctrl: bool, shift: bool) {
-        let theme = *shell.windows.theme();
+        let dress = shell.windows.dress().clone();
         let offers = self.offers();
         match &mut self.hold {
             Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
@@ -522,7 +522,7 @@ impl Manager {
                     _ => None,
                 };
                 if let Some(back) = back {
-                    panel.step(&theme, back);
+                    panel.step(&dress, back);
                     shell.changed.windows = true;
                     return;
                 }
@@ -577,13 +577,13 @@ impl Manager {
 
     /// A key of windowd's asked `ask`, with the pointer at `at`.
     pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
-        let theme = *shell.windows.theme();
+        let dress = shell.windows.dress().clone();
         if self.offers() {
             self.let_go(shell);
         }
         match (ask, &mut self.hold) {
             (Ask::Next | Ask::Previous, Hold::List { panel, .. }) => {
-                panel.step(&theme, ask == Ask::Previous);
+                panel.step(&dress, ask == Ask::Previous);
                 shell.changed.windows = true;
             }
             (Ask::Next | Ask::Previous, Hold::None) => {
@@ -663,9 +663,10 @@ impl Manager {
         let Some((zone, area, others)) = shell.windows.offered(window) else { return };
         let listed: Vec<Window> = others.iter().map(|framed| framed.window.clone()).collect();
         let rows: Vec<Row> = others.iter().map(|framed| row_of(framed)).collect();
-        let theme = shell.windows.theme();
-        let width = theme.panel.list_width.min(area.size.w - 2 * theme.panel.padding);
-        let panel = Panel::in_the_middle(theme, width, rows, Some(0), area);
+        let dress = shell.windows.dress();
+        let sizes = &dress.theme.panel;
+        let width = sizes.list_width.min(area.size.w - 2 * sizes.padding);
+        let panel = Panel::in_the_middle(dress, width, rows, Some(0), area);
         let at = area.loc.to_f64() + area.size.to_f64().downscale(2.0).to_point();
         self.hold = Hold::Offer { panel, listed, zone, at };
         shell.changed.windows = true;
@@ -706,9 +707,9 @@ impl Manager {
                 }
             });
         }
-        let theme = shell.windows.theme();
+        let dress = shell.windows.dress();
         let screen = shell.windows.screen_at(at.to_f64());
-        let panel = Panel::new(theme, theme.panel.menu_width, rows, None, at, screen);
+        let panel = Panel::new(dress, dress.theme.panel.menu_width, rows, None, at, screen);
         self.hold = Hold::Menu { window, panel, items };
         shell.changed.windows = true;
     }
@@ -729,10 +730,10 @@ impl Manager {
             Some(false) => 1.min(listed.len() - 1),
             None => 0,
         };
-        let theme = shell.windows.theme();
+        let dress = shell.windows.dress();
         let screen = shell.windows.screen_at(at);
-        let width = theme.panel.list_width;
-        let panel = Panel::in_the_middle(theme, width, rows, Some(chosen), screen);
+        let width = dress.theme.panel.list_width;
+        let panel = Panel::in_the_middle(dress, width, rows, Some(chosen), screen);
         self.hold = Hold::List { panel, listed, held: back.is_some() };
         shell.changed.windows = true;
     }

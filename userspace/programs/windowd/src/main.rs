@@ -34,6 +34,7 @@ mod devices;
 mod keeper;
 mod keys;
 mod link;
+mod look;
 mod manager;
 mod notices;
 mod panel;
@@ -70,6 +71,7 @@ use borrowed::Borrowed;
 use desktop::Desktop;
 use devices::Devices;
 use link::Card;
+use look::Dress;
 use notices::Notices;
 use session::{AGAIN, END, Ended, RELOAD, Session};
 use socket::Listening;
@@ -225,6 +227,7 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
     let card = Card::new(lent).map_err(|err| format!("the display layer: {err}"))?;
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
+    desktop.dress_in(Dress::installed());
     if let Some(file) = places::personal() {
         desktop.keep_places(file, again.then(time::monotonic_ns));
     }

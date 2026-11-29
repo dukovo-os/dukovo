@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 use display_pattern::pattern;
 use display_pattern::said::{self, BannerSaid, FrameButton, Rect, Said};
 use window_frame::banner::{self, Banner, Kind, Run};
+use window_frame::letters::{Fixed, Fonts, Letters};
+use window_frame::theme::Source;
 use window_frame::{Bar, Button, Canvas, Layout, Look, Shape, Theme};
 
 use super::{Case, QEMU_EXIT_RESET, Qmp, Vm, boot_report, screen_shows, viewer};
@@ -208,6 +210,8 @@ pub(super) struct Watch {
     /// Where the corner of the box of the banner the program last said
     /// is on its screen.
     banner: Option<(u32, u32)>,
+    /// What the words of the desktop's own things are written in.
+    letters: Box<dyn Letters>,
 }
 
 /// A window on the screen, for a test that points at its frame.
@@ -235,14 +239,23 @@ impl Default for Watch {
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
             banner: None,
+            letters: Box::new(Fixed::new()),
         }
     }
 }
 
 impl Watch {
-    /// A watch of the desktop's screens, by what `window-test` says.
-    pub(super) fn of_desktop() -> Watch {
-        Watch { start: said::WINDOW_START, ..Watch::default() }
+    /// A watch of the screens of the desktop `vm` runs, by what
+    /// `window-test` says. The desktop's words are drawn in the image's
+    /// fonts, as windowd draws them, or in the consoles' letters where
+    /// the image has not the theme's family, as windowd does then.
+    pub(super) fn of_desktop(vm: &Vm) -> Watch {
+        let named = Source::built_in().fonts();
+        let letters: Box<dyn Letters> = match Fonts::load(vm.fonts(), &named) {
+            Ok(fonts) => Box::new(fonts),
+            Err(_) => Box::new(Fixed::new()),
+        };
+        Watch { start: said::WINDOW_START, letters, ..Watch::default() }
     }
 
     /// The program's name, as its lines have it.
@@ -316,7 +329,8 @@ impl Watch {
         let layout = Layout::of(&theme, size, shape, Bar::Full, None);
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        window_frame::draw::frame(&theme, &layout, look, &mut Canvas::over(bounds, &mut drawn));
+        let canvas = &mut Canvas::over(bounds, &mut drawn);
+        window_frame::draw::frame(&theme, self.letters.as_ref(), &layout, look, canvas);
         // The corner of the frame's box on the screen.
         let corner = (rect.x as i32 - layout.surface.x, rect.y as i32 - layout.surface.y);
         self.lay_over(screen, corner, bounds, &drawn)
@@ -336,9 +350,10 @@ impl Watch {
                 Banner { kind, from, title, body: &body }
             }
         };
-        let bounds = banner::place(&theme, &shown).bounds;
+        let letters = self.letters.as_ref();
+        let bounds = banner::place(&theme, letters, &shown).bounds;
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        banner::draw(&theme, &shown, &mut Canvas::over(bounds, &mut drawn));
+        banner::draw(&theme, letters, &shown, &mut Canvas::over(bounds, &mut drawn));
         self.lay_over(screen, (at.0 as i32, at.1 as i32), bounds, &drawn)
     }
 
@@ -677,7 +692,7 @@ mod tests {
         assert_eq!(at(&notification, left - 2, top + 20), desktop);
         let body = [Run::Words("3 disks.")];
         let said = Banner { kind: Kind::Notification, from: "backup", title: "Done", body: &body };
-        let rows = banner::place(&theme, &said).size.1;
+        let rows = banner::place(&theme, &Fixed::new(), &said).size.1;
         let under = at(&notification, middle, top + rows + sizes.shadow_rows - 1);
         assert!(under != desktop && under[2] < 0x1e, "{under:?}");
         // The notice that a password is asked for is in colours of its
@@ -729,6 +744,44 @@ mod tests {
         assert!(matches!(watch.screens["virtio0/0"], Expected::Picture(4, _)));
         watch.read_to(log, log.len()).unwrap();
         assert_eq!(watch.screens["virtio0/0"], Expected::Dark);
+    }
+
+    /// The host draws the desktop's words as windowd does only with
+    /// the same versions of what finds, shapes and draws the glyphs:
+    /// the tool's lock file and the programs' pin the same ones.
+    #[test]
+    fn the_host_and_the_desktop_draw_words_with_the_same_crates() {
+        let versions = |lock: &str, name: &str| -> Vec<String> {
+            let named = format!("name = \"{name}\"\nversion = \"");
+            let found = lock.match_indices(&named).map(|(at, _)| {
+                let rest = &lock[at + named.len()..];
+                rest[..rest.find('"').unwrap()].to_string()
+            });
+            found.collect()
+        };
+        let host = include_str!("../../../../Cargo.lock");
+        let desktop = include_str!("../../../../userspace/programs/Cargo.lock");
+        for name in [
+            "cosmic-text",
+            "fontdb",
+            "ttf-parser",
+            "harfrust",
+            "swash",
+            "zeno",
+            "skrifa",
+            "read-fonts",
+            "font-types",
+            "core_maths",
+            "libm",
+            "unicode-bidi",
+            "unicode-linebreak",
+            "unicode-script",
+            "unicode-segmentation",
+        ] {
+            let pinned = versions(host, name);
+            assert!(!pinned.is_empty(), "{name} is not in the tool's lock file");
+            assert_eq!(pinned, versions(desktop, name), "{name}");
+        }
     }
 
     #[test]

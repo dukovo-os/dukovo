@@ -95,16 +95,16 @@ impl Windows {
     ) -> Point<f64, Logical> {
         let place = known.place;
         let (name, area) = self.screen_for(place, pointer);
-        let room = inside(&self.theme, Shape::Normal, bar, area.size);
+        let room = inside(&self.dress.theme, Shape::Normal, bar, area.size);
         let size = match place.fills {
-            Fills::All => Some(inside(&self.theme, Shape::Maximized, bar, area.size)),
+            Fills::All => Some(inside(&self.dress.theme, Shape::Maximized, bar, area.size)),
             Fills::Zone(zone) => {
                 let desk = self.desk_for(Some(known), &name);
                 let fills = self.splits_of(&name, desk).area(area, zone);
-                Some(inside(&self.theme, Shape::Normal, bar, fills.size))
+                Some(inside(&self.dress.theme, Shape::Normal, bar, fills.size))
             }
             Fills::Nothing | Fills::Screen => place.frame.map(|frame| {
-                let own = inside(&self.theme, Shape::Normal, bar, Size::from(frame));
+                let own = inside(&self.dress.theme, Shape::Normal, bar, Size::from(frame));
                 Size::from((own.w.min(room.w), own.h.min(room.h)))
             }),
         };

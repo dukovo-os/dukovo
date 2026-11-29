@@ -10,7 +10,8 @@
 //! draws it. What a line does when it is chosen is windowd's to know.
 
 use crate::canvas::{Canvas, Rect, all_round};
-use crate::draw::{font_of, icon, middle, tick, words};
+use crate::draw::{icon, tick};
+use crate::letters::{Letters, middle, words};
 use crate::theme::Theme;
 
 /// What stands at the left of a line.
@@ -88,9 +89,11 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
 
 /// Draws the panel of `entries`, `width` wide, with the entry `chosen`
 /// shown as the one the pointer or the keys are on, where it lies in
-/// `canvas`. What the canvas held is gone.
+/// `canvas`, its words written in `letters`. What the canvas held is
+/// gone.
 pub fn draw(
     theme: &Theme,
+    letters: &dyn Letters,
     width: i32,
     entries: &[Entry<'_>],
     chosen: Option<usize>,
@@ -104,7 +107,7 @@ pub fn draw(
     canvas.round(around.grown(-1), all_round(panel.radius - 1), |y| {
         panel.fill.at(y - 1, around.h - 2)
     });
-    let font = font_of(theme);
+    let face = theme.text.menu_face();
     for (index, (entry, rect)) in entries.iter().zip(&placed.entries).enumerate() {
         let Entry::Line { words: said, key, mark, off } = entry else {
             let line = Rect::new(
@@ -120,10 +123,10 @@ pub fn draw(
             canvas.round(*rect, all_round(panel.row_radius), |_| panel.chosen_line);
             canvas.round(rect.grown(-1), all_round(panel.row_radius - 1), |_| panel.chosen);
         }
-        let colour = match (*off, chosen == Some(index)) {
-            (true, _) => panel.words_off,
-            (false, true) => panel.chosen_words,
-            (false, false) => panel.words,
+        let (colour, key_colour) = match (*off, chosen == Some(index)) {
+            (true, _) => (panel.words_off, panel.key),
+            (false, true) => (panel.chosen_words, panel.chosen_key),
+            (false, false) => (panel.words, panel.key),
         };
         let room = Rect::new(rect.x, rect.y, panel.indent, rect.h);
         match mark {
@@ -134,14 +137,13 @@ pub fn draw(
                 icon(canvas, theme, (room.x + (room.w - side) / 2, room.y + (room.h - side) / 2));
             }
         }
-        let Some(font) = &font else { continue };
-        let row = middle(font, rect.y, rect.h);
-        let key_width = key.chars().count() as i32 * font.width as i32;
+        let row = middle(letters, face, rect.y, rect.h);
+        let key_width = letters.width(face, key);
         let key_from = rect.right() - panel.margin - key_width;
-        words(canvas, font, (key_from, row), key_width, key, panel.key, None);
+        letters.write(canvas, (key_from, row), face, key, key_colour);
         let from = rect.x + panel.indent;
         let room = key_from - if key.is_empty() { 0 } else { panel.margin } - from;
-        words(canvas, font, (from, row), room, said, colour, None);
+        words(canvas, letters, (from, row), room, face, said, colour, None);
     }
 }
 
@@ -164,7 +166,8 @@ mod tests {
         let placed = place(&theme, 330, &MENU);
         let rect = Rect::new(0, 0, placed.size.0, placed.size.1);
         let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
-        draw(&theme, 330, &MENU, chosen, &mut Canvas::over(rect, &mut pixels));
+        let letters = &crate::letters::Fixed::new();
+        draw(&theme, letters, 330, &MENU, chosen, &mut Canvas::over(rect, &mut pixels));
         (rect, pixels)
     }
 

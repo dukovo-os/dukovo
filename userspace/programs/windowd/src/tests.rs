@@ -35,6 +35,7 @@ use input::abi::{
     KEY_RIGHTALT, KEY_RIGHTCTRL,
 };
 use sysapi::poll::{PollFd, poll};
+use window_frame::letters::Fixed;
 use window_frame::panel::Entry;
 use window_frame::{Bar, Canvas, Layout, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard};
@@ -254,12 +255,8 @@ impl World {
     fn shows_frame(&mut self, layout: &Layout, corner: (i32, i32), look: &Look<'_>) {
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        window_frame::draw::frame(
-            &Theme::basic(),
-            layout,
-            look,
-            &mut Canvas::over(bounds, &mut drawn),
-        );
+        let canvas = &mut Canvas::over(bounds, &mut drawn);
+        window_frame::draw::frame(&Theme::basic(), &Fixed::new(), layout, look, canvas);
         let own = [layout.content, layout.region.unwrap_or_default()];
         self.shows_drawn((bounds, &drawn), corner, &own, true);
     }
@@ -314,13 +311,8 @@ impl World {
         let (width, height) = window_frame::panel::place(&theme, width, entries).size;
         let all = Rect::new(0, 0, width, height);
         let mut drawn = vec![0; Canvas::bytes_of(&all)];
-        window_frame::panel::draw(
-            &theme,
-            width,
-            entries,
-            chosen,
-            &mut Canvas::over(all, &mut drawn),
-        );
+        let canvas = &mut Canvas::over(all, &mut drawn);
+        window_frame::panel::draw(&theme, &Fixed::new(), width, entries, chosen, canvas);
         self.shows_drawn((all, &drawn), corner, &[], false);
     }
 

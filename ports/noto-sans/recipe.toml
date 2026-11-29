@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Noto Sans (ADR 0873): the typeface the desktop's own words are set in,
+# the titles of windows, menus, lists, notifications and tips, in
+# /system/resources/fonts/noto-sans. Four faces are taken: regular,
+# italic, semibold and bold, each with the typeface's Latin, Greek and
+# Cyrillic letters. They are the hinted TrueType files: their
+# instructions set the letters' strokes on whole rows of pixels, which
+# keeps small words sharp on a screen of ordinary density.
+#
+# Only the font files reach the image, as the Noto project publishes
+# them; nothing is built. The fonts are under the SIL Open Font License
+# 1.1 (fonts/LICENSE, which names the copyright holders). The license
+# lets them be bundled and redistributed with software, and asks that a
+# changed font not keep the name; these are not changed.
+name = "noto-sans"
+version = "2.015"
+summary = "Noto Sans, the typeface the desktop's words are set in"
+license = "OFL-1.1"
+homepage = "https://notofonts.github.io/"
+image = ["system/resources/fonts/noto-sans/"]
+notices = ["fonts/LICENSE"]
+data_only = "only the published font files are taken; none of the project's build scripts run"
+
+# The Noto project publishes the built fonts of every script in one
+# repository, which has no tags: the commit is the one whose Noto Sans
+# is version 2.015. Only the directory of hinted TrueType files is
+# fetched.
+[source]
+git = "https://github.com/notofonts/notofonts.github.io.git"
+commit = "e785e59e4275d8f69cdb745a2c45a1d02fd50414"
+paths = ["fonts/NotoSans/hinted/ttf"]

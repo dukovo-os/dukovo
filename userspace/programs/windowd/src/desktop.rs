@@ -39,6 +39,7 @@ use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::keys::{self, Ask, Chord};
 use crate::link::Link;
+use crate::look::Dress;
 use crate::manager::Manager;
 use crate::notices::Notice;
 use crate::places::Places;
@@ -205,11 +206,17 @@ where
             self.screens_set = settings.screens.clone();
             self.arrange()?;
         }
-        let theme = *self.shell.windows.theme();
+        let dress = self.shell.windows.dress().clone();
         self.shell.changed.windows |=
-            self.banners.set(&theme, settings.notifications, monotonic_ns());
+            self.banners.set(&dress, settings.notifications, monotonic_ns());
         self.settle();
         Ok(())
+    }
+
+    /// Has the desktop's own things drawn with `dress` from now on.
+    pub fn dress_in(&mut self, dress: Dress) {
+        self.shell.windows.dress_in(dress);
+        self.shell.changed.windows = true;
     }
 
     /// Keeps where the windows their programs name are in `file`, and
@@ -267,8 +274,8 @@ where
     /// The notification `notice` came at `now_ns`: it shows as a
     /// banner, or waits its turn (ADR 0845).
     pub fn notified(&mut self, now_ns: u64, notice: Notice) {
-        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
-        if self.banners.notified(&theme, notice, now_ns, screen) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.notified(&dress, notice, now_ns, screen) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -278,8 +285,8 @@ where
     /// prompt, or that nothing is any more: the notice of it shows for
     /// as long as something is (ADR 0846).
     pub fn asks(&mut self, now_ns: u64, asked: Option<Asked>) {
-        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
-        if self.banners.asks(&theme, asked, now_ns, screen) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.asks(&dress, asked, now_ns, screen) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -584,8 +591,8 @@ where
             let was = self.on_banner.iter().position(|other| *other == code);
             return was.map(|was| self.on_banner.swap_remove(was)).is_some();
         }
-        let theme = *self.shell.windows.theme();
-        if !self.held.is_empty() || !self.banners.pressed(&theme, at, time_ns) {
+        let dress = self.shell.windows.dress().clone();
+        if !self.held.is_empty() || !self.banners.pressed(&dress, at, time_ns) {
             return false;
         }
         self.on_banner.push(code);
@@ -793,8 +800,8 @@ where
         if self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
-        let theme = *self.shell.windows.theme();
-        if self.banners.passed(&theme, now_ns) {
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
             self.settle();
         }

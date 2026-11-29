@@ -20,6 +20,8 @@
 //! - [`canvas`] is the pixels a frame is drawn in, and what is drawn:
 //!   boxes with round corners, fills that change from row to row,
 //!   strokes and text.
+//! - [`letters`] writes the words: in the desktop's fonts, or in the
+//!   consoles' letters where those are not installed.
 //! - [`draw`] is the frame itself.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
 //!   and its list.
@@ -38,6 +40,7 @@ pub mod canvas;
 pub mod colour;
 pub mod draw;
 pub mod layout;
+pub mod letters;
 pub mod panel;
 pub mod picker;
 pub mod theme;

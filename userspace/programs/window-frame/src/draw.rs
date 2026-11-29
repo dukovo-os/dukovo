@@ -19,10 +19,9 @@
 //! mark it ([`crate::theme::Elevated`]), with a shield in the icon's
 //! place and the word that says what it is before the title.
 
-use radix_fbcon::Font;
-
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
+use crate::letters::{Letters, middle, words};
 use crate::theme::{Glass, Theme, Tone};
 
 /// What a frame shows beside its sizes.
@@ -39,9 +38,6 @@ pub struct Look<'a> {
     /// The button that is pressed.
     pub pressed: Option<Button>,
 }
-
-/// What stands for the end of words that were cut.
-const CUT: &str = "...";
 
 /// The side of the box the buttons' marks are given in.
 const MARK_BOX: f32 = 10.0;
@@ -94,15 +90,6 @@ const SHIELD_STROKES: (f32, f32) = (1.0, 1.5);
 
 /// The word that marks an elevated window.
 pub const ADMINISTRATOR: &str = "Administrator";
-
-/// The consoles' font the frame's words are written in where the
-/// desktop has no font of its own.
-const FIXED: &str = "8x16";
-
-/// The consoles' font, if they have it.
-pub(crate) fn font_of(_theme: &Theme) -> Option<Font<'static>> {
-    radix_fbcon::builtin_font(FIXED)
-}
 
 /// Draws the strokes `strokes` of a mark in the box `side` wide and
 /// high whose top left corner is `at`.
@@ -164,15 +151,15 @@ fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) 
 fn elevated_word(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
-    font: &Font<'_>,
+    letters: &dyn Letters,
     room: Rect,
     active: bool,
 ) -> Rect {
     let marks = &theme.elevated;
     let (aside, above) = marks.word_room;
-    let letters = ADMINISTRATOR.chars().count() as i32;
-    let width = letters * font.width as i32 + 2 * (aside + 1);
-    let height = font.height as i32 + 2 * (above + 1);
+    let face = theme.text.word_face();
+    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + 1);
+    let height = letters.rows(face) + 2 * (above + 1);
     if width > room.w {
         return room;
     }
@@ -182,43 +169,9 @@ fn elevated_word(
     canvas.round(around, all_round(radius), |_| marks.word_line[which]);
     canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| marks.word_fill);
     let at = (around.x + aside + 1, around.y + above + 1);
-    canvas.text(font, at, ADMINISTRATOR, marks.word_colour[which]);
+    letters.write(canvas, at, face, ADMINISTRATOR, marks.word_colour[which]);
     let taken = width + theme.title_gap;
     Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
-}
-
-/// Writes `words` from `at`, in no more than `room` columns: words that
-/// are wider end in "...". `under` is the colour of a copy one row
-/// lower, which sets the words off.
-pub(crate) fn words(
-    canvas: &mut Canvas<'_>,
-    font: &Font<'_>,
-    at: (i32, i32),
-    room: i32,
-    words: &str,
-    colour: Colour,
-    under: Option<Colour>,
-) {
-    let fits = (room.max(0) as usize) / font.width.max(1);
-    let cut: String;
-    let shown = if words.chars().count() <= fits {
-        words
-    } else if fits > CUT.len() {
-        cut = words.chars().take(fits - CUT.len()).chain(CUT.chars()).collect();
-        &cut
-    } else {
-        return;
-    };
-    if let Some(under) = under {
-        canvas.text(font, (at.0, at.1 + 1), shown, under);
-    }
-    canvas.text(font, at, shown, colour);
-}
-
-/// The row at which words of `font` are written to stand in the middle
-/// of the rows from `top` for `rows`.
-pub(crate) fn middle(font: &Font<'_>, top: i32, rows: i32) -> i32 {
-    top + (rows - font.height as i32) / 2
 }
 
 /// Draws the button `button` of `layout`.
@@ -289,8 +242,15 @@ fn button(
 
 /// Draws the frame of `layout` as `look` has it, where it lies in
 /// `canvas`. What the canvas held is gone. A full-screen window has no
-/// frame: nothing is drawn.
-pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
+/// frame: nothing is drawn. The title and the word that marks an
+/// elevated window are written in `letters`.
+pub fn frame(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    canvas: &mut Canvas<'_>,
+) {
     canvas.clear();
     let tone = theme.tone(look.active, look.elevated);
     let around = layout.frame;
@@ -324,17 +284,16 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
     } else {
         icon(canvas, theme, icon_at);
     }
-    if layout.bar == Bar::Full
-        && let Some(font) = font_of(theme)
-    {
+    if layout.bar == Bar::Full {
         let room = if look.elevated {
-            elevated_word(canvas, theme, &font, layout.title, look.active)
+            elevated_word(canvas, theme, letters, layout.title, look.active)
         } else {
             layout.title
         };
-        let at = (room.x, middle(&font, room.y, room.h));
+        let face = theme.text.title_face();
+        let at = (room.x, middle(letters, face, room.y, room.h));
         let under = (tone.title_shadow.cover > 0).then_some(tone.title_shadow);
-        words(canvas, &font, at, room.w, look.title, tone.title, under);
+        words(canvas, letters, at, room.w, face, look.title, tone.title, under);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
@@ -368,11 +327,13 @@ pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mu
 pub(crate) mod tests {
     use super::*;
     use crate::canvas::PIXEL;
+    use crate::letters::Fixed;
 
     /// What a frame of `layout` and `look` is on a canvas of `rect`.
     pub(crate) fn drawn(layout: &Layout, look: &Look<'_>, rect: Rect) -> Vec<u8> {
         let mut pixels = vec![0xaa; Canvas::bytes_of(&rect)];
-        frame(&Theme::basic(), layout, look, &mut Canvas::over(rect, &mut pixels));
+        let letters = &Fixed::new();
+        frame(&Theme::basic(), letters, layout, look, &mut Canvas::over(rect, &mut pixels));
         pixels
     }
 
@@ -736,8 +697,7 @@ pub(crate) mod tests {
         assert_eq!(at(icon.x, icon.y + icon.h - 1), [fill.red, fill.green, fill.blue, 255]);
         // The word in its box: the box's line, its dark fill, and the
         // letters in their pale amber, on the title's rows.
-        let font = font_of(&theme).unwrap();
-        let width = 13 * font.width as i32 + 16;
+        let width = 13 * 8 + 16;
         let around = Rect::new(layout.title.x, (layout.title.h - 22) / 2, width, 22);
         assert_eq!(at(around.x + 10, around.y), rgb(0xd9_a441));
         assert_eq!(at(around.x, around.y + 10), rgb(0xd9_a441));
@@ -781,10 +741,5 @@ pub(crate) mod tests {
         let white = rgb(0xff_ffff);
         let first = in_title.clone().find(|&(x, y)| at(x, y) == white).unwrap();
         assert!(first.0 < title.x + 8);
-    }
-
-    #[test]
-    fn the_basic_look_has_its_font() {
-        assert!(font_of(&Theme::basic()).is_some());
     }
 }

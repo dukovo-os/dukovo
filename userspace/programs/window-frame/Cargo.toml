@@ -13,12 +13,17 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The consoles' Spleen fonts, which a title is drawn in until the
-# desktop has fonts of its own (docs/deferred.md).
+# Finds the font each piece of text is in and shapes it; swash draws
+# the glyphs (ADR 0873).
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
+# The consoles' Spleen fonts, which words are drawn in where the
+# desktop's own fonts are not installed.
 radix-fbcon = { path = "../../../kernel/lib/fbcon" }
 # A theme file's keys and the file itself.
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# The scripts cosmic-text asks the fonts after the theme's for.
+unicode-script = "0.5.8"
 
 [lints]
 workspace = true

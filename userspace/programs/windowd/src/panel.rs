@@ -18,6 +18,8 @@ use smithay::utils::{Logical, Point, Rectangle, Transform};
 use window_frame::panel::{self, Entry, Mark, Placed};
 use window_frame::{Canvas, Rect, Theme};
 
+use crate::look::Dress;
+
 /// One row of a panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
@@ -69,7 +71,7 @@ impl Panel {
     /// its top left corner as near to `at` as leaves it whole on
     /// `screen`.
     pub fn new(
-        theme: &Theme,
+        dress: &Dress,
         width: i32,
         rows: Vec<Row>,
         chosen: Option<usize>,
@@ -82,8 +84,8 @@ impl Panel {
         let room = screen.size.h;
         let mut panel = Panel { at, width, room, rows, first: 0, placed, chosen: None, pixels };
         panel.chosen = chosen.filter(|chosen| panel.can_choose(*chosen));
-        panel.show_from(theme, 0);
-        panel.draw(theme);
+        panel.show_from(&dress.theme, 0);
+        panel.draw(dress);
         let size = panel.area().size;
         let within =
             |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
@@ -96,13 +98,13 @@ impl Panel {
 
     /// A panel in the middle of `screen`.
     pub fn in_the_middle(
-        theme: &Theme,
+        dress: &Dress,
         width: i32,
         rows: Vec<Row>,
         chosen: Option<usize>,
         screen: Rectangle<i32, Logical>,
     ) -> Panel {
-        let mut panel = Panel::new(theme, width, rows, chosen, screen.loc, screen);
+        let mut panel = Panel::new(dress, width, rows, chosen, screen.loc, screen);
         panel.at = screen.loc + (screen.size - panel.area().size).downscale(2).to_point();
         panel
     }
@@ -128,7 +130,7 @@ impl Panel {
         }
     }
 
-    fn draw(&mut self, theme: &Theme) {
+    fn draw(&mut self, dress: &Dress) {
         let shown = self.first..self.first + self.placed.entries.len();
         let chosen = self.chosen.filter(|chosen| shown.contains(chosen)).map(|at| at - self.first);
         let entries: Vec<Entry<'_>> = self.rows[shown].iter().map(Row::entry).collect();
@@ -137,7 +139,14 @@ impl Panel {
         let mut context = self.pixels.render();
         context.resize(size);
         let drawn = context.draw(|pixels| {
-            panel::draw(theme, width, &entries, chosen, &mut Canvas::over(all, pixels));
+            panel::draw(
+                &dress.theme,
+                &*dress.letters,
+                width,
+                &entries,
+                chosen,
+                &mut Canvas::over(all, pixels),
+            );
             Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
         });
         let Ok(()) = drawn;
@@ -176,26 +185,26 @@ impl Panel {
 
     /// Chooses `row`, or none, and shows it if it did not. Returns
     /// whether that is another than before.
-    pub fn choose(&mut self, theme: &Theme, row: Option<usize>) -> bool {
+    pub fn choose(&mut self, dress: &Dress, row: Option<usize>) -> bool {
         let row = row.filter(|row| self.can_choose(*row));
         if row == self.chosen {
             return false;
         }
         self.chosen = row;
-        self.show_from(theme, self.first.min(row.unwrap_or(self.first)));
-        self.draw(theme);
+        self.show_from(&dress.theme, self.first.min(row.unwrap_or(self.first)));
+        self.draw(dress);
         true
     }
 
     /// Chooses the next row that can be chosen after the one that is,
     /// or before it for `back`, going round at the ends.
-    pub fn step(&mut self, theme: &Theme, back: bool) {
+    pub fn step(&mut self, dress: &Dress, back: bool) {
         let count = self.rows.len();
         let from = self.chosen.unwrap_or(if back { 0 } else { count.saturating_sub(1) });
         let next = (1..=count)
             .map(|by| if back { (from + count - by % count) % count } else { (from + by) % count })
             .find(|row| self.can_choose(*row));
-        self.choose(theme, next);
+        self.choose(dress, next);
     }
 }
 
@@ -215,13 +224,13 @@ mod tests {
 
     #[test]
     fn a_panel_stays_whole_on_its_screen() {
-        let theme = Theme::basic();
-        let panel = Panel::new(&theme, 330, rows(), None, (1000, 760).into(), screen());
+        let dress = Dress::default();
+        let panel = Panel::new(&dress, 330, rows(), None, (1000, 760).into(), screen());
         let area = panel.area();
         assert_eq!(area.loc + area.size.to_point(), Point::from((1024, 768)));
-        let panel = Panel::new(&theme, 330, rows(), None, (-5, 20).into(), screen());
+        let panel = Panel::new(&dress, 330, rows(), None, (-5, 20).into(), screen());
         assert_eq!(panel.area().loc, Point::from((0, 20)));
-        let panel = Panel::in_the_middle(&theme, 330, rows(), None, screen());
+        let panel = Panel::in_the_middle(&dress, 330, rows(), None, screen());
         let area = panel.area();
         assert_eq!(area.loc.x, (1024 - 330) / 2);
         assert_eq!(area.loc.y, (768 - area.size.h) / 2);
@@ -229,40 +238,40 @@ mod tests {
 
     #[test]
     fn only_a_line_that_is_on_is_chosen() {
-        let theme = Theme::basic();
-        let mut panel = Panel::new(&theme, 330, rows(), Some(0), (100, 100).into(), screen());
+        let dress = Dress::default();
+        let mut panel = Panel::new(&dress, 330, rows(), Some(0), (100, 100).into(), screen());
         assert_eq!(panel.chosen(), None);
         assert_eq!(panel.row_at((120.0, 110.0).into()), None);
         assert_eq!(panel.row_at((120.0, 140.0).into()), Some(1));
         assert_eq!(panel.row_at((120.0, 170.0).into()), None);
         assert_eq!(panel.row_at((120.0, 185.0).into()), Some(3));
         assert_eq!(panel.row_at((90.0, 140.0).into()), None);
-        assert!(panel.choose(&theme, Some(1)));
-        assert!(!panel.choose(&theme, Some(1)));
-        assert!(panel.choose(&theme, Some(2)));
+        assert!(panel.choose(&dress, Some(1)));
+        assert!(!panel.choose(&dress, Some(1)));
+        assert!(panel.choose(&dress, Some(2)));
         assert_eq!(panel.chosen(), None);
     }
 
     #[test]
     fn the_keys_step_over_what_cannot_be_chosen_and_go_round() {
-        let theme = Theme::basic();
-        let mut panel = Panel::new(&theme, 330, rows(), None, (100, 100).into(), screen());
-        panel.step(&theme, false);
+        let dress = Dress::default();
+        let mut panel = Panel::new(&dress, 330, rows(), None, (100, 100).into(), screen());
+        panel.step(&dress, false);
         assert_eq!(panel.chosen(), Some(1));
-        panel.step(&theme, false);
+        panel.step(&dress, false);
         assert_eq!(panel.chosen(), Some(3));
-        panel.step(&theme, false);
+        panel.step(&dress, false);
         assert_eq!(panel.chosen(), Some(1));
-        panel.step(&theme, true);
+        panel.step(&dress, true);
         assert_eq!(panel.chosen(), Some(3));
-        let mut panel = Panel::new(&theme, 330, rows(), None, (100, 100).into(), screen());
-        panel.step(&theme, true);
+        let mut panel = Panel::new(&dress, 330, rows(), None, (100, 100).into(), screen());
+        panel.step(&dress, true);
         assert_eq!(panel.chosen(), Some(3));
     }
 
     #[test]
     fn a_panel_with_more_rows_than_fit_shows_those_about_the_chosen_one() {
-        let theme = Theme::basic();
+        let dress = Dress::default();
         let line = |at: usize| Row::Line {
             words: format!("Window {at}"),
             key: "",
@@ -273,27 +282,27 @@ mod tests {
         // has room for six.
         let low = Rectangle::new((0, 0).into(), (640, 200).into());
         let rows: Vec<Row> = (0..10).map(line).collect();
-        let mut panel = Panel::in_the_middle(&theme, 480, rows.clone(), Some(1), low);
+        let mut panel = Panel::in_the_middle(&dress, 480, rows.clone(), Some(1), low);
         assert_eq!(panel.area(), Rectangle::new((80, 4).into(), (480, 192).into()));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 15.0).into()), Some(0));
         // The keys go past the last that shows, and the rows follow.
         for _ in 0..5 {
-            panel.step(&theme, false);
+            panel.step(&dress, false);
         }
         assert_eq!(panel.chosen(), Some(6));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 15.0).into()), Some(1));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 5.0 * 30.0 + 15.0).into()), Some(6));
         // And round, to the first.
         for _ in 0..4 {
-            panel.step(&theme, false);
+            panel.step(&dress, false);
         }
         assert_eq!(panel.chosen(), Some(0));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 15.0).into()), Some(0));
-        panel.step(&theme, true);
+        panel.step(&dress, true);
         assert_eq!(panel.chosen(), Some(9));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 5.0 * 30.0 + 15.0).into()), Some(9));
         // One that begins with a row far down shows it.
-        let panel = Panel::in_the_middle(&theme, 480, rows, Some(8), low);
+        let panel = Panel::in_the_middle(&dress, 480, rows, Some(8), low);
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 5.0 * 30.0 + 15.0).into()), Some(8));
         assert_eq!(panel.area().size.h, 192);
     }

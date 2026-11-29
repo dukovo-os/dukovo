@@ -15,10 +15,9 @@
 //! the words. The line outside and the shadow lie outside the box, so a
 //! banner's pixels are [`Placed::bounds`].
 
-use radix_fbcon::Font;
-
-use crate::canvas::{Canvas, Colour, Line, Rect, all_round};
-use crate::draw::{Stroke, font_of, words};
+use crate::canvas::{Canvas, Line, Rect, all_round};
+use crate::draw::Stroke;
+use crate::letters::{Face, Letters, words};
 use crate::theme::{self, Theme};
 
 /// What a banner is, which says its colours and its icon.
@@ -89,6 +88,8 @@ pub const QUESTION: Banner<'static> = Banner {
 pub struct Piece {
     /// How far right of the body's left edge it starts.
     pub x: i32,
+    /// How wide it is, with the box around the name of a key.
+    pub width: i32,
     /// What it says.
     pub words: String,
     /// Whether it names a key.
@@ -114,9 +115,6 @@ pub struct Placed {
     /// The row each line of the body is written at, and its pieces.
     pub body: Vec<(i32, Vec<Piece>)>,
 }
-
-/// What stands at the end of a body that was cut.
-const CUT: &str = "...";
 
 /// The side of the box the icons are given in.
 const ICON_BOX: f32 = 22.0;
@@ -158,23 +156,22 @@ const KEY_STROKE: f32 = 2.0;
 const RING_STROKES: usize = 24;
 
 impl Piece {
-    /// How wide the piece is in letters `letter` wide.
-    fn width(&self, theme: &theme::Banner, letter: i32) -> i32 {
-        let boxed = if self.key { 2 * theme.key_room.0 } else { 0 };
-        self.words.chars().count() as i32 * letter + boxed
-    }
-
     /// Where the piece ends.
-    fn end(&self, theme: &theme::Banner, letter: i32) -> i32 {
-        self.x + self.width(theme, letter)
+    fn end(&self) -> i32 {
+        self.x + self.width
     }
 }
 
 /// The lines a body is cut into.
 struct Lines<'a> {
     theme: &'a theme::Banner,
-    /// A letter's width, and the lines' room.
-    letter: i32,
+    letters: &'a dyn Letters,
+    /// How the body's words are set, and the names of keys in it.
+    words: Face,
+    keys: Face,
+    /// The width of the room between two words.
+    space: i32,
+    /// The lines' room.
     room: i32,
     lines: Vec<Vec<Piece>>,
     /// More was to be written than the lines hold.
@@ -182,6 +179,16 @@ struct Lines<'a> {
 }
 
 impl Lines<'_> {
+    /// A piece that says `words`, at the start of a line.
+    fn piece(&mut self, words: &str, key: bool) -> Piece {
+        let width = if key {
+            self.letters.width(self.keys, words) + 2 * self.theme.key_room.0
+        } else {
+            self.letters.width(self.words, words)
+        };
+        Piece { x: 0, width, words: words.to_owned(), key }
+    }
+
     /// Starts a line, if one more may be.
     fn start(&mut self) -> bool {
         self.cut |= self.lines.len() == self.theme.body_lines;
@@ -189,6 +196,20 @@ impl Lines<'_> {
             self.lines.push(Vec::new());
         }
         !self.cut
+    }
+
+    /// The first letters of `words` that fit a line, and the rest: at
+    /// least one letter, so that a line too narrow for any still ends.
+    fn broken<'a>(&mut self, words: &'a str) -> (&'a str, &'a str) {
+        let mut fits = words.chars().next().map_or(0, char::len_utf8);
+        for (at, letter) in words.char_indices().skip(1) {
+            let end = at + letter.len_utf8();
+            if self.letters.width(self.words, &words[..end]) > self.room {
+                break;
+            }
+            fits = end;
+        }
+        words.split_at(fits)
     }
 
     /// Writes `words` after what the last line holds if they fit there
@@ -199,13 +220,12 @@ impl Lines<'_> {
         if self.cut {
             return;
         }
-        let (theme, letter, room) = (self.theme, self.letter, self.room);
-        let mut piece = Piece { x: 0, words: words.to_owned(), key };
+        let mut piece = self.piece(words, key);
         if let Some(last) = self.lines.last().and_then(|line| line.last())
             && !fresh
         {
-            piece.x = last.end(theme, letter) + letter;
-            if piece.x + piece.width(theme, letter) <= room {
+            piece.x = last.end() + self.space;
+            if piece.end() <= self.room {
                 self.lines.last_mut().expect("a line was found").push(piece);
                 return;
             }
@@ -217,12 +237,11 @@ impl Lines<'_> {
         {
             return;
         }
-        let fits = (room / letter.max(1)).max(1) as usize;
-        while !piece.key && piece.words.chars().count() > fits {
-            let rest = piece.words.chars().skip(fits).collect();
-            piece.words = piece.words.chars().take(fits).collect();
-            self.lines.last_mut().expect("a line was started").push(piece);
-            piece = Piece { x: 0, words: rest, key: false };
+        while !piece.key && piece.width > self.room && piece.words.chars().count() > 1 {
+            let (first, rest) = self.broken(&piece.words);
+            let (first, rest) = (self.piece(first, false), self.piece(rest, false));
+            self.lines.last_mut().expect("a line was started").push(first);
+            piece = rest;
             if !self.start() {
                 return;
             }
@@ -230,36 +249,50 @@ impl Lines<'_> {
         self.lines.last_mut().expect("a line was started").push(piece);
     }
 
-    /// The lines, the last ending in [`CUT`] if more was to be written:
-    /// after the last of its pieces that leaves the room.
+    /// The lines, the last ending in the letters' cut if more was to
+    /// be written: after the last of its pieces that leaves the room.
     fn done(mut self) -> Vec<Vec<Piece>> {
-        let (theme, letter) = (self.theme, self.letter);
-        if let Some(last) = self.lines.last_mut().filter(|_| self.cut) {
-            let dots = CUT.chars().count() as i32 * letter;
-            loop {
-                let end = last.last().map_or(0, |piece| piece.end(theme, letter));
-                if end + dots <= self.room || last.is_empty() {
-                    last.push(Piece { x: end, words: CUT.to_owned(), key: false });
-                    break;
+        if !self.cut {
+            return self.lines;
+        }
+        let Some(mut last) = self.lines.pop() else { return self.lines };
+        let mut cut = self.piece(self.letters.cut(), false);
+        loop {
+            cut.x = last.last().map_or(0, Piece::end);
+            if cut.end() <= self.room || last.is_empty() {
+                last.push(cut);
+                break;
+            }
+            // A letter less of its last words, or its last key.
+            match last.pop() {
+                Some(piece) if !piece.key && piece.words.chars().count() > 1 => {
+                    let mut words = piece.words;
+                    words.pop();
+                    last.push(Piece { x: piece.x, ..self.piece(&words, false) });
                 }
-                // A letter less of its last words, or its last key.
-                match last.last_mut() {
-                    Some(piece) if !piece.key && piece.words.chars().count() > 1 => {
-                        piece.words.pop();
-                    }
-                    _ => {
-                        last.pop();
-                    }
-                }
+                _ => {}
             }
         }
+        self.lines.push(last);
         self.lines
     }
 }
 
-/// The lines of `body` in a room `room` wide, of letters `letter` wide.
-fn lines(theme: &theme::Banner, letter: i32, room: i32, body: &[Run<'_>]) -> Vec<Vec<Piece>> {
-    let mut lines = Lines { theme, letter, room, lines: Vec::new(), cut: false };
+/// The lines of `body` in a room `room` wide, written in `letters` as
+/// `text` sets a body.
+fn lines(theme: &Theme, letters: &dyn Letters, room: i32, body: &[Run<'_>]) -> Vec<Vec<Piece>> {
+    let words = theme.text.body_face();
+    let space = letters.width(words, " ");
+    let mut lines = Lines {
+        theme: &theme.banner,
+        letters,
+        words,
+        keys: theme.text.key_face(),
+        space,
+        room,
+        lines: Vec::new(),
+        cut: false,
+    };
     for run in body {
         match run {
             Run::Key(name) => lines.put(name, true, false),
@@ -275,28 +308,30 @@ fn lines(theme: &theme::Banner, letter: i32, room: i32, body: &[Run<'_>]) -> Vec
     lines.done()
 }
 
-/// Places `banner`.
-pub fn place(theme: &Theme, banner: &Banner<'_>) -> Placed {
+/// Places `banner`, whose words are written in `letters`.
+pub fn place(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>) -> Placed {
     let sizes = &theme.banner;
     let (aside, above, below) = sizes.padding;
     let icon = Rect::new(aside, above + sizes.icon_down, sizes.icon_side, sizes.icon_side);
     let from = icon.right() + sizes.icon_gap;
     let room = sizes.width - aside - from;
     // The words' rows: the sender's name, the title, the body's lines.
-    let (letter, rows) =
-        font_of(theme).map_or((0, 0), |font| (font.width as i32, font.height as i32));
-    let title = above + rows + sizes.line_gap;
-    let body_from = title + rows + sizes.line_gap;
-    let body: Vec<(i32, Vec<Piece>)> = if letter == 0 {
+    let text = &theme.text;
+    let title = above + letters.rows(text.from_face()) + sizes.line_gap;
+    let title_end = title + letters.rows(text.notice_title_face());
+    let body_from = title_end + sizes.line_gap;
+    let rows = letters.rows(text.body_face());
+    // Letters that take no rows write nothing.
+    let body: Vec<(i32, Vec<Piece>)> = if rows == 0 {
         Vec::new()
     } else {
-        lines(sizes, letter, room, banner.body)
+        lines(theme, letters, room, banner.body)
             .into_iter()
             .enumerate()
             .map(|(index, line)| (body_from + index as i32 * (rows + sizes.body_gap), line))
             .collect()
     };
-    let words_end = body.last().map_or(title + rows, |(row, _)| row + rows);
+    let words_end = body.last().map_or(title_end, |(row, _)| row + rows);
     let height = words_end.max(icon.bottom()) + below;
     let shadow = sizes.shadow_rows.max(1);
     Placed {
@@ -373,26 +408,12 @@ fn draw_icon(canvas: &mut Canvas<'_>, sizes: &theme::Banner, kind: Kind, icon: R
     }
 }
 
-/// Writes `said` in bold from `at`, in no more than `room` columns: the
-/// letters twice, a column apart.
-fn bold(
-    canvas: &mut Canvas<'_>,
-    font: &Font<'_>,
-    at: (i32, i32),
-    room: i32,
-    said: &str,
-    colour: Colour,
-) {
-    words(canvas, font, at, room - 1, said, colour, None);
-    words(canvas, font, (at.0 + 1, at.1), room - 1, said, colour, None);
-}
-
 /// Draws `banner` where it lies in `canvas`, whose rectangle is
-/// [`Placed::bounds`] for all of it to show. What the canvas held is
-/// gone.
-pub fn draw(theme: &Theme, banner: &Banner<'_>, canvas: &mut Canvas<'_>) {
+/// [`Placed::bounds`] for all of it to show, its words written in
+/// `letters`. What the canvas held is gone.
+pub fn draw(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>, canvas: &mut Canvas<'_>) {
     let sizes = &theme.banner;
-    let placed = place(theme, banner);
+    let placed = place(theme, letters, banner);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
     let radius = sizes.radius;
     let (fill, edge, width, from) = match banner.kind {
@@ -408,23 +429,24 @@ pub fn draw(theme: &Theme, banner: &Banner<'_>, canvas: &mut Canvas<'_>) {
         .round(around.grown(-width), all_round((radius - width).max(0)), |y| fill.at(y, around.h));
     draw_icon(canvas, sizes, banner.kind, placed.icon);
 
-    let Some(font) = font_of(theme) else { return };
+    let text = &theme.text;
     let (left, room) = placed.words;
-    words(canvas, &font, (left, placed.from), room, banner.from, from, None);
-    bold(canvas, &font, (left, placed.title), room, banner.title, sizes.title);
+    words(canvas, letters, (left, placed.from), room, text.from_face(), banner.from, from, None);
+    let title = (left, placed.title);
+    let face = text.notice_title_face();
+    words(canvas, letters, title, room, face, banner.title, sizes.title, None);
     let (aside, above) = sizes.key_room;
-    let letter = font.width as i32;
+    let (body, keys) = (text.body_face(), text.key_face());
+    let rows = letters.rows(keys);
     for (row, line) in &placed.body {
         for piece in line {
             let at = (left + piece.x, *row);
             if piece.key {
-                let name = piece.words.chars().count() as i32 * letter;
-                let cap =
-                    Rect::new(at.0, at.1 - above, name + 2 * aside, font.height as i32 + 2 * above);
+                let cap = Rect::new(at.0, at.1 - above, piece.width, rows + 2 * above);
                 canvas.round(cap, all_round(sizes.key_radius), |_| sizes.key_fill);
-                bold(canvas, &font, (at.0 + aside, at.1), name + 1, &piece.words, sizes.key_words);
+                letters.write(canvas, (at.0 + aside, at.1), keys, &piece.words, sizes.key_words);
             } else {
-                canvas.text(&font, at, &piece.words, sizes.body);
+                letters.write(canvas, at, body, &piece.words, sizes.body);
             }
         }
     }
@@ -433,7 +455,9 @@ pub fn draw(theme: &Theme, banner: &Banner<'_>, canvas: &mut Canvas<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Colour;
     use crate::draw::tests::at;
+    use crate::letters::Fixed;
 
     const BACKUP: Banner<'static> = Banner {
         kind: Kind::Notification,
@@ -466,9 +490,9 @@ mod tests {
 
     fn drawn(banner: &Banner<'_>) -> (Placed, Vec<u8>) {
         let theme = Theme::basic();
-        let placed = place(&theme, banner);
+        let placed = place(&theme, &Fixed::new(), banner);
         let mut pixels = vec![0x55; Canvas::bytes_of(&placed.bounds)];
-        draw(&theme, banner, &mut Canvas::over(placed.bounds, &mut pixels));
+        draw(&theme, &Fixed::new(), banner, &mut Canvas::over(placed.bounds, &mut pixels));
         (placed, pixels)
     }
 
@@ -484,7 +508,6 @@ mod tests {
     /// What the lines of a body say, a key's name in brackets, with a
     /// space where two pieces stand apart.
     fn said(placed: &Placed) -> Vec<String> {
-        let sizes = Theme::basic().banner;
         let line = |line: &Vec<Piece>| {
             let mut said = String::new();
             let mut end = 0;
@@ -497,7 +520,7 @@ mod tests {
                 } else {
                     said.push_str(&piece.words);
                 }
-                end = piece.end(&sizes, 8);
+                end = piece.end();
             }
             said
         };
@@ -507,7 +530,7 @@ mod tests {
     #[test]
     fn a_banner_is_as_wide_as_the_theme_says_and_as_high_as_its_lines() {
         let theme = Theme::basic();
-        let placed = place(&theme, &BACKUP);
+        let placed = place(&theme, &Fixed::new(), &BACKUP);
         // The icon, 12 from it the words, in the room the sides leave.
         assert_eq!(placed.icon, Rect::new(14, 12, 22, 22));
         assert_eq!(placed.words, (48, 310));
@@ -518,14 +541,14 @@ mod tests {
         // The line outside and five rows of shadow.
         assert_eq!(placed.bounds, Rect::new(-1, -1, 374, 94 + 1 + 5));
         // No body: the name and the title.
-        let bare = place(&theme, &Banner { body: &[], ..BACKUP });
+        let bare = place(&theme, &Fixed::new(), &Banner { body: &[], ..BACKUP });
         assert_eq!((bare.size, bare.body.len()), ((372, 29 + 16 + 12), 0));
     }
 
     #[test]
     fn a_body_is_cut_into_three_lines_at_its_spaces_and_ends_in_dots_if_it_is_longer() {
         let theme = Theme::basic();
-        let placed = place(&theme, &FULL);
+        let placed = place(&theme, &Fixed::new(), &FULL);
         assert_eq!(
             said(&placed),
             [
@@ -537,21 +560,22 @@ mod tests {
         assert_eq!(placed.size.1, 47 + 2 * 19 + 16 + 12);
         // A newline ends a line, and lines with nothing are left out.
         let lines = Banner { body: &[Run::Words("one\n\n  two\nthree four")], ..BACKUP };
-        assert_eq!(said(&place(&theme, &lines)), ["one", "two", "three four"]);
+        assert_eq!(said(&place(&theme, &Fixed::new(), &lines)), ["one", "two", "three four"]);
         // A fourth line is not shown: the third ends in dots, which
         // take the place of words that would leave them no room.
         let long = "a".repeat(36);
         let text = format!("{long} b\n{long}\n{long} ccc\nfour");
-        let cut = place(&theme, &Banner { body: &[Run::Words(&text)], ..BACKUP });
+        let cut = place(&theme, &Fixed::new(), &Banner { body: &[Run::Words(&text)], ..BACKUP });
         assert_eq!(said(&cut), [format!("{long} b"), long.clone(), format!("{}...", &long[..35])]);
         let ends: Vec<i32> = cut.body[2].1.iter().map(|piece| piece.x).collect();
         assert_eq!(ends, [0, 35 * 8]);
         // A word wider than a line goes on on the next.
         let wide = "x".repeat(80);
-        let broken = place(&theme, &Banner { body: &[Run::Words(&wide)], ..BACKUP });
+        let broken = place(&theme, &Fixed::new(), &Banner { body: &[Run::Words(&wide)], ..BACKUP });
         assert_eq!(said(&broken), ["x".repeat(38), "x".repeat(38), "x".repeat(4)]);
         let wider = "x".repeat(200);
-        let broken = place(&theme, &Banner { body: &[Run::Words(&wider)], ..BACKUP });
+        let broken =
+            place(&theme, &Fixed::new(), &Banner { body: &[Run::Words(&wider)], ..BACKUP });
         assert_eq!(said(&broken)[2], format!("{}...", "x".repeat(35)));
     }
 
@@ -606,10 +630,10 @@ mod tests {
         // Bold: more of each letter than the same words in the body
         // have.
         let (placed, pixels) = drawn(&Banner { title: "Illllll", body: &[], ..BACKUP });
-        let theme = Theme::basic();
-        let font = font_of(&theme).unwrap();
         let mut plain = vec![0; Canvas::bytes_of(&placed.bounds)];
-        Canvas::over(placed.bounds, &mut plain).text(&font, (48, 29), "Illllll", Colour::WHITE);
+        let body = Theme::basic().text.body_face();
+        let canvas = &mut Canvas::over(placed.bounds, &mut plain);
+        Fixed::new().write(canvas, (48, 29), body, "Illllll", Colour::WHITE);
         assert!(count(&pixels, &placed) > count(&plain, &placed));
         // Nothing of a long title or a long name is beyond the room.
         let long = "W".repeat(90);
@@ -663,7 +687,10 @@ mod tests {
         // 4 letters and 5 at each side, a row above the line and one
         // below it, its letters dark.
         let (row, from) = (placed.body[0].0, 48 + 6 * 8);
-        assert_eq!(placed.body[0].1[1], Piece { x: 6 * 8, words: "Ctrl".into(), key: true });
+        assert_eq!(
+            placed.body[0].1[1],
+            Piece { x: 6 * 8, width: 4 * 8 + 10, words: "Ctrl".into(), key: true }
+        );
         assert_eq!(at(from + 5, row - 1), rgb(0xbd_ebf2));
         assert_eq!(at(from + 5, row + 16), rgb(0xbd_ebf2));
         assert_ne!(at(from + 5, row - 2), rgb(0xbd_ebf2));

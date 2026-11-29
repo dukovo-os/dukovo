@@ -131,7 +131,7 @@ fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
 fn desktop_windows(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
     let place = |watch: &screens::Watch, part| place_of(&watch.window(TITLE)?, part);
 
     watch.step(vm, "shown")?;

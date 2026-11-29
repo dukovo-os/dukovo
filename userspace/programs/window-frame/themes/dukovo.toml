@@ -72,10 +72,11 @@ orchid = "#B4547A"
 graphite = "#3A3F46"
 
 # The family windowd's words are set in, and the families tried after
-# it for a letter it lacks.
+# it, in their order, for a letter it lacks, before any other font that
+# has the letter.
 [fonts]
 family = "Noto Sans"
-fallback = ["Inter"]
+fallback = []
 
 # Sizes of letters in 10ths of a pixel, and the weights of the two
 # kinds of words that are heavier than the rest.
@@ -215,6 +216,7 @@ key = "#A2B5CC"
 chosen = "#2B5C97"
 chosen-line = "#6CB2FF"
 chosen-words = "#E8F0FA"
+chosen-key = "#A2B5CC"
 picture = [72, 48]
 picture-gap = 10
 picture-room = 2
@@ -375,6 +377,7 @@ key = "#4E5966"
 chosen = "#CEE2F8"
 chosen-line = "#7FA7D9"
 chosen-words = "#1B1F24"
+chosen-key = "#4E5966"
 target = "#E3EBF5"
 
 [light.banner]
@@ -510,6 +513,7 @@ key = "#FFFFFF"
 chosen = "#FFD166"
 chosen-line = "#FFD166"
 chosen-words = "#000000"
+chosen-key = "#000000"
 target = "#000000"
 
 [high-contrast.banner]
