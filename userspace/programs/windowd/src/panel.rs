@@ -16,9 +16,10 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::utils::{Logical, Point, Rectangle, Transform};
 use window_frame::panel::{self, Entry, Mark, Placed};
-use window_frame::{Canvas, Rect, Theme};
+use window_frame::{Canvas, Theme};
 
 use crate::look::Dress;
+use crate::scene::Over;
 
 /// One row of a panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +64,10 @@ pub struct Panel {
     /// Where the rows that show lie.
     placed: Placed,
     chosen: Option<usize>,
+    /// The panel's pixels, and where their top left corner is from the
+    /// box's: the line outside the box and its shadow are pixels too.
     pixels: MemoryRenderBuffer,
+    around: Point<i32, Logical>,
 }
 
 impl Panel {
@@ -82,7 +86,9 @@ impl Panel {
         let pixels = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
         let placed = Placed { size: (width, 0), entries: Vec::new() };
         let room = screen.size.h;
-        let mut panel = Panel { at, width, room, rows, first: 0, placed, chosen: None, pixels };
+        let around = Point::default();
+        let mut panel =
+            Panel { at, width, room, rows, first: 0, placed, chosen: None, pixels, around };
         panel.chosen = chosen.filter(|chosen| panel.can_choose(*chosen));
         panel.show_from(&dress.theme, 0);
         panel.draw(dress);
@@ -134,10 +140,11 @@ impl Panel {
         let shown = self.first..self.first + self.placed.entries.len();
         let chosen = self.chosen.filter(|chosen| shown.contains(chosen)).map(|at| at - self.first);
         let entries: Vec<Entry<'_>> = self.rows[shown].iter().map(Row::entry).collect();
-        let (width, size) = (self.width, self.placed.size);
-        let all = Rect::new(0, 0, size.0, size.1);
+        let width = self.width;
+        let all = panel::bounds(&dress.theme, self.placed.size);
+        self.around = Point::from((all.x, all.y));
         let mut context = self.pixels.render();
-        context.resize(size);
+        context.resize((all.w, all.h));
         let drawn = context.draw(|pixels| {
             panel::draw(
                 &dress.theme,
@@ -147,7 +154,7 @@ impl Panel {
                 chosen,
                 &mut Canvas::over(all, pixels),
             );
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
+            Ok::<_, Infallible>(vec![Rectangle::from_size((all.w, all.h).into())])
         });
         let Ok(()) = drawn;
     }
@@ -157,9 +164,9 @@ impl Panel {
         Rectangle::new(self.at, self.placed.size.into())
     }
 
-    /// The panel's pixels.
-    pub fn pixels(&self) -> &MemoryRenderBuffer {
-        &self.pixels
+    /// The panel's pixels, and where they lie on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.at + self.around, pixels: &self.pixels }
     }
 
     /// The row that is chosen.

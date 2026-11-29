@@ -58,6 +58,10 @@ struct Shown {
     /// When it goes, on the monotonic clock, unless it stays until it
     /// is dismissed.
     until: Option<u64>,
+    /// The notification it shows, kept to draw it again when the
+    /// desktop's look changes. The notice of what is asked for at the
+    /// console's prompt has none.
+    notice: Option<Notice>,
 }
 
 impl Shown {
@@ -82,11 +86,27 @@ impl Shown {
             around: (bounds.x, bounds.y).into(),
             pixels,
             until,
+            notice: None,
         }
+    }
+
+    /// The banner of the notification `notice` drawn, to go at `until`.
+    fn of(dress: &Dress, notice: &Notice, until: Option<u64>) -> Shown {
+        let body = [Run::Words(notice.body.as_str())];
+        let shown = Shown::new(dress, &banner_of(notice, &body), until);
+        Shown { notice: Some(notice.clone()), ..shown }
     }
 
     fn holds(&self, at: Point<f64, Logical>) -> bool {
         self.area.to_f64().contains(at)
+    }
+}
+
+/// The notice of what is asked for at the console's prompt.
+fn notice_of(asked: Asked) -> &'static Banner<'static> {
+    match asked {
+        Asked::Password => &banner::PASSWORD,
+        Asked::Question => &banner::QUESTION,
     }
 }
 
@@ -193,7 +213,7 @@ impl Banners {
             {
                 break;
             }
-            let shown = Shown::new(dress, &banner, self.until(notice, now_ns));
+            let shown = Shown::of(dress, notice, self.until(notice, now_ns));
             self.shown.insert(0, shown);
             self.waiting.remove(next.unwrap_or_default());
             came = true;
@@ -244,16 +264,25 @@ impl Banners {
         if self.is_empty() {
             self.screen = screen;
         }
-        self.ask = asked.map(|asked| {
-            let notice = match asked {
-                Asked::Password => &banner::PASSWORD,
-                Asked::Question => &banner::QUESTION,
-            };
-            (asked, Shown::new(dress, notice, None))
-        });
+        self.ask = asked.map(|asked| (asked, Shown::new(dress, notice_of(asked), None)));
         self.stack(&dress.theme);
         self.fill(dress, now_ns);
         true
+    }
+
+    /// The desktop's look is `dress` from now on: the banners that
+    /// show are drawn again in it, each to go when it was to, and
+    /// stacked by its sizes.
+    pub fn dress_in(&mut self, dress: &Dress) {
+        if let Some((asked, shown)) = &mut self.ask {
+            *shown = Shown::new(dress, notice_of(*asked), None);
+        }
+        for shown in &mut self.shown {
+            if let Some(notice) = shown.notice.take() {
+                *shown = Shown::of(dress, &notice, shown.until);
+            }
+        }
+        self.stack(&dress.theme);
     }
 
     /// Takes away the notifications whose time is over at `now_ns`,
@@ -366,5 +395,29 @@ mod tests {
         assert!(!banners.holds((1024.0 - 14.0, 14.0).into()));
         assert!(!banners.holds((1024.0 - 15.0, 13.0).into()));
         assert_eq!(banners.due(), Some(5_000_000_000));
+    }
+
+    #[test]
+    fn the_banners_that_show_are_drawn_again_when_the_look_changes() {
+        let dress = Dress::default();
+        let mut banners = Banners::default();
+        banners.asks(&dress, Some(Asked::Password), 0, screen());
+        banners.notified(&dress, notice("One", false), 1_000_000_000, screen());
+        let places = |banners: &Banners| -> Vec<Point<i32, Logical>> {
+            banners.overs().map(|over| over.at).collect()
+        };
+        let before = places(&banners);
+        assert_eq!(before.len(), 2);
+        // A look whose banners are narrower: both lie by its sizes,
+        // further right, and the notification goes when it was to.
+        let mut narrow = dress.clone();
+        narrow.theme.banner.width -= 72;
+        banners.dress_in(&narrow);
+        let after = places(&banners);
+        assert_eq!(after.len(), 2);
+        assert!(before.iter().zip(&after).all(|(before, after)| after.x == before.x + 72));
+        assert_eq!(banners.due(), Some(6_000_000_000));
+        assert!(banners.passed(&narrow, 6_000_000_000));
+        assert_eq!(places(&banners).len(), 1);
     }
 }

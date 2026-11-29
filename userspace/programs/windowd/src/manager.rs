@@ -238,11 +238,9 @@ impl Manager {
     pub fn over(&self) -> Option<Over<'_>> {
         match &self.hold {
             Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
-                Some(Over { at: panel.area().loc, pixels: panel.pixels() })
+                Some(panel.over())
             }
-            Hold::Picker { picker, .. } => {
-                Some(Over { at: picker.area().loc, pixels: picker.pixels() })
-            }
+            Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::None => {
                 self.tip.as_ref().map(|tip| Over { at: tip.area().loc, pixels: tip.pixels() })
             }

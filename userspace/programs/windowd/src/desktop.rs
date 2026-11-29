@@ -225,6 +225,7 @@ where
         if dress == *self.dress() {
             return;
         }
+        self.banners.dress_in(&dress);
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();

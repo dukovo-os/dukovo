@@ -251,8 +251,17 @@ pub struct Panel {
     pub picture_room: i32,
     /// The room between the picker's name and its pictures.
     pub caption_room: i32,
-    /// The fill of a division the pointer is not on.
+    /// The line outside the box.
+    pub outline: Colour,
+    /// How many rows under the box its shadow shows.
+    pub shadow_rows: i32,
+    /// The shadow.
+    pub shadow: Colour,
+    /// The fill of a division the pointer is not on, and the line
+    /// around it.
     pub target: Colour,
+    /// See [`Panel::target`].
+    pub target_line: Colour,
 }
 
 /// The sizes and colours of a banner, which shows a notification over
@@ -924,6 +933,7 @@ impl Theme {
             ("panel.padding", self.panel.padding, 0, 64),
             ("panel.picture", self.panel.picture.0.min(self.panel.picture.1), 16, 512),
             ("panel.caption-room", self.panel.caption_room, 0, 64),
+            ("panel.shadow-rows", self.panel.shadow_rows, 0, 32),
             ("banner.width", self.banner.width, 160, 2048),
             ("banner.radius", self.banner.radius, 0, 32),
             ("banner.ring", self.banner.ring, 1, 8),

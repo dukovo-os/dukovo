@@ -16,6 +16,7 @@
 
 use crate::canvas::{Canvas, Rect, all_round};
 use crate::letters::{Letters, words};
+use crate::panel::boxed;
 use crate::theme::Theme;
 
 /// Which of a side's rows a target stands for.
@@ -115,11 +116,7 @@ pub fn draw(
     let panel = &theme.panel;
     let placed = place(theme, letters);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
-    canvas.clear();
-    canvas.round(around, all_round(panel.radius), |_| panel.line);
-    canvas.round(around.grown(-1), all_round(panel.radius - 1), |y| {
-        panel.fill.at(y - 1, around.h - 2)
-    });
+    boxed(theme, around, canvas);
     let edge = 1 + panel.padding;
     let room = around.w - 2 * edge;
     words(canvas, letters, (edge, edge), room, theme.text.tip_face(), name, panel.words, None);
@@ -127,7 +124,7 @@ pub fn draw(
         let (line, fill) = if hot == Some(index) {
             (panel.chosen_line, panel.chosen)
         } else {
-            (panel.line, panel.target)
+            (panel.target_line, panel.target)
         };
         canvas.round(target.rect, all_round(panel.row_radius), |_| line);
         canvas.round(target.rect.grown(-1), all_round(panel.row_radius - 1), |_| fill);

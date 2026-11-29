@@ -15,9 +15,10 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::utils::{Logical, Point, Rectangle, Transform};
 use window_frame::picker::{self, Placed, Rows};
-use window_frame::{Canvas, Rect};
+use window_frame::{Canvas, panel};
 
 use crate::look::Dress;
+use crate::scene::Over;
 use crate::tips;
 use crate::windows::zones::{Level, Side, Zone};
 
@@ -30,7 +31,11 @@ pub struct Picker {
     placed: Placed,
     /// The target the pointer is on.
     hot: Option<usize>,
+    /// The picker's pixels, and where their top left corner is from
+    /// the box's: the line outside the box and its shadow are pixels
+    /// too.
     pixels: MemoryRenderBuffer,
+    around: Point<i32, Logical>,
 }
 
 impl Picker {
@@ -46,20 +51,21 @@ impl Picker {
         let placed = picker::place(&dress.theme, &*dress.letters);
         let pixels = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
         let at = tips::under(placed.size, button, 0, screen);
-        let mut picker = Picker { at, name, placed, hot: None, pixels };
+        let mut picker = Picker { at, name, placed, hot: None, pixels, around: Point::default() };
         picker.draw(dress);
         picker
     }
 
     fn draw(&mut self, dress: &Dress) {
-        let (name, hot, size) = (self.name, self.hot, self.placed.size);
-        let all = Rect::new(0, 0, size.0, size.1);
+        let (name, hot) = (self.name, self.hot);
+        let all = panel::bounds(&dress.theme, self.placed.size);
+        self.around = Point::from((all.x, all.y));
         let mut context = self.pixels.render();
-        context.resize(size);
+        context.resize((all.w, all.h));
         let drawn = context.draw(|pixels| {
             let canvas = &mut Canvas::over(all, pixels);
             picker::draw(&dress.theme, &*dress.letters, name, hot, canvas);
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
+            Ok::<_, Infallible>(vec![Rectangle::from_size((all.w, all.h).into())])
         });
         let Ok(()) = drawn;
     }
@@ -69,9 +75,9 @@ impl Picker {
         Rectangle::new(self.at, self.placed.size.into())
     }
 
-    /// The picker's pixels.
-    pub fn pixels(&self) -> &MemoryRenderBuffer {
-        &self.pixels
+    /// The picker's pixels, and where they lie on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.at + self.around, pixels: &self.pixels }
     }
 
     /// The target at the place `at` of the desktop.

@@ -221,7 +221,11 @@ picture = [72, 48]
 picture-gap = 10
 picture-room = 2
 caption-room = 5
+outline = "#00000000"
+shadow-rows = 0
+shadow = "#00000000"
 target = "#2C4A6E"
+target-line = "#3A5677"
 
 # A notification, and the notice that a password is asked for.
 [banner]
@@ -370,7 +374,10 @@ close = { stops = ["#F3F0FA", "#EAE5F5", "#DDD6EE", "#E5DFF3"], ring = "#FAF8FE"
 
 [light.panel]
 fill = { top = "#FFFFFF", bottom = "#F5F8FC" }
-line = "#7F93AE"
+line = "#C3D1E1"
+outline = "#5F7391"
+shadow-rows = 5
+shadow = "#00000029"
 rule = "#C3D1E1"
 words = "#1B1F24"
 words-off = "#66727F"
@@ -380,6 +387,7 @@ chosen-line = "#7FA7D9"
 chosen-words = "#1B1F24"
 chosen-key = "#4E5966"
 target = "#E3EBF5"
+target-line = "#7F93AE"
 
 [light.banner]
 shadow = "#00000029"
@@ -516,6 +524,7 @@ chosen-line = "#FFD166"
 chosen-words = "#000000"
 chosen-key = "#000000"
 target = "#000000"
+target-line = "#FFFFFF"
 
 [high-contrast.banner]
 shadow-rows = 0
