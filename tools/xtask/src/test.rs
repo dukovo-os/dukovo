@@ -6930,6 +6930,9 @@ pub struct Vm {
     pending: Option<Box<Pending>>,
     /// The write log of the machine's boot image, if it keeps one.
     write_log: Option<PathBuf>,
+    /// Where the fonts of the image are on the host, for a script that
+    /// draws what the desktop should show. A peer has none.
+    fonts: PathBuf,
 }
 
 /// A peer machine (a case's [`PEER`]) not yet booted.
@@ -6950,7 +6953,14 @@ impl Vm {
         name: &str,
         timeout: Duration,
     ) -> Result<Vm, String> {
-        Vm::spawn(ctx.verbose, machine, dir, name, timeout)
+        let mut vm = Vm::spawn(ctx.verbose, machine, dir, name, timeout)?;
+        vm.fonts = ctx.out.join("sysroot/system/resources/fonts");
+        Ok(vm)
+    }
+
+    /// Where the fonts of the image the machine boots are on the host.
+    pub fn fonts(&self) -> &Path {
+        &self.fonts
     }
 
     fn spawn(
@@ -7025,6 +7035,7 @@ impl Vm {
             peer: None,
             pending: None,
             write_log: machine.write_log.clone(),
+            fonts: PathBuf::new(),
         })
     }
 

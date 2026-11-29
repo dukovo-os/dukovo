@@ -110,7 +110,7 @@ fn drag(vm: &mut Vm, from: (i32, i32), by: (i32, i32)) -> Result<(), String> {
 
 /// Where in the frame of `window` to point for `part`, which the place
 /// is checked to be.
-fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
+pub(super) fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
     let layout = &window.layout;
     let (x, y) = match part {
         Part::Title => (layout.title.x + layout.title.w / 2, layout.title.y + layout.title.h / 2),
@@ -131,7 +131,7 @@ fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
 fn desktop_windows(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
     let place = |watch: &screens::Watch, part| place_of(&watch.window(TITLE)?, part);
 
     watch.step(vm, "shown")?;

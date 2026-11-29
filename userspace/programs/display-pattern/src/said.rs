@@ -18,6 +18,8 @@
 //! window-test: frame virtio0/0 320x240 at 352,279 normal active ordinary hot none title A window
 //! window-test: banner virtio0/0 at 663,16 notification from backup title Done body 3 disks copied.
 //! window-test: banner virtio0/0 at 663,16 password
+//! window-test: look dukovo light colour duke intensity 85
+//! window-test: tip virtio0/0 56x22 at 601,283 name Close
 //! display-test: dark virtio0/1
 //! display-test: step shown.
 //! display-test: passed
@@ -46,6 +48,15 @@
 //!   and its body, which is the rest of the line; or the notice that a
 //!   `password` or the answer to a `question` is asked for at the
 //!   console's prompt.
+//! - `look`: what windowd draws from here on is drawn in this theme
+//!   and scheme (`dark`, `light` or `high-contrast`), in this window
+//!   colour (one of the theme's names or `#RRGGBB`) and at this
+//!   intensity, each as a person's settings have it (windowd.json(5))
+//!   or `designed` for one they left out. The theme is the built-in
+//!   one, `dukovo`, or the file [`THEME`] laid over it.
+//! - `tip`: the tip that names a frame's button lies over what the
+//!   screen shows, under the button, whose rectangle on the screen this
+//!   is (windowd(1)). The name is the rest of the line.
 //! - `dark`: the screen shows nothing.
 //! - `step`: the program has done what the lines before say and waits
 //!   for a key. The host looks at the screens, does what the step is
@@ -157,6 +168,76 @@ impl BannerSaid {
     }
 }
 
+/// A scheme of a theme, by its word in a line and in a person's
+/// settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemeSaid {
+    /// Light words on dark frames.
+    #[default]
+    Dark,
+    /// Dark words on pale frames.
+    Light,
+    /// Black and white.
+    HighContrast,
+}
+
+impl SchemeSaid {
+    /// Every scheme.
+    pub const ALL: [SchemeSaid; 3] =
+        [SchemeSaid::Dark, SchemeSaid::Light, SchemeSaid::HighContrast];
+
+    /// The scheme's word.
+    pub const fn word(self) -> &'static str {
+        match self {
+            SchemeSaid::Dark => "dark",
+            SchemeSaid::Light => "light",
+            SchemeSaid::HighContrast => "high-contrast",
+        }
+    }
+}
+
+/// The look of the desktop's own things, as a line says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookSaid {
+    /// The theme's name.
+    pub theme: String,
+    /// The scheme.
+    pub scheme: SchemeSaid,
+    /// The window colour, one of the theme's names or `#RRGGBB`, if the
+    /// person chose one.
+    pub colour: Option<String>,
+    /// The intensity, if the person chose one.
+    pub intensity: Option<u8>,
+}
+
+/// The word for what a person left as the theme was designed.
+const DESIGNED: &str = "designed";
+
+/// The name of the theme that is built into windowd.
+pub const BUILT_IN_THEME: &str = "dukovo";
+
+impl Default for LookSaid {
+    /// The built-in theme as it is designed.
+    fn default() -> LookSaid {
+        LookSaid {
+            theme: BUILT_IN_THEME.to_owned(),
+            scheme: SchemeSaid::Dark,
+            colour: None,
+            intensity: None,
+        }
+    }
+}
+
+/// The theme `window-test looks` writes among the system's themes, by
+/// its name and its file's text, which the host lays over the built-in
+/// theme as windowd does (windowd-theme(5)): a window colour with a
+/// name of the theme's own, and another desktop under the light
+/// scheme. It changes no size.
+pub const THEME: (&str, &str) = (
+    "plum",
+    concat!("[colours]\n", "plum = \"#8E4585\"\n", "\n", "[light]\n", "ground = \"#E6DCE6\"\n"),
+);
+
 /// How far the host drags the window by its title bar at the step
 /// `shown` of `window-test windows`, to the right and down in pixels:
 /// the program reckons where its window then is from it.
@@ -239,6 +320,18 @@ pub enum Said {
         /// The banner.
         banner: BannerSaid,
     },
+    /// What windowd draws from here on is drawn in this look.
+    Look(LookSaid),
+    /// The tip that names a frame's button lies over what the screen
+    /// shows, under the button.
+    Tip {
+        /// The screen.
+        screen: String,
+        /// The button's rectangle on the screen.
+        button: Rect,
+        /// The name the tip has.
+        name: String,
+    },
     /// The screen shows nothing.
     Dark {
         /// The screen.
@@ -304,6 +397,14 @@ impl Said {
             }
             Said::Banner { screen, at: (x, y), banner } => {
                 format!("banner {screen} at {x},{y} {}", banner.words())
+            }
+            Said::Look(LookSaid { theme, scheme, colour, intensity }) => {
+                let colour = colour.as_deref().unwrap_or(DESIGNED);
+                let intensity = intensity.map_or(DESIGNED.to_owned(), |share| share.to_string());
+                format!("look {theme} {} colour {colour} intensity {intensity}", scheme.word())
+            }
+            Said::Tip { screen, button: Rect { x, y, width, height }, name } => {
+                format!("tip {screen} {width}x{height} at {x},{y} name {name}")
             }
             Said::Dark { screen } => format!("dark {screen}"),
             Said::Step(name) => format!("step {name}."),
@@ -387,6 +488,29 @@ impl Said {
                 let banner = BannerSaid::read(said.split_once(&place)?.1)?;
                 Some(Said::Banner { screen: screen(1)?, at: pair(words[3], ',')?, banner })
             }
+            "look" if words.len() == 7 && words[3] == "colour" && words[5] == "intensity" => {
+                let scheme = SchemeSaid::ALL.into_iter().find(|each| each.word() == words[2])?;
+                let intensity = match words[6] {
+                    DESIGNED => None,
+                    share => Some(share.parse().ok()?),
+                };
+                Some(Said::Look(LookSaid {
+                    theme: words[1].to_owned(),
+                    scheme,
+                    colour: (words[4] != DESIGNED).then(|| words[4].to_owned()),
+                    intensity,
+                }))
+            }
+            "tip" if words.len() >= 6 && words[3] == "at" && words[5] == "name" => {
+                let ((width, height), (x, y)) = (pair(words[2], 'x')?, pair(words[4], ',')?);
+                // The name is the rest of the line, with its spaces.
+                let name = said.split_once(" name ")?.1;
+                Some(Said::Tip {
+                    screen: screen(1)?,
+                    button: Rect { x, y, width, height },
+                    name: name.to_owned(),
+                })
+            }
             "dark" if words.len() == 2 => Some(Said::Dark { screen: screen(1)? }),
             "step" if words.len() == 2 => Some(Said::Step(words[1].strip_suffix('.')?.to_string())),
             "passed" if words.len() == 1 => Some(Said::Passed),
@@ -461,6 +585,15 @@ mod tests {
                 at: (663, 16),
                 banner: BannerSaid::Question,
             },
+            Said::Look(LookSaid::default()),
+            Said::Look(LookSaid {
+                theme: THEME.0.into(),
+                scheme: SchemeSaid::HighContrast,
+                colour: Some("#7A3FD0".into()),
+                intensity: Some(85),
+            }),
+            Said::Tip { screen: screen("virtio0", 0), button: rect, name: "Close".into() },
+            Said::Tip { screen: screen("virtio0", 0), button: rect, name: "Restore  down".into() },
             Said::Step("shown".into()),
             Said::Passed,
             Said::Failed("the card has 3 screens, not 4".into()),
@@ -512,6 +645,25 @@ mod tests {
             "window-test: banner virtio0/0 at 663,16 notification from backup title Done body 3 \
              disks copied."
         );
+        let look = Said::Look(LookSaid {
+            scheme: SchemeSaid::Light,
+            colour: Some("duke".into()),
+            intensity: Some(85),
+            ..LookSaid::default()
+        });
+        assert_eq!(
+            look.said_by(WINDOW_START),
+            "window-test: look dukovo light colour duke intensity 85"
+        );
+        assert_eq!(
+            Said::Look(LookSaid::default()).said_by(WINDOW_START),
+            "window-test: look dukovo dark colour designed intensity designed"
+        );
+        let tip = Said::Tip { screen: "virtio0/0".into(), button: rect, name: "Close".into() };
+        assert_eq!(
+            tip.said_by(WINDOW_START),
+            "window-test: tip virtio0/0 200x100 at 300,200 name Close"
+        );
         for not_a_banner in [
             "window-test: banner virtio0/0 at 663,16 password please",
             "window-test: banner virtio0/0 at 663,16 notification title Done body 3",
@@ -541,6 +693,11 @@ mod tests {
             "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none title A",
             "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot all title A",
             "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none named A",
+            "window-test: look dukovo pale colour duke intensity 85",
+            "window-test: look dukovo light colour duke intensity strong",
+            "window-test: look dukovo light duke 85",
+            "window-test: tip virtio0/0 200x100 at 300,200 Close",
+            "window-test: tip virtio0/0 200x100 at 300,200 name",
             "display-test: passed by",
             "display-test: ",
         ] {

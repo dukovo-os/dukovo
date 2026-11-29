@@ -67,8 +67,9 @@ The pointer works a window by its frame:
   easy to catch.
 - The buttons minimize the window, maximize or restore it, and ask it
   to close. A button acts when the left button is let go on it. The
-  pointer resting on the maximize button is shown layouts to pick from
-  (*SNAPPING*).
+  pointer resting half a second on the minimize or the close button is
+  shown the button's name under it; resting on the maximize button it
+  is shown layouts to pick from, under the button's name (*SNAPPING*).
 - The right button on the title bar shows the window's menu.
 
 A minimized window shows nowhere and is still in the list of windows
@@ -95,7 +96,10 @@ snapped as they were (*windowd*(1), *WINDOWS' PLACES*).
 
 How the screens are laid out, how the title bars are shared out, how
 fast the pointer moves, what a double click is and how a held key
-repeats are settings (*windowd.json*(5)).
+repeats are settings (*windowd.json*(5)). So is the desktop's look: a
+dark, a light or a high contrast scheme, the colour of the windows'
+frames and how strong it is, and a theme of the person's own
+(*windowd.json*(5), *LOOK*; *windowd-theme*(5)).
 
 # SNAPPING
 
@@ -181,7 +185,10 @@ the desktop keeps its windows apart from every other program's
   where the icon is and the word *Administrator* before the title. The
   frame is the desktop's to draw. An elevated window always has the
   desktop's whole title bar, of which its program draws no part, and no
-  other program's window is given that frame.
+  other program's window is given that frame. It keeps its colour
+  whatever window colour the person chose, and is violet while that
+  colour is itself near amber (*windowd*(1), *LOOKS*). The list of windows and the
+  list after a snap show the shield and the word on its row.
 - What an elevated program copies is offered to elevated programs
   alone (*CLIPBOARD*).
 - The desktop offers no program a way to send another program keys or
@@ -535,7 +542,8 @@ desktop terminal
 
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *terminal*(1), *bundle*(1), *manifest.json*(5),
+*windowd*(1), *windowd.json*(5), *windowd-theme*(5), *terminal*(1),
+*bundle*(1), *manifest.json*(5),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
 *consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
 *radix-display*(2)

@@ -18,7 +18,10 @@
 //! when it is let go there. After a snap, the other windows of the
 //! desktop are offered for the largest zone left, as a list in it.
 //! A pointer that rests on a maximize button is shown the picker of
-//! layouts, to choose a zone for the window from.
+//! layouts, to choose a zone for the window from. One that rests on
+//! another button of a frame is shown the button's name in a tip, which
+//! is no hold: the pointer and the keys do what they do without it,
+//! and it goes with the first press or key (ADR 0874).
 //!
 //! The [`Manager`] is told each press, release, motion and key by the
 //! desktop, which then gives the programs what is left for them.
@@ -42,6 +45,7 @@ use crate::pointer::Picture;
 use crate::scene::{Over, Preview, Shade};
 use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
+use crate::tips::{self, Tip};
 use crate::titlebar::TitleBar;
 use crate::windows::zones::{self, Fills, Then, Zone};
 use crate::windows::{Desk, Framed, Restore, Split, Under, elevated};
@@ -51,8 +55,9 @@ use crate::windows::{Desk, Framed, Restore, Split, Under, elevated};
 /// click may be.
 const SLOP: f64 = 4.0;
 
-/// How long the pointer rests on a maximize button before the picker
-/// of layouts shows.
+/// How long the pointer rests on a button of a frame before what
+/// that shows comes: the picker of layouts under a maximize button, a
+/// tip with the button's name under another.
 const REST_NS: u64 = 500_000_000;
 
 /// How far an arrow key moves a window or its edges, and how far with
@@ -169,16 +174,35 @@ pub struct Manager {
     pub double_click_ns: u64,
     /// What the renderer knows the preview of a snap by.
     shade: Shade,
-    /// The window whose maximize button the pointer is on with nothing
-    /// held, and since when.
-    rest: Option<(Window, u64)>,
+    /// The button of a frame the pointer is on with nothing held.
+    rest: Option<Rest>,
+    /// The tip that names that button.
+    tip: Option<Tip>,
+}
+
+/// A stay of the pointer on a button of a frame.
+#[derive(Debug)]
+struct Rest {
+    window: Window,
+    button: Button,
+    /// When the pointer came to the button, on the monotonic clock.
+    since_ns: u64,
+    /// Whether what a rest shows was shown for this stay: it is shown
+    /// once.
+    shown: bool,
+}
+
+/// Where `button` of `framed`'s frame lies on the desktop.
+fn on_desktop(framed: &Framed, button: Button) -> Rectangle<i32, Logical> {
+    let rect = framed.layout().button(button);
+    Rectangle::new(framed.at() + Point::from((rect.x, rect.y)), (rect.w, rect.h).into())
 }
 
 impl Default for Manager {
     fn default() -> Manager {
         let double_click_ns = u64::from(Settings::default().double_click_ms) * 1_000_000;
         let shade = Shade::default();
-        Manager { hold: Hold::None, clicked: None, double_click_ns, shade, rest: None }
+        Manager { hold: Hold::None, clicked: None, double_click_ns, shade, rest: None, tip: None }
     }
 }
 
@@ -209,62 +233,111 @@ impl Manager {
         matches!(self.hold, Hold::Offer { .. })
     }
 
-    /// The box that shows over the windows: a panel or the picker.
+    /// The box that shows over the windows: a panel, the picker or a
+    /// tip.
     pub fn over(&self) -> Option<Over<'_>> {
         match &self.hold {
             Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
-                Some(Over { at: panel.area().loc, pixels: panel.pixels() })
+                Some(panel.over())
             }
-            Hold::Picker { picker, .. } => {
-                Some(Over { at: picker.area().loc, pixels: picker.pixels() })
+            Hold::Picker { picker, .. } => Some(picker.over()),
+            Hold::None => {
+                self.tip.as_ref().map(|tip| Over { at: tip.area().loc, pixels: tip.pixels() })
             }
             _ => None,
         }
     }
 
-    /// The pointer is over `under` at `time_ns`: it rests on a
-    /// maximize button from when it came to it, with nothing held.
-    pub fn rests(&mut self, under: &Under, time_ns: u64) {
-        let on = match (&self.hold, under) {
-            (Hold::None, Under::Part { window, part: Part::Button(Button::Maximize) }) => {
-                Some(window)
+    /// The button of a frame `under` is, if the pointer has nothing
+    /// held: what a pointer there rests on.
+    fn rested_on<'a>(&self, under: &'a Under) -> Option<(&'a Window, Button)> {
+        match (&self.hold, under) {
+            (Hold::None, Under::Part { window, part: Part::Button(button) }) => {
+                Some((window, *button))
             }
             _ => None,
-        };
-        let since = self.rest.take().filter(|(window, _)| Some(window) == on);
-        self.rest = since.or_else(|| Some((on?.clone(), time_ns)));
+        }
     }
 
-    /// When the pointer has rested long enough for the picker to show,
-    /// on the monotonic clock, if it rests on a maximize button.
+    /// The pointer moved, and is over `under` at `time_ns`: it rests
+    /// on a button of a frame from when it came to it, with nothing
+    /// held. A tip goes when the pointer leaves the button it names.
+    pub fn rests(&mut self, shell: &mut Shell, under: &Under, time_ns: u64) {
+        let on = self.rested_on(under);
+        let stays = self.rest.take().filter(|rest| Some((&rest.window, rest.button)) == on);
+        if stays.is_none() {
+            self.put_away_tip(shell);
+        }
+        self.rest = stays.or_else(|| {
+            let (window, button) = on?;
+            Some(Rest { window: window.clone(), button, since_ns: time_ns, shown: false })
+        });
+    }
+
+    /// The windows changed under a pointer that did not move, which is
+    /// now over `under`: a rest on a button that is no longer there is
+    /// over, with its tip. None begins: a button that comes under a
+    /// still pointer is not asked its name.
+    pub fn stays(&mut self, shell: &mut Shell, under: &Under) {
+        let on = self.rested_on(under);
+        if self.rest.as_ref().is_some_and(|rest| Some((&rest.window, rest.button)) != on) {
+            self.rest = None;
+            self.put_away_tip(shell);
+        }
+    }
+
+    /// When the pointer has rested long enough on a button of a frame
+    /// for what that shows to come, on the monotonic clock, if it
+    /// rests on one and that did not show yet.
     pub fn due(&self) -> Option<u64> {
-        let (_, since) = self.rest.as_ref()?;
-        Some(since.saturating_add(REST_NS))
+        let rest = self.rest.as_ref().filter(|rest| !rest.shown)?;
+        Some(rest.since_ns.saturating_add(REST_NS))
     }
 
-    /// It is `now_ns`: the picker of layouts shows under the maximize
-    /// button the pointer has rested on long enough. Returns whether
-    /// it does.
+    /// It is `now_ns`: under the button the pointer has rested on long
+    /// enough shows the picker of layouts, if it is a maximize button,
+    /// or a tip with the button's name. Returns whether either does.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
         if self.due().is_none_or(|due| due > now_ns) {
             return false;
         }
-        let Some((window, _)) = self.rest.take() else { return false };
+        let Some(rest) = &mut self.rest else { return false };
+        rest.shown = true;
         if !matches!(self.hold, Hold::None) {
             return false;
         }
-        let Some(framed) = shell.windows.framed(&window) else { return false };
-        let button = framed.layout().button(Button::Maximize);
-        let button = Rectangle::new(
-            framed.at() + Point::from((button.x, button.y)),
-            (button.w, button.h).into(),
-        );
-        let screen = shell.windows.screen_at(button.loc.to_f64());
-        let picker = Picker::new(shell.windows.theme(), button, screen);
-        let around = button.merge(picker.area());
-        self.hold = Hold::Picker { window, picker, around };
+        let Some(framed) = shell.windows.framed(&rest.window) else { return false };
+        let on = on_desktop(framed, rest.button);
+        let screen = shell.windows.screen_at(on.loc.to_f64());
+        let name = tips::name(rest.button, framed.layout().shape);
+        let dress = shell.windows.dress();
+        if rest.button == Button::Maximize {
+            let picker = Picker::new(dress, name, on, screen);
+            let around = on.merge(picker.area());
+            self.hold = Hold::Picker { window: rest.window.clone(), picker, around };
+        } else {
+            self.tip = Some(Tip::new(dress, name, on, screen));
+        }
         shell.changed.windows = true;
         true
+    }
+
+    /// Takes the tip away, if one shows.
+    fn put_away_tip(&mut self, shell: &mut Shell) {
+        if self.tip.take().is_some() {
+            shell.changed.windows = true;
+        }
+    }
+
+    /// A key went down, or the desktop's look changed: a tip goes, and
+    /// none comes while the pointer stays on its button, whether the
+    /// tip showed yet or not. The picker of layouts is no tip: it
+    /// comes under a maximize button after the rest all the same.
+    pub fn hush(&mut self, shell: &mut Shell) {
+        self.put_away_tip(shell);
+        if let Some(rest) = &mut self.rest {
+            rest.shown |= rest.button != Button::Maximize;
+        }
     }
 
     /// The preview of what the window that is dragged fills if it is
@@ -320,8 +393,18 @@ impl Manager {
         shell.changed.windows = true;
     }
 
-    /// Ends a hold whose window is gone or off the screens.
+    /// Ends a hold whose window is gone or off the screens, and takes
+    /// away a tip whose button is not where it was: its window moved,
+    /// changed or went.
     pub fn check(&mut self, shell: &mut Shell) {
+        let named = self.rest.as_ref().and_then(|rest| {
+            let framed = shell.windows.framed(&rest.window).filter(|framed| !framed.minimized());
+            Some(on_desktop(framed?, rest.button))
+        });
+        let idle = matches!(self.hold, Hold::None);
+        if self.tip.as_ref().is_some_and(|tip| !idle || Some(tip.button()) != named) {
+            self.put_away_tip(shell);
+        }
         let there = |window: &Window| shell.windows.framed(window).is_some();
         let shows = |window: &Window| {
             shell.windows.framed(window).is_some_and(|framed| !framed.minimized())
@@ -352,6 +435,7 @@ impl Manager {
         time_ns: u64,
     ) {
         self.rest = None;
+        self.put_away_tip(shell);
         // A press on a target of the picker waits for the release; any
         // other puts the picker away, and is what it is without it.
         if let Hold::Picker { picker, .. } = &self.hold {
@@ -367,7 +451,7 @@ impl Manager {
                 // chooses the line it is on, which the release does.
                 if !panel.holds(at) {
                     self.let_go(shell);
-                } else if panel.choose(shell.windows.theme(), panel.row_at(at)) {
+                } else if panel.choose(shell.windows.dress(), panel.row_at(at)) {
                     shell.changed.windows = true;
                 }
                 return;
@@ -492,7 +576,7 @@ impl Manager {
             Hold::Picker { picker, around, .. } => {
                 if !around.to_f64().contains(at) {
                     self.let_go(shell);
-                } else if picker.point(shell.windows.theme(), at) {
+                } else if picker.point(shell.windows.dress(), at) {
                     shell.changed.windows = true;
                 }
             }
@@ -500,7 +584,7 @@ impl Manager {
                 // The pointer chooses the line it comes to, and leaves
                 // the keys' choice when it is on none.
                 let row = panel.row_at(at);
-                if row.is_some() && panel.choose(shell.windows.theme(), row) {
+                if row.is_some() && panel.choose(shell.windows.dress(), row) {
                     shell.changed.windows = true;
                 }
             }
@@ -511,7 +595,7 @@ impl Manager {
     /// A key that is no modifier, of Linux code `code`, went down while
     /// windowd has the keys, with Ctrl or Shift held or not.
     pub fn key(&mut self, shell: &mut Shell, code: u16, ctrl: bool, shift: bool) {
-        let theme = *shell.windows.theme();
+        let dress = shell.windows.dress().clone();
         let offers = self.offers();
         match &mut self.hold {
             Hold::Menu { panel, .. } | Hold::List { panel, .. } | Hold::Offer { panel, .. } => {
@@ -522,7 +606,7 @@ impl Manager {
                     _ => None,
                 };
                 if let Some(back) = back {
-                    panel.step(&theme, back);
+                    panel.step(&dress, back);
                     shell.changed.windows = true;
                     return;
                 }
@@ -577,13 +661,13 @@ impl Manager {
 
     /// A key of windowd's asked `ask`, with the pointer at `at`.
     pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
-        let theme = *shell.windows.theme();
+        let dress = shell.windows.dress().clone();
         if self.offers() {
             self.let_go(shell);
         }
         match (ask, &mut self.hold) {
             (Ask::Next | Ask::Previous, Hold::List { panel, .. }) => {
-                panel.step(&theme, ask == Ask::Previous);
+                panel.step(&dress, ask == Ask::Previous);
                 shell.changed.windows = true;
             }
             (Ask::Next | Ask::Previous, Hold::None) => {
@@ -663,9 +747,10 @@ impl Manager {
         let Some((zone, area, others)) = shell.windows.offered(window) else { return };
         let listed: Vec<Window> = others.iter().map(|framed| framed.window.clone()).collect();
         let rows: Vec<Row> = others.iter().map(|framed| row_of(framed)).collect();
-        let theme = shell.windows.theme();
-        let width = theme.panel.list_width.min(area.size.w - 2 * theme.panel.padding);
-        let panel = Panel::in_the_middle(theme, width, rows, Some(0), area);
+        let dress = shell.windows.dress();
+        let sizes = &dress.theme.panel;
+        let width = sizes.list_width.min(area.size.w - 2 * sizes.padding);
+        let panel = Panel::in_the_middle(dress, width, rows, Some(0), area);
         let at = area.loc.to_f64() + area.size.to_f64().downscale(2.0).to_point();
         self.hold = Hold::Offer { panel, listed, zone, at };
         shell.changed.windows = true;
@@ -706,9 +791,9 @@ impl Manager {
                 }
             });
         }
-        let theme = shell.windows.theme();
+        let dress = shell.windows.dress();
         let screen = shell.windows.screen_at(at.to_f64());
-        let panel = Panel::new(theme, theme.panel.menu_width, rows, None, at, screen);
+        let panel = Panel::new(dress, dress.theme.panel.menu_width, rows, None, at, screen);
         self.hold = Hold::Menu { window, panel, items };
         shell.changed.windows = true;
     }
@@ -729,10 +814,10 @@ impl Manager {
             Some(false) => 1.min(listed.len() - 1),
             None => 0,
         };
-        let theme = shell.windows.theme();
+        let dress = shell.windows.dress();
         let screen = shell.windows.screen_at(at);
-        let width = theme.panel.list_width;
-        let panel = Panel::in_the_middle(theme, width, rows, Some(chosen), screen);
+        let width = dress.theme.panel.list_width;
+        let panel = Panel::in_the_middle(dress, width, rows, Some(chosen), screen);
         self.hold = Hold::List { panel, listed, held: back.is_some() };
         shell.changed.windows = true;
     }
@@ -782,10 +867,12 @@ fn moved(window: Window, code: u16, at: Point<f64, Logical>) -> Hold {
     Hold::Move { window, code, pressed: at, grip: None, was: None, to: None }
 }
 
-/// The row of a list for `framed`.
+/// The row of a list for `framed`: its title, after its icon or, for
+/// an elevated program's window, the shield (ADR 0875).
 fn row_of(framed: &Framed) -> Row {
     let title = if framed.title().is_empty() { UNTITLED } else { framed.title() };
-    Row::Line { words: title.to_owned(), key: "", mark: Mark::Icon, off: false }
+    let mark = if elevated(&framed.window) { Mark::Shield } else { Mark::Icon };
+    Row::Line { words: title.to_owned(), key: "", mark, off: false }
 }
 
 /// Maximizes `window`, or restores it if it is maximized.

@@ -1,0 +1,347 @@
+windowd-theme(5) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+windowd-theme - a theme of the desktop: the sizes, colours and fonts of the windows' frames, the menus, the notifications and the tips
+
+# SYNOPSIS
+
+_/system/resources/themes/NAME.toml_
+
+_~/.config/windowd/themes/NAME.toml_
+
+# DESCRIPTION
+
+A theme says how the desktop draws what is its own (*windowd*(1),
+*LOOKS*): the frame around every window, the window menu and the lists
+of windows, the notifications and the tips. It is a TOML file (ADR
+0870).
+
+One theme, *dukovo*, is built into the desktop. Its file is installed
+as _/system/resources/themes/dukovo.toml_, to read and to copy from;
+the desktop draws with the text it has built in whatever is on the
+disk.
+
+A person chooses a theme by its name, *look.name* of *windowd.json*(5).
+The desktop looks for a file of that name among the person's themes,
+then the system's, and lays the first it finds over the built-in theme
+key by key. A theme file therefore holds only what it changes:
+
+```
+# ~/.config/windowd/themes/plum.toml
+[colours]
+plum = "#8E4585"
+
+[light]
+ground = "#E6DCE6"
+```
+
+This theme is the built-in one with one more window colour to choose,
+and another desktop behind the windows of its light scheme. A file
+named _dukovo.toml_ is laid over the built-in theme too.
+
+# VALUES
+
+A colour is *"#RRGGBB"*, or *"#RRGGBBAA"* to let what is under it
+show: *"#00000059"* is black that covers 35 parts in 100.
+
+A size is a whole number of pixels of a screen at scale 1.
+
+A fill runs from the top of a box to its bottom:
+
+```
+fill = { top = "#3E5C7E", knee = [41, "#1B3558"], bottom = "#122640" }
+```
+
+It goes from *top* to *bottom* evenly, or by way of *knee*, a row and
+the colour there, if it has one.
+
+A button is glass: four colours from its top to its bottom, of which
+the second is just above its middle and the third just below, and the
+ring inside its edge:
+
+```
+buttons = { stops = ["#A9BDD4", "#6C87A6", "#3F5B7D", "#5D7FA6"], ring = "#C3D3E6" }
+```
+
+# SCHEMES
+
+A theme has three schemes (ADR 0871), of which a person chooses one
+with *look.theme*: dark, light and high contrast.
+
+The keys outside any table, and the tables whose names do not start
+with a scheme's, are the dark scheme. The tables *[light]* and
+*[high-contrast]* hold what differs in those schemes and are laid over
+the dark scheme key by key: *[light]* holds the keys that stand
+outside any table, *[light.active]* is laid over *[active]*,
+*[light.panel]* over *[panel]*, and so on.
+
+# THE WINDOW COLOUR
+
+*[designed]*
+	What the colours of *[active]* and *[inactive]* were designed for:
+	*colour*, one of the names of *[colours]* or a colour; *intensity*,
+	of 100; and *contrast*, the least a title stands out from its bar,
+	in 10ths to one (45 is 4.5 to one). It is one table for all three
+	schemes.
+
+*[colours]*
+	The window colours a person chooses by name with *look.colour*,
+	each a name and a colour. A theme file adds names and may give a
+	name of the built-in theme another colour.
+
+When a person chooses another window colour or intensity than the
+designed ones, every colour of *[active]* and *[inactive]* but a
+title and a close button of the window worked in, and *content-ring*,
+are turned to it (ADR 0872): the hue goes round as far as the chosen
+colour is from the designed one, and the strength and the lightness
+follow. The frame is then made darker or lighter, as little as it
+takes, until its title stands out by *contrast*. A theme's maker draws
+the frame once in each scheme, in the designed colour.
+
+*turns*
+	Whether the scheme takes the window colour at all. *false* in the
+	built-in high contrast scheme.
+
+*edges-turn*
+	Whether a frame's *outline* and *mark*, and *content-line* and
+	*button-line*, take it too. *true* in the built-in light scheme.
+
+*lightness*
+	How much of the difference in lightness between the chosen colour
+	and the designed one the frame takes, in 100ths.
+
+# THE FRAME
+
+Outside any table:
+
+*ground*
+	The desktop where no window is.
+
+*border*, *bar*, *radius*
+	How wide the frame is at the sides and the bottom, how high the
+	title bar is, and how round the frame's corners are.
+
+*content-ring*, *content-line*
+	The two lines around a window's own pixels, the outer and the
+	inner.
+
+*icon-at*, *icon-side*, *icon*, *title-gap*
+	Where the icon is from the frame's corner, how large it is, its
+	three colours (ground, mark and light), and the space between it
+	and the title.
+
+*button-height*, *button-widths*, *buttons-right*, *button-radius*, *button-line*
+	The buttons: their height, the widths of minimize, maximize and
+	close, the space right of them, how round the group's corners are,
+	and the line around each.
+
+*mark-side*, *mark-stroke-tenths*
+	The size of a button's mark and how thick its lines are, in 10ths
+	of a pixel.
+
+*lit*, *dimmed*
+	How far a button's fill goes towards white under the pointer and
+	towards black while pressed, of 255, in a tone that gives no *hot*
+	or *pressed* of its own.
+
+*grab*, *corner*, *top-edge*, *drag-strip*
+	Where the pointer resizes and moves a window: how far outside the
+	frame an edge is still taken, how long a corner is, how many of the
+	bar's top rows resize, and how much of a shared bar's width always
+	moves the window.
+
+The tables *[active]*, the frame of the window a person works in, and
+*[inactive]*, the frames of the others:
+
+*fill*
+	The frame's fill, over all its rows.
+
+*line*, *line-width*, *line-inset*
+	The line inside the frame's edge, how wide it is and how far in.
+
+*outline*, *edge*
+	The line outside the frame, and how wide it is.
+
+*title*, *title-shadow*
+	The title, and its copy a row lower that sets it off. A shadow that
+	covers nothing is not drawn.
+
+*shadow-rows*, *shadow*
+	How many rows under the frame its shadow shows, and its colour.
+
+*mark*, *close-mark*, *hot-mark*
+	The marks on minimize and maximize, on close, and on a button under
+	the pointer or pressed if that is another.
+
+*buttons*, *close*
+	The glass of minimize and maximize, and of close.
+
+*hot*, *pressed*, *close-hot*, *close-pressed*
+	The glass of a button under the pointer and while pressed, for a
+	tone that does not want *lit* and *dimmed*. A button's fill fades
+	between the two (*look.motion*).
+
+# AN ADMINISTRATOR'S WINDOWS
+
+*[elevated]* is the frame of a window whose program runs as an
+administrator in a desktop that is not the administrator's (ADR 0843),
+with *[elevated.active]* and *[elevated.inactive]* as *[active]* and
+*[inactive]* above. It never takes the window colour. Its own keys:
+
+*content-ring*, *button-line*
+	As outside the tables, for these frames.
+
+*shield*, *shield-edge*
+	The shield in the icon's place: its two colours and its edge.
+
+*word-fill*, *word-line*, *word-colour*, *word-radius*, *word-room*
+	The word ADMINISTRATOR before the title: its box, the box's line and
+	the word's colour (each of the active window, then of the others),
+	how round the box is and the room around the word.
+
+*[elevated-alternate]* is laid over *[elevated]* when the window
+colour a person chose is of a hue within 50 degrees of
+*[elevated.active]*'s *line*, so that the two cannot be taken for one
+another (ADR 0875).
+
+# MENUS AND LISTS
+
+*[panel]* is the window menu, the list of windows and the picker of
+layouts under a maximize button:
+
+*fill*, *line*, *rule*, *outline*, *shadow-rows*, *shadow*
+	The box: its fill, the line inside its edge, the rule between
+	groups of rows, and the line and the shadow outside it.
+
+*menu-width*, *list-width*, *radius*, *padding*, *margin*
+	How wide a menu and a list are, how round the box is, the room
+	inside it, and how near a screen's edge it may come.
+
+*row*, *row-radius*, *gap*, *gap-inset*, *indent*
+	A row's height and corners, the height of the gap between groups
+	and how far its rule stops short of the box, and where a row's
+	words start.
+
+*words*, *words-off*, *key*
+	A row's words, the words of a row that cannot be chosen, and the
+	key at a row's end.
+
+*chosen*, *chosen-line*, *chosen-words*, *chosen-key*
+	The row that is chosen: its fill, its line, its words and its key.
+
+*picture*, *picture-gap*, *picture-room*, *caption-room*, *target*, *target-line*
+	The picker of layouts: the size of a layout's picture, the space
+	between pictures and inside one, the room under the name at the
+	picker's head, and the fill and the line of a part of a layout.
+
+# NOTIFICATIONS
+
+*[banner]* is a notification, and the notice that a password or an
+answer is asked for at a console (*desktop*(1), *NOTIFICATIONS*):
+
+*margin*, *width*, *gap*, *radius*, *padding*
+	How far from the screen's corner banners stack, how wide one is,
+	the space between two, how round, and the room inside: at the
+	sides, above and below.
+
+*icon-side*, *icon-down*, *icon-gap*, *line-gap*, *body-gap*, *body-lines*
+	The icon's size and place, the space between lines, the space
+	above the body, and the most lines a body has.
+
+*fill*, *line*, *outline*, *ring*, *critical-ring*, *shadow-rows*, *shadow*
+	The box; a critical notification has a ring *ring* pixels wide in
+	*critical-ring*.
+
+*from*, *title*, *body*, *icon*, *warning*
+	The colours of the sender's name, the title and the body, and the
+	three colours of the icon and of a critical one's.
+
+*ask-fill*, *ask-ring*, *ask-from*, *ask-icon*, *key-fill*, *key-words*, *key-radius*, *key-room*
+	The notice that something is asked for: its fill, ring, heading
+	and icon, and the box that shows a key in its words.
+
+# TIPS
+
+*[tip]* is the name of a button, shown under it when the pointer
+rests on it:
+
+*fill*, *line*, *outline*, *words*, *radius*, *room*
+	The box, the name's colour, and the room around the name: at the
+	sides, then above and below.
+
+*below*
+	How far under the button the tip shows.
+
+*shadow-rows*, *shadow*
+	The shadow under it.
+
+# WORDS
+
+*[fonts]*
+	*family*, the family the desktop's words are set in, and
+	*fallback*, a list of families tried after it, in their order, for
+	a letter it lacks, before any other installed font. The fonts are
+	the files under _/system/resources/fonts_. *"Noto Sans"* in the
+	built-in theme (ADR 0873). Without the family the desktop writes
+	in the consoles' letters and says so.
+
+*[text]*
+	The sizes of the letters, in 10ths of a pixel, from 60 to 960:
+	*title*, a window's title; *menu*, a row of a menu or a list;
+	*from*, *notice-title* and *body*, a banner's three kinds of words;
+	*tip*; and *word*, the word ADMINISTRATOR. *notice-title-weight*
+	and *word-weight* are the weights of the two that are heavier,
+	where 400 is plain and 700 bold.
+
+Both tables are one for all three schemes.
+
+# MISTAKES
+
+A mistake in a theme never keeps the desktop from starting. A key the
+desktop does not know, a colour that is not a colour and a size
+outside what a frame can be drawn with are said on the desktop's
+standard error, by the file and the key, and the key keeps what the
+built-in theme has:
+
+```
+desktop: /users/ada/.config/windowd/themes/plum.toml: `bar` is refused: `bar` is 400, and may be 20 to 128
+desktop: /users/ada/.config/windowd/themes/plum.toml: `ground` is refused: `blue` is not a colour: a colour is #RRGGBB or #RRGGBBAA
+desktop: /users/ada/.config/windowd/themes/plum.toml: `sparkle` is refused: a theme has no key of that name (windowd-theme(5))
+desktop: there is no theme plum: no /users/ada/.config/windowd/themes/plum.toml, no /system/resources/themes/plum.toml; the theme is dukovo
+```
+
+A key is tried on its own: one that is refused leaves the file's other
+keys as they are. A key may be refused for another's sake: a line
+wider than the border it lies in is said by the line's name. A file
+that is not TOML is said so and is as if it were not there.
+
+# CHANGING A THEME
+
+The desktop reads the theme again with its settings when it is sent
+SIGUSR1 (*windowd.json*(5)), and draws everything that shows anew:
+
+```
+pkill -USR1 desktop
+```
+
+# FILES
+
+_/system/resources/themes/dukovo.toml_
+	The built-in theme's file, with every key and a line on each.
+
+_/system/resources/themes/_
+	The system's themes, an administrator's to write.
+
+_~/.config/windowd/themes/_
+	The person's own, looked in first.
+
+_/system/resources/fonts/_
+	The fonts.
+
+# SEE ALSO
+
+*windowd.json*(5), *windowd*(1), *desktop*(1)

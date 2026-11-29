@@ -89,8 +89,9 @@ const FIRMWARE_ALLOW: &[&str] = &["LicenseRef-Intel-Microcode", "LicenseRef-AMD-
 /// companies that wrote X's keyboard code (`HPND`, `HPND-sell-variant`
 /// and Digital's, which SPDX has no identifier for), and Ivan Zinoviev's
 /// for his layouts, all of them permissive (ADR 0712). JetBrains Mono's
-/// fonts are under the SIL Open Font License, which lets fonts go with
-/// software unchanged and under their own name (ADR 0864).
+/// fonts and Noto Sans's are under the SIL Open Font License, which lets
+/// fonts go with software unchanged and under their own name (ADRs 0864
+/// and 0873).
 const PORT_EXTRA_ALLOW: &[&str] = &[
     "CC0-1.0",
     "GPL-2.0-only",

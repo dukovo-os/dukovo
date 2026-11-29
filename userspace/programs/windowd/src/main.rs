@@ -34,6 +34,7 @@ mod devices;
 mod keeper;
 mod keys;
 mod link;
+mod look;
 mod manager;
 mod notices;
 mod panel;
@@ -50,6 +51,7 @@ mod shm;
 mod socket;
 mod stamps;
 mod tearing;
+mod tips;
 mod titlebar;
 mod windows;
 
@@ -70,6 +72,7 @@ use borrowed::Borrowed;
 use desktop::Desktop;
 use devices::Devices;
 use link::Card;
+use look::Places;
 use notices::Notices;
 use session::{AGAIN, END, Ended, RELOAD, Session};
 use socket::Listening;
@@ -235,6 +238,7 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
         listening,
         woken,
         personal: settings::personal(),
+        places: Places::installed(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
     };
     // The desktop is up: `desktop` starts the person's command in it.

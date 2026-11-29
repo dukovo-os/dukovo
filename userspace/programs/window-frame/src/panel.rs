@@ -5,13 +5,28 @@
 //! list of windows.
 //!
 //! A panel is lines one under another, some set apart by a line across.
+//! The line of an elevated program's window has the shield where
+//! another has its icon, and the word that says what it is at its end,
+//! as the window's frame has them (ADR 0875).
 //! [`place`] says how large a panel of given entries is and where each
 //! entry lies in it, from the panel's own top left corner; [`draw`]
 //! draws it. What a line does when it is chosen is windowd's to know.
+//!
+//! A theme may give its panels a line outside the box and a shadow
+//! under it, as the light scheme does. They lie outside the panel's
+//! box: [`bounds`] is the rectangle that holds them, and a canvas of
+//! the box alone shows the panel without them.
 
 use crate::canvas::{Canvas, Rect, all_round};
-use crate::draw::{font_of, icon, middle, tick, words};
+use crate::colour::reads;
+use crate::draw::{ADMINISTRATOR, icon, shield, tick};
+use crate::letters::{Letters, middle, words};
 use crate::theme::Theme;
+
+/// The least contrast the word that marks an elevated window's line
+/// has with the line's ground, in tenths: under it, the word is in the
+/// colour of a key's name, which the theme has set to read there.
+const WORD_READS: u8 = 45;
 
 /// What stands at the left of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +37,9 @@ pub enum Mark {
     Tick,
     /// The icon of a window.
     Icon,
+    /// The shield of an elevated program's window. The line's end has
+    /// the word that says so, where another line has a key's name.
+    Shield,
 }
 
 /// One entry of a panel.
@@ -65,6 +83,30 @@ impl Placed {
     }
 }
 
+/// The rectangle a box of `size` is drawn in, from the box's own top
+/// left corner: the box of a panel or of the picker of layouts, with
+/// the line outside it and the rows of its shadow.
+pub fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
+    Rect::new(-1, -1, size.0 + 2, size.1 + 2 + theme.panel.shadow_rows)
+}
+
+/// Clears `canvas` and draws the box `around` of a panel or of the
+/// picker: its shadow, the line outside it, its own line and its fill.
+pub(crate) fn boxed(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
+    let panel = &theme.panel;
+    canvas.clear();
+    let outside = around.grown(1);
+    if panel.shadow_rows > 0 {
+        let shadow = outside.moved(0, panel.shadow_rows);
+        canvas.round(shadow, all_round(panel.radius + 1), |_| panel.shadow);
+    }
+    canvas.round(outside, all_round(panel.radius + 1), |_| panel.outline);
+    canvas.round(around, all_round(panel.radius), |_| panel.line);
+    canvas.round(around.grown(-1), all_round(panel.radius - 1), |y| {
+        panel.fill.at(y - 1, around.h - 2)
+    });
+}
+
 /// Places `entries` in a panel `width` wide.
 pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
     let panel = &theme.panel;
@@ -88,9 +130,11 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
 
 /// Draws the panel of `entries`, `width` wide, with the entry `chosen`
 /// shown as the one the pointer or the keys are on, where it lies in
-/// `canvas`. What the canvas held is gone.
+/// `canvas`, its words written in `letters`. What the canvas held is
+/// gone.
 pub fn draw(
     theme: &Theme,
+    letters: &dyn Letters,
     width: i32,
     entries: &[Entry<'_>],
     chosen: Option<usize>,
@@ -99,12 +143,8 @@ pub fn draw(
     let panel = &theme.panel;
     let placed = place(theme, width, entries);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
-    canvas.clear();
-    canvas.round(around, all_round(panel.radius), |_| panel.line);
-    canvas.round(around.grown(-1), all_round(panel.radius - 1), |y| {
-        panel.fill.at(y - 1, around.h - 2)
-    });
-    let font = font_of(theme);
+    boxed(theme, around, canvas);
+    let face = theme.text.menu_face();
     for (index, (entry, rect)) in entries.iter().zip(&placed.entries).enumerate() {
         let Entry::Line { words: said, key, mark, off } = entry else {
             let line = Rect::new(
@@ -113,31 +153,48 @@ pub fn draw(
                 rect.w - 2 * panel.gap_inset,
                 1,
             );
-            canvas.fill(line, panel.line);
+            canvas.fill(line, panel.rule);
             continue;
         };
-        if chosen == Some(index) && !off {
+        let lit = chosen == Some(index) && !off;
+        if lit {
             canvas.round(*rect, all_round(panel.row_radius), |_| panel.chosen_line);
             canvas.round(rect.grown(-1), all_round(panel.row_radius - 1), |_| panel.chosen);
         }
-        let colour = if *off { panel.words_off } else { panel.words };
+        let (colour, key_colour) = match (*off, chosen == Some(index)) {
+            (true, _) => (panel.words_off, panel.key),
+            (false, true) => (panel.chosen_words, panel.chosen_key),
+            (false, false) => (panel.words, panel.key),
+        };
         let room = Rect::new(rect.x, rect.y, panel.indent, rect.h);
+        let side = theme.icon_side;
+        let pictured = (room.x + (room.w - side) / 2, room.y + (room.h - side) / 2);
         match mark {
             Mark::None => {}
             Mark::Tick => tick(canvas, theme, room, colour),
-            Mark::Icon => {
-                let side = theme.icon_side;
-                icon(canvas, theme, (room.x + (room.w - side) / 2, room.y + (room.h - side) / 2));
-            }
+            Mark::Icon => icon(canvas, theme, pictured),
+            Mark::Shield => shield(canvas, theme, pictured, true),
         }
-        let Some(font) = &font else { continue };
-        let row = middle(font, rect.y, rect.h);
-        let key_width = key.chars().count() as i32 * font.width as i32;
-        let key_from = rect.right() - panel.margin - key_width;
-        words(canvas, font, (key_from, row), key_width, key, panel.key, None);
+        // What stands at the line's end: a key's name, or the word
+        // that marks an elevated window, set as the frame sets it.
+        let (end, end_face, end_colour) = match mark {
+            Mark::Shield => {
+                let under = panel.fill.at(rect.y - 1, around.h - 2);
+                let ground = if lit { panel.chosen } else { under };
+                let word = theme.elevated.word_colour[0];
+                let colour = if reads(word, ground, WORD_READS) { word } else { key_colour };
+                (ADMINISTRATOR, theme.text.word_face(), colour)
+            }
+            _ => (*key, face, key_colour),
+        };
+        let end_width = letters.width(end_face, end);
+        let end_from = rect.right() - panel.margin - end_width;
+        let end_row = middle(letters, end_face, rect.y, rect.h);
+        letters.write(canvas, (end_from, end_row), end_face, end, end_colour);
         let from = rect.x + panel.indent;
-        let room = key_from - if key.is_empty() { 0 } else { panel.margin } - from;
-        words(canvas, font, (from, row), room, said, colour, None);
+        let room = end_from - if end.is_empty() { 0 } else { panel.margin } - from;
+        let row = middle(letters, face, rect.y, rect.h);
+        words(canvas, letters, (from, row), room, face, said, colour, None);
     }
 }
 
@@ -160,7 +217,8 @@ mod tests {
         let placed = place(&theme, 330, &MENU);
         let rect = Rect::new(0, 0, placed.size.0, placed.size.1);
         let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
-        draw(&theme, 330, &MENU, chosen, &mut Canvas::over(rect, &mut pixels));
+        let letters = &crate::letters::Fixed::new();
+        draw(&theme, letters, 330, &MENU, chosen, &mut Canvas::over(rect, &mut pixels));
         (rect, pixels)
     }
 
@@ -208,6 +266,71 @@ mod tests {
         // anything there.
         assert!(has(3, 0xe8_f0fa, 6, 40));
         assert!(!has(1, 0xe8_f0fa, 6, 40));
+    }
+
+    #[test]
+    fn a_light_panel_has_a_line_outside_its_box_and_a_shadow_under_it() {
+        use crate::theme::{Chosen, Scheme, Source};
+        let source = Source::built_in();
+        let light = source.theme(Chosen { scheme: Scheme::Light, ..source.first() });
+        let placed = place(&light, 330, &MENU);
+        let rect = bounds(&light, placed.size);
+        assert_eq!(rect, Rect::new(-1, -1, 332, placed.size.1 + 7));
+        let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
+        let letters = &crate::letters::Fixed::new();
+        draw(&light, letters, 330, &MENU, None, &mut Canvas::over(rect, &mut pixels));
+        let at = |x, y| at(&pixels, rect, x, y);
+        let last = placed.size.1 - 1;
+        assert_eq!(at(-1, 70), rgb(0x5f_7391));
+        assert_eq!(at(0, 70), rgb(0xc3_d1e1));
+        assert_eq!(at(100, last + 1), rgb(0x5f_7391));
+        // Five rows of shadow, which covers in part, and nothing more.
+        assert_eq!(at(100, last + 2), [0, 0, 0, 0x29]);
+        assert_eq!(at(100, last + 6), [0, 0, 0, 0x29]);
+        // The dark scheme's has neither: its bounds are its box and a
+        // row around it where nothing is drawn.
+        let dark = Theme::basic();
+        let rect = bounds(&dark, placed.size);
+        assert_eq!(rect, Rect::new(-1, -1, 332, placed.size.1 + 2));
+        let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
+        draw(&dark, letters, 330, &MENU, None, &mut Canvas::over(rect, &mut pixels));
+        assert_eq!(crate::draw::tests::at(&pixels, rect, -1, 70), [0; 4]);
+        assert_eq!(crate::draw::tests::at(&pixels, rect, 100, last + 1), [0; 4]);
+    }
+
+    #[test]
+    fn an_elevated_windows_line_has_the_shield_and_the_word_at_its_end() {
+        let list = |mark| {
+            let entries = [Entry::Line { words: "Terminal", key: "", mark, off: false }];
+            let theme = Theme::basic();
+            let placed = place(&theme, 330, &entries);
+            let rect = Rect::new(0, 0, placed.size.0, placed.size.1);
+            let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
+            let letters = &crate::letters::Fixed::new();
+            draw(&theme, letters, 330, &entries, None, &mut Canvas::over(rect, &mut pixels));
+            (rect, pixels)
+        };
+        let (rect, own) = list(Mark::Icon);
+        let (_, elevated) = list(Mark::Shield);
+        let marks = Theme::basic().elevated;
+        let has = |pixels: &[u8], colour: crate::Colour, from: i32, to: i32| {
+            let colour = [colour.red, colour.green, colour.blue, 255];
+            (from..to).any(|x| (6..36).any(|y| at(pixels, rect, x, y) == colour))
+        };
+        // The shield's fill in the icon's place, and the word in its
+        // colour at the line's end; the other line has neither.
+        assert!(has(&elevated, marks.shield[0], 6, 40));
+        assert!(!has(&own, marks.shield[0], 6, 40));
+        let word = marks.word_colour[0];
+        // Thirteen letters 8 wide, struck twice, end 10 from the
+        // line's own end at 324.
+        let from = 314 - 13 * 8 - 2;
+        assert!(has(&elevated, word, from, 315));
+        assert!(!has(&elevated, word, 40, from));
+        assert!(!has(&own, word, 40, 324));
+        // The title is the same in both, where the word leaves it room.
+        let title = |pixels: &[u8]| has(pixels, Theme::basic().panel.words, 40, 120);
+        assert!(title(&own) && title(&elevated));
     }
 
     #[test]

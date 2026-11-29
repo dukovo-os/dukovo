@@ -514,10 +514,15 @@ mod tests {
         drop((brought, second.runner));
         let third = scratch.serve("ok\n").join().unwrap();
         assert_eq!(third.said, "app org.example.notes clipboard.read\n");
-        // The run's end is the connection's, and nothing is left.
+        // The run's end is the connection's, and nothing is left. A
+        // runner that ends before it has read the answer hangs up with
+        // the answer unread, which the other end is told as a reset.
         drop(shown);
         let mut end = [0u8; 1];
-        assert_eq!((&third.runner).read(&mut end).unwrap(), 0);
+        match (&third.runner).read(&mut end) {
+            Ok(read) => assert_eq!(read, 0),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+        }
         assert!(!Path::new(&folder).exists());
     }
 

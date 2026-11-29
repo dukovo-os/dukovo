@@ -37,6 +37,17 @@ pub struct Colour {
     pub cover: u8,
 }
 
+impl<'de> serde::Deserialize<'de> for Colour {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Colour, D::Error> {
+        let text = String::deserialize(from)?;
+        Colour::written(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "`{text}` is not a colour: a colour is #RRGGBB or #RRGGBBAA"
+            ))
+        })
+    }
+}
+
 impl Colour {
     /// White.
     pub const WHITE: Colour = Colour::rgb(0xff_ffff);
@@ -52,6 +63,22 @@ impl Colour {
             blue: value as u8,
             cover: 255,
         }
+    }
+
+    /// The colour a theme writes as `#RRGGBB`, or as `#RRGGBBAA` with
+    /// how much of 255 it covers.
+    pub fn written(text: &str) -> Option<Colour> {
+        let digits = text.strip_prefix('#')?;
+        if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let value = u32::from_str_radix(digits, 16).ok()?;
+        Some(if digits.len() == 6 {
+            Colour::rgb(value)
+        } else {
+            Colour::rgb(value >> 8).covering(value as u8)
+        })
     }
 
     /// The colour covering `cover` of 255.

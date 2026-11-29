@@ -36,6 +36,7 @@ use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
 use crate::keys::Chord;
 use crate::link::Card;
+use crate::look::Places;
 use crate::notices::Notices;
 use crate::settings::{self, Settings};
 use crate::socket::Listening;
@@ -95,6 +96,8 @@ pub struct Session {
     pub woken: File,
     /// The person's settings file, if their home folder is known.
     pub personal: Option<PathBuf>,
+    /// Where themes and fonts are read from.
+    pub places: Places,
     /// The connection to notifyd.
     pub notices: Notices,
 }
@@ -146,10 +149,13 @@ impl Session {
     /// What is wrong in them is said on the standard error.
     fn lay_settings(&mut self) -> Result<(), String> {
         let files = [Some(Path::new(settings::SYSTEM)), self.personal.as_deref()];
-        let (settings, wrong) = Settings::read(files.into_iter().flatten());
+        let (settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
+        wrong.extend(more);
         for wrong in wrong {
             eprintln!("desktop: {wrong}");
         }
+        self.desktop.dress_in(dress);
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 

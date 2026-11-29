@@ -58,6 +58,14 @@ there are more tabs than fit, they narrow, a name that is cut ending in
 an ellipsis; when they do not fit at 96 pixels either, the row scrolls,
 with an arrow at each end, and the wheel over the row moves it.
 
+The tabs in the title bar go with the bar, in whichever look you chose
+for the desktop (*windowd.json*(5), *LOOK*): on a dark bar they are as
+dark, on the light scheme's pale bar they are pale with dark names,
+and in the high contrast scheme they are black with white lines, the
+tab in front lined in the scheme's yellow. The tab in front is a part
+of the page under it and is the page's colour in every look, as is a
+row of terminal's own beneath a full title bar.
+
 A tab that is not in front shows a blue dot once its program has
 written something, and an amber one once it has rung the bell, until
 the tab is brought to the front.

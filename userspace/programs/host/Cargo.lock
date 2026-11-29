@@ -6450,7 +6450,11 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 name = "window-frame"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "cosmic-text",
  "radix-fbcon",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+ "unicode-script",
 ]
 
 [[package]]

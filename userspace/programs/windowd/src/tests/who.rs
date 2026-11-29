@@ -8,7 +8,8 @@
 
 use std::sync::Arc;
 
-use input::abi::{KEY_LEFTALT, KEY_SPACE};
+use input::abi::{KEY_LEFTALT, KEY_SPACE, KEY_TAB};
+use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Canvas, Layout, Look, Theme};
 use window_test::Open;
@@ -27,6 +28,9 @@ const STEP: i32 = 32;
 
 /// How wide the window menu is.
 const MENU_WIDTH: i32 = 330;
+
+/// How wide the list of windows is.
+const LIST_WIDTH: i32 = 480;
 
 /// The look of the test program's window as an elevated program's.
 fn elevated(active: bool) -> Look<'static> {
@@ -48,7 +52,7 @@ impl World {
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
         let canvas = &mut Canvas::over(bounds, &mut drawn);
-        window_frame::draw::frame(&Theme::basic(), layout, look, canvas);
+        window_frame::draw::frame(&Theme::basic(), &Fixed::new(), layout, look, canvas);
         self.shows_drawn((bounds, &drawn), corner, &[layout.content], false);
     }
 }
@@ -121,6 +125,27 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
         line("Close", "Alt+F4", false),
     ];
     world.shows_panel(MENU_WIDTH, &menu, None, (corner.0, corner.1 + 36));
+}
+
+#[test]
+fn the_list_of_windows_marks_an_elevated_window_s_line_as_its_frame_is_marked() {
+    let mut world = World::one_screen();
+    let own = world.program();
+    world.show(&own, SIZE, 7);
+    let root = world.program_as(Kind::Elevated);
+    world.show(&root, SIZE, 8);
+    world.settle();
+    // Alt+Tab: the elevated window, used last, is the first line, with
+    // the shield and the word; the person's own has its icon.
+    world.key(KEY_LEFTALT, true);
+    world.tap(KEY_TAB);
+    world.settle();
+    let line = |mark| Entry::Line { words: "window-test", key: "", mark, off: false };
+    let entries = [line(Mark::Shield), line(Mark::Icon)];
+    let (width, height) = window_frame::panel::place(&Theme::basic(), LIST_WIDTH, &entries).size;
+    let corner = ((1024 - width) / 2, (768 - height) / 2);
+    world.shows_panel(LIST_WIDTH, &entries, Some(1), corner);
+    world.key(KEY_LEFTALT, false);
 }
 
 #[test]

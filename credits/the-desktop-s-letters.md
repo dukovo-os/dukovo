@@ -1,0 +1,7 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+Section: In every image
+| [cosmic-text](https://github.com/pop-os/cosmic-text) 0.19.0 by System76 and its contributors, with [swash](https://github.com/dfrg/swash), [zeno](https://github.com/dfrg/zeno) and [yazi](https://github.com/dfrg/yazi) by Chad Brokaw, [fontdb](https://github.com/RazrFalcon/fontdb) and [ttf-parser](https://github.com/harfbuzz/ttf-parser) by Yevhenii Reizner, [HarfRust](https://github.com/harfbuzz/harfrust) by the HarfBuzz project, [skrifa, read-fonts and font-types](https://github.com/googlefonts/fontations) by Google's fonts team, [self_cell](https://github.com/Voultapher/self_cell), [slotmap](https://github.com/orlp/slotmap), [rangemap](https://github.com/jeffparsons/rangemap), [sys-locale](https://github.com/1Password/sys-locale) and the unicode-rs crates (unicode-bidi, unicode-script, unicode-segmentation, unicode-linebreak) | The letters of the desktop's own words, in windowd, the window server: cosmic-text finds the font each letter is in and shapes the words, and swash draws each glyph once at each size ([ADR 0873](docs/adr/0873-the-desktop-s-words-are-set-in-noto-sans-and-in-the-consoles-letters-without-it.md)) | MIT OR Apache-2.0 (fontdb and HarfRust: MIT; slotmap: Zlib; unicode-linebreak: Apache-2.0; self_cell: Apache-2.0 OR GPL-2.0-only, used under Apache-2.0) |

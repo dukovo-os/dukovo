@@ -35,14 +35,16 @@ use input::abi::{
     KEY_RIGHTALT, KEY_RIGHTCTRL,
 };
 use sysapi::poll::{PollFd, poll};
+use window_frame::letters::Fixed;
 use window_frame::panel::Entry;
-use window_frame::{Bar, Canvas, Layout, Look, Rect, Shape, Theme};
+use window_frame::{Bar, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard};
 
 use crate::clients::{Kind, Who};
 use crate::desktop::Desktop;
 use crate::keys::Chord;
 use crate::screens::BACKGROUND;
+use crate::settings::{Looks, Settings};
 use rig::{FakeCard, FakeKernel, Showed, Wire};
 
 /// The number of the account the tests' desktops are of.
@@ -73,6 +75,10 @@ impl World {
         let kernel = holder.file().0.clone();
         let desktop = Desktop::new(holder, "us").unwrap();
         let mut world = World { desktop, kernel, card };
+        // Nothing fades on the tests' desktop, as a person may have it
+        // (windowd.json(5), `look.motion`): a frame shows what it is to
+        // at once. The fade has a test of its own.
+        world.motion(false);
         world.settle();
         world
     }
@@ -84,6 +90,12 @@ impl World {
 
     fn now(&self) -> u64 {
         self.kernel.borrow().now
+    }
+
+    /// Has what changes on the desktop fade on its way, or not.
+    fn motion(&mut self, full: bool) {
+        let look = Looks { still: !full, ..Looks::default() };
+        self.desktop.set(&Settings { look, ..Settings::default() }).unwrap();
     }
 
     /// Tells the desktop each event the layer has for it.
@@ -254,12 +266,8 @@ impl World {
     fn shows_frame(&mut self, layout: &Layout, corner: (i32, i32), look: &Look<'_>) {
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        window_frame::draw::frame(
-            &Theme::basic(),
-            layout,
-            look,
-            &mut Canvas::over(bounds, &mut drawn),
-        );
+        let canvas = &mut Canvas::over(bounds, &mut drawn);
+        window_frame::draw::frame(&Theme::basic(), &Fixed::new(), layout, look, canvas);
         let own = [layout.content, layout.region.unwrap_or_default()];
         self.shows_drawn((bounds, &drawn), corner, &own, true);
     }
@@ -314,13 +322,8 @@ impl World {
         let (width, height) = window_frame::panel::place(&theme, width, entries).size;
         let all = Rect::new(0, 0, width, height);
         let mut drawn = vec![0; Canvas::bytes_of(&all)];
-        window_frame::panel::draw(
-            &theme,
-            width,
-            entries,
-            chosen,
-            &mut Canvas::over(all, &mut drawn),
-        );
+        let canvas = &mut Canvas::over(all, &mut drawn);
+        window_frame::panel::draw(&theme, &Fixed::new(), width, entries, chosen, canvas);
         self.shows_drawn((all, &drawn), corner, &[], false);
     }
 
@@ -424,7 +427,7 @@ fn middle(size: (u32, u32)) -> (u32, u32) {
 /// The look of the test program's window with nothing of it under the
 /// pointer.
 fn look(active: bool) -> Look<'static> {
-    Look { title: "window-test", active, elevated: false, hot: None, pressed: None }
+    Look { title: "window-test", active, elevated: false, lit: Lit::NONE, pressed: None }
 }
 
 #[test]

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `dukovo_title_bar_v1`: a program's own part of its window's title
-//! bar (ADR 0720, `protocols/dukovo-title-bar-v1.xml`).
+//! bar (ADR 0720, `protocols/dukovo-title-bar-v1.xml`). From version 2
+//! the program is told the bar's tone too (ADR 0876).
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -12,7 +13,7 @@ use crate::XDG_TOPLEVEL;
 /// title bar objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_title_bar_manager_v1",
-    version: 1,
+    version: 2,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -39,7 +40,7 @@ pub static MANAGER: Interface = Interface {
 /// window's program.
 pub static TITLE_BAR: Interface = Interface {
     name: "dukovo_title_bar_v1",
-    version: 1,
+    version: 2,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -58,14 +59,24 @@ pub static TITLE_BAR: Interface = Interface {
             arg_interfaces: &[],
         },
     ],
-    events: &[MessageDesc {
-        name: "bar",
-        signature: &[ArgumentType::Uint; 4],
-        since: 1,
-        is_destructor: false,
-        child_interface: None,
-        arg_interfaces: &[],
-    }],
+    events: &[
+        MessageDesc {
+            name: "bar",
+            signature: &[ArgumentType::Uint; 4],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "tone",
+            signature: &[ArgumentType::Uint; 3],
+            since: bar::TONE_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+    ],
     c_ptr: None,
 };
 
@@ -87,6 +98,10 @@ pub mod bar {
     pub const SET_REGION: u16 = 1;
     /// The event `bar`: mode, height, left, right.
     pub const BAR: u16 = 0;
+    /// The event `tone`: scheme, ground, words.
+    pub const TONE: u16 = 1;
+    /// The version the event `tone` came with.
+    pub const TONE_SINCE: u32 = 2;
 }
 
 /// Whose a title bar is, as the `bar` event says it.
@@ -109,6 +124,30 @@ impl Mode {
     }
 }
 
+/// Which of the desktop's schemes shows, as the `tone` event says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    /// A dark bar with light words.
+    #[default]
+    Dark = 0,
+    /// A light bar with dark words.
+    Light = 1,
+    /// Black and white, with lines that show.
+    HighContrast = 2,
+}
+
+impl Scheme {
+    /// The scheme `value` names in a `tone` event. One this version
+    /// does not name is drawn for as the dark scheme is.
+    pub const fn of(value: u32) -> Scheme {
+        match value {
+            1 => Scheme::Light,
+            2 => Scheme::HighContrast,
+            _ => Scheme::Dark,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,10 +157,16 @@ mod tests {
 
     #[test]
     fn the_tables_are_the_xml() {
-        let modes = [("mode.full", Mode::Full as u32), ("mode.shared", Mode::Shared as u32)];
+        let entries = [
+            ("mode.full", Mode::Full as u32),
+            ("mode.shared", Mode::Shared as u32),
+            ("scheme.dark", Scheme::Dark as u32),
+            ("scheme.light", Scheme::Light as u32),
+            ("scheme.high_contrast", Scheme::HighContrast as u32),
+        ];
         let written: Vec<Read> = vec![
             xml::written(&MANAGER, &[("error.already_exists", manager::ALREADY_EXISTS)]),
-            xml::written(&TITLE_BAR, &modes),
+            xml::written(&TITLE_BAR, &entries),
         ];
         assert_eq!(written, xml::read(XML));
     }
@@ -133,6 +178,16 @@ mod tests {
         assert_eq!(TITLE_BAR.requests[usize::from(bar::DESTROY)].name, "destroy");
         assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_REGION)].name, "set_region");
         assert_eq!(TITLE_BAR.events[usize::from(bar::BAR)].name, "bar");
+        assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].name, "tone");
+        assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].since, bar::TONE_SINCE);
+    }
+
+    #[test]
+    fn a_scheme_is_read_from_its_value_and_one_not_known_is_the_dark_one() {
+        for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
+            assert_eq!(Scheme::of(scheme as u32), scheme);
+        }
+        assert_eq!(Scheme::of(3), Scheme::Dark);
     }
 
     #[test]

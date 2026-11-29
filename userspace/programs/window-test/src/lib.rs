@@ -58,8 +58,8 @@ use wayland_protocols::xdg::shell::client::{
 use window_protocols::client;
 
 pub use clipboard::KINDS;
-pub use window_protocols::client::BarSaid;
-pub use window_protocols::title_bar::Mode;
+pub use window_protocols::client::{BarSaid, ToneSaid};
+pub use window_protocols::title_bar::{Mode, Scheme};
 
 /// How a test's failure is told.
 pub type Outcome<T = ()> = Result<T, String>;
@@ -240,9 +240,10 @@ struct Told {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     shell: Option<xdg_wm_base::XdgWmBase>,
-    /// The registry, and the number of the title bar manager's global.
+    /// The registry, and the title bar manager's global with the
+    /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
-    title_bars: Option<u32>,
+    title_bars: Option<client::Global>,
     /// The number of the global that names windows.
     names: Option<u32>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -993,6 +994,16 @@ impl Client {
         self.sent()
     }
 
+    /// Has the program speak the title bar's protocol as one written
+    /// for its version `version` does, whatever the window server
+    /// offers: the title bar objects it asks for from here on are of
+    /// that version at most.
+    pub fn speak_title_bars_of(&mut self, version: u32) {
+        if let Some((_, has)) = &mut self.told.title_bars {
+            *has = (*has).min(version);
+        }
+    }
+
     /// Asks the window server for a part of the window's title bar. The
     /// window server says whose the bar then is ([`Client::bar`]), and
     /// with a shared bar the program draws the window the bar's rows
@@ -1030,6 +1041,18 @@ impl Client {
         let toplevel = self.window()?.toplevel.id();
         client::name_window(&backend, &registry.id(), global, &toplevel, name)?;
         self.sent()
+    }
+
+    /// What the window server last said of the tone of the window's
+    /// title bar, if the program asks for a part of the bar, once the
+    /// program has all the window server sent.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn tone(&mut self) -> Outcome<Option<ToneSaid>> {
+        self.sent()?;
+        Ok(self.window.as_ref().and_then(|window| window.bar.as_ref()?.tone()))
     }
 
     /// What the window server last said of the window's title bar, if
@@ -1543,7 +1566,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "ext_data_control_manager_v1" => {
                     told.clipboard.watching = Some(registry.bind(name, 1, handle, ()));
                 }
-                "dukovo_title_bar_manager_v1" => told.title_bars = Some(name),
+                "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));

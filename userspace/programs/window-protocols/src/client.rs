@@ -21,7 +21,7 @@ use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Interface, Message};
 
 use crate::session;
-use crate::title_bar::{self, Mode, bar};
+use crate::title_bar::{self, Mode, Scheme, bar};
 
 /// The number of `wl_registry.bind` among the registry's requests.
 pub const BIND: u16 = 0;
@@ -65,11 +65,23 @@ pub struct BarSaid {
     pub right: u32,
 }
 
+/// What the window server said of the tone of a window's title bar
+/// (ADR 0876).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToneSaid {
+    /// Which of the desktop's schemes shows.
+    pub scheme: Scheme,
+    /// The colour in the middle of the bar's rows, as 0xRRGGBB.
+    pub ground: u32,
+    /// The title's colour, as 0xRRGGBB.
+    pub words: u32,
+}
+
 /// What the title bar object last heard. An object's events come
 /// wherever the connection is read, so they are kept behind a lock for
 /// the program to look at.
 #[derive(Debug, Default)]
-struct Hears(Mutex<Option<BarSaid>>);
+struct Hears(Mutex<(Option<BarSaid>, Option<ToneSaid>)>);
 
 impl ObjectData for Hears {
     fn event(
@@ -77,18 +89,32 @@ impl ObjectData for Hears {
         _backend: &Backend,
         event: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData>> {
-        // The one event is `bar`. A mode this program does not know is
-        // one of a later version, which it did not ask for.
-        if let [
-            Argument::Uint(mode),
-            Argument::Uint(height),
-            Argument::Uint(left),
-            Argument::Uint(right),
-        ] = event.args[..]
-            && let Some(mode) = Mode::of(mode)
-        {
-            let said = BarSaid { mode, height, left, right };
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
+        let mut heard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match (event.opcode, &event.args[..]) {
+            // A mode this program does not know is one of a later
+            // version, which it did not ask for.
+            (
+                bar::BAR,
+                &[
+                    Argument::Uint(mode),
+                    Argument::Uint(height),
+                    Argument::Uint(left),
+                    Argument::Uint(right),
+                ],
+            ) => {
+                if let Some(mode) = Mode::of(mode) {
+                    heard.0 = Some(BarSaid { mode, height, left, right });
+                }
+            }
+            (
+                bar::TONE,
+                &[Argument::Uint(scheme), Argument::Uint(ground), Argument::Uint(words)],
+            ) => {
+                // A colour is its three lowest bytes.
+                let (ground, words) = (ground & 0xff_ffff, words & 0xff_ffff);
+                heard.1 = Some(ToneSaid { scheme: Scheme::of(scheme), ground, words });
+            }
+            _ => {}
         }
         None
     }
@@ -132,22 +158,27 @@ pub fn request(
     backend.send_request(request, makes, bound).map_err(|_| NotSent::Gone)
 }
 
-/// Binds the manager `manager` from the global of the number `global`
-/// of `registry`.
+/// A global of the registry: its number, and the version the window
+/// server has of it.
+pub type Global = (u32, u32);
+
+/// Binds the manager `manager` from the global `global` of `registry`,
+/// in the later of the versions both sides have.
 fn bind(
     backend: &Backend,
     registry: &ObjectId,
-    global: u32,
+    (global, has): Global,
     manager: &'static Interface,
 ) -> Result<ObjectId, NotSent> {
     let name = CString::new(manager.name).map_err(|_| NotSent::ZeroByte)?;
+    let version = manager.version.min(has).max(1);
     let bind = [
         Argument::Uint(global),
         Argument::Str(Some(Box::new(name))),
-        Argument::Uint(manager.version),
+        Argument::Uint(version),
         Argument::NewId(ObjectId::null()),
     ];
-    let bound = Some((manager, manager.version));
+    let bound = Some((manager, version));
     request(backend, registry, BIND, bind, Some(Arc::new(Quiet)), bound)
 }
 
@@ -161,8 +192,8 @@ pub struct TitleBar {
 
 impl TitleBar {
     /// Makes the title bar object of `toplevel`, with a manager bound
-    /// from the global of the number `global` of `registry` and let go
-    /// again: the object outlives it.
+    /// from the global `global` of `registry` and let go again: the
+    /// object outlives it.
     ///
     /// # Errors
     ///
@@ -170,7 +201,7 @@ impl TitleBar {
     pub fn of(
         backend: &Backend,
         registry: &ObjectId,
-        global: u32,
+        global: Global,
         toplevel: &ObjectId,
     ) -> Result<TitleBar, NotSent> {
         let manager = bind(backend, registry, global, &title_bar::MANAGER)?;
@@ -185,7 +216,13 @@ impl TitleBar {
 
     /// What the window server last said of the bar.
     pub fn said(&self) -> Option<BarSaid> {
-        *self.hears.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// What the window server last said of the bar's tone: nothing,
+    /// from one that has the protocol's first version alone.
+    pub fn tone(&self) -> Option<ToneSaid> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).1
     }
 
     /// Names the part of the bar the program draws, from the corner of
@@ -224,7 +261,7 @@ pub fn name_window(
     toplevel: &ObjectId,
     name: &str,
 ) -> Result<(), NotSent> {
-    let manager = bind(backend, registry, global, &session::MANAGER)?;
+    let manager = bind(backend, registry, (global, session::MANAGER.version), &session::MANAGER)?;
     let name = CString::new(name).map_err(|_| NotSent::ZeroByte)?;
     let names = [Argument::Object(toplevel.clone()), Argument::Str(Some(Box::new(name)))];
     request(backend, &manager, session::manager::NAME_WINDOW, names, None, None)?;

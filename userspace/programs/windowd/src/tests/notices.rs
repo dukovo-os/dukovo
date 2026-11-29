@@ -8,6 +8,7 @@ use display::loan::Asked;
 use display_pattern::pattern;
 use input::abi::{BTN_LEFT, BTN_RIGHT, KEY_A};
 use window_frame::banner::{self, Banner, Kind, Run};
+use window_frame::letters::Fixed;
 use window_frame::{Canvas, Theme};
 use window_test::Heard;
 
@@ -90,7 +91,7 @@ const ASK_ANSWER: Banner<'static> = Banner {
 
 /// How high the box of `banner` is.
 fn rows(banner: &Banner<'_>) -> i32 {
-    banner::place(&Theme::basic(), banner).size.1
+    banner::place(&Theme::basic(), &Fixed::new(), banner).size.1
 }
 
 /// Fails unless the first screen shows `banner` over the bare desktop,
@@ -98,9 +99,10 @@ fn rows(banner: &Banner<'_>) -> i32 {
 /// at `corner`.
 fn shows_banner(world: &mut World, banner: &Banner<'_>, corner: (i32, i32)) {
     let theme = Theme::basic();
-    let bounds = banner::place(&theme, banner).bounds;
+    let letters = Fixed::new();
+    let bounds = banner::place(&theme, &letters, banner).bounds;
     let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-    banner::draw(&theme, banner, &mut Canvas::over(bounds, &mut drawn));
+    banner::draw(&theme, &letters, banner, &mut Canvas::over(bounds, &mut drawn));
     world.shows_drawn((bounds, &drawn), corner, &[], true);
 }
 

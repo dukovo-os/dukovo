@@ -18,12 +18,64 @@
 //! An elevated window's frame is the same shapes in the colours that
 //! mark it ([`crate::theme::Elevated`]), with a shield in the icon's
 //! place and the word that says what it is before the title.
-
-use radix_fbcon::Font;
+//!
+//! A button's fill under the pointer does not come at once: it fades
+//! in, and out again, over [`FADE_NS`]. [`Lit`] is how far each button
+//! has come, and windowd steps it with the screen's frames.
 
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
+use crate::letters::{Letters, middle, words};
 use crate::theme::{Glass, Theme, Tone};
+
+/// How long a button's fill takes to become the one under the pointer,
+/// and to go back, in nanoseconds.
+pub const FADE_NS: u64 = 96_000_000;
+
+/// How far each button's fill has come to the one it has under the
+/// pointer, of [`Lit::FULL`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lit([u8; Button::ALL.len()]);
+
+impl Lit {
+    /// All the way.
+    pub const FULL: u8 = u8::MAX;
+
+    /// No button is lit.
+    pub const NONE: Lit = Lit([0; Button::ALL.len()]);
+
+    /// The button the pointer is on lit in full, and no other.
+    pub const fn on(button: Option<Button>) -> Lit {
+        let mut lit = Lit::NONE;
+        if let Some(button) = button {
+            lit.0[button as usize] = Lit::FULL;
+        }
+        lit
+    }
+
+    /// How far `button` has come.
+    pub const fn of(self, button: Button) -> u8 {
+        self.0[button as usize]
+    }
+
+    /// Where a fade from this to `to` is `passed_ns` after it began:
+    /// each button as far towards `to` as the time allows, and `to`
+    /// itself once [`FADE_NS`] have passed.
+    #[must_use]
+    pub fn towards(self, to: Lit, passed_ns: u64) -> Lit {
+        let most = passed_ns.min(FADE_NS) * u64::from(Lit::FULL) / FADE_NS;
+        let most = most as u8;
+        let mut lit = self;
+        for (level, to) in lit.0.iter_mut().zip(to.0) {
+            *level = if *level < to {
+                level.saturating_add(most).min(to)
+            } else {
+                level.saturating_sub(most).max(to)
+            };
+        }
+        lit
+    }
+}
 
 /// What a frame shows beside its sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,14 +86,12 @@ pub struct Look<'a> {
     pub active: bool,
     /// Whether the window is an elevated program's.
     pub elevated: bool,
-    /// The button the pointer is on.
-    pub hot: Option<Button>,
+    /// How far each button is lit: the one the pointer is on in full,
+    /// once its fade is over.
+    pub lit: Lit,
     /// The button that is pressed.
     pub pressed: Option<Button>,
 }
-
-/// What stands for the end of words that were cut.
-const CUT: &str = "...";
 
 /// The side of the box the buttons' marks are given in.
 const MARK_BOX: f32 = 10.0;
@@ -92,10 +142,8 @@ const SHIELD_TICK: [Stroke; 2] = [((5.2, 8.1), (7.2, 10.1)), ((7.2, 10.1), (10.9
 /// shield's box.
 const SHIELD_STROKES: (f32, f32) = (1.0, 1.5);
 
-/// The font the theme names, if the consoles have it.
-pub(crate) fn font_of(theme: &Theme) -> Option<Font<'static>> {
-    radix_fbcon::builtin_font(theme.font)
-}
+/// The word that marks an elevated window.
+pub const ADMINISTRATOR: &str = "Administrator";
 
 /// Draws the strokes `strokes` of a mark in the box `side` wide and
 /// high whose top left corner is `at`.
@@ -133,7 +181,7 @@ pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
 
 /// Draws the shield of an elevated window, in the icon's place, its
 /// top left corner at `at`.
-fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
+pub(crate) fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
     let marks = &theme.elevated;
     let scale = theme.icon_side as f32 / SHIELD_BOX;
     let point = |(x, y): (f32, f32)| (at.0 as f32 + x * scale, at.1 as f32 + y * scale);
@@ -157,15 +205,15 @@ fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) 
 fn elevated_word(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
-    font: &Font<'_>,
+    letters: &dyn Letters,
     room: Rect,
     active: bool,
 ) -> Rect {
     let marks = &theme.elevated;
     let (aside, above) = marks.word_room;
-    let letters = marks.word.chars().count() as i32;
-    let width = letters * font.width as i32 + 2 * (aside + 1);
-    let height = font.height as i32 + 2 * (above + 1);
+    let face = theme.text.word_face();
+    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + 1);
+    let height = letters.rows(face) + 2 * (above + 1);
     if width > room.w {
         return room;
     }
@@ -175,43 +223,9 @@ fn elevated_word(
     canvas.round(around, all_round(radius), |_| marks.word_line[which]);
     canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| marks.word_fill);
     let at = (around.x + aside + 1, around.y + above + 1);
-    canvas.text(font, at, marks.word, marks.word_colour[which]);
+    letters.write(canvas, at, face, ADMINISTRATOR, marks.word_colour[which]);
     let taken = width + theme.title_gap;
     Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
-}
-
-/// Writes `words` from `at`, in no more than `room` columns: words that
-/// are wider end in "...". `under` is the colour of a copy one row
-/// lower, which sets the words off.
-pub(crate) fn words(
-    canvas: &mut Canvas<'_>,
-    font: &Font<'_>,
-    at: (i32, i32),
-    room: i32,
-    words: &str,
-    colour: Colour,
-    under: Option<Colour>,
-) {
-    let fits = (room.max(0) as usize) / font.width.max(1);
-    let cut: String;
-    let shown = if words.chars().count() <= fits {
-        words
-    } else if fits > CUT.len() {
-        cut = words.chars().take(fits - CUT.len()).chain(CUT.chars()).collect();
-        &cut
-    } else {
-        return;
-    };
-    if let Some(under) = under {
-        canvas.text(font, (at.0, at.1 + 1), shown, under);
-    }
-    canvas.text(font, at, shown, colour);
-}
-
-/// The row at which words of `font` are written to stand in the middle
-/// of the rows from `top` for `rows`.
-pub(crate) fn middle(font: &Font<'_>, top: i32, rows: i32) -> i32 {
-    top + (rows - font.height as i32) / 2
 }
 
 /// Draws the button `button` of `layout`.
@@ -240,13 +254,33 @@ fn button(
     };
     // Under the pointer and pressed, a button of any window is as the
     // active window's, brighter or darker.
+    // A theme may give those fills; without them the button's own
+    // goes towards white or black.
     let front = theme.tone(true, look.elevated);
-    let glass: Glass = if look.pressed == Some(button) {
-        glass_of(front).towards(Colour::BLACK, theme.dimmed)
-    } else if look.hot == Some(button) {
-        glass_of(front).towards(Colour::WHITE, theme.lit)
+    let (hot, pressed) = match button {
+        Button::Close => (front.close_hot, front.close_pressed),
+        _ => (front.hot, front.pressed),
+    };
+    let own = theme.tone(look.active, look.elevated);
+    let mark_of = |tone: &Tone| match button {
+        Button::Close => tone.close_mark,
+        _ => tone.mark,
+    };
+    let touched = front.hot_mark.unwrap_or_else(|| mark_of(front));
+    // A press shows at once; the fill under the pointer comes and goes
+    // by the share the look gives.
+    let (glass, colour): (Glass, Colour) = if look.pressed == Some(button) {
+        let dimmed = || glass_of(front).towards(Colour::BLACK, theme.dimmed);
+        (pressed.unwrap_or_else(dimmed), touched)
     } else {
-        glass_of(theme.tone(look.active, look.elevated))
+        match look.lit.of(button) {
+            0 => (glass_of(own), mark_of(own)),
+            share => {
+                let lit = || glass_of(front).towards(Colour::WHITE, theme.lit);
+                let hot = hot.unwrap_or_else(lit);
+                (glass_of(own).mixed(&hot, share), mark_of(own).towards(touched, share))
+            }
+        }
     };
 
     canvas.round(around, radii, |_| theme.button_line_of(look.elevated));
@@ -264,13 +298,20 @@ fn button(
         inside.x as f32 + (inside.w as f32 - side) / 2.0,
         inside.y as f32 + (inside.h as f32 - side) / 2.0,
     );
-    mark(canvas, theme, at, strokes, theme.mark);
+    mark(canvas, theme, at, strokes, colour);
 }
 
 /// Draws the frame of `layout` as `look` has it, where it lies in
 /// `canvas`. What the canvas held is gone. A full-screen window has no
-/// frame: nothing is drawn.
-pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
+/// frame: nothing is drawn. The title and the word that marks an
+/// elevated window are written in `letters`.
+pub fn frame(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    canvas: &mut Canvas<'_>,
+) {
     canvas.clear();
     let tone = theme.tone(look.active, look.elevated);
     let around = layout.frame;
@@ -280,9 +321,18 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
             let radius = theme.radius;
             let shadow = around.moved(0, tone.shadow_rows);
             canvas.round(shadow, all_round(radius), |_| tone.shadow);
-            canvas.round(around.grown(1), all_round(radius + 1), |_| theme.outline);
-            canvas.round(around, all_round(radius), |_| tone.line);
-            canvas.round(around.grown(-1), all_round(radius - 1), |y| tone.fill.at(y, around.h));
+            let edge = tone.edge;
+            canvas.round(around.grown(edge), all_round(radius + edge), |_| tone.outline);
+            // The line lies `line_inset` inside the box's edge, with
+            // the fill between the two, and is `line_width` wide.
+            let fill = |y: i32| tone.fill.at(y, around.h);
+            let (inset, within) = (tone.line_inset, tone.line_inset + tone.line_width);
+            if inset > 0 {
+                canvas.round(around, all_round(radius), fill);
+            }
+            let line = around.grown(-inset);
+            canvas.round(line, all_round((radius - inset).max(0)), |_| tone.line);
+            canvas.round(around.grown(-within), all_round((radius - within).max(0)), fill);
         }
         Shape::Maximized => canvas.fill_rows(around, |y| tone.fill.at(y, around.h)),
     }
@@ -295,17 +345,16 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
     } else {
         icon(canvas, theme, icon_at);
     }
-    if layout.bar == Bar::Full
-        && let Some(font) = font_of(theme)
-    {
+    if layout.bar == Bar::Full {
         let room = if look.elevated {
-            elevated_word(canvas, theme, &font, layout.title, look.active)
+            elevated_word(canvas, theme, letters, layout.title, look.active)
         } else {
             layout.title
         };
-        let at = (room.x, middle(&font, room.y, room.h));
-        let under = Some(theme.title_shadow);
-        words(canvas, &font, at, room.w, look.title, tone.title, under);
+        let face = theme.text.title_face();
+        let at = (room.x, middle(letters, face, room.y, room.h));
+        let under = (tone.title_shadow.cover > 0).then_some(tone.title_shadow);
+        words(canvas, letters, at, room.w, face, look.title, tone.title, under);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
@@ -339,11 +388,13 @@ pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mu
 pub(crate) mod tests {
     use super::*;
     use crate::canvas::PIXEL;
+    use crate::letters::Fixed;
 
     /// What a frame of `layout` and `look` is on a canvas of `rect`.
     pub(crate) fn drawn(layout: &Layout, look: &Look<'_>, rect: Rect) -> Vec<u8> {
         let mut pixels = vec![0xaa; Canvas::bytes_of(&rect)];
-        frame(&Theme::basic(), layout, look, &mut Canvas::over(rect, &mut pixels));
+        let letters = &Fixed::new();
+        frame(&Theme::basic(), letters, layout, look, &mut Canvas::over(rect, &mut pixels));
         pixels
     }
 
@@ -360,7 +411,7 @@ pub(crate) mod tests {
     }
 
     const PLAIN: Look<'static> =
-        Look { title: "Terminal", active: true, elevated: false, hot: None, pressed: None };
+        Look { title: "Terminal", active: true, elevated: false, lit: Lit::NONE, pressed: None };
 
     const ELEVATED: Look<'static> = Look { elevated: true, ..PLAIN };
 
@@ -527,9 +578,9 @@ pub(crate) mod tests {
         let layout = normal();
         let bounds = layout.bounds();
         let plain = drawn(&layout, &PLAIN, bounds);
-        let hot = drawn(&layout, &Look { hot: Some(Button::Maximize), ..PLAIN }, bounds);
-        let pressed =
-            Look { hot: Some(Button::Maximize), pressed: Some(Button::Maximize), ..PLAIN };
+        let on = Lit::on(Some(Button::Maximize));
+        let hot = drawn(&layout, &Look { lit: on, ..PLAIN }, bounds);
+        let pressed = Look { lit: on, pressed: Some(Button::Maximize), ..PLAIN };
         let pressed = drawn(&layout, &pressed, bounds);
         let maximize = layout.button(Button::Maximize);
         let probe = (maximize.x + 3, 4);
@@ -544,9 +595,37 @@ pub(crate) mod tests {
         let inactive = Look { active: false, ..PLAIN };
         let grey = at(&drawn(&layout, &inactive, bounds), bounds, close.x + 5, 4);
         assert!(grey[2] > grey[0]);
-        let hot = Look { hot: Some(Button::Close), ..inactive };
+        let hot = Look { lit: Lit::on(Some(Button::Close)), ..inactive };
         let red = at(&drawn(&layout, &hot, bounds), bounds, close.x + 5, 4);
         assert!(red[0] > red[2]);
+    }
+
+    #[test]
+    fn a_fill_under_the_pointer_fades_in_and_out_over_ninety_six_milliseconds() {
+        let (none, close) = (Lit::NONE, Lit::on(Some(Button::Close)));
+        assert_eq!(none.towards(close, 0), none);
+        assert_eq!(none.towards(close, FADE_NS / 2).of(Button::Close), 127);
+        assert_eq!(none.towards(close, FADE_NS), close);
+        assert_eq!(none.towards(close, u64::MAX), close);
+        // One button goes out as another comes in.
+        let maximize = Lit::on(Some(Button::Maximize));
+        let between = close.towards(maximize, FADE_NS / 4);
+        assert_eq!((between.of(Button::Close), between.of(Button::Maximize)), (192, 63));
+        assert_eq!(between.of(Button::Minimize), 0);
+        // A fade that turns round goes on from where it is.
+        assert_eq!(between.towards(close, FADE_NS / 4), close);
+
+        // Half way, a button is between its own fill and the lit one;
+        // at the end it is the lit one, to the byte.
+        let layout = normal();
+        let bounds = layout.bounds();
+        let button = layout.button(Button::Maximize);
+        let red = |lit: Lit| {
+            let pixels = drawn(&layout, &Look { lit, ..PLAIN }, bounds);
+            at(&pixels, bounds, button.x + 3, 4)[0]
+        };
+        let half = none.towards(maximize, FADE_NS / 2);
+        assert!(red(none) < red(half) && red(half) < red(maximize));
     }
 
     #[test]
@@ -682,7 +761,7 @@ pub(crate) mod tests {
         let close = layout.button(Button::Close);
         let front = drawn(&layout, &ELEVATED, bounds);
         assert_eq!(at(&front, bounds, close.x + 5, 20), rgb(0xff_d2c3));
-        let behind = Look { active: false, hot: Some(Button::Close), ..ELEVATED };
+        let behind = Look { active: false, lit: Lit::on(Some(Button::Close)), ..ELEVATED };
         let [red, _, blue, _] = at(&drawn(&layout, &behind, bounds), bounds, close.x + 5, 4);
         assert!(red > blue + 60);
     }
@@ -707,8 +786,7 @@ pub(crate) mod tests {
         assert_eq!(at(icon.x, icon.y + icon.h - 1), [fill.red, fill.green, fill.blue, 255]);
         // The word in its box: the box's line, its dark fill, and the
         // letters in their pale amber, on the title's rows.
-        let font = font_of(&theme).unwrap();
-        let width = 13 * font.width as i32 + 16;
+        let width = 13 * 8 + 16;
         let around = Rect::new(layout.title.x, (layout.title.h - 22) / 2, width, 22);
         assert_eq!(at(around.x + 10, around.y), rgb(0xd9_a441));
         assert_eq!(at(around.x, around.y + 10), rgb(0xd9_a441));
@@ -752,10 +830,5 @@ pub(crate) mod tests {
         let white = rgb(0xff_ffff);
         let first = in_title.clone().find(|&(x, y)| at(x, y) == white).unwrap();
         assert!(first.0 < title.x + 8);
-    }
-
-    #[test]
-    fn the_basic_look_has_its_font() {
-        assert!(font_of(&Theme::basic()).is_some());
     }
 }

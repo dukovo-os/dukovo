@@ -47,13 +47,17 @@ use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states}
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
-use window_frame::{Bar, Button, Canvas, Edge, Layout, Look, Margins, Part, Rect, Shape, Theme};
+use window_frame::draw::FADE_NS;
+use window_frame::{
+    Bar, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme,
+};
 
 use desks::{Desks, Row};
 use resize::Resize;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
 use crate::clients;
+use crate::look::Dress;
 use crate::screens::layout;
 
 use crate::titlebar::TitleBar;
@@ -251,8 +255,24 @@ struct Shown {
     layout: Layout,
     title: String,
     active: bool,
-    hot: Option<Button>,
+    lit: Lit,
     pressed: Option<Button>,
+}
+
+/// How far along a fade's first frame shows it, in nanoseconds: the
+/// pointer came to the button before the frame, and a first frame with
+/// nothing of the fade in it would show the person a frame late.
+const FADE_LEAD_NS: u64 = FADE_NS / 12;
+
+/// A fade of a frame's buttons that is under way (windowd(1), LOOKS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fade {
+    /// What the buttons showed when it began, and what they are to.
+    from: Lit,
+    to: Lit,
+    /// When it began, on the monotonic clock: [`FADE_LEAD_NS`] before
+    /// its first frame, or not yet.
+    since_ns: Option<u64>,
 }
 
 /// A window and its frame.
@@ -299,6 +319,9 @@ pub struct Framed {
     /// (ADR 0862).
     under: Option<Strip>,
     shown: Option<Shown>,
+    /// How far each button is lit, and the fade that changes it.
+    lit: Lit,
+    fade: Option<Fade>,
     /// Counts the times a window was given the keyboard: the larger,
     /// the later.
     used: u64,
@@ -447,24 +470,49 @@ impl Framed {
         Size::from((fit(width, least.w, most.w, own.0), fit(height, least.h, most.h, own.1)))
     }
 
+    /// The button `hot` is under the pointer, or none is: its fill
+    /// fades in and the others' out, or all are as they are to be at
+    /// once if nothing moves on this desktop (`still`) or the frame
+    /// was not drawn yet.
+    fn light(&mut self, hot: Option<Button>, still: bool) {
+        let to = Lit::on(hot);
+        if still || self.shown.is_none() {
+            self.lit = to;
+        }
+        if self.lit == to {
+            self.fade = None;
+        } else if self.fade.is_none_or(|fade| fade.to != to) {
+            self.fade = Some(Fade { from: self.lit, to, since_ns: None });
+        }
+    }
+
+    /// It is `now_ns`: the buttons are as far lit as a fade that is
+    /// under way has them by now, and the frame is drawn so. Returns
+    /// whether the fade goes on.
+    fn fade(&mut self, dress: &Dress, now_ns: u64) -> bool {
+        let (Some(fade), Some(shown)) = (&mut self.fade, &self.shown) else { return false };
+        let since = *fade.since_ns.get_or_insert(now_ns.saturating_sub(FADE_LEAD_NS));
+        self.lit = fade.from.towards(fade.to, now_ns.saturating_sub(since));
+        if self.lit == fade.to {
+            self.fade = None;
+        }
+        let (active, pressed) = (shown.active, shown.pressed);
+        self.draw(dress, active, pressed);
+        self.fade.is_some()
+    }
+
     /// Draws the strips anew if they do not show the frame already as
     /// it is to look: of the window the person works in or not, with
-    /// the button `hot` under the pointer and `pressed` held down.
+    /// its buttons as far lit as they are and `pressed` held down.
     /// Returns whether they were drawn.
-    fn draw(
-        &mut self,
-        theme: &Theme,
-        active: bool,
-        hot: Option<Button>,
-        pressed: Option<Button>,
-    ) -> bool {
-        let elevated = self.elevated;
-        let look = Look { title: &self.title, active, elevated, hot, pressed };
+    fn draw(&mut self, dress: &Dress, active: bool, pressed: Option<Button>) -> bool {
+        let (elevated, lit) = (self.elevated, self.lit);
+        let look = Look { title: &self.title, active, elevated, lit, pressed };
         let before = self.shown.as_ref();
         let framed =
             before.is_some_and(|shown| shown.layout == self.layout && shown.active == active);
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title && shown.hot == hot && shown.pressed == pressed
+            shown.title == self.title && shown.lit == lit && shown.pressed == pressed
         });
         if framed && titled {
             return false;
@@ -493,7 +541,8 @@ impl Framed {
             context.resize((rect.w, rect.h));
             let drawn = context.draw(|pixels| {
                 window_frame::draw::frame(
-                    theme,
+                    &dress.theme,
+                    &*dress.letters,
                     &self.layout,
                     &look,
                     &mut Canvas::over(rect, pixels),
@@ -503,10 +552,10 @@ impl Framed {
             let Ok(()) = drawn;
         }
         if !framed {
-            self.draw_under(theme, active);
+            self.draw_under(&dress.theme, active);
         }
         self.shown =
-            Some(Shown { layout: self.layout, title: self.title.clone(), active, hot, pressed });
+            Some(Shown { layout: self.layout, title: self.title.clone(), active, lit, pressed });
         true
     }
 
@@ -519,7 +568,8 @@ impl Framed {
             return;
         };
         // The fill is the same whatever the title and the buttons are.
-        let look = Look { title: "", active, elevated: self.elevated, hot: None, pressed: None };
+        let (elevated, lit) = (self.elevated, Lit::NONE);
+        let look = Look { title: "", active, elevated, lit, pressed: None };
         let size = (rect.w, rect.h);
         let under = self.under.get_or_insert_with(|| Strip {
             rect,
@@ -546,10 +596,13 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 }
 
 /// The windows.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Windows {
-    /// The sizes and colours of the frames.
-    theme: Theme,
+    /// What the frames are drawn with.
+    dress: Dress,
+    /// Whether what changes on the desktop changes at once, with
+    /// nothing fading on the way (windowd.json(5), `look.motion`).
+    pub still: bool,
     /// The windows that show, in their order from back to front, and
     /// the screens.
     pub space: Space<Window>,
@@ -563,23 +616,47 @@ pub struct Windows {
     desks: Desks,
 }
 
-impl Default for Windows {
-    fn default() -> Windows {
-        Windows {
-            theme: Theme::basic(),
-            space: Space::default(),
-            framed: Vec::new(),
-            shown: 0,
-            uses: 0,
-            desks: Desks::default(),
-        }
-    }
-}
-
 impl Windows {
     /// The sizes and colours of the frames.
     pub fn theme(&self) -> &Theme {
-        &self.theme
+        &self.dress.theme
+    }
+
+    /// What windowd's own things are drawn with.
+    pub fn dress(&self) -> &Dress {
+        &self.dress
+    }
+
+    /// Has the frames drawn with `dress` from now on. Every frame is
+    /// drawn again when the windows are next looked over, and is laid
+    /// out for the theme's sizes now: its corner stays where it is. The
+    /// program of a window that fills a screen or a zone is asked to
+    /// draw it at the size that fills it inside the new frame.
+    pub fn dress_in(&mut self, dress: Dress) {
+        self.dress = dress;
+        let theme = self.dress.theme;
+        for index in 0..self.framed.len() {
+            let framed = &mut self.framed[index];
+            framed.shown = None;
+            let before = framed.layout;
+            framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
+            if framed.layout == before {
+                continue;
+            }
+            let shape = match framed.fills() {
+                Fills::Nothing => None,
+                Fills::Screen => Some(Shape::Full),
+                Fills::All => Some(Shape::Maximized),
+                Fills::Zone(_) => Some(Shape::Normal),
+            };
+            if let (Some(shape), Some(toplevel)) = (shape, framed.window.toplevel()) {
+                let bar = TitleBar::of(&framed.window).told();
+                let size = inside(&theme, shape, bar, framed.fills.size);
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                toplevel.send_pending_configure();
+            }
+            self.put(index);
+        }
     }
 
     /// `window` with its frame.
@@ -848,7 +925,7 @@ impl Windows {
         if from == to {
             return;
         }
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let zone = self.framed[index].zone.map(|zone| self.zone_area(index, to, zone));
         let framed = &mut self.framed[index];
         if framed.fills() == Fills::Nothing {
@@ -940,7 +1017,7 @@ impl Windows {
     /// at the zone's corner, and its program is asked to draw it at the
     /// zone's size (ADR 0727).
     fn snap_on(&mut self, index: usize, (name, area): &Screen, zone: Zone) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         // On another screen than its own, it is on the desktop that
         // shows there.
         let framed = &self.framed[index];
@@ -1096,8 +1173,8 @@ impl Windows {
     fn least_frame(&self, index: usize) -> (i32, i32) {
         let framed = &self.framed[index];
         let bar = TitleBar::of(&framed.window).told();
-        let least = framed.fitted(&self.theme, bar, (0, 0));
-        Margins::of(&self.theme, Shape::Normal, bar).around((least.w, least.h))
+        let least = framed.fitted(&self.dress.theme, bar, (0, 0));
+        Margins::of(&self.dress.theme, Shape::Normal, bar).around((least.w, least.h))
     }
 
     /// The pointer has moved by `by` since the drag of `split` began:
@@ -1105,7 +1182,7 @@ impl Windows {
     /// as leaves every snapped window the least its program takes, and
     /// each window along them is asked for the size of its zone.
     pub fn split_to(&mut self, split: &Split, by: Point<i32, Logical>) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let Some((_, area)) = self.screens().into_iter().find(|(name, _)| *name == split.screen)
         else {
             return;
@@ -1195,13 +1272,13 @@ impl Windows {
     /// title bar is `bar`'s, has room for on the screen the pointer, at
     /// `pointer`, is on.
     pub fn room(&self, pointer: Point<f64, Logical>, bar: Bar) -> Size<i32, Logical> {
-        inside(&self.theme, Shape::Normal, bar, self.screen_at(pointer).size)
+        inside(&self.dress.theme, Shape::Normal, bar, self.screen_at(pointer).size)
     }
 
     /// The size of the surface of a window, whose title bar is `bar`'s,
     /// that fills the screen the pointer, at `pointer`, is on.
     pub fn filling(&self, pointer: Point<f64, Logical>, bar: Bar) -> Size<i32, Logical> {
-        inside(&self.theme, Shape::Maximized, bar, self.screen_at(pointer).size)
+        inside(&self.dress.theme, Shape::Maximized, bar, self.screen_at(pointer).size)
     }
 
     /// Puts the surface of the window at `index` where its frame has
@@ -1260,7 +1337,7 @@ impl Windows {
     pub fn show(&mut self, window: Window, pointer: Point<f64, Logical>, known: Option<Known<'_>>) {
         let place = known.map(|known| known.place);
         let shape = Framed::drawn_shape(&window);
-        let layout = Windows::layout_of(&self.theme, &window, shape);
+        let layout = Windows::layout_of(&self.dress.theme, &window, shape);
         // A window that first shows full screen does on the screen its
         // program named, if it named one that is there.
         let named = window.user_data().get::<FullOn>().and_then(|on| on.0.take());
@@ -1301,6 +1378,8 @@ impl Windows {
             strips: Vec::new(),
             under: None,
             shown: None,
+            lit: Lit::NONE,
+            fade: None,
             used: 0,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
@@ -1337,7 +1416,7 @@ impl Windows {
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return false;
         };
-        let theme = self.theme;
+        let theme = self.dress.theme;
         // A surface under the window's that is new is told too.
         self.tell(window);
         let framed = &mut self.framed[index];
@@ -1453,7 +1532,7 @@ impl Windows {
     /// The place nearest to `at` for the corner of a frame `width` wide
     /// that leaves some of its title bar on a screen.
     pub fn reachable(&self, at: Point<i32, Logical>, width: i32) -> Point<i32, Logical> {
-        let bar = Rectangle::new(at, (width, self.theme.bar).into());
+        let bar = Rectangle::new(at, (width, self.dress.theme.bar).into());
         self.reachable_on(self.screen_of(bar), at, width)
     }
 
@@ -1471,7 +1550,8 @@ impl Windows {
         // end of the bar is the part that stays.
         let (least, most) = (screen.loc.x + kept - width, screen.loc.x + screen.size.w - kept);
         let x = at.x.clamp(least.min(most), most);
-        let y = at.y.clamp(screen.loc.y, screen.loc.y + (screen.size.h - self.theme.bar).max(0));
+        let y =
+            at.y.clamp(screen.loc.y, screen.loc.y + (screen.size.h - self.dress.theme.bar).max(0));
         Point::from((x, y))
     }
 
@@ -1488,7 +1568,7 @@ impl Windows {
     /// Asks the program of the window at `index` to draw it maximized,
     /// to fill the screen whose area is `fills`.
     fn maximize_on(&mut self, index: usize, fills: Rectangle<i32, Logical>) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel() else { return };
         let asked = toplevel.with_pending_state(|state| state.states.contains(State::Maximized));
@@ -1531,7 +1611,7 @@ impl Windows {
     /// draw it as it was before. A snapped window is where it was
     /// before at once.
     pub fn restore(&mut self, window: &Window) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1643,7 +1723,7 @@ impl Windows {
     /// as it was before: maximized, snapped, or where it was at the
     /// size it had.
     pub fn unfull(&mut self, window: &Window) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
@@ -1723,7 +1803,7 @@ impl Windows {
     /// began: the program is asked for the size that puts the edge
     /// under it.
     pub fn resize_by(&mut self, window: &Window, by: Point<i32, Logical>) {
-        let theme = self.theme;
+        let theme = self.dress.theme;
         let Some(framed) = self.framed_mut(window) else { return };
         let Some(frame) = framed.resize.as_ref().map(|resize| resize.dragged(by)) else { return };
         let bar = TitleBar::of(window).told();
@@ -1758,15 +1838,17 @@ impl Windows {
 
     /// Draws anew the frames that do not show what they should: `active`
     /// is the window the person works in, `hot` the button the pointer
-    /// is on and `pressed` the button that is held down. Returns
-    /// whether any frame changed.
+    /// is on and `pressed` the button that is held down. A fill under
+    /// the pointer fades in and out ([`Windows::fade`]). Returns
+    /// whether any frame changed or is to.
     pub fn redraw(
         &mut self,
         active: Option<&Window>,
         hot: Option<(&Window, Button)>,
         pressed: Option<(&Window, Button)>,
     ) -> bool {
-        let theme = self.theme;
+        let dress = self.dress.clone();
+        let still = self.still;
         let mut changed = false;
         for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
             let of = |button: Option<(&Window, Button)>| {
@@ -1774,9 +1856,22 @@ impl Windows {
             };
             let (hot, pressed) = (of(hot), of(pressed));
             let active = active == Some(&framed.window);
-            changed |= framed.draw(&theme, active, hot, pressed);
+            framed.light(hot, still);
+            changed |= framed.draw(&dress, active, pressed) | framed.fade.is_some();
         }
         changed
+    }
+
+    /// It is `now_ns`: the frames whose buttons fade are drawn as far
+    /// lit as they are by now. Returns whether any fades on, and is due
+    /// another frame.
+    pub fn fade(&mut self, now_ns: u64) -> bool {
+        let dress = self.dress.clone();
+        let mut fades = false;
+        for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
+            fades |= framed.fade(&dress, now_ns);
+        }
+        fades
     }
 }
 

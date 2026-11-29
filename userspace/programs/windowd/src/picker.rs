@@ -15,51 +15,57 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::utils::{Logical, Point, Rectangle, Transform};
 use window_frame::picker::{self, Placed, Rows};
-use window_frame::{Canvas, Rect, Theme};
+use window_frame::{Canvas, panel};
 
+use crate::look::Dress;
+use crate::scene::Over;
+use crate::tips;
 use crate::windows::zones::{Level, Side, Zone};
 
 /// A picker on the desktop.
 #[derive(Debug)]
 pub struct Picker {
     at: Point<i32, Logical>,
+    /// What a click on the button it shows under does.
+    name: &'static str,
     placed: Placed,
     /// The target the pointer is on.
     hot: Option<usize>,
+    /// The picker's pixels, and where their top left corner is from
+    /// the box's: the line outside the box and its shadow are pixels
+    /// too.
     pixels: MemoryRenderBuffer,
+    around: Point<i32, Logical>,
 }
 
 impl Picker {
-    /// A picker under `button`, a button's rectangle on the desktop:
-    /// in the middle of the button's width, or as near to that as
-    /// leaves it whole on `screen`.
+    /// A picker under `button`, a button's rectangle on the desktop,
+    /// with `name` over its pictures: in the middle of the button's
+    /// width, or as near to that as leaves it whole on `screen`.
     pub fn new(
-        theme: &Theme,
+        dress: &Dress,
+        name: &'static str,
         button: Rectangle<i32, Logical>,
         screen: Rectangle<i32, Logical>,
     ) -> Picker {
-        let placed = picker::place(theme);
+        let placed = picker::place(&dress.theme, &*dress.letters);
         let pixels = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
-        let (width, height) = placed.size;
-        let within =
-            |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
-        let at = Point::from((
-            within(button.loc.x + (button.size.w - width) / 2, width, screen.loc.x, screen.size.w),
-            within(button.loc.y + button.size.h, height, screen.loc.y, screen.size.h),
-        ));
-        let mut picker = Picker { at, placed, hot: None, pixels };
-        picker.draw(theme);
+        let at = tips::under(placed.size, button, 0, screen);
+        let mut picker = Picker { at, name, placed, hot: None, pixels, around: Point::default() };
+        picker.draw(dress);
         picker
     }
 
-    fn draw(&mut self, theme: &Theme) {
-        let (hot, size) = (self.hot, self.placed.size);
-        let all = Rect::new(0, 0, size.0, size.1);
+    fn draw(&mut self, dress: &Dress) {
+        let (name, hot) = (self.name, self.hot);
+        let all = panel::bounds(&dress.theme, self.placed.size);
+        self.around = Point::from((all.x, all.y));
         let mut context = self.pixels.render();
-        context.resize(size);
+        context.resize((all.w, all.h));
         let drawn = context.draw(|pixels| {
-            picker::draw(theme, hot, &mut Canvas::over(all, pixels));
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
+            let canvas = &mut Canvas::over(all, pixels);
+            picker::draw(&dress.theme, &*dress.letters, name, hot, canvas);
+            Ok::<_, Infallible>(vec![Rectangle::from_size((all.w, all.h).into())])
         });
         let Ok(()) = drawn;
     }
@@ -69,9 +75,9 @@ impl Picker {
         Rectangle::new(self.at, self.placed.size.into())
     }
 
-    /// The picker's pixels.
-    pub fn pixels(&self) -> &MemoryRenderBuffer {
-        &self.pixels
+    /// The picker's pixels, and where they lie on the desktop.
+    pub fn over(&self) -> Over<'_> {
+        Over { at: self.at + self.around, pixels: &self.pixels }
     }
 
     /// The target at the place `at` of the desktop.
@@ -94,13 +100,13 @@ impl Picker {
 
     /// The pointer is at the place `at` of the desktop: the target
     /// there shows so. Returns whether that is another than before.
-    pub fn point(&mut self, theme: &Theme, at: Point<f64, Logical>) -> bool {
+    pub fn point(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
         let hot = self.target_at(at);
         if hot == self.hot {
             return false;
         }
         self.hot = hot;
-        self.draw(theme);
+        self.draw(dress);
         true
     }
 }

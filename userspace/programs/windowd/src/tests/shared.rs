@@ -7,10 +7,12 @@
 use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFTALT, KEY_SPACE, KEY_UP};
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
-use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open};
+use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open, Scheme, ToneSaid};
 
 use super::{PATIENCE, Program, World, framed, look};
+use crate::look::Places;
 use crate::screens::BACKGROUND;
+use crate::settings::Looks;
 
 /// The size of a window's surface under a title bar that is windowd's
 /// whole, and under one that is shared: the bar's rows higher.
@@ -384,6 +386,96 @@ fn the_person_s_choice_holds_for_every_window_of_the_application_and_those_to_co
     world.choose_full_bar();
     assert_eq!(world.ask(&first, |client| client.bar().unwrap()), Some(SHARED_BAR));
     assert_eq!(world.ask(&second, |client| client.bar().unwrap()), Some(SHARED_BAR));
+}
+
+#[test]
+fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_changes() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    // The dark scheme, with the colour in the middle of the bar's rows
+    // and the title's white.
+    let number = |colour: window_frame::Colour| {
+        u32::from(colour.red) << 16 | u32::from(colour.green) << 8 | u32::from(colour.blue)
+    };
+    let basic = Theme::basic();
+    let dark = ToneSaid {
+        scheme: Scheme::Dark,
+        ground: number(basic.active.fill.at(basic.bar / 2, 480)),
+        words: 0xff_ffff,
+    };
+    assert_eq!(world.ask(&program, |client| client.tone().unwrap()), Some(dark));
+    // The person chooses the light scheme: the program hears its tone,
+    // dark words on a pale ground, and the bar is whose it was.
+    let looks = Looks { scheme: window_frame::theme::Scheme::Light, ..Looks::default() };
+    let places = Places { themes: Vec::new(), fonts: "/no/fonts/here".into() };
+    let (dress, _) = world.desktop.dress().as_set(&looks, &places);
+    let light = dress.theme;
+    world.desktop.dress_in(dress);
+    world.settle();
+    let said = world.ask(&program, |client| (client.tone().unwrap(), client.bar().unwrap()));
+    let tone = ToneSaid {
+        scheme: Scheme::Light,
+        ground: number(light.active.fill.at(light.bar / 2, 480)),
+        words: number(light.active.title),
+    };
+    assert_eq!(said, (Some(tone), Some(SHARED_BAR)));
+    assert_ne!(tone.ground, dark.ground);
+    // A program that asks for no part of the bar hears nothing of it.
+    let other = world.program();
+    world.show(&other, FULL, 8);
+    assert_eq!(world.ask(&other, |client| client.tone().unwrap()), None);
+}
+
+#[test]
+fn a_program_of_the_protocols_first_version_hears_of_the_bar_and_never_of_its_tone() {
+    let mut world = World::one_screen();
+    let old = world.program();
+    let said = world.ask(&old, |client| {
+        client.speak_title_bars_of(1);
+        client.open(Open { shares_bar: true, ..Open::default() }).unwrap();
+        client.region(REGION).unwrap();
+        (client.bar().unwrap(), client.tone().unwrap())
+    });
+    assert_eq!(said, (Some(SHARED_BAR), None));
+    world.show(&old, SHARED, 7);
+    // Another look changes the bar it shares, and it is told no tone.
+    let looks = Looks { scheme: window_frame::theme::Scheme::Light, ..Looks::default() };
+    let places = Places { themes: Vec::new(), fonts: "/no/fonts/here".into() };
+    let (dress, _) = world.desktop.dress().as_set(&looks, &places);
+    world.desktop.dress_in(dress);
+    world.settle();
+    world.told(&old);
+    let said = world.ask(&old, |client| (client.bar().unwrap(), client.tone().unwrap()));
+    assert_eq!(said, (Some(SHARED_BAR), None));
+}
+
+#[test]
+fn a_program_that_names_no_part_of_the_bar_yet_is_told_the_tone_all_the_same() {
+    // As the boot test of the looks asks what the desktop's look is
+    // (window-test looks): a second window that asks for a part of its
+    // bar and names none, which goes once it has heard the tone.
+    let mut world = World::one_screen();
+    let first = world.program();
+    world.show(&first, FULL, 7);
+    world.told(&first);
+    let asks = world.program();
+    world.ask(&asks, |client| {
+        client.open(Open { shares_bar: true, ..Open::default() }).unwrap();
+    });
+    world.show(&asks, (200, 120), 11);
+    let tone = world.ask(&asks, |client| client.tone().unwrap());
+    assert_eq!(tone.map(|tone| tone.scheme), Some(Scheme::Dark));
+    let heard = world.told(&first);
+    assert!(heard.contains(&Heard::Keyboard(false)), "{heard:?}");
+    // It goes: the first window is the one worked in again, with the
+    // keys.
+    drop(asks);
+    world.settle();
+    let heard = world.told(&first);
+    assert!(
+        heard.contains(&Heard::Keyboard(true)) && heard.contains(&Heard::Active(true)),
+        "{heard:?}"
+    );
 }
 
 #[test]

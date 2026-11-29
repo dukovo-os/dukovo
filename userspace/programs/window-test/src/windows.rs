@@ -35,18 +35,19 @@
 //! windowd.json and sends the desktop SIGUSR1, as windowd.json(5) says
 //! to: the window server tells it the new repeat.
 
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use display_pattern::said::{DRAGGED_BY, FrameButton, RESIZED_BY, Rect, Said};
-use window_frame::{Bar, Layout, Shape, Theme};
+use display_pattern::said::{DRAGGED_BY, FrameButton, LookSaid, RESIZED_BY, Rect, Said};
+use window_frame::{Bar, Button, Layout, Shape, Theme};
 use window_test::{Client, DESKTOP, Heard, Outcome, Screen};
 
 use crate::{KEY_SPACE, PATIENCE, STEP_PATIENCE, ensure, say};
 
 /// The sizes of the two windows' own pixels, their titles and the seeds
 /// of their pictures.
-const FIRST: (u32, u32) = (320, 240);
+pub(crate) const FIRST: (u32, u32) = (320, 240);
 const SECOND: (u32, u32) = (240, 160);
 const TITLES: [&str; 2] = ["window-test", "window-test two"];
 const SEEDS: [u32; 2] = [7, 9];
@@ -57,12 +58,12 @@ const PLACE_STEP: i32 = 32;
 
 /// How long one of the program's windows is listened to before the
 /// other.
-const TURN: Duration = Duration::from_millis(10);
+pub(crate) const TURN: Duration = Duration::from_millis(10);
 
 /// The system's settings of the desktop, what the program writes there,
 /// and the keys' repeat the window server then tells: after so many
 /// milliseconds, so many a second.
-const SETTINGS: &str = "/system/settings/windowd.json";
+pub(crate) const SETTINGS: &str = "/system/settings/windowd.json";
 const SETTINGS_TEXT: &str = "{\"keyboard\": {\"repeat_delay_ms\": 400, \"repeat_rate\": 12}}\n";
 const REPEAT: (i32, i32) = (400, 12);
 
@@ -96,7 +97,7 @@ pub(crate) struct Pane {
     /// works in.
     active: bool,
     /// The button of its frame the host put the pointer on.
-    hot: Option<FrameButton>,
+    pub(crate) hot: Option<FrameButton>,
 }
 
 impl Pane {
@@ -119,6 +120,15 @@ impl Pane {
         let (x, y) = (corner.0 + layout.surface.x, corner.1 + layout.surface.y);
         ensure(x >= 0 && y >= 0, || format!("{} is off the screen at {x},{y}", self.title))?;
         Ok(Rect { x: x as u32, y: y as u32, width: self.size.0, height: self.size.1 })
+    }
+
+    /// Where `button` of the window's frame is on its screen.
+    fn button(&self, button: Button) -> Outcome<Rect> {
+        let within = self.layout().button(button);
+        let corner = if self.maximized || self.full { (0, 0) } else { self.corner };
+        let (x, y) = (corner.0 + within.x, corner.1 + within.y);
+        ensure(x >= 0 && y >= 0, || format!("{}'s {button:?} is off the screen", self.title))?;
+        Ok(Rect { x: x as u32, y: y as u32, width: within.w as u32, height: within.h as u32 })
     }
 
     /// Draws the window at its size, and waits for the frame that shows
@@ -181,12 +191,20 @@ pub(crate) struct Desk {
     /// gone.
     pub(crate) dark: Vec<String>,
     panes: Vec<Pane>,
+    /// The look the program had the desktop take, with the colour of
+    /// the desktop where no window is in it. While it had it take
+    /// none, the look is the one the desktop starts in, which goes
+    /// unsaid.
+    pub(crate) look: Option<(LookSaid, [u8; 3])>,
+    /// The button of the frame of the window in front whose name shows
+    /// in a tip under it, with the name.
+    pub(crate) tip: Option<(Button, &'static str)>,
 }
 
 impl Desk {
     /// A desktop on `screens`, with no window yet.
     pub(crate) fn on(screens: Vec<Screen>) -> Desk {
-        Desk { screens, dark: Vec::new(), panes: Vec::new() }
+        Desk { screens, dark: Vec::new(), panes: Vec::new(), look: None, tip: None }
     }
 
     /// Shows a window of `size` as the `nth` the desktop has shown, on
@@ -232,11 +250,17 @@ impl Desk {
         &mut self.panes[last]
     }
 
-    /// Says what each screen shows: a full-screen window has no frame.
+    /// Says what each screen shows: a full-screen window has no frame,
+    /// and a tip lies over all else.
     fn say_screens(&self) -> Outcome {
+        if let Some((look, _)) = &self.look {
+            say(&Said::Look(look.clone()));
+        }
+        let colour = self.look.as_ref().map_or(DESKTOP, |(_, ground)| *ground);
+        let front = self.panes.last().filter(|pane| !pane.away);
         for (index, Screen { name, width, height, .. }) in self.screens.iter().enumerate() {
             let (width, height) = (*width, *height);
-            say(&Said::Fill { screen: name.clone(), width, height, colour: DESKTOP });
+            say(&Said::Fill { screen: name.clone(), width, height, colour });
             for pane in self.panes.iter().filter(|pane| pane.on == index && !pane.away) {
                 let rect = pane.rect()?;
                 if !pane.full {
@@ -251,6 +275,12 @@ impl Desk {
                     });
                 }
                 say(&Said::Pointer { screen: name.clone(), rect, seed: pane.seed });
+            }
+            if let (Some((button, tip)), Some(pane)) =
+                (self.tip, front.filter(|pane| pane.on == index))
+            {
+                let (screen, button) = (name.clone(), pane.button(button)?);
+                say(&Said::Tip { screen, button, name: tip.to_owned() });
             }
         }
         for name in &self.dark {
@@ -336,7 +366,18 @@ impl Desk {
 /// Writes `text` as the system's windowd.json and has the desktop read
 /// it.
 pub(crate) fn settle_on(text: &str) -> Outcome {
-    std::fs::write(SETTINGS, text).map_err(|err| format!("{SETTINGS}: {err}"))?;
+    settle_at(Path::new(SETTINGS), text)
+}
+
+/// Writes `text` as the settings file `file` and has the desktop read
+/// its settings.
+pub(crate) fn settle_at(file: &Path, text: &str) -> Outcome {
+    std::fs::write(file, text).map_err(|err| format!("{}: {err}", file.display()))?;
+    reload()
+}
+
+/// Has the desktop read its settings again.
+pub(crate) fn reload() -> Outcome {
     let [command, arguments @ ..] = RELOAD;
     let ended = Command::new(command).args(arguments).status();
     let ended = ended.map_err(|err| format!("{command}: {err}"))?;

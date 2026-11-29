@@ -31,9 +31,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
-use display_pattern::said::{self, BannerSaid, FrameButton, Rect, Said};
+use display_pattern::said::{self, BannerSaid, FrameButton, LookSaid, Rect, Said};
 use window_frame::banner::{self, Banner, Kind, Run};
-use window_frame::{Bar, Button, Canvas, Layout, Look, Shape, Theme};
+use window_frame::letters::{Fixed, Fonts, Letters};
+use window_frame::theme::{Scheme, Source};
+use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Shape, Theme, tip};
 
 use super::{Case, QEMU_EXIT_RESET, Qmp, Vm, boot_report, screen_shows, viewer};
 use crate::qemu;
@@ -208,6 +210,25 @@ pub(super) struct Watch {
     /// Where the corner of the box of the banner the program last said
     /// is on its screen.
     banner: Option<(u32, u32)>,
+    /// What the words of the desktop's own things are written in.
+    letters: Box<dyn Letters>,
+    /// The theme the desktop's own things are drawn with: the built-in
+    /// one as it is designed, until the program says another look.
+    theme: Theme,
+}
+
+/// The theme of the look the program said, as windowd reads it: the
+/// built-in theme, or the program's own file laid over it, in the
+/// scheme, the colour and the intensity of the look.
+fn theme_of(look: &LookSaid) -> Result<Theme, String> {
+    let built_in = Source::built_in();
+    let source = match look.theme.as_str() {
+        said::BUILT_IN_THEME => built_in.clone(),
+        name if name == said::THEME.0 => built_in.laid_over(said::THEME.1).0,
+        name => return Err(format!("the test knows no theme named {name}")),
+    };
+    let scheme = Scheme::named(look.scheme.word()).ok_or("a scheme windowd has no name for")?;
+    Ok(source.theme(source.chosen(scheme, look.colour.as_deref(), look.intensity)))
 }
 
 /// A window on the screen, for a test that points at its frame.
@@ -235,14 +256,24 @@ impl Default for Watch {
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
             banner: None,
+            letters: Box::new(Fixed::new()),
+            theme: Theme::basic(),
         }
     }
 }
 
 impl Watch {
-    /// A watch of the desktop's screens, by what `window-test` says.
-    pub(super) fn of_desktop() -> Watch {
-        Watch { start: said::WINDOW_START, ..Watch::default() }
+    /// A watch of the screens of the desktop `vm` runs, by what
+    /// `window-test` says. The desktop's words are drawn in the image's
+    /// fonts, as windowd draws them, or in the consoles' letters where
+    /// the image has not the theme's family, as windowd does then.
+    pub(super) fn of_desktop(vm: &Vm) -> Watch {
+        let named = Source::built_in().fonts();
+        let letters: Box<dyn Letters> = match Fonts::load(vm.fonts(), &named) {
+            Ok(fonts) => Box::new(fonts),
+            Err(_) => Box::new(Fixed::new()),
+        };
+        Watch { start: said::WINDOW_START, letters, ..Watch::default() }
     }
 
     /// The program's name, as its lines have it.
@@ -311,12 +342,12 @@ impl Watch {
         shape: Shape,
         look: &Look<'_>,
     ) -> Result<(), String> {
-        let theme = Theme::basic();
         let size = (rect.width as i32, rect.height as i32);
-        let layout = Layout::of(&theme, size, shape, Bar::Full, None);
+        let layout = Layout::of(&self.theme, size, shape, Bar::Full, None);
         let bounds = layout.bounds();
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        window_frame::draw::frame(&theme, &layout, look, &mut Canvas::over(bounds, &mut drawn));
+        let canvas = &mut Canvas::over(bounds, &mut drawn);
+        window_frame::draw::frame(&self.theme, self.letters.as_ref(), &layout, look, canvas);
         // The corner of the frame's box on the screen.
         let corner = (rect.x as i32 - layout.surface.x, rect.y as i32 - layout.surface.y);
         self.lay_over(screen, corner, bounds, &drawn)
@@ -325,7 +356,6 @@ impl Watch {
     /// Draws a banner whose box has its corner at `at` of `screen` over
     /// the screen's picture, as windowd draws it.
     fn banner(&mut self, screen: &str, at: (u32, u32), said: &BannerSaid) -> Result<(), String> {
-        let theme = Theme::basic();
         let body;
         let shown = match said {
             BannerSaid::Password => banner::PASSWORD,
@@ -336,10 +366,34 @@ impl Watch {
                 Banner { kind, from, title, body: &body }
             }
         };
-        let bounds = banner::place(&theme, &shown).bounds;
+        let letters = self.letters.as_ref();
+        let bounds = banner::place(&self.theme, letters, &shown).bounds;
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        banner::draw(&theme, &shown, &mut Canvas::over(bounds, &mut drawn));
+        banner::draw(&self.theme, letters, &shown, &mut Canvas::over(bounds, &mut drawn));
         self.lay_over(screen, (at.0 as i32, at.1 as i32), bounds, &drawn)
+    }
+
+    /// Draws the tip of `name` over `screen`'s picture where windowd
+    /// shows it: under `button`, a button's rectangle on the screen,
+    /// and whole on the screen.
+    fn tip(&mut self, screen: &str, button: &Rect, name: &str) -> Result<(), String> {
+        let Some(Expected::Picture(width, pixels)) = self.screens.get(screen) else {
+            return Err(format!("{screen} was drawn on before it showed a picture"));
+        };
+        let all = window_frame::Rect::new(0, 0, *width as i32, (pixels.len() / width) as i32);
+        let letters = self.letters.as_ref();
+        let size = tip::size(&self.theme, letters, name);
+        let under = window_frame::Rect::new(
+            button.x as i32,
+            button.y as i32,
+            button.width as i32,
+            button.height as i32,
+        );
+        let at = tip::under(size, under, self.theme.tip.below, all);
+        let bounds = window_frame::Rect::new(0, 0, size.0, size.1);
+        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+        tip::draw(&self.theme, letters, name, &mut Canvas::over(bounds, &mut drawn));
+        self.lay_over(screen, at, bounds, &drawn)
     }
 
     /// The window titled `title`, as the program last said it shows.
@@ -349,7 +403,7 @@ impl Watch {
         };
         let shape = if *maximized { Shape::Maximized } else { Shape::Normal };
         let size = (rect.width as i32, rect.height as i32);
-        let layout = Layout::of(&Theme::basic(), size, shape, Bar::Full, None);
+        let layout = Layout::of(&self.theme, size, shape, Bar::Full, None);
         let corner = (rect.x as i32 - layout.surface.x, rect.y as i32 - layout.surface.y);
         Ok(Framed { layout, corner })
     }
@@ -386,7 +440,8 @@ impl Watch {
                     FrameButton::Maximize => Button::Maximize,
                     FrameButton::Close => Button::Close,
                 });
-                let look = Look { title, active: *active, elevated: *elevated, hot, pressed: None };
+                let lit = Lit::on(hot);
+                let look = Look { title, active: *active, elevated: *elevated, lit, pressed: None };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
             }
@@ -394,6 +449,8 @@ impl Watch {
                 self.banner(screen, *at, banner)?;
                 self.banner = Some(*at);
             }
+            Said::Look(look) => self.theme = theme_of(look)?,
+            Said::Tip { screen, button, name } => self.tip(screen, button, name)?,
             Said::Dark { screen } => {
                 self.screens.insert(screen.clone(), Expected::Dark);
             }
@@ -677,7 +734,7 @@ mod tests {
         assert_eq!(at(&notification, left - 2, top + 20), desktop);
         let body = [Run::Words("3 disks.")];
         let said = Banner { kind: Kind::Notification, from: "backup", title: "Done", body: &body };
-        let rows = banner::place(&theme, &said).size.1;
+        let rows = banner::place(&theme, &Fixed::new(), &said).size.1;
         let under = at(&notification, middle, top + rows + sizes.shadow_rows - 1);
         assert!(under != desktop && under[2] < 0x1e, "{under:?}");
         // The notice that a password is asked for is in colours of its
@@ -697,6 +754,63 @@ mod tests {
         ]);
         assert!(cut.is_ok(), "{cut:?}");
         let early = watched(&["banner virtio0/0 at 14,14 password"]);
+        assert!(early.unwrap_err().contains("before it showed a picture"));
+    }
+
+    #[test]
+    fn frames_and_tips_are_drawn_in_the_look_the_program_said() {
+        let shown = |lines: &[&str]| {
+            let watch = watched(lines).unwrap();
+            let Some(Expected::Picture(400, pixels)) = watch.screens.get("virtio0/0") else {
+                panic!("no picture of 400 across");
+            };
+            pixels.clone()
+        };
+        let frame = "frame virtio0/0 200x100 at 100,80 normal active ordinary hot close title A";
+        let tip = "tip virtio0/0 56x22 at 250,51 name Close";
+        let look = "look dukovo light colour duke intensity 85";
+        let (dark, light) =
+            ("fill virtio0/0 400x300 colour 12161e", "fill virtio0/0 400x300 colour c3cedb");
+        let plain = shown(&[dark, frame]);
+        let named = shown(&[dark, frame, tip]);
+        let duke = shown(&[look, light, frame, tip]);
+        let at = |pixels: &[[u8; 3]], x: i32, y: i32| pixels[(y * 400 + x) as usize];
+        // The tip is under the middle of its button, six rows under
+        // it: the black line outside its box and the line inside it,
+        // with what the screen showed between the button and the box.
+        let theme = Theme::basic();
+        let (width, _) = tip::size(&theme, &Fixed::new(), "Close");
+        let (middle, top) = (250 + 56 / 2, 51 + 22 + theme.tip.below);
+        let line = [0x3a, 0x56, 0x77];
+        assert_eq!(at(&named, middle, top), [0, 0, 0]);
+        assert_eq!(at(&named, middle, top + 1), line);
+        assert_ne!(at(&plain, middle, top + 1), line);
+        assert_eq!(at(&named, middle, top - 1), at(&plain, middle, top - 1));
+        assert_ne!(
+            at(&named, middle - width / 2, top + 4),
+            at(&plain, middle - width / 2, top + 4)
+        );
+        assert_eq!(
+            at(&named, middle - width / 2 - 2, top + 4),
+            at(&plain, middle - width / 2 - 2, top + 4)
+        );
+        // In the light scheme in another colour the bar is another's,
+        // and so is the tip.
+        let bar = (200, 80 - theme.bar + 2);
+        assert_ne!(at(&duke, bar.0, bar.1), at(&named, bar.0, bar.1));
+        assert_ne!(at(&duke, middle, top + 1), line);
+        // The program's own theme is its file laid over the built-in
+        // one, and a theme the test does not know is refused.
+        let plum = watched(&["look plum light colour plum intensity designed"]).unwrap();
+        let designed = Source::built_in();
+        assert_eq!(plum.theme.ground, window_frame::Colour::rgb(0xe6_dce6));
+        let light = designed.chosen(Scheme::Light, None, None);
+        assert_ne!(plum.theme.active.fill, designed.theme(light).active.fill);
+        let back = watched(&[look, "look dukovo dark colour designed intensity designed"]).unwrap();
+        assert_eq!(back.theme, theme);
+        let unknown = watched(&["look dusk dark colour designed intensity designed"]);
+        assert!(unknown.unwrap_err().contains("no theme named dusk"));
+        let early = watched(&[tip]);
         assert!(early.unwrap_err().contains("before it showed a picture"));
     }
 
@@ -729,6 +843,44 @@ mod tests {
         assert!(matches!(watch.screens["virtio0/0"], Expected::Picture(4, _)));
         watch.read_to(log, log.len()).unwrap();
         assert_eq!(watch.screens["virtio0/0"], Expected::Dark);
+    }
+
+    /// The host draws the desktop's words as windowd does only with
+    /// the same versions of what finds, shapes and draws the glyphs:
+    /// the tool's lock file and the programs' pin the same ones.
+    #[test]
+    fn the_host_and_the_desktop_draw_words_with_the_same_crates() {
+        let versions = |lock: &str, name: &str| -> Vec<String> {
+            let named = format!("name = \"{name}\"\nversion = \"");
+            let found = lock.match_indices(&named).map(|(at, _)| {
+                let rest = &lock[at + named.len()..];
+                rest[..rest.find('"').unwrap()].to_string()
+            });
+            found.collect()
+        };
+        let host = include_str!("../../../../Cargo.lock");
+        let desktop = include_str!("../../../../userspace/programs/Cargo.lock");
+        for name in [
+            "cosmic-text",
+            "fontdb",
+            "ttf-parser",
+            "harfrust",
+            "swash",
+            "zeno",
+            "skrifa",
+            "read-fonts",
+            "font-types",
+            "core_maths",
+            "libm",
+            "unicode-bidi",
+            "unicode-linebreak",
+            "unicode-script",
+            "unicode-segmentation",
+        ] {
+            let pinned = versions(host, name);
+            assert!(!pinned.is_empty(), "{name} is not in the tool's lock file");
+            assert_eq!(pinned, versions(desktop, name), "{name}");
+        }
     }
 
     #[test]

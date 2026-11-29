@@ -10,12 +10,16 @@ use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT,
     KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
+use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
-use window_frame::{Bar, Button, Layout, Look, Shape, Theme};
+use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
+use super::snap::rest;
 use super::{PATIENCE, World, framed, look, middle};
+use crate::look::Places;
 use crate::screens::BACKGROUND;
+use crate::settings::Looks;
 
 /// The size of the windows' own pixels when they first show.
 const SIZE: (u32, u32) = (320, 200);
@@ -282,7 +286,7 @@ fn the_buttons_show_the_pointer_and_minimize_maximize_and_close() {
     let close = on(&layout, Button::Close);
     world.point(left + close.0, top + close.1);
     world.settle();
-    let hot = Look { hot: Some(Button::Close), ..look(true) };
+    let hot = Look { lit: Lit::on(Some(Button::Close)), ..look(true) };
     world.shows_frame(&layout, (left, top), &hot);
     world.button(BTN_LEFT, true);
     world.settle();
@@ -323,8 +327,183 @@ fn the_buttons_show_the_pointer_and_minimize_maximize_and_close() {
     let heard = world.heard(&program, |heard| *heard == Heard::Keyboard(true));
     assert!(heard.contains(&Heard::Active(true)), "{heard:?}");
     world.settle();
-    let hot = Look { hot: Some(Button::Minimize), ..look(true) };
+    let hot = Look { lit: Lit::on(Some(Button::Minimize)), ..look(true) };
     world.shows_frame(&layout, (left, top), &hot);
+}
+
+#[test]
+fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
+    let mut world = World::one_screen();
+    world.motion(true);
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let plain = look(true);
+    let hot = Look { lit: Lit::on(Some(Button::Minimize)), ..plain };
+    world.settle();
+    world.shows_frame(&layout, (left, top), &plain);
+
+    // How red a place of the button's fill is in each frame that
+    // differs from the one before, while 160 milliseconds pass.
+    let probe = ((left + layout.button(Button::Minimize).x + 3) as u32, (top + 4) as u32);
+    let reds = |world: &mut World| {
+        let mut reds = vec![world.colour(probe.0, probe.1)[0]];
+        for _ in 0..80 {
+            world.turn();
+            let red = world.colour(probe.0, probe.1)[0];
+            if reds.last() != Some(&red) {
+                reds.push(red);
+            }
+        }
+        reds
+    };
+    // Under the pointer the fill comes in steps, each brighter, and
+    // ends as the frame with the button lit, to the byte.
+    let minimize = on(&layout, Button::Minimize);
+    world.point(left + minimize.0, top + minimize.1);
+    let came = reds(&mut world);
+    assert!(came.len() > 3 && came.is_sorted(), "{came:?}");
+    world.shows_frame(&layout, (left, top), &hot);
+    // Once it is over the desktop is at rest: no frame is due, and
+    // nothing is but the button's name, later.
+    let now = world.now();
+    assert!(world.desktop.due(now).is_none_or(|due| due > now + 100_000_000));
+    // It goes as it came.
+    world.point(left + 100, top + 15);
+    let went = reds(&mut world);
+    assert!(went.len() > 3 && went.is_sorted_by(|one, other| one >= other), "{went:?}");
+    world.shows_frame(&layout, (left, top), &plain);
+    assert_eq!(world.desktop.due(world.now()), None);
+
+    // With motion reduced, the next frame shows it whole.
+    world.motion(false);
+    world.point(left + minimize.0, top + minimize.1);
+    assert_eq!(reds(&mut world).len(), 2);
+    world.shows_frame(&layout, (left, top), &hot);
+}
+
+/// Whether the first screen shows the tip of `name` under `button` of
+/// the frame of `layout` whose box has its corner at `corner`: in the
+/// middle of the button's width, six under it, as [`window_frame`]
+/// draws it.
+fn shows_tip(world: &mut World, layout: &Layout, corner: (i32, i32), button: Button) -> bool {
+    let name = match button {
+        Button::Minimize => "Minimize",
+        Button::Maximize => "Maximize",
+        Button::Close => "Close",
+    };
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    let (width, height) = window_frame::tip::size(&theme, &letters, name);
+    let all = Rect::new(0, 0, width, height);
+    let mut drawn = vec![0; Canvas::bytes_of(&all)];
+    window_frame::tip::draw(&theme, &letters, name, &mut Canvas::over(all, &mut drawn));
+    let button = layout.button(button);
+    let at = (corner.0 + button.x + (button.w - width) / 2, corner.1 + button.y + button.h + 6);
+    let (across, shows) = world.shows(0);
+    // Where the tip covers whole, the screen has its pixels.
+    drawn.as_chunks::<4>().0.iter().enumerate().all(|(index, [blue, green, red, cover])| {
+        let (x, y) = (at.0 + index as i32 % width, at.1 + index as i32 / width);
+        let place = ((y as u32 * across + x as u32) * 4) as usize;
+        *cover != 255 || shows[place..place + 3] == [*blue, *green, *red]
+    })
+}
+
+#[test]
+fn a_pointer_that_rests_on_minimize_or_close_is_shown_the_buttons_name() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    let minimize = on(&layout, Button::Minimize);
+    let shows = |world: &mut World, button| shows_tip(world, &layout, (left, top), button);
+    // Nothing shows until the pointer has been on the button half a
+    // second; then its name does, under it.
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close));
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Close));
+    // The tip is no hold: the program under it has the keys as before,
+    // and the tip stays while the pointer moves on the button.
+    world.point(left + close.0 + 2, top + close.1 + 1);
+    world.settle();
+    assert!(shows(&mut world, Button::Close));
+    // It goes when the pointer leaves the button, and the next button
+    // waits its own half second.
+    world.point(left + minimize.0, top + minimize.1);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close) && !shows(&mut world, Button::Minimize));
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Minimize));
+    // A key puts it away, and it does not come again while the pointer
+    // stays on the button.
+    world.tap(KEY_LEFTALT);
+    world.settle();
+    assert!(!shows(&mut world, Button::Minimize));
+    world.point(left + minimize.0 + 1, top + minimize.1);
+    rest(&mut world);
+    assert!(!shows(&mut world, Button::Minimize));
+    // Away and back, it comes again; a press puts it away, and the
+    // button does what it does.
+    world.point(left + 100, top + 15);
+    world.point(left + close.0, top + close.1);
+    rest(&mut world);
+    assert!(shows(&mut world, Button::Close));
+    world.button(BTN_LEFT, true);
+    world.settle();
+    assert!(!shows(&mut world, Button::Close));
+    world.button(BTN_LEFT, false);
+    assert!(world.told(&program).contains(&Heard::Close));
+    // At rest with a tip or without, no frame is due.
+    assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
+fn a_tip_goes_when_its_window_moves_or_goes() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    world.point(left + close.0, top + close.1);
+    rest(&mut world);
+    assert!(shows_tip(&mut world, &layout, (left, top), Button::Close));
+    // Super+Left snaps the window to the left side: its buttons are
+    // elsewhere, and the tip of the one that was here is gone.
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    world.settle();
+    assert!(!shows_tip(&mut world, &layout, (left, top), Button::Close));
+}
+
+#[test]
+fn no_tip_comes_after_a_key_or_once_the_button_is_gone_from_under_the_pointer() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    let shows = |world: &mut World| shows_tip(world, &layout, (left, top), Button::Close);
+    // A key that goes down before the half second is over: the person
+    // types, and is not asked whether they want a name.
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    world.tap(KEY_LEFTALT);
+    rest(&mut world);
+    assert!(!shows(&mut world));
+    assert_eq!(world.desktop.due(world.now()), None);
+    // Away and back, with the window snapped aside before the half
+    // second is over: the button is under the pointer no longer, and
+    // its name shows nowhere.
+    world.point(left + 100, top + 15);
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    world.settle();
+    let before = world.shows(0).1;
+    rest(&mut world);
+    assert_eq!(world.shows(0).1, before);
+    assert_eq!(world.desktop.due(world.now()), None);
 }
 
 #[test]
@@ -678,6 +857,52 @@ fn a_program_asks_for_its_window_to_be_maximized_restored_and_minimized() {
     world.settle();
     assert_eq!(world.colour(512, 10), BACKGROUND);
     assert_eq!(world.colour(512, 384), BACKGROUND);
+}
+
+#[test]
+fn a_look_of_other_sizes_lays_each_frame_out_again_and_a_window_that_fills_is_drawn_to_fit() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.settle();
+    let (layout, (left, top)) = framed(SIZE);
+    let (left, top) = (left as u32, top as u32);
+    let first = pattern::colour(7, 0, 0);
+    assert_eq!(world.colour(left + 5, top + 36), first);
+    let themes = std::env::temp_dir().join(format!("windowd-sizes-{}", std::process::id()));
+    std::fs::create_dir_all(&themes).unwrap();
+    std::fs::write(themes.join("tall.toml"), "bar = 44\n").unwrap();
+    let places = Places { themes: vec![themes.clone()], fonts: "/no/fonts/here".into() };
+    let dress_in = |world: &mut World, looks: &Looks| {
+        let (dress, _) = world.desktop.dress().as_set(looks, &places);
+        world.desktop.dress_in(dress);
+        world.settle();
+    };
+    // High contrast draws an edge two pixels wide around the box of
+    // the frame worked in, where the built-in look has one: both rows
+    // show, on the scheme's black.
+    let high = Looks { scheme: window_frame::theme::Scheme::HighContrast, ..Looks::default() };
+    dress_in(&mut world, &high);
+    let (middle, yellow) = (left + layout.frame.w as u32 / 2, [0xff, 0xd1, 0x66]);
+    assert_eq!([world.colour(middle, top - 2), world.colour(middle, top - 1)], [yellow; 2]);
+    assert_eq!(world.colour(middle, top - 3), [0, 0, 0]);
+    // A theme with a taller bar: the frame's corner stays, and the
+    // window's own pixels begin as far under it as the bar is tall.
+    let tall = Looks { name: "tall".into(), ..Looks::default() };
+    dress_in(&mut world, &tall);
+    assert_ne!(world.colour(left + 5, top + 36), first);
+    assert_eq!(world.colour(left + 5, top + 44), first);
+    // Maximized, the window is all of the screen but that bar; with
+    // the built-in look again its program is asked for the eight rows
+    // more that fill the screen under a bar of 36.
+    world.ask(&program, |client| client.maximize(true)).unwrap();
+    assert_eq!(world.follow(&program, SIZE, 8), ((1024, 724), true));
+    world.settle();
+    dress_in(&mut world, &Looks::default());
+    assert_eq!(world.follow(&program, SIZE, 9), (FILLS, true));
+    world.settle();
+    world.shows_frame(&frame_of(FILLS, Shape::Maximized), (0, 0), &look(true));
+    std::fs::remove_dir_all(themes).unwrap();
 }
 
 #[test]

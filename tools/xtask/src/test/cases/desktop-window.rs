@@ -73,7 +73,7 @@ pub(super) fn console_line(number: u32) -> String {
 pub(super) fn first_window(vm: &mut Vm, case: &Case, card: &str) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
-    let mut watch = screens::Watch::of_desktop();
+    let mut watch = screens::Watch::of_desktop(vm);
     watch.steps(vm, &["shown", "redrawn"])?;
     // Right and down, by less than the pointer's fastest takes it out
     // of the window (ADR 0715), and one click of the left button.

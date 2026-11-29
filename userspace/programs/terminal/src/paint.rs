@@ -26,6 +26,7 @@ use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::CursorShape;
 use window_frame::canvas::{Line as Stroke, Radii, all_round};
 use window_frame::{Canvas, Colour, Rect};
+use window_protocols::title_bar::Scheme;
 
 use crate::strip::{self, Laid, Part, Span};
 use crate::tab::{Heard, Mark};
@@ -80,6 +81,10 @@ const SIGN_AWAY: Colour = Colour::rgb(0x8E_9DB0);
 const SIGN_OFF: Colour = Colour::rgb(0x6F_819A);
 const NEW_TEXT: Colour = Colour::rgb(0x6C_B2FF);
 const BELL: Colour = Colour::rgb(0xFF_D166);
+/// The line around a tab in a light title bar, and around the tab in
+/// front and the one the pointer is on in a bar of high contrast.
+const LIGHT_EDGE: Colour = Colour::rgb(0x27_3A55);
+const PLAIN_FRONT: Colour = Colour::rgb(0xFF_D166);
 const SCROLL_GROUND: Colour = Colour::rgb(0x0E_1826);
 const SCROLL_LINE: Colour = Colour::rgb(0x1B_2A40);
 const THUMB: Colour = Colour::rgb(0x4A_6A92);
@@ -149,7 +154,46 @@ pub struct Tabs<'a> {
     pub carried: Option<(usize, i32)>,
     /// Whether the window is the one in front.
     pub active: bool,
+    /// The tone of the title bar the tabs lie in, if the window server
+    /// said one.
+    pub tone: Option<Tone>,
 }
+
+/// The tone of a title bar, as the window server says it (ADR 0876):
+/// the scheme the desktop shows, the colour in the middle of the bar's
+/// rows and the colour of the bar's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tone {
+    /// The scheme.
+    pub scheme: Scheme,
+    /// The bar's ground.
+    pub ground: Colour,
+    /// The bar's words.
+    pub words: Colour,
+}
+
+impl Tone {
+    /// The tone a `tone` event of `scheme`, `ground` and `words` names,
+    /// the two colours as 0xRRGGBB.
+    pub const fn of(scheme: Scheme, ground: u32, words: u32) -> Tone {
+        Tone { scheme, ground: Colour::rgb(ground), words: Colour::rgb(words) }
+    }
+
+    /// The colour of words and signs that lie on the bar itself: the
+    /// bar's own, `quieter` of 255 of the way to its ground. In the
+    /// scheme of high contrast nothing is quieter.
+    fn on_bar(self, quieter: u8) -> Colour {
+        match self.scheme {
+            Scheme::HighContrast => self.words,
+            Scheme::Dark | Scheme::Light => self.words.towards(self.ground, quieter),
+        }
+    }
+}
+
+/// How much quieter than the bar's words a tab's name behind is, in a
+/// window in front and in one that is not, and a sign that does
+/// nothing now.
+const QUIETER: (u8, u8, u8) = (40, 90, 150);
 
 /// The colours of a tab or a button.
 #[derive(Clone, Copy)]
@@ -157,6 +201,14 @@ struct Look {
     text: Colour,
     ground: Colour,
     edge: Colour,
+    /// Whether the line at its edge is twice as thick.
+    thick: bool,
+}
+
+impl Look {
+    const fn new(text: Colour, ground: Colour, edge: Colour) -> Look {
+        Look { text, ground, edge, thick: false }
+    }
 }
 
 /// How a tab stands in the row.
@@ -170,37 +222,86 @@ enum Stands {
 }
 
 impl Tabs<'_> {
-    /// The colours of a tab that stands so, as the mock has them.
+    /// The tone the row is drawn for: the bar's, for tabs that lie in
+    /// a title bar. A row of the terminal's own is dark as its page
+    /// is, whatever the desktop shows, and so is a row in the bar of a
+    /// window server that says no tone.
+    fn tone(&self, own: bool) -> Option<Tone> {
+        self.tone.filter(|tone| !own && tone.scheme != Scheme::Dark)
+    }
+
+    /// The colours of a tab that stands so, as the mocks have them.
+    /// The tab in front and one that is carried are a part of the
+    /// page, which is dark in every scheme; the others lie on the bar.
     fn look(&self, stands: Stands, own: bool) -> Look {
-        let ground = palette::GROUND;
-        let behind = Colour::rgb(if own { 0x28_3E5C } else { 0x0C_182A });
-        match (stands, self.active) {
-            (Stands::Carried, _) => {
-                Look { text: Colour::WHITE, ground: Colour::rgb(0x16_263B), edge: NEW_TEXT }
+        let Some(tone) = self.tone(own) else { return self.dark(stands, own) };
+        let plain = tone.scheme == Scheme::HighContrast;
+        let page = palette::GROUND;
+        let front = if self.active { Colour::WHITE } else { Colour::rgb(0xC9_D6E6) };
+        let name = tone.on_bar(if self.active { QUIETER.0 } else { QUIETER.1 });
+        match (stands, plain) {
+            (Stands::Carried, false) => {
+                Look::new(Colour::WHITE, Colour::rgb(0x16_263B), LIGHT_EDGE)
             }
-            (Stands::Front, true) => Look { text: Colour::WHITE, ground, edge: EDGE.covering(102) },
             (Stands::Front, false) => {
-                Look { text: Colour::rgb(0xC9_D6E6), ground, edge: EDGE.covering(56) }
+                Look::new(front, page, LIGHT_EDGE.covering(if self.active { 255 } else { 140 }))
             }
-            (Stands::Hot, _) => Look {
-                text: Colour::WHITE,
-                ground: Colour::rgb(0x3A_5C88).covering(153),
-                edge: EDGE.covering(102),
-            },
-            (Stands::Behind, true) => {
-                Look { text: SIGN, ground: behind.covering(115), edge: EDGE.covering(51) }
+            (Stands::Hot, false) => {
+                Look::new(tone.words, Colour::WHITE.covering(166), LIGHT_EDGE.covering(128))
             }
-            (Stands::Behind, false) => Look {
-                text: Colour::rgb(0xA9_B8CB),
-                ground: behind.covering(77),
-                edge: EDGE.covering(31),
-            },
+            (Stands::Behind, false) => {
+                let (ground, edge) = if self.active { (107, 82) } else { (77, 56) };
+                Look::new(name, Colour::WHITE.covering(ground), LIGHT_EDGE.covering(edge))
+            }
+            // High contrast: black tabs with whole lines, the one in
+            // front and the one under the pointer with thick ones.
+            (Stands::Front | Stands::Carried, true) => {
+                Look { thick: true, ..Look::new(Colour::WHITE, page, PLAIN_FRONT) }
+            }
+            (Stands::Hot, true) => {
+                Look { thick: true, ..Look::new(tone.words, tone.ground, tone.words) }
+            }
+            (Stands::Behind, true) => Look::new(tone.words, tone.ground, tone.words),
         }
     }
 
-    /// The colour of a close button's cross and of the buttons' signs.
+    /// The colours of a tab that stands so in a dark row.
+    fn dark(&self, stands: Stands, own: bool) -> Look {
+        let ground = palette::GROUND;
+        let behind = Colour::rgb(if own { 0x28_3E5C } else { 0x0C_182A });
+        match (stands, self.active) {
+            (Stands::Carried, _) => Look::new(Colour::WHITE, Colour::rgb(0x16_263B), NEW_TEXT),
+            (Stands::Front, true) => Look::new(Colour::WHITE, ground, EDGE.covering(102)),
+            (Stands::Front, false) => Look::new(Colour::rgb(0xC9_D6E6), ground, EDGE.covering(56)),
+            (Stands::Hot, _) => {
+                Look::new(Colour::WHITE, Colour::rgb(0x3A_5C88).covering(153), EDGE.covering(102))
+            }
+            (Stands::Behind, true) => Look::new(SIGN, behind.covering(115), EDGE.covering(51)),
+            (Stands::Behind, false) => {
+                Look::new(Colour::rgb(0xA9_B8CB), behind.covering(77), EDGE.covering(31))
+            }
+        }
+    }
+
+    /// The colour of a sign on the page's ground: the cross of the tab
+    /// in front, or of one that is carried.
     fn sign(&self) -> Colour {
         if self.active { SIGN } else { SIGN_AWAY }
+    }
+
+    /// The colour of a sign that lies on the row itself: a button's,
+    /// or the cross of a tab behind. One that does nothing now is
+    /// `off`.
+    fn sign_on_row(&self, own: bool, off: bool) -> Colour {
+        let Some(tone) = self.tone(own) else {
+            return if off { SIGN_OFF } else { self.sign() };
+        };
+        let quieter = match (off, self.active) {
+            (true, _) => QUIETER.2,
+            (false, true) => 0,
+            (false, false) => QUIETER.1,
+        };
+        tone.on_bar(quieter)
     }
 }
 
@@ -319,7 +420,7 @@ impl Painter<'_> {
     ) {
         let scale = self.scale;
         let look = self.tabs.look(stands, self.row.own);
-        let line = scale.px(1).max(1);
+        let line = scale.px(1).max(1) * if look.thick { 2 } else { 1 };
         let moved = strip::Shown { span: Span { x, w: shown.span.w }, ..*shown };
         let (high, lift) = match stands {
             Stands::Front => (self.row.height - TAB_TOP, 0),
@@ -328,11 +429,8 @@ impl Painter<'_> {
         };
         if stands == Stands::Carried {
             // Its shadow lies where the tab was lifted from.
-            let shadow = Look {
-                text: Colour::BLACK,
-                ground: Colour::BLACK.covering(89),
-                edge: Colour::BLACK.covering(0),
-            };
+            let none = Colour::BLACK.covering(0);
+            let shadow = Look::new(Colour::BLACK, Colour::BLACK.covering(89), none);
             shape(canvas, self.part(moved.span, high, 0), scale.px(ROUND), line, shadow);
         }
         shape(canvas, self.part(moved.span, high, lift), scale.px(ROUND), line, look);
@@ -351,13 +449,19 @@ impl Painter<'_> {
         let close = self.square(moved.close(), strip::CLOSE, lift);
         let hot = matches!(self.tabs.on, Some(Part::Tab(on) | Part::Close(on)) if on == shown.tab);
         if stands != Stands::Behind || hot {
+            let on_page = matches!(stands, Stands::Front | Stands::Carried);
+            let sign =
+                if on_page { self.tabs.sign() } else { self.tabs.sign_on_row(self.row.own, false) };
             if self.tabs.on == Some(Part::Close(shown.tab)) {
-                canvas.round(close, all_round(scale.px(3)), |_| Colour::WHITE.covering(41));
+                // A light square on the page and on a dark row, one of
+                // the bar's own words' colour on another.
+                let toned = !on_page && self.tabs.tone(self.row.own).is_some();
+                let under = if toned { sign } else { Colour::WHITE };
+                canvas.round(close, all_round(scale.px(3)), |_| under.covering(41));
             }
             let (x, y) = middle(close);
             let half = scale.of(4.0);
             let width = scale.of(1.4);
-            let sign = self.tabs.sign();
             strokes(canvas, &[(x - half, y - half), (x + half, y + half)], width, sign);
             strokes(canvas, &[(x + half, y - half), (x - half, y + half)], width, sign);
             return;
@@ -380,7 +484,7 @@ impl Painter<'_> {
         let (x, y) = middle(self.square(span, 10, 0));
         let half = self.scale.of(5.0);
         let width = self.scale.of(1.5);
-        let sign = self.tabs.sign();
+        let sign = self.tabs.sign_on_row(self.row.own, false);
         strokes(canvas, &[(x, y - half), (x, y + half)], width, sign);
         strokes(canvas, &[(x - half, y), (x + half, y)], width, sign);
     }
@@ -394,7 +498,7 @@ impl Painter<'_> {
         let (x, y) = middle(self.square(span, 10, 0));
         let (half, aside) = (self.scale.of(5.0), self.scale.of(2.5));
         let towards = if part == Part::Earlier { -aside } else { aside };
-        let colour = if more { self.tabs.sign() } else { SIGN_OFF };
+        let colour = self.tabs.sign_on_row(self.row.own, !more);
         let points = [(x - towards, y - half), (x + towards, y), (x - towards, y + half)];
         strokes(canvas, &points, self.scale.of(1.5), colour);
     }
@@ -402,7 +506,7 @@ impl Painter<'_> {
     /// Draws the ground of a button the pointer is on.
     fn hot(&self, canvas: &mut Canvas<'_>, span: Span) {
         let look = self.tabs.look(Stands::Hot, self.row.own);
-        let line = self.scale.px(1).max(1);
+        let line = self.scale.px(1).max(1) * if look.thick { 2 } else { 1 };
         shape(canvas, self.part(span, TAB_HIGH, 0), self.scale.px(ROUND), line, look);
     }
 }
@@ -884,6 +988,7 @@ mod tests {
             on: None,
             carried: None,
             active: true,
+            tone: None,
         }
     }
 
@@ -932,6 +1037,51 @@ mod tests {
         // The cross of the front tab's button goes through its middle.
         assert!(!picture.is(dot(front), TAB_TOP + TAB_HIGH / 2, palette::GROUND));
         assert!(picture.is(dot(front) + 6, TAB_TOP + TAB_HIGH / 2, palette::GROUND));
+    }
+
+    #[test]
+    fn tabs_in_a_bar_are_drawn_for_the_bars_tone_and_the_front_one_stays_the_pages() {
+        let laid = strip::lay(&[21, 21, 35], 600, 0);
+        let (first, front) = (laid.tabs[0], laid.tabs[1]);
+        let name = Blocks.cell(NAME);
+        let line = TAB_TOP + (TAB_HIGH - name.height) / 2 + name.baseline - 1;
+        let drawn_for = |tone: Option<Tone>, row: Row| {
+            let tabs = Tabs { tone, ..three(&laid) };
+            drawn(700, 40, |canvas| super::tabs(canvas, &mut Blocks, Scale::ONE, row, &tabs))
+        };
+        // With no tone said, as under a window server of the first
+        // version, and with the dark one, the tabs are the same.
+        let dark = Tone::of(Scheme::Dark, 0x2F_4B6F, 0xFF_FFFF);
+        let before = drawn_for(None, SHARED);
+        assert_eq!(drawn_for(Some(dark), SHARED).pixels, before.pixels);
+
+        // Light: a tab behind is pale and covers in part, with its
+        // name in the bar's words, a little quieter. The tab in front
+        // is the page's, with white words, in every scheme.
+        let light = Tone::of(Scheme::Light, 0xC5_D2E4, 0x14_181D);
+        let picture = drawn_for(Some(light), SHARED);
+        let behind = (30 + first.span.middle(), TAB_TOP + 3);
+        assert_eq!(picture.at(behind.0, behind.1), [107, 107, 107, 107]);
+        let quieter = light.words.towards(light.ground, QUIETER.0);
+        assert!(picture.is(30 + first.name().x + 1, line, quieter));
+        assert!(picture.is(30 + front.name().x + 1, line, Colour::WHITE));
+        assert!(picture.is(30 + front.span.middle(), 35, palette::GROUND));
+        assert!(picture.is(30 + front.span.middle(), TAB_TOP, LIGHT_EDGE));
+
+        // High contrast: a tab behind is the bar's black with a whole
+        // white line; the one in front has a line twice as thick.
+        let plain = Tone::of(Scheme::HighContrast, 0x00_0000, 0xFF_FFFF);
+        let picture = drawn_for(Some(plain), SHARED);
+        assert!(picture.is(behind.0, behind.1, Colour::BLACK));
+        assert!(picture.is(behind.0, TAB_TOP, Colour::WHITE));
+        assert!(picture.is(30 + first.name().x + 1, line, Colour::WHITE));
+        assert!(picture.is(30 + front.span.middle(), TAB_TOP, PLAIN_FRONT));
+        assert!(picture.is(30 + front.span.middle(), TAB_TOP + 1, PLAIN_FRONT));
+        assert!(picture.is(30 + front.span.middle(), TAB_TOP + 2, palette::GROUND));
+
+        // A row of the terminal's own is dark whatever the bar is.
+        let own = Row { x: OWN_LEFT, height: OWN_ROW, own: true };
+        assert_eq!(drawn_for(Some(light), own).pixels, drawn_for(None, own).pixels);
     }
 
     #[test]

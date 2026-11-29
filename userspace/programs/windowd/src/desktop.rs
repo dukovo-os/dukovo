@@ -39,6 +39,7 @@ use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::keys::{self, Ask, Chord};
 use crate::link::Link;
+use crate::look::Dress;
 use crate::manager::Manager;
 use crate::notices::Notice;
 use crate::places::Places;
@@ -201,15 +202,36 @@ where
         }
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.settle_bars();
+        self.shell.windows.still = settings.look.still;
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
             self.arrange()?;
         }
-        let theme = *self.shell.windows.theme();
+        let dress = self.shell.windows.dress().clone();
         self.shell.changed.windows |=
-            self.banners.set(&theme, settings.notifications, monotonic_ns());
+            self.banners.set(&dress, settings.notifications, monotonic_ns());
         self.settle();
         Ok(())
+    }
+
+    /// What the desktop's own things are drawn with.
+    pub fn dress(&self) -> &Dress {
+        self.shell.windows.dress()
+    }
+
+    /// Has the desktop's own things drawn with `dress` from now on, if
+    /// it is not what they are drawn with.
+    pub fn dress_in(&mut self, dress: Dress) {
+        if dress == *self.dress() {
+            return;
+        }
+        self.banners.dress_in(&dress);
+        self.shell.windows.dress_in(dress);
+        // The programs that draw in a title bar hear its new tone.
+        self.shell.settle_bars();
+        // A tip is drawn once, as the look was.
+        self.manager.hush(&mut self.shell);
+        self.shell.changed.windows = true;
     }
 
     /// Keeps where the windows their programs name are in `file`, and
@@ -267,8 +289,8 @@ where
     /// The notification `notice` came at `now_ns`: it shows as a
     /// banner, or waits its turn (ADR 0845).
     pub fn notified(&mut self, now_ns: u64, notice: Notice) {
-        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
-        if self.banners.notified(&theme, notice, now_ns, screen) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.notified(&dress, notice, now_ns, screen) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -278,8 +300,8 @@ where
     /// prompt, or that nothing is any more: the notice of it shows for
     /// as long as something is (ADR 0846).
     pub fn asks(&mut self, now_ns: u64, asked: Option<Asked>) {
-        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
-        if self.banners.asks(&theme, asked, now_ns, screen) {
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        if self.banners.asks(&dress, asked, now_ns, screen) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -456,6 +478,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.under = self.under_at(at);
+        self.manager.stays(&mut self.shell, &self.under);
         let focus = self.focus();
         if focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref() {
             return;
@@ -500,6 +523,9 @@ where
     /// `time_ns`.
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        if pressed {
+            self.manager.hush(&mut self.shell);
+        }
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (kept, takes) = (&mut self.kept, self.manager.takes_keys());
         let offers = self.manager.offers();
@@ -584,8 +610,8 @@ where
             let was = self.on_banner.iter().position(|other| *other == code);
             return was.map(|was| self.on_banner.swap_remove(was)).is_some();
         }
-        let theme = *self.shell.windows.theme();
-        if !self.held.is_empty() || !self.banners.pressed(&theme, at, time_ns) {
+        let dress = self.shell.windows.dress().clone();
+        if !self.held.is_empty() || !self.banners.pressed(&dress, at, time_ns) {
             return false;
         }
         self.on_banner.push(code);
@@ -702,7 +728,7 @@ where
         let at = self.screens.within(at);
         self.manager.motion(&mut self.shell, at);
         self.under = self.under_at(at);
-        self.manager.rests(&self.under, time_ns);
+        self.manager.rests(&mut self.shell, &self.under, time_ns);
         let focus = self.focus();
         let serial = SERIAL_COUNTER.next_serial();
         let moved = MotionEvent { location: at, serial, time: ms(time_ns) };
@@ -759,8 +785,8 @@ where
         self.settle();
     }
 
-    /// When the next frame is to be drawn, the pointer has rested long
-    /// enough on a button for what that shows, the windows have stayed
+    /// When the next frame is to be drawn, of a button's fade too, the
+    /// pointer has rested long enough on a button for what that shows, the windows have stayed
     /// long enough for their places to be written, the windows that
     /// were open under the window server before are awaited no more, or
     /// a notification's time is over, on the monotonic clock, if any is
@@ -793,8 +819,12 @@ where
         if self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
-        let theme = *self.shell.windows.theme();
-        if self.banners.passed(&theme, now_ns) {
+        // A fade is stepped by the frames that are drawn: while one
+        // goes on each screen is due its next frame, and once it is
+        // over nothing is due for it (a desktop at rest draws nothing).
+        let fades = self.shell.windows.fade(now_ns);
+        let dress = self.shell.windows.dress().clone();
+        if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -819,7 +849,11 @@ where
             preview: self.manager.preview(),
             banners: &self.banners,
         };
-        match self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns) {
+        let drawn = self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns);
+        if fades {
+            self.screens.stale();
+        }
+        match drawn {
             Err(Failed::Renderer(_)) if self.spoiled < SPOILED_MOST => {
                 self.spoiled += 1;
                 self.settle();

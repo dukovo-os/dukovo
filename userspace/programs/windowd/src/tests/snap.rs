@@ -9,6 +9,7 @@ use input::abi::{
     BTN_LEFT, KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
     KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_UP,
 };
+use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme};
 use window_test::Heard;
@@ -507,8 +508,8 @@ fn a_window_along_a_split_that_was_dragged_is_as_it_was_when_dragged_by_its_bar(
 }
 
 /// Has the pointer rest where it is for longer than the picker of
-/// layouts waits.
-fn rest(world: &mut World) {
+/// layouts, or a button's name, waits.
+pub(super) fn rest(world: &mut World) {
     for _ in 0..270 {
         world.turn();
     }
@@ -525,7 +526,7 @@ fn picker_under(corner: (i32, i32), frame: (i32, i32)) -> ((i32, i32), (i32, i32
         Layout::of(&Theme::basic(), (width as i32, height as i32), Shape::Normal, Bar::Full, None);
     let button = layout.button(Button::Maximize);
     let (left, top) = (corner.0 + button.x, corner.1 + button.y);
-    let (across, _) = window_frame::picker::place(&Theme::basic()).size;
+    let (across, _) = window_frame::picker::place(&Theme::basic(), &Fixed::new()).size;
     let under = (left + (button.w - across) / 2).min(1024 - across);
     ((left + button.w / 2, top + button.h / 2), (under, top + button.h))
 }
@@ -533,11 +534,12 @@ fn picker_under(corner: (i32, i32), frame: (i32, i32)) -> ((i32, i32), (i32, i32
 /// Fails unless the first screen shows the picker with its corner at
 /// `corner` and the target `hot` lit.
 fn shows_picker(world: &mut World, corner: (i32, i32), hot: Option<usize>) {
-    let theme = Theme::basic();
-    let (width, height) = window_frame::picker::place(&theme).size;
+    let (theme, letters) = (Theme::basic(), Fixed::new());
+    let (width, height) = window_frame::picker::place(&theme, &letters).size;
     let all = Rect::new(0, 0, width, height);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
-    window_frame::picker::draw(&theme, hot, &mut Canvas::over(all, &mut drawn));
+    let canvas = &mut Canvas::over(all, &mut drawn);
+    window_frame::picker::draw(&theme, &letters, "Maximize", hot, canvas);
     world.shows_drawn((all, &drawn), corner, &[], false);
 }
 
@@ -548,10 +550,10 @@ fn the_pointer_resting_on_the_maximize_button_is_shown_the_layouts_to_pick_from(
     world.show(&program, (320, 200), 5);
     let (layout, at) = framed((320, 200));
     let (on, corner) = picker_under(at, (layout.frame.w, layout.frame.h));
-    let targets = window_frame::picker::place(&Theme::basic()).targets;
+    let targets = window_frame::picker::place(&Theme::basic(), &Fixed::new()).targets;
     let target = Theme::basic().panel.target;
     let target = [target.red, target.green, target.blue];
-    let in_first = ((corner.0 + 20) as u32, (corner.1 + 20) as u32);
+    let in_first = ((corner.0 + 20) as u32, (corner.1 + 40) as u32);
     // The pointer comes to the button: nothing shows until it has been
     // there half a second.
     world.point(on.0, on.1);
@@ -582,7 +584,7 @@ fn the_pointer_resting_on_the_maximize_button_is_shown_the_layouts_to_pick_from(
     shows_picker(&mut world, corner, None);
     world.point(600, 500);
     world.settle();
-    assert_ne!(world.colour((corner.0 + 20) as u32, (corner.1 + 20) as u32), target);
+    assert_ne!(world.colour((corner.0 + 20) as u32, (corner.1 + 40) as u32), target);
     // A click on the button does what it does, with the picker or not.
     world.point(on.0, on.1);
     rest(&mut world);
