@@ -1655,21 +1655,20 @@ _target/userspace/_).
 	step is skipped once it is done.
 
 	The lab network (ADR 0429) is what a real lab machine, one with
-	*driver = "amt"*, boots from this PC before each fresh boot: *ob*
-	builds the disk writer's kit (_tools/lab-writer_ as the init of the
-	pinned Linux of *bench*, with the disk and network drivers of most
-	PCs) in _out/lab-writer_ and the network GRUB in _out/lab-net_,
-	installs them in _/srv/dukovo-lab_ (the machine files' *amt.writer*
-	and *amt.tftp*), and runs dnsmasq (from *dnsmasq-base*) as the system
-	service *dukovo-lab-dnsmasq*, configured in
-	_/etc/dukovo-lab/dnsmasq.conf_. dnsmasq answers on the lab card alone:
-	the one card holding the lab PC's lab address (*amt.lab_address*,
+	*driver* "amt", "plug" or "redfish", boots from this PC before each
+	fresh boot: *ob* builds the disk writer's kit (_tools/lab-writer_ as
+	the init of the pinned Linux of *bench*, with the disk and network
+	drivers of most PCs) in _out/lab-writer_ and the network GRUB in
+	_out/lab-net_, installs them in _/srv/dukovo-lab_ (each machine file's
+	*writer* and *tftp*, under its driver's name), and runs dnsmasq (from
+	*dnsmasq-base*) as the system service *dukovo-lab-dnsmasq*, configured
+	in _/etc/dukovo-lab/dnsmasq.conf_. dnsmasq answers on the lab card
+	alone: the one card holding the lab PC's lab address (*lab_address*,
 	_10.77.0.1/24_), which must not carry this PC's default route. It
 	serves no DNS, offers no gateway, and gives addresses only to the real
-	machines, each its *amt.machine_address* by its *amt.mac*. Installing
-	takes *sudo*, asked for only when something changed. When the lab
-	network cannot be set up, *ob* says why and goes on, for QEMU's
-	tests.
+	machines, each its *machine_address* by its *mac*. Installing takes
+	*sudo*, asked for only when something changed. When the lab network
+	cannot be set up, *ob* says why and goes on, for QEMU's tests.
 
 	*attack* [_test_...] is a name for running the security range. It
 	becomes *run* of the *security* category, or of the tests named in it
