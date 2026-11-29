@@ -140,8 +140,8 @@ fn waited(desktop: Option<&UnixStream>, run: Option<&UnixStream>, until: Option<
         if left.is_some_and(|left| left.is_zero()) {
             return Came::Time;
         }
-        let mut fds = [desktop, run]
-            .map(|stream| PollFd::optional(stream.map(AsFd::as_fd), libc::POLLIN));
+        let mut fds =
+            [desktop, run].map(|stream| PollFd::optional(stream.map(AsFd::as_fd), libc::POLLIN));
         match poll::poll(&mut fds, left) {
             Ok(0) => {}
             Ok(_) if fds[1].revents() != 0 => return Came::Run,
@@ -242,8 +242,7 @@ impl Told {
     /// Hands the socket to the window server at the other end of
     /// `stream`, with the app's line.
     fn tell(&self, stream: &UnixStream) -> std::io::Result<()> {
-        sysapi::net::send_with_fds(stream, self.line.as_bytes(), &[self.listener.as_fd()])
-            .map(drop)
+        sysapi::net::send_with_fds(stream, self.line.as_bytes(), &[self.listener.as_fd()]).map(drop)
     }
 }
 
@@ -264,7 +263,11 @@ pub fn runners_socket(caller: &[(String, String)]) -> Option<PathBuf> {
 /// The window server's answer on `stream`, one line, if it comes
 /// within `patience`, and before `run`, if there is one, has anything
 /// to read or closes.
-fn answer(stream: &UnixStream, patience: Duration, run: Option<&UnixStream>) -> Result<Answer, String> {
+fn answer(
+    stream: &UnixStream,
+    patience: Duration,
+    run: Option<&UnixStream>,
+) -> Result<Answer, String> {
     let gone = "the desktop did not answer";
     // Radix's Unix sockets take no SO_RCVTIMEO: the wait is by poll.
     stream.set_nonblocking(true).map_err(|err| err.to_string())?;

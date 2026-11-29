@@ -6,9 +6,9 @@
 //! ports` packed it. Alice signs in at the console as the owner,
 //! installs the bundle, answers its first run's question once, and
 //! starts the desktop with `terminal` in it. The host works it with the
-//! keys and the pointer, and reads two things: the system's log, where
-//! `logger` in a tab says which shell a line was typed to, and the
-//! screen, pixel for pixel where a colour says enough:
+//! keys and the pointer, and reads two things: the system's log, in
+//! which `logger` in a tab says which shell a line was typed to, and
+//! the screen, pixel for pixel where a colour says enough:
 //!
 //! - the window shows, with a tab in its title bar: the tab in front
 //!   has the ground's colour and joins the text below it, so its place
@@ -369,9 +369,12 @@ fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A picture `size` wide and high, of `back`, with `rects` filled
-    /// over it in turn.
-    fn picture(size: (usize, usize), rects: &[((usize, usize, usize, usize), [u8; 3])]) -> Image {
+    /// A rectangle of one colour: its corner, its width and height.
+    type Filled = ((usize, usize, usize, usize), [u8; 3]);
+
+    /// A picture `size` wide and high, of the desktop's ground, with
+    /// `rects` filled over it in turn.
+    fn picture(size: (usize, usize), rects: &[Filled]) -> Image {
         let back = [0x12, 0x16, 0x1f];
         let mut pixels = vec![back; size.0 * size.1];
         for &((x, y, w, h), colour) in rects {

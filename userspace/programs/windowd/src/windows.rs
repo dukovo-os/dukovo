@@ -519,8 +519,7 @@ impl Framed {
             return;
         };
         // The fill is the same whatever the title and the buttons are.
-        let look =
-            Look { title: "", active, elevated: self.elevated, hot: None, pressed: None };
+        let look = Look { title: "", active, elevated: self.elevated, hot: None, pressed: None };
         let size = (rect.w, rect.h);
         let under = self.under.get_or_insert_with(|| Strip {
             rect,

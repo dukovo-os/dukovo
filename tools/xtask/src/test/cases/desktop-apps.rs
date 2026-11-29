@@ -64,13 +64,12 @@ pub const CASE: Case = Case {
 const DISKS: &[Disk] =
     &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) }];
 
-/// The size of the screen, and of the own pixels of the two windows
-/// that show through the restart (`window-test`'s `OWN` and `FRONT`):
-/// the person's, in the screen's middle, and the bundle's, which the
-/// first window server placed third, two steps of 32 pixels down and
-/// to the right of it (windowd(1)).
+/// The size of the screen, and of the own pixels of the bundle's
+/// window that shows through the restart (`window-test`'s `FRONT`),
+/// which the first window server placed third: two steps of 32 pixels
+/// down and to the right of the person's, in the screen's middle
+/// (windowd(1)).
 const SCREEN: (i32, i32) = (1024, 768);
-const OWN: (i32, i32) = (320, 240);
 const FRONT: (i32, i32) = (240, 160);
 const PLACED: i32 = 2 * 32;
 
@@ -162,8 +161,10 @@ mod tests {
         let at = press_in_the_app();
         let (app, corner) = framed(FRONT, PLACED);
         assert_eq!(app.part_at(at.0 - corner.0, at.1 - corner.1), Part::Content);
-        // Clear of everything the person's window draws, its shadow too.
-        let (person, corner) = framed(OWN, 0);
+        // Clear of everything the person's window draws, its shadow
+        // too: its own pixels are `window-test`'s `OWN`, in the
+        // screen's middle.
+        let (person, corner) = framed((320, 240), 0);
         let bounds = person.bounds();
         assert!(!bounds.contains(at.0 - corner.0, at.1 - corner.1), "{at:?} in {bounds:?}");
     }

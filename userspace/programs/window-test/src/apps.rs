@@ -105,7 +105,8 @@ const ROOT_S: &str = "root's";
 /// one's without, and as root's.
 const AS_APP: [&str; 4] = ["/system/commands/bundle", "run", "org.example.shows", "app"];
 const AS_HIDDEN: [&str; 4] = ["/system/commands/bundle", "run", "org.example.hidden", "no-display"];
-const AS_APP_AGAIN: [&str; 4] = ["/system/commands/bundle", "run", "org.example.shows", "app-again"];
+const AS_APP_AGAIN: [&str; 4] =
+    ["/system/commands/bundle", "run", "org.example.shows", "app-again"];
 
 /// The command that has the window server started again, as after an
 /// update (desktop(1)).
@@ -394,7 +395,8 @@ fn app_again() -> Outcome {
     say(&Said::Step("shown".to_owned()));
     // The host presses in the window once the person's is back too:
     // from then on this one has the keys, whichever showed last.
-    let pressed = |heard: &Heard| matches!(heard, Heard::Button { pressed: false, .. }).then_some(());
+    let pressed =
+        |heard: &Heard| matches!(heard, Heard::Button { pressed: false, .. }).then_some(());
     window.client.wait(STEP_PATIENCE, pressed)?;
     if !window.has_keys() {
         window.client.wait(PATIENCE, |heard| (*heard == Heard::Keyboard(true)).then_some(()))?;

@@ -3024,7 +3024,10 @@ mod tests {
         );
         assert!(outside_tree(&ctx, &tree(&["programs", "kernel/abi"]), &crates).is_empty());
         // A folder whose name only starts like the tree's is not in it.
-        assert_eq!(outside_tree(&ctx, &tree(&["programs/x", "kernel"]), &crates), ["programs/near"]);
+        assert_eq!(
+            outside_tree(&ctx, &tree(&["programs/x", "kernel"]), &crates),
+            ["programs/near"]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3035,7 +3038,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
         let recipe: Recipe = toml::from_str(&read("ports/terminal/recipe.toml")).unwrap();
-        let manifest: toml::Table = toml::from_str(&read("userspace/programs/terminal/Cargo.toml")).unwrap();
+        let manifest: toml::Table =
+            toml::from_str(&read("userspace/programs/terminal/Cargo.toml")).unwrap();
         assert_eq!(manifest["package"]["version"].as_str(), Some(recipe.version.as_str()));
     }
 
