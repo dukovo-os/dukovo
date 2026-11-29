@@ -1,0 +1,583 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A tab: a program on a pseudo-terminal, and the screen it writes.
+//!
+//! The screen is `alacritty_terminal`'s (ADR 0864): the cells, the
+//! lines kept above them, the modes a program sets, and the selection.
+//! What the program writes is read here and given to the screen; what
+//! the screen answers a program (where the cursor is, what a colour
+//! is) and what the person types is written back.
+//!
+//! Neither side waits for the other. The terminal's side does not
+//! block: what a program does not take yet is owed to it, up to
+//! [`OWED_MOST`], and written when the terminal takes it
+//! ([`Tab::write_owed`]); what a program writes is read at most
+//! [`READ_MOST`] a turn, so that one tab's flood leaves the others,
+//! and the keys, their turn.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::rc::Rc;
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize as SizeAnswer};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::{ClipboardType, Config, Term, TermMode};
+use alacritty_terminal::vte::ansi::Processor;
+use sysapi::terminal::WindowSize;
+use sysapi::{Pid, fd};
+
+use crate::{label, palette};
+
+/// How much of what a program wrote is read in one turn.
+pub const READ_MOST: usize = 1 << 20;
+
+/// How much may be owed to a program that does not read: more is not
+/// taken, and the caller is told.
+pub const OWED_MOST: usize = 1 << 20;
+
+/// The lines a tab keeps above its screen.
+const KEPT_LINES: usize = 10_000;
+
+/// A screen's size in cells, and a cell's in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    /// Characters on a line.
+    pub columns: u16,
+    /// Lines.
+    pub lines: u16,
+    /// A cell's width and height in pixels.
+    pub cell: (u16, u16),
+}
+
+impl Size {
+    /// The size as a terminal has it (`TIOCSWINSZ`).
+    fn of_terminal(self) -> WindowSize {
+        WindowSize {
+            rows: self.lines,
+            cols: self.columns,
+            width: self.columns.saturating_mul(self.cell.0),
+            height: self.lines.saturating_mul(self.cell.1),
+        }
+    }
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        usize::from(self.lines)
+    }
+
+    fn screen_lines(&self) -> usize {
+        usize::from(self.lines)
+    }
+
+    fn columns(&self) -> usize {
+        usize::from(self.columns)
+    }
+}
+
+/// What the screen said while it took in what a program wrote, kept
+/// for the tab to act on once the screen is done.
+#[derive(Clone, Debug, Default)]
+pub struct Heard(Rc<RefCell<Vec<Event>>>);
+
+impl EventListener for Heard {
+    fn send_event(&self, event: Event) {
+        self.0.borrow_mut().push(event);
+    }
+}
+
+/// What shows on a tab that is not in front, in place of its close
+/// button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    /// Nothing.
+    #[default]
+    None,
+    /// Its program wrote since it was last in front.
+    NewText,
+    /// Its program rang the bell since it was last in front.
+    Bell,
+}
+
+/// What came of taking in what a tab's program wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Took {
+    /// The screen changed.
+    pub changed: bool,
+    /// The program set or dropped its title.
+    pub titled: bool,
+    /// The program rang the bell.
+    pub rang: bool,
+    /// The program put this on the clipboard (OSC 52).
+    pub copied: Option<String>,
+}
+
+/// A tab.
+pub struct Tab {
+    screen: Term<Heard>,
+    parser: Processor,
+    heard: Heard,
+    /// The terminal emulator's side of the pseudo-terminal.
+    master: OwnedFd,
+    child: Pid,
+    /// What the tab was started as: its name when nothing else names
+    /// it.
+    started: String,
+    /// The title its program set.
+    title: Option<String>,
+    name: String,
+    mark: Mark,
+    size: Size,
+    /// What is owed to the program.
+    owed: VecDeque<u8>,
+    ended: bool,
+}
+
+impl std::fmt::Debug for Tab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tab")
+            .field("name", &self.name)
+            .field("child", &self.child)
+            .field("size", &self.size)
+            .field("mark", &self.mark)
+            .field("owed", &self.owed.len())
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Tab {
+    /// The tab of the program `child`, started as `started`, on the
+    /// pseudo-terminal whose side `master` is, which does not block.
+    /// Its screen is `size`.
+    pub fn of(master: OwnedFd, child: Pid, started: String, size: Size) -> Tab {
+        let heard = Heard::default();
+        let config = Config { scrolling_history: KEPT_LINES, ..Config::default() };
+        let screen = Term::new(config, &size, heard.clone());
+        let name = label::shown(&started);
+        Tab {
+            screen,
+            parser: Processor::new(),
+            heard,
+            master,
+            child,
+            started,
+            title: None,
+            name,
+            mark: Mark::None,
+            size,
+            owed: VecDeque::new(),
+            ended: false,
+        }
+    }
+
+    /// The screen.
+    pub fn screen(&self) -> &Term<Heard> {
+        &self.screen
+    }
+
+    /// The screen, to scroll it or to select on it.
+    pub fn screen_mut(&mut self) -> &mut Term<Heard> {
+        &mut self.screen
+    }
+
+    /// The tab's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The tab's mark.
+    pub fn mark(&self) -> Mark {
+        self.mark
+    }
+
+    /// The program's process.
+    pub fn child(&self) -> Pid {
+        self.child
+    }
+
+    /// The screen's size.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Whether the program ended, or closed the terminal.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The program ended: the tab takes nothing more.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// The terminal's side, to wait on.
+    pub fn waited(&self) -> BorrowedFd<'_> {
+        self.master.as_fd()
+    }
+
+    /// Whether something is owed to the program.
+    pub fn owes(&self) -> bool {
+        !self.owed.is_empty()
+    }
+
+    /// The tab came to the front: its mark has been seen.
+    pub fn seen(&mut self) {
+        self.mark = Mark::None;
+    }
+
+    /// Names the tab anew, from its title or from what runs in it
+    /// ([`label::name`]); `home` is the person's home folder. Returns
+    /// whether the name changed.
+    pub fn rename(&mut self, home: &[u8]) -> bool {
+        let shell = u64::try_from(self.child).unwrap_or(u64::MAX);
+        let name = label::name(self.title.as_deref(), shell, &self.started, home);
+        let changed = name != self.name;
+        self.name = name;
+        changed
+    }
+
+    /// The folder the tab's shell is in, when the system says it: where
+    /// a tab opened from this one starts.
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let status = label::Status::of(u64::try_from(self.child).ok()?)?;
+        status.directory.map(|folder| std::ffi::OsString::from_vec(folder).into())
+    }
+
+    /// Takes in what the program wrote, reading through `buffer`, at
+    /// most [`READ_MOST`]; `front` says whether the tab is in front,
+    /// where it takes no mark. A program that closed the terminal has
+    /// [`ended`](Tab::ended).
+    pub fn take(&mut self, buffer: &mut [u8], front: bool) -> Took {
+        let mut took = Took::default();
+        let mut read = 0;
+        while !self.ended && read < READ_MOST {
+            match fd::read(&self.master, buffer) {
+                Ok(0) => self.ended = true,
+                Ok(count) => {
+                    self.parser.advance(&mut self.screen, &buffer[..count]);
+                    read += count;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                // A pseudo-terminal whose programs are all gone reads
+                // as an error (EIO), not as an end.
+                Err(_) => self.ended = true,
+            }
+        }
+        took.changed = read > 0;
+        self.act(&mut took);
+        if took.changed && !front && self.mark == Mark::None {
+            self.mark = Mark::NewText;
+        }
+        if took.rang && !front {
+            self.mark = Mark::Bell;
+        }
+        took
+    }
+
+    /// Acts on what the screen said while it took the program's
+    /// writing in.
+    fn act(&mut self, took: &mut Took) {
+        let events = std::mem::take(&mut *self.heard.0.borrow_mut());
+        for event in events {
+            match event {
+                Event::Title(title) => {
+                    self.title = Some(title);
+                    took.titled = true;
+                }
+                Event::ResetTitle => {
+                    self.title = None;
+                    took.titled = true;
+                }
+                Event::Bell => took.rang = true,
+                Event::PtyWrite(answer) => {
+                    let _ = self.write(answer.as_bytes());
+                }
+                Event::ColorRequest(index, answer) => {
+                    let colour = match self.screen.colors()[index] {
+                        Some(changed) => changed,
+                        None => to_rgb(palette::by_number(index)),
+                    };
+                    let _ = self.write(answer(colour).as_bytes());
+                }
+                Event::TextAreaSizeRequest(answer) => {
+                    let size = SizeAnswer {
+                        num_lines: self.size.lines,
+                        num_cols: self.size.columns,
+                        cell_width: self.size.cell.0,
+                        cell_height: self.size.cell.1,
+                    };
+                    let _ = self.write(answer(size).as_bytes());
+                }
+                // A program may put text on the clipboard, and never
+                // read it: the screen's settings leave OSC 52's read
+                // off, so no load is ever asked for.
+                Event::ClipboardStore(ClipboardType::Clipboard, text) => took.copied = Some(text),
+                Event::Exit => self.ended = true,
+                Event::ClipboardStore(ClipboardType::Selection, _)
+                | Event::ClipboardLoad(..)
+                | Event::CursorBlinkingChange
+                | Event::MouseCursorDirty
+                | Event::Wakeup
+                | Event::ChildExit(_) => {}
+            }
+        }
+    }
+
+    /// When a program's synchronized update (mode 2026) ends by itself
+    /// if the program does not end it: until then the screen holds
+    /// what the program writes back.
+    pub fn held_until(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// Ends a synchronized update whose time has passed, at `now`.
+    /// Returns whether the screen changed.
+    pub fn release_held(&mut self, now: Instant) -> bool {
+        if self.held_until().is_none_or(|until| until > now) {
+            return false;
+        }
+        self.parser.stop_sync(&mut self.screen);
+        let mut took = Took::default();
+        self.act(&mut took);
+        true
+    }
+
+    /// Sends `bytes` to the program: what the terminal takes now is
+    /// written, and the rest is owed.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::StorageFull` when that would owe the program more
+    /// than [`OWED_MOST`]: nothing of `bytes` is sent then.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.ended {
+            return Ok(());
+        }
+        if self.owed.len() + bytes.len() > OWED_MOST {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.owed.extend(bytes);
+        self.write_owed();
+        Ok(())
+    }
+
+    /// Writes what is owed to the program, as much as the terminal
+    /// takes.
+    pub fn write_owed(&mut self) {
+        while !self.owed.is_empty() && !self.ended {
+            let (first, _) = self.owed.as_slices();
+            match fd::write(&self.master, first) {
+                Ok(count) => drop(self.owed.drain(..count)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => self.ended = true,
+            }
+        }
+    }
+
+    /// Gives the screen the size `size`, and tells the program's
+    /// terminal, which tells the program (SIGWINCH).
+    pub fn resize(&mut self, size: Size) {
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        self.screen.resize(size);
+        // A terminal that is gone has nobody to tell.
+        let _ = sysapi::terminal::set_window_size(&self.master, size.of_terminal());
+    }
+
+    /// What of the program's modes the keys and the pointer ask about.
+    pub fn mode(&self) -> TermMode {
+        *self.screen.mode()
+    }
+}
+
+/// A colour as the screen's answers take it.
+fn to_rgb(colour: window_frame::Colour) -> alacritty_terminal::vte::ansi::Rgb {
+    alacritty_terminal::vte::ansi::Rgb { r: colour.red, g: colour.green, b: colour.blue }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    use alacritty_terminal::index::{Column, Line, Point};
+
+    use super::*;
+
+    /// A tab on one end of a socket pair, which stands in for the
+    /// pseudo-terminal, and the program's end.
+    pub(crate) fn tab(columns: u16, lines: u16) -> (Tab, UnixStream) {
+        let (master, program) = UnixStream::pair().unwrap();
+        master.set_nonblocking(true).unwrap();
+        let size = Size { columns, lines, cell: (8, 21) };
+        (Tab::of(master.into(), 0, "nukesh".into(), size), program)
+    }
+
+    /// The text of line `line` of the screen, without the blanks at
+    /// its end.
+    pub(crate) fn line_of(tab: &Tab, line: i32) -> String {
+        let grid = tab.screen().grid();
+        let columns = tab.screen().columns();
+        let text: String =
+            (0..columns).map(|column| grid[Point::new(Line(line), Column(column))].c).collect();
+        text.trim_end().to_owned()
+    }
+
+    fn take(tab: &mut Tab, front: bool) -> Took {
+        tab.take(&mut [0u8; 4096], front)
+    }
+
+    #[test]
+    fn what_a_program_writes_shows_on_the_screen() {
+        let (mut tab, mut program) = tab(20, 4);
+        program.write_all(b"one\r\n\x1b[1mtwo\x1b[0m").unwrap();
+        let took = take(&mut tab, true);
+        assert!(took.changed && !took.rang && !took.titled);
+        assert_eq!((line_of(&tab, 0), line_of(&tab, 1)), ("one".into(), "two".into()));
+        // Nothing new changes nothing.
+        assert_eq!(take(&mut tab, true), Took::default());
+        assert!(!tab.ended());
+    }
+
+    #[test]
+    fn the_screen_answers_a_program_that_asks() {
+        let (mut tab, mut program) = tab(20, 4);
+        // Where the cursor is, what the terminal's ground is, and how
+        // large the text area is.
+        program.write_all(b"ab\x1b[6n\x1b]11;?\x07\x1b[18t").unwrap();
+        take(&mut tab, true);
+        let mut answered = [0u8; 64];
+        let count = program.read(&mut answered).unwrap();
+        let answered = std::str::from_utf8(&answered[..count]).unwrap();
+        assert_eq!(answered, "\x1b[1;3R\x1b]11;rgb:0b0b/1212/1d1d\x07\x1b[8;4;20t");
+    }
+
+    #[test]
+    fn a_title_and_a_bell_and_a_copy_are_told() {
+        let (mut tab, mut program) = tab(20, 4);
+        program.write_all(b"\x1b]2;make: all\x07\x07\x1b]52;c;aGk=\x07").unwrap();
+        let took = take(&mut tab, true);
+        assert!(took.titled && took.rang);
+        assert_eq!(took.copied.as_deref(), Some("hi"));
+        assert!(tab.rename(b""));
+        assert_eq!(tab.name(), "make: all");
+        // A program cannot read the clipboard.
+        program.write_all(b"\x1b]52;c;?\x07").unwrap();
+        take(&mut tab, true);
+        program.set_nonblocking(true).unwrap();
+        assert!(program.read(&mut [0u8; 8]).is_err());
+    }
+
+    #[test]
+    fn a_tab_behind_is_marked_for_new_text_and_for_a_bell() {
+        let (mut tab, mut program) = tab(20, 4);
+        program.write_all(b"x").unwrap();
+        take(&mut tab, true);
+        assert_eq!(tab.mark(), Mark::None);
+        program.write_all(b"y").unwrap();
+        take(&mut tab, false);
+        assert_eq!(tab.mark(), Mark::NewText);
+        program.write_all(b"\x07").unwrap();
+        take(&mut tab, false);
+        assert_eq!(tab.mark(), Mark::Bell);
+        // New text does not take a bell's mark away.
+        program.write_all(b"z").unwrap();
+        take(&mut tab, false);
+        assert_eq!(tab.mark(), Mark::Bell);
+        tab.seen();
+        assert_eq!(tab.mark(), Mark::None);
+    }
+
+    #[test]
+    fn what_a_program_does_not_take_is_owed_up_to_a_megabyte() {
+        let (mut tab, mut program) = tab(20, 4);
+        tab.write(b"ls\r").unwrap();
+        let mut typed = [0u8; 8];
+        assert_eq!(program.read(&mut typed).unwrap(), 3);
+        assert!(!tab.owes());
+        // More than the socket holds is owed, and more than a megabyte
+        // is refused whole.
+        let much = vec![b'x'; OWED_MOST];
+        tab.write(&much).unwrap();
+        assert!(tab.owes());
+        let refused = tab.write(&much).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
+        // Once the program reads, the rest is written.
+        let mut all = 0;
+        let mut bytes = vec![0u8; 1 << 16];
+        program.set_nonblocking(true).unwrap();
+        while all < OWED_MOST {
+            tab.write_owed();
+            match program.read(&mut bytes) {
+                Ok(count) => all += count,
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+            }
+        }
+        assert!(!tab.owes());
+    }
+
+    #[test]
+    fn a_program_that_closes_the_terminal_ends_the_tab() {
+        let (mut tab, mut program) = tab(20, 4);
+        program.write_all(b"bye").unwrap();
+        drop(program);
+        let took = take(&mut tab, true);
+        assert!(took.changed && tab.ended());
+        assert_eq!(line_of(&tab, 0), "bye");
+        // Writing to it then is no error.
+        tab.write(b"more").unwrap();
+    }
+
+    #[test]
+    fn a_flood_is_read_a_megabyte_a_turn() {
+        let (mut tab, program) = tab(20, 4);
+        let writer = std::thread::spawn(move || {
+            let mut program = program;
+            program.write_all(&vec![b'x'; 3 * READ_MOST]).unwrap();
+        });
+        let mut turns = 0;
+        let mut buffer = vec![0u8; 1 << 16];
+        while !tab.ended() {
+            // A turn reads no more than its share, and then the others
+            // have theirs.
+            let took = tab.take(&mut buffer, true);
+            turns += usize::from(took.changed);
+        }
+        writer.join().unwrap();
+        assert!(turns >= 3, "{turns} turns");
+    }
+
+    #[test]
+    fn a_resize_keeps_the_text_and_reflows_it() {
+        let (mut tab, mut program) = tab(10, 4);
+        program.write_all(b"0123456789abcde").unwrap();
+        take(&mut tab, true);
+        assert_eq!((line_of(&tab, 0), line_of(&tab, 1)), ("0123456789".into(), "abcde".into()));
+        tab.resize(Size { columns: 20, lines: 4, cell: (8, 21) });
+        assert_eq!(line_of(&tab, 0), "0123456789abcde");
+        assert_eq!((tab.size().columns, tab.screen().columns()), (20, 20));
+    }
+
+    #[test]
+    fn a_synchronized_update_that_is_not_ended_ends_by_itself() {
+        let (mut tab, mut program) = tab(20, 4);
+        program.write_all(b"\x1b[?2026hheld").unwrap();
+        take(&mut tab, true);
+        assert_eq!(line_of(&tab, 0), "");
+        let until = tab.held_until().unwrap();
+        assert!(!tab.release_held(until - std::time::Duration::from_millis(1)));
+        assert!(tab.release_held(until));
+        assert_eq!(line_of(&tab, 0), "held");
+        assert_eq!(tab.held_until(), None);
+    }
+}

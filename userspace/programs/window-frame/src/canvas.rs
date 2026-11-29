@@ -402,6 +402,47 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    /// Puts `colour` over the pixels of `rect`, each by its own byte
+    /// of `cover`, which holds them row after row: a letter's shape, as
+    /// a font's drawer gives it.
+    ///
+    /// # Panics
+    ///
+    /// If `cover` is not a byte for each pixel of `rect`.
+    pub fn mask(&mut self, rect: Rect, cover: &[u8], colour: Colour) {
+        assert_eq!(cover.len() * PIXEL, Canvas::bytes_of(&rect), "a mask of {rect:?}");
+        let seen = rect.shared(&self.rect);
+        for y in seen.y..seen.bottom() {
+            let row = ((y - rect.y) * rect.w + (seen.x - rect.x)) as usize;
+            let covers = &cover[row..row + seen.w as usize];
+            let pixels = self.run(y, seen.x, seen.right()).as_chunks_mut::<PIXEL>().0;
+            for (pixel, cover) in pixels.iter_mut().zip(covers) {
+                blend(pixel, colour, *cover);
+            }
+        }
+    }
+
+    /// Puts the picture `picture` over the pixels of `rect`: four bytes
+    /// for each pixel, red, green, blue and cover, row after row, with
+    /// the colours not multiplied by the cover, as a font's drawer
+    /// gives a letter that has colours of its own.
+    ///
+    /// # Panics
+    ///
+    /// If `picture` is not four bytes for each pixel of `rect`.
+    pub fn picture(&mut self, rect: Rect, picture: &[u8]) {
+        assert_eq!(picture.len(), Canvas::bytes_of(&rect), "a picture of {rect:?}");
+        let seen = rect.shared(&self.rect);
+        for y in seen.y..seen.bottom() {
+            let row = ((y - rect.y) * rect.w + (seen.x - rect.x)) as usize * PIXEL;
+            let own = picture[row..row + seen.w as usize * PIXEL].as_chunks::<PIXEL>().0;
+            let pixels = self.run(y, seen.x, seen.right()).as_chunks_mut::<PIXEL>().0;
+            for (pixel, &[red, green, blue, cover]) in pixels.iter_mut().zip(own) {
+                blend(pixel, Colour { red, green, blue, cover }, 255);
+            }
+        }
+    }
+
     /// Writes `text` in `font` and `colour`, its first letter's top
     /// left corner at `at`.
     pub fn text(&mut self, font: &Font<'_>, at: (i32, i32), text: &str, colour: Colour) {
@@ -600,6 +641,35 @@ mod tests {
         let cut = drawn(part, |canvas| canvas.shape(&corners, white));
         assert_eq!(at(&cut, part, 4, 4), [255; 4]);
         assert_eq!(at(&cut, part, 7, 7), at(&pixels, rect, 7, 7));
+    }
+
+    #[test]
+    fn a_mask_puts_the_colour_by_each_pixels_cover_and_is_cut_to_the_canvas() {
+        let rect = Rect::new(0, 0, 3, 2);
+        let red = Colour::rgb(0xff_0000);
+        // The mask is one column left of the canvas and one row longer.
+        let cover = [9, 255, 128, 0, 9, 0, 0, 255, 9, 9, 9, 9];
+        let pixels = drawn(rect, |canvas| {
+            canvas.fill(rect, Colour::BLACK);
+            canvas.mask(Rect::new(-1, 0, 4, 3), &cover, red);
+        });
+        assert_eq!(at(&pixels, rect, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(at(&pixels, rect, 1, 0), [0, 0, 128, 255]);
+        assert_eq!(at(&pixels, rect, 2, 0), [0, 0, 0, 255]);
+        assert_eq!(at(&pixels, rect, 2, 1), [0, 0, 255, 255]);
+        assert_eq!(at(&pixels, rect, 0, 1), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_picture_brings_its_own_colours_and_lets_the_rest_show() {
+        let rect = Rect::new(0, 0, 2, 1);
+        let picture = [0, 255, 0, 255, 255, 255, 255, 0];
+        let pixels = drawn(rect, |canvas| {
+            canvas.fill(rect, Colour::rgb(0x00_00ff));
+            canvas.picture(rect, &picture);
+        });
+        assert_eq!(at(&pixels, rect, 0, 0), [0, 255, 0, 255]);
+        assert_eq!(at(&pixels, rect, 1, 0), [255, 0, 0, 255]);
     }
 
     #[test]
