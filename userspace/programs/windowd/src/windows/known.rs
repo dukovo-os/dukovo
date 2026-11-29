@@ -16,6 +16,12 @@
 //! ([`Windows::screens_changed`]): the window shows as far across and
 //! down the screen the pointer is on, and goes back when its own is
 //! there again.
+//!
+//! A window that was open when a window server ended, and shows again
+//! under the one started in its place, is put back as it was: on the
+//! desktop it was on, whichever shows, and minimized if it was
+//! (ADR 0848). The person did not start its program again; the program
+//! found the desktop again.
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::utils::{Logical, Point, Rectangle, Size};
@@ -26,6 +32,16 @@ use super::zones::Fills;
 use super::{Home, Restore, Screen, Windows, inside, tiled};
 use crate::places::{self, Key, Place};
 use crate::screens::layout;
+
+/// How a window that is known again shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Known<'a> {
+    /// Where it was.
+    pub place: &'a Place,
+    /// Whether it is put back as it was, on its desktop and minimized
+    /// if it was, and not where the person is.
+    pub back: bool,
+}
 
 impl Windows {
     /// The screen a window that was at `place` shows on: the one it was
@@ -53,23 +69,38 @@ impl Windows {
         Some(self.reachable_on(screen, at, width))
     }
 
+    /// The desktop a window that is known again as `known` says is on,
+    /// on the screen named `on`: the one it was on for a window that is
+    /// put back on its own screen, or the nearest the screen has, and
+    /// the one that shows for any other.
+    pub(super) fn desk_for(&self, known: Option<Known<'_>>, on: &str) -> usize {
+        let row = self.row(on);
+        match known {
+            Some(Known { place, back: true }) if place.screen == on => row.nearest(place.desk),
+            _ => row.shown(),
+        }
+    }
+
     /// Asks the program of `toplevel`, in the window's first configure,
-    /// to draw the window as it was at `place`: at that size, and
-    /// maximized or tiled if it was. The window's title bar is `bar`'s.
-    /// Returns a place on the screen the window will show on.
+    /// to draw the window as it was at the place of `known`: at that
+    /// size, and maximized or tiled if it was. The window's title bar
+    /// is `bar`'s. Returns a place on the screen the window will show
+    /// on.
     pub fn ask_as_before(
         &self,
         toplevel: &ToplevelSurface,
-        place: &Place,
+        known: Known<'_>,
         pointer: Point<f64, Logical>,
         bar: Bar,
     ) -> Point<f64, Logical> {
+        let place = known.place;
         let (name, area) = self.screen_for(place, pointer);
         let room = inside(&self.theme, Shape::Normal, bar, area.size);
         let size = match place.fills {
             Fills::All => Some(inside(&self.theme, Shape::Maximized, bar, area.size)),
             Fills::Zone(zone) => {
-                let fills = self.splits_of(&name, self.row(&name).shown()).area(area, zone);
+                let desk = self.desk_for(Some(known), &name);
+                let fills = self.splits_of(&name, desk).area(area, zone);
                 Some(inside(&self.theme, Shape::Normal, bar, fills.size))
             }
             Fills::Nothing | Fills::Screen => place.frame.map(|frame| {
@@ -91,10 +122,11 @@ impl Windows {
         area.loc.to_f64() + area.size.to_f64().downscale(2.0).to_point()
     }
 
-    /// The window at `index` first shows, on `screen`, and was at
-    /// `place` before: it fills what it filled, and goes back to where
-    /// it was before that when it fills it no more.
-    pub(super) fn settle_known(&mut self, index: usize, place: &Place, screen: &Screen) {
+    /// The window at `index` first shows, on `screen`, and is known
+    /// again as `known` says: it fills what it filled, and goes back to
+    /// where it was before that when it fills it no more.
+    pub(super) fn settle_known(&mut self, index: usize, known: Known<'_>, screen: &Screen) {
+        let place = known.place;
         let (name, area) = screen;
         let frame = place.frame.map(Size::from);
         let width =
@@ -120,7 +152,7 @@ impl Windows {
         if *name != place.screen {
             // Its own screen is not there: it goes back when it is.
             let then = Rectangle::from_size(Size::from(place.screen_size));
-            let desk = self.row(&place.screen).shown();
+            let desk = self.desk_for(Some(known), &place.screen);
             let home = Home {
                 screen: place.screen.clone(),
                 area: then,
@@ -131,10 +163,11 @@ impl Windows {
         }
     }
 
-    /// Where each window with a key is now. A window that is full
-    /// screen, or on another screen than its own while that is away, is
-    /// left out: where it was before is what is kept of it.
-    pub fn placed(&self) -> Vec<(Key, Place)> {
+    /// Each window with a key, and where it is now. A window that is
+    /// full screen, or on another screen than its own while that is
+    /// away, has no place now: where it was before is what is kept of
+    /// it.
+    pub fn placed(&self) -> Vec<(Key, Option<Place>)> {
         let keyed =
             self.framed.iter().filter_map(|framed| Some((framed, places::key_of(&framed.window)?)));
         let keyed: Vec<_> = keyed.collect();
@@ -144,17 +177,18 @@ impl Windows {
             return Vec::new();
         }
         let screens = self.screens();
-        let mut placed: Vec<(Key, Place)> = Vec::new();
+        let mut placed: Vec<(Key, Option<Place>)> = Vec::new();
         for (framed, key) in keyed {
-            let area =
-                screens.iter().find(|(name, _)| *name == framed.screen).map(|(_, area)| area);
-            let Some(area) = area.filter(|_| !framed.full && framed.home.is_none()) else {
-                continue;
-            };
             // A key is one window's: the first that has it.
             if placed.iter().any(|(other, _)| *other == key) {
                 continue;
             }
+            let area =
+                screens.iter().find(|(name, _)| *name == framed.screen).map(|(_, area)| area);
+            let Some(area) = area.filter(|_| !framed.full && framed.home.is_none()) else {
+                placed.push((key, None));
+                continue;
+            };
             let fills = framed.fills();
             let (at, frame) = match fills {
                 Fills::Nothing => (Some(framed.at), Some(framed.frame().size)),
@@ -169,7 +203,7 @@ impl Windows {
                 fills,
                 minimized: framed.minimized,
             };
-            placed.push((key, place));
+            placed.push((key, Some(place)));
         }
         placed
     }

@@ -150,8 +150,10 @@ fn catch_signals() -> io::Result<File> {
 }
 
 /// Serves a desktop to the window server's end, with the descriptors
-/// `desktop` handed down as the numbers `handed`.
-fn serve(handed: [RawFd; 3], _again: bool) -> Result<ExitCode, String> {
+/// `desktop` handed down as the numbers `handed`. `again` if the
+/// desktop had a window server before this one, whose session this one
+/// puts back (ADR 0848).
+fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
     let taken = |number: RawFd| {
         let why = |err| format!("`desktop` starts the window server: descriptor {number}: {err}");
         fd::handed_down(number).map_err(why)
@@ -170,7 +172,7 @@ fn serve(handed: [RawFd; 3], _again: bool) -> Result<ExitCode, String> {
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
     if let Some(file) = places::personal() {
-        desktop.keep_places(file);
+        desktop.keep_places(file, again.then(time::monotonic_ns));
     }
     let mut session = Session {
         desktop,

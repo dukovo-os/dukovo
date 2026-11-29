@@ -97,7 +97,7 @@ use crate::stamps::Stamps;
 use crate::tearing;
 use crate::titlebar::{self, TitleBar};
 use crate::windows::resize::answered;
-use crate::windows::{Desk, Windows, elevated};
+use crate::windows::{Desk, Known, Windows, elevated};
 
 /// What the programs' requests changed since the desktop last looked.
 #[derive(Clone, Copy, Debug, Default)]
@@ -231,9 +231,12 @@ impl Shell {
         drawn.chain(&self.waiting).any(|window| places::key_of(window).as_ref() == Some(key))
     }
 
-    /// Where the window `window`, which is known by a key, was before.
-    fn before(&self, window: &Window) -> Option<places::Place> {
-        self.places.of(&places::key_of(window)?).cloned()
+    /// Where the window `window`, which is known by a key, was before,
+    /// and whether it is put back as it was there: a window server
+    /// that was started again awaits it (ADR 0848).
+    fn before(&self, window: &Window) -> Option<(places::Place, bool)> {
+        let key = places::key_of(window)?;
+        Some((self.places.of(&key)?.clone(), self.places.awaits(&key)))
     }
 
     /// The window whose own surface is `surface`, drawn or not yet.
@@ -415,7 +418,10 @@ impl Shell {
             let bar = TitleBar::of(&self.waiting[at]).told();
             let pointer = self.pointer_at();
             let on = match self.before(&self.waiting[at]) {
-                Some(place) => self.windows.ask_as_before(&toplevel, &place, pointer, bar),
+                Some((place, back)) => {
+                    let known = Known { place: &place, back };
+                    self.windows.ask_as_before(&toplevel, known, pointer, bar)
+                }
                 None => {
                     let room = self.windows.room(pointer, bar);
                     toplevel.with_pending_state(|state| state.bounds = Some(room));
@@ -434,8 +440,14 @@ impl Shell {
         }
         let window = self.waiting.remove(at);
         let before = self.before(&window);
-        self.windows.show(window.clone(), self.pointer_at(), before.as_ref());
-        self.focus(Some(&window));
+        let known = before.as_ref().map(|(place, back)| Known { place, back: *back });
+        self.windows.show(window.clone(), self.pointer_at(), known);
+        // A window that is put back where the person is not, or
+        // minimized, leaves the keyboard where it is.
+        if self.windows.showing(&window) {
+            self.focus(Some(&window));
+        }
+        self.changed.windows = true;
     }
 
     /// The window of `toplevel`, if `serial` is that of a button's press

@@ -214,9 +214,14 @@ where
 
     /// Keeps where the windows their programs name are in `file`, and
     /// shows those that were there before where the file has them
-    /// ([`crate::places`]).
-    pub fn keep_places(&mut self, file: PathBuf) {
-        let (places, wrong) = Places::read(file);
+    /// ([`crate::places`]). `again_at` is the time on the monotonic
+    /// clock, for a window server that is started again in its desktop:
+    /// the screens' desktops are then as the file has them, and the
+    /// windows that were open are put back on theirs when they show
+    /// again (ADR 0848). It is asked before any window shows.
+    pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>) {
+        let (places, wrong) = Places::read(file, again_at);
+        self.shell.windows.set_desks(places.desks().clone());
         self.shell.places = places;
         self.said.extend(wrong.map(|wrong| format!("the windows' places: {wrong}")));
     }
@@ -356,7 +361,7 @@ where
         if changed.windows {
             self.find_under();
             let placed = self.shell.windows.placed();
-            self.shell.places.note(placed);
+            self.shell.places.note(placed, self.shell.windows.desks());
         }
         let stale = self.look() | changed.windows | changed.pointer;
         if changed.pointer {
@@ -756,13 +761,16 @@ where
 
     /// When the next frame is to be drawn, the pointer has rested long
     /// enough on a button for what that shows, the windows have stayed
-    /// long enough for their places to be written, or a notification's
-    /// time is over, on the monotonic clock, if any is due.
+    /// long enough for their places to be written, the windows that
+    /// were open under the window server before are awaited no more, or
+    /// a notification's time is over, on the monotonic clock, if any is
+    /// due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
             self.shell.places.due(now_ns),
+            self.shell.places.awaited_until(),
             self.banners.due(),
         ];
         due.into_iter().flatten().min()
@@ -790,6 +798,7 @@ where
             self.shell.changed.windows = true;
             self.settle();
         }
+        self.shell.places.tick(now_ns);
         if self.shell.places.due(now_ns).is_some_and(|due| due <= now_ns) {
             self.write_places();
         }

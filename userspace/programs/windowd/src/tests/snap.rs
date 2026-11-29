@@ -410,7 +410,7 @@ fn an_offer_goes_at_esc_at_any_other_key_and_at_a_press_beside_it() {
 /// Has `program` draw its window at each size it is asked for, with
 /// the pattern of `seed`, until it is asked for no other. Returns the
 /// last, if it was asked for any.
-fn draws_on(world: &mut World, program: &Program, seed: u32) -> Option<(u32, u32)> {
+pub(super) fn draws_on(world: &mut World, program: &Program, seed: u32) -> Option<(u32, u32)> {
     let mut last = None;
     loop {
         world.settle();

@@ -32,10 +32,19 @@ pub(super) fn file(test: &str) -> PathBuf {
     folder.join(".config/windowd-session.json")
 }
 
-/// A desktop on `screens` that keeps its windows' places in `file`.
+/// A desktop on `screens` that keeps its windows' places in `file`,
+/// under the desktop's first window server.
 pub(super) fn world_on(file: &Path, screens: &[Option<(u32, u32)>]) -> World {
+    world_under(file, screens, false)
+}
+
+/// A desktop on `screens` that keeps its windows' places in `file`,
+/// under a window server that was started `again` in its desktop, or
+/// under the desktop's first.
+pub(super) fn world_under(file: &Path, screens: &[Option<(u32, u32)>], again: bool) -> World {
     let mut world = World::new(screens, false);
-    world.desktop.keep_places(file.to_owned());
+    let now = world.now();
+    world.desktop.keep_places(file.to_owned(), again.then_some(now));
     assert_eq!(world.desktop.said(), Vec::<String>::new());
     world
 }
@@ -52,6 +61,31 @@ pub(super) fn opens(
     own: (u32, u32),
     seed: u32,
 ) -> ((u32, u32), bool) {
+    draws(world, program, name, own, seed, true)
+}
+
+/// As [`opens`], for a window that does not show once it is drawn, as
+/// one on a desktop that does not: its program waits for no frame.
+pub(super) fn opens_unseen(
+    world: &mut World,
+    program: &Program,
+    name: &'static str,
+    own: (u32, u32),
+    seed: u32,
+) -> ((u32, u32), bool) {
+    draws(world, program, name, own, seed, false)
+}
+
+/// What [`opens`] does, and [`opens_unseen`] for a window that is not
+/// `seen`.
+fn draws(
+    world: &mut World,
+    program: &Program,
+    name: &'static str,
+    own: (u32, u32),
+    seed: u32,
+    seen: bool,
+) -> ((u32, u32), bool) {
     let drawn = world.ask(program, move |client| {
         client.open(Open { name: Some(name), ..Open::default() }).unwrap();
         // What the first configure asked is read here, and is not for
@@ -62,8 +96,12 @@ pub(super) fn opens(
         let side = |asked: i32, own: u32| if asked > 0 { asked as u32 } else { own };
         let size = (side(width, own.0), side(height, own.1));
         client.show(size, seed).unwrap();
-        let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
-        client.wait(PATIENCE, frame).unwrap();
+        if seen {
+            let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
+            client.wait(PATIENCE, frame).unwrap();
+        } else {
+            client.caught_up().unwrap();
+        }
         (size, maximized)
     });
     world.settle();
