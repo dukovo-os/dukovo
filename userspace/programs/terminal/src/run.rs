@@ -32,7 +32,7 @@ use sysapi::signal::{self, Caught};
 use sysapi::{fd, process};
 
 use crate::clipboard::Clipboard;
-use crate::desktop::{Desktop, Heard, Number};
+use crate::desktop::{Desktop, Heard, Number, Pointing};
 use crate::keys::{self, Action};
 use crate::seat::{Keyboard, Pressed};
 use crate::select;
@@ -98,6 +98,9 @@ pub struct Terminal {
     /// The windows the keyboard and the pointer are in.
     keys: Option<Number>,
     under: Option<Number>,
+    /// What the pointer was last asked to show since it came onto a
+    /// window.
+    pointing: Option<Pointing>,
     /// The serial of the last key or button, which a copy names.
     serial: u32,
     clipboard: Clipboard,
@@ -162,6 +165,7 @@ impl Terminal {
             made: 1,
             keys: None,
             under: None,
+            pointing: None,
             serial: 0,
             clipboard: Clipboard::default(),
             home: std::env::var_os("HOME").map_or_default(OsStringExt::into_vec),
@@ -200,8 +204,24 @@ impl Terminal {
         self.windows.iter_mut().find(|window| window.number() == number)
     }
 
+    /// Asks for the pointer the window under it would show now, if
+    /// that is not what was asked for last: the tab in front, a held
+    /// Shift and a program that takes the mouse all change it.
+    fn point(&mut self) {
+        let mods = self.keyboard.mods();
+        let under = self.under.and_then(|under| self.place(under));
+        let Some(wanted) = under.map(|at| self.windows[at].pointing(mods)) else { return };
+        if self.pointing != Some(wanted)
+            && let Some(desktop) = &mut self.desktop
+        {
+            desktop.point_as(wanted);
+            self.pointing = Some(wanted);
+        }
+    }
+
     /// Draws the windows that changed and sends what is to be sent.
     fn show(&mut self) {
+        self.point();
         let Some(desktop) = &self.desktop else { return };
         if self.ready {
             for window in &mut self.windows {
@@ -430,6 +450,9 @@ impl Terminal {
             }
             Heard::Enter { window, at } => {
                 self.under = Some(window);
+                // The window server shows what it is asked after the
+                // pointer came, whatever it showed here before.
+                self.pointing = None;
                 if let Some(window) = self.window(window) {
                     window.entered(at, mods);
                 }

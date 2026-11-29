@@ -11,11 +11,12 @@ move, resize, maximize, minimize and close it with the mouse or the
 keys; the console is back when the desktop's program ends. You snap
 windows side by side, sort them into several desktops, say where your
 monitors stand, and choose how it all looks. The full references are
-desktop(1), windowd(1), windowd.json(5), windowd-theme(5), consoled(8),
+desktop(1), windowd(1), windowd.json(5), windowd-theme(5),
+windowd-pointers(5), consoled(8),
 inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
 windows and the clipboard ADRs 0840 to 0844, for notifications,
 passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
-for looks ADRs 0870 to 0876.
+for looks and pointers ADRs 0870 to 0877.
 
 ## Starting it
 
@@ -253,6 +254,50 @@ Tell the desktop to read the files again (`pkill -USR1 desktop`) and
 every window is drawn the new way at once. A mistake in a theme is
 said by the file and the key, and that key stays as the built-in theme
 has it. windowd-theme(5) lists every key.
+
+## The pointer
+
+The pointer can be larger, and another colour. Its size is from 24 to
+64, 32 as built, and its colour white, black or yellow, each with an
+edge that shows on any ground. Yellow at 48 is hard to lose:
+
+```
+{
+  "pointer": { "size": 48, "colour": "yellow" }
+}
+```
+
+The pointer is drawn for the size you ask for, so a large one is as
+sharp as a small one, and on a screen that shows everything larger
+(`scale`, under [Screens](#screens)) it is larger by as much.
+
+The pointer's shape says what a click would do: the arrow, a beam over
+text you can select, a hand over what can be followed, arrows over an
+edge that can be dragged, a ring that turns while a program is busy.
+With `"motion": "reduced"` the ring stands still.
+
+The shapes are a set of drawings, and you can change any of them. The
+built-in set is there to copy from: `/system/resources/pointers/dukovo`
+holds an SVG file for each shape and a table, `pointers.toml`, that
+names them. A set of your own is a folder with the drawings it changes
+and a table for those, here
+`~/.config/windowd/pointers/mine/pointers.toml` beside `arrow.svg`:
+
+```
+[default]
+file = "arrow.svg"
+hot = [3, 3]
+```
+
+```
+{
+  "pointer": { "set": "mine" }
+}
+```
+
+Every other shape stays the built-in set's. `hot` is the point of the
+drawing that points. windowd-pointers(5) says how a drawing takes the
+pointer's colour and lists every shape.
 
 ## Screens
 

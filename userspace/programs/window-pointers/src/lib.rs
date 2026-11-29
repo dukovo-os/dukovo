@@ -14,6 +14,8 @@
 //! the colour the person chose for the pointer: what a drawing marks as
 //! its body and its edge takes that colour, and the rest keeps its own.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 use std::fs;
 use std::io::Read as _;

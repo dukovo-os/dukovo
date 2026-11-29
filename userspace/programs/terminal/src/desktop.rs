@@ -25,6 +25,9 @@ use wayland_client::protocol::{
     wl_data_source, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
 };
@@ -38,6 +41,16 @@ pub type Number = u32;
 /// The kinds of clipboard text the terminal gives and takes, the one
 /// it would rather have first.
 pub const TEXT_KINDS: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+
+/// What the pointer shows over a window of the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointing {
+    /// The arrow: over the tabs and the scroll bar, and over the text
+    /// of a program that takes the mouse itself.
+    Arrow,
+    /// The beam between letters: over text that can be selected.
+    Beam,
+}
 
 /// What a window is asked to be.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,6 +127,13 @@ pub struct Told {
     seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    /// Pointers by the names of their shapes, the object the
+    /// terminal's pointer is given a shape through, and the serial of
+    /// the pointer's coming onto a window, which a shape is asked
+    /// with.
+    shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    shaped: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    entered: Option<u32>,
     /// Drawing at the screen's own pixels.
     pub viewporter: Option<wp_viewporter::WpViewporter>,
     /// The screen's scale.
@@ -277,6 +297,26 @@ impl Desktop {
         }
     }
 
+    /// Asks the window server to show its pointer of the shape
+    /// `pointing` while the pointer is on a window of the terminal
+    /// (`wp_cursor_shape_v1`). A window server that has no pointers by
+    /// name shows its arrow, as before.
+    pub fn point_as(&mut self, pointing: Pointing) {
+        let told = &mut self.told;
+        let (Some(shapes), Some(pointer), Some(entered)) =
+            (&told.shapes, &told.pointer, told.entered)
+        else {
+            return;
+        };
+        let handle = self.queue.handle();
+        let shaped = told.shaped.get_or_insert_with(|| shapes.get_pointer(pointer, &handle, ()));
+        let shape = match pointing {
+            Pointing::Arrow => wp_cursor_shape_device_v1::Shape::Default,
+            Pointing::Beam => wp_cursor_shape_device_v1::Shape::Text,
+        };
+        shaped.set_shape(entered, shape);
+    }
+
     /// Makes the terminal's text the clipboard's: the window server
     /// asks for it when a program pastes ([`Heard::Send`]). `serial` is
     /// that of the key or the button that copied.
@@ -335,6 +375,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.copies = Some(registry.bind(name, version.min(3), handle, ()));
             }
             "wp_viewporter" => told.viewporter = Some(registry.bind(name, 1, handle, ())),
+            "wp_cursor_shape_manager_v1" => {
+                told.shapes = Some(registry.bind(name, 1, handle, ()));
+            }
             "wp_fractional_scale_manager_v1" => {
                 told.fractions = Some(registry.bind(name, 1, handle, ()));
             }
@@ -417,7 +460,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
         _handle: &QueueHandle<Told>,
     ) {
         let heard = match event {
-            wl_pointer::Event::Enter { surface, surface_x, surface_y, .. } => {
+            wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
+                told.entered = Some(serial);
                 match Told::window_of(&surface) {
                     Some(window) => Heard::Enter { window, at: (surface_x, surface_y) },
                     None => return,
@@ -663,6 +707,8 @@ impl Dispatch<wl_surface::WlSurface, Number> for Told {
 }
 
 delegate_noop!(Told: wl_compositor::WlCompositor);
+delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(Told: ignore wl_shm::WlShm);
 delegate_noop!(Told: wl_shm_pool::WlShmPool);
 delegate_noop!(Told: wl_data_device_manager::WlDataDeviceManager);

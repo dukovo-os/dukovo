@@ -70,6 +70,11 @@ A tab that is not in front shows a blue dot once its program has
 written something, and an amber one once it has rung the bell, until
 the tab is brought to the front.
 
+The pointer is the beam between letters over text a drag would select,
+and the arrow over the tabs, over the scroll bar and over the text of
+a program that asked for the mouse; with *Shift* held, which selects
+there too, it is the beam again.
+
 With the pointer:
 
 - The left button on a tab brings it to the front. Held and moved, it

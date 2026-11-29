@@ -401,6 +401,13 @@ pub const TUNE_DIR: &str = "system/resources/tune";
 pub const THEMES: &str = "userspace/programs/window-frame/themes";
 pub const THEMES_DIR: &str = "system/resources/themes";
 
+/// The desktop's sets of pointers (windowd-pointers(5), ADR 0877), and
+/// where in the boot archive they go: where windowd looks for a set a
+/// person has no folder of. The one built into windowd is there to be
+/// looked at, and copied to begin a set of one's own from.
+pub const POINTERS: &str = "userspace/programs/window-pointers/pointers";
+pub const POINTERS_DIR: &str = "system/resources/pointers";
+
 /// The security team's key that `report --security` seals reports to
 /// (reportd(8), ADR 0531), and where in the boot archive it goes: where
 /// reportd looks for it when report.toml(5) names no other file.
@@ -761,6 +768,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, REPORT, REPORT_DIR, &[], &mut files)?;
     install_tree(ctx, THEMES, THEMES_DIR, &[], &mut files)?;
+    install_tree(ctx, POINTERS, POINTERS_DIR, &[], &mut files)?;
     install_admin(ctx, &mut files)?;
     files.extend(dukovo_catalog(ctx)?);
     files.push(os_release(ctx)?);

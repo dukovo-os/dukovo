@@ -13,6 +13,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::TermMode;
 
 use super::Window;
+use crate::desktop::Pointing;
 use crate::keys::Mods;
 use crate::mouse::{self, Button, Did};
 use crate::paint;
@@ -155,6 +156,17 @@ impl Window {
         }
         let kept = self.tabs[self.front].screen().grid().history_size();
         if kept > 0 && x >= self.size.0 - paint::SCROLL { Zone::Bar } else { Zone::Text }
+    }
+
+    /// What the pointer shows where it is: the beam over text that a
+    /// drag would select, and while one does, and the arrow elsewhere.
+    pub fn pointing(&self, mods: Mods) -> Pointing {
+        let selects = match self.pointer.held {
+            Held::Select => true,
+            Held::Nothing => self.zone() == Zone::Text && !self.program_has_mouse(mods),
+            _ => false,
+        };
+        if selects { Pointing::Beam } else { Pointing::Arrow }
     }
 
     /// The pixel of the picture the pointer is on.

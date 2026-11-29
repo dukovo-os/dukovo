@@ -20,7 +20,7 @@ keymap = { path = "../keymap" }
 libc = "0.2.191"
 sysapi = { path = "../sysapi" }
 wayland-client = "0.31.14"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 window-frame = { path = "../window-frame" }
 window-protocols = { path = "../window-protocols" }
 xkbcommon = { version = "0.8.0", default-features = false }

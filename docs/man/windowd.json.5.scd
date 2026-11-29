@@ -47,7 +47,10 @@ command (*AT SIGN-IN*):
   },
   "pointer": {
     "speed": 0,
-    "double_click_ms": 500
+    "double_click_ms": 500,
+    "set": "dukovo",
+    "size": 32,
+    "colour": "white"
   },
   "keyboard": {
     "repeat_delay_ms": 250,
@@ -206,6 +209,30 @@ shows, the open windows too.
 	The longest time between two presses that are a double click, in
 	milliseconds, from 100 to 2000. 500 as built.
 
+*pointer.set*
+	The set of pointers, by the name of its folder: small letters,
+	digits and hyphens. The desktop looks for
+	_~/.config/windowd/pointers/NAME_, then
+	_/system/resources/pointers/NAME_, and lays the first it finds
+	over the built-in set shape by shape (*windowd-pointers*(5)).
+	*"dukovo"* as built, the set that is built in.
+
+*pointer.size*
+	How wide and high the pointer is, from 24 to 64. 32 as built. It is
+	as many pixels on a screen at scale 1 and as many times more on a
+	screen that is magnified, and is drawn for that very size, not
+	magnified. A screen whose graphics card has room for a smaller
+	pointer only shows the largest that fits.
+
+*pointer.colour*
+	*"white"*, with a black edge; *"black"*, with a white edge; or
+	*"yellow"*, with a black edge, the easiest to find. *"white"* as
+	built. What a set's drawings do not mark as the pointer's body
+	keeps its own colours.
+
+A program's own picture of the pointer is shown as the program gives
+it, whatever these three say.
+
 # KEYBOARD
 
 *keyboard.repeat_delay_ms*
@@ -301,7 +328,12 @@ _~/.config/windowd.json_
 _~/.config/windowd/themes/_, _/system/resources/themes/_
 	The person's themes and the system's (*windowd-theme*(5)).
 
+_~/.config/windowd/pointers/_, _/system/resources/pointers/_
+	The person's sets of pointers and the system's
+	(*windowd-pointers*(5)).
+
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *windowd-theme*(5), *notify-send*(1),
+*desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
+*notify-send*(1),
 *notifyd*(8)
