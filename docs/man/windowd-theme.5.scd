@@ -310,6 +310,7 @@ built-in theme has:
 ```
 desktop: /users/ada/.config/windowd/themes/plum.toml: `bar` is refused: `bar` is 400, and may be 20 to 128
 desktop: /users/ada/.config/windowd/themes/plum.toml: `ground` is refused: `blue` is not a colour: a colour is #RRGGBB or #RRGGBBAA
+desktop: /users/ada/.config/windowd/themes/plum.toml: `sparkle` is refused: a theme has no key of that name (windowd-theme(5))
 desktop: there is no theme plum: no /users/ada/.config/windowd/themes/plum.toml, no /system/resources/themes/plum.toml; the theme is dukovo
 ```
 

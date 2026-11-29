@@ -628,11 +628,34 @@ impl Windows {
     }
 
     /// Has the frames drawn with `dress` from now on. Every frame is
-    /// drawn again when the windows are next looked over.
+    /// drawn again when the windows are next looked over, and is laid
+    /// out for the theme's sizes now: its corner stays where it is. The
+    /// program of a window that fills a screen or a zone is asked to
+    /// draw it at the size that fills it inside the new frame.
     pub fn dress_in(&mut self, dress: Dress) {
         self.dress = dress;
-        for framed in &mut self.framed {
+        let theme = self.dress.theme;
+        for index in 0..self.framed.len() {
+            let framed = &mut self.framed[index];
             framed.shown = None;
+            let before = framed.layout;
+            framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
+            if framed.layout == before {
+                continue;
+            }
+            let shape = match framed.fills() {
+                Fills::Nothing => None,
+                Fills::Screen => Some(Shape::Full),
+                Fills::All => Some(Shape::Maximized),
+                Fills::Zone(_) => Some(Shape::Normal),
+            };
+            if let (Some(shape), Some(toplevel)) = (shape, framed.window.toplevel()) {
+                let bar = TitleBar::of(&framed.window).told();
+                let size = inside(&theme, shape, bar, framed.fills.size);
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                toplevel.send_pending_configure();
+            }
+            self.put(index);
         }
     }
 

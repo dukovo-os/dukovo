@@ -448,7 +448,13 @@ fn in_desktop(inside: &[&str]) -> Outcome {
         std::thread::sleep(Duration::from_millis(100));
     }
     let itself = std::env::current_exe().map_err(|err| format!("the program's own path: {err}"))?;
-    let ended = Command::new(DESKTOP_COMMAND).arg(itself).args(inside).status();
+    let mut desktop = Command::new(DESKTOP_COMMAND);
+    // `looks` writes a theme of a person's own, and spark runs this
+    // program as nobody's: the desktop is given a home folder.
+    if inside.first() == Some(&"looks") && std::env::var_os("HOME").is_none() {
+        desktop.env("HOME", looks::HOME);
+    }
+    let ended = desktop.arg(itself).args(inside).status();
     let ended = ended.map_err(|err| format!("{DESKTOP_COMMAND}: {err}"))?;
     ensure(ended.success(), || format!("{DESKTOP_COMMAND}: {ended}"))
 }

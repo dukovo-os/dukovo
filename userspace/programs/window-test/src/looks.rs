@@ -54,10 +54,14 @@ use window_test::{Client, Heard, Open, Outcome, ToneSaid};
 use crate::windows::{Desk, FIRST, SETTINGS, TURN, reload, settle_at};
 use crate::{PATIENCE, ensure};
 
-/// Where the system's themes are (windowd-theme(5)), and where a
-/// person's own settings and themes are below their home folder
-/// (windowd.json(5)).
-const THEMES: &str = "/system/resources/themes";
+/// The home folder the desktop is given where the program that starts
+/// it has none, as when spark runs it: a theme of a person's own is
+/// looked for below their home folder, and the system's themes cannot
+/// be written to.
+pub const HOME: &str = "/system/state/window-test";
+
+/// Where a person's own settings and themes are below their home
+/// folder (windowd.json(5), windowd-theme(5)).
 const OWN_SETTINGS: &str = ".config/windowd.json";
 const OWN_THEMES: &str = ".config/windowd/themes";
 
@@ -161,9 +165,16 @@ fn dress(desk: &mut Desk, look: LookSaid, settings: &Path) -> Outcome {
     Ok(())
 }
 
-/// Writes the program's theme among the themes of `folder`, and gives
-/// its file.
+/// The home folder of whoever the desktop is.
+fn home() -> Outcome<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    Ok(PathBuf::from(home.ok_or("HOME is not set")?))
+}
+
+/// Writes the program's theme among the themes of `folder`, which is
+/// made if it is not there, and gives the theme's file.
 fn write_theme(folder: &Path) -> Outcome<PathBuf> {
+    std::fs::create_dir_all(folder).map_err(|err| format!("{}: {err}", folder.display()))?;
     let theme = folder.join(format!("{}.toml", THEME.0));
     std::fs::write(&theme, THEME.1).map_err(|err| format!("{}: {err}", theme.display()))?;
     Ok(theme)
@@ -196,7 +207,7 @@ pub fn run() -> Outcome {
     // The pointer leaves the window, and the tip goes with it.
     desk.front().hot = None;
     desk.tip = None;
-    write_theme(Path::new(THEMES))?;
+    write_theme(&home()?.join(OWN_THEMES))?;
     for (step, look) in looks() {
         dress(&mut desk, look, Path::new(SETTINGS))?;
         desk.step(step)?;
@@ -216,8 +227,7 @@ pub fn run() -> Outcome {
 /// desktop takes each look by the person's own files, and a window
 /// that asks for a part of its title bar is told each look's tone.
 pub fn alone() -> Outcome {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    let home = PathBuf::from(home.ok_or("HOME is not set")?);
+    let home = home()?;
     let (settings, themes) = (home.join(OWN_SETTINGS), home.join(OWN_THEMES));
     let screens = Client::of_environment()?.screens();
     ensure(!screens.is_empty(), || "the desktop has no screen".to_owned())?;
@@ -226,7 +236,6 @@ pub fn alone() -> Outcome {
     // What the person's settings were is put back whatever happens:
     // a test that fails leaves the account's desktop as it found it.
     let were = std::fs::read(&settings).ok();
-    std::fs::create_dir_all(&themes).map_err(|err| format!("{}: {err}", themes.display()))?;
     let went = write_theme(&themes).and_then(|theme| {
         let went = looks().into_iter().try_for_each(|(_, look)| dress(&mut desk, look, &settings));
         let _ = std::fs::remove_file(theme);

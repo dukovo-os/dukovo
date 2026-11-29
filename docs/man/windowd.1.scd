@@ -280,6 +280,10 @@ the button and come back.
 The look is read when windowd starts and again with the settings at
 SIGUSR1. Everything that shows is then drawn anew, and each program
 that draws in its title bar is told the bar's new tone (*TITLE BARS*).
+Where the new look's frame is of other sizes, a taller bar or a wider
+edge, every window's frame is laid out again with its corner where it
+was, and the program of a window that is maximized or snapped is asked
+to draw it at the size that fits.
 What is wrong in the settings or in a theme's file is said on the
 standard error and never keeps windowd from starting.
 

@@ -235,7 +235,7 @@ mod tests {
         let said = wrong.iter().find(|line| line.contains("sparkle")).unwrap();
         let file = dir.join("system/plum.toml").display().to_string();
         assert!(
-            said.starts_with(&format!("{file}: `sparkle` is refused: unknown field")),
+            said.starts_with(&format!("{file}: `sparkle` is refused: a theme has no key of that")),
             "{said}"
         );
         // The person's is found first, and the system's is not read.

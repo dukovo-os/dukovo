@@ -17,7 +17,9 @@ use window_test::{Client, Heard, Open, ResizeEdge};
 
 use super::snap::rest;
 use super::{PATIENCE, World, framed, look, middle};
+use crate::look::Places;
 use crate::screens::BACKGROUND;
+use crate::settings::Looks;
 
 /// The size of the windows' own pixels when they first show.
 const SIZE: (u32, u32) = (320, 200);
@@ -855,6 +857,52 @@ fn a_program_asks_for_its_window_to_be_maximized_restored_and_minimized() {
     world.settle();
     assert_eq!(world.colour(512, 10), BACKGROUND);
     assert_eq!(world.colour(512, 384), BACKGROUND);
+}
+
+#[test]
+fn a_look_of_other_sizes_lays_each_frame_out_again_and_a_window_that_fills_is_drawn_to_fit() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.settle();
+    let (layout, (left, top)) = framed(SIZE);
+    let (left, top) = (left as u32, top as u32);
+    let first = pattern::colour(7, 0, 0);
+    assert_eq!(world.colour(left + 5, top + 36), first);
+    let themes = std::env::temp_dir().join(format!("windowd-sizes-{}", std::process::id()));
+    std::fs::create_dir_all(&themes).unwrap();
+    std::fs::write(themes.join("tall.toml"), "bar = 44\n").unwrap();
+    let places = Places { themes: vec![themes.clone()], fonts: "/no/fonts/here".into() };
+    let dress_in = |world: &mut World, looks: &Looks| {
+        let (dress, _) = world.desktop.dress().as_set(looks, &places);
+        world.desktop.dress_in(dress);
+        world.settle();
+    };
+    // High contrast draws an edge two pixels wide around the box of
+    // the frame worked in, where the built-in look has one: both rows
+    // show, on the scheme's black.
+    let high = Looks { scheme: window_frame::theme::Scheme::HighContrast, ..Looks::default() };
+    dress_in(&mut world, &high);
+    let (middle, yellow) = (left + layout.frame.w as u32 / 2, [0xff, 0xd1, 0x66]);
+    assert_eq!([world.colour(middle, top - 2), world.colour(middle, top - 1)], [yellow; 2]);
+    assert_eq!(world.colour(middle, top - 3), [0, 0, 0]);
+    // A theme with a taller bar: the frame's corner stays, and the
+    // window's own pixels begin as far under it as the bar is tall.
+    let tall = Looks { name: "tall".into(), ..Looks::default() };
+    dress_in(&mut world, &tall);
+    assert_ne!(world.colour(left + 5, top + 36), first);
+    assert_eq!(world.colour(left + 5, top + 44), first);
+    // Maximized, the window is all of the screen but that bar; with
+    // the built-in look again its program is asked for the eight rows
+    // more that fill the screen under a bar of 36.
+    world.ask(&program, |client| client.maximize(true)).unwrap();
+    assert_eq!(world.follow(&program, SIZE, 8), ((1024, 724), true));
+    world.settle();
+    dress_in(&mut world, &Looks::default());
+    assert_eq!(world.follow(&program, SIZE, 9), (FILLS, true));
+    world.settle();
+    world.shows_frame(&frame_of(FILLS, Shape::Maximized), (0, 0), &look(true));
+    std::fs::remove_dir_all(themes).unwrap();
 }
 
 #[test]

@@ -653,6 +653,18 @@ fn put(table: &mut Table, path: &[String], value: Value) {
     at.insert(last.clone(), value);
 }
 
+/// What is said of a key that was refused for `why`. Of a key no theme
+/// has, the reader names every key its table may have: a long list,
+/// without the tables that are read apart from it. The manual has them
+/// all.
+fn plainly(why: String) -> String {
+    if why.contains("unknown field `") {
+        "a theme has no key of that name (windowd-theme(5))".into()
+    } else {
+        why
+    }
+}
+
 impl Source {
     /// The theme that is built in.
     ///
@@ -692,7 +704,7 @@ impl Source {
             put(&mut with.table, &path, value);
             match with.checked() {
                 Ok(()) => source = with,
-                Err(why) => refused.push(Refusal { key: path.join("."), why }),
+                Err(why) => refused.push(Refusal { key: path.join("."), why: plainly(why) }),
             }
         }
         (source, refused)
