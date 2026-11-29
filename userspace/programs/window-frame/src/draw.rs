@@ -169,14 +169,16 @@ pub(crate) fn tick(canvas: &mut Canvas<'_>, theme: &Theme, room: Rect, colour: C
 }
 
 /// Draws the icon of a window that has none of its own, its top left
-/// corner at `at`: a small window.
+/// corner at `at`: a small window, its edge a hairline wide and its
+/// title bar two.
 pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
     let [fill, edge, bar] = theme.icon;
-    let side = theme.icon_side;
-    let around = Rect::new(at.0, at.1 + 1, side, side - 2);
-    canvas.round(around, all_round(3), |_| edge);
-    canvas.round(around.grown(-1), all_round(2), |_| fill);
-    canvas.fill(Rect::new(around.x + 3, around.y + 3, side - 6, 2), bar);
+    let (side, line) = (theme.icon_side, theme.hairline);
+    let around = Rect::new(at.0, at.1 + line, side, side - 2 * line);
+    canvas.round(around, all_round(3 * line), |_| edge);
+    canvas.round(around.grown(-line), all_round(2 * line), |_| fill);
+    canvas
+        .fill(Rect::new(around.x + 3 * line, around.y + 3 * line, side - 6 * line, 2 * line), bar);
 }
 
 /// Draws the shield of an elevated window, in the icon's place, its
@@ -212,8 +214,9 @@ fn elevated_word(
     let marks = &theme.elevated;
     let (aside, above) = marks.word_room;
     let face = theme.text.word_face();
-    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + 1);
-    let height = letters.rows(face) + 2 * (above + 1);
+    let line = theme.hairline;
+    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + line);
+    let height = letters.rows(face) + 2 * (above + line);
     if width > room.w {
         return room;
     }
@@ -221,8 +224,8 @@ fn elevated_word(
     let which = usize::from(!active);
     let radius = marks.word_radius;
     canvas.round(around, all_round(radius), |_| marks.word_line[which]);
-    canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| marks.word_fill);
-    let at = (around.x + aside + 1, around.y + above + 1);
+    canvas.round(around.grown(-line), all_round((radius - line).max(0)), |_| marks.word_fill);
+    let at = (around.x + aside + line, around.y + above + line);
     letters.write(canvas, at, face, ADMINISTRATOR, marks.word_colour[which]);
     let taken = width + theme.title_gap;
     Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
@@ -239,14 +242,14 @@ fn button(
     let around = layout.button(button);
     // The dark line is at the row's two ends, between the buttons and
     // below them; the row's outer bottom corners are round.
-    let radius = theme.button_radius;
+    let (radius, line) = (theme.button_radius, theme.hairline);
     let (left, radii): (i32, Radii) = match button {
-        Button::Minimize => (1, [0, 0, 0, radius]),
+        Button::Minimize => (line, [0, 0, 0, radius]),
         Button::Maximize => (0, [0; 4]),
         Button::Close => (0, [0, 0, radius, 0]),
     };
-    let inside = Rect::new(around.x + left, around.y, around.w - left - 1, around.h - 1);
-    let within = |radii: Radii| radii.map(|radius| (radius - 1).max(0));
+    let inside = Rect::new(around.x + left, around.y, around.w - left - line, around.h - line);
+    let within = |radii: Radii| radii.map(|radius| (radius - line).max(0));
 
     let glass_of = |tone: &Tone| match button {
         Button::Close => tone.close,
@@ -285,7 +288,7 @@ fn button(
 
     canvas.round(around, radii, |_| theme.button_line_of(look.elevated));
     canvas.round(inside, within(radii), |_| glass.ring);
-    canvas.round(inside.grown(-1), within(within(radii)), |y| glass.at(y - inside.y, inside.h));
+    canvas.round(inside.grown(-line), within(within(radii)), |y| glass.at(y - inside.y, inside.h));
 
     let strokes: &[Stroke] = match (button, layout.shape) {
         (Button::Minimize, _) => &MINIMIZE,
@@ -336,8 +339,9 @@ pub fn frame(
         }
         Shape::Maximized => canvas.fill_rows(around, |y| tone.fill.at(y, around.h)),
     }
-    canvas.fill(layout.content.grown(2), theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(1), theme.content_line);
+    let line = theme.hairline;
+    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
+    canvas.fill(layout.content.grown(line), theme.content_line);
 
     let icon_at = (layout.icon.x, layout.icon.y);
     if look.elevated {
@@ -353,7 +357,7 @@ pub fn frame(
         };
         let face = theme.text.title_face();
         let at = (room.x, middle(letters, face, room.y, room.h));
-        let under = (tone.title_shadow.cover > 0).then_some(tone.title_shadow);
+        let under = (tone.title_shadow.cover > 0).then_some((line, tone.title_shadow));
         words(canvas, letters, at, room.w, face, look.title, tone.title, under);
     }
     for each in Button::ALL {
@@ -379,14 +383,16 @@ pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mu
     let tone = theme.tone(look.active, look.elevated);
     let height = layout.frame.h;
     canvas.fill_rows(region, |y| tone.fill.at(y, height));
-    let ring = layout.content.grown(2).shared(&region);
+    let line = theme.hairline;
+    let ring = layout.content.grown(2 * line).shared(&region);
     canvas.fill(ring, theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(1).shared(&region), theme.content_line);
+    canvas.fill(layout.content.grown(line).shared(&region), theme.content_line);
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::Zoom;
     use crate::canvas::PIXEL;
     use crate::letters::Fixed;
 
@@ -417,6 +423,73 @@ pub(crate) mod tests {
 
     fn normal() -> Layout {
         Layout::of(&Theme::basic(), (320, 240), Shape::Normal, Bar::Full, None)
+    }
+
+    /// How many pixels in a row are of one colour, from the outside
+    /// of a frame's left edge to its content half way down, in a frame
+    /// drawn for a screen at `scale`.
+    fn lines_at(scale: f64) -> Vec<i32> {
+        let zoom = Zoom::of(scale).unwrap();
+        let theme = Theme::basic().zoomed(zoom);
+        let layout = Layout::of(&theme, zoom.size((320, 240)), Shape::Normal, Bar::Full, None);
+        let bounds = layout.bounds();
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&bounds)];
+        let canvas = &mut Canvas::over(bounds, &mut pixels);
+        frame(&theme, &Fixed::new(), &layout, &PLAIN, canvas);
+        let row: Vec<[u8; 4]> = (bounds.x..layout.content.x)
+            .map(|x| at(&pixels, bounds, x, layout.frame.h / 2))
+            .collect();
+        row.chunk_by(|one, next| one == next).map(|run| run.len() as i32).collect()
+    }
+
+    #[test]
+    fn a_frame_for_a_larger_screen_has_whole_lines_as_many_pixels_wide() {
+        // The line outside, the inner line, the fill, the ring and the
+        // line at the content: as the theme has them where a point is
+        // a pixel.
+        assert_eq!(lines_at(1.0), [1, 1, 2, 1, 1]);
+        // At twice the size each is twice as wide, and never between
+        // two widths.
+        assert_eq!(lines_at(2.0), [2, 2, 4, 2, 2]);
+        // A quarter more leaves a line of one a pixel wide, and the
+        // edge takes the pixel: no line is smeared over two.
+        assert_eq!(lines_at(1.25), [1, 1, 3, 1, 1]);
+        assert_eq!(lines_at(1.5), [2, 2, 2, 2, 2]);
+        assert_eq!(lines_at(4.0), [4, 4, 8, 4, 4]);
+    }
+
+    #[test]
+    fn a_frame_for_a_larger_screen_is_laid_out_in_that_screen_s_pixels() {
+        let basic = Theme::basic();
+        assert_eq!(basic.zoomed(Zoom::ONE), basic);
+        let (zoom, half_more) = (Zoom::of(2.0).unwrap(), Zoom::of(1.5).unwrap());
+        let twice = basic.zoomed(zoom);
+        assert_eq!((twice.bar, twice.border, twice.radius), (2 * basic.bar, 10, 2 * basic.radius));
+        assert_eq!((twice.hairline, basic.hairline, basic.zoomed(half_more).hairline), (2, 1, 2));
+        assert_eq!(twice.text.title, 2 * basic.text.title);
+        assert_eq!(twice.button_widths, basic.button_widths.map(|width| 2 * width));
+        assert_eq!(twice.panel.row, 2 * basic.panel.row);
+        assert_eq!(twice.banner.width, 2 * basic.banner.width);
+        assert_eq!(twice.tip.below, 2 * basic.tip.below);
+        // The colours are the theme's own.
+        assert_eq!((twice.active.fill.top, twice.ground), (basic.active.fill.top, basic.ground));
+        // Every part of the layout is where the theme's own has it,
+        // twice as far out and twice as large.
+        let one = normal();
+        let two = Layout::of(&twice, (640, 480), Shape::Normal, Bar::Full, None);
+        assert_eq!(two.frame, zoom.rect(one.frame));
+        assert_eq!(two.content, zoom.rect(one.content));
+        assert_eq!(two.buttons, one.buttons.map(|button| zoom.rect(button)));
+        assert_eq!(
+            two.strips(),
+            one.strips().into_iter().map(|strip| zoom.rect(strip)).collect::<Vec<_>>()
+        );
+        assert_eq!(two.bar_rows(), 2 * one.bar_rows());
+        // A region a program asked for is kept clear of the line at
+        // the bar's top, which is two pixels there.
+        let asked = Some(Rect::new(80, 0, 400, twice.bar));
+        let shared = Layout::of(&twice, (640, 552), Shape::Normal, Bar::Shared, asked);
+        assert_eq!(shared.region.unwrap().y, 2);
     }
 
     #[test]

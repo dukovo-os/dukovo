@@ -304,9 +304,19 @@ A screen's area of the desktop is its mode's size, turned, divided by
 its scale. A program is told the scale of the screen its surface is
 mostly on, as a whole number (*wl_surface.preferred_buffer_scale*) and
 exactly (*wp_fractional_scale_v1*), and the turn. One that draws at
-that scale is sharp; what is drawn smaller is magnified by windowd, as
-windowd's own frames and panels are: pixel for pixel at a whole scale,
-smoothed at any other.
+that scale is sharp; what is drawn smaller is magnified by windowd:
+pixel for pixel at a whole scale, smoothed at any other.
+
+windowd's own drawings are made for the pixels of the screen they show
+on (ADR 0878): a frame, the window menu, the list of windows, the
+picker of layouts, a notice and a tip. Every size of the theme is taken
+times the screen's scale to the nearest pixel, so a line is whole
+pixels wide wherever it lies, at 1.25 as at 2, and the words are shaped
+at the size they show at. A window that lies over two screens of
+different scale has its frame drawn for the one most of it is on, and
+shows on the other as much larger or smaller. The letters of the
+consoles, which stand in where the desktop's font is not installed,
+have one size at every scale.
 
 A window is on the screen most of it is on. When its screen goes, it
 is carried to the nearest screen that is left, as far across and down

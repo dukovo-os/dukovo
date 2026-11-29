@@ -32,7 +32,7 @@ pub(super) fn pixel(world: &mut World, screen: usize, (x, y): (i32, i32)) -> [u8
 /// screen whose area of the desktop is `area` wide and tall, from the
 /// area's corner, and where the window's own pixels are from there:
 /// the window is in the screen's middle.
-fn placed(area: (i32, i32), (width, height): (u32, u32)) -> ((i32, i32), (i32, i32)) {
+pub(super) fn placed(area: (i32, i32), (width, height): (u32, u32)) -> ((i32, i32), (i32, i32)) {
     let size = (width as i32, height as i32);
     let layout = Layout::of(&Theme::basic(), size, Shape::Normal, Bar::Full, None);
     let corner = ((area.0 - layout.frame.w) / 2, (area.1 - layout.frame.h) / 2);

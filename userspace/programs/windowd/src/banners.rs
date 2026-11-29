@@ -22,18 +22,15 @@
 //! over it is over nothing: [`Banners::holds`] says where that is. How
 //! a banner looks is the frame library's ([`window_frame::banner`]).
 
-use std::collections::VecDeque;
-use std::convert::Infallible;
-
 use display::loan::Asked;
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::utils::{Logical, Point, Rectangle};
+use std::collections::VecDeque;
 use window_frame::banner::{self, Banner, Kind, Run};
-use window_frame::{Canvas, Theme};
+use window_frame::{Theme, Zoom};
 
 use crate::look::Dress;
 use crate::notices::Notice;
+use crate::picture::{On, Picture};
 use crate::scene::Over;
 use crate::settings::Notifications;
 
@@ -51,10 +48,9 @@ struct Shown {
     /// The banner's box on the desktop. Its place is the stack's to
     /// say.
     area: Rectangle<i32, Logical>,
-    /// Where the top left corner of the pixels is from the box's: the
-    /// line outside the box and its shadow are pixels too.
-    around: Point<i32, Logical>,
-    pixels: MemoryRenderBuffer,
+    /// Its picture, for the pixels of the screen the banners stack
+    /// on.
+    picture: Picture,
     /// When it goes, on the monotonic clock, unless it stays until it
     /// is dismissed.
     until: Option<u64>,
@@ -65,35 +61,30 @@ struct Shown {
 }
 
 impl Shown {
-    /// `banner` drawn, to go at `until`.
-    fn new(dress: &Dress, banner: &Banner<'_>, until: Option<u64>) -> Shown {
-        let placed = banner::place(&dress.theme, &*dress.letters, banner);
-        let bounds = placed.bounds;
-        let size = (bounds.w, bounds.h);
-        let mut pixels =
-            MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
-        let mut context = pixels.render();
-        context.resize(size);
-        let drawn = context.draw(|pixels| {
-            banner::draw(&dress.theme, &*dress.letters, banner, &mut Canvas::over(bounds, pixels));
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
-        });
-        let Ok(()) = drawn;
-        drop(context);
+    /// `banner` drawn for a screen at `zoom`, to go at `until`: its
+    /// box is as the theme has it on the desktop, and its picture is
+    /// laid out again from the theme in that screen's pixels.
+    fn new(dress: &Dress, zoom: Zoom, banner: &Banner<'_>, until: Option<u64>) -> Shown {
+        let letters = &*dress.letters;
+        let placed = banner::place(&dress.theme, letters, banner);
+        let theme = dress.theme.zoomed(zoom);
+        let bounds = banner::place(&theme, letters, banner).bounds;
+        let picture =
+            Picture::of(zoom, bounds, |canvas| banner::draw(&theme, letters, banner, canvas));
         Shown {
             kind: banner.kind,
             area: Rectangle::from_size(placed.size.into()),
-            around: (bounds.x, bounds.y).into(),
-            pixels,
+            picture,
             until,
             notice: None,
         }
     }
 
-    /// The banner of the notification `notice` drawn, to go at `until`.
-    fn of(dress: &Dress, notice: &Notice, until: Option<u64>) -> Shown {
+    /// The banner of the notification `notice` drawn for a screen at
+    /// `zoom`, to go at `until`.
+    fn of(dress: &Dress, zoom: Zoom, notice: &Notice, until: Option<u64>) -> Shown {
         let body = [Run::Words(notice.body.as_str())];
-        let shown = Shown::new(dress, &banner_of(notice, &body), until);
+        let shown = Shown::new(dress, zoom, &banner_of(notice, &body), until);
         Shown { notice: Some(notice.clone()), ..shown }
     }
 
@@ -121,8 +112,9 @@ fn banner_of<'a>(notice: &'a Notice, body: &'a [Run<'a>; 1]) -> Banner<'a> {
 pub struct Banners {
     /// What the person has set of notifications.
     set: Notifications,
-    /// The area of the screen the banners stack on.
+    /// The area of the screen the banners stack on, and its zoom.
     screen: Rectangle<i32, Logical>,
+    zoom: Zoom,
     /// What is asked for at the console's prompt, with the notice of
     /// it, while something is.
     ask: Option<(Asked, Shown)>,
@@ -148,9 +140,10 @@ impl Banners {
         self.all().any(|shown| shown.holds(at))
     }
 
-    /// The banners' pixels, and where they lie on the desktop.
+    /// The banners' pictures, and where their boxes lie on the
+    /// desktop.
     pub fn overs(&self) -> impl Iterator<Item = Over<'_>> {
-        self.all().map(|shown| Over { at: shown.area.loc + shown.around, pixels: &shown.pixels })
+        self.all().map(|shown| Over { at: shown.area.loc, picture: &shown.picture })
     }
 
     /// When the next notification goes, on the monotonic clock, if any
@@ -213,7 +206,7 @@ impl Banners {
             {
                 break;
             }
-            let shown = Shown::of(dress, notice, self.until(notice, now_ns));
+            let shown = Shown::of(dress, self.zoom, notice, self.until(notice, now_ns));
             self.shown.insert(0, shown);
             self.waiting.remove(next.unwrap_or_default());
             came = true;
@@ -225,20 +218,14 @@ impl Banners {
     }
 
     /// The notification `notice` came at `now_ns`, with the pointer on
-    /// the screen whose area is `screen`. Returns whether what shows
-    /// changed.
-    pub fn notified(
-        &mut self,
-        dress: &Dress,
-        notice: Notice,
-        now_ns: u64,
-        screen: Rectangle<i32, Logical>,
-    ) -> bool {
+    /// the screen whose area and zoom are `on`. Returns whether what
+    /// shows changed.
+    pub fn notified(&mut self, dress: &Dress, notice: Notice, now_ns: u64, on: On) -> bool {
         if self.set.do_not_disturb && !notice.critical {
             return false;
         }
         if self.is_empty() {
-            self.screen = screen;
+            (self.screen, self.zoom) = on;
         }
         if self.waiting.len() == WAITING_MOST {
             let plain = self.waiting.iter().position(|waiting| !waiting.critical);
@@ -250,21 +237,16 @@ impl Banners {
 
     /// `asked` is asked for at the console's prompt, or nothing is any
     /// more, at `now_ns` and with the pointer on the screen whose area
-    /// is `screen`. Returns whether what shows changed.
-    pub fn asks(
-        &mut self,
-        dress: &Dress,
-        asked: Option<Asked>,
-        now_ns: u64,
-        screen: Rectangle<i32, Logical>,
-    ) -> bool {
+    /// and zoom are `on`. Returns whether what shows changed.
+    pub fn asks(&mut self, dress: &Dress, asked: Option<Asked>, now_ns: u64, on: On) -> bool {
         if asked == self.ask.as_ref().map(|&(asked, _)| asked) {
             return false;
         }
         if self.is_empty() {
-            self.screen = screen;
+            (self.screen, self.zoom) = on;
         }
-        self.ask = asked.map(|asked| (asked, Shown::new(dress, notice_of(asked), None)));
+        let zoom = self.zoom;
+        self.ask = asked.map(|asked| (asked, Shown::new(dress, zoom, notice_of(asked), None)));
         self.stack(&dress.theme);
         self.fill(dress, now_ns);
         true
@@ -274,12 +256,13 @@ impl Banners {
     /// show are drawn again in it, each to go when it was to, and
     /// stacked by its sizes.
     pub fn dress_in(&mut self, dress: &Dress) {
+        let zoom = self.zoom;
         if let Some((asked, shown)) = &mut self.ask {
-            *shown = Shown::new(dress, notice_of(*asked), None);
+            *shown = Shown::new(dress, zoom, notice_of(*asked), None);
         }
         for shown in &mut self.shown {
             if let Some(notice) = shown.notice.take() {
-                *shown = Shown::of(dress, &notice, shown.until);
+                *shown = Shown::of(dress, zoom, &notice, shown.until);
             }
         }
         self.stack(&dress.theme);
@@ -328,11 +311,17 @@ impl Banners {
         true
     }
 
-    /// The screens changed: the banners stack on the one whose area is
-    /// `screen` now.
-    pub fn on(&mut self, theme: &Theme, screen: Rectangle<i32, Logical>) {
-        self.screen = screen;
-        self.stack(theme);
+    /// The screens changed: the banners stack on the one whose area
+    /// and zoom are `on` now, and are drawn again for its pixels if
+    /// its zoom is another.
+    pub fn on(&mut self, dress: &Dress, on: On) {
+        let before = self.zoom;
+        (self.screen, self.zoom) = on;
+        if self.zoom == before {
+            self.stack(&dress.theme);
+        } else {
+            self.dress_in(dress);
+        }
     }
 }
 
@@ -350,8 +339,8 @@ mod tests {
         }
     }
 
-    fn screen() -> Rectangle<i32, Logical> {
-        Rectangle::from_size((1024, 768).into())
+    fn screen() -> On {
+        (Rectangle::from_size((1024, 768).into()), Zoom::ONE)
     }
 
     #[test]
@@ -389,8 +378,11 @@ mod tests {
         banners.notified(&dress, notice("One", false), 0, screen());
         let overs: Vec<Over<'_>> = banners.overs().collect();
         assert_eq!(overs.len(), 1);
-        // The box is 14 from the top and the right, and 372 wide.
-        assert_eq!(overs[0].at, Point::from((1024 - 14 - 372 - 1, 14 - 1)));
+        // The box is 14 from the top and the right, and 372 wide; its
+        // picture begins a pixel further out.
+        assert_eq!(overs[0].at, Point::from((1024 - 14 - 372, 14)));
+        let pictured = overs[0].picture.rect();
+        assert_eq!((pictured.x, pictured.y, pictured.w), (-1, -1, 372 + 2));
         assert!(banners.holds((1024.0 - 14.0 - 1.0, 14.0).into()));
         assert!(!banners.holds((1024.0 - 14.0, 14.0).into()));
         assert!(!banners.holds((1024.0 - 15.0, 13.0).into()));

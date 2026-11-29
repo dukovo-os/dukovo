@@ -24,6 +24,7 @@ use toml::{Table, Value};
 use crate::canvas::Colour;
 use crate::colour::{Designed, Turn, close_in_hue};
 use crate::letters::Face;
+use crate::zoom::Zoom;
 
 /// A fill that changes from the top of a box to its bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -50,6 +51,17 @@ impl Fill {
             Some((knee, colour)) if row < knee => between(self.top, colour, row, knee),
             Some((knee, colour)) => between(colour, self.bottom, row - knee, rows - 1 - knee),
             None => between(self.top, self.bottom, row, rows - 1),
+        }
+    }
+}
+
+impl Fill {
+    /// The fill with its knee at the row it is at in the pixels of a
+    /// screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Fill {
+        match self.knee {
+            Some((knee, colour)) => Fill { knee: Some((zoom.pixels(knee), colour)), ..self },
+            None => self,
         }
     }
 }
@@ -506,6 +518,16 @@ pub struct Theme {
     pub tip: Tip,
     /// The sizes of letters.
     pub text: Text,
+    /// How wide the thinnest line is: one in a theme as its file has
+    /// it, and as many pixels as a point is across in a theme made
+    /// for a screen ([`Theme::zoomed`]). No file sets it.
+    #[serde(skip, default = "one")]
+    pub hairline: i32,
+}
+
+/// The width of the thinnest line of a theme as its file has it.
+const fn one() -> i32 {
+    1
 }
 
 /// One of a theme's schemes (ADR 0871).
@@ -885,6 +907,18 @@ impl Glass {
 }
 
 impl Tone {
+    /// The tone with its sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Tone {
+        Tone {
+            fill: self.fill.zoomed(zoom),
+            line_width: zoom.pixels(self.line_width),
+            line_inset: zoom.pixels(self.line_inset),
+            edge: zoom.pixels(self.edge),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            ..self
+        }
+    }
+
     /// The tone in a window colour: its fill, its line, its buttons
     /// and what they are under the pointer and pressed. Its close
     /// button stays red, and its title and shadow stay.
@@ -903,6 +937,57 @@ impl Tone {
     }
 }
 
+impl Panel {
+    /// The panel's sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Panel {
+        Panel {
+            fill: self.fill.zoomed(zoom),
+            menu_width: zoom.pixels(self.menu_width),
+            list_width: zoom.pixels(self.list_width),
+            radius: zoom.pixels(self.radius),
+            padding: zoom.pixels(self.padding),
+            row: zoom.pixels(self.row),
+            row_radius: zoom.pixels(self.row_radius),
+            gap: zoom.pixels(self.gap),
+            gap_inset: zoom.pixels(self.gap_inset),
+            indent: zoom.pixels(self.indent),
+            margin: zoom.pixels(self.margin),
+            picture: zoom.size(self.picture),
+            picture_gap: zoom.pixels(self.picture_gap),
+            picture_room: zoom.pixels(self.picture_room),
+            caption_room: zoom.pixels(self.caption_room),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            ..self
+        }
+    }
+}
+
+impl Banner {
+    /// The banners' sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Banner {
+        let (sides, above, below) = self.padding;
+        Banner {
+            margin: zoom.pixels(self.margin),
+            width: zoom.pixels(self.width),
+            gap: zoom.pixels(self.gap),
+            radius: zoom.pixels(self.radius),
+            padding: (zoom.pixels(sides), zoom.pixels(above), zoom.pixels(below)),
+            icon_side: zoom.pixels(self.icon_side),
+            icon_down: zoom.pixels(self.icon_down),
+            icon_gap: zoom.pixels(self.icon_gap),
+            line_gap: zoom.pixels(self.line_gap),
+            body_gap: zoom.pixels(self.body_gap),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            fill: self.fill.zoomed(zoom),
+            ring: zoom.pixels(self.ring),
+            ask_fill: self.ask_fill.zoomed(zoom),
+            key_radius: zoom.pixels(self.key_radius),
+            key_room: zoom.size(self.key_room),
+            ..self
+        }
+    }
+}
+
 impl Theme {
     /// The built-in theme as it is before a person chooses anything:
     /// the dark scheme, in Twilight.
@@ -912,6 +997,68 @@ impl Theme {
             let source = Source::built_in();
             source.theme(source.first())
         })
+    }
+
+    /// The theme with every size in the pixels of a screen at `zoom`,
+    /// each to the nearest pixel: what is drawn from it is drawn for
+    /// that screen's own pixels, its lines whole pixels wide and its
+    /// letters shaped for the size they show at (ADR 0878). At a zoom
+    /// of one it is the theme itself.
+    #[must_use]
+    pub fn zoomed(self, zoom: Zoom) -> Theme {
+        if zoom.is_one() {
+            return self;
+        }
+        let pixels = |points: i32| zoom.pixels(points);
+        Theme {
+            border: pixels(self.border),
+            bar: pixels(self.bar),
+            radius: pixels(self.radius),
+            active: self.active.zoomed(zoom),
+            inactive: self.inactive.zoomed(zoom),
+            elevated: Elevated {
+                active: self.elevated.active.zoomed(zoom),
+                inactive: self.elevated.inactive.zoomed(zoom),
+                word_radius: pixels(self.elevated.word_radius),
+                word_room: zoom.size(self.elevated.word_room),
+                ..self.elevated
+            },
+            icon_at: zoom.size(self.icon_at),
+            icon_side: pixels(self.icon_side),
+            title_gap: pixels(self.title_gap),
+            button_height: pixels(self.button_height),
+            button_widths: self.button_widths.map(pixels),
+            buttons_right: pixels(self.buttons_right),
+            button_radius: pixels(self.button_radius),
+            mark_side: pixels(self.mark_side),
+            mark_stroke_tenths: pixels(self.mark_stroke_tenths),
+            grab: pixels(self.grab),
+            corner: pixels(self.corner),
+            top_edge: pixels(self.top_edge),
+            drag_strip: pixels(self.drag_strip),
+            panel: self.panel.zoomed(zoom),
+            banner: self.banner.zoomed(zoom),
+            tip: Tip {
+                fill: self.tip.fill.zoomed(zoom),
+                radius: pixels(self.tip.radius),
+                room: zoom.size(self.tip.room),
+                below: pixels(self.tip.below),
+                shadow_rows: pixels(self.tip.shadow_rows),
+                ..self.tip
+            },
+            text: Text {
+                title: pixels(self.text.title),
+                menu: pixels(self.text.menu),
+                from: pixels(self.text.from),
+                notice_title: pixels(self.text.notice_title),
+                body: pixels(self.text.body),
+                tip: pixels(self.text.tip),
+                word: pixels(self.text.word),
+                ..self.text
+            },
+            hairline: pixels(self.hairline),
+            ..self
+        }
     }
 
     /// The theme with its frames in a window colour.

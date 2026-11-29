@@ -16,7 +16,7 @@ windowd-pointers(5), consoled(8),
 inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
 windows and the clipboard ADRs 0840 to 0844, for notifications,
 passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
-for looks and pointers ADRs 0870 to 0877.
+for looks, pointers and scale ADRs 0870 to 0878.
 
 ## Starting it
 
@@ -331,7 +331,10 @@ A screen is named by its plug, as programs are told it, or by its
 monitor's maker and model, which follows the monitor to any plug. Each
 may have a `mode`, a `scale` from 1 to 4 in quarters, a `turn` of 90,
 180 or 270 degrees for a monitor on its side or hung upside down, and
-`"use": false` to leave it dark. A layout gives each screen of one set
+`"use": false` to leave it dark. At any scale the frames, the lists,
+the notices and the pointer are drawn for the screen's own pixels:
+lines stay crisp and words sharp at 1.25 and 1.5 as at 2. A layout
+gives each screen of one set
 its corner on the desktop, and is used when exactly those screens are
 in use: your desk and a meeting room each keep their own. The screens
 of a layout must touch and must not overlap. The desktop takes the

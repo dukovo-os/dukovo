@@ -9,15 +9,12 @@
 //! the zones' places in it are the frame library's
 //! ([`window_frame::picker`]).
 
-use std::convert::Infallible;
-
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::picker::{self, Placed, Rows};
-use window_frame::{Canvas, panel};
+use window_frame::{Zoom, panel};
 
 use crate::look::Dress;
+use crate::picture::{On, Picture};
 use crate::scene::Over;
 use crate::tips;
 use crate::windows::zones::{Level, Side, Zone};
@@ -31,43 +28,38 @@ pub struct Picker {
     placed: Placed,
     /// The target the pointer is on.
     hot: Option<usize>,
-    /// The picker's pixels, and where their top left corner is from
-    /// the box's: the line outside the box and its shadow are pixels
-    /// too.
-    pixels: MemoryRenderBuffer,
-    around: Point<i32, Logical>,
+    /// The zoom of the screen the picker shows on, and its picture
+    /// for that screen's pixels.
+    zoom: Zoom,
+    picture: Picture,
 }
 
 impl Picker {
     /// A picker under `button`, a button's rectangle on the desktop,
     /// with `name` over its pictures: in the middle of the button's
-    /// width, or as near to that as leaves it whole on `screen`.
+    /// width, or as near to that as leaves it whole on `screen`, the
+    /// area and the zoom of the screen it shows on.
     pub fn new(
         dress: &Dress,
         name: &'static str,
         button: Rectangle<i32, Logical>,
-        screen: Rectangle<i32, Logical>,
+        (screen, zoom): On,
     ) -> Picker {
         let placed = picker::place(&dress.theme, &*dress.letters);
-        let pixels = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
         let at = tips::under(placed.size, button, 0, screen);
-        let mut picker = Picker { at, name, placed, hot: None, pixels, around: Point::default() };
+        let picture = Picture::default();
+        let mut picker = Picker { at, name, placed, hot: None, zoom, picture };
         picker.draw(dress);
         picker
     }
 
+    /// Draws the picker's picture for the pixels of its screen, laid
+    /// out again from the theme in those pixels.
     fn draw(&mut self, dress: &Dress) {
-        let (name, hot) = (self.name, self.hot);
-        let all = panel::bounds(&dress.theme, self.placed.size);
-        self.around = Point::from((all.x, all.y));
-        let mut context = self.pixels.render();
-        context.resize((all.w, all.h));
-        let drawn = context.draw(|pixels| {
-            let canvas = &mut Canvas::over(all, pixels);
-            picker::draw(&dress.theme, &*dress.letters, name, hot, canvas);
-            Ok::<_, Infallible>(vec![Rectangle::from_size((all.w, all.h).into())])
-        });
-        let Ok(()) = drawn;
+        let (name, hot, letters) = (self.name, self.hot, &*dress.letters);
+        let (zoom, theme) = (self.zoom, dress.theme.zoomed(self.zoom));
+        let all = panel::bounds(&theme, picker::place(&theme, letters).size);
+        self.picture.draw(zoom, all, |canvas| picker::draw(&theme, letters, name, hot, canvas));
     }
 
     /// The picker's area of the desktop.
@@ -75,9 +67,9 @@ impl Picker {
         Rectangle::new(self.at, self.placed.size.into())
     }
 
-    /// The picker's pixels, and where they lie on the desktop.
+    /// The picker's picture, and where its box lies on the desktop.
     pub fn over(&self) -> Over<'_> {
-        Over { at: self.at + self.around, pixels: &self.pixels }
+        Over { at: self.at, picture: &self.picture }
     }
 
     /// The target at the place `at` of the desktop.

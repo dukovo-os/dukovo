@@ -32,25 +32,19 @@ pub use known::Known;
 pub mod resize;
 pub mod zones;
 
-use std::convert::Infallible;
-
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::Id;
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 use smithay::desktop::utils::with_surfaces_surface_tree;
 use smithay::desktop::{PopupManager, Space, Window, WindowSurfaceType};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size, Transform};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states};
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
 use window_frame::draw::FADE_NS;
-use window_frame::{
-    Bar, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme,
-};
+use window_frame::{Bar, Button, Edge, Layout, Lit, Look, Margins, Part, Shape, Theme, Zoom};
 
 use desks::{Desks, Row};
 use resize::Resize;
@@ -58,6 +52,7 @@ use zones::{Fills, Outer, Side, Splits, Zone};
 
 use crate::clients;
 use crate::look::Dress;
+use crate::picture::{On, Picture};
 use crate::screens::layout;
 
 use crate::titlebar::TitleBar;
@@ -105,15 +100,6 @@ impl Under {
             Under::Surface { window, .. } | Under::Part { window, .. } => Some(window),
         }
     }
-}
-
-/// One of the rectangles a frame is drawn in, and its pixels.
-#[derive(Debug)]
-pub struct Strip {
-    /// Where it lies, from the corner of the frame's box.
-    pub rect: Rect,
-    /// Its pixels.
-    pub buffer: MemoryRenderBuffer,
 }
 
 /// Where a window that is maximized or snapped goes when it is
@@ -209,6 +195,11 @@ fn most_of(screens: &[Screen], area: Rectangle<i32, Logical>) -> Option<&Screen>
     screens.iter().max_by_key(shared)
 }
 
+/// The zoom of `screen`.
+fn zoom_of(screen: &Output) -> Zoom {
+    Zoom::of(screen.current_scale().fractional_scale()).unwrap_or_default()
+}
+
 /// Tells the program of `surface` the zoom and the turn of `screen`,
 /// for it to draw the surface and those under it so.
 fn tell(surface: &WlSurface, screen: &Output) {
@@ -252,7 +243,10 @@ fn tiled(states: &mut ToplevelStateSet, zone: Option<Zone>) {
 /// What a frame's strips were last drawn to show.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
-    layout: Layout,
+    /// The zoom of the screen they were drawn for, and where the
+    /// frame's parts are in that screen's pixels.
+    zoom: Zoom,
+    drawn: Layout,
     title: String,
     active: bool,
     lit: Lit,
@@ -310,14 +304,23 @@ pub struct Framed {
     resize: Option<Resize>,
     /// Where it goes back to when a screen that went is there again.
     home: Option<Home>,
-    /// What the renderer knows the ground under its content by.
+    /// What the renderer knows the colour under the window's own
+    /// pixels by: the black around a full-screen window whose program
+    /// drew it smaller than its screen, or the line's colour under
+    /// content that shows at another size than its own.
     ground: Id,
-    /// The frame's pixels.
-    strips: Vec<Strip>,
+    /// The zoom of the screen most of the window is on, and where the
+    /// parts of the frame are in that screen's pixels: the frame is
+    /// drawn for them (ADR 0878). At a zoom of one that is the layout.
+    zoom: Zoom,
+    drawn: Layout,
+    /// The frame's pixels, each strip where the layout in pixels has
+    /// it.
+    strips: Vec<Picture>,
     /// The bar itself under the region of a shared title bar,
     /// which shows where the program's pixels there are see-through
     /// (ADR 0862).
-    under: Option<Strip>,
+    under: Option<Picture>,
     shown: Option<Shown>,
     /// How far each button is lit, and the fade that changes it.
     lit: Lit,
@@ -338,14 +341,26 @@ impl Framed {
         &self.layout
     }
 
-    /// The frame's pixels, each strip where the layout has it.
-    pub fn strips(&self) -> &[Strip] {
+    /// The zoom of the screen the frame is drawn for.
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Where the parts of the frame are in the pixels of that screen,
+    /// from the corner of the frame's box.
+    pub fn drawn(&self) -> &Layout {
+        &self.drawn
+    }
+
+    /// The frame's pixels, each strip where the layout in pixels has
+    /// it.
+    pub fn strips(&self) -> &[Picture] {
         &self.strips
     }
 
     /// What lies under the window's surface in the region of a shared
     /// title bar: the bar itself.
-    pub fn under(&self) -> Option<&Strip> {
+    pub fn under(&self) -> Option<&Picture> {
         self.under.as_ref()
     }
 
@@ -364,17 +379,6 @@ impl Framed {
         Rectangle::new(self.at, (self.layout.frame.w, self.layout.frame.h).into())
     }
 
-    /// The ground under the window's content, a point wider on each
-    /// side, and what the renderer knows it by. On a screen whose zoom
-    /// is between whole numbers, the frame and the content are each
-    /// drawn to the nearest pixel, and may leave a pixel between them:
-    /// the ground shows there, not the desktop.
-    pub fn ground(&self) -> (&Id, Rectangle<i32, Logical>) {
-        let content = self.layout.content;
-        let corner = self.at + Point::from((content.x - 1, content.y - 1));
-        (&self.ground, Rectangle::new(corner, (content.w + 2, content.h + 2).into()))
-    }
-
     /// Where the top left corner of the window's own surface is on the
     /// desktop.
     pub fn surface_at(&self) -> Point<i32, Logical> {
@@ -388,18 +392,10 @@ impl Framed {
         self.at + Point::from((self.layout.surface.x, self.layout.surface.y))
     }
 
-    /// The parts of the desktop the window's own surface shows in: the
-    /// content, and the region of a shared title bar. A full-screen
-    /// window shows on its screen alone, whatever size its program
-    /// drew.
-    pub fn shows(&self) -> impl Iterator<Item = Rectangle<i32, Logical>> {
-        let parts = [Some(self.layout.content), self.layout.region];
-        let within = (self.layout.shape == Shape::Full).then_some(self.fills);
-        parts.into_iter().flatten().filter_map(move |part| {
-            let part =
-                Rectangle::new(self.at + Point::from((part.x, part.y)), (part.w, part.h).into());
-            within.map_or(Some(part), |within| part.intersection(within))
-        })
+    /// The area a full-screen window's own surface shows in and
+    /// nowhere else, whatever size its program drew: its screen.
+    pub fn shows_within(&self) -> Option<Rectangle<i32, Logical>> {
+        (self.layout.shape == Shape::Full).then_some(self.fills)
     }
 
     /// The screen a full-screen window fills, where its program drew
@@ -407,6 +403,14 @@ impl Framed {
     pub fn around(&self) -> Option<(&Id, Rectangle<i32, Logical>)> {
         let short = self.layout.shape == Shape::Full && !self.frame().contains_rect(self.fills);
         short.then_some((&self.ground, self.fills))
+    }
+
+    /// What the renderer knows the colour under the window's content
+    /// by. Pixels a screen shows at another size than their own fade
+    /// out at their edges; under them is that colour, not what lies
+    /// under the window.
+    pub fn ground(&self) -> &Id {
+        &self.ground
     }
 
     /// What the window fills of its screen, or is asked to.
@@ -496,73 +500,72 @@ impl Framed {
         if self.lit == fade.to {
             self.fade = None;
         }
-        let (active, pressed) = (shown.active, shown.pressed);
-        self.draw(dress, active, pressed);
+        let (zoom, active, pressed) = (shown.zoom, shown.active, shown.pressed);
+        self.draw(dress, zoom, active, pressed);
         self.fade.is_some()
     }
 
+    /// Where the parts of the frame are in the pixels of a screen at
+    /// `zoom`, laid out from `theme`, the theme in those pixels: the
+    /// surface is as many pixels as its program draws for that zoom.
+    fn laid_for(&self, theme: &Theme, zoom: Zoom) -> Layout {
+        let layout = &self.layout;
+        if zoom.is_one() {
+            return *layout;
+        }
+        let surface = layout.surface;
+        // The region is kept from the frame's corner, and asked for
+        // from the surface's.
+        let region = layout.region.map(|region| zoom.rect(region.moved(-surface.x, -surface.y)));
+        Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
+    }
+
     /// Draws the strips anew if they do not show the frame already as
-    /// it is to look: of the window the person works in or not, with
-    /// its buttons as far lit as they are and `pressed` held down.
-    /// Returns whether they were drawn.
-    fn draw(&mut self, dress: &Dress, active: bool, pressed: Option<Button>) -> bool {
+    /// it is to look on a screen at `zoom`: of the window the person
+    /// works in or not, with its buttons as far lit as they are and
+    /// `pressed` held down. Returns whether they were drawn.
+    fn draw(&mut self, dress: &Dress, zoom: Zoom, active: bool, pressed: Option<Button>) -> bool {
+        let theme = dress.theme.zoomed(zoom);
+        let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
         let look = Look { title: &self.title, active, elevated, lit, pressed };
         let before = self.shown.as_ref();
-        let framed =
-            before.is_some_and(|shown| shown.layout == self.layout && shown.active == active);
+        let framed = before.is_some_and(|shown| {
+            shown.zoom == zoom && shown.drawn == layout && shown.active == active
+        });
         let titled = before.is_some_and(|shown| {
             shown.title == self.title && shown.lit == lit && shown.pressed == pressed
         });
         if framed && titled {
             return false;
         }
+        (self.zoom, self.drawn) = (zoom, layout);
         // The strip with the title bar is the first: the others show
         // neither the title nor a button.
         let top_alone = framed;
-        let rects = self.layout.strips();
-        self.strips.truncate(rects.len());
-        for (at, rect) in rects.into_iter().enumerate() {
-            if at == self.strips.len() {
-                let buffer = MemoryRenderBuffer::new(
-                    Fourcc::Argb8888,
-                    (rect.w, rect.h),
-                    1,
-                    Transform::Normal,
-                    None,
-                );
-                self.strips.push(Strip { rect, buffer });
-            } else if top_alone && at > 0 {
+        let rects = layout.strips();
+        self.strips.resize_with(rects.len(), Picture::default);
+        for (at, (strip, rect)) in self.strips.iter_mut().zip(rects).enumerate() {
+            if top_alone && at > 0 {
                 continue;
             }
-            let strip = &mut self.strips[at];
-            strip.rect = rect;
-            let mut context = strip.buffer.render();
-            context.resize((rect.w, rect.h));
-            let drawn = context.draw(|pixels| {
-                window_frame::draw::frame(
-                    &dress.theme,
-                    &*dress.letters,
-                    &self.layout,
-                    &look,
-                    &mut Canvas::over(rect, pixels),
-                );
-                Ok::<_, Infallible>(vec![Rectangle::from_size((rect.w, rect.h).into())])
+            strip.draw(zoom, rect, |canvas| {
+                window_frame::draw::frame(&theme, &*dress.letters, &layout, &look, canvas);
             });
-            let Ok(()) = drawn;
         }
         if !framed {
-            self.draw_under(&dress.theme, active);
+            self.draw_under(&theme, active);
         }
         self.shown =
-            Some(Shown { layout: self.layout, title: self.title.clone(), active, lit, pressed });
+            Some(Shown { zoom, drawn: layout, title: self.title.clone(), active, lit, pressed });
         true
     }
 
-    /// Draws the bar under a shared bar's region, of the window
-    /// the person works in or not, or takes it away with the region.
+    /// Draws the bar under a shared bar's region from `theme`, the
+    /// theme in the pixels the frame is drawn for, of the window the
+    /// person works in or not, or takes it away with the region.
     fn draw_under(&mut self, theme: &Theme, active: bool) {
-        let layout = self.layout;
+        let (zoom, layout) = (self.zoom, self.drawn);
         let Some(rect) = layout.region else {
             self.under = None;
             return;
@@ -570,20 +573,9 @@ impl Framed {
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
         let look = Look { title: "", active, elevated, lit, pressed: None };
-        let size = (rect.w, rect.h);
-        let under = self.under.get_or_insert_with(|| Strip {
-            rect,
-            buffer: MemoryRenderBuffer::new(Fourcc::Argb8888, size, 1, Transform::Normal, None),
-        });
-        under.rect = rect;
-        let mut context = under.buffer.render();
-        context.resize(size);
-        let drawn = context.draw(|pixels| {
-            let canvas = &mut Canvas::over(rect, pixels);
+        self.under.get_or_insert_default().draw(zoom, rect, |canvas| {
             window_frame::draw::under_region(theme, &layout, &look, canvas);
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
         });
-        let Ok(()) = drawn;
     }
 }
 
@@ -810,6 +802,20 @@ impl Windows {
     pub fn screens(&self) -> Vec<Screen> {
         let named = |screen: &Output| Some((screen.name(), self.space.output_geometry(screen)?));
         self.space.outputs().filter_map(named).collect()
+    }
+
+    /// Each screen's name and its zoom.
+    fn zooms(&self) -> Vec<(String, Zoom)> {
+        self.space.outputs().map(|screen| (screen.name(), zoom_of(screen))).collect()
+    }
+
+    /// The area and the zoom of the screen the place `at` is on, or
+    /// of the first: what a box windowd shows there is placed in and
+    /// drawn for.
+    pub fn on_at(&self, at: Point<f64, Logical>) -> On {
+        let under = self.space.output_under(at).next();
+        let screen = under.or_else(|| self.space.outputs().next());
+        (self.screen_at(at), screen.map_or(Zoom::ONE, zoom_of))
     }
 
     /// The screen most of `area` is on, or the first.
@@ -1375,6 +1381,8 @@ impl Windows {
             resize: None,
             home: None,
             ground: Id::new(),
+            zoom: Zoom::ONE,
+            drawn: layout,
             strips: Vec::new(),
             under: None,
             shown: None,
@@ -1849,15 +1857,21 @@ impl Windows {
     ) -> bool {
         let dress = self.dress.clone();
         let still = self.still;
+        let (screens, zooms) = (self.screens(), self.zooms());
         let mut changed = false;
         for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
+            // A frame is drawn for the screen most of its window is
+            // on, the screen its program is told to draw for.
+            let on = most_of(&screens, Windows::on(framed));
+            let zoom = on.and_then(|(on, _)| zooms.iter().find(|(name, _)| name == on));
+            let zoom = zoom.map_or(Zoom::ONE, |(_, zoom)| *zoom);
             let of = |button: Option<(&Window, Button)>| {
                 button.filter(|(window, _)| **window == framed.window).map(|(_, button)| button)
             };
             let (hot, pressed) = (of(hot), of(pressed));
             let active = active == Some(&framed.window);
             framed.light(hot, still);
-            changed |= framed.draw(&dress, active, pressed) | framed.fade.is_some();
+            changed |= framed.draw(&dress, zoom, active, pressed) | framed.fade.is_some();
         }
         changed
     }

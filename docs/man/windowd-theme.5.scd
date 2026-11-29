@@ -48,7 +48,11 @@ named _dukovo.toml_ is laid over the built-in theme too.
 A colour is *"#RRGGBB"*, or *"#RRGGBBAA"* to let what is under it
 show: *"#00000059"* is black that covers 35 parts in 100.
 
-A size is a whole number of pixels of a screen at scale 1.
+A size is a whole number of pixels of a screen at scale 1. On a
+screen at another scale (*windowd.json*(5)) each size is that many
+times the scale, to the nearest pixel, a half upwards: a bar of 34 is
+43 pixels at 1.25 and 51 at 1.5, and a line of 1 is one pixel at 1.25
+and two at 1.5.
 
 A fill runs from the top of a box to its bottom:
 

@@ -242,7 +242,7 @@ impl Manager {
             }
             Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::None => {
-                self.tip.as_ref().map(|tip| Over { at: tip.area().loc, pixels: tip.pixels() })
+                self.tip.as_ref().map(|tip| Over { at: tip.area().loc, picture: tip.picture() })
             }
             _ => None,
         }
@@ -308,7 +308,7 @@ impl Manager {
         }
         let Some(framed) = shell.windows.framed(&rest.window) else { return false };
         let on = on_desktop(framed, rest.button);
-        let screen = shell.windows.screen_at(on.loc.to_f64());
+        let screen = shell.windows.on_at(on.loc.to_f64());
         let name = tips::name(rest.button, framed.layout().shape);
         let dress = shell.windows.dress();
         if rest.button == Button::Maximize {
@@ -752,8 +752,9 @@ impl Manager {
         let dress = shell.windows.dress();
         let sizes = &dress.theme.panel;
         let width = sizes.list_width.min(area.size.w - 2 * sizes.padding);
-        let panel = Panel::in_the_middle(dress, width, rows, Some(0), area);
         let at = area.loc.to_f64() + area.size.to_f64().downscale(2.0).to_point();
+        let (_, zoom) = shell.windows.on_at(at);
+        let panel = Panel::in_the_middle(dress, width, rows, Some(0), (area, zoom));
         self.hold = Hold::Offer { panel, listed, zone, at };
         shell.changed.windows = true;
     }
@@ -794,7 +795,7 @@ impl Manager {
             });
         }
         let dress = shell.windows.dress();
-        let screen = shell.windows.screen_at(at.to_f64());
+        let screen = shell.windows.on_at(at.to_f64());
         let panel = Panel::new(dress, dress.theme.panel.menu_width, rows, None, at, screen);
         self.hold = Hold::Menu { window, panel, items };
         shell.changed.windows = true;
@@ -817,7 +818,7 @@ impl Manager {
             None => 0,
         };
         let dress = shell.windows.dress();
-        let screen = shell.windows.screen_at(at);
+        let screen = shell.windows.on_at(at);
         let width = dress.theme.panel.list_width;
         let panel = Panel::in_the_middle(dress, width, rows, Some(chosen), screen);
         self.hold = Hold::List { panel, listed, held: back.is_some() };

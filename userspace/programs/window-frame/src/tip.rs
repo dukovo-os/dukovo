@@ -13,15 +13,17 @@ use crate::canvas::{Canvas, Rect, all_round};
 use crate::letters::Letters;
 use crate::theme::Theme;
 
-/// The lines around a tip: the one outside the box and the one inside.
+/// The lines around a tip, each a hairline wide: the one outside the
+/// box and the one inside.
 const LINES: i32 = 2;
 
 /// The width and the height of the tip of `name` written in `letters`,
 /// with the rows of its shadow.
 pub fn size(theme: &Theme, letters: &dyn Letters, name: &str) -> (i32, i32) {
     let (tip, face) = (&theme.tip, theme.text.tip_face());
-    let width = letters.width(face, name) + 2 * (LINES + tip.room.0);
-    let height = letters.rows(face) + 2 * (LINES + tip.room.1);
+    let lines = LINES * theme.hairline;
+    let width = letters.width(face, name) + 2 * (lines + tip.room.0);
+    let height = letters.rows(face) + 2 * (lines + tip.room.1);
     (width, height + tip.shadow_rows)
 }
 
@@ -42,16 +44,18 @@ pub fn draw(theme: &Theme, letters: &dyn Letters, name: &str, canvas: &mut Canva
     let (tip, face) = (&theme.tip, theme.text.tip_face());
     let (width, height) = size(theme, letters, name);
     let around = Rect::new(0, 0, width, height - tip.shadow_rows);
+    let (line, lines) = (theme.hairline, LINES * theme.hairline);
     canvas.clear();
     if tip.shadow_rows > 0 {
-        canvas.round(around.moved(0, tip.shadow_rows), all_round(tip.radius + 1), |_| tip.shadow);
+        let shadow = around.moved(0, tip.shadow_rows);
+        canvas.round(shadow, all_round(tip.radius + line), |_| tip.shadow);
     }
-    canvas.round(around, all_round(tip.radius + 1), |_| tip.outline);
-    canvas.round(around.grown(-1), all_round(tip.radius), |_| tip.line);
-    canvas.round(around.grown(-LINES), all_round(tip.radius - 1), |y| {
-        tip.fill.at(y - LINES, around.h - 2 * LINES)
+    canvas.round(around, all_round(tip.radius + line), |_| tip.outline);
+    canvas.round(around.grown(-line), all_round(tip.radius), |_| tip.line);
+    canvas.round(around.grown(-lines), all_round(tip.radius - line), |y| {
+        tip.fill.at(y - lines, around.h - 2 * lines)
     });
-    let at = (LINES + tip.room.0, LINES + tip.room.1);
+    let at = (lines + tip.room.0, lines + tip.room.1);
     letters.write(canvas, at, face, name, tip.words);
 }
 

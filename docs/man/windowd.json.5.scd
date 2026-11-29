@@ -87,7 +87,10 @@ by key (ADR 0725).
 *screens.*_key_*.scale*
 	How many of the screen's pixels a point of the desktop is across,
 	from 1 to 4 in quarters: at 2 everything is twice as wide and as
-	high. 1 as built.
+	high. 1 as built. The frames, the lists, the notices and the
+	pointer are drawn for the scale, with lines of whole pixels at
+	every one (*windowd*(1), *SCREENS AND FRAMES*); a program that
+	draws for the scale it is told is as sharp.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands

@@ -129,8 +129,9 @@ pub fn fitted<'a>(
 }
 
 /// Writes `words` from `at` in `face`, in no more than `room` columns:
-/// words that are wider are cut ([`fitted`]). `under` is the colour of
-/// a copy one row lower, which sets the words off.
+/// words that are wider are cut ([`fitted`]). `under` is a copy that
+/// sets the words off: how many rows lower it is written, and its
+/// colour.
 #[allow(clippy::too_many_arguments, reason = "what is written, where, and how it looks")]
 pub fn words(
     canvas: &mut Canvas<'_>,
@@ -140,11 +141,11 @@ pub fn words(
     face: Face,
     words: &str,
     colour: Colour,
-    under: Option<Colour>,
+    under: Option<(i32, Colour)>,
 ) {
     let Some(shown) = fitted(letters, face, room, words) else { return };
-    if let Some(under) = under {
-        letters.write(canvas, (at.0, at.1 + 1), face, &shown, under);
+    if let Some((lower, under)) = under {
+        letters.write(canvas, (at.0, at.1 + lower), face, &shown, under);
     }
     letters.write(canvas, at, face, &shown, colour);
 }

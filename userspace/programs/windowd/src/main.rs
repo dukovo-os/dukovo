@@ -39,6 +39,7 @@ mod manager;
 mod notices;
 mod panel;
 mod picker;
+mod picture;
 mod places;
 mod pointer;
 mod retry;

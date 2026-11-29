@@ -183,6 +183,9 @@ pub struct Layout {
     shadow_rows: i32,
     /// How wide the widest line outside a frame is.
     edge: i32,
+    /// How wide the theme's thinnest line is: the line under the
+    /// title bar.
+    hairline: i32,
 }
 
 impl Layout {
@@ -246,6 +249,7 @@ impl Layout {
             radius: 0,
             shadow_rows: 0,
             edge: 0,
+            hairline: 0,
         }
     }
 
@@ -282,15 +286,16 @@ impl Layout {
             Rect::new(theme.icon_at.0 - pulled, theme.icon_at.1, theme.icon_side, theme.icon_side);
         let title_from = icon.right() + theme.title_gap;
         let title_to = buttons[0].x - theme.title_gap;
-        let title = Rect::new(title_from, 0, (title_to - title_from).max(0), theme.bar - 1);
+        let title_rows = theme.bar - theme.hairline;
+        let title = Rect::new(title_from, 0, (title_to - title_from).max(0), title_rows);
         let region = match (bar, region) {
             (Bar::Shared, Some(asked)) => {
                 let (left, right) = Layout::insets(theme);
                 let allowed = Rect::new(
                     surface.x + left,
-                    1,
+                    theme.hairline,
                     (surface.w - left - right).max(0),
-                    theme.bar - 1,
+                    title_rows,
                 );
                 let cut = asked.moved(surface.x, surface.y).shared(&allowed);
                 (!cut.is_empty()).then_some(cut)
@@ -316,7 +321,8 @@ impl Layout {
             edge: [theme.active, theme.inactive, theme.elevated.active, theme.elevated.inactive]
                 .map(|tone| tone.edge)
                 .into_iter()
-                .fold(1, i32::max),
+                .fold(theme.hairline, i32::max),
+            hairline: theme.hairline,
         }
     }
 
@@ -328,7 +334,7 @@ impl Layout {
     /// The rows of the frame that are the title bar: none of a
     /// full-screen window.
     pub fn bar_rows(&self) -> i32 {
-        if self.shape == Shape::Full { 0 } else { self.title.h + 1 }
+        if self.shape == Shape::Full { 0 } else { self.title.h + self.hairline }
     }
 
     /// The rectangles the frame is drawn in, which together hold every

@@ -10,15 +10,12 @@
 //! look and the lines' places are the frame library's
 //! ([`window_frame::panel`]).
 
-use std::convert::Infallible;
-
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::panel::{self, Entry, Mark, Placed};
-use window_frame::{Canvas, Theme};
+use window_frame::{Theme, Zoom};
 
 use crate::look::Dress;
+use crate::picture::{On, Picture};
 use crate::scene::Over;
 
 /// One row of a panel.
@@ -64,31 +61,29 @@ pub struct Panel {
     /// Where the rows that show lie.
     placed: Placed,
     chosen: Option<usize>,
-    /// The panel's pixels, and where their top left corner is from the
-    /// box's: the line outside the box and its shadow are pixels too.
-    pixels: MemoryRenderBuffer,
-    around: Point<i32, Logical>,
+    /// The zoom of the screen the panel shows on, and its picture for
+    /// that screen's pixels.
+    zoom: Zoom,
+    picture: Picture,
 }
 
 impl Panel {
     /// A panel of `rows`, `width` wide, with the row `chosen` chosen,
     /// its top left corner as near to `at` as leaves it whole on
-    /// `screen`.
+    /// `screen`, the area and the zoom of the screen it shows on.
     pub fn new(
         dress: &Dress,
         width: i32,
         rows: Vec<Row>,
         chosen: Option<usize>,
         at: Point<i32, Logical>,
-        screen: Rectangle<i32, Logical>,
+        (screen, zoom): On,
     ) -> Panel {
         let width = width.min(screen.size.w).max(1);
-        let pixels = MemoryRenderBuffer::new(Fourcc::Argb8888, (1, 1), 1, Transform::Normal, None);
         let placed = Placed { size: (width, 0), entries: Vec::new() };
-        let room = screen.size.h;
-        let around = Point::default();
+        let (room, picture) = (screen.size.h, Picture::default());
         let mut panel =
-            Panel { at, width, room, rows, first: 0, placed, chosen: None, pixels, around };
+            Panel { at, width, room, rows, first: 0, placed, chosen: None, zoom, picture };
         panel.chosen = chosen.filter(|chosen| panel.can_choose(*chosen));
         panel.show_from(&dress.theme, 0);
         panel.draw(dress);
@@ -102,15 +97,15 @@ impl Panel {
         panel
     }
 
-    /// A panel in the middle of `screen`.
+    /// A panel in the middle of `area`, on a screen at `zoom`.
     pub fn in_the_middle(
         dress: &Dress,
         width: i32,
         rows: Vec<Row>,
         chosen: Option<usize>,
-        screen: Rectangle<i32, Logical>,
+        (screen, zoom): On,
     ) -> Panel {
-        let mut panel = Panel::new(dress, width, rows, chosen, screen.loc, screen);
+        let mut panel = Panel::new(dress, width, rows, chosen, screen.loc, (screen, zoom));
         panel.at = screen.loc + (screen.size - panel.area().size).downscale(2).to_point();
         panel
     }
@@ -136,27 +131,18 @@ impl Panel {
         }
     }
 
+    /// Draws the panel's picture for the pixels of its screen: the
+    /// rows that show, laid out again from the theme in those pixels.
     fn draw(&mut self, dress: &Dress) {
         let shown = self.first..self.first + self.placed.entries.len();
         let chosen = self.chosen.filter(|chosen| shown.contains(chosen)).map(|at| at - self.first);
         let entries: Vec<Entry<'_>> = self.rows[shown].iter().map(Row::entry).collect();
-        let width = self.width;
-        let all = panel::bounds(&dress.theme, self.placed.size);
-        self.around = Point::from((all.x, all.y));
-        let mut context = self.pixels.render();
-        context.resize((all.w, all.h));
-        let drawn = context.draw(|pixels| {
-            panel::draw(
-                &dress.theme,
-                &*dress.letters,
-                width,
-                &entries,
-                chosen,
-                &mut Canvas::over(all, pixels),
-            );
-            Ok::<_, Infallible>(vec![Rectangle::from_size((all.w, all.h).into())])
+        let (zoom, theme) = (self.zoom, dress.theme.zoomed(self.zoom));
+        let width = zoom.pixels(self.width);
+        let all = panel::bounds(&theme, panel::place(&theme, width, &entries).size);
+        self.picture.draw(zoom, all, |canvas| {
+            panel::draw(&theme, &*dress.letters, width, &entries, chosen, canvas);
         });
-        let Ok(()) = drawn;
     }
 
     /// The panel's area of the desktop.
@@ -164,9 +150,9 @@ impl Panel {
         Rectangle::new(self.at, self.placed.size.into())
     }
 
-    /// The panel's pixels, and where they lie on the desktop.
+    /// The panel's picture, and where its box lies on the desktop.
     pub fn over(&self) -> Over<'_> {
-        Over { at: self.at + self.around, pixels: &self.pixels }
+        Over { at: self.at, picture: &self.picture }
     }
 
     /// The row that is chosen.
@@ -225,8 +211,8 @@ mod tests {
         vec![line("Restore", true), line("Move", false), Row::Gap, line("Close", false)]
     }
 
-    fn screen() -> Rectangle<i32, Logical> {
-        Rectangle::new((0, 0).into(), (1024, 768).into())
+    fn screen() -> On {
+        (Rectangle::new((0, 0).into(), (1024, 768).into()), Zoom::ONE)
     }
 
     #[test]
@@ -289,7 +275,7 @@ mod tests {
         // has room for six.
         let low = Rectangle::new((0, 0).into(), (640, 200).into());
         let rows: Vec<Row> = (0..10).map(line).collect();
-        let mut panel = Panel::in_the_middle(&dress, 480, rows.clone(), Some(1), low);
+        let mut panel = Panel::in_the_middle(&dress, 480, rows.clone(), Some(1), (low, Zoom::ONE));
         assert_eq!(panel.area(), Rectangle::new((80, 4).into(), (480, 192).into()));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 15.0).into()), Some(0));
         // The keys go past the last that shows, and the rows follow.
@@ -309,7 +295,7 @@ mod tests {
         assert_eq!(panel.chosen(), Some(9));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 5.0 * 30.0 + 15.0).into()), Some(9));
         // One that begins with a row far down shows it.
-        let panel = Panel::in_the_middle(&dress, 480, rows, Some(8), low);
+        let panel = Panel::in_the_middle(&dress, 480, rows, Some(8), (low, Zoom::ONE));
         assert_eq!(panel.row_at((100.0, 4.0 + 6.0 + 5.0 * 30.0 + 15.0).into()), Some(8));
         assert_eq!(panel.area().size.h, 192);
     }

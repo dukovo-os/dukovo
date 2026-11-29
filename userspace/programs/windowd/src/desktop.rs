@@ -42,6 +42,7 @@ use crate::link::Link;
 use crate::look::Dress;
 use crate::manager::Manager;
 use crate::notices::Notice;
+use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
 use crate::scene::Scene;
@@ -310,14 +311,14 @@ where
         let said = self.screens.arrange(renderer, shell, &display, &self.screens_set)?;
         self.said.extend(said);
         self.put_pointer();
-        let (theme, screen) = (*self.shell.windows.theme(), self.pointer_screen());
-        self.banners.on(&theme, screen);
+        let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        self.banners.on(&dress, screen);
         Ok(())
     }
 
-    /// The area of the screen the pointer is on.
-    fn pointer_screen(&self) -> Rectangle<i32, Logical> {
-        self.shell.windows.screen_at(self.shell.pointer_at())
+    /// The area and the zoom of the screen the pointer is on.
+    fn pointer_screen(&self) -> On {
+        self.shell.windows.on_at(self.shell.pointer_at())
     }
 
     /// What is under the place `at` of the desktop: nothing where a

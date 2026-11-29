@@ -846,8 +846,13 @@ impl Client {
     }
 
     /// Shows the window with `pixels`, `width` by `height` of them, a
-    /// pixel a point.
-    fn show_pixels(&mut self, size: (u32, u32), pixels: &[u8]) -> Outcome {
+    /// pixel a point: each is blue, green, red and, after
+    /// [`Client::cover`], how much it covers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::show`].
+    pub fn show_pixels(&mut self, size: (u32, u32), pixels: &[u8]) -> Outcome {
         self.show_pixels_as(size, pixels, None)
     }
 
