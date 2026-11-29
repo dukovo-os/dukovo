@@ -760,10 +760,8 @@ fn wait_for_work(kmsg: &File, wake: &Wake, time: Option<Duration>) {
     let mut fds = [PollFd::new(kmsg.as_fd(), libc::POLLIN), PollFd::new(wake.fd(), libc::POLLIN)];
     // A wait that failed is as one that ended: the writer looks at
     // everything again.
-    let _ = poll::poll(&mut fds, time);
-    if fds[1].revents() != 0 {
-        wake.clear();
-    }
+    let polled = poll::poll(&mut fds, time);
+    wake.after(&polled, fds[1].revents());
 }
 
 /// A request to logd, as log(1) sends it: a line of JSON.

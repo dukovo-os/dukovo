@@ -89,18 +89,14 @@ impl DeviceChanges {
             PollFd::new(file.as_fd(), libc::POLLIN),
             PollFd::optional(wake.map(Wake::fd), libc::POLLIN),
         ];
+        let polled = poll::poll(&mut fds, time);
+        if let Some(wake) = wake {
+            wake.after(&polled, fds[1].revents());
+        }
         // A wait that a signal interrupted, or that failed, is as one
         // whose time passed: the caller looks at its flags and waits
         // again.
-        if !poll::poll(&mut fds, time).is_ok_and(|ready| ready > 0) {
-            return false;
-        }
-        if let Some(wake) = wake
-            && fds[1].revents() != 0
-        {
-            wake.clear();
-        }
-        fds[0].revents() != 0
+        polled.is_ok_and(|ready| ready > 0) && fds[0].revents() != 0
     }
 
     /// Waits until the devices have not changed for `quiet`, for `longest`

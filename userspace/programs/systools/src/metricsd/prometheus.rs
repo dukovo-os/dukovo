@@ -185,11 +185,10 @@ fn ready<'a>(
 ) -> Vec<&'a TcpListener> {
     let mut fds = vec![PollFd::new(wake.fd(), libc::POLLIN)];
     fds.extend(listeners.iter().map(|listener| PollFd::new(listener.as_fd(), libc::POLLIN)));
-    if !poll::poll(&mut fds, time).is_ok_and(|found| found > 0) {
+    let polled = poll::poll(&mut fds, time);
+    wake.after(&polled, fds[0].revents());
+    if !polled.is_ok_and(|found| found > 0) {
         return Vec::new();
-    }
-    if fds[0].revents() != 0 {
-        wake.clear();
     }
     listeners
         .iter()

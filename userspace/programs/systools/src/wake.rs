@@ -10,13 +10,16 @@
 //! why a daemon that only has flags sleeps a short time, again and again.
 //! A byte in a pipe stays there, so the wait that follows ends at once.
 //! The order that loses nothing is the one [`Wake::wait`] keeps: wait,
-//! then empty the pipe, then look at the flags.
+//! then empty the pipe, then look at the flags. A wait that a signal
+//! interrupts fails once the handler has written its byte, so the pipe is
+//! emptied after that wait too: a byte left there would end the next wait
+//! with nothing to do.
 //!
 //! Another thread wakes the waiter the same way, through a [`Poke`].
 
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysapi::fd;
 use sysapi::poll::{self, PollFd};
@@ -87,33 +90,59 @@ impl Wake {
     }
 
     /// The end to wait on, for a loop that waits for other descriptors
-    /// too; it calls [`Wake::clear`] when this one is readable.
+    /// too; it calls [`Wake::after`] with what its wait gave.
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.read.as_fd()
     }
 
-    /// Empties the pipe. The caller looks at its flags after this, never
-    /// before: a signal that comes once the pipe is empty ends the next
-    /// wait, and one that came before has set its flag.
-    pub fn clear(&self) {
+    /// What follows a wait of the caller's own on [`Wake::fd`], which gave
+    /// `polled` and found `events` on the pipe: empties the pipe if it was
+    /// readable, and if a signal interrupted the wait, as its handler
+    /// wrote its byte before the wait failed, which would end the next
+    /// wait for nothing. Whether the pipe held a byte. The caller looks at
+    /// its flags after this, never before: a signal that comes once the
+    /// pipe is empty ends the next wait, and one that came before has set
+    /// its flag.
+    pub fn after(&self, polled: &io::Result<usize>, events: i16) -> bool {
+        (events != 0 || interrupted(polled)) && self.clear()
+    }
+
+    /// Empties the pipe; whether it held a byte.
+    fn clear(&self) -> bool {
         let mut bytes = [0u8; 64];
-        while fd::read(&self.read, &mut bytes).is_ok_and(|read| read > 0) {}
+        let mut held = false;
+        while fd::read(&self.read, &mut bytes).is_ok_and(|read| read > 0) {
+            held = true;
+        }
+        held
     }
 
     /// Waits until a signal comes, a thread pokes, or `time` passes (none
     /// waits for as long as it takes); whether it was woken. The caller
     /// looks at its flags afterwards either way.
     pub fn wait(&self, time: Option<Duration>) -> bool {
-        let mut fds = [PollFd::new(self.fd(), libc::POLLIN)];
-        // A wait a signal interrupted has its byte in the pipe, which the
-        // caller's next wait finds; any other failure is as a time that
-        // passed.
-        let woken = poll::poll(&mut fds, time).is_ok_and(|ready| ready > 0);
-        if woken {
-            self.clear();
+        // A time past the clock's end is none.
+        let until = time.and_then(|time| Instant::now().checked_add(time));
+        loop {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            let mut fds = [PollFd::new(self.fd(), libc::POLLIN)];
+            let polled = poll::poll(&mut fds, left);
+            if self.after(&polled, fds[0].revents()) {
+                return true;
+            }
+            // A signal that wakes through no pipe interrupted the wait,
+            // which goes on for the time that is left; any other failure
+            // is as a time that passed.
+            if !interrupted(&polled) {
+                return false;
+            }
         }
-        woken
     }
+}
+
+/// Whether a signal interrupted the wait that gave `polled`.
+fn interrupted(polled: &io::Result<usize>) -> bool {
+    polled.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
 }
 
 impl Poke {
@@ -127,6 +156,7 @@ impl Poke {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -197,5 +227,25 @@ mod tests {
         signal::raise(libc::SIGUSR2).unwrap();
         assert!(wake.wait(Some(LONG)));
         assert!(CAUGHT.take());
+    }
+
+    #[test]
+    fn a_wait_a_signal_interrupted_leaves_no_byte_for_the_next() {
+        let wake = Wake::new().unwrap();
+        // The handler writes its byte, then the wait it interrupted fails.
+        wake.poke().unwrap().wake();
+        let polled = Err(io::ErrorKind::Interrupted.into());
+        assert!(wake.after(&polled, 0));
+        assert!(!wake.wait(Some(Duration::from_millis(1))));
+        // A signal that wakes through no pipe wrote nothing.
+        assert!(!wake.after(&polled, 0));
+    }
+
+    #[test]
+    fn a_wait_whose_time_passed_reads_nothing_from_the_pipe() {
+        let wake = Wake::new().unwrap();
+        wake.poke().unwrap().wake();
+        assert!(!wake.after(&Ok(0), 0));
+        assert!(wake.wait(Some(LONG)));
     }
 }

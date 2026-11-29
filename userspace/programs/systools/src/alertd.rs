@@ -701,14 +701,13 @@ fn serve(alertd: &Arc<Alertd>, listener: &UnixListener, wake: &Wake) -> io::Resu
         }
         let mut fds =
             [PollFd::new(listener.as_fd(), libc::POLLIN), PollFd::new(wake.fd(), libc::POLLIN)];
-        if let Err(err) = poll::poll(&mut fds, None) {
+        let polled = poll::poll(&mut fds, None);
+        wake.after(&polled, fds[1].revents());
+        if let Err(err) = polled {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(err);
-        }
-        if fds[1].revents() != 0 {
-            wake.clear();
         }
         while let Ok((stream, _)) = listener.accept() {
             socket::accept(alertd, stream);

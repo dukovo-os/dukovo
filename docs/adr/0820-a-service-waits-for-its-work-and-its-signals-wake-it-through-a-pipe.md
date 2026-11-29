@@ -41,8 +41,12 @@ their other descriptors.
   handler writes the pipe, the service polls its read end with whatever
   else it waits for, empties it, and then looks at its flags. A byte
   written before the wait ends the wait at once, so the order of the
-  signal and the wait does not matter. certd, timed, logforward,
-  metricsd, alertd, reportd, logd, wgd, brailled and audiod wait so.
+  signal and the wait does not matter. A wait that a signal interrupts
+  fails once the handler has written its byte, so the pipe is emptied
+  after that wait too (`Wake::after`): a byte left there would end the
+  next wait with nothing to do, and timed would ask its servers twice
+  for one reload. certd, timed, logforward, metricsd, alertd, reportd,
+  logd, wgd, brailled and audiod wait so.
 - **Another thread wakes the waiter through the same pipe** (a `Poke`):
   a request for a trim wakes logd's writer, and metricsd stops the
   thread of its Prometheus endpoint so.
@@ -92,7 +96,10 @@ their other descriptors.
 ## Consequences
 
 - A settled machine's services run when there is something for them to
-  do. What still wakes on a timer at rest is listed in
+  do. On the host the desktop's rows are measured on, a second of the
+  settled desktop takes 879 µs of the host's time beside 1578 µs for
+  labwc on Linux, 0.56 of Linux's time; before, it took 2698 µs beside
+  1374 µs, 1.96 of it. What still wakes on a timer at rest is listed in
   `docs/deferred.md`: resolved's look at its files every two seconds
   and netd's at the interfaces every five, which want file watches;
   alertd's question to Spark every ten seconds; and the kernel's own

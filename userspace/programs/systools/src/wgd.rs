@@ -224,13 +224,12 @@ fn poll(wake: &Wake, interfaces: &mut [Interface], wait: Option<Duration>, buffe
         fds.push(PollFd::new(interface.listener.as_fd(), libc::POLLIN));
     }
     let wait = wait.map(|wait| wait.max(Duration::from_millis(1)));
-    if !sysapi::poll::poll(&mut fds, wait).is_ok_and(|ready| ready > 0) {
-        return;
-    }
+    let polled = sysapi::poll::poll(&mut fds, wait);
     let events: Vec<i16> = fds.iter().map(PollFd::revents).collect();
     drop(fds);
-    if events[0] != 0 {
-        wake.clear();
+    wake.after(&polled, events[0]);
+    if !polled.is_ok_and(|ready| ready > 0) {
+        return;
     }
     for (interface, events) in interfaces.iter_mut().zip(events[1..].chunks(3)) {
         if events[0] != 0 {
