@@ -11,10 +11,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# What a table of a Wayland interface is made of. No feature is asked
-# for: the protocol is spoken by the crate's own Rust code on both
-# sides, with no C library.
-wayland-backend = "0.3.17"
+# What a table of a Wayland interface is made of. The protocol is
+# spoken by the crate's own Rust code on both sides, with no C library.
+# With `log`, what the crate has to say of a lost connection goes to
+# the `log` crate, which no program here listens to, and not to the
+# program's standard error: a program that outlives its window server
+# says what it means to, at the console the desktop was started from.
+wayland-backend = { version = "0.3.17", features = ["log"] }
 
 [dev-dependencies]
 # Reads the protocols' XML, which the tests hold the tables to.
