@@ -32,9 +32,9 @@
 //!   twice in one change is dropped once the store's locks have gone, and
 //!   nothing leaks.
 //! - `fpu`, `sched-fair`, `sched-rt`, `sched-pi`, `sched-mutex`,
-//!   `sched-balance`, `lockdep`, `rcu` and `oom` test the scheduler,
-//!   mutexes, the lock checker, RCU and the out-of-memory policy
-//!   (`schedtest`).
+//!   `sched-balance`, `sched-hand-on`, `lockdep`, `rcu` and `oom` test the
+//!   scheduler, mutexes, the lock checker, RCU and the out-of-memory
+//!   policy (`schedtest`).
 //! - `user`, `ipc`, `fuzz` and `bench` start user-mode programs from the
 //!   `usertests` boot module: system calls and faults, IPC between
 //!   programs, random system calls, and the benchmarks (`usertest`).
@@ -78,6 +78,7 @@ pub fn run(name: &str) {
         "sched-pi" => schedtest::pi(),
         "sched-mutex" => schedtest::mutex(),
         "sched-balance" => schedtest::balance(),
+        "sched-hand-on" => schedtest::hand_on(),
         "lockdep" => schedtest::lockdep(),
         "rcu" => schedtest::rcu(),
         "oom" => schedtest::oom(),

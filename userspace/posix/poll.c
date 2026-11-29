@@ -4,8 +4,9 @@
 // poll, ppoll, select and pselect: readiness, timeouts, the end of a
 // pipe, bad descriptors, waking when another process writes, the signal
 // mask ppoll and pselect wait with, and more descriptors than the
-// kernel's capability cache holds, and a poller that sleeps through
-// other processes' polls.
+// kernel's capability cache holds, a poller that sleeps through other
+// processes' polls, and one that sleeps through the reads of what it
+// wrote.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -341,6 +342,24 @@ static long voluntary_switches(pid_t pid) {
 	return switches;
 }
 
+// Waits until process `pid` is asleep, which it is once its voluntary
+// switches stop moving, and returns them.
+static long switches_asleep(pid_t pid) {
+	long switches = voluntary_switches(pid);
+	long long deadline = check_now_ns() + 2000000000LL;
+	for(;;) {
+		check_sleep_ms(50);
+		long now = voluntary_switches(pid);
+		if(now >= 0 && now == switches)
+			return switches;
+		switches = now;
+		if(check_now_ns() >= deadline) {
+			CHECK(0 && "the sleeper's voluntary_switches stopped moving");
+			return switches;
+		}
+	}
+}
+
 // A poll wakes only for what it polls. Before ADR 0558 every change to a
 // polled pipe woke every poller in the system, so a process asleep in
 // poll on a pipe nothing writes woke twice for each round of two other
@@ -361,20 +380,7 @@ static void bystanders(void) {
 		check_exit_child();
 	}
 	CHECK(sleeper > 0);
-	// The sleeper is asleep once its switches stop moving.
-	long switches = voluntary_switches(sleeper);
-	long long deadline = check_now_ns() + 2000000000LL;
-	for(;;) {
-		check_sleep_ms(50);
-		long now = voluntary_switches(sleeper);
-		if(now >= 0 && now == switches)
-			break;
-		switches = now;
-		if(check_now_ns() >= deadline) {
-			CHECK(0 && "the sleeper's voluntary_switches stopped moving");
-			break;
-		}
-	}
+	long switches = switches_asleep(sleeper);
 	pid_t partner = check_fork();
 	if(partner == 0) {
 		struct pollfd entry = {.fd = to_child[0], .events = POLLIN};
@@ -409,6 +415,70 @@ static void bystanders(void) {
 	close(to_parent[1]);
 }
 
+// A read wakes only who waits to write (ADR 0830): a process that waits
+// for the other end of its socket to write sleeps through that end's
+// reads of what the process wrote itself. Here the child writes into a
+// socket and sleeps in poll for an answer while the parent reads what it
+// wrote a byte at a time; the sleeper's voluntary switches may move by at
+// most 2 (a late first sleep) over all the reads. A poll that waits to
+// write still hears of a read: the parent fills the socket, and its poll
+// for room ends when a child reads.
+static void readers(void) {
+	enum { READS = 2000, PIECE = 4096 };
+	int pair[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+	pid_t sleeper = check_fork();
+	if(sleeper == 0) {
+		char bytes[READS];
+		memset(bytes, 'r', sizeof(bytes));
+		CHECK(write(pair[1], bytes, sizeof(bytes)) == READS);
+		struct pollfd entry = {.fd = pair[1], .events = POLLIN};
+		poll(&entry, 1, -1);
+		check_exit_child();
+	}
+	CHECK(sleeper > 0);
+	long switches = switches_asleep(sleeper);
+	char byte;
+	for(int i = 0; i < READS; i++) {
+		if(read(pair[0], &byte, 1) != 1) {
+			CHECK(0 && "a byte the sleeper wrote");
+			break;
+		}
+	}
+	long after = voluntary_switches(sleeper);
+	CHECK(after >= 0 && after - switches <= 2);
+	kill(sleeper, SIGKILL);
+	waitpid(sleeper, NULL, 0);
+	// Full: not one more piece fits.
+	CHECK(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
+	char piece[PIECE];
+	memset(piece, 'w', sizeof(piece));
+	int pieces = 0;
+	while(write(pair[0], piece, sizeof(piece)) == PIECE)
+		pieces++;
+	CHECK(pieces > 0);
+	// The same socket twice, once to read and once to write: only the
+	// entry that waits to write is woken, by the read that makes room.
+	struct pollfd entries[2] = {
+			{.fd = pair[0], .events = POLLIN},
+			{.fd = pair[0], .events = POLLOUT},
+	};
+	CHECK(poll(entries, 2, 0) == 0);
+	pid_t reader = check_fork();
+	if(reader == 0) {
+		check_sleep_ms(30);
+		for(int i = 0; i < pieces; i++)
+			CHECK(read(pair[1], piece, sizeof(piece)) == PIECE);
+		check_exit_child();
+	}
+	CHECK(reader > 0);
+	CHECK(poll(entries, 2, 5000) == 1);
+	CHECK(entries[0].revents == 0 && entries[1].revents == POLLOUT);
+	CHECK_CHILD(reader);
+	close(pair[0]);
+	close(pair[1]);
+}
+
 int main(void) {
 	check_start("poll");
 	RUN(readiness);
@@ -418,5 +488,6 @@ int main(void) {
 	RUN(files);
 	RUN(many);
 	RUN(bystanders);
+	RUN(readers);
 	return check_end();
 }

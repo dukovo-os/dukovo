@@ -699,6 +699,10 @@ fn stat(text: &mut Text) -> fmt::Result {
     writeln!(text, "migrations: {}", events.migrations)?;
     // Moves to a faster idle core, on a processor whose cores differ.
     writeln!(text, "moves_up: {}", events.moves_up)?;
+    // Threads that stayed on the CPU of a waker that handed on, and
+    // those of them that went to an idle CPU when the waker went on.
+    writeln!(text, "kept: {}", events.kept)?;
+    writeln!(text, "let_go: {}", events.let_go)?;
     writeln!(text, "faults: {}", crate::user::memory::faults_resolved())?;
     // Lock contention, for `ob bench --scaling`: threads that found a
     // mutex taken, threads that slept for one, mutexes handed to a
