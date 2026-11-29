@@ -1018,6 +1018,9 @@ mod sandbox {
         if let Some(served) = plan.keyring {
             served.open();
         }
+        if let Some(shown) = plan.shown {
+            shown.follow();
+        }
         let ended = Arc::new(Mutex::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
         let following = watching.and_then(|input| {

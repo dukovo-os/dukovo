@@ -587,6 +587,17 @@ second case bundle says why: *bundle:* _id_*: no windows:* and the
 reason. Without *display* nothing of a desktop is in the view or the
 environment.
 
+When the desktop's window server is started again while the program
+runs, as after an update (*desktop*(1), *THE SESSION*), bundle brings
+the same socket to the new one, with the same words (ADR 0866). The
+program's windows went with the old window server, as every program's
+did; one that connects again, where it connected first, is the same
+bundle to the new one, with the same permissions, and what it connects
+meanwhile waits at the socket. bundle looks for the new window server
+for 30 seconds. If none comes, because the desktop has ended, it lets
+the socket go and says so: *bundle:* _id_*: no windows from now on:*
+and the reason. The program runs on, and finds no desktop.
+
 With *clipboard.read* the desktop also lets the program watch the
 clipboard: read it, and hear of each copy, while another program's
 window has the keyboard. Without it the program pastes only while a

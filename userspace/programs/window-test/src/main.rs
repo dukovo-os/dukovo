@@ -460,7 +460,7 @@ fn main() -> ExitCode {
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
         ["apps"] => apps::run(),
-        [mode @ ("app" | "no-display" | "as-root")] => return apps::child(mode),
+        [mode @ ("app" | "app-again" | "no-display" | "as-root")] => return apps::child(mode),
         ["session"] => session::run(),
         ["session", "alone"] => session::alone(),
         // The program in the desktop has said whether it passed.

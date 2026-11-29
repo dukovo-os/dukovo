@@ -47,7 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -245,6 +245,15 @@ pub struct Source {
     /// toolchain pins it, and it needs no fetching.
     #[serde(default, rename = "rust-src")]
     pub rust_src: bool,
+    /// For a bundle of Dukovo's own code, which the catalog carries and
+    /// the image does not (ADR 0860): the folders and files of this
+    /// repository it is built from, as paths from its root. Nothing is
+    /// fetched; build.sh builds them where they are. Each counts in the
+    /// port's stamp, and a crate of the repository the build links from
+    /// anywhere else is an error, so that a change to what is built
+    /// builds the port again.
+    #[serde(default)]
+    pub tree: Vec<String>,
 }
 
 impl Source {
@@ -619,11 +628,16 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
     }
     let source = &recipe.source;
     let (git, archive) = (!source.git.is_empty(), !source.url.is_empty());
-    let kinds = usize::from(git) + usize::from(archive) + usize::from(source.rust_src);
+    let tree = !source.tree.is_empty();
+    let kinds =
+        usize::from(git) + usize::from(archive) + usize::from(source.rust_src) + usize::from(tree);
     if kinds > 1 {
         return Err(Error::new(format!(
-            "{what}: a source is one of git, url and rust-src, not more"
+            "{what}: a source is one of git, url, rust-src and tree, not more"
         )));
+    }
+    if let Some(problem) = tree_problem(&ctx.root, recipe) {
+        return Err(Error::new(format!("{what}: {problem}")));
     }
     if source.rust_src && !recipe.toolchain {
         return Err(Error::new(format!("{what}: only a toolchain port builds rust-src")));
@@ -634,8 +648,8 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         && recipe.extra.is_empty()
     {
         return Err(Error::new(format!(
-            "{what}: a port needs a source: git and commit, url and sha256, rust-src, crates, Go \
-             modules or extra sources"
+            "{what}: a port needs a source: git and commit, url and sha256, rust-src, tree, \
+             crates, Go modules or extra sources"
         )));
     }
     if !git && (!source.commit.is_empty() || source.tag.is_some()) {
@@ -723,6 +737,31 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What is wrong with the `tree` of a recipe's source, in the repository
+/// at `root`: only a bundle's port is built from the tree, and each path
+/// names a folder or a file of the repository, by its parts from the
+/// root, with no `..` and no root of its own.
+fn tree_problem(root: &Path, recipe: &Recipe) -> Option<String> {
+    let tree = &recipe.source.tree;
+    if tree.is_empty() {
+        return None;
+    }
+    if recipe.bundle.is_none() {
+        return Some(
+            "only a bundle's port is built from the tree: the image's own programs are built \
+             with it"
+                .into(),
+        );
+    }
+    tree.iter()
+        .find(|path| {
+            let inside =
+                Path::new(path).components().all(|part| matches!(part, Component::Normal(_)));
+            path.is_empty() || !inside || !root.join(path).exists()
+        })
+        .map(|path| format!("tree names `{path}`, which is no folder or file of this repository"))
 }
 
 /// What is wrong with `recipe`'s `series`, if anything: it is one or more
@@ -1828,10 +1867,53 @@ fn inputs_hash(
     if recipe.source.rust_src {
         rust_src(ctx)?.1.hash(&mut hasher);
     }
+    hash_tree(&ctx.root, &recipe.source.tree, &mut hasher)?;
     for dep in &recipe.depends {
         stamps.get(dep).hash(&mut hasher);
     }
     Ok(hasher.finish())
+}
+
+/// Hashes what a recipe's `tree` names of the repository at `root`: each
+/// path, and the file's bytes or the folder's files.
+fn hash_tree(root: &Path, tree: &[String], hasher: &mut DefaultHasher) -> Result<()> {
+    for path in tree {
+        path.hash(hasher);
+        let path = root.join(path);
+        if path.is_dir() {
+            hash_folder(&path, false, hasher)?;
+        } else {
+            std::fs::read(&path).context(|| format!("reading {}", path.display()))?.hash(hasher);
+        }
+    }
+    Ok(())
+}
+
+/// The crates of this repository that a port built from the tree linked
+/// (`crates.txt`, a `cargo tree --format '{p}|{l}'` listing) and that lie
+/// in none of the folders its recipe's `tree` names: a change to one of
+/// them would not build the port again.
+fn outside_tree(ctx: &Ctx, tree: &[String], crates: &str) -> Vec<String> {
+    let mut outside = BTreeSet::new();
+    for line in crates.lines() {
+        // `name vX.Y.Z (/path)|license`: only a path dependency has a path.
+        let Some((package, _)) = line.split_once('|') else { continue };
+        let Some((_, path)) = package.split_once(" (/") else { continue };
+        let Some((path, _)) = path.rsplit_once(')') else { continue };
+        let path = PathBuf::from(format!("/{path}"));
+        // The crates ports patch for Radix are reached through a link in
+        // the workspace that leads to the toolchain: they are the
+        // rust-crates port's, which the recipe depends on.
+        let real = path.canonicalize().unwrap_or(path);
+        let Ok(inside) = real.strip_prefix(&ctx.root) else { continue };
+        if real.starts_with(&ctx.out) || real.starts_with(&ctx.target) {
+            continue;
+        }
+        if !tree.iter().any(|folder| inside.starts_with(folder)) {
+            outside.insert(inside.display().to_string());
+        }
+    }
+    outside.into_iter().collect()
 }
 
 /// Hashes the files of `dir`, each by its path in it and its bytes, or its
@@ -2547,6 +2629,19 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     crate::rustc_wrapper::configure(ctx, &mut cmd);
     process::run(ctx, &mut cmd)
         .map_err(|err| Error::new(format!("port {}: {err}", recipe.name)))?;
+    if !recipe.source.tree.is_empty() {
+        let list = info.join("crates.txt");
+        let crates =
+            std::fs::read_to_string(&list).context(|| format!("reading {}", list.display()))?;
+        let outside = outside_tree(ctx, &recipe.source.tree, &crates);
+        if !outside.is_empty() {
+            return Err(Error::new(format!(
+                "port {}: its build links {}, which the recipe's tree does not name",
+                recipe.name,
+                outside.join(", ")
+            )));
+        }
+    }
     if let Some(spec) = &recipe.bundle {
         for command in &spec.commands {
             if !bundle.join("bin").join(command).is_file() {
@@ -2842,6 +2937,106 @@ mod tests {
             Source { git: "https://x/y.git".into(), commit: "ab".into(), ..Source::default() };
         assert_eq!(git.download(), "git+https://x/y.git@ab");
         assert_eq!(git.release(), "ab");
+    }
+
+    /// A recipe for a bundle built from the repository's own `tree`.
+    fn tree_recipe(tree: &str) -> Recipe {
+        let text = format!(
+            "name = \"x\"\nversion = \"1.0.0\"\nsummary = \"x\"\nlicense = \"MIT\"\n\
+             homepage = \"https://x\"\n[source]\ntree = {tree}\n\
+             [bundle]\nid = \"org.x.x\"\nname = \"X\"\ncommands = [\"x\"]\n"
+        );
+        toml::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_tree_names_folders_and_files_of_the_repository_for_a_bundle() {
+        let root = scratch("tree-check");
+        std::fs::create_dir_all(root.join("programs/x/src")).unwrap();
+        std::fs::write(root.join("programs/Cargo.lock"), "").unwrap();
+        let good = tree_recipe(r#"["programs/x", "programs/Cargo.lock"]"#);
+        assert_eq!(tree_problem(&root, &good), None);
+        // No tree is no problem, whatever the port.
+        assert_eq!(tree_problem(&root, &curl_recipe(CURL_UPSTREAM)), None);
+        // The image's own programs are not ports.
+        let mut image = tree_recipe(r#"["programs/x"]"#);
+        image.bundle = None;
+        assert!(tree_problem(&root, &image).unwrap().contains("only a bundle's port"));
+        for path in ["programs/y", "/etc", "programs/../programs/x", "./programs/x", ""] {
+            let problem = tree_problem(&root, &tree_recipe(&format!("[\"programs/x\", {path:?}]")))
+                .unwrap_or_else(|| panic!("`{path}` was not refused"));
+            assert!(problem.contains(&format!("`{path}`")), "{problem}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_change_under_a_tree_changes_its_hash() {
+        let root = scratch("tree-hash");
+        std::fs::create_dir_all(root.join("programs/x/src")).unwrap();
+        std::fs::write(root.join("programs/x/src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join("programs/Cargo.lock"), "one").unwrap();
+        std::fs::write(root.join("programs/other"), "one").unwrap();
+        let tree = ["programs/x".to_string(), "programs/Cargo.lock".to_string()];
+        let hash = || {
+            let mut hasher = DefaultHasher::new();
+            hash_tree(&root, &tree, &mut hasher).unwrap();
+            hasher.finish()
+        };
+        let first = hash();
+        assert_eq!(hash(), first);
+        // What the tree does not name does not count.
+        std::fs::write(root.join("programs/other"), "two").unwrap();
+        assert_eq!(hash(), first);
+        std::fs::write(root.join("programs/Cargo.lock"), "two").unwrap();
+        let second = hash();
+        assert_ne!(second, first);
+        std::fs::write(root.join("programs/x/src/main.rs"), "fn main() { }").unwrap();
+        let third = hash();
+        assert_ne!(third, second);
+        std::fs::write(root.join("programs/x/src/more.rs"), "").unwrap();
+        assert_ne!(hash(), third);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_crate_of_the_repository_outside_the_tree_is_found() {
+        let root = scratch("tree-outside");
+        let ctx = test_ctx(&root);
+        for folder in ["programs/x", "programs/near", "kernel/abi", "out/toolchain/libc", "far"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let at = |folder: &str| root.join(folder).display().to_string();
+        let crates = format!(
+            "x v1.0.0 ({})|MIT\nnear v0.1.0 ({})|MIT\nradix-abi v0.1.0 ({})|MIT\n\
+             libc v0.2.0 ({})|MIT\nserde v1.0.0|MIT OR Apache-2.0\nnear v0.1.0 ({})|MIT (*)\n\
+             elsewhere v1.0.0 (/nowhere/of/this/repository)|MIT\n",
+            at("programs/x"),
+            at("programs/near"),
+            at("kernel/abi"),
+            at("out/toolchain/libc"),
+            at("programs/near"),
+        );
+        let tree = |paths: &[&str]| paths.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            outside_tree(&ctx, &tree(&["programs/x"]), &crates),
+            ["kernel/abi", "programs/near"]
+        );
+        assert!(outside_tree(&ctx, &tree(&["programs", "kernel/abi"]), &crates).is_empty());
+        // A folder whose name only starts like the tree's is not in it.
+        assert_eq!(outside_tree(&ctx, &tree(&["programs/x", "kernel"]), &crates), ["programs/near"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The terminal's bundle and its program say one version: the
+    /// bundle's is the recipe's, and `terminal --version` the crate's.
+    #[test]
+    fn the_terminals_bundle_and_its_crate_have_one_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        let recipe: Recipe = toml::from_str(&read("ports/terminal/recipe.toml")).unwrap();
+        let manifest: toml::Table = toml::from_str(&read("userspace/programs/terminal/Cargo.toml")).unwrap();
+        assert_eq!(manifest["package"]["version"].as_str(), Some(recipe.version.as_str()));
     }
 
     /// A recipe for curl 8.23.0, pinned by a release archive, with `rest`

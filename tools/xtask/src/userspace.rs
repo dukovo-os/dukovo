@@ -575,6 +575,7 @@ pub const HOST_TESTED: &[&str] = &[
     "sysapi",
     "system-release",
     "systools",
+    "terminal",
     "tuf",
     "window-frame",
     "window-protocols",

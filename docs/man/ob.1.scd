@@ -2738,9 +2738,15 @@ _recipe.toml_
 	*paths*, the only directories of a large repository it needs, of
 	which nothing else is fetched), a
 	release archive (*url*, *sha256* and *mirrors* that serve the same
-	file, ADR 0086), or *rust-src = true* for the _library_ directory of
+	file, ADR 0086), *rust-src = true* for the _library_ directory of
 	the pinned Rust
-	toolchain's *rust-src* component, with the crates it vendors; for a
+	toolchain's *rust-src* component, with the crates it vendors, or,
+	for a bundle's port that is built from this repository, *tree*, the
+	folders and files of the repository the build reads, as paths from
+	its root (ADR 0860): nothing is fetched or copied, the build reads
+	them where they are, a change beneath any of them builds the port
+	anew, and a build that links a crate of the repository the tree does
+	not name fails, saying which; for a
 	release archive, an *[upstream]* table, which names the project's own
 	git repository (*git*, an https:// URL) and the *tag* of the release
 	the archive is, a tag that names the recipe's version, or says

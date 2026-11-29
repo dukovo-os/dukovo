@@ -225,6 +225,12 @@ of the window does; everywhere else the bar is windowd's, and holds the
 window's title no more. A program that is answered that the bar is
 full draws as any other.
 
+Under the rectangle windowd draws the bar itself, as it is beside the
+rectangle (ADR 0862). A pixel the program leaves see-through there, or
+covers in part, shows the bar and never what is behind the window: a
+program draws its tabs, and the bar around them is the window's own,
+of the window worked in or not. *terminal*(1) draws its tabs so.
+
 # SCREENS AND FRAMES
 
 The desktop is on every screen that has a monitor, each in the mode the
