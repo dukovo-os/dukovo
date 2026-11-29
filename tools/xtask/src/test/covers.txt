@@ -925,6 +925,7 @@ runbook-update-server-move userspace/defaults/spark/services/certd.toml userspac
 runbook-update-server-move userspace/programs/systools/src/cert/ userspace/programs/systools/src/certd.rs
 sched-balance kernel/sched/
 sched-fair kernel/sched/
+sched-hand-on kernel/sched/ kernel/radix/src/sched/
 sched-mutex kernel/lib/sync/ kernel/sched/
 sched-pi kernel/sched/
 sched-rt kernel/sched/

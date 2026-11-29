@@ -382,7 +382,13 @@ poller sleeps outside the scheduler's wait table until its flag is set, a
 signal or a stop reaches it, or its deadline passes; a woken poller looks
 at all its objects again and takes itself off their lists when the poll
 ends. So a change wakes only the threads polling what changed, as the
-wait queues of Linux's files do. A change to what nobody polls, such as
+wait queues of Linux's files do. A read from a pipe, or from one
+direction of a socket, changes it only by making room, so of its pollers
+it wakes those whose entry asks whether the object can be written
+(`made_room_by_rmw`, ADR 0830): a `Polled` counts them apart, as it does
+the watches for writing. A program that waits for the other end of its
+socket to write is not woken each time that end reads what the program
+wrote. A change to what nobody polls, such as
 the pipe between two programs that only read and write it, costs a
 barrier and two loads. A poll that does not wait (a timeout of 0 with no
 signal mask, or something ready at the first look) adds itself nowhere.

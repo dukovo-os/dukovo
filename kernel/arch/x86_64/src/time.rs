@@ -525,6 +525,28 @@ pub fn set_deadline(deadline_ns: u64) {
     program(cpu.next_tick_ns.load(Ordering::Relaxed).min(deadline_ns));
 }
 
+/// As [`set_deadline`], for a deadline that takes the place of an earlier
+/// one which no longer holds: the timer is written again unless it is
+/// armed already for what is left, the new deadline or the tick. Call
+/// with interrupts masked.
+pub fn put_off_deadline(deadline_ns: u64) {
+    if !TICKING.load(Ordering::Relaxed) {
+        return;
+    }
+    let cpu = percpu::current();
+    cpu.deadline_ns.store(deadline_ns, Ordering::Relaxed);
+    let mut at = cpu.next_tick_ns.load(Ordering::Relaxed).min(deadline_ns);
+    // A doorbell that rings still does (`ring_doorbell`).
+    let doorbell_until = cpu.doorbell_until_ns.load(Ordering::Relaxed);
+    if doorbell_until != 0 {
+        let now = now_ns();
+        if now < doorbell_until {
+            at = at.min(now + DOORBELL_NS);
+        }
+    }
+    rearm(at);
+}
+
 /// Under KVM, makes this CPU's timer also fire every
 /// [`DOORBELL_NS`] for the next [`DOORBELL_HOLD_NS`]: for a CPU that
 /// answered another CPU's interrupt late (`paging::serve_shootdown`).

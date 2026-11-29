@@ -25,7 +25,10 @@
 //! know which of its objects changed, so it looks at them all again, as
 //! Linux's does. A change wakes only the threads that poll what changed,
 //! and a change to what nobody polls, such as a pipe that is only read and
-//! written, wakes nobody (ADR 0558).
+//! written, wakes nobody (ADR 0558). A change that only made room to
+//! write, as a read from a pipe does, wakes only the threads whose entry
+//! asks whether the object can be written ([`Polled::made_room_by_rmw`],
+//! ADR 0830): nothing else a poll waits for can have come of it.
 //!
 //! No wake-up is lost between a poller's look and its sleep: a poller
 //! adds itself to each object's [`Polled`], then clears its flag
@@ -37,7 +40,10 @@
 //! notification, whose word changes by a read-modify-write that is already
 //! such a barrier, skips the extra one ([`Polled::changed_by_rmw`]), as do
 //! a pipe and an event queue, which have just taken one to wake their own
-//! waiters. The TLA+ model `kernel/radix/tla/Poll.tla` checks this.
+//! waiters. The TLA+ model `kernel/radix/tla/Poll.tla` checks this. A
+//! change that only made room reads the count of the pollers that ask for
+//! writing, which is stored with the other, and the argument holds for
+//! those pollers as it does for all.
 //!
 //! A [`Polled`] also holds the event queues' watches of its object
 //! (radix-event-queue(2), `crate::user::queue`): a change queues each of
@@ -90,6 +96,9 @@ pub struct Polled {
     /// How many threads `lists` holds, so that a change to what nobody
     /// polls takes no lock.
     pollers: AtomicUsize,
+    /// How many of those ask whether the object can be written, which a
+    /// change that only made room may make ready, likewise.
+    polled_writes: AtomicUsize,
     /// How many watches `lists` holds, likewise.
     watched: AtomicUsize,
     /// How many of those watch for writing, which a change that only
@@ -104,10 +113,17 @@ pub struct Polled {
 struct Lists {
     /// The threads waiting in `poll` for it to change, once for each time
     /// a poll names it.
-    pollers: Vec<ThreadRef, Kmalloc>,
+    pollers: Vec<Poller, Kmalloc>,
     /// The watches, with those whose queue has deleted them until the
     /// next one is added.
     watches: Vec<WatchRef, Kmalloc>,
+}
+
+/// A thread waiting in `poll` for a [`Polled`]'s object to change.
+struct Poller {
+    thread: ThreadRef,
+    /// Whether its entry asks whether the object can be written.
+    writes: bool,
 }
 
 impl Polled {
@@ -115,6 +131,7 @@ impl Polled {
     pub const fn new() -> Polled {
         Polled {
             pollers: AtomicUsize::new(0),
+            polled_writes: AtomicUsize::new(0),
             watched: AtomicUsize::new(0),
             watched_writes: AtomicUsize::new(0),
             lists: SpinLock::new(Lists {
@@ -143,8 +160,8 @@ impl Polled {
             return;
         }
         let lists = self.lists.lock_irq();
-        for thread in &lists.pollers {
-            wake_poller(thread);
+        for poller in &lists.pollers {
+            wake_poller(&poller.thread);
         }
         for watch in &lists.watches {
             queue::changed(watch);
@@ -152,23 +169,42 @@ impl Polled {
     }
 
     /// As [`Polled::changed_by_rmw`], for a change that only took away
-    /// what made the object readable, leaving it unreadable: a read that
-    /// took a pipe's last byte while some end still writes it (ADR 0777).
+    /// some of what the object held, as a read from a pipe does: of what
+    /// a poll waits for, only room to write can have come of it, so of
+    /// the pollers only those that ask for writing look again (ADR 0830).
+    /// A thread that waits for the other end of a socket to write is not
+    /// woken each time that end reads. The watches all look: one for
+    /// reading reports a read that leaves bytes (ADR 0777). Two loads
+    /// while no poller asks for writing and nothing watches.
+    pub fn made_room_by_rmw(&self) {
+        if self.polled_writes.load(Ordering::SeqCst) == 0
+            && self.watched.load(Ordering::SeqCst) == 0
+        {
+            return;
+        }
+        let lists = self.lists.lock_irq();
+        wake_writers(&lists);
+        for watch in &lists.watches {
+            queue::changed(watch);
+        }
+    }
+
+    /// As [`Polled::made_room_by_rmw`], for a change that took away what
+    /// made the object readable, leaving it unreadable: a read that took
+    /// a pipe's last byte while some end still writes it (ADR 0777).
     /// Only for an object whose watches for reading nothing else makes
     /// ready: such a watch would look and find nothing to report, and the
-    /// change that next makes the object readable reaches it, so only the
-    /// pollers and the watches for writing look again. Two loads while
+    /// change that next makes the object readable reaches it, so of the
+    /// watches too only those for writing look again. Two loads while
     /// there are none.
     pub fn emptied_by_rmw(&self) {
-        if self.pollers.load(Ordering::SeqCst) == 0
+        if self.polled_writes.load(Ordering::SeqCst) == 0
             && self.watched_writes.load(Ordering::SeqCst) == 0
         {
             return;
         }
         let lists = self.lists.lock_irq();
-        for thread in &lists.pollers {
-            wake_poller(thread);
-        }
+        wake_writers(&lists);
         for watch in lists.watches.iter().filter(|watch| !watch.watches_reads()) {
             queue::changed(watch);
         }
@@ -201,32 +237,42 @@ impl Polled {
     }
 
     /// Adds `thread`, about to wait in `poll`, to its pollers, which its
-    /// changes wake from then on.
+    /// changes wake from then on: all of them, or with `writes`, for an
+    /// entry that asks whether the object can be written, those that
+    /// only made room too.
     ///
     /// # Errors
     ///
     /// no_memory when there is no room for one more.
-    fn add_poller(&self, thread: &ThreadRef) -> Result<()> {
-        self.push(|lists| &mut lists.pollers, Polled::count_pollers, thread.clone(), |_| {})
+    fn add_poller(&self, thread: &ThreadRef, writes: bool) -> Result<()> {
+        let poller = Poller { thread: thread.clone(), writes };
+        self.push(|lists| &mut lists.pollers, Polled::count_pollers, poller, |_| {})
     }
 
     /// Takes `thread` off its pollers, once: its poll has looked for the
-    /// last time.
+    /// last time. A poll that names the object in several entries takes
+    /// itself off once for each, so which of them goes first is all the
+    /// same.
     fn remove_poller(&self, thread: &ThreadRef) {
         let taken = {
             let mut lists = self.lists.lock_irq();
-            let at = lists.pollers.iter().position(|held| ThreadRef::ptr_eq(held, thread));
+            let at = lists.pollers.iter().position(|held| ThreadRef::ptr_eq(&held.thread, thread));
             let taken = at.map(|at| lists.pollers.swap_remove(at));
-            // No change needs to reach the poll any more: a count left
-            // high a while longer costs a look at the list.
+            // No change needs to reach the poll any more: a count read
+            // high a moment longer costs a look at the list.
+            let writes = lists.pollers.iter().filter(|poller| poller.writes).count();
+            self.polled_writes.store(writes, Ordering::Relaxed);
             self.pollers.store(lists.pollers.len(), Ordering::Relaxed);
             taken
         };
         drop(taken);
     }
 
-    /// Stores how many pollers `lists` holds.
+    /// Stores how many pollers `lists` holds, and how many of them ask
+    /// for writing.
     fn count_pollers(&self, lists: &Lists) {
+        let writes = lists.pollers.iter().filter(|poller| poller.writes).count();
+        self.polled_writes.store(writes, Ordering::SeqCst);
         self.pollers.store(lists.pollers.len(), Ordering::SeqCst);
     }
 
@@ -278,6 +324,14 @@ impl Polled {
             room = Vec::new_in(kmalloc());
             room.try_reserve_exact(want).map_err(|_| error(Kernel::NoMemory))?;
         }
+    }
+}
+
+/// Tells the pollers of `lists` that ask for writing to look again, with
+/// the lists' lock held: their object has room it had not.
+fn wake_writers(lists: &Lists) {
+    for poller in lists.pollers.iter().filter(|poller| poller.writes) {
+        wake_poller(&poller.thread);
     }
 }
 
@@ -341,19 +395,26 @@ struct Polling<'a> {
 }
 
 impl<'a> Polling<'a> {
-    /// Adds `thread` to the pollers of each of `objects`.
+    /// Adds `thread` to the pollers of each of `objects`, which the
+    /// poll's `entries` name in the same order.
     ///
     /// # Errors
     ///
     /// no_memory when the pollers of one have no room for one more; the
     /// thread is then taken off those it was added to.
-    fn new(objects: &'a [Option<Object>], thread: ThreadRef) -> Result<Polling<'a>> {
+    fn new(
+        objects: &'a [Option<Object>],
+        entries: &[u8],
+        thread: ThreadRef,
+    ) -> Result<Polling<'a>> {
         let mut polling = Polling { objects, thread, added: 0 };
         let mut failed = None;
-        for object in objects.iter().flatten() {
+        for (object, entry) in objects.iter().zip(entries_of(entries)) {
+            let Some(object) = object else { continue };
+            let writes = entry_of(*entry).1 & WRITABLE != 0;
             polled_by(object, &mut |polled| {
                 if failed.is_none() {
-                    match polled.add_poller(&polling.thread) {
+                    match polled.add_poller(&polling.thread, writes) {
                         Ok(()) => polling.added += 1,
                         Err(status) => failed = Some(status),
                     }
@@ -709,7 +770,7 @@ fn wait_ready(
         return Ok(emptied);
     }
     let me = sched::current().ok_or(error(Kernel::Gone))?;
-    let polling = Polling::new(held, me)?;
+    let polling = Polling::new(held, entries, me)?;
     let masked = a.flags.contains(PollFlags::MASK);
     if masked {
         signal::begin_masked_wait(user, a.mask);
