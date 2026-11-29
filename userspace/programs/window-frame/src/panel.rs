@@ -113,14 +113,18 @@ pub fn draw(
                 rect.w - 2 * panel.gap_inset,
                 1,
             );
-            canvas.fill(line, panel.line);
+            canvas.fill(line, panel.rule);
             continue;
         };
         if chosen == Some(index) && !off {
             canvas.round(*rect, all_round(panel.row_radius), |_| panel.chosen_line);
             canvas.round(rect.grown(-1), all_round(panel.row_radius - 1), |_| panel.chosen);
         }
-        let colour = if *off { panel.words_off } else { panel.words };
+        let colour = match (*off, chosen == Some(index)) {
+            (true, _) => panel.words_off,
+            (false, true) => panel.chosen_words,
+            (false, false) => panel.words,
+        };
         let room = Rect::new(rect.x, rect.y, panel.indent, rect.h);
         match mark {
             Mark::None => {}

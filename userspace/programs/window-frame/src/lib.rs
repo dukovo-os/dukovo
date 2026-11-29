@@ -11,7 +11,11 @@
 //! windowd and the boot tests on the host, which compare a screen with
 //! what it should show pixel for pixel, draw the same frame.
 //!
-//! - [`theme`] is the one table of the frame's sizes and colours.
+//! - [`theme`] is the frame's sizes and colours, read from a theme
+//!   file (windowd-theme(5)): the one built in, and a person's own
+//!   laid over it.
+//! - [`colour`] turns a theme's colours to the window colour a person
+//!   picked, and says whether words read on a ground.
 //! - [`layout`] is where the parts are, and which part a point is in.
 //! - [`canvas`] is the pixels a frame is drawn in, and what is drawn:
 //!   boxes with round corners, fills that change from row to row,
@@ -31,6 +35,7 @@
 
 pub mod banner;
 pub mod canvas;
+pub mod colour;
 pub mod draw;
 pub mod layout;
 pub mod panel;

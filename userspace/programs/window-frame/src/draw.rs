@@ -92,9 +92,16 @@ const SHIELD_TICK: [Stroke; 2] = [((5.2, 8.1), (7.2, 10.1)), ((7.2, 10.1), (10.9
 /// shield's box.
 const SHIELD_STROKES: (f32, f32) = (1.0, 1.5);
 
-/// The font the theme names, if the consoles have it.
-pub(crate) fn font_of(theme: &Theme) -> Option<Font<'static>> {
-    radix_fbcon::builtin_font(theme.font)
+/// The word that marks an elevated window.
+pub const ADMINISTRATOR: &str = "Administrator";
+
+/// The consoles' font the frame's words are written in where the
+/// desktop has no font of its own.
+const FIXED: &str = "8x16";
+
+/// The consoles' font, if they have it.
+pub(crate) fn font_of(_theme: &Theme) -> Option<Font<'static>> {
+    radix_fbcon::builtin_font(FIXED)
 }
 
 /// Draws the strokes `strokes` of a mark in the box `side` wide and
@@ -163,7 +170,7 @@ fn elevated_word(
 ) -> Rect {
     let marks = &theme.elevated;
     let (aside, above) = marks.word_room;
-    let letters = marks.word.chars().count() as i32;
+    let letters = ADMINISTRATOR.chars().count() as i32;
     let width = letters * font.width as i32 + 2 * (aside + 1);
     let height = font.height as i32 + 2 * (above + 1);
     if width > room.w {
@@ -175,7 +182,7 @@ fn elevated_word(
     canvas.round(around, all_round(radius), |_| marks.word_line[which]);
     canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| marks.word_fill);
     let at = (around.x + aside + 1, around.y + above + 1);
-    canvas.text(font, at, marks.word, marks.word_colour[which]);
+    canvas.text(font, at, ADMINISTRATOR, marks.word_colour[which]);
     let taken = width + theme.title_gap;
     Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
 }
@@ -240,13 +247,26 @@ fn button(
     };
     // Under the pointer and pressed, a button of any window is as the
     // active window's, brighter or darker.
+    // A theme may give those fills; without them the button's own
+    // goes towards white or black.
     let front = theme.tone(true, look.elevated);
+    let (hot, pressed) = match button {
+        Button::Close => (front.close_hot, front.close_pressed),
+        _ => (front.hot, front.pressed),
+    };
+    let touched = look.pressed == Some(button) || look.hot == Some(button);
     let glass: Glass = if look.pressed == Some(button) {
-        glass_of(front).towards(Colour::BLACK, theme.dimmed)
+        pressed.unwrap_or_else(|| glass_of(front).towards(Colour::BLACK, theme.dimmed))
     } else if look.hot == Some(button) {
-        glass_of(front).towards(Colour::WHITE, theme.lit)
+        hot.unwrap_or_else(|| glass_of(front).towards(Colour::WHITE, theme.lit))
     } else {
         glass_of(theme.tone(look.active, look.elevated))
+    };
+    let tone = if touched { front } else { theme.tone(look.active, look.elevated) };
+    let colour = match (button, front.hot_mark.filter(|_| touched)) {
+        (_, Some(mark)) => mark,
+        (Button::Close, None) => tone.close_mark,
+        (_, None) => tone.mark,
     };
 
     canvas.round(around, radii, |_| theme.button_line_of(look.elevated));
@@ -264,7 +284,7 @@ fn button(
         inside.x as f32 + (inside.w as f32 - side) / 2.0,
         inside.y as f32 + (inside.h as f32 - side) / 2.0,
     );
-    mark(canvas, theme, at, strokes, theme.mark);
+    mark(canvas, theme, at, strokes, colour);
 }
 
 /// Draws the frame of `layout` as `look` has it, where it lies in
@@ -280,9 +300,18 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
             let radius = theme.radius;
             let shadow = around.moved(0, tone.shadow_rows);
             canvas.round(shadow, all_round(radius), |_| tone.shadow);
-            canvas.round(around.grown(1), all_round(radius + 1), |_| theme.outline);
-            canvas.round(around, all_round(radius), |_| tone.line);
-            canvas.round(around.grown(-1), all_round(radius - 1), |y| tone.fill.at(y, around.h));
+            let edge = tone.edge;
+            canvas.round(around.grown(edge), all_round(radius + edge), |_| tone.outline);
+            // The line lies `line_inset` inside the box's edge, with
+            // the fill between the two, and is `line_width` wide.
+            let fill = |y: i32| tone.fill.at(y, around.h);
+            let (inset, within) = (tone.line_inset, tone.line_inset + tone.line_width);
+            if inset > 0 {
+                canvas.round(around, all_round(radius), fill);
+            }
+            let line = around.grown(-inset);
+            canvas.round(line, all_round((radius - inset).max(0)), |_| tone.line);
+            canvas.round(around.grown(-within), all_round((radius - within).max(0)), fill);
         }
         Shape::Maximized => canvas.fill_rows(around, |y| tone.fill.at(y, around.h)),
     }
@@ -304,7 +333,7 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
             layout.title
         };
         let at = (room.x, middle(&font, room.y, room.h));
-        let under = Some(theme.title_shadow);
+        let under = (tone.title_shadow.cover > 0).then_some(tone.title_shadow);
         words(canvas, &font, at, room.w, look.title, tone.title, under);
     }
     for each in Button::ALL {

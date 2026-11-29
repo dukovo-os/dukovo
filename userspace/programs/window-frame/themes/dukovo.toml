@@ -1,0 +1,537 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Dukovo look: every size and colour of a window's frame and of
+# what windowd shows over the windows (windowd-theme(5)).
+#
+# The keys at the top and the tables without a scheme's name are the
+# dark scheme. [light] and [high-contrast] hold only what differs from
+# it and are laid over it key by key, as a theme file of a person's is
+# laid over this one.
+#
+# A colour is "#RRGGBB", or "#RRGGBBAA" to let what is under it show.
+# A size is in pixels of a screen at scale 1. A fill goes from `top` to
+# `bottom`, by way of `knee` (a row and its colour) if it has one. A
+# button's fill has four stops: its top, just above its middle, just
+# below it, and its bottom.
+
+# Whether the frame takes the window colour a person chose, and whether
+# its outline, its buttons' marks and the lines at the content and the
+# buttons take it too.
+turns = true
+edges-turn = false
+# How much of the difference in lightness between the chosen window
+# colour and the designed one the frame takes, in 100ths.
+lightness = 40
+# The desktop where no window is.
+ground = "#12161E"
+
+border = 5
+bar = 36
+radius = 8
+content-ring = "#2F4566"
+content-line = "#000000"
+icon-at = [8, 8]
+icon-side = 19
+icon = ["#172E4A", "#6CB2FF", "#E8F0FA"]
+title-gap = 8
+button-height = 22
+button-widths = [33, 31, 56]
+buttons-right = 7
+button-radius = 5
+button-line = "#06101F"
+mark-side = 13
+mark-stroke-tenths = 26
+# Without `hot` and `pressed` fills of its own, a button under the
+# pointer goes this far towards white and a pressed one this far
+# towards black, of 255.
+lit = 64
+dimmed = 38
+grab = 8
+corner = 20
+top-edge = 4
+drag-strip = 96
+
+# The window colour and intensity the colours of `active` and
+# `inactive` were designed for, and the least a title stands out from
+# its bar, in 10ths to one.
+[designed]
+colour = "twilight"
+intensity = 42
+contrast = 45
+
+# The window colours a person chooses by name.
+[colours]
+sky = "#3D85D6"
+twilight = "#1D4E94"
+steel = "#44596B"
+lagoon = "#1F8A8A"
+fern = "#4D8F35"
+duke = "#C8873A"
+orchid = "#B4547A"
+graphite = "#3A3F46"
+
+# The family windowd's words are set in, and the families tried after
+# it for a letter it lacks.
+[fonts]
+family = "Noto Sans"
+fallback = ["Inter"]
+
+# Sizes of letters in 10ths of a pixel, and the weights of the two
+# kinds of words that are heavier than the rest.
+[text]
+title = 150
+menu = 140
+from = 120
+notice-title = 145
+notice-title-weight = 600
+body = 135
+tip = 130
+word = 120
+word-weight = 600
+
+# The frame of the window a person works in.
+[active]
+fill = { top = "#3E5C7E", knee = [41, "#1B3558"], bottom = "#122640" }
+line = "#5F86B3"
+line-width = 1
+line-inset = 0
+outline = "#000000"
+edge = 1
+title = "#FFFFFF"
+title-shadow = "#000000"
+shadow-rows = 6
+shadow = "#00000059"
+mark = "#FFFFFF"
+close-mark = "#FFFFFF"
+buttons = { stops = ["#A9BDD4", "#6C87A6", "#3F5B7D", "#5D7FA6"], ring = "#C3D3E6" }
+close = { stops = ["#EFA996", "#DE7056", "#C42E16", "#E26848"], ring = "#FFD2C3" }
+
+# The frames of the other windows.
+[inactive]
+fill = { top = "#2C4463", bottom = "#17283F" }
+line = "#3F5B7D"
+line-width = 1
+line-inset = 0
+outline = "#000000"
+edge = 1
+title = "#C9D6E6"
+title-shadow = "#000000"
+shadow-rows = 4
+shadow = "#0000004D"
+mark = "#FFFFFF"
+close-mark = "#FFFFFF"
+buttons = { stops = ["#6F8299", "#4B617C", "#33475F", "#44597A"], ring = "#8497AE" }
+close = { stops = ["#6F8299", "#4B617C", "#33475F", "#44597A"], ring = "#8497AE" }
+
+# The frame of an administrator's window in a desktop that is not the
+# administrator's (ADR 0843). It never takes the window colour.
+[elevated]
+content-ring = "#6B4E1B"
+button-line = "#1A1003"
+shield = ["#F2CB78", "#B8944E"]
+shield-edge = "#1A1003"
+word-fill = "#2A1C06"
+word-line = ["#D9A441", "#8F7234"]
+word-colour = ["#FFE2A6", "#E6D7B8"]
+word-radius = 3
+word-room = [7, 2]
+
+[elevated.active]
+fill = { top = "#9A7230", knee = [41, "#5C3F12"], bottom = "#3D2A0C" }
+line = "#D9A441"
+line-width = 1
+line-inset = 0
+outline = "#000000"
+edge = 1
+title = "#FFFFFF"
+title-shadow = "#000000"
+shadow-rows = 6
+shadow = "#00000059"
+mark = "#FFFFFF"
+close-mark = "#FFFFFF"
+buttons = { stops = ["#E6D3A6", "#B8944E", "#80591A", "#A9813A"], ring = "#F4E3BC" }
+close = { stops = ["#EFA996", "#DE7056", "#C42E16", "#E26848"], ring = "#FFD2C3" }
+
+[elevated.inactive]
+fill = { top = "#6B5327", bottom = "#3A2A10" }
+line = "#8F7234"
+line-width = 1
+line-inset = 0
+outline = "#000000"
+edge = 1
+title = "#E6D7B8"
+title-shadow = "#000000"
+shadow-rows = 4
+shadow = "#0000004D"
+mark = "#FFFFFF"
+close-mark = "#FFFFFF"
+buttons = { stops = ["#9C8A63", "#75603A", "#55411C", "#6C5730"], ring = "#B3A27C" }
+close = { stops = ["#9C8A63", "#75603A", "#55411C", "#6C5730"], ring = "#B3A27C" }
+
+# What is laid over [elevated] when the chosen window colour is of a
+# hue near its own, so that the two cannot be taken for one another
+# (ADR 0875).
+[elevated-alternate]
+content-ring = "#4E3A86"
+button-line = "#120A26"
+shield = ["#C4B0F5", "#8F7AD0"]
+shield-edge = "#120A26"
+word-fill = "#1C1236"
+word-line = ["#B79CFF", "#7A68B0"]
+word-colour = ["#E6DBFF", "#D5CCEC"]
+
+[elevated-alternate.active]
+fill = { top = "#7A5AB8", knee = [41, "#46307A"], bottom = "#2E1F54" }
+line = "#B79CFF"
+buttons = { stops = ["#D9CCF2", "#A48FD6", "#6A4FA8", "#927AD0"], ring = "#EBE3FA" }
+
+[elevated-alternate.inactive]
+fill = { top = "#54437F", bottom = "#2A1F4A" }
+line = "#7A68B0"
+title = "#D5CCEC"
+buttons = { stops = ["#8E84B0", "#6A5F92", "#4B4170", "#5F5488"], ring = "#A39AC2" }
+close = { stops = ["#8E84B0", "#6A5F92", "#4B4170", "#5F5488"], ring = "#A39AC2" }
+
+# The window menu, the list of windows and the layouts a window snaps
+# to.
+[panel]
+fill = { top = "#1E3A5B", bottom = "#172E4A" }
+line = "#3A5677"
+rule = "#3A5677"
+menu-width = 330
+list-width = 480
+radius = 5
+padding = 5
+row = 30
+row-radius = 3
+gap = 11
+gap-inset = 4
+indent = 34
+margin = 10
+words = "#E8F0FA"
+words-off = "#8296AE"
+key = "#A2B5CC"
+chosen = "#2B5C97"
+chosen-line = "#6CB2FF"
+chosen-words = "#E8F0FA"
+picture = [72, 48]
+picture-gap = 10
+picture-room = 2
+target = "#2C4A6E"
+
+# A notification, and the notice that a password is asked for.
+[banner]
+margin = 14
+width = 372
+gap = 10
+radius = 5
+padding = [14, 11, 12]
+icon-side = 22
+icon-down = 1
+icon-gap = 12
+line-gap = 2
+body-gap = 3
+body-lines = 3
+shadow-rows = 5
+shadow = "#00000054"
+outline = "#000000"
+fill = { top = "#1E3A5B", bottom = "#172E4A" }
+line = "#3A5677"
+ring = 2
+critical-ring = "#E26848"
+from = "#A2B5CC"
+title = "#FFFFFF"
+body = "#D3DEEA"
+icon = ["#172E4A", "#6CB2FF", "#E8F0FA"]
+warning = ["#E26848", "#2A0B05", "#FFFFFF"]
+ask-fill = { top = "#0F4C5A", bottom = "#0B3944" }
+ask-ring = "#49C5D6"
+ask-from = "#A9DDE5"
+ask-icon = "#BDEBF2"
+key-fill = "#BDEBF2"
+key-words = "#06262C"
+key-radius = 3
+key-room = [5, 1]
+
+# The name of a button, shown when the pointer rests on it.
+[tip]
+fill = { top = "#1E3A5B", bottom = "#172E4A" }
+line = "#3A5677"
+outline = "#000000"
+words = "#E8F0FA"
+radius = 4
+room = [11, 4]
+below = 6
+shadow-rows = 3
+shadow = "#0000004D"
+
+# ---------------------------------------------------------------------
+# Light.
+
+[light]
+edges-turn = true
+lightness = 20
+ground = "#C3CEDB"
+content-ring = "#839EC4"
+content-line = "#273A55"
+button-line = "#5F7391"
+
+[light.active]
+fill = { top = "#DEE6F0", knee = [41, "#AEC0D9"], bottom = "#A0B5D2" }
+line = "#F3F6FA"
+outline = "#273A55"
+title = "#14181D"
+title-shadow = "#FFFFFFB3"
+shadow = "#00000038"
+mark = "#1B2A3D"
+buttons = { stops = ["#F6F8FB", "#E7ECF4", "#D4DDEB", "#E2E8F2"], ring = "#FFFFFF" }
+hot = { stops = ["#F3FAFF", "#DCEFFC", "#C2E4FB", "#ADD9F6"], ring = "#FFFFFF" }
+pressed = { stops = ["#E4F2FB", "#C6E3F5", "#9ACDEB", "#6BB0D8"], ring = "#D8ECF8" }
+close-hot = { stops = ["#FFC9BA", "#F58468", "#E2391A", "#FF8A5E"], ring = "#FFEBE1" }
+close-pressed = { stops = ["#D98C78", "#C2553C", "#A5200B", "#C4502F"], ring = "#E8B3A2" }
+
+[light.inactive]
+fill = { top = "#E0E7F0", bottom = "#CAD5E6" }
+line = "#F5F7FA"
+outline = "#5F7391"
+title = "#4E5966"
+title-shadow = "#00000000"
+shadow = "#00000029"
+mark = "#5A6675"
+close-mark = "#5A6675"
+buttons = { stops = ["#EEF1F6", "#E4E9F0", "#D6DDE8", "#DEE4EE"], ring = "#F8FAFC" }
+close = { stops = ["#EEF1F6", "#E4E9F0", "#D6DDE8", "#DEE4EE"], ring = "#F8FAFC" }
+
+[light.elevated]
+content-ring = "#B8944E"
+button-line = "#8A6A2A"
+shield-edge = "#3D2A0C"
+word-fill = "#FFF6DC"
+word-line = ["#B07A12", "#C9AE6E"]
+word-colour = ["#5A3D05", "#6B5A36"]
+
+[light.elevated.active]
+fill = { top = "#F7E2A8", knee = [41, "#EBC96F"], bottom = "#E0B954" }
+line = "#B07A12"
+outline = "#5A3D05"
+title = "#2A1C06"
+title-shadow = "#FFFFFFB3"
+shadow = "#00000038"
+mark = "#3D2A0C"
+buttons = { stops = ["#FFF7E0", "#F6E3B0", "#E9CD84", "#F1DC9F"], ring = "#FFFDF4" }
+hot = { stops = ["#FFFDF4", "#FFF1CC", "#F8DC96", "#FBE7B4"], ring = "#FFFFFF" }
+pressed = { stops = ["#F3E3B4", "#E6CD88", "#D4B45C", "#DEC57C"], ring = "#F6ECCB" }
+close-hot = { stops = ["#FFC9BA", "#F58468", "#E2391A", "#FF8A5E"], ring = "#FFEBE1" }
+close-pressed = { stops = ["#D98C78", "#C2553C", "#A5200B", "#C4502F"], ring = "#E8B3A2" }
+
+[light.elevated.inactive]
+fill = { top = "#F3E7C6", bottom = "#E6D5A6" }
+line = "#C9AE6E"
+outline = "#957B60"
+title = "#6B5A36"
+title-shadow = "#00000000"
+shadow = "#00000029"
+mark = "#6B5A36"
+close-mark = "#6B5A36"
+buttons = { stops = ["#F6EFD9", "#EFE4C2", "#E4D5A8", "#EBDDB8"], ring = "#FBF7EA" }
+close = { stops = ["#F6EFD9", "#EFE4C2", "#E4D5A8", "#EBDDB8"], ring = "#FBF7EA" }
+
+[light.elevated-alternate]
+content-ring = "#A794DC"
+button-line = "#7D6CA4"
+shield-edge = "#2E1F54"
+word-fill = "#F4EFFE"
+word-line = ["#6A45C0", "#A794DC"]
+word-colour = ["#2E1F54", "#5D5973"]
+
+[light.elevated-alternate.active]
+fill = { top = "#E6DCFA", knee = [41, "#C9B6F0"], bottom = "#BBA4EA" }
+line = "#6A45C0"
+outline = "#2E1F54"
+title = "#1C1236"
+mark = "#2E1F54"
+buttons = { stops = ["#F7F3FE", "#EBE3FA", "#DBCDF5", "#E6DCFA"], ring = "#FFFFFF" }
+hot = { stops = ["#FFFFFF", "#F4EEFD", "#E6DBFA", "#EEE6FC"], ring = "#FFFFFF" }
+pressed = { stops = ["#E6DCFA", "#D5C6F3", "#BFA9EA", "#CDBBF0"], ring = "#EDE6FB" }
+
+[light.elevated-alternate.inactive]
+fill = { top = "#ECE6F8", bottom = "#DDD4F0" }
+line = "#A794DC"
+outline = "#7D6CA4"
+title = "#5D5973"
+mark = "#5D5973"
+close-mark = "#5D5973"
+buttons = { stops = ["#F3F0FA", "#EAE5F5", "#DDD6EE", "#E5DFF3"], ring = "#FAF8FE" }
+close = { stops = ["#F3F0FA", "#EAE5F5", "#DDD6EE", "#E5DFF3"], ring = "#FAF8FE" }
+
+[light.panel]
+fill = { top = "#FFFFFF", bottom = "#F5F8FC" }
+line = "#7F93AE"
+rule = "#C3D1E1"
+words = "#1B1F24"
+words-off = "#66727F"
+key = "#4E5966"
+chosen = "#CEE2F8"
+chosen-line = "#7FA7D9"
+chosen-words = "#1B1F24"
+target = "#E3EBF5"
+
+[light.banner]
+shadow = "#00000029"
+outline = "#5F7391"
+fill = { top = "#FFFFFF", bottom = "#F5F8FC" }
+line = "#C3D1E1"
+critical-ring = "#B0281F"
+from = "#4E5966"
+title = "#1B1F24"
+body = "#2B333C"
+warning = ["#B0281F", "#FFFFFF", "#FFFFFF"]
+ask-fill = { top = "#E4F6F9", bottom = "#D3EEF3" }
+ask-ring = "#0B7285"
+ask-from = "#0B5563"
+ask-icon = "#0B7285"
+key-fill = "#0B7285"
+key-words = "#FFFFFF"
+
+[light.tip]
+fill = { top = "#FFFFFF", bottom = "#F5F8FC" }
+line = "#C3D1E1"
+outline = "#5F7391"
+words = "#1B1F24"
+shadow = "#00000029"
+
+# ---------------------------------------------------------------------
+# High contrast: black and white, with yellow for the window in use
+# and for what the pointer or the keys are on. It takes no window
+# colour.
+
+[high-contrast]
+turns = false
+ground = "#000000"
+content-ring = "#000000"
+content-line = "#FFFFFF"
+button-line = "#FFFFFF"
+
+[high-contrast.active]
+fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }
+line = "#000000"
+outline = "#FFD166"
+edge = 2
+title-shadow = "#00000000"
+shadow-rows = 0
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+hot = { stops = ["#FFD166", "#FFD166", "#FFD166", "#FFD166"], ring = "#FFD166" }
+pressed = { stops = ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"], ring = "#FFFFFF" }
+close-hot = { stops = ["#FF8C8C", "#FF8C8C", "#FF8C8C", "#FF8C8C"], ring = "#FF8C8C" }
+close-pressed = { stops = ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"], ring = "#FFFFFF" }
+hot-mark = "#000000"
+
+[high-contrast.inactive]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#000000"
+outline = "#FFFFFF"
+title = "#FFFFFF"
+title-shadow = "#00000000"
+shadow-rows = 0
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+
+# An administrator's window wears a double ring.
+[high-contrast.elevated]
+content-ring = "#000000"
+button-line = "#FFFFFF"
+shield = ["#FFB86B", "#FFB86B"]
+shield-edge = "#000000"
+word-fill = "#000000"
+word-line = ["#FFB86B", "#FFB86B"]
+word-colour = ["#FFB86B", "#FFB86B"]
+
+[high-contrast.elevated.active]
+fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }
+line = "#FFB86B"
+line-width = 2
+line-inset = 2
+outline = "#FFB86B"
+edge = 2
+title-shadow = "#00000000"
+shadow-rows = 0
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+hot = { stops = ["#FFD166", "#FFD166", "#FFD166", "#FFD166"], ring = "#FFD166" }
+pressed = { stops = ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"], ring = "#FFFFFF" }
+close-hot = { stops = ["#FF8C8C", "#FF8C8C", "#FF8C8C", "#FF8C8C"], ring = "#FF8C8C" }
+close-pressed = { stops = ["#FFFFFF", "#FFFFFF", "#FFFFFF", "#FFFFFF"], ring = "#FFFFFF" }
+hot-mark = "#000000"
+
+[high-contrast.elevated.inactive]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFB86B"
+line-width = 2
+line-inset = 2
+outline = "#FFFFFF"
+title = "#FFFFFF"
+title-shadow = "#00000000"
+shadow-rows = 0
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+
+# In high contrast the orange ring is not near any window colour, for
+# there is none: the alternate is the same.
+[high-contrast.elevated-alternate]
+content-ring = "#000000"
+button-line = "#FFFFFF"
+shield = ["#FFB86B", "#FFB86B"]
+shield-edge = "#000000"
+word-fill = "#000000"
+word-line = ["#FFB86B", "#FFB86B"]
+word-colour = ["#FFB86B", "#FFB86B"]
+
+[high-contrast.elevated-alternate.active]
+fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }
+line = "#FFB86B"
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+
+[high-contrast.elevated-alternate.inactive]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFB86B"
+title = "#FFFFFF"
+buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
+
+[high-contrast.panel]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFFFFF"
+rule = "#FFFFFF"
+words = "#FFFFFF"
+words-off = "#B8B8B8"
+key = "#FFFFFF"
+chosen = "#FFD166"
+chosen-line = "#FFD166"
+chosen-words = "#000000"
+target = "#000000"
+
+[high-contrast.banner]
+shadow-rows = 0
+outline = "#000000"
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFFFFF"
+critical-ring = "#FF8C8C"
+from = "#FFFFFF"
+title = "#FFFFFF"
+body = "#FFFFFF"
+warning = ["#FF8C8C", "#000000", "#000000"]
+ask-fill = { top = "#000000", bottom = "#000000" }
+ask-ring = "#00E5FF"
+ask-from = "#00E5FF"
+ask-icon = "#00E5FF"
+key-fill = "#FFFFFF"
+key-words = "#000000"
+
+[high-contrast.tip]
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFFFFF"
+outline = "#000000"
+words = "#FFFFFF"
+shadow-rows = 0

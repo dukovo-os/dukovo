@@ -708,6 +708,8 @@ name = "window-frame"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-fbcon",
+ "serde",
+ "toml",
 ]
 
 [[package]]

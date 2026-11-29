@@ -181,6 +181,8 @@ pub struct Layout {
     border: i32,
     radius: i32,
     shadow_rows: i32,
+    /// How wide the widest line outside a frame is.
+    edge: i32,
 }
 
 impl Layout {
@@ -243,6 +245,7 @@ impl Layout {
             border: 0,
             radius: 0,
             shadow_rows: 0,
+            edge: 0,
         }
     }
 
@@ -310,6 +313,10 @@ impl Layout {
             border: theme.border,
             radius: theme.radius,
             shadow_rows: theme.active.shadow_rows.max(theme.inactive.shadow_rows),
+            edge: [theme.active, theme.inactive, theme.elevated.active, theme.elevated.inactive]
+                .map(|tone| tone.edge)
+                .into_iter()
+                .fold(1, i32::max),
         }
     }
 
@@ -336,14 +343,20 @@ impl Layout {
             Shape::Maximized => return vec![Rect::new(0, 0, width, bar)],
             Shape::Full => return Vec::new(),
         }
-        // The line outside the box is 1 wide.
+        // The line outside the box is `edge` wide.
+        let edge = self.edge;
         let bottom_from = (height - self.radius).max(bar);
-        let side = self.border + 1;
+        let side = self.border + edge;
         let strips = [
-            Rect::new(-1, -1, width + 2, bar + 1),
-            Rect::new(-1, bar, side, bottom_from - bar),
+            Rect::new(-edge, -edge, width + 2 * edge, bar + edge),
+            Rect::new(-edge, bar, side, bottom_from - bar),
             Rect::new(width - self.border, bar, side, bottom_from - bar),
-            Rect::new(-1, bottom_from, width + 2, height + 1 + self.shadow_rows - bottom_from),
+            Rect::new(
+                -edge,
+                bottom_from,
+                width + 2 * edge,
+                height + edge + self.shadow_rows - bottom_from,
+            ),
         ];
         strips.into_iter().filter(|strip| !strip.is_empty()).collect()
     }
@@ -354,7 +367,13 @@ impl Layout {
         match self.shape {
             Shape::Maximized | Shape::Full => self.frame,
             Shape::Normal => {
-                Rect::new(-1, -1, self.frame.w + 2, self.frame.h + 2 + self.shadow_rows)
+                let edge = self.edge;
+                Rect::new(
+                    -edge,
+                    -edge,
+                    self.frame.w + 2 * edge,
+                    self.frame.h + 2 * edge + self.shadow_rows,
+                )
             }
         }
     }
