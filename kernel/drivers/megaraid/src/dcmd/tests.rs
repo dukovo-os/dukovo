@@ -59,6 +59,7 @@ fn sizes_match_the_c_structs() {
     assert_eq!(CtrlInfo::LEN, 2048);
     assert_eq!(CtrlInfo::MIN_LEN, 0x6a0);
     assert_eq!(LdList::LEN, 1032);
+    assert_eq!(LdList::LEN_256, 4104);
     assert_eq!(LdConfig::LEN, 256);
     assert_eq!(LdInfo::LEN, 384);
     assert_eq!(PdList::LEN, 5768);
@@ -330,6 +331,49 @@ fn ld_list_counts_are_checked() {
     assert_eq!(LdList::parse(&b).unwrap_err(), ParseError::BadCount);
     p32(&mut b, 0, u32::MAX);
     assert_eq!(LdList::parse(&b).unwrap_err(), ParseError::BadCount);
+}
+
+#[test]
+fn the_long_list_holds_targets_past_63() {
+    let mut b = vec![0; LdList::LEN_256];
+    p32(&mut b, 0, 3);
+    for (i, t) in [0, 238, 239].into_iter().enumerate() {
+        p8(&mut b, 8 + i * 16, t);
+        p8(&mut b, 8 + i * 16 + 4, 3);
+    }
+    let l = LdList::parse(&b).unwrap();
+    let targets: Vec<u8> = l.iter().map(|e| e.target_id).collect();
+    assert_eq!(targets, [0, 238, 239]);
+    // It has room for 256 drives and no more.
+    p32(&mut b, 0, 256);
+    assert_eq!(LdList::parse(&b).unwrap().len(), 256);
+    p32(&mut b, 0, 257);
+    assert_eq!(LdList::parse(&b).unwrap_err(), ParseError::BadCount);
+}
+
+#[test]
+fn a_firmware_of_256_drives_is_asked_for_the_long_list() {
+    // The H730 of `ctrl_info` keeps 64 drives.
+    let b = ctrl_info();
+    let c = CtrlInfo::parse(&b).unwrap();
+    assert!(!c.supports_256_lds());
+    assert_eq!(LdList::request(&c), ([0; 12], LdList::LEN));
+    // Bit 5 of the third word of adapter operations says it keeps 256.
+    let mut said = ctrl_info();
+    p32(&mut said, 0x7e8, 1 << 5);
+    let c = CtrlInfo::parse(&said).unwrap();
+    assert!(c.supports_256_lds());
+    assert_eq!(LdList::request(&c), ([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], LdList::LEN_256));
+    // The word's other bits do not, nor does the bit in an answer too
+    // short to hold the word.
+    p32(&mut said, 0x7e8, !(1 << 5));
+    assert!(!CtrlInfo::parse(&said).unwrap().supports_256_lds());
+    p32(&mut said, 0x7e8, 1 << 5);
+    assert!(!CtrlInfo::parse(&said[..0x7e8 + 3]).unwrap().supports_256_lds());
+    // More than 64 drives allowed says it too, in the shortest answer.
+    let mut many = ctrl_info();
+    p8(&mut many, 1343, 65);
+    assert!(CtrlInfo::parse(&many[..CtrlInfo::MIN_LEN]).unwrap().supports_256_lds());
 }
 
 // --- logical drive info ----------------------------------------------

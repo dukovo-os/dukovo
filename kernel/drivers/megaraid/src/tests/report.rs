@@ -8,7 +8,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::Target;
-use crate::dcmd::{event, locale, opcode};
+use crate::dcmd::{CtrlInfo, LdList, PdInfo, PdList, event, locale, opcode};
 use crate::report::{Failed, Files, Place, SCRATCH, Summary, gather, write_event};
 
 fn p8(b: &mut [u8], off: usize, v: u8) {
@@ -35,7 +35,8 @@ fn ptext(b: &mut [u8], off: usize, len: usize, s: &[u8]) {
 
 // --- answers ----------------------------------------------------------
 
-/// What an H740P says of itself: a battery, 8 GiB of cache, 56 degrees.
+/// What an H740P says of itself: a battery, 8 GiB of cache, 56 degrees,
+/// room for 256 volumes.
 fn ctrl_info(bbu: bool) -> Vec<u8> {
     let mut b = vec![0; 0x800];
     p32(&mut b, 180, 2);
@@ -51,6 +52,7 @@ fn ctrl_info(bbu: bool) -> Vec<u8> {
     ptext(&mut b, 1600, 96, b"51.13.0-3485");
     p16(&mut b, 0x7a2, 8192);
     p8(&mut b, 0x7c9, 56);
+    p32(&mut b, 0x7e8, 1 << 5);
     b
 }
 
@@ -243,6 +245,8 @@ fn bbu_status(kind: u8, flags: u32) -> Vec<u8> {
 struct Fw {
     answers: Vec<(u32, Option<[u8; 12]>, Vec<u8>)>,
     asked: Vec<u32>,
+    /// The room each command was given for its answer, by opcode.
+    room: Vec<(u32, usize)>,
     /// The disks the host has, as passed through.
     host: Vec<u16>,
 }
@@ -287,6 +291,7 @@ impl Fw {
     /// Runs the commands: the answer is copied as far as the room goes.
     fn run(&mut self, op: u32, mailbox: &[u8; 12], buf: &mut [u8]) -> Result<usize, Failed> {
         self.asked.push(op);
+        self.room.push((op, buf.len()));
         let (_, _, answer) = self
             .answers
             .iter()
@@ -315,15 +320,17 @@ const PLACE: Place<'static> = Place {
     commands: 256,
 };
 
-/// The names the host gives: `sd` and a letter by ID, volumes first, of
-/// every volume and of the disks it has (`host`).
+/// The names the host gives: `sd` and a letter by ID, volumes from `a` and
+/// disks from `k`, of every volume and of the disks it has (`host`); a
+/// volume whose target is 10 or more, `sd` and the target.
 fn os_name(
     host: &[u16],
     target: Target,
     out: &mut dyn core::fmt::Write,
 ) -> Result<bool, core::fmt::Error> {
     match target {
-        Target::Volume(t) => write!(out, "sd{}", char::from(b'a' + t as u8))?,
+        Target::Volume(t) if t < 10 => write!(out, "sd{}", char::from(b'a' + t as u8))?,
+        Target::Volume(t) => write!(out, "sd{t}")?,
         Target::Disk(id) if host.contains(&id) => {
             write!(out, "sd{}", char::from(b'k' + id as u8))?;
         }
@@ -410,6 +417,46 @@ fn raid1_of_two_sas_disks_with_a_battery() {
         "type battery\nstate optimal\ncharge 100\ntemperature 28\nvoltage 9450\ncurrent -120\n\
          learn none\nwrite-through no\nflags -\n"
     );
+}
+
+#[test]
+fn volumes_past_target_63_where_the_firmware_keeps_256() {
+    // An H740P in enhanced HBA mode: a disk of its own as volume 0 and two
+    // RAID 1 volumes at targets 238 and 239, which it leaves out of the
+    // short list.
+    let mut fw = Fw::default();
+    fw.any(opcode::CTRL_GET_INFO, ctrl_info(false));
+    fw.with(opcode::LD_GET_LIST, [0; 12], ld_list(&[(0, 3, 468_000_000)]));
+    let long = ld_list(&[(239, 3, 1_171_000_000), (238, 3, 780_000_000), (0, 3, 468_000_000)]);
+    fw.with(opcode::LD_GET_LIST, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], long);
+    fw.any(opcode::PD_LIST_QUERY, pd_list(&[]));
+    for target in [0, 238, 239] {
+        fw.volume(&Ld { target, ..Ld::default() });
+    }
+    let (result, out) = run(&mut fw);
+    assert!(result.is_ok());
+    let targets: Vec<&str> = out.volumes.lines().map(|l| l.split('\t').next().unwrap()).collect();
+    assert_eq!(targets, ["target=0", "target=238", "target=239"]);
+    assert!(out.volumes.contains("\tos=sd238\t"));
+    assert!(out.controller.contains("\nvolumes 3\n"));
+    assert!(fw.room.contains(&(opcode::LD_GET_LIST, LdList::LEN_256)));
+}
+
+#[test]
+fn a_firmware_of_64_volumes_is_asked_for_the_short_list_at_its_size() {
+    // As QEMU's models are, which refuse a longer buffer. The firmware
+    // answers only the short form's mailbox.
+    let mut ctrl = ctrl_info(false);
+    ctrl[0x7e8..0x7ec].fill(0);
+    let mut fw = Fw::default();
+    fw.any(opcode::CTRL_GET_INFO, ctrl);
+    fw.with(opcode::LD_GET_LIST, [0; 12], ld_list(&[(0, 3, 100)]));
+    fw.any(opcode::PD_LIST_QUERY, pd_list(&[]));
+    fw.volume(&Ld::default());
+    let (result, out) = run(&mut fw);
+    assert!(result.is_ok());
+    assert_eq!(out.volumes.lines().count(), 1);
+    assert!(fw.room.contains(&(opcode::LD_GET_LIST, LdList::LEN)));
 }
 
 #[test]
@@ -596,7 +643,8 @@ fn the_configuration_refused() {
     assert!(first.contains("\tvolume=-\tspare=-\tos=-\t"));
     // Nor a scratch that cannot hold it makes the rest fail.
     let mut fw = r740();
-    let (result, out) = run_with(&mut fw, 0x800 + 1032 + 5768 + 512 + 100);
+    let (result, out) =
+        run_with(&mut fw, CtrlInfo::LEN + LdList::LEN_256 + PdList::LEN + PdInfo::LEN + 100);
     assert_eq!(result.map(|s| s.disks), Ok(2));
     assert!(out.volumes.contains("\tdisks=-\t"));
 }

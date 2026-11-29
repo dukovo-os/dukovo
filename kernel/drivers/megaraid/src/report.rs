@@ -611,7 +611,7 @@ pub fn gather(
     files: &mut Files<'_>,
 ) -> Result<Summary, Failed> {
     let (ctrl_buf, rest) = split(scratch, CtrlInfo::LEN)?;
-    let (ld_buf, rest) = split(rest, LdList::LEN)?;
+    let (ld_buf, rest) = split(rest, LdList::LEN_256)?;
     let (pd_buf, rest) = split(rest, PdList::LEN)?;
     // A part for the details of one volume, one disk or the battery, which
     // each answer in turn, a disk's being the longest; the configuration
@@ -622,8 +622,10 @@ pub fn gather(
     // The commands the files cannot do without.
     let ctrl = CtrlInfo::parse(ask(fetch, opcode::CTRL_GET_INFO, &NO_MBOX, ctrl_buf)?)
         .map_err(|_| Failed)?;
+    let (ld_mailbox, ld_len) = LdList::request(&ctrl);
+    let ld_buf = ld_buf.get_mut(..ld_len).ok_or(Failed)?;
     let lds =
-        LdList::parse(ask(fetch, opcode::LD_GET_LIST, &NO_MBOX, ld_buf)?).map_err(|_| Failed)?;
+        LdList::parse(ask(fetch, opcode::LD_GET_LIST, &ld_mailbox, ld_buf)?).map_err(|_| Failed)?;
     let query = mbox::pd_list_query_all();
     let pds =
         PdList::parse(ask(fetch, opcode::PD_LIST_QUERY, &query, pd_buf)?).map_err(|_| Failed)?;

@@ -1039,17 +1039,22 @@ fn scan(
     let mut facts = Facts { model: TextBuf::new(), package: TextBuf::new(), volumes: 0, disks: 0 };
     let len = scan_dcmd(raid, memory, opcode::CTRL_GET_INFO, &[0; 12], CtrlInfo::LEN)?;
     memory.read(0, &mut scratch[..len]);
+    // A controller whose facts do not parse is asked for the short list of
+    // volumes, which every firmware answers.
+    let mut ld_request = ([0; 12], LdList::LEN);
     if let Ok(info) = CtrlInfo::parse(&scratch[..len]) {
         let _ = write!(facts.model, "{}", info.product_name());
         let _ = write!(facts.package, "{}", info.package_version());
+        ld_request = LdList::request(&info);
     }
     // The volumes, then the disks passed through, each asked what it is
     // through the controller's memory.
-    let lists = &mut scratch[..PdList::LEN.max(LdList::LEN)];
+    let lists = &mut scratch[..PdList::LEN.max(LdList::LEN_256)];
     let page = memory;
     let mut targets: Vec<Target, Kmalloc> = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
     targets.try_reserve_exact(MAX_DISKS * 2).map_err(|_| "out of memory")?;
-    let len = scan_dcmd(raid, memory, opcode::LD_GET_LIST, &[0; 12], LdList::LEN)?;
+    let (ld_mailbox, ld_len) = ld_request;
+    let len = scan_dcmd(raid, memory, opcode::LD_GET_LIST, &ld_mailbox, ld_len)?;
     memory.read(0, &mut lists[..len]);
     let volumes = LdList::parse(&lists[..len]).map_err(|_| "its list of volumes is not valid")?;
     for volume in volumes.iter() {
