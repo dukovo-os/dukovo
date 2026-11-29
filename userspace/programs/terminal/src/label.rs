@@ -40,7 +40,8 @@ fn unescaped(value: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len());
     let mut rest = value;
     while let Some((&byte, after)) = rest.split_first() {
-        let octal = after.get(..3).filter(|digits| digits.iter().all(|d| (b'0'..=b'7').contains(d)));
+        let octal =
+            after.get(..3).filter(|digits| digits.iter().all(|d| (b'0'..=b'7').contains(d)));
         match octal {
             Some(digits) if byte == b'\\' => {
                 let number = digits.iter().fold(0u32, |number, d| number * 8 + u32::from(d - b'0'));

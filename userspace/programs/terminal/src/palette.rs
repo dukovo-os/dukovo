@@ -68,9 +68,7 @@ pub fn indexed(index: u8) -> Colour {
 /// program changed it: the 256 colours, then the names beyond them
 /// (`alacritty_terminal::term::color`).
 pub fn by_number(number: usize) -> Colour {
-    const TEXT_AT: usize = NamedColor::Foreground as usize;
     const GROUND_AT: usize = NamedColor::Background as usize;
-    const CURSOR_AT: usize = NamedColor::Cursor as usize;
     const DIM_FROM: usize = NamedColor::DimBlack as usize;
     const DIM_TO: usize = NamedColor::DimWhite as usize;
     const DIM_TEXT_AT: usize = NamedColor::DimForeground as usize;
@@ -83,7 +81,7 @@ pub fn by_number(number: usize) -> Colour {
         DIM_TEXT_AT => dim(TEXT),
         // The text, the bright text, the cursor, and a number past the
         // table's end, which no program can name.
-        TEXT_AT | CURSOR_AT | _ => TEXT,
+        _ => TEXT,
     }
 }
 
@@ -92,9 +90,7 @@ pub fn of(colour: Color, changed: &Colors) -> Colour {
     match colour {
         Color::Spec(spec) => rgb(spec),
         Color::Named(name) => changed[name].map_or_else(|| by_number(name as usize), rgb),
-        Color::Indexed(index) => {
-            changed[usize::from(index)].map_or_else(|| indexed(index), rgb)
-        }
+        Color::Indexed(index) => changed[usize::from(index)].map_or_else(|| indexed(index), rgb),
     }
 }
 

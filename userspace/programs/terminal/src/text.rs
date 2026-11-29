@@ -27,8 +27,8 @@ use std::rc::Rc;
 use std::{fs, io};
 
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping,
-    Style, SwashCache, SwashContent, Weight, fontdb,
+    Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, Style,
+    SwashCache, SwashContent, Weight, fontdb,
 };
 use window_frame::{Canvas, Colour, Rect};
 
@@ -58,6 +58,17 @@ pub struct Face {
     pub italic: bool,
 }
 
+/// What a cell's character is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink {
+    /// The face.
+    pub face: Face,
+    /// How high the text is, in pixels.
+    pub size: f32,
+    /// The colour.
+    pub colour: Colour,
+}
+
 /// The cell of a size of text, in pixels of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -74,19 +85,10 @@ pub trait Letters {
     /// The cell of text `size` pixels high.
     fn cell(&mut self, size: f32) -> Cell;
 
-    /// Draws `text`, a cell's character and what combines with it, in
-    /// `colour` into the cell whose top left corner is `at` and which is
-    /// `span` pixels wide (two cells, for a wide character).
-    fn letter(
-        &mut self,
-        canvas: &mut Canvas<'_>,
-        at: (i32, i32),
-        span: i32,
-        text: &str,
-        face: Face,
-        size: f32,
-        colour: Colour,
-    );
+    /// Draws `text`, a cell's character and what combines with it,
+    /// with `ink` into the cell whose top left corner is `at` and which
+    /// is `span` pixels wide (two cells, for a wide character).
+    fn letter(&mut self, canvas: &mut Canvas<'_>, at: (i32, i32), span: i32, text: &str, ink: Ink);
 
     /// How wide `text` is as a name, `size` pixels high.
     fn name_width(&mut self, text: &str, size: f32) -> i32;
@@ -274,7 +276,13 @@ impl Fonts {
 
     /// Draws `glyphs` in `colour`, the left end of their text at `pen`
     /// on the line its letters stand on.
-    fn draw(&mut self, canvas: &mut Canvas<'_>, pen: (i32, i32), glyphs: &[Placed], colour: Colour) {
+    fn draw(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        pen: (i32, i32),
+        glyphs: &[Placed],
+        colour: Colour,
+    ) {
         for placed in glyphs {
             let Some(image) = self.drawn.get_image(&mut self.system, placed.key) else {
                 continue;
@@ -305,23 +313,14 @@ impl Letters for Fonts {
         }
     }
 
-    fn letter(
-        &mut self,
-        canvas: &mut Canvas<'_>,
-        at: (i32, i32),
-        span: i32,
-        text: &str,
-        face: Face,
-        size: f32,
-        colour: Colour,
-    ) {
-        let baseline = self.cell(size).baseline;
-        let shaped = self.shaped(text, face, size, false);
+    fn letter(&mut self, canvas: &mut Canvas<'_>, at: (i32, i32), span: i32, text: &str, ink: Ink) {
+        let baseline = self.cell(ink.size).baseline;
+        let shaped = self.shaped(text, ink.face, ink.size, false);
         // The typeface's own letters are a cell wide to within a pixel
         // and start at the cell's edge; another font's stand in the
         // middle of theirs.
         let aside = ((span as f32 - shaped.width) / 2.0).round() as i32;
-        self.draw(canvas, (at.0 + aside, at.1 + baseline), &shaped.glyphs, colour);
+        self.draw(canvas, (at.0 + aside, at.1 + baseline), &shaped.glyphs, ink.colour);
     }
 
     fn name_width(&mut self, text: &str, size: f32) -> i32 {
@@ -360,6 +359,57 @@ impl Letters for Fonts {
     }
 }
 
+/// Letters for the painter's tests, which have no font.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Letters that are plain shapes: a letter is a block in the middle
+    /// of its cell, and a name a bar a pixel high just above the line
+    /// its letters would stand on, as long as the name's letters are
+    /// wide or as its room.
+    pub(crate) struct Blocks;
+
+    impl Letters for Blocks {
+        fn cell(&mut self, size: f32) -> Cell {
+            Cell {
+                width: (size * 4.0 / 7.0).round() as i32,
+                height: (size * ROW).round() as i32,
+                baseline: (size * 1.1).round() as i32,
+            }
+        }
+
+        fn letter(
+            &mut self,
+            canvas: &mut Canvas<'_>,
+            at: (i32, i32),
+            span: i32,
+            _text: &str,
+            ink: Ink,
+        ) {
+            let high = self.cell(ink.size).height;
+            canvas.fill(Rect::new(at.0 + 2, at.1 + 4, span - 4, high - 8), ink.colour);
+        }
+
+        fn name_width(&mut self, text: &str, size: f32) -> i32 {
+            text.chars().count() as i32 * self.cell(size).width
+        }
+
+        fn name(
+            &mut self,
+            canvas: &mut Canvas<'_>,
+            at: (i32, i32),
+            room: i32,
+            text: &str,
+            size: f32,
+            colour: Colour,
+        ) {
+            let wide = self.name_width(text, size).min(room);
+            canvas.fill(Rect::new(at.0, at.1 - 1, wide, 1), colour);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,10 +438,8 @@ mod tests {
     /// size the terminal starts with is the one the design names.
     #[test]
     fn the_cell_at_fourteen_pixels_is_eight_by_twenty_one() {
-        let built = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../out/sysroot/system/resources/fonts"
-        );
+        let built =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../out/sysroot/system/resources/fonts");
         let Ok(mut fonts) = Fonts::load(Path::new(built)) else {
             return;
         };

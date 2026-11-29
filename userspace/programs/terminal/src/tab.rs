@@ -55,7 +55,7 @@ pub struct Size {
 
 impl Size {
     /// The size as a terminal has it (`TIOCSWINSZ`).
-    fn of_terminal(self) -> WindowSize {
+    pub fn of_terminal(self) -> WindowSize {
         WindowSize {
             rows: self.lines,
             cols: self.columns,
@@ -86,7 +86,14 @@ pub struct Heard(Rc<RefCell<Vec<Event>>>);
 
 impl EventListener for Heard {
     fn send_event(&self, event: Event) {
-        self.0.borrow_mut().push(event);
+        // What the tab does nothing about is not kept: the screen says
+        // some of it each time its view moves, and a tab acts on what
+        // was said only when its program writes.
+        let unused =
+            matches!(event, Event::MouseCursorDirty | Event::CursorBlinkingChange | Event::Wakeup);
+        if !unused {
+            self.0.borrow_mut().push(event);
+        }
     }
 }
 
@@ -417,10 +424,15 @@ pub(crate) mod tests {
     /// A tab on one end of a socket pair, which stands in for the
     /// pseudo-terminal, and the program's end.
     pub(crate) fn tab(columns: u16, lines: u16) -> (Tab, UnixStream) {
+        tab_of(0, columns, lines)
+    }
+
+    /// As [`tab`], for a program that is the process `child`.
+    pub(crate) fn tab_of(child: Pid, columns: u16, lines: u16) -> (Tab, UnixStream) {
         let (master, program) = UnixStream::pair().unwrap();
         master.set_nonblocking(true).unwrap();
         let size = Size { columns, lines, cell: (8, 21) };
-        (Tab::of(master.into(), 0, "nukesh".into(), size), program)
+        (Tab::of(master.into(), child, "nukesh".into(), size), program)
     }
 
     /// The text of line `line` of the screen, without the blanks at

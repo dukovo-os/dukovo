@@ -61,7 +61,8 @@ pub struct Started {
 /// sign-in sets from the account, or the account's own entry.
 fn shell() -> PathBuf {
     let named = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).map(PathBuf::from);
-    let account = || sysapi::users::user_by_id(process::uid()).ok().flatten().map(|user| user.shell);
+    let account =
+        || sysapi::users::user_by_id(process::uid()).ok().flatten().map(|user| user.shell);
     named
         .or_else(account)
         .filter(|shell| !shell.as_os_str().is_empty())

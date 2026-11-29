@@ -5,10 +5,10 @@
 //! and a program speak them.
 //!
 //! A protocol is written in XML, in `protocols/`, which is what a
-//! toolkit's own tools read. The window server and the test program
-//! speak it from the tables here: every interface's requests and
-//! events with their arguments, written out by hand and held to the
-//! XML by this crate's tests. The Wayland crates' tool that writes
+//! toolkit's own tools read. The window server and the desktop's own
+//! programs speak it from the tables here ([`client`] is a program's
+//! side): every interface's requests and events with their arguments,
+//! written out by hand and held to the XML by this crate's tests. The Wayland crates' tool that writes
 //! such tables from the XML writes `unsafe` code with them, for the C
 //! library neither side uses, and the desktop's programs have none
 //! (docs/coding-standard.md, ADR 0720).
@@ -19,6 +19,7 @@
 
 use wayland_backend::protocol::Interface;
 
+pub mod client;
 pub mod session;
 pub mod title_bar;
 #[cfg(test)]

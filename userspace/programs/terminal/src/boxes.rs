@@ -193,7 +193,14 @@ fn doubles(canvas: &mut Canvas<'_>, cell: Rect, arms: [Arm; 4], colour: Colour) 
 
 /// Draws a dashed line: `dashes` dashes along the cell, level or
 /// upright, `thick` pixels thick, each followed by a gap.
-fn dashed(canvas: &mut Canvas<'_>, cell: Rect, dashes: i32, upright: bool, thick: i32, colour: Colour) {
+fn dashed(
+    canvas: &mut Canvas<'_>,
+    cell: Rect,
+    dashes: i32,
+    upright: bool,
+    thick: i32,
+    colour: Colour,
+) {
     let length = if upright { cell.h } else { cell.w };
     let gap = (length / (dashes * 3)).max(1);
     for dash in 0..dashes {
@@ -386,9 +393,7 @@ mod tests {
         for number in 0x2500..=0x259f {
             let rows = drawn(char::from_u32(number).unwrap());
             let outside = rows.iter().enumerate().any(|(y, row)| {
-                row.char_indices().any(|(x, c)| {
-                    c == '#' && !CELL.contains(x as i32, y as i32)
-                })
+                row.char_indices().any(|(x, c)| c == '#' && !CELL.contains(x as i32, y as i32))
             });
             assert!(!outside, "U+{number:04X} leaves its cell: {rows:#?}");
         }
