@@ -202,6 +202,7 @@ where
         }
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.settle_bars();
+        self.shell.windows.still = settings.look.still;
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
             self.arrange()?;
@@ -775,8 +776,8 @@ where
         self.settle();
     }
 
-    /// When the next frame is to be drawn, the pointer has rested long
-    /// enough on a button for what that shows, the windows have stayed
+    /// When the next frame is to be drawn, of a button's fade too, the
+    /// pointer has rested long enough on a button for what that shows, the windows have stayed
     /// long enough for their places to be written, the windows that
     /// were open under the window server before are awaited no more, or
     /// a notification's time is over, on the monotonic clock, if any is
@@ -809,6 +810,10 @@ where
         if self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
+        // A fade is stepped by the frames that are drawn: while one
+        // goes on each screen is due its next frame, and once it is
+        // over nothing is due for it (a desktop at rest draws nothing).
+        let fades = self.shell.windows.fade(now_ns);
         let dress = self.shell.windows.dress().clone();
         if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
@@ -835,7 +840,11 @@ where
             preview: self.manager.preview(),
             banners: &self.banners,
         };
-        match self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns) {
+        let drawn = self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns);
+        if fades {
+            self.screens.stale();
+        }
+        match drawn {
             Err(Failed::Renderer(_)) if self.spoiled < SPOILED_MOST => {
                 self.spoiled += 1;
                 self.settle();

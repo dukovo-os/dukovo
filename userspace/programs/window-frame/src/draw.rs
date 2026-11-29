@@ -18,11 +18,64 @@
 //! An elevated window's frame is the same shapes in the colours that
 //! mark it ([`crate::theme::Elevated`]), with a shield in the icon's
 //! place and the word that says what it is before the title.
+//!
+//! A button's fill under the pointer does not come at once: it fades
+//! in, and out again, over [`FADE_NS`]. [`Lit`] is how far each button
+//! has come, and windowd steps it with the screen's frames.
 
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
 use crate::letters::{Letters, middle, words};
 use crate::theme::{Glass, Theme, Tone};
+
+/// How long a button's fill takes to become the one under the pointer,
+/// and to go back, in nanoseconds.
+pub const FADE_NS: u64 = 96_000_000;
+
+/// How far each button's fill has come to the one it has under the
+/// pointer, of [`Lit::FULL`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lit([u8; Button::ALL.len()]);
+
+impl Lit {
+    /// All the way.
+    pub const FULL: u8 = u8::MAX;
+
+    /// No button is lit.
+    pub const NONE: Lit = Lit([0; Button::ALL.len()]);
+
+    /// The button the pointer is on lit in full, and no other.
+    pub const fn on(button: Option<Button>) -> Lit {
+        let mut lit = Lit::NONE;
+        if let Some(button) = button {
+            lit.0[button as usize] = Lit::FULL;
+        }
+        lit
+    }
+
+    /// How far `button` has come.
+    pub const fn of(self, button: Button) -> u8 {
+        self.0[button as usize]
+    }
+
+    /// Where a fade from this to `to` is `passed_ns` after it began:
+    /// each button as far towards `to` as the time allows, and `to`
+    /// itself once [`FADE_NS`] have passed.
+    #[must_use]
+    pub fn towards(self, to: Lit, passed_ns: u64) -> Lit {
+        let most = passed_ns.min(FADE_NS) * u64::from(Lit::FULL) / FADE_NS;
+        let most = most as u8;
+        let mut lit = self;
+        for (level, to) in lit.0.iter_mut().zip(to.0) {
+            *level = if *level < to {
+                level.saturating_add(most).min(to)
+            } else {
+                level.saturating_sub(most).max(to)
+            };
+        }
+        lit
+    }
+}
 
 /// What a frame shows beside its sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +86,9 @@ pub struct Look<'a> {
     pub active: bool,
     /// Whether the window is an elevated program's.
     pub elevated: bool,
-    /// The button the pointer is on.
-    pub hot: Option<Button>,
+    /// How far each button is lit: the one the pointer is on in full,
+    /// once its fade is over.
+    pub lit: Lit,
     /// The button that is pressed.
     pub pressed: Option<Button>,
 }
@@ -207,19 +261,26 @@ fn button(
         Button::Close => (front.close_hot, front.close_pressed),
         _ => (front.hot, front.pressed),
     };
-    let touched = look.pressed == Some(button) || look.hot == Some(button);
-    let glass: Glass = if look.pressed == Some(button) {
-        pressed.unwrap_or_else(|| glass_of(front).towards(Colour::BLACK, theme.dimmed))
-    } else if look.hot == Some(button) {
-        hot.unwrap_or_else(|| glass_of(front).towards(Colour::WHITE, theme.lit))
-    } else {
-        glass_of(theme.tone(look.active, look.elevated))
+    let own = theme.tone(look.active, look.elevated);
+    let mark_of = |tone: &Tone| match button {
+        Button::Close => tone.close_mark,
+        _ => tone.mark,
     };
-    let tone = if touched { front } else { theme.tone(look.active, look.elevated) };
-    let colour = match (button, front.hot_mark.filter(|_| touched)) {
-        (_, Some(mark)) => mark,
-        (Button::Close, None) => tone.close_mark,
-        (_, None) => tone.mark,
+    let touched = front.hot_mark.unwrap_or_else(|| mark_of(front));
+    // A press shows at once; the fill under the pointer comes and goes
+    // by the share the look gives.
+    let (glass, colour): (Glass, Colour) = if look.pressed == Some(button) {
+        let dimmed = || glass_of(front).towards(Colour::BLACK, theme.dimmed);
+        (pressed.unwrap_or_else(dimmed), touched)
+    } else {
+        match look.lit.of(button) {
+            0 => (glass_of(own), mark_of(own)),
+            share => {
+                let lit = || glass_of(front).towards(Colour::WHITE, theme.lit);
+                let hot = hot.unwrap_or_else(lit);
+                (glass_of(own).mixed(&hot, share), mark_of(own).towards(touched, share))
+            }
+        }
     };
 
     canvas.round(around, radii, |_| theme.button_line_of(look.elevated));
@@ -350,7 +411,7 @@ pub(crate) mod tests {
     }
 
     const PLAIN: Look<'static> =
-        Look { title: "Terminal", active: true, elevated: false, hot: None, pressed: None };
+        Look { title: "Terminal", active: true, elevated: false, lit: Lit::NONE, pressed: None };
 
     const ELEVATED: Look<'static> = Look { elevated: true, ..PLAIN };
 
@@ -517,9 +578,9 @@ pub(crate) mod tests {
         let layout = normal();
         let bounds = layout.bounds();
         let plain = drawn(&layout, &PLAIN, bounds);
-        let hot = drawn(&layout, &Look { hot: Some(Button::Maximize), ..PLAIN }, bounds);
-        let pressed =
-            Look { hot: Some(Button::Maximize), pressed: Some(Button::Maximize), ..PLAIN };
+        let on = Lit::on(Some(Button::Maximize));
+        let hot = drawn(&layout, &Look { lit: on, ..PLAIN }, bounds);
+        let pressed = Look { lit: on, pressed: Some(Button::Maximize), ..PLAIN };
         let pressed = drawn(&layout, &pressed, bounds);
         let maximize = layout.button(Button::Maximize);
         let probe = (maximize.x + 3, 4);
@@ -534,9 +595,37 @@ pub(crate) mod tests {
         let inactive = Look { active: false, ..PLAIN };
         let grey = at(&drawn(&layout, &inactive, bounds), bounds, close.x + 5, 4);
         assert!(grey[2] > grey[0]);
-        let hot = Look { hot: Some(Button::Close), ..inactive };
+        let hot = Look { lit: Lit::on(Some(Button::Close)), ..inactive };
         let red = at(&drawn(&layout, &hot, bounds), bounds, close.x + 5, 4);
         assert!(red[0] > red[2]);
+    }
+
+    #[test]
+    fn a_fill_under_the_pointer_fades_in_and_out_over_ninety_six_milliseconds() {
+        let (none, close) = (Lit::NONE, Lit::on(Some(Button::Close)));
+        assert_eq!(none.towards(close, 0), none);
+        assert_eq!(none.towards(close, FADE_NS / 2).of(Button::Close), 127);
+        assert_eq!(none.towards(close, FADE_NS), close);
+        assert_eq!(none.towards(close, u64::MAX), close);
+        // One button goes out as another comes in.
+        let maximize = Lit::on(Some(Button::Maximize));
+        let between = close.towards(maximize, FADE_NS / 4);
+        assert_eq!((between.of(Button::Close), between.of(Button::Maximize)), (192, 63));
+        assert_eq!(between.of(Button::Minimize), 0);
+        // A fade that turns round goes on from where it is.
+        assert_eq!(between.towards(close, FADE_NS / 4), close);
+
+        // Half way, a button is between its own fill and the lit one;
+        // at the end it is the lit one, to the byte.
+        let layout = normal();
+        let bounds = layout.bounds();
+        let button = layout.button(Button::Maximize);
+        let red = |lit: Lit| {
+            let pixels = drawn(&layout, &Look { lit, ..PLAIN }, bounds);
+            at(&pixels, bounds, button.x + 3, 4)[0]
+        };
+        let half = none.towards(maximize, FADE_NS / 2);
+        assert!(red(none) < red(half) && red(half) < red(maximize));
     }
 
     #[test]
@@ -672,7 +761,7 @@ pub(crate) mod tests {
         let close = layout.button(Button::Close);
         let front = drawn(&layout, &ELEVATED, bounds);
         assert_eq!(at(&front, bounds, close.x + 5, 20), rgb(0xff_d2c3));
-        let behind = Look { active: false, hot: Some(Button::Close), ..ELEVATED };
+        let behind = Look { active: false, lit: Lit::on(Some(Button::Close)), ..ELEVATED };
         let [red, _, blue, _] = at(&drawn(&layout, &behind, bounds), bounds, close.x + 5, 4);
         assert!(red > blue + 60);
     }

@@ -35,7 +35,7 @@ use display_pattern::said::{self, BannerSaid, FrameButton, Rect, Said};
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::letters::{Fixed, Fonts, Letters};
 use window_frame::theme::Source;
-use window_frame::{Bar, Button, Canvas, Layout, Look, Shape, Theme};
+use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Shape, Theme};
 
 use super::{Case, QEMU_EXIT_RESET, Qmp, Vm, boot_report, screen_shows, viewer};
 use crate::qemu;
@@ -401,7 +401,8 @@ impl Watch {
                     FrameButton::Maximize => Button::Maximize,
                     FrameButton::Close => Button::Close,
                 });
-                let look = Look { title, active: *active, elevated: *elevated, hot, pressed: None };
+                let lit = Lit::on(hot);
+                let look = Look { title, active: *active, elevated: *elevated, lit, pressed: None };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));
             }

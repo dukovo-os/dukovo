@@ -95,6 +95,17 @@ impl Glass {
             ring: self.ring.towards(colour, share),
         }
     }
+
+    /// The glass `share` of 255 of the way to `other`: a button whose
+    /// fill is on its way to another.
+    #[must_use]
+    pub fn mixed(&self, other: &Glass, share: u8) -> Glass {
+        let mut stops = self.stops;
+        for (stop, to) in stops.iter_mut().zip(other.stops) {
+            *stop = stop.towards(to, share);
+        }
+        Glass { stops, ring: self.ring.towards(other.ring, share) }
+    }
 }
 
 /// What differs between the frame of the window the person works in and

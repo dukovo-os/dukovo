@@ -47,7 +47,10 @@ use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states}
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
-use window_frame::{Bar, Button, Canvas, Edge, Layout, Look, Margins, Part, Rect, Shape, Theme};
+use window_frame::draw::FADE_NS;
+use window_frame::{
+    Bar, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme,
+};
 
 use desks::{Desks, Row};
 use resize::Resize;
@@ -252,8 +255,24 @@ struct Shown {
     layout: Layout,
     title: String,
     active: bool,
-    hot: Option<Button>,
+    lit: Lit,
     pressed: Option<Button>,
+}
+
+/// How far along a fade's first frame shows it, in nanoseconds: the
+/// pointer came to the button before the frame, and a first frame with
+/// nothing of the fade in it would show the person a frame late.
+const FADE_LEAD_NS: u64 = FADE_NS / 12;
+
+/// A fade of a frame's buttons that is under way (windowd(1), LOOKS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fade {
+    /// What the buttons showed when it began, and what they are to.
+    from: Lit,
+    to: Lit,
+    /// When it began, on the monotonic clock: [`FADE_LEAD_NS`] before
+    /// its first frame, or not yet.
+    since_ns: Option<u64>,
 }
 
 /// A window and its frame.
@@ -300,6 +319,9 @@ pub struct Framed {
     /// (ADR 0862).
     under: Option<Strip>,
     shown: Option<Shown>,
+    /// How far each button is lit, and the fade that changes it.
+    lit: Lit,
+    fade: Option<Fade>,
     /// Counts the times a window was given the keyboard: the larger,
     /// the later.
     used: u64,
@@ -448,24 +470,49 @@ impl Framed {
         Size::from((fit(width, least.w, most.w, own.0), fit(height, least.h, most.h, own.1)))
     }
 
+    /// The button `hot` is under the pointer, or none is: its fill
+    /// fades in and the others' out, or all are as they are to be at
+    /// once if nothing moves on this desktop (`still`) or the frame
+    /// was not drawn yet.
+    fn light(&mut self, hot: Option<Button>, still: bool) {
+        let to = Lit::on(hot);
+        if still || self.shown.is_none() {
+            self.lit = to;
+        }
+        if self.lit == to {
+            self.fade = None;
+        } else if self.fade.is_none_or(|fade| fade.to != to) {
+            self.fade = Some(Fade { from: self.lit, to, since_ns: None });
+        }
+    }
+
+    /// It is `now_ns`: the buttons are as far lit as a fade that is
+    /// under way has them by now, and the frame is drawn so. Returns
+    /// whether the fade goes on.
+    fn fade(&mut self, dress: &Dress, now_ns: u64) -> bool {
+        let (Some(fade), Some(shown)) = (&mut self.fade, &self.shown) else { return false };
+        let since = *fade.since_ns.get_or_insert(now_ns.saturating_sub(FADE_LEAD_NS));
+        self.lit = fade.from.towards(fade.to, now_ns.saturating_sub(since));
+        if self.lit == fade.to {
+            self.fade = None;
+        }
+        let (active, pressed) = (shown.active, shown.pressed);
+        self.draw(dress, active, pressed);
+        self.fade.is_some()
+    }
+
     /// Draws the strips anew if they do not show the frame already as
     /// it is to look: of the window the person works in or not, with
-    /// the button `hot` under the pointer and `pressed` held down.
+    /// its buttons as far lit as they are and `pressed` held down.
     /// Returns whether they were drawn.
-    fn draw(
-        &mut self,
-        dress: &Dress,
-        active: bool,
-        hot: Option<Button>,
-        pressed: Option<Button>,
-    ) -> bool {
-        let elevated = self.elevated;
-        let look = Look { title: &self.title, active, elevated, hot, pressed };
+    fn draw(&mut self, dress: &Dress, active: bool, pressed: Option<Button>) -> bool {
+        let (elevated, lit) = (self.elevated, self.lit);
+        let look = Look { title: &self.title, active, elevated, lit, pressed };
         let before = self.shown.as_ref();
         let framed =
             before.is_some_and(|shown| shown.layout == self.layout && shown.active == active);
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title && shown.hot == hot && shown.pressed == pressed
+            shown.title == self.title && shown.lit == lit && shown.pressed == pressed
         });
         if framed && titled {
             return false;
@@ -508,7 +555,7 @@ impl Framed {
             self.draw_under(&dress.theme, active);
         }
         self.shown =
-            Some(Shown { layout: self.layout, title: self.title.clone(), active, hot, pressed });
+            Some(Shown { layout: self.layout, title: self.title.clone(), active, lit, pressed });
         true
     }
 
@@ -521,7 +568,8 @@ impl Framed {
             return;
         };
         // The fill is the same whatever the title and the buttons are.
-        let look = Look { title: "", active, elevated: self.elevated, hot: None, pressed: None };
+        let (elevated, lit) = (self.elevated, Lit::NONE);
+        let look = Look { title: "", active, elevated, lit, pressed: None };
         let size = (rect.w, rect.h);
         let under = self.under.get_or_insert_with(|| Strip {
             rect,
@@ -552,6 +600,9 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 pub struct Windows {
     /// What the frames are drawn with.
     dress: Dress,
+    /// Whether what changes on the desktop changes at once, with
+    /// nothing fading on the way (windowd.json(5), `look.motion`).
+    pub still: bool,
     /// The windows that show, in their order from back to front, and
     /// the screens.
     pub space: Space<Window>,
@@ -1304,6 +1355,8 @@ impl Windows {
             strips: Vec::new(),
             under: None,
             shown: None,
+            lit: Lit::NONE,
+            fade: None,
             used: 0,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
@@ -1762,8 +1815,9 @@ impl Windows {
 
     /// Draws anew the frames that do not show what they should: `active`
     /// is the window the person works in, `hot` the button the pointer
-    /// is on and `pressed` the button that is held down. Returns
-    /// whether any frame changed.
+    /// is on and `pressed` the button that is held down. A fill under
+    /// the pointer fades in and out ([`Windows::fade`]). Returns
+    /// whether any frame changed or is to.
     pub fn redraw(
         &mut self,
         active: Option<&Window>,
@@ -1771,6 +1825,7 @@ impl Windows {
         pressed: Option<(&Window, Button)>,
     ) -> bool {
         let dress = self.dress.clone();
+        let still = self.still;
         let mut changed = false;
         for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
             let of = |button: Option<(&Window, Button)>| {
@@ -1778,9 +1833,22 @@ impl Windows {
             };
             let (hot, pressed) = (of(hot), of(pressed));
             let active = active == Some(&framed.window);
-            changed |= framed.draw(&dress, active, hot, pressed);
+            framed.light(hot, still);
+            changed |= framed.draw(&dress, active, pressed) | framed.fade.is_some();
         }
         changed
+    }
+
+    /// It is `now_ns`: the frames whose buttons fade are drawn as far
+    /// lit as they are by now. Returns whether any fades on, and is due
+    /// another frame.
+    pub fn fade(&mut self, now_ns: u64) -> bool {
+        let dress = self.dress.clone();
+        let mut fades = false;
+        for framed in self.framed.iter_mut().filter(|framed| !framed.minimized) {
+            fades |= framed.fade(&dress, now_ns);
+        }
+        fades
     }
 }
 

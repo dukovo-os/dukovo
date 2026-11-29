@@ -11,7 +11,7 @@ use input::abi::{
     KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use window_frame::panel::{Entry, Mark};
-use window_frame::{Bar, Button, Layout, Look, Shape, Theme};
+use window_frame::{Bar, Button, Layout, Lit, Look, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
 use super::{PATIENCE, World, framed, look, middle};
@@ -282,7 +282,7 @@ fn the_buttons_show_the_pointer_and_minimize_maximize_and_close() {
     let close = on(&layout, Button::Close);
     world.point(left + close.0, top + close.1);
     world.settle();
-    let hot = Look { hot: Some(Button::Close), ..look(true) };
+    let hot = Look { lit: Lit::on(Some(Button::Close)), ..look(true) };
     world.shows_frame(&layout, (left, top), &hot);
     world.button(BTN_LEFT, true);
     world.settle();
@@ -323,7 +323,56 @@ fn the_buttons_show_the_pointer_and_minimize_maximize_and_close() {
     let heard = world.heard(&program, |heard| *heard == Heard::Keyboard(true));
     assert!(heard.contains(&Heard::Active(true)), "{heard:?}");
     world.settle();
-    let hot = Look { hot: Some(Button::Minimize), ..look(true) };
+    let hot = Look { lit: Lit::on(Some(Button::Minimize)), ..look(true) };
+    world.shows_frame(&layout, (left, top), &hot);
+}
+
+#[test]
+fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
+    let mut world = World::one_screen();
+    world.motion(true);
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let plain = look(true);
+    let hot = Look { lit: Lit::on(Some(Button::Minimize)), ..plain };
+    world.settle();
+    world.shows_frame(&layout, (left, top), &plain);
+
+    // How red a place of the button's fill is in each frame that
+    // differs from the one before, while 160 milliseconds pass.
+    let probe = ((left + layout.button(Button::Minimize).x + 3) as u32, (top + 4) as u32);
+    let reds = |world: &mut World| {
+        let mut reds = vec![world.colour(probe.0, probe.1)[0]];
+        for _ in 0..80 {
+            world.turn();
+            let red = world.colour(probe.0, probe.1)[0];
+            if reds.last() != Some(&red) {
+                reds.push(red);
+            }
+        }
+        reds
+    };
+    // Under the pointer the fill comes in steps, each brighter, and
+    // ends as the frame with the button lit, to the byte.
+    let minimize = on(&layout, Button::Minimize);
+    world.point(left + minimize.0, top + minimize.1);
+    let came = reds(&mut world);
+    assert!(came.len() > 3 && came.is_sorted(), "{came:?}");
+    world.shows_frame(&layout, (left, top), &hot);
+    // Once it is over the desktop is at rest: no frame is due.
+    assert_eq!(world.desktop.due(world.now()), None);
+    // It goes as it came.
+    world.point(left + 100, top + 15);
+    let went = reds(&mut world);
+    assert!(went.len() > 3 && went.is_sorted_by(|one, other| one >= other), "{went:?}");
+    world.shows_frame(&layout, (left, top), &plain);
+    assert_eq!(world.desktop.due(world.now()), None);
+
+    // With motion reduced, the next frame shows it whole.
+    world.motion(false);
+    world.point(left + minimize.0, top + minimize.1);
+    assert_eq!(reds(&mut world).len(), 2);
     world.shows_frame(&layout, (left, top), &hot);
 }
 

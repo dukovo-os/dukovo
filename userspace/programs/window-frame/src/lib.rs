@@ -46,6 +46,6 @@ pub mod picker;
 pub mod theme;
 
 pub use canvas::{Canvas, Colour, Rect, shown_over};
-pub use draw::Look;
+pub use draw::{Lit, Look};
 pub use layout::{Bar, Button, Edge, Layout, Margins, Part, Shape};
 pub use theme::Theme;
