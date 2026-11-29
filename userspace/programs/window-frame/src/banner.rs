@@ -18,6 +18,7 @@
 use crate::canvas::{Canvas, Line, Rect, all_round};
 use crate::draw::Stroke;
 use crate::letters::{Face, Letters, words};
+use crate::panel::{cast, with_shadow};
 use crate::theme::{self, Theme};
 
 /// What a banner is, which says its colours and its icon.
@@ -339,7 +340,11 @@ pub fn place(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>) -> Place
     let shadow = sizes.shadow_rows.max(line);
     Placed {
         size: (sizes.width, height),
-        bounds: Rect::new(-line, -line, sizes.width + 2 * line, height + line + shadow),
+        bounds: with_shadow(
+            theme,
+            Rect::new(0, 0, sizes.width, height).grown(line),
+            shadow - line,
+        ),
         icon,
         words: (from, room),
         from: above,
@@ -426,7 +431,7 @@ pub fn draw(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>, canvas: &
         Kind::Ask => (sizes.ask_fill, sizes.ask_ring, sizes.ring, sizes.ask_from),
     };
     canvas.clear();
-    canvas.round(around.moved(0, sizes.shadow_rows), all_round(radius), |_| sizes.shadow);
+    cast(theme, around, radius, (sizes.shadow_rows, sizes.shadow), canvas);
     canvas.round(around.grown(line), all_round(radius + line), |_| sizes.outline);
     canvas.round(around, all_round(radius), |_| edge);
     canvas

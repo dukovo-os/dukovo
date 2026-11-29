@@ -65,8 +65,7 @@ impl Tip {
         let size = tip::size(theme, letters, name);
         let area = Rectangle::new(under(size, button, theme.tip.below, screen), size.into());
         let theme = theme.zoomed(zoom);
-        let (width, height) = tip::size(&theme, letters, name);
-        let all = Rect::new(0, 0, width, height);
+        let all = tip::bounds(&theme, letters, name);
         let picture = Picture::of(zoom, all, |canvas| tip::draw(&theme, letters, name, canvas));
         Tip { button, area, picture }
     }

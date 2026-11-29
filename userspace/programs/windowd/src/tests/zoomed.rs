@@ -90,7 +90,7 @@ fn carry(world: &mut World, arrow: u16) {
 
 /// Moves the window with the keys: the window menu's Move, `taps` of
 /// `arrow`, each sixteen points, and Enter.
-fn step(world: &mut World, arrow: u16, taps: usize) {
+pub(super) fn step(world: &mut World, arrow: u16, taps: usize) {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.tap(KEY_DOWN);
     world.tap(KEY_ENTER);

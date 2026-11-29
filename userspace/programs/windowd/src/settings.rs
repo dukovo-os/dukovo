@@ -168,6 +168,9 @@ pub struct Looks {
     /// Whether what changes on the desktop changes at once, with
     /// nothing fading or moving on the way.
     pub still: bool,
+    /// Whether the frames are of glass: what lies beneath one shows
+    /// through it, blurred (ADR 0879).
+    pub glass: bool,
 }
 
 impl Default for Looks {
@@ -178,6 +181,7 @@ impl Default for Looks {
             colour: None,
             intensity: None,
             still: false,
+            glass: false,
         }
     }
 }
@@ -460,6 +464,12 @@ impl Settings {
                             self.look.intensity = u8::try_from(intensity).ok();
                         }
                     }
+                    "look.frame" => match value.as_str() {
+                        Some("basic") => self.look.glass = false,
+                        Some("glass") => self.look.glass = true,
+                        _ => reading
+                            .complain(&key, format_args!("is {value}, not \"basic\" or \"glass\"")),
+                    },
                     "look.motion" => match value.as_str() {
                         Some("full") => self.look.still = false,
                         Some("reduced") => self.look.still = true,
@@ -752,7 +762,8 @@ mod tests {
         assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "colour": "duke", "intensity": 60}}"#,
-            r##"{"look": {"theme": "high-contrast", "colour": "#7A3FD0", "motion": "reduced"}}"##,
+            r##"{"look": {"theme": "high-contrast", "colour": "#7A3FD0", "motion": "reduced",
+                "frame": "glass"}}"##,
         ]);
         assert_eq!(wrong, Vec::<String>::new());
         let set = Looks {
@@ -761,8 +772,11 @@ mod tests {
             colour: Some("#7A3FD0".into()),
             intensity: Some(60),
             still: true,
+            glass: true,
         };
         assert_eq!(settings.look, set);
+        let (settings, wrong) = laid(&[r#"{"look": {"frame": "glass"}}"#, r#"{"look": {"frame": "basic"}}"#]);
+        assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
         // What is wrong is named, and what was set before it stays.
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "intensity": 60, "motion": "reduced"}}"#,
@@ -773,7 +787,7 @@ mod tests {
             wrong,
             [
                 "personal: `look.colour` is 7, not a colour's name or \"#RRGGBB\"",
-                "personal: `look.frame` is not a setting windowd knows",
+                "personal: `look.frame` is \"wood\", not \"basic\" or \"glass\"",
                 "personal: `look.intensity` is 90, not a whole number from 15 to 85",
                 "personal: `look.motion` is \"none\", not \"full\" or \"reduced\"",
                 "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \

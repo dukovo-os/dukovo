@@ -218,6 +218,73 @@ fn corner_cover(radius: i32, across: i32, down: i32) -> u8 {
     (inside * 255 / (SAMPLES * SAMPLES)) as u8
 }
 
+/// The whole number whose square is `of`, or the next below it.
+fn root(of: i64) -> i64 {
+    if of <= 0 {
+        return 0;
+    }
+    let (mut near, mut nearer) = (of, of.midpoint(1));
+    while nearer < near {
+        (near, nearer) = (nearer, (nearer + of / nearer) / 2);
+    }
+    near
+}
+
+/// How far the middle of the pixel (`x`, `y`) lies outside the box
+/// `rect` whose corners have the radius `radius`, in 16ths of a pixel:
+/// under nothing inside the box, by how deep in it lies.
+fn outside(rect: Rect, radius: i32, x: i32, y: i32) -> i64 {
+    let radius = i64::from(radius.min(rect.w / 2).min(rect.h / 2).max(0)) * 16;
+    // From the middle of the box, less the half of the box that is
+    // straight: over nothing, the pixel is past where a corner begins.
+    let past = |at: i32, from: i32, side: i32| {
+        i64::from(2 * (at - from) + 1 - side).abs() * 8 - (i64::from(side) * 8 - radius)
+    };
+    let (across, down) = (past(x, rect.x, rect.w), past(y, rect.y, rect.h));
+    let round = match (across > 0, down > 0) {
+        (true, true) => root(across * across + down * down),
+        _ => across.max(down).max(0),
+    };
+    round + across.max(down).min(0) - radius
+}
+
+/// How much is left of a soft edge `far` 16ths of a pixel past the
+/// line it fades about, of 255, when it fades over `blur` pixels to
+/// each side of the line: all of it that far before the line, half at
+/// the line, and nothing that far past it.
+fn fade(far: i64, blur: i32) -> u8 {
+    let blur = i64::from(blur) * 16;
+    if far <= -blur {
+        return 255;
+    }
+    if far >= blur {
+        return 0;
+    }
+    // How far through the fade, in 1024ths, and the same on a curve
+    // that starts and ends level: t³(t(6t − 15) + 10).
+    let through = (far + blur) * 1024 / (2 * blur);
+    let cubed = through * through * through;
+    let curve = (cubed * (through * (6 * through - 15 * 1024) + 10 * 1024 * 1024)) >> 40;
+    (255 * (1024 - curve) / 1024) as u8
+}
+
+/// How much of the pixel whose middle is `far` 16ths of a pixel
+/// outside a shape the shape covers, of 255: the half of it at the
+/// shape's edge.
+fn edge_cover(far: i64) -> i64 {
+    (8 - far).clamp(0, 16) * 255 / 16
+}
+
+/// Where a grain of the frame's plane is lighter or darker than the
+/// plane, by `most` at the most: the same at a place every time.
+fn grain_at(x: i32, y: i32, most: i32) -> i32 {
+    let mut mixed = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
+    mixed ^= mixed >> 15;
+    mixed = mixed.wrapping_mul(0x2c1b_3c6d);
+    mixed ^= mixed >> 12;
+    ((mixed >> 8) % (2 * most as u32 + 1)) as i32 - most
+}
+
 /// Puts `colour`, covering `cover` of 255 of the pixel, over the pixel
 /// `pixel`.
 fn blend(pixel: &mut [u8], colour: Colour, cover: u8) {
@@ -366,6 +433,112 @@ impl<'a> Canvas<'a> {
             }
             self.span(y, rect.x + left, rect.right() - right, colour);
         }
+    }
+
+    /// Fills the box `rect` whose corners have the radius `radius`,
+    /// each pixel with the colour `colour_at` gives for it.
+    pub fn round_each(&mut self, rect: Rect, radius: i32, colour_at: impl Fn(i32, i32) -> Colour) {
+        let seen = rect.shared(&self.rect);
+        for y in seen.y..seen.bottom() {
+            for x in seen.x..seen.right() {
+                let cover = edge_cover(outside(rect, radius, x, y)) as u8;
+                if cover > 0 {
+                    blend(self.run(y, x, x + 1), colour_at(x, y), cover);
+                }
+            }
+        }
+    }
+
+    /// Puts `colour` over the pixels of `area` by how much of the soft
+    /// shadow of the box `rect`, whose corners have the radius
+    /// `radius`, lies on each: the shadow fades out over `blur` pixels
+    /// past the box's edge, and is half itself at the edge.
+    pub fn shadow(&mut self, rect: Rect, radius: i32, blur: i32, colour: Colour, area: Rect) {
+        let seen = rect.grown(blur).shared(&area).shared(&self.rect);
+        for y in seen.y..seen.bottom() {
+            for x in seen.x..seen.right() {
+                let cover = fade(outside(rect, radius, x, y), blur);
+                if cover > 0 {
+                    blend(self.run(y, x, x + 1), colour, cover);
+                }
+            }
+        }
+    }
+
+    /// Lights the box `rect`, whose corners have the radius `radius`,
+    /// from its edge inwards with `colour`: half of it at the edge,
+    /// and none `blur` pixels in.
+    pub fn lit_within(&mut self, rect: Rect, radius: i32, blur: i32, colour: Colour) {
+        let seen = rect.shared(&self.rect);
+        // What is further in than the light reaches, from every side.
+        let dark = rect.grown(-blur - radius.max(0));
+        for y in seen.y..seen.bottom() {
+            for x in seen.x..seen.right() {
+                if dark.contains(x, y) {
+                    continue;
+                }
+                let far = outside(rect, radius, x, y);
+                if far <= 0 {
+                    let cover = fade(-far, blur);
+                    blend(self.run(y, x, x + 1), colour, cover);
+                }
+            }
+        }
+    }
+
+    /// Draws a line `width` wide in `colour` just inside the edge of
+    /// the box `rect`, whose corners have the radius `radius`.
+    pub fn ring(&mut self, rect: Rect, radius: i32, width: i32, colour: Colour) {
+        let seen = rect.shared(&self.rect);
+        let within = rect.grown(-width - radius.max(0) - 1);
+        for y in seen.y..seen.bottom() {
+            for x in seen.x..seen.right() {
+                if within.contains(x, y) {
+                    continue;
+                }
+                let far = outside(rect, radius, x, y);
+                let cover = edge_cover(far) - edge_cover(far + i64::from(width) * 16);
+                if cover > 0 {
+                    blend(self.run(y, x, x + 1), colour, cover as u8);
+                }
+            }
+        }
+    }
+
+    /// Gives the pixels of `rect` that cover all a grain: each is
+    /// lighter or darker than it was by `most` of 255 at the most, the
+    /// same at a place of the plane every time.
+    pub fn grain(&mut self, rect: Rect, most: i32) {
+        let seen = rect.shared(&self.rect);
+        if most <= 0 {
+            return;
+        }
+        for y in seen.y..seen.bottom() {
+            let from = seen.x;
+            let pixels = self.run(y, from, seen.right()).as_chunks_mut::<PIXEL>().0;
+            for (pixel, x) in pixels.iter_mut().zip(from..) {
+                if pixel[3] == 255 {
+                    let by = grain_at(x, y, most);
+                    for part in &mut pixel[..3] {
+                        *part = (i32::from(*part) + by).clamp(0, 255) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    /// How much each pixel of `rect` covers, a row after another. A
+    /// pixel outside the canvas covers nothing.
+    pub fn covers(&self, rect: Rect) -> Vec<u8> {
+        let mut covers = vec![0; rect.w.max(0) as usize * rect.h.max(0) as usize];
+        let seen = rect.shared(&self.rect);
+        for y in seen.y..seen.bottom() {
+            for x in seen.x..seen.right() {
+                let own = ((y - self.rect.y) * self.rect.w + (x - self.rect.x)) as usize * PIXEL;
+                covers[((y - rect.y) * rect.w + (x - rect.x)) as usize] = self.pixels[own + 3];
+            }
+        }
+        covers
     }
 
     /// Puts `colour` over each pixel that lies no further than `reach`

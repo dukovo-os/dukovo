@@ -276,6 +276,69 @@ shadow = "#0000004D"
 # ---------------------------------------------------------------------
 # Light.
 
+# Frames of glass (ADR 0879): what differs from the frames above when
+# a person chooses Glass. A frame of glass is a tint, the `fill` of
+# `active` or `inactive`, over a blurred picture of what lies beneath
+# it, so those fills let what is under them show.
+[glass]
+content-ring = "#BEDEFF38"
+content-line = "#000000BF"
+button-line = "#000A19B3"
+
+# What only a frame of glass has. Of each pair, the first is the
+# window a person works in and the second the others.
+[glass.pane]
+# What lies beneath: how far it is blurred, and how strong and how
+# light its colours are made, in 100ths.
+blur = 22
+saturate = [165, 110]
+brighten = [110, 100]
+# The sheen over the top rows, the bright line along the top and the
+# light inside the edge of the window a person works in.
+sheen-rows = 17
+sheen = { top = "#FFFFFF4D", knee = [12, "#FFFFFF12"], bottom = "#FFFFFF00" }
+sheen-others = 40
+highlight = ["#FFFFFF8C", "#FFFFFF33"]
+glow = 14
+glow-colour = "#AAD7FF24"
+# The warm ring and the warm light around that window.
+warm-ring = 2
+warm-ring-colour = "#FFAA6E4D"
+warm-halo = 22
+warm-halo-colour = "#FF8C4638"
+shadow = [
+  { down = 18, blur = 50, colour = "#0000008C" },
+  { down = 9, blur = 28, colour = "#00000073" },
+]
+# How far a pixel may differ from the next by the grain, of 255.
+grain = 5
+# The light around a button under the pointer: of Minimize and
+# Maximize, and of Close.
+button-glow = 10
+button-glow-colours = ["#AADCFFF2", "#FF5A3CF2"]
+# How far the title's shadow spreads around its letters.
+title-halo = 5
+# The shadow of a menu, a notice and a tip.
+boxes = { down = 5, blur = 17, colour = "#0000008C" }
+
+[glass.active]
+fill = { top = "#96C3F557", knee = [41, "#3464A05C"], bottom = "#18345C75" }
+line = "#C8E4FF80"
+outline = "#0000009E"
+buttons = { stops = ["#FFFFFF9E", "#FFFFFF42", "#FFFFFF0F", "#BEE1FF52"], ring = "#FFFFFF73" }
+close = { stops = ["#F0AA96F2", "#DE7056EB", "#C42E16F0", "#E26848EB"], ring = "#FFD2C380" }
+hot = { stops = ["#FFFFFFDB", "#E1F2FF80", "#96CDFF4D", "#AFE1FF9E"], ring = "#FFFFFFBF" }
+close-hot = { stops = ["#FFC9BA", "#F58468", "#E2391A", "#FF8A5E"], ring = "#FFEBE1CC" }
+
+[glass.inactive]
+fill = { top = "#607C9E52", bottom = "#22385670" }
+line = "#AACDF542"
+outline = "#00000085"
+mark = "#FFFFFF8C"
+close-mark = "#FFFFFF8C"
+buttons = { stops = ["#FFFFFF46", "#FFFFFF1C", "#FFFFFF07", "#BEE1FF23"], ring = "#FFFFFF38" }
+close = { stops = ["#FFFFFF46", "#FFFFFF1C", "#FFFFFF07", "#BEE1FF23"], ring = "#FFFFFF38" }
+
 [light]
 edges-turn = true
 lightness = 20
@@ -417,6 +480,34 @@ shadow = "#00000029"
 # High contrast: black and white, with yellow for the window in use
 # and for what the pointer or the keys are on. It takes no window
 # colour.
+
+[light.glass]
+content-ring = "#7896C438"
+content-line = "#000000BF"
+button-line = "#273A558C"
+
+[light.glass.pane]
+glow-colour = "#FFFFFF24"
+shadow = [
+  { down = 18, blur = 50, colour = "#14243C52" },
+  { down = 9, blur = 28, colour = "#14243C3D" },
+]
+boxes = { down = 5, blur = 17, colour = "#14243C52" }
+
+[light.glass.active]
+fill = { top = "#F6FAFF9E", knee = [41, "#BED2EC85"], bottom = "#A8C0E08F" }
+line = "#FFFFFF80"
+outline = "#14243C99"
+title-shadow = "#FFFFFF"
+
+[light.glass.inactive]
+fill = { top = "#E8EEF699", bottom = "#CCD8E899" }
+line = "#FFFFFF42"
+outline = "#14243C6B"
+title = "#3D4856"
+title-shadow = "#FFFFFF"
+mark = "#1B2A3D8C"
+close-mark = "#1B2A3D8C"
 
 [high-contrast]
 turns = false

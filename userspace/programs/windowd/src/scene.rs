@@ -60,6 +60,39 @@ render_elements! {
     Solid=SolidColorRenderElement,
 }
 
+impl Piece {
+    /// Draws what of the piece lies in the pixels `seen` of its
+    /// screen's frame into `frame`, a picture of those pixels alone:
+    /// what lies beneath a frame of glass is looked at so (ADR 0879).
+    /// `scale` is the screen's zoom.
+    ///
+    /// # Errors
+    ///
+    /// What the renderer fails with.
+    pub fn draw_within(
+        &self,
+        frame: &mut PixmanFrame<'_, '_>,
+        scale: f64,
+        seen: Rectangle<i32, Physical>,
+    ) -> Result<(), PixmanError> {
+        let geometry = self.geometry(Scale::from(scale));
+        let Some(shown) = geometry.intersection(seen) else { return Ok(()) };
+        let dst = Rectangle::new(geometry.loc - seen.loc, geometry.size);
+        if let Piece::Window(cut) = self {
+            return cut.draw_within(frame, geometry, dst, shown);
+        }
+        let within = Rectangle::new(shown.loc - geometry.loc, shown.size);
+        self.draw(frame, self.src(), dst, &[within], &[])
+    }
+
+    /// What tells the piece and what it shows from any other: what it
+    /// is known by, how often it changed, and where it lies in the
+    /// frame of a screen whose zoom is `scale`.
+    pub fn told_by(&self, scale: f64) -> (Id, CommitCounter, Rectangle<i32, Physical>) {
+        (self.id().clone(), self.current_commit(), self.geometry(Scale::from(scale)))
+    }
+}
+
 /// A surface of a window, which shows in some parts of a screen's frame
 /// and nowhere else.
 #[derive(Debug)]
@@ -71,6 +104,26 @@ pub struct Cut {
 }
 
 impl Cut {
+    /// Draws what of the surface lies in `seen` of a screen's frame
+    /// into `frame`, a picture of those pixels alone: `dst` is where
+    /// the surface lies in that picture, and `geometry` where it lies
+    /// in the screen's frame.
+    fn draw_within(
+        &self,
+        frame: &mut PixmanFrame<'_, '_>,
+        geometry: Rectangle<i32, Physical>,
+        dst: Rectangle<i32, Physical>,
+        seen: Rectangle<i32, Physical>,
+    ) -> Result<(), PixmanError> {
+        // The parts are places of the screen's frame.
+        let seen = Rectangle::new(seen.loc - geometry.loc, seen.size);
+        let damage: Vec<_> = self.kept(geometry.loc, [seen]).collect();
+        if damage.is_empty() {
+            return Ok(());
+        }
+        self.around.draw(frame, self.src(), dst, &damage, &[])
+    }
+
     /// `surface` where it lies in `parts` of a screen's frame, if
     /// anywhere.
     fn of(
@@ -202,7 +255,7 @@ impl Preview<'_> {
     /// Adds the preview's parts to `pieces`, for the screen `onto`: a
     /// see-through inside with a line around it, in the colours of a
     /// panel's chosen row.
-    fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
+    pub fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
         let all = Rectangle::new(
             self.area.loc + Point::from((PREVIEW_INSET, PREVIEW_INSET)),
             (self.area.size.w - 2 * PREVIEW_INSET, self.area.size.h - 2 * PREVIEW_INSET).into(),
@@ -271,16 +324,21 @@ pub struct Scene<'a> {
 /// A screen as a frame is drawn for it: where the top left corner of
 /// its area of the desktop is, and how many of its pixels a point of
 /// the desktop is across.
-#[derive(Clone, Copy)]
-struct Onto {
+#[derive(Debug, Clone, Copy)]
+pub struct Onto {
     corner: Point<i32, Logical>,
     zoom: f64,
 }
 
 impl Onto {
+    /// The screen whose area of the desktop is `screen`, at `zoom`.
+    pub fn new(screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
+        Onto { corner: screen.loc, zoom }
+    }
+
     /// The place of the desktop `at` as a place of the frame, to the
     /// nearest pixel.
-    fn place(self, at: Point<i32, Logical>) -> Point<i32, Physical> {
+    pub fn place(self, at: Point<i32, Logical>) -> Point<i32, Physical> {
         (at - self.corner).to_physical_precise_round(self.zoom)
     }
 
@@ -311,24 +369,40 @@ impl Scene<'_> {
         screen: Rectangle<i32, Logical>,
         zoom: f64,
     ) -> Result<Vec<Piece>, PixmanError> {
-        let onto = Onto { corner: screen.loc, zoom };
+        let onto = Onto::new(screen, zoom);
         let mut pieces = Vec::new();
         for over in self.banners.overs().chain(self.over) {
             pieces.push(onto.own(renderer, over)?);
         }
         let theme = self.windows.theme();
         for framed in self.windows.stacked() {
-            // A window that fills a part of its screen is on that
-            // screen alone: the line and the shadow around its frame
-            // do not fall on the screen beside it.
-            let frame = framed.fills() == Fills::Nothing || framed.frame().overlaps(screen);
-            window(renderer, framed, onto, frame.then_some(theme.content_line), &mut pieces)?;
+            of_window(renderer, theme, framed, (screen, onto), &mut pieces)?;
             if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {
                 preview.pieces(theme, onto, &mut pieces);
             }
         }
         Ok(pieces)
     }
+}
+
+/// Adds to `pieces` what `framed` is drawn from on the screen `onto`,
+/// whose area of the desktop is `screen`, from the front to the back.
+///
+/// # Errors
+///
+/// If the renderer cannot take in pixels of windowd's own.
+pub fn of_window(
+    renderer: &mut PixmanRenderer,
+    theme: &Theme,
+    framed: &Framed,
+    (screen, onto): (Rectangle<i32, Logical>, Onto),
+    pieces: &mut Vec<Piece>,
+) -> Result<(), PixmanError> {
+    // A window that fills a part of its screen is on that screen
+    // alone: the line and the shadow around its frame do not fall on
+    // the screen beside it.
+    let frame = framed.fills() == Fills::Nothing || framed.frame().overlaps(screen);
+    window(renderer, framed, onto, frame.then_some(theme.content_line), pieces)
 }
 
 impl Scene<'_> {
@@ -396,7 +470,9 @@ fn window(
             Kind::Unspecified,
         ));
     }
-    for strip in framed.strips().iter().filter(|_| line.is_some()) {
+    // What a frame of glass draws around its box lies outside the
+    // box: among the strips or after them is all one.
+    for strip in framed.strips().iter().chain(framed.halo()).filter(|_| line.is_some()) {
         pieces.push(Piece::Own(strip.laid(renderer, corner, onto.zoom)?));
     }
     // A full-screen window shows on its screen alone, whatever size

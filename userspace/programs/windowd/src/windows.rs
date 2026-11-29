@@ -27,6 +27,7 @@
 //! [`Shell`](crate::shell::Shell)'s to say.
 
 pub mod desks;
+mod glaze;
 mod known;
 pub use known::Known;
 pub mod resize;
@@ -44,7 +45,10 @@ use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
 use window_frame::draw::FADE_NS;
-use window_frame::{Bar, Button, Edge, Layout, Lit, Look, Margins, Part, Shape, Theme, Zoom};
+use window_frame::letters::Letters;
+use window_frame::{
+    Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Shape, Theme, Zoom,
+};
 
 use desks::{Desks, Row};
 use resize::Resize;
@@ -321,6 +325,14 @@ pub struct Framed {
     /// which shows where the program's pixels there are see-through
     /// (ADR 0862).
     under: Option<Picture>,
+    /// What a frame of glass draws around its box, its shadow and the
+    /// light around it: they change with the frame's size and with
+    /// little else, so they are pictures of their own (ADR 0879).
+    halo: Vec<Picture>,
+    /// What lies beneath each strip of a frame of glass, blurred, and
+    /// what that was made from: the frame is drawn over it.
+    beneath: Vec<Beneath>,
+    seen: Option<glaze::Seen>,
     shown: Option<Shown>,
     /// How far each button is lit, and the fade that changes it.
     lit: Lit,
@@ -362,6 +374,12 @@ impl Framed {
     /// title bar: the bar itself.
     pub fn under(&self) -> Option<&Picture> {
         self.under.as_ref()
+    }
+
+    /// What a frame of glass draws around its box, each part where
+    /// the layout in pixels has it. No other frame has any.
+    pub fn halo(&self) -> &[Picture] {
+        &self.halo
     }
 
     /// The window's title.
@@ -543,22 +561,48 @@ impl Framed {
         // The strip with the title bar is the first: the others show
         // neither the title nor a button.
         let top_alone = framed;
-        let rects = layout.strips();
-        self.strips.resize_with(rects.len(), Picture::default);
-        for (at, (strip, rect)) in self.strips.iter_mut().zip(rects).enumerate() {
-            if top_alone && at > 0 {
-                continue;
-            }
-            strip.draw(zoom, rect, |canvas| {
-                window_frame::draw::frame(&theme, &*dress.letters, &layout, &look, canvas);
-            });
+        // What lay beneath the strips of a frame of glass lies there
+        // until it is looked at again ([`Windows::glaze`]), unless the
+        // strips are others now.
+        if self.beneath.len() != layout.strips().len() {
+            self.beneath.clear();
         }
+        let pictures = (&mut self.strips, self.beneath.as_slice());
+        draw_strips(pictures, zoom, &theme, &*dress.letters, &layout, &look, top_alone);
         if !framed {
             self.draw_under(&theme, active);
+            let look = Look { title: "", active, elevated, lit: Lit::NONE, pressed: None };
+            let rects = layout.halo();
+            self.halo.resize_with(rects.len(), Picture::default);
+            for (part, rect) in self.halo.iter_mut().zip(rects) {
+                part.draw(zoom, rect, |canvas| {
+                    window_frame::draw::halo(&theme, &layout, &look, canvas);
+                });
+            }
         }
         self.shown =
             Some(Shown { zoom, drawn: layout, title: self.title.clone(), active, lit, pressed });
         true
+    }
+
+    /// What lies beneath the strips of the frame is `beneath` now: the
+    /// strips, and the bar under a shared bar's region, are drawn
+    /// again over it, as they last were in all else.
+    fn lay_over(&mut self, dress: &Dress, beneath: Vec<Beneath>) {
+        self.beneath = beneath;
+        let Some(shown) = &self.shown else { return };
+        let (zoom, active) = (shown.zoom, shown.active);
+        let theme = dress.theme.zoomed(zoom);
+        let look = Look {
+            title: &shown.title,
+            active,
+            elevated: self.elevated,
+            lit: shown.lit,
+            pressed: shown.pressed,
+        };
+        let pictures = (&mut self.strips, self.beneath.as_slice());
+        draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, false);
+        self.draw_under(&theme, active);
     }
 
     /// Draws the bar under a shared bar's region from `theme`, the
@@ -573,8 +617,42 @@ impl Framed {
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
         let look = Look { title: "", active, elevated, lit, pressed: None };
-        self.under.get_or_insert_default().draw(zoom, rect, |canvas| {
-            window_frame::draw::under_region(theme, &layout, &look, canvas);
+        // The region is in the bar, which the first strip holds.
+        let beneath = self.beneath.first();
+        self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
+            Some(beneath) => {
+                window_frame::draw::under_region_over(theme, &layout, &look, beneath, canvas);
+            }
+            None => window_frame::draw::under_region(theme, &layout, &look, canvas),
+        });
+    }
+}
+
+/// Draws the strips of the frame of `layout` as `look` has it, each a
+/// picture of `strips` for a screen at `zoom`, from `theme`, the theme
+/// in that screen's pixels: over what lies beneath it, for a frame of
+/// glass of which that is known. The first strip alone is drawn for
+/// `top_alone`.
+fn draw_strips(
+    (strips, beneath): (&mut Vec<Picture>, &[Beneath]),
+    zoom: Zoom,
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    top_alone: bool,
+) {
+    let rects = layout.strips();
+    strips.resize_with(rects.len(), Picture::default);
+    for (at, (strip, rect)) in strips.iter_mut().zip(rects).enumerate() {
+        if top_alone && at > 0 {
+            continue;
+        }
+        strip.draw(zoom, rect, |canvas| match beneath.get(at) {
+            Some(beneath) => {
+                window_frame::draw::frame_over(theme, letters, layout, look, beneath, canvas);
+            }
+            None => window_frame::draw::frame(theme, letters, layout, look, canvas),
         });
     }
 }
@@ -630,6 +708,9 @@ impl Windows {
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
             framed.shown = None;
+            // What lay beneath a frame of glass is looked at again,
+            // and no other frame is drawn over anything.
+            (framed.beneath, framed.seen) = (Vec::new(), None);
             let before = framed.layout;
             framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
             if framed.layout == before {
@@ -1385,6 +1466,9 @@ impl Windows {
             drawn: layout,
             strips: Vec::new(),
             under: None,
+            halo: Vec::new(),
+            beneath: Vec::new(),
+            seen: None,
             shown: None,
             lit: Lit::NONE,
             fade: None,

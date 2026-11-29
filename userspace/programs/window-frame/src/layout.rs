@@ -186,6 +186,10 @@ pub struct Layout {
     /// How wide the theme's thinnest line is: the line under the
     /// title bar.
     hairline: i32,
+    /// How far a frame of glass draws past its box, at the left, the
+    /// top, the right and the bottom: its shadow and the light around
+    /// it (ADR 0879). Nothing for any other frame.
+    reach: [i32; 4],
 }
 
 impl Layout {
@@ -250,6 +254,7 @@ impl Layout {
             shadow_rows: 0,
             edge: 0,
             hairline: 0,
+            reach: [0; 4],
         }
     }
 
@@ -317,12 +322,29 @@ impl Layout {
             top_edge: theme.top_edge,
             border: theme.border,
             radius: theme.radius,
-            shadow_rows: theme.active.shadow_rows.max(theme.inactive.shadow_rows),
-            edge: [theme.active, theme.inactive, theme.elevated.active, theme.elevated.inactive]
-                .map(|tone| tone.edge)
-                .into_iter()
-                .fold(theme.hairline, i32::max),
+            // A frame of glass has its shadow and the line outside
+            // its box among what it draws around the box.
+            shadow_rows: match theme.pane {
+                Some(_) => 0,
+                None => theme.active.shadow_rows.max(theme.inactive.shadow_rows),
+            },
+            edge: match theme.pane {
+                Some(_) => 0,
+                None => {
+                    [theme.active, theme.inactive, theme.elevated.active, theme.elevated.inactive]
+                        .map(|tone| tone.edge)
+                        .into_iter()
+                        .fold(theme.hairline, i32::max)
+                }
+            },
             hairline: theme.hairline,
+            reach: match (&theme.pane, shape) {
+                (Some(pane), Shape::Normal) => {
+                    let lines = theme.tone(true, false).edge.max(theme.tone(false, false).edge);
+                    pane.reach().map(|reach| reach.max(lines))
+                }
+                _ => [0; 4],
+            },
         }
     }
 
@@ -367,6 +389,22 @@ impl Layout {
         strips.into_iter().filter(|strip| !strip.is_empty()).collect()
     }
 
+    /// The rectangles around the box of a frame of glass that it
+    /// draws its shadow and the light around it in ([`crate::draw::halo`]):
+    /// above the box, below it, and at its two sides. No other frame
+    /// has any.
+    pub fn halo(&self) -> Vec<Rect> {
+        let [left, top, right, bottom] = self.reach;
+        let (width, height) = (self.frame.w, self.frame.h);
+        let around = [
+            Rect::new(-left, -top, width + left + right, top),
+            Rect::new(-left, height, width + left + right, bottom),
+            Rect::new(-left, 0, left, height),
+            Rect::new(width, 0, right, height),
+        ];
+        around.into_iter().filter(|part| !part.is_empty()).collect()
+    }
+
     /// The rectangle around everything the frame draws and the window's
     /// surface.
     pub fn bounds(&self) -> Rect {
@@ -374,11 +412,12 @@ impl Layout {
             Shape::Maximized | Shape::Full => self.frame,
             Shape::Normal => {
                 let edge = self.edge;
+                let [left, top, right, bottom] = self.reach;
                 Rect::new(
-                    -edge,
-                    -edge,
-                    self.frame.w + 2 * edge,
-                    self.frame.h + 2 * edge + self.shadow_rows,
+                    -edge - left,
+                    -edge - top,
+                    self.frame.w + 2 * edge + left + right,
+                    self.frame.h + 2 * edge + self.shadow_rows + top + bottom,
                 )
             }
         }

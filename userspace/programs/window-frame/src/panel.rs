@@ -15,9 +15,11 @@
 //! A theme may give its panels a line outside the box and a shadow
 //! under it, as the light scheme does. They lie outside the panel's
 //! box: [`bounds`] is the rectangle that holds them, and a canvas of
-//! the box alone shows the panel without them.
+//! the box alone shows the panel without them. In a theme read for
+//! frames of glass the shadow is a soft one, on every side of the box
+//! (ADR 0879).
 
-use crate::canvas::{Canvas, Rect, all_round};
+use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::colour::reads;
 use crate::draw::{ADMINISTRATOR, icon, shield, tick};
 use crate::letters::{Letters, middle, words};
@@ -87,8 +89,40 @@ impl Placed {
 /// left corner: the box of a panel or of the picker of layouts, with
 /// the line outside it and the rows of its shadow.
 pub fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
-    let line = theme.hairline;
-    Rect::new(-line, -line, size.0 + 2 * line, size.1 + 2 * line + theme.panel.shadow_rows)
+    let outside = Rect::new(0, 0, size.0, size.1).grown(theme.hairline);
+    with_shadow(theme, outside, theme.panel.shadow_rows)
+}
+
+/// The rectangle around `shape`, which is the box of a panel, a notice
+/// or a tip, and the shadow [`cast`] draws for it: the `rows` under
+/// it, or in a theme read for frames of glass the soft shadow its
+/// boxes cast.
+pub(crate) fn with_shadow(theme: &Theme, shape: Rect, rows: i32) -> Rect {
+    match &theme.pane {
+        Some(pane) => pane.boxes.around(shape),
+        None => Rect::new(shape.x, shape.y, shape.w, shape.h + rows),
+    }
+}
+
+/// Draws the shadow of `shape`, the box of a panel, a notice or a tip
+/// whose corners have the radius `radius`: `shape` again in `colour`,
+/// `rows` lower, or in a theme read for frames of glass the soft
+/// shadow its boxes cast.
+pub(crate) fn cast(
+    theme: &Theme,
+    shape: Rect,
+    radius: i32,
+    (rows, colour): (i32, Colour),
+    canvas: &mut Canvas<'_>,
+) {
+    match &theme.pane {
+        Some(pane) => {
+            let (soft, all) = (pane.boxes, canvas.rect());
+            canvas.shadow(shape.moved(0, soft.down), radius, soft.blur, soft.colour, all);
+        }
+        None if rows > 0 => canvas.round(shape.moved(0, rows), all_round(radius), |_| colour),
+        None => {}
+    }
 }
 
 /// Clears `canvas` and draws the box `around` of a panel or of the
@@ -97,10 +131,7 @@ pub(crate) fn boxed(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
     let (panel, line) = (&theme.panel, theme.hairline);
     canvas.clear();
     let outside = around.grown(line);
-    if panel.shadow_rows > 0 {
-        let shadow = outside.moved(0, panel.shadow_rows);
-        canvas.round(shadow, all_round(panel.radius + line), |_| panel.shadow);
-    }
+    cast(theme, outside, panel.radius + line, (panel.shadow_rows, panel.shadow), canvas);
     canvas.round(outside, all_round(panel.radius + line), |_| panel.outline);
     canvas.round(around, all_round(panel.radius), |_| panel.line);
     canvas.round(around.grown(-line), all_round(panel.radius - line), |y| {

@@ -18,7 +18,7 @@ use std::{fs, io};
 
 use window_frame::Theme;
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{self, Scheme, Source};
+use window_frame::theme::{self, Chosen, Scheme, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
@@ -158,6 +158,7 @@ impl Dress {
             ));
         }
         let chosen = source.chosen(looks.scheme, looks.colour.as_deref(), looks.intensity);
+        let chosen = Chosen { glass: looks.glass, ..chosen };
         let named = source.fonts();
         let letters = if named == self.named {
             Rc::clone(&self.letters)

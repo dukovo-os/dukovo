@@ -883,6 +883,13 @@ where
             self.pointer_picture += 1;
             self.screens.stale();
         }
+        // The frames of glass are drawn over what lies beneath them
+        // now, before any screen is drawn that shows them (ADR 0879).
+        let glazed = if self.screens.due(now_ns).is_some_and(|due| due <= now_ns) {
+            self.shell.windows.glaze(&mut self.renderer, self.manager.preview())
+        } else {
+            Ok(false)
+        };
         let pointing = Pointing {
             at: pointer.current_location(),
             shown: shown(self.own, &self.shell),
@@ -896,7 +903,9 @@ where
             preview: self.manager.preview(),
             banners: &self.banners,
         };
-        let drawn = self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns);
+        let drawn = glazed.map_err(Failed::from).and_then(|_| {
+            self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
+        });
         if fades {
             self.screens.stale();
         }
