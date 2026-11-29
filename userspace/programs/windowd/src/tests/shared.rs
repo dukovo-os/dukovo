@@ -427,6 +427,35 @@ fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_change
 }
 
 #[test]
+fn a_program_that_names_no_part_of_the_bar_yet_is_told_the_tone_all_the_same() {
+    // As the boot test of the looks asks what the desktop's look is
+    // (window-test looks): a second window that asks for a part of its
+    // bar and names none, which goes once it has heard the tone.
+    let mut world = World::one_screen();
+    let first = world.program();
+    world.show(&first, FULL, 7);
+    world.told(&first);
+    let asks = world.program();
+    world.ask(&asks, |client| {
+        client.open(Open { shares_bar: true, ..Open::default() }).unwrap();
+    });
+    world.show(&asks, (200, 120), 11);
+    let tone = world.ask(&asks, |client| client.tone().unwrap());
+    assert_eq!(tone.map(|tone| tone.scheme), Some(Scheme::Dark));
+    let heard = world.told(&first);
+    assert!(heard.contains(&Heard::Keyboard(false)), "{heard:?}");
+    // It goes: the first window is the one worked in again, with the
+    // keys.
+    drop(asks);
+    world.settle();
+    let heard = world.told(&first);
+    assert!(
+        heard.contains(&Heard::Keyboard(true)) && heard.contains(&Heard::Active(true)),
+        "{heard:?}"
+    );
+}
+
+#[test]
 fn a_second_title_bar_object_for_a_window_ends_the_program() {
     let mut world = World::one_screen();
     let program = world.sharing();

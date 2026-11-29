@@ -29,24 +29,18 @@ pub const fn name(button: Button, shape: Shape) -> &'static str {
     }
 }
 
-/// Where a box `size` large goes that is to show under `button`, a
-/// button's rectangle on the desktop, `below` it: in the middle of the
-/// button's width, or as near to that as leaves it whole on `screen`.
-/// A box with no room under the button shows as low as the screen
-/// lets it.
+/// Where a box `size` large goes that is to show `below` `button`, a
+/// button's rectangle on the desktop, whole on `screen`
+/// ([`tip::under`]).
 pub fn under(
     size: (i32, i32),
     button: Rectangle<i32, Logical>,
     below: i32,
     screen: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
-    let within = |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
-    let (x, y) =
-        (button.loc.x + (button.size.w - size.0) / 2, button.loc.y + button.size.h + below);
-    Point::from((
-        within(x, size.0, screen.loc.x, screen.size.w),
-        within(y, size.1, screen.loc.y, screen.size.h),
-    ))
+    let rect =
+        |area: Rectangle<i32, Logical>| Rect::new(area.loc.x, area.loc.y, area.size.w, area.size.h);
+    Point::from(tip::under(size, rect(button), below, rect(screen)))
 }
 
 /// A tip on the desktop.

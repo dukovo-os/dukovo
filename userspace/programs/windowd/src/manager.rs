@@ -248,16 +248,22 @@ impl Manager {
         }
     }
 
-    /// The pointer is over `under` at `time_ns`: it rests on a button
-    /// of a frame from when it came to it, with nothing held. A tip
-    /// goes when the pointer leaves the button it names.
-    pub fn rests(&mut self, shell: &mut Shell, under: &Under, time_ns: u64) {
-        let on = match (&self.hold, under) {
+    /// The button of a frame `under` is, if the pointer has nothing
+    /// held: what a pointer there rests on.
+    fn rested_on<'a>(&self, under: &'a Under) -> Option<(&'a Window, Button)> {
+        match (&self.hold, under) {
             (Hold::None, Under::Part { window, part: Part::Button(button) }) => {
                 Some((window, *button))
             }
             _ => None,
-        };
+        }
+    }
+
+    /// The pointer moved, and is over `under` at `time_ns`: it rests
+    /// on a button of a frame from when it came to it, with nothing
+    /// held. A tip goes when the pointer leaves the button it names.
+    pub fn rests(&mut self, shell: &mut Shell, under: &Under, time_ns: u64) {
+        let on = self.rested_on(under);
         let stays = self.rest.take().filter(|rest| Some((&rest.window, rest.button)) == on);
         if stays.is_none() {
             self.put_away_tip(shell);
@@ -266,6 +272,18 @@ impl Manager {
             let (window, button) = on?;
             Some(Rest { window: window.clone(), button, since_ns: time_ns, shown: false })
         });
+    }
+
+    /// The windows changed under a pointer that did not move, which is
+    /// now over `under`: a rest on a button that is no longer there is
+    /// over, with its tip. None begins: a button that comes under a
+    /// still pointer is not asked its name.
+    pub fn stays(&mut self, shell: &mut Shell, under: &Under) {
+        let on = self.rested_on(under);
+        if self.rest.as_ref().is_some_and(|rest| Some((&rest.window, rest.button)) != on) {
+            self.rest = None;
+            self.put_away_tip(shell);
+        }
     }
 
     /// When the pointer has rested long enough on a button of a frame
@@ -312,9 +330,14 @@ impl Manager {
     }
 
     /// A key went down, or the desktop's look changed: a tip goes, and
-    /// does not come again while the pointer stays on its button.
+    /// none comes while the pointer stays on its button, whether the
+    /// tip showed yet or not. The picker of layouts is no tip: it
+    /// comes under a maximize button after the rest all the same.
     pub fn hush(&mut self, shell: &mut Shell) {
         self.put_away_tip(shell);
+        if let Some(rest) = &mut self.rest {
+            rest.shown |= rest.button != Button::Maximize;
+        }
     }
 
     /// The preview of what the window that is dragged fills if it is

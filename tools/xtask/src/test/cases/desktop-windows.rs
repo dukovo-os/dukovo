@@ -110,7 +110,7 @@ fn drag(vm: &mut Vm, from: (i32, i32), by: (i32, i32)) -> Result<(), String> {
 
 /// Where in the frame of `window` to point for `part`, which the place
 /// is checked to be.
-fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
+pub(super) fn place_of(window: &Framed, part: Part) -> Result<(i32, i32), String> {
     let layout = &window.layout;
     let (x, y) = match part {
         Part::Title => (layout.title.x + layout.title.w / 2, layout.title.y + layout.title.h / 2),

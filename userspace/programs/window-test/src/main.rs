@@ -21,7 +21,10 @@
 //! which with its frame then fills the screen, and has it back.
 //! `windows` is the boot test of window management ([`windows`]): the
 //! host works two windows with the pointer and the keys, and the
-//! program says what the screen shows after each. `screens` is the boot
+//! program says what the screen shows after each. `looks` is the boot
+//! test of the desktop's looks ([`looks`]): the program has the desktop
+//! take one after another, and the host rests the pointer on the
+//! frame's buttons for their names. `screens` is the boot
 //! test of the desktop on two screens ([`screens`]). `cost` does the
 //! work `ob bench --desktop` measures ([`cost`]). `panes` shows three
 //! windows that stay, for a person who tries the desktop by hand
@@ -40,6 +43,7 @@
 
 mod apps;
 mod cost;
+mod looks;
 mod panes;
 mod screens;
 mod session;
@@ -457,6 +461,7 @@ fn main() -> ExitCode {
         ["alone"] => alone(),
         ["cost"] => cost::run(),
         ["windows"] => windows::run(),
+        ["looks"] => looks::run(),
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
         ["apps"] => apps::run(),
@@ -469,7 +474,7 @@ fn main() -> ExitCode {
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | screens | panes | apps | session [alone] | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks | screens | panes | apps | session [alone] | alone | cost"
                 .into())
         }
     };

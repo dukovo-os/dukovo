@@ -475,6 +475,36 @@ fn a_tip_goes_when_its_window_moves_or_goes() {
 }
 
 #[test]
+fn no_tip_comes_after_a_key_or_once_the_button_is_gone_from_under_the_pointer() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    let close = on(&layout, Button::Close);
+    let shows = |world: &mut World| shows_tip(world, &layout, (left, top), Button::Close);
+    // A key that goes down before the half second is over: the person
+    // types, and is not asked whether they want a name.
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    world.tap(KEY_LEFTALT);
+    rest(&mut world);
+    assert!(!shows(&mut world));
+    assert_eq!(world.desktop.due(world.now()), None);
+    // Away and back, with the window snapped aside before the half
+    // second is over: the button is under the pointer no longer, and
+    // its name shows nowhere.
+    world.point(left + 100, top + 15);
+    world.point(left + close.0, top + close.1);
+    world.settle();
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    world.settle();
+    let before = world.shows(0).1;
+    rest(&mut world);
+    assert_eq!(world.shows(0).1, before);
+    assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
 fn alt_tab_goes_through_the_windows_by_last_use_and_shows_one_that_was_minimized() {
     let mut world = World::one_screen();
     let programs = [world.program(), world.program(), world.program()];

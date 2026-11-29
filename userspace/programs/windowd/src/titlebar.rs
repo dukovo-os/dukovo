@@ -50,11 +50,6 @@ use crate::shell::Shell;
 /// leaves the numbers' range.
 const FAR: i32 = 1 << 20;
 
-/// How high the frame is whose bar the tone's ground is taken from: a
-/// frame's fill runs over all its rows, so a bar's colours may differ
-/// a little with its window's height. The built-in theme's do not.
-const ORDINARY_ROWS: i32 = 480;
-
 /// The tone of the title bars, as a program is told it: the scheme,
 /// and the colour in the middle of the bar's rows and the title's, of
 /// the window the person works in, each as 0xRRGGBB.
@@ -77,12 +72,8 @@ impl Tone {
             Scheme::Light => title_bar::Scheme::Light,
             Scheme::HighContrast => title_bar::Scheme::HighContrast,
         };
-        let front = theme.tone(true, false);
-        Tone {
-            scheme,
-            ground: number(front.fill.at(theme.bar / 2, ORDINARY_ROWS)),
-            words: number(front.title),
-        }
+        let (ground, words) = theme.bar_tone();
+        Tone { scheme, ground: number(ground), words: number(words) }
     }
 }
 

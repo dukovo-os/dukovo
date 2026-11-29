@@ -478,6 +478,7 @@ where
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.under = self.under_at(at);
+        self.manager.stays(&mut self.shell, &self.under);
         let focus = self.focus();
         if focus.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref() {
             return;

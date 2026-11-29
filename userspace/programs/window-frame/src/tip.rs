@@ -25,6 +25,17 @@ pub fn size(theme: &Theme, letters: &dyn Letters, name: &str) -> (i32, i32) {
     (width, height + tip.shadow_rows)
 }
 
+/// Where the top left corner of a box `size` large goes that is to
+/// show `below` the rectangle `button`, both on a desktop of which
+/// `screen` is one screen: in the middle of the button's width, or as
+/// near to that as leaves the box whole on the screen. A box with no
+/// room under the button shows as low as the screen lets it.
+pub fn under(size: (i32, i32), button: Rect, below: i32, screen: Rect) -> (i32, i32) {
+    let within = |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
+    let (x, y) = (button.x + (button.w - size.0) / 2, button.bottom() + below);
+    (within(x, size.0, screen.x, screen.w), within(y, size.1, screen.y, screen.h))
+}
+
 /// Draws the tip of `name`, written in `letters`, with its top left
 /// corner at the canvas's own. What the canvas held is gone.
 pub fn draw(theme: &Theme, letters: &dyn Letters, name: &str, canvas: &mut Canvas<'_>) {

@@ -594,6 +594,10 @@ pub struct Refusal {
 /// part of a scheme's sizes and colours.
 const APART: [&str; 3] = ["designed", "colours", "fonts"];
 
+/// How high the frame is whose bar a program is told the colour of
+/// ([`Theme::bar_tone`]).
+pub const ORDINARY_ROWS: i32 = 480;
+
 /// The table laid over a scheme's `elevated` when the window colour is
 /// near its own.
 const ALTERNATE: &str = "elevated-alternate";
@@ -760,6 +764,19 @@ impl Source {
             scheme: Scheme::Dark,
             colour: colour.unwrap_or(Colour::BLACK),
             intensity: design.map_or(Chosen::INTENSITIES.0, |design| design.intensity),
+        }
+    }
+
+    /// What a person chose of the theme, as their settings say it: a
+    /// scheme, a window colour as [`Source::colour`] reads it, and an
+    /// intensity. What they left out is as the theme was designed, and
+    /// so is a colour the theme does not know.
+    pub fn chosen(&self, scheme: Scheme, colour: Option<&str>, intensity: Option<u8>) -> Chosen {
+        let first = self.first();
+        Chosen {
+            scheme,
+            colour: colour.and_then(|name| self.colour(name)).unwrap_or(first.colour),
+            intensity: intensity.unwrap_or(first.intensity),
         }
     }
 
@@ -976,6 +993,19 @@ impl Theme {
             (true, true) => &self.elevated.active,
             (true, false) => &self.elevated.inactive,
         }
+    }
+
+    /// What a program that draws in a part of its window's title bar
+    /// is told of the bars (ADR 0876): the colour under its part and
+    /// the colour words have there, of the window the person works in.
+    /// The colour under it is the bar's in the middle of the bar's
+    /// rows. A frame's fill runs over all its rows, so a bar's colours
+    /// may differ a little with its window's height: they are taken of
+    /// a frame [`ORDINARY_ROWS`] high. The built-in theme's do not
+    /// differ.
+    pub fn bar_tone(&self) -> (Colour, Colour) {
+        let front = self.tone(true, false);
+        (front.fill.at(self.bar / 2, ORDINARY_ROWS), front.title)
     }
 
     /// The ring just outside the content of a window, elevated or not.

@@ -18,7 +18,7 @@ use std::{fs, io};
 
 use window_frame::Theme;
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{self, Chosen, Scheme, Source};
+use window_frame::theme::{self, Scheme, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
@@ -135,25 +135,16 @@ impl Dress {
     pub fn as_set(&self, looks: &Looks, places: &Places) -> (Dress, Vec<String>) {
         let mut wrong = Vec::new();
         let source = source_of(looks, &places.themes, &mut wrong);
-        let first = source.first();
-        let colour = looks.colour.as_deref().and_then(|name| {
-            let colour = source.colour(name);
-            if colour.is_none() {
-                let names: Vec<String> = source.colours().into_keys().collect();
-                wrong.push(format!(
-                    "`look.colour` is \"{name}\", which the theme {} does not name ({}) and is \
-                     not \"#RRGGBB\"",
-                    looks.name,
-                    names.join(", ")
-                ));
-            }
-            colour
-        });
-        let chosen = Chosen {
-            scheme: looks.scheme,
-            colour: colour.unwrap_or(first.colour),
-            intensity: looks.intensity.unwrap_or(first.intensity),
-        };
+        if let Some(name) = looks.colour.as_deref().filter(|name| source.colour(name).is_none()) {
+            let names: Vec<String> = source.colours().into_keys().collect();
+            wrong.push(format!(
+                "`look.colour` is \"{name}\", which the theme {} does not name ({}) and is not \
+                 \"#RRGGBB\"",
+                looks.name,
+                names.join(", ")
+            ));
+        }
+        let chosen = source.chosen(looks.scheme, looks.colour.as_deref(), looks.intensity);
         let named = source.fonts();
         let letters = if named == self.named {
             Rc::clone(&self.letters)
