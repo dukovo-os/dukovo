@@ -316,6 +316,25 @@ pub fn frame(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canva
     }
 }
 
+/// Draws what lies under the region of a shared title bar, where it
+/// lies in `canvas`: the bar as it is beside the region, which is its
+/// fill and, in a region that reaches the bar's last rows, the ring and
+/// the line around the window's content. A program's pixels lie over
+/// it, so what a program leaves see-through between its tabs shows the
+/// bar, in the window's colour, and never what is behind the window
+/// (ADR 0862). What the canvas held is gone, and a layout with no
+/// region leaves it empty.
+pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
+    canvas.clear();
+    let Some(region) = layout.region else { return };
+    let tone = theme.tone(look.active, look.elevated);
+    let height = layout.frame.h;
+    canvas.fill_rows(region, |y| tone.fill.at(y, height));
+    let ring = layout.content.grown(2).shared(&region);
+    canvas.fill(ring, theme.content_ring_of(look.elevated));
+    canvas.fill(layout.content.grown(1).shared(&region), theme.content_line);
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -578,6 +597,48 @@ pub(crate) mod tests {
                 } else {
                     assert_eq!(here, at(&full, bounds, x, y), "({x}, {y})");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn under_a_shared_bars_region_lies_the_bar_as_it_is_beside_it() {
+        let theme = Theme::basic();
+        // A region within the bar's fill, and one down to the bar's
+        // last row, where the ring and the line around the content are.
+        let regions = [Rect::new(40, 4, 200, 28), Rect::new(40, 0, 200, theme.bar)];
+        let looks = [true, false].map(|active| Look { title: "", active, ..PLAIN });
+        for (shape, asked) in [Shape::Normal, Shape::Maximized]
+            .into_iter()
+            .flat_map(|shape| regions.map(|asked| (shape, Some(asked))))
+        {
+            // An elevated program's bar is never shared.
+            for look in looks {
+                let layout = Layout::of(&theme, (320, 276), shape, Bar::Shared, asked);
+                // The same frame around a surface the bar's rows lower.
+                let whole = Layout::of(&theme, (320, 240), shape, Bar::Full, None);
+                assert_eq!(layout.frame, whole.frame);
+                let bounds = layout.bounds();
+                let mut under = vec![0xaa; Canvas::bytes_of(&bounds)];
+                under_region(&theme, &layout, &look, &mut Canvas::over(bounds, &mut under));
+                // A bar that is windowd's whole, with no title, is
+                // what a shared one is beside its region.
+                let full = drawn(&whole, &look, bounds);
+                let region = layout.region.unwrap();
+                for y in bounds.y..bounds.bottom() {
+                    for x in bounds.x..bounds.right() {
+                        let here = at(&under, bounds, x, y);
+                        if region.contains(x, y) {
+                            assert_eq!(here, at(&full, bounds, x, y), "({x}, {y}) of {shape:?}");
+                        } else {
+                            assert_eq!(here, [0; 4], "({x}, {y}) of {shape:?}");
+                        }
+                    }
+                }
+                // With no region there is nothing under it.
+                let mut none = vec![0xaa; Canvas::bytes_of(&bounds)];
+                under_region(&theme, &whole, &look, &mut Canvas::over(bounds, &mut none));
+                assert!(none.iter().all(|byte| *byte == 0));
             }
         }
     }

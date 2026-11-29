@@ -273,6 +273,54 @@ windowd(1) lists the protocols a program can use. A program that breaks
 a rule of the protocol loses its connection and its windows, and the
 desktop and the other programs go on.
 
+## The terminal
+
+`terminal` is the desktop's terminal: your shell in a window, with a
+tab for each shell. It is a bundle of the catalog, not a part of the
+system, so it is installed once and then kept up to date like any
+other bundle ([Bundles and permissions](bundles.md)):
+
+```
+$ bundle install terminal
+$ desktop terminal
+```
+
+Its command runs with your access, as a shell has to, so its first run
+asks you once, with a warning, whether it may. At a console the
+question is in the pane you typed in. In the desktop a notice says
+that an answer is asked for; press Ctrl+Alt+Delete and give it at the
+system's own prompt.
+
+The tabs lie in the window's title bar, beside its buttons. Each is
+named by what runs in it, or by its folder at a prompt.
+
+| Key | What it does |
+|---|---|
+| Ctrl+Shift+T | Opens a tab, in the folder of the tab in front |
+| Ctrl+Shift+W | Closes the tab in front |
+| Ctrl+Tab, Ctrl+Shift+Tab | Goes to the next tab, or the one before |
+| Ctrl+Alt+1 to 9 | Goes to the tab at that place; 9 is the last |
+| Ctrl+Shift+N | Opens another window |
+| Ctrl+C | Copies what is selected; with nothing selected it interrupts, as always |
+| Ctrl+V | Pastes |
+| Shift+PageUp, Shift+PageDown | Shows a page further back, or further on |
+| Ctrl++, Ctrl+-, Ctrl+0 | Makes the text larger, smaller, or as it started |
+
+With the mouse: drag to select, double-click for a word, triple-click
+for a line, and the right button copies what is selected or pastes
+when nothing is. The wheel scrolls back through the last 10,000 lines
+of a tab. A tab can be dragged along the row to another place, and
+its cross or the middle button closes it.
+
+If you chose a full title bar, for every window (*Settings*, below)
+or with *Full title bar for this app* in the terminal's window menu,
+the tabs lie in a row of the window's own beneath the bar.
+
+If the window server is started again, the terminal keeps every tab
+and what runs in it, and its window comes back where it was (*If
+something is restarted*, below). terminal(1) has every key and what
+the terminal answers a program.
+
 ## Apps
 
 The desktop knows three kinds of program, and learns which one a
@@ -425,6 +473,12 @@ window with a name of its own (windowd(1), *WINDOWS' PLACES*) that
 shows again within 30 seconds is put back on its desktop, at its place
 and size, maximized, snapped or minimized as it was. The desktops of
 each screen are as they were.
+
+The terminal does so: its tabs and what runs in them go on while there
+is no window server, and its window is back with all of them when the
+new one draws. An app's windows can come back too, since `bundle`
+brings the app's socket to the new window server with the same
+permissions.
 
 To start the window server again yourself, as after installing a new
 one:

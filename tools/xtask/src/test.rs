@@ -574,6 +574,10 @@ const GO_APPS_FILES: u8 = 44;
 /// with the `caddy` test's script ([`cases::caddy::make_disk`]).
 const CADDY_FILES: u8 = 45;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the terminal's
+/// bundle alone ([`cases::desktop_terminal::make_disk`]).
+const TERMINAL_FILES: u8 = 47;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -1961,6 +1965,7 @@ fn needs_packing(case: &Case) -> bool {
                 | PHP_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
+                | TERMINAL_FILES
                 | WEBSITES_FILES
         )
     })
@@ -5726,6 +5731,11 @@ fn make_disks(
         }
         if disk.fat == CADDY_FILES {
             cases::caddy::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == TERMINAL_FILES {
+            cases::desktop_terminal::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

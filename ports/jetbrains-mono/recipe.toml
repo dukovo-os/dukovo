@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# JetBrains Mono (ADR 0864): the fixed-width typeface the terminal shows
+# text in, in /system/resources/fonts/jetbrains-mono. Four faces are
+# taken, the ones a terminal's text asks for: regular, bold, italic and
+# bold italic, each with the typeface's Latin, Greek and Cyrillic letters
+# and its box-drawing characters.
+#
+# Only the font files reach the image, as the project releases them;
+# nothing is built. The fonts are under the SIL Open Font License 1.1
+# (OFL.txt), whose copyright holders AUTHORS.txt names. The license lets
+# them be bundled and redistributed with software, and asks that a
+# changed font not keep the name; these are not changed.
+name = "jetbrains-mono"
+version = "2.304"
+summary = "JetBrains Mono, the typeface the terminal shows text in"
+license = "OFL-1.1"
+homepage = "https://www.jetbrains.com/lp/mono/"
+image = ["system/resources/fonts/jetbrains-mono/"]
+notices = ["OFL.txt", "AUTHORS.txt"]
+data_only = "only the released font files are taken; none of the project's build scripts run"
+
+# Only the released TrueType files and the notices are fetched: the rest
+# of the repository is the sources the fonts are drawn in and the other
+# formats.
+[source]
+git = "https://github.com/JetBrains/JetBrainsMono.git"
+commit = "cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9"
+tag = "v2.304"
+paths = ["fonts/ttf"]

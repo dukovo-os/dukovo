@@ -9,7 +9,7 @@ use window_frame::panel::{Entry, Mark};
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
 use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open};
 
-use super::{Program, World, framed, look};
+use super::{PATIENCE, Program, World, framed, look};
 use crate::screens::BACKGROUND;
 
 /// The size of a window's surface under a title bar that is windowd's
@@ -111,6 +111,56 @@ fn a_program_draws_its_region_of_a_shared_bar_and_windowd_the_rest() {
     // window's own top rows.
     assert_eq!(world.colour(corner.0 as u32, corner.1 as u32), BACKGROUND);
     assert_eq!(world.colour((corner.0 + 609) as u32, corner.1 as u32), BACKGROUND);
+}
+
+#[test]
+fn what_a_program_leaves_see_through_in_its_region_shows_the_bar() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    let (_, corner) = framed(FULL);
+    let layout = shared(SHARED, Shape::Normal);
+    // Pixels that cover all are the program's own, in the region as in
+    // the content.
+    world.shows_own(&layout, corner, 7);
+    // A surface that covers nothing: the region shows the bar's own
+    // fill, as the bar is beside it, and not the desktop behind the
+    // window.
+    world.ask(&program, |client| {
+        client.cover(false);
+        client.show_plain(SHARED, 0).unwrap();
+        let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
+        client.wait(PATIENCE, frame).unwrap();
+    });
+    world.shows_frame(&layout, corner, &look(true));
+    world.shows_bar_in_region(&layout, corner, &look(true));
+    let region = layout.region.unwrap();
+    let middle = ((corner.0 + region.x + 100) as u32, (corner.1 + region.y + 14) as u32);
+    assert_ne!(world.colour(middle.0, middle.1), BACKGROUND);
+    // A second window in front, clear of the first's bar: the first
+    // is not the one worked in, and neither is its bar under the
+    // region.
+    let second = world.program();
+    world.show(&second, (100, 60), 8);
+    world.shows_bar_in_region(&layout, corner, &look(false));
+    // Back in front, by a press on its frame.
+    world.click(corner.0 + 300, corner.1 + 2);
+    world.heard(&program, |heard| *heard == Heard::Keyboard(true));
+    world.settle();
+    world.shows_bar_in_region(&layout, corner, &look(true));
+    // Maximized, the region shows the bar of a maximized window.
+    world.ask(&program, |client| client.maximize(true).unwrap());
+    world.ask(&program, |client| {
+        let asked = |heard: &Heard| match heard {
+            Heard::Size { width: 1024, height: 768, maximized: true } => Some(()),
+            _ => None,
+        };
+        client.wait(PATIENCE, asked).unwrap();
+        client.show_plain((1024, 768), 0).unwrap();
+        let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
+        client.wait(PATIENCE, frame).unwrap();
+    });
+    world.settle();
+    world.shows_bar_in_region(&shared((1024, 768), Shape::Maximized), (0, 0), &look(true));
 }
 
 #[test]

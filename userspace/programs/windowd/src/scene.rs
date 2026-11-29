@@ -10,7 +10,9 @@
 //! fill there (ADR 0727). The surface is cut to the
 //! places the frame's layout gives it, so that a program draws nowhere
 //! else: the content, and the region of a title bar the program shares
-//! (ADR 0720). It lies behind the frame, which is see-through there.
+//! (ADR 0720). It lies behind the frame, which is see-through there,
+//! and behind it in that region lies the bar itself, for what the
+//! program leaves see-through (ADR 0862).
 //!
 //! A surface is one piece of the frame however many parts it shows in:
 //! the damage tracker knows a piece by its surface, and two pieces of
@@ -421,6 +423,22 @@ fn window(
     );
     let cut = whole.into_iter().filter_map(|surface| Cut::of(surface, parts));
     pieces.extend(cut.map(Piece::Window));
+    // Behind the surface, the bar itself where the program draws a
+    // part of the bar: what the program leaves see-through there shows
+    // the bar (ADR 0862).
+    if let Some(under) = framed.under().filter(|_| line.is_some()) {
+        let at = framed.at() + Point::from((under.rect.x, under.rect.y));
+        let own = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            onto.place(at).to_f64(),
+            &under.buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        )?;
+        pieces.push(Piece::Own(own));
+    }
     if let Some((id, around)) = framed.around() {
         pieces.push(Piece::Solid(SolidColorRenderElement::new(
             id.clone(),

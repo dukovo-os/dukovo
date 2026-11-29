@@ -99,6 +99,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         A rectangle whose width or height is not more than 0 is no
         region: the program draws nothing of the bar.
 
+        Under the region lies the bar itself, as the window server
+        draws it beside the region, without a title: a pixel of the
+        surface there that covers a part, or nothing, shows the bar
+        through it. So a program need draw only its own things in the
+        region, its tabs for one, and not a ground for them that
+        matches the bar's.
+
         The region is double-buffered state: it takes effect with the
         next wl_surface.commit of the toplevel's surface.
       </description>

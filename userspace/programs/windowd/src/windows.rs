@@ -294,6 +294,10 @@ pub struct Framed {
     ground: Id,
     /// The frame's pixels.
     strips: Vec<Strip>,
+    /// The bar itself under the region of a shared title bar,
+    /// which shows where the program's pixels there are see-through
+    /// (ADR 0862).
+    under: Option<Strip>,
     shown: Option<Shown>,
     /// Counts the times a window was given the keyboard: the larger,
     /// the later.
@@ -314,6 +318,12 @@ impl Framed {
     /// The frame's pixels, each strip where the layout has it.
     pub fn strips(&self) -> &[Strip] {
         &self.strips
+    }
+
+    /// What lies under the window's surface in the region of a shared
+    /// title bar: the bar itself.
+    pub fn under(&self) -> Option<&Strip> {
+        self.under.as_ref()
     }
 
     /// The window's title.
@@ -492,9 +502,38 @@ impl Framed {
             });
             let Ok(()) = drawn;
         }
+        if !framed {
+            self.draw_under(theme, active);
+        }
         self.shown =
             Some(Shown { layout: self.layout, title: self.title.clone(), active, hot, pressed });
         true
+    }
+
+    /// Draws the bar under a shared bar's region, of the window
+    /// the person works in or not, or takes it away with the region.
+    fn draw_under(&mut self, theme: &Theme, active: bool) {
+        let layout = self.layout;
+        let Some(rect) = layout.region else {
+            self.under = None;
+            return;
+        };
+        // The fill is the same whatever the title and the buttons are.
+        let look = Look { title: "", active, elevated: self.elevated, hot: None, pressed: None };
+        let size = (rect.w, rect.h);
+        let under = self.under.get_or_insert_with(|| Strip {
+            rect,
+            buffer: MemoryRenderBuffer::new(Fourcc::Argb8888, size, 1, Transform::Normal, None),
+        });
+        under.rect = rect;
+        let mut context = under.buffer.render();
+        context.resize(size);
+        let drawn = context.draw(|pixels| {
+            let canvas = &mut Canvas::over(rect, pixels);
+            window_frame::draw::under_region(theme, &layout, &look, canvas);
+            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
+        });
+        let Ok(()) = drawn;
     }
 }
 
@@ -1260,6 +1299,7 @@ impl Windows {
             home: None,
             ground: Id::new(),
             strips: Vec::new(),
+            under: None,
             shown: None,
             used: 0,
         });

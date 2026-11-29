@@ -13,9 +13,7 @@
 
 #![forbid(unsafe_code)]
 
-mod bar;
 mod clipboard;
-mod named;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -57,9 +55,11 @@ pub use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
+use window_protocols::client;
 
-pub use bar::{BarSaid, Mode};
 pub use clipboard::KINDS;
+pub use window_protocols::client::BarSaid;
+pub use window_protocols::title_bar::Mode;
 
 /// How a test's failure is told.
 pub type Outcome<T = ()> = Result<T, String>;
@@ -315,7 +315,7 @@ struct Window {
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     /// The window's title bar object, while the program asks for a
     /// part of the bar.
-    bar: Option<bar::TitleBar>,
+    bar: Option<client::TitleBar>,
     /// The buffer that shows, and its pixels' file.
     shown: Option<(wl_buffer::WlBuffer, File)>,
     /// The width and height of the buffer that shows.
@@ -1008,7 +1008,7 @@ impl Client {
             return Err("the window server offers no title bars to share".into());
         };
         let toplevel = self.window()?.toplevel.id();
-        let bar = bar::TitleBar::of(&backend, &registry.id(), global, &toplevel)?;
+        let bar = client::TitleBar::of(&backend, &registry.id(), global, &toplevel)?;
         if let Some(window) = &mut self.window {
             window.bar = Some(bar);
         }
@@ -1028,7 +1028,7 @@ impl Client {
             return Err("the window server offers no names for windows".into());
         };
         let toplevel = self.window()?.toplevel.id();
-        named::name(&backend, &registry.id(), global, &toplevel, name)?;
+        client::name_window(&backend, &registry.id(), global, &toplevel, name)?;
         self.sent()
     }
 

@@ -264,6 +264,23 @@ impl World {
         self.shows_drawn((bounds, &drawn), corner, &own, true);
     }
 
+    /// Fails unless the first screen shows, in the region of the shared
+    /// title bar of `layout`, the bar itself as [`window_frame`]
+    /// draws it for `look`: what lies under a program's pixels there.
+    /// The corner of the frame's box is at `corner`.
+    fn shows_bar_in_region(&mut self, layout: &Layout, corner: (i32, i32), look: &Look<'_>) {
+        let bounds = layout.bounds();
+        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+        window_frame::draw::under_region(
+            &Theme::basic(),
+            layout,
+            look,
+            &mut Canvas::over(bounds, &mut drawn),
+        );
+        assert!(layout.region.is_some(), "the layout has no region");
+        self.shows_drawn((bounds, &drawn), corner, &[], false);
+    }
+
     /// Fails unless the first screen shows the pattern of `seed`, as a
     /// window draws it from the corner of its surface, in every pixel
     /// `layout` has for the window's own: the content, and the region

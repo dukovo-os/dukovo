@@ -60,6 +60,7 @@ machine with AMT, an AMD machine and a laptop; see
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
 | The paused tick of idle CPUs on real machines (ADR 0812): the lab's performance tests on an Intel and an AMD desktop, beside a run with `tick=always`, and the idle states a CPU at rest reaches | Measured under KVM only, where a CPU has one idle state | A lab run |
+| A first run of the lab test `console/desktop-terminal` on a lab machine: the terminal on a real graphics card and keyboard, typed to in two tabs and kept through a restart of the window server (ADRs 0860, 0865) | The test was written with the terminal, beside the boot test `desktop-terminal` that passes in QEMU; its waits for the window are untried on a real machine | The next lab run |
 | A restart of the lab PC during `stress/server-week` ends the run: the lab does not pick a run up again, and the log it wrote as it went keeps what was done | A run that survives a restart of the lab PC | Lab harness |
 | The installer's tests on a real lab machine: booting it from the install stick or DVD | The `amt` driver boots only the lab image, written to the disk by the net-booted writer (ADR 0429); a stick a person plugs in still needs the machine told to boot from it | Lab harness |
 | The security range's attacker on a real lab machine | The attacker runs on a private QEMU network; a real machine needs a second network of its own for it | Lab harness |
@@ -317,7 +318,11 @@ These come from finished work; the releases themselves are in the
 | Turning a screen off after a time (ADR 0700) | Power management with the desktop | Release 1.3 |
 | A person's desktop that outlives a restart of consoled: it is of its console's session, which ends with the consoled that started it, so only root's desktop stands in its console again (ADR 0849) | A session that outlives consoled has to be kept by something else, which is the sign-in's work | Release 1.3, with the graphical sign-in |
 | A window server that is started again while another console shows: consoled lends the screens only to a program of the console that shows, so the new one is refused and the desktop ends (ADR 0847) | consoled would have to keep the desktop's place in its console across the gap between two window servers | A need |
-| A bundle's program finding the desktop again after the window server was started again: its runner's connection went with the old window server, and the runner does not bring the app's socket to the new one (ADRs 0841, 0847) | The runner hands the socket over once, as it starts the program, and no bundle's program connects again yet | Release 1.1 step 6, with `terminal.dkv` |
+| `terminal` in the image, and a key of the desktop that opens it: a person installs the bundle and starts it by name, `desktop terminal` (ADR 0860) | The image carries no bundle yet, and the desktop starts one program; what is installed with the system and how a person starts a program are the desktop shell's | Release 1.6, with the desktop's shell |
+| The terminal's settings: its typeface, text size at start, colours, the lines it keeps and its keys are fixed, and Ctrl++ and Ctrl+- hold for the window only (ADRs 0863, 0864) | A settings file is a format to keep for good; the UI kit brings the settings an app keeps and the page a person changes them on | Release 1.4, with the UI kit |
+| The pointer's shape over the terminal's text (an I-beam) and over its tabs: the terminal asks for the arrow everywhere (ADR 0861) | windowd draws one pointer until it has the looks' cursors | Release 1.1 step 7 |
+| What the terminal copied, offered again after the window server was started again: the clipboard is empty then, though the terminal lived on (ADR 0865) | The copy is offered on the connection that went; offering it anew means keeping the text past its use, for a case that follows an update | A need |
+| Panes that split a tab, a search through the lines kept, links that open, profiles, and a tab dragged out into a window of its own (ADR 0861) | The terminal of release 1.1 is the window server's first real program: tabs, the lines kept, and copy and paste | A need |
 | A window server that ends when the `desktop` that keeps it was ended by SIGKILL: it runs on, with nothing to start another (ADR 0847) | Nothing but a person sends the keeper that signal, and the desktop still works | A need |
 | Signing out when a desktop that started at sign-in ends: the person is at their shell's prompt on the console (ADR 0850) | The shell starts the desktop and outlives it; a sign-in that starts the desktop itself ends with it | Release 1.3, with the graphical sign-in |
 | A list of the notifications that were missed, those not shown under do-not-disturb among them, and actions, pictures and markup in a banner (ADR 0845) | A banner shows plain text for its time; a place that keeps them is the desktop shell's | Release 1.6, with the notification center |
@@ -561,6 +566,7 @@ machine asks for them.
 
 | Item | Source |
 | --- | --- |
+| The C library and Rust's standard library in the SBOM and the licenses of the catalog's Rust bundles `bat` and `ripgrep`: both are linked into each program, and neither bundle's `sbom.spdx` names mlibc, musl's parts of it or rust-std, as `terminal`'s does through its recipe's `links` | ADRs 0370, 0860 |
 | An elevated command in the person's view; clearing a person's `/tmp` after their last session | ADR 0255 |
 | Sign-in records kept for a time; notices of a failed sign-in streak | ADRs 0253, 0254 |
 | The administrator set split into named areas for delegation | ADR 0219 |

@@ -1,0 +1,986 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a window shows, drawn into its pixels: the row of tabs, a
+//! tab's screen with its cursor and selection, and the bar that shows
+//! how far back the view is.
+//!
+//! Places are in window units and are turned into the screen's pixels
+//! here ([`Scale`]), so that every edge is on a whole pixel at any
+//! scale; text is drawn at the size it has on the screen and is never
+//! a scaled picture. Nothing here knows the window server: the window
+//! says what shows ([`Tabs`], [`Grid`]) and sends the pixels.
+//!
+//! The row of tabs lies in the shared title bar's rows, where what is
+//! not a tab is left see-through, so that the bar the window server
+//! draws under it shows between the tabs (ADRs 0861 and 0862); or, when
+//! the window server keeps the bar to itself, in a row of the
+//! terminal's own with its own ground.
+
+use std::ops::Range;
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::{Cell as Shown, Flags};
+use alacritty_terminal::term::{Term, TermMode};
+use alacritty_terminal::vte::ansi::CursorShape;
+use window_frame::canvas::{Line as Stroke, Radii, all_round};
+use window_frame::{Canvas, Colour, Rect};
+
+use crate::strip::{self, Laid, Part, Span};
+use crate::tab::{Heard, Mark};
+use crate::text::{Cell, Face, Ink, Letters};
+use crate::{boxes, palette};
+
+/// The size of a tab's text, in window units, until its person changes
+/// it.
+pub const TEXT: f32 = 14.0;
+
+/// The size of a tab's name.
+pub const NAME: f32 = 13.0;
+
+/// The ground beside a tab's text, left and right, and above and
+/// beneath it.
+pub const BESIDE: i32 = 12;
+/// See [`BESIDE`].
+pub const ABOVE: i32 = 10;
+
+/// How wide the bar that shows how far back the view is is: it lies in
+/// the ground right of the text.
+pub const SCROLL: i32 = BESIDE;
+
+/// The least a scroll bar's thumb is high.
+pub const THUMB_LEAST: i32 = 24;
+
+/// Where a tab's top is in the rows the row of tabs lies in, and how
+/// high a tab behind is. The tab in front reaches the rows' end.
+pub const TAB_TOP: i32 = 6;
+/// See [`TAB_TOP`].
+pub const TAB_HIGH: i32 = 28;
+
+/// How high a row of the terminal's own is, its line beneath it
+/// included, and how far from the window's left edge its tabs start.
+pub const OWN_ROW: i32 = 35;
+/// See [`OWN_ROW`].
+pub const OWN_LEFT: i32 = 8;
+
+/// How far a tab that is carried is lifted.
+pub const LIFT: i32 = 3;
+
+/// A tab's round corners.
+const ROUND: i32 = 6;
+
+const CURSOR: Colour = palette::TEXT;
+const CURSOR_AWAY: Colour = Colour::rgb(0x8E_9DB0);
+const ROW_GROUND: Colour = Colour::rgb(0x10_1B2B);
+const ROW_LINE: Colour = Colour::rgb(0x2F_4566);
+const EDGE: Colour = Colour::rgb(0xA0_CDFF);
+const SIGN: Colour = Colour::rgb(0xD5_E2F2);
+const SIGN_AWAY: Colour = Colour::rgb(0x8E_9DB0);
+const SIGN_OFF: Colour = Colour::rgb(0x6F_819A);
+const NEW_TEXT: Colour = Colour::rgb(0x6C_B2FF);
+const BELL: Colour = Colour::rgb(0xFF_D166);
+const SCROLL_GROUND: Colour = Colour::rgb(0x0E_1826);
+const SCROLL_LINE: Colour = Colour::rgb(0x1B_2A40);
+const THUMB: Colour = Colour::rgb(0x4A_6A92);
+
+/// A screen's scale in 120ths, as `wp_fractional_scale_v1` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scale(pub u32);
+
+impl Scale {
+    /// A screen whose pixels are window units.
+    pub const ONE: Scale = Scale(120);
+
+    /// `units` window units in pixels of the screen, to the nearest,
+    /// a half away from nothing, as the protocol rounds a surface's
+    /// size.
+    pub const fn px(self, units: i32) -> i32 {
+        (units * self.0 as i32 + 60).div_euclid(120)
+    }
+
+    /// The fewest window units that are `pixels` pixels of the screen
+    /// or more.
+    pub const fn units(self, pixels: i32) -> i32 {
+        let scale = self.0 as i32;
+        (pixels * 120 - 60 + scale - 1).div_euclid(scale)
+    }
+
+    /// A length that need not be whole, in pixels of the screen: a
+    /// text's size, a stroke's width.
+    pub fn of(self, units: f32) -> f32 {
+        units * self.0 as f32 / 120.0
+    }
+
+    /// The rectangle of window units in pixels: each edge to its own
+    /// nearest pixel, so that neighbours share theirs.
+    pub const fn rect(self, x: i32, y: i32, w: i32, h: i32) -> Rect {
+        let (left, top) = (self.px(x), self.px(y));
+        Rect::new(left, top, self.px(x + w) - left, self.px(y + h) - top)
+    }
+}
+
+/// Where the row of tabs lies in the window, in window units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// Where the row's left end is.
+    pub x: i32,
+    /// How high the rows it lies in are: the shared bar's, or
+    /// [`OWN_ROW`].
+    pub height: i32,
+    /// Whether the row is the terminal's own.
+    pub own: bool,
+}
+
+/// The row of tabs as it shows.
+#[derive(Debug)]
+pub struct Tabs<'a> {
+    /// The row laid out.
+    pub laid: &'a Laid,
+    /// Each tab's name, by its place.
+    pub names: Vec<&'a str>,
+    /// Each tab's mark.
+    pub marks: Vec<Mark>,
+    /// The tab in front.
+    pub front: usize,
+    /// What the pointer is on.
+    pub on: Option<Part>,
+    /// The tab that is carried, and where its left end is in the row.
+    pub carried: Option<(usize, i32)>,
+    /// Whether the window is the one in front.
+    pub active: bool,
+}
+
+/// The colours of a tab or a button.
+#[derive(Clone, Copy)]
+struct Look {
+    text: Colour,
+    ground: Colour,
+    edge: Colour,
+}
+
+/// How a tab stands in the row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    Front,
+    Behind,
+    /// Behind, with the pointer on it.
+    Hot,
+    Carried,
+}
+
+impl Tabs<'_> {
+    /// The colours of a tab that stands so, as the mock has them.
+    fn look(&self, stands: Stands, own: bool) -> Look {
+        let ground = palette::GROUND;
+        let behind = Colour::rgb(if own { 0x28_3E5C } else { 0x0C_182A });
+        match (stands, self.active) {
+            (Stands::Carried, _) => {
+                Look { text: Colour::WHITE, ground: Colour::rgb(0x16_263B), edge: NEW_TEXT }
+            }
+            (Stands::Front, true) => Look { text: Colour::WHITE, ground, edge: EDGE.covering(102) },
+            (Stands::Front, false) => {
+                Look { text: Colour::rgb(0xC9_D6E6), ground, edge: EDGE.covering(56) }
+            }
+            (Stands::Hot, _) => Look {
+                text: Colour::WHITE,
+                ground: Colour::rgb(0x3A_5C88).covering(153),
+                edge: EDGE.covering(102),
+            },
+            (Stands::Behind, true) => {
+                Look { text: SIGN, ground: behind.covering(115), edge: EDGE.covering(51) }
+            }
+            (Stands::Behind, false) => Look {
+                text: Colour::rgb(0xA9_B8CB),
+                ground: behind.covering(77),
+                edge: EDGE.covering(31),
+            },
+        }
+    }
+
+    /// The colour of a close button's cross and of the buttons' signs.
+    fn sign(&self) -> Colour {
+        if self.active { SIGN } else { SIGN_AWAY }
+    }
+}
+
+/// How much of each pixel of `within` the box `shape` with the corners
+/// `radii` covers, row after row.
+fn cover(within: Rect, shape: Rect, radii: Radii) -> Vec<u8> {
+    let mut pixels = vec![0; Canvas::bytes_of(&within)];
+    Canvas::over(within, &mut pixels).round(shape, radii, |_| Colour::WHITE);
+    pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect()
+}
+
+/// Draws a tab's shape in `rect`: round upper corners, its ground, and
+/// over that a line `line` pixels thick along its left, upper and right
+/// edges. `radius` is the corners'.
+fn shape(canvas: &mut Canvas<'_>, rect: Rect, radius: i32, line: i32, look: Look) {
+    if rect.is_empty() {
+        return;
+    }
+    let whole = cover(rect, rect, [radius, radius, 0, 0]);
+    let inside = Rect::new(rect.x + line, rect.y + line, rect.w - 2 * line, rect.h - line);
+    let inner = (radius - line).max(0);
+    let within = cover(rect, inside, [inner, inner, 0, 0]);
+    let edge: Vec<u8> =
+        whole.iter().zip(&within).map(|(all, inner)| all - all.min(inner)).collect();
+    canvas.mask(rect, &whole, look.ground);
+    canvas.mask(rect, &edge, look.edge);
+}
+
+/// Draws the strokes `points` joins, each from one point to the next,
+/// `width` wide in `colour`.
+fn strokes(canvas: &mut Canvas<'_>, points: &[(f32, f32)], width: f32, colour: Colour) {
+    let lines: Vec<Stroke> =
+        points.windows(2).map(|ends| Stroke { from: ends[0], to: ends[1] }).collect();
+    canvas.stroke(&lines, width, colour);
+}
+
+/// The middle of `rect`, in pixels and parts of pixels.
+fn middle(rect: Rect) -> (f32, f32) {
+    (rect.x as f32 + rect.w as f32 / 2.0, rect.y as f32 + rect.h as f32 / 2.0)
+}
+
+/// Draws the row of tabs `tabs` where `row` says, at `scale`.
+pub fn tabs(
+    canvas: &mut Canvas<'_>,
+    letters: &mut dyn Letters,
+    scale: Scale,
+    row: Row,
+    tabs: &Tabs<'_>,
+) {
+    let width = canvas.rect().w;
+    let rows = scale.px(row.height);
+    if row.own {
+        let line = scale.px(row.height - 1);
+        canvas.fill(Rect::new(0, 0, width, line), ROW_GROUND);
+        canvas.fill(Rect::new(0, line, width, rows - line), ROW_LINE);
+    } else {
+        canvas.open(Rect::new(0, 0, width, rows));
+    }
+    let painter = Painter { scale, row, tabs };
+    if let Some([earlier, later]) = tabs.laid.arrows {
+        painter.arrow(canvas, earlier.span, earlier.more, Part::Earlier);
+        painter.arrow(canvas, later.span, later.more, Part::Later);
+    }
+    let carried = tabs.carried.map(|(tab, _)| tab);
+    // The tabs behind, then the one in front over their edges, then
+    // the one that is carried over all.
+    for shown in tabs.laid.tabs.iter().filter(|shown| Some(shown.tab) != carried) {
+        if shown.tab != tabs.front {
+            let hot = matches!(tabs.on, Some(Part::Tab(on) | Part::Close(on)) if on == shown.tab);
+            let stands = if hot { Stands::Hot } else { Stands::Behind };
+            painter.tab(canvas, letters, shown, shown.span.x, stands);
+        }
+    }
+    let front = tabs.laid.tab(tabs.front).filter(|shown| Some(shown.tab) != carried);
+    if let Some(shown) = front {
+        painter.tab(canvas, letters, shown, shown.span.x, Stands::Front);
+    }
+    painter.new_button(canvas);
+    if let Some((tab, x)) = tabs.carried
+        && let Some(shown) = tabs.laid.tab(tab)
+    {
+        painter.tab(canvas, letters, shown, x, Stands::Carried);
+    }
+}
+
+/// What draws the parts of a row of tabs.
+struct Painter<'a> {
+    scale: Scale,
+    row: Row,
+    tabs: &'a Tabs<'a>,
+}
+
+impl Painter<'_> {
+    /// The rectangle of the span `span` of the row, `high` rows from
+    /// the tabs' top, moved up by `lift`.
+    fn part(&self, span: Span, high: i32, lift: i32) -> Rect {
+        self.scale.rect(self.row.x + span.x, TAB_TOP - lift, span.w, high)
+    }
+
+    /// The square of a tab's close button, or of the sign of a button,
+    /// `side` wide, in the middle of the span `span` and of a tab's
+    /// height.
+    fn square(&self, span: Span, side: i32, lift: i32) -> Rect {
+        let x = self.row.x + span.x + (span.w - side) / 2;
+        self.scale.rect(x, TAB_TOP - lift + (TAB_HIGH - side) / 2, side, side)
+    }
+
+    /// Draws the tab `shown`, its left end at `x` of the row.
+    fn tab(
+        &self,
+        canvas: &mut Canvas<'_>,
+        letters: &mut dyn Letters,
+        shown: &strip::Shown,
+        x: i32,
+        stands: Stands,
+    ) {
+        let scale = self.scale;
+        let look = self.tabs.look(stands, self.row.own);
+        let line = scale.px(1).max(1);
+        let moved = strip::Shown { span: Span { x, w: shown.span.w }, ..*shown };
+        let (high, lift) = match stands {
+            Stands::Front => (self.row.height - TAB_TOP, 0),
+            Stands::Carried => (TAB_HIGH, LIFT),
+            Stands::Behind | Stands::Hot => (TAB_HIGH, 0),
+        };
+        if stands == Stands::Carried {
+            // Its shadow lies where the tab was lifted from.
+            let shadow = Look {
+                text: Colour::BLACK,
+                ground: Colour::BLACK.covering(89),
+                edge: Colour::BLACK.covering(0),
+            };
+            shape(canvas, self.part(moved.span, high, 0), scale.px(ROUND), line, shadow);
+        }
+        shape(canvas, self.part(moved.span, high, lift), scale.px(ROUND), line, look);
+
+        let name = moved.name();
+        let size = scale.of(NAME);
+        let cell = letters.cell(size);
+        let top = scale.px(TAB_TOP - lift) + (scale.px(TAB_HIGH) - cell.height) / 2;
+        let room = scale.px(self.row.x + name.end()) - scale.px(self.row.x + name.x);
+        if room > 0 {
+            let at = (scale.px(self.row.x + name.x), top + cell.baseline);
+            let text = self.tabs.names.get(shown.tab).copied().unwrap_or_default();
+            letters.name(canvas, at, room, text, size, look.text);
+        }
+
+        let close = self.square(moved.close(), strip::CLOSE, lift);
+        let hot = matches!(self.tabs.on, Some(Part::Tab(on) | Part::Close(on)) if on == shown.tab);
+        if stands != Stands::Behind || hot {
+            if self.tabs.on == Some(Part::Close(shown.tab)) {
+                canvas.round(close, all_round(scale.px(3)), |_| Colour::WHITE.covering(41));
+            }
+            let (x, y) = middle(close);
+            let half = scale.of(4.0);
+            let width = scale.of(1.4);
+            let sign = self.tabs.sign();
+            strokes(canvas, &[(x - half, y - half), (x + half, y + half)], width, sign);
+            strokes(canvas, &[(x + half, y - half), (x - half, y + half)], width, sign);
+            return;
+        }
+        let colour = match self.tabs.marks.get(shown.tab) {
+            Some(Mark::NewText) => NEW_TEXT,
+            Some(Mark::Bell) => BELL,
+            Some(Mark::None) | None => return,
+        };
+        let dot = self.square(moved.close(), 7, lift);
+        canvas.round(dot, all_round((dot.w + 1) / 2), |_| colour);
+    }
+
+    /// Draws the button for a new tab: a plus.
+    fn new_button(&self, canvas: &mut Canvas<'_>) {
+        let span = self.tabs.laid.new;
+        if self.tabs.on == Some(Part::New) {
+            self.hot(canvas, span);
+        }
+        let (x, y) = middle(self.square(span, 10, 0));
+        let half = self.scale.of(5.0);
+        let width = self.scale.of(1.5);
+        let sign = self.tabs.sign();
+        strokes(canvas, &[(x, y - half), (x, y + half)], width, sign);
+        strokes(canvas, &[(x - half, y), (x + half, y)], width, sign);
+    }
+
+    /// Draws an arrow of a row that scrolls, towards the first tab or
+    /// the last: `part` says which. One with no tabs beyond it is dim.
+    fn arrow(&self, canvas: &mut Canvas<'_>, span: Span, more: bool, part: Part) {
+        if more && self.tabs.on == Some(part) {
+            self.hot(canvas, span);
+        }
+        let (x, y) = middle(self.square(span, 10, 0));
+        let (half, aside) = (self.scale.of(5.0), self.scale.of(2.5));
+        let towards = if part == Part::Earlier { -aside } else { aside };
+        let colour = if more { self.tabs.sign() } else { SIGN_OFF };
+        let points = [(x - towards, y - half), (x + towards, y), (x - towards, y + half)];
+        strokes(canvas, &points, self.scale.of(1.5), colour);
+    }
+
+    /// Draws the ground of a button the pointer is on.
+    fn hot(&self, canvas: &mut Canvas<'_>, span: Span) {
+        let look = self.tabs.look(Stands::Hot, self.row.own);
+        let line = self.scale.px(1).max(1);
+        shape(canvas, self.part(span, TAB_HIGH, 0), self.scale.px(ROUND), line, look);
+    }
+}
+
+/// Where a tab's screen is in the window's pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    /// The first cell's upper left corner.
+    pub at: (i32, i32),
+    /// A cell.
+    pub cell: Cell,
+    /// The text's size in pixels of the screen.
+    pub size: f32,
+}
+
+impl Grid {
+    /// The rectangle of `cells` cells from `column` of row `row`.
+    pub fn rect(&self, column: usize, row: usize, cells: usize) -> Rect {
+        Rect::new(
+            self.at.0 + column as i32 * self.cell.width,
+            self.at.1 + row as i32 * self.cell.height,
+            cells as i32 * self.cell.width,
+            self.cell.height,
+        )
+    }
+
+    /// How thick a line under text is: a pixel at the size the
+    /// terminal starts with.
+    fn line(&self) -> i32 {
+        ((self.size / TEXT).round() as i32).max(1)
+    }
+}
+
+/// What a screen is drawn as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shows {
+    /// Whether its window is the one in front: the cursor is whole.
+    pub active: bool,
+    /// Whether a cursor that blinks shows now.
+    pub lit: bool,
+}
+
+/// Draws the lines under and through a cell's text that `flags` asks
+/// for, in `colour`.
+fn lines(canvas: &mut Canvas<'_>, grid: &Grid, rect: Rect, flags: Flags, colour: Colour) {
+    let thick = grid.line();
+    let under = (rect.y + grid.cell.baseline + thick).min(rect.bottom() - thick);
+    let level = |y: i32, from: i32, to: i32| Rect::new(rect.x + from, y, to - from, thick);
+    if flags.contains(Flags::UNDERLINE) {
+        canvas.fill(level(under, 0, rect.w), colour);
+    } else if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        canvas.fill(level(under, 0, rect.w), colour);
+        canvas.fill(level((under + 2 * thick).min(rect.bottom() - thick), 0, rect.w), colour);
+    } else if flags.contains(Flags::UNDERCURL) {
+        // A wave a cell long: up for a quarter, level, down, level.
+        let quarter = (grid.cell.width / 4).max(1);
+        for (step, from) in (0..rect.w).step_by(quarter as usize).enumerate() {
+            let rise = [0, -thick, 0, thick][step % 4];
+            canvas.fill(level(under + rise, from, (from + quarter).min(rect.w)), colour);
+        }
+    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
+        for from in (0..rect.w).step_by(2 * thick as usize) {
+            canvas.fill(level(under, from, (from + thick).min(rect.w)), colour);
+        }
+    } else if flags.contains(Flags::DASHED_UNDERLINE) {
+        let dash = (grid.cell.width / 2).max(1);
+        for from in (0..rect.w).step_by(2 * dash as usize) {
+            canvas.fill(level(under, from, (from + dash).min(rect.w)), colour);
+        }
+    }
+    if flags.contains(Flags::STRIKEOUT) {
+        let through = rect.y + grid.cell.baseline - (grid.size * 0.3).round() as i32;
+        canvas.fill(level(through, 0, rect.w), colour);
+    }
+}
+
+/// Draws the character of `cell`, which is at `column` of row `row`,
+/// in `colour`, and returns the cell's rectangle: two cells for a wide
+/// character, and none for the cell a wide character's second half is.
+fn letter(
+    canvas: &mut Canvas<'_>,
+    letters: &mut dyn Letters,
+    grid: &Grid,
+    (column, row): (usize, usize),
+    cell: &Shown,
+    colour: Colour,
+) -> Option<Rect> {
+    let flags = cell.flags;
+    if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+        return None;
+    }
+    let rect = grid.rect(column, row, if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
+    if boxes::draws(cell.c) {
+        boxes::draw(canvas, rect, cell.c, colour);
+    } else if !cell.c.is_whitespace() || cell.zerowidth().is_some() {
+        let face =
+            Face { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
+        let mut one = [0; 4];
+        let joined: String;
+        let text = match cell.zerowidth() {
+            None => &*cell.c.encode_utf8(&mut one),
+            Some(marks) => {
+                joined = std::iter::once(cell.c).chain(marks.iter().copied()).collect();
+                &joined
+            }
+        };
+        let ink = Ink { face, size: grid.size, colour };
+        letters.letter(canvas, (rect.x, rect.y), rect.w, text, ink);
+    }
+    Some(rect)
+}
+
+/// Draws the rows `rows` of `screen`'s view where `grid` says: each
+/// cell's ground, its character, and the lines under it; what is
+/// selected in the selection's colours; and the cursor, if it is in
+/// those rows.
+pub fn rows(
+    canvas: &mut Canvas<'_>,
+    letters: &mut dyn Letters,
+    screen: &Term<Heard>,
+    grid: &Grid,
+    rows: Range<usize>,
+    shows: Shows,
+) {
+    let (columns, count) = (screen.columns(), screen.screen_lines());
+    let back = screen.grid().display_offset() as i32;
+    let selected = screen.selection.as_ref().and_then(|selection| selection.to_range(screen));
+    let colours = screen.colors();
+    let rows = rows.start..rows.end.min(count);
+    let mut looks = Vec::with_capacity(columns);
+    for row in rows.clone() {
+        let line = Line(row as i32 - back);
+        let cells = &screen.grid()[line];
+        looks.clear();
+        looks.extend((0..columns).map(|column| {
+            let cell = &cells[Column(column)];
+            if selected.is_some_and(|range| range.contains(Point::new(line, Column(column)))) {
+                (palette::SELECTED_TEXT, palette::SELECTED)
+            } else {
+                palette::of_cell(cell.fg, cell.bg, cell.flags, colours)
+            }
+        }));
+        // The grounds first, a run of one colour at a time, so that a
+        // letter that leans over its cell's edge is not cut by the next
+        // cell's ground.
+        let mut column = 0;
+        while column < columns {
+            let ground = looks[column].1;
+            let end = (column..columns).find(|at| looks[*at].1 != ground).unwrap_or(columns);
+            canvas.fill(grid.rect(column, row, end - column), ground);
+            column = end;
+        }
+        for (column, (text, _)) in looks.iter().enumerate() {
+            let cell = &cells[Column(column)];
+            if let Some(rect) = letter(canvas, letters, grid, (column, row), cell, *text) {
+                let line = cell.underline_color().map_or(*text, |own| palette::of(own, colours));
+                lines(canvas, grid, rect, cell.flags, line);
+            }
+        }
+    }
+
+    let style = screen.cursor_style();
+    let point = screen.grid().cursor.point;
+    let row = point.line.0 + back;
+    let shown = screen.mode().contains(TermMode::SHOW_CURSOR) && (shows.lit || !style.blinking);
+    if !shown || row < 0 || !rows.contains(&(row as usize)) {
+        return;
+    }
+    let at = (point.column.0, row as usize);
+    let cell = &screen.grid()[point.line][point.column];
+    let rect = grid.rect(at.0, at.1, if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
+    let thick = grid.line();
+    match if shows.active { style.shape } else { CursorShape::HollowBlock } {
+        CursorShape::Block => {
+            canvas.fill(rect, CURSOR);
+            letter(canvas, letters, grid, at, cell, palette::GROUND);
+        }
+        CursorShape::HollowBlock => {
+            let colour = if shows.active { CURSOR } else { CURSOR_AWAY };
+            canvas.fill(Rect::new(rect.x, rect.y, rect.w, thick), colour);
+            canvas.fill(Rect::new(rect.x, rect.bottom() - thick, rect.w, thick), colour);
+            canvas.fill(Rect::new(rect.x, rect.y, thick, rect.h), colour);
+            canvas.fill(Rect::new(rect.right() - thick, rect.y, thick, rect.h), colour);
+        }
+        CursorShape::Beam => canvas.fill(Rect::new(rect.x, rect.y, 2 * thick, rect.h), CURSOR),
+        CursorShape::Underline => {
+            canvas.fill(Rect::new(rect.x, rect.bottom() - 2 * thick, rect.w, 2 * thick), CURSOR);
+        }
+        CursorShape::Hidden => {}
+    }
+}
+
+/// Where the thumb of a scroll bar is in a track `track` high: how far
+/// down its top is, and how high it is, no less than `least`. `kept` is
+/// how many lines are kept above the screen, `back` how many of them
+/// the view is back by, and `lines` how many a screen holds. `None`
+/// when nothing is kept: there is no bar.
+pub fn thumb(track: i32, least: i32, kept: usize, back: usize, lines: usize) -> Option<(i32, i32)> {
+    if kept == 0 || track <= 0 {
+        return None;
+    }
+    let all = (kept + lines) as i64;
+    let high = ((i64::from(track) * lines as i64 / all) as i32).clamp(least.min(track), track);
+    let ahead = (kept - back.min(kept)) as i64;
+    let top = (i64::from(track - high) * ahead / kept as i64) as i32;
+    Some((top, high))
+}
+
+/// How many lines back the view is when the thumb's top is `top` down
+/// a track `track` high: what [`thumb`] puts there.
+pub fn back_at(track: i32, least: i32, kept: usize, lines: usize, top: i32) -> usize {
+    let Some((_, high)) = thumb(track, least, kept, 0, lines) else {
+        return 0;
+    };
+    let free = i64::from(track - high);
+    if free <= 0 {
+        return 0;
+    }
+    let top = i64::from(top).clamp(0, free);
+    // To the nearest line.
+    let ahead = (top * kept as i64 + free / 2) / free;
+    kept - (ahead as usize).min(kept)
+}
+
+/// Draws the bar that shows how far back the view of `screen` is, in
+/// `rect`: its ground, a line at its left, and its thumb. With nothing
+/// kept above the screen, the text's own ground.
+pub fn scroll_bar(canvas: &mut Canvas<'_>, scale: Scale, rect: Rect, screen: &Term<Heard>) {
+    let (kept, back) = (screen.grid().history_size(), screen.grid().display_offset());
+    let least = scale.px(THUMB_LEAST);
+    let Some((top, high)) = thumb(rect.h, least, kept, back, screen.screen_lines()) else {
+        canvas.fill(rect, palette::GROUND);
+        return;
+    };
+    let line = scale.px(1).max(1);
+    canvas.fill(rect, SCROLL_GROUND);
+    canvas.fill(Rect::new(rect.x, rect.y, line, rect.h), SCROLL_LINE);
+    let thumb = Rect::new(rect.x + scale.px(3), rect.y + top, rect.w - 2 * scale.px(3), high);
+    canvas.round(thumb, all_round(thumb.w / 2), |_| THUMB);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    #[test]
+    fn units_are_the_fewest_that_hold_the_pixels() {
+        for scale in [Scale::ONE, Scale(150), Scale(180), Scale(240), Scale(90)] {
+            for pixels in 1..400 {
+                let units = scale.units(pixels);
+                assert!(scale.px(units) >= pixels, "{scale:?} {pixels}");
+                assert!(scale.px(units - 1) < pixels, "{scale:?} {pixels}");
+            }
+        }
+    }
+
+    use alacritty_terminal::index::Side;
+    use alacritty_terminal::selection::{Selection, SelectionType};
+
+    use super::*;
+    use crate::tab::tests::tab;
+    use crate::text::testing::Blocks;
+
+    /// A canvas `width` by `height` drawn on by `draw`: its pixels.
+    fn drawn(width: i32, height: i32, draw: impl FnOnce(&mut Canvas<'_>)) -> Picture {
+        let rect = Rect::new(0, 0, width, height);
+        let mut pixels = vec![0; Canvas::bytes_of(&rect)];
+        draw(&mut Canvas::over(rect, &mut pixels));
+        Picture { width, pixels }
+    }
+
+    struct Picture {
+        width: i32,
+        pixels: Vec<u8>,
+    }
+
+    impl Picture {
+        /// The pixel at (`x`, `y`): blue, green, red, cover.
+        fn at(&self, x: i32, y: i32) -> [u8; 4] {
+            let index = ((y * self.width + x) * 4) as usize;
+            self.pixels[index..index + 4].try_into().unwrap()
+        }
+
+        /// Whether the pixel at (`x`, `y`) is all `colour`.
+        fn is(&self, x: i32, y: i32, colour: Colour) -> bool {
+            self.at(x, y) == [colour.blue, colour.green, colour.red, 255]
+        }
+    }
+
+    /// A grid of the test's letters at the size the terminal starts
+    /// with, its first cell at (12, 10).
+    fn grid() -> Grid {
+        Grid { at: (12, 10), cell: Blocks.cell(TEXT), size: TEXT }
+    }
+
+    const ACTIVE: Shows = Shows { active: true, lit: true };
+
+    #[test]
+    fn window_units_are_whole_pixels_at_every_scale() {
+        assert_eq!(Scale::ONE.px(36), 36);
+        assert_eq!(Scale(180).px(1), 2);
+        assert_eq!(Scale(180).px(3), 5);
+        assert_eq!(Scale(150).px(-2), -2);
+        // Neighbours share an edge: no gap and no overlap.
+        let scale = Scale(150);
+        let (first, second) = (scale.rect(0, 0, 3, 3), scale.rect(3, 0, 3, 3));
+        assert_eq!(first.right(), second.x);
+        assert_eq!(scale.of(14.0), 17.5);
+    }
+
+    #[test]
+    fn a_cell_has_its_ground_and_its_letter_in_the_cells_colours() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"a\x1b[41mb\x1b[0m").unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        // Blocks fills a cell's middle with the letter's colour.
+        let (first, second) = (grid.rect(0, 0, 1), grid.rect(1, 0, 1));
+        assert!(picture.is(first.x, first.y, palette::GROUND));
+        assert!(picture.is(first.x + 4, first.y + 10, palette::TEXT));
+        assert!(picture.is(second.x, second.y, palette::indexed(1)));
+        assert!(picture.is(second.x + 4, second.y + 10, palette::TEXT));
+        // Outside the rows asked for, and outside the grid, nothing.
+        assert_eq!(picture.at(first.x - 1, first.y), [0; 4]);
+        assert_eq!(picture.at(first.x, grid.rect(0, 3, 1).y), [0; 4]);
+    }
+
+    #[test]
+    fn the_cursor_is_a_block_in_front_and_hollow_when_the_window_is_not() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"ab").unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        let cursor = grid.rect(2, 0, 1);
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        assert!(picture.is(cursor.x + 4, cursor.y + 10, CURSOR));
+        assert!(picture.is(cursor.x, cursor.y, CURSOR));
+        let away = Shows { active: false, lit: true };
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, away);
+        });
+        assert!(picture.is(cursor.x, cursor.y, CURSOR_AWAY));
+        assert!(picture.is(cursor.x + 4, cursor.y + 10, palette::GROUND));
+        // A program can ask for a bar, and hide the cursor.
+        program.write_all(b"\x1b[6 q").unwrap();
+        tab.take(&mut [0; 256], true);
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        assert!(picture.is(cursor.x, cursor.y + 10, CURSOR));
+        assert!(picture.is(cursor.x + 4, cursor.y + 10, palette::GROUND));
+        program.write_all(b"\x1b[?25l").unwrap();
+        tab.take(&mut [0; 256], true);
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        assert!(picture.is(cursor.x, cursor.y + 10, palette::GROUND));
+    }
+
+    #[test]
+    fn a_cursor_that_blinks_shows_only_while_it_is_lit() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"\x1b[1 q").unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        let cursor = grid.rect(0, 0, 1);
+        let dark = Shows { active: true, lit: false };
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, dark);
+        });
+        assert!(picture.is(cursor.x, cursor.y, palette::GROUND));
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        assert!(picture.is(cursor.x, cursor.y, CURSOR));
+    }
+
+    #[test]
+    fn what_is_selected_has_the_selections_colours() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"abcd\r\n").unwrap();
+        tab.take(&mut [0; 256], true);
+        let from = Point::new(Line(0), Column(1));
+        let mut selection = Selection::new(SelectionType::Simple, from, Side::Left);
+        selection.update(Point::new(Line(0), Column(2)), Side::Right);
+        tab.screen_mut().selection = Some(selection);
+        let grid = grid();
+        let picture = drawn(120, 80, |canvas| {
+            rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
+        });
+        let cell = |column: usize| grid.rect(column, 0, 1);
+        assert!(picture.is(cell(0).x, cell(0).y, palette::GROUND));
+        assert!(picture.is(cell(1).x, cell(1).y, palette::SELECTED));
+        assert!(picture.is(cell(2).x + 4, cell(2).y + 10, palette::SELECTED_TEXT));
+        assert!(picture.is(cell(3).x, cell(3).y, palette::GROUND));
+    }
+
+    #[test]
+    fn a_wide_character_is_drawn_two_cells_wide_and_a_box_by_the_terminal() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all("\u{4e2d}\u{2500}".as_bytes()).unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        let picture = drawn(120, 80, |canvas| {
+            rows(
+                canvas,
+                &mut Blocks,
+                tab.screen(),
+                &grid,
+                0..1,
+                Shows { active: true, lit: false },
+            );
+        });
+        // Blocks fills the middle of the span it is given: 16 wide.
+        let wide = grid.rect(0, 0, 2);
+        assert!(picture.is(wide.x + 11, wide.y + 10, palette::TEXT));
+        // The line goes from edge to edge of its cell at the middle row.
+        let line = grid.rect(2, 0, 1);
+        assert!(picture.is(line.x, line.y + 10, palette::TEXT));
+        assert!(picture.is(line.right() - 1, line.y + 10, palette::TEXT));
+        assert!(picture.is(line.x, line.y + 9, palette::GROUND));
+    }
+
+    #[test]
+    fn an_underline_lies_beneath_the_letters_in_its_own_colour() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"\x1b[4m\x1b[58;2;255;0;0mu\x1b[0m\x1b[9ms").unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        let picture = drawn(120, 80, |canvas| {
+            rows(
+                canvas,
+                &mut Blocks,
+                tab.screen(),
+                &grid,
+                0..1,
+                Shows { active: true, lit: false },
+            );
+        });
+        let under = grid.rect(0, 0, 1);
+        let y = under.y + grid.cell.baseline + 1;
+        assert!(picture.is(under.x, y, Colour::rgb(0xff_0000)));
+        assert!(picture.is(under.x, y + 1, palette::GROUND));
+        let struck = grid.rect(1, 0, 1);
+        let y = struck.y + grid.cell.baseline - 4;
+        assert!(picture.is(struck.x, y, palette::TEXT));
+    }
+
+    #[test]
+    fn the_thumb_is_at_the_end_until_the_view_goes_back() {
+        // Nothing kept: no bar.
+        assert_eq!(thumb(400, 24, 0, 0, 24), None);
+        // As much kept as shows: the thumb is half the track.
+        assert_eq!(thumb(400, 24, 24, 0, 24), Some((200, 200)));
+        assert_eq!(thumb(400, 24, 24, 24, 24), Some((0, 200)));
+        assert_eq!(thumb(400, 24, 24, 12, 24), Some((100, 200)));
+        // Much kept: the thumb is no less than the least.
+        assert_eq!(thumb(400, 24, 10_000, 0, 24), Some((376, 24)));
+        // And the way back from where the thumb is dragged to.
+        assert_eq!(back_at(400, 24, 24, 24, 100), 12);
+        assert_eq!(back_at(400, 24, 24, 24, -5), 24);
+        assert_eq!(back_at(400, 24, 24, 24, 900), 0);
+        assert_eq!(back_at(400, 24, 10_000, 24, 188), 5000);
+        assert_eq!(back_at(400, 24, 0, 24, 100), 0);
+    }
+
+    /// Three tabs laid into 600, the second in front.
+    fn three(laid: &Laid) -> Tabs<'_> {
+        Tabs {
+            laid,
+            names: vec!["one", "two", "three"],
+            marks: vec![Mark::NewText, Mark::None, Mark::Bell],
+            front: 1,
+            on: None,
+            carried: None,
+            active: true,
+        }
+    }
+
+    const SHARED: Row = Row { x: 30, height: 36, own: false };
+
+    #[test]
+    fn in_a_shared_bar_only_the_tabs_are_drawn_and_the_front_one_joins_the_text() {
+        let laid = strip::lay(&[21, 21, 35], 600, 0);
+        let tabs = three(&laid);
+        let picture = drawn(700, 36, |canvas| {
+            canvas.fill(canvas.rect(), Colour::WHITE);
+            super::tabs(canvas, &mut Blocks, Scale::ONE, SHARED, &tabs);
+        });
+        let (first, front) = (laid.tabs[0].span, laid.tabs[1].span);
+        // Above the tabs, between them and after them: see-through.
+        assert_eq!(picture.at(30 + first.middle(), 5), [0; 4]);
+        assert_eq!(picture.at(30 + first.end() + 1, 20), [0; 4]);
+        assert_eq!(picture.at(30 + laid.width + 5, 20), [0; 4]);
+        assert_eq!(picture.at(10, 20), [0; 4]);
+        // A tab behind ends above the bar's last two rows.
+        assert_ne!(picture.at(30 + first.middle(), 33), [0; 4]);
+        assert_eq!(picture.at(30 + first.middle(), 34), [0; 4]);
+        // The tab in front is the text's ground down to the bar's end.
+        assert!(picture.is(30 + front.middle(), 35, palette::GROUND));
+        assert!(picture.is(30 + front.middle(), 8, palette::GROUND));
+        // Its corner is round.
+        assert_eq!(picture.at(30 + front.x, 6), [0; 4]);
+    }
+
+    #[test]
+    fn a_tab_shows_its_name_its_mark_and_the_front_one_its_close_button() {
+        let laid = strip::lay(&[21, 21, 35], 600, 0);
+        let tabs = three(&laid);
+        let picture = drawn(700, 36, |canvas| {
+            super::tabs(canvas, &mut Blocks, Scale::ONE, SHARED, &tabs);
+        });
+        let (first, front, last) = (laid.tabs[0], laid.tabs[1], laid.tabs[2]);
+        // Blocks draws a name as a bar at the letters' line.
+        let name = Blocks.cell(NAME);
+        let line = TAB_TOP + (TAB_HIGH - name.height) / 2 + name.baseline - 1;
+        assert!(picture.is(30 + front.name().x + 1, line, Colour::WHITE));
+        // The marks' dots, in the middle of where a close button is.
+        let dot = |shown: strip::Shown| 30 + shown.close().middle();
+        assert!(picture.is(dot(first), TAB_TOP + TAB_HIGH / 2, NEW_TEXT));
+        assert!(picture.is(dot(last), TAB_TOP + TAB_HIGH / 2, BELL));
+        // The cross of the front tab's button goes through its middle.
+        assert!(!picture.is(dot(front), TAB_TOP + TAB_HIGH / 2, palette::GROUND));
+        assert!(picture.is(dot(front) + 6, TAB_TOP + TAB_HIGH / 2, palette::GROUND));
+    }
+
+    #[test]
+    fn a_row_of_the_terminals_own_has_its_ground_and_a_line_beneath() {
+        let laid = strip::lay(&[21, 21, 35], 600, 0);
+        let tabs = three(&laid);
+        let row = Row { x: OWN_LEFT, height: OWN_ROW, own: true };
+        let picture = drawn(700, 40, |canvas| {
+            super::tabs(canvas, &mut Blocks, Scale::ONE, row, &tabs);
+        });
+        assert!(picture.is(2, 3, ROW_GROUND));
+        assert!(picture.is(2, 34, ROW_LINE));
+        assert_eq!(picture.at(2, 35), [0; 4]);
+        // The tab in front covers the line.
+        let front = laid.tabs[1].span;
+        assert!(picture.is(OWN_LEFT + front.middle(), 34, palette::GROUND));
+        assert!(picture.is(OWN_LEFT + laid.tabs[0].span.middle(), 34, ROW_LINE));
+    }
+
+    #[test]
+    fn a_carried_tab_is_lifted_from_where_the_pointer_has_it() {
+        let laid = strip::lay(&[21, 21, 35], 600, 0);
+        let front = laid.tabs[1].span;
+        let tabs = Tabs { carried: Some((1, front.x + 40)), ..three(&laid) };
+        let picture = drawn(700, 36, |canvas| {
+            super::tabs(canvas, &mut Blocks, Scale::ONE, SHARED, &tabs);
+        });
+        let carried = Colour::rgb(0x16_263B);
+        assert!(picture.is(30 + front.x + 40 + 48, TAB_TOP - LIFT + 5, carried));
+        // The line at its edge is the carried tab's own blue.
+        assert!(picture.is(30 + front.x + 40 + 48, TAB_TOP - LIFT, NEW_TEXT));
+    }
+
+    #[test]
+    fn the_scroll_bar_shows_only_with_lines_kept_above() {
+        let (mut tab, mut program) = tab(10, 3);
+        let rect = Rect::new(100, 0, 12, 60);
+        let picture = drawn(112, 60, |canvas| {
+            scroll_bar(canvas, Scale::ONE, rect, tab.screen());
+        });
+        assert!(picture.is(105, 50, palette::GROUND));
+        program.write_all(b"1\r\n2\r\n3\r\n4\r\n5\r\n6").unwrap();
+        tab.take(&mut [0; 256], true);
+        let picture = drawn(112, 60, |canvas| {
+            scroll_bar(canvas, Scale::ONE, rect, tab.screen());
+        });
+        // Three lines kept, three shown: the thumb is the lower half.
+        assert!(picture.is(100, 5, SCROLL_LINE));
+        assert!(picture.is(105, 5, SCROLL_GROUND));
+        assert!(picture.is(105, 45, THUMB));
+    }
+}

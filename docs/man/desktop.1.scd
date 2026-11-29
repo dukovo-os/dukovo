@@ -79,9 +79,11 @@ and *Close*. *Move* and *Size* give the arrow keys the window: each
 press moves it, or its right and bottom edges, 16 pixels, or one pixel
 with Ctrl; *Enter* keeps the change and *Esc* takes it back. A program
 may draw a part of its windows' title bars itself, as a browser does
-for its tabs; the menu of such a window also has *Full title bar for
-this app*, which gives its windows the desktop's whole bar from then on
-(*windowd.json*(5)).
+for its tabs and *terminal*(1) for its own; the menu of such a window
+also has *Full title bar for this app*, which gives its windows the
+desktop's whole bar from then on (*windowd.json*(5)). Under what such
+a program draws lies the bar itself, in the window's colour, so the
+bar is one piece around the program's tabs.
 
 A program may show its window full screen: it fills its screen with
 no frame, in front of that screen's other windows. *Super+Down*, or
@@ -163,6 +165,10 @@ A bundle's command is started in the desktop as anywhere: by its name,
 or with *bundle run*. The programs of at most 64 runs have a way to a
 desktop at one time; a run past that goes on without windows, and
 bundle says why.
+
+The desktop's terminal is such a bundle, of the Dukovo catalog:
+*terminal*(1). Its command runs with the person's access, as the shell
+it starts has to, so it is a program of the person's own here.
 
 # ELEVATED WINDOWS
 
@@ -300,7 +306,9 @@ signal or a fault of its own ended it, which desktop says on its
 standard error. The sockets stayed open throughout, so a program finds
 the new window server where the old one was. A program's connection
 went with the old window server: one that connects again shows its
-windows again.
+windows again, as *terminal*(1) does, whose shells run on meanwhile. A
+bundle's program in its sandbox finds the new window server where it
+found the old one too: *bundle*(1) brings its way to the desktop there.
 
 The new window server puts back what the old one kept (ADR 0848): each
 screen's row of desktops and which of them showed, where the snapped
@@ -518,9 +526,16 @@ put back:
 pkill -USR2 -x desktop
 ```
 
+The desktop with the terminal in it, once its bundle is installed:
+
+```
+bundle install terminal
+desktop terminal
+```
+
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *bundle*(1), *manifest.json*(5),
+*windowd*(1), *windowd.json*(5), *terminal*(1), *bundle*(1), *manifest.json*(5),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
 *consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
 *radix-display*(2)
