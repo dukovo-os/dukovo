@@ -47,6 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -2485,9 +2486,9 @@ pub fn fetch_go_module(ctx: &Ctx, module: &GoModule) -> Result<PathBuf> {
 }
 
 /// Copies the tree of `repo`'s checked-out commit, without its `.git`, to
-/// `to`; with `paths`, only those directories of it.
+/// `to`; with `paths`, only those directories and files of it.
 ///
-/// Each directory is archived as a tree of its own. Asked for paths of a
+/// Each path is archived as a tree of its own. Asked for paths of a
 /// commit, git first fetches every file of the commit that a clone
 /// without them ([`fetch`]) lacks: all of a repository of fonts, for a
 /// handful of its files. A tree has no time, so its files are given the
@@ -2502,10 +2503,52 @@ pub fn export(ctx: &Ctx, repo: &Path, to: &Path, paths: &[String]) -> Result<()>
     let committed = process::output(ctx, &mut log)?.stdout;
     let when = format!("--mtime=@{}", String::from_utf8_lossy(&committed).trim());
     for path in paths {
-        let (prefix, tree) = (format!("--prefix={path}/"), format!("HEAD:{path}"));
-        archive(ctx, repo, to, &[&when, &prefix, &tree])?;
+        let (folder, tree) = tree_of(ctx, repo, path.trim_end_matches('/'))?;
+        archive(ctx, repo, to, &[&when, &format!("--prefix={folder}"), &tree])?;
     }
     Ok(())
+}
+
+/// A tree of `repo` that holds what `path` names in the checked-out
+/// commit, and the folder of the commit that tree's entries lie in, with
+/// its `/`: a directory's own tree, or for a file a tree made of that
+/// file alone, with its mode.
+fn tree_of(ctx: &Ctx, repo: &Path, path: &str) -> Result<(String, String)> {
+    let mut list = Command::new("git");
+    list.arg("-C").arg(repo).args(["ls-tree", "-z", "HEAD", "--", path]);
+    let listed = process::output(ctx, &mut list)?.stdout;
+    // The entry is `MODE TYPE OBJECT<tab>PATH`, ended by a NUL.
+    let entry = String::from_utf8_lossy(&listed);
+    let info = entry.split_once('\t').map_or_default(|(info, _)| info);
+    let mut words = info.split(' ').skip(1);
+    let (Some(kind), Some(object)) = (words.next(), words.next()) else {
+        return Err(Error::new(format!("{} has no {path} in its commit", repo.display())));
+    };
+    if kind == "tree" {
+        return Ok((format!("{path}/"), object.to_string()));
+    }
+    let (folder, name) = match path.rsplit_once('/') {
+        Some((folder, name)) => (format!("{folder}/"), name),
+        None => (String::new(), path),
+    };
+    // A file that the clone lacks is fetched when its tree is archived.
+    let mut make = Command::new("git");
+    make.arg("-C").arg(repo).args(["mktree", "-z", "--missing"]);
+    make.stdin(Stdio::piped()).stdout(Stdio::piped());
+    if ctx.verbose {
+        eprintln!("+ {}", process::render(&make));
+    }
+    let mut child = make.spawn().context(|| "running git mktree".into())?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    stdin
+        .write_all(format!("{info}\t{name}\0").as_bytes())
+        .context(|| "writing to git mktree".into())?;
+    drop(stdin);
+    let made = child.wait_with_output().context(|| "running git mktree".into())?;
+    if !made.status.success() {
+        return Err(Error::new(format!("making a tree of {path} in {} failed", repo.display())));
+    }
+    Ok((folder, String::from_utf8_lossy(&made.stdout).trim().to_string()))
 }
 
 /// Unpacks into `to` what `git archive` with `asked` gives of `repo`.
@@ -3409,11 +3452,11 @@ mod tests {
         dir
     }
 
-    /// A source's named directories are copied whole, with the commit's
-    /// time, and nothing beside them; a source that names none is
-    /// copied whole.
+    /// A source's named directories are copied whole and its named
+    /// files alone, with the commit's time, and nothing beside them; a
+    /// source that names none is copied whole.
     #[test]
-    fn an_export_of_named_directories_holds_them_alone_at_the_commits_time() {
+    fn an_export_of_named_paths_holds_them_alone_at_the_commits_time() {
         use std::os::unix::fs::MetadataExt;
         let dir = scratch("export-paths");
         let repo = dir.join("repo");
@@ -3443,6 +3486,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&font).unwrap(), "a");
         assert_eq!(std::fs::metadata(&font).unwrap().mtime(), 1_700_000_000);
         assert!(!some.join("fonts/otf").exists() && !some.join("OFL.txt").exists());
+        // A path may name a file, at the top or in a folder: it alone
+        // is copied, with the commit's time.
+        let files = dir.join("files");
+        export(&ctx, &repo, &files, &["OFL.txt".to_string(), "fonts/otf/b.otf".to_string()])
+            .unwrap();
+        for (file, text) in [("OFL.txt", "c"), ("fonts/otf/b.otf", "b")] {
+            assert_eq!(std::fs::read_to_string(files.join(file)).unwrap(), text, "{file}");
+            assert_eq!(std::fs::metadata(files.join(file)).unwrap().mtime(), 1_700_000_000);
+        }
+        assert!(!files.join("fonts/ttf").exists());
+        let none = export(&ctx, &repo, &dir.join("none"), &["fonts/woff".to_string()]);
+        assert!(none.unwrap_err().to_string().contains("has no fonts/woff"));
         let all = dir.join("all");
         export(&ctx, &repo, &all, &[]).unwrap();
         for file in ["fonts/ttf/a.ttf", "fonts/otf/b.otf", "OFL.txt"] {
