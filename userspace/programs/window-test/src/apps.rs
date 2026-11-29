@@ -284,7 +284,9 @@ fn as_root() -> Outcome {
     window.client.copy(ROOT_S)?;
     ensure(window.told_of_clipboard()?, || "root's program was not told of its copy".to_owned())?;
     window.pastes(ROOT_S)?;
-    window.say(true);
+    // The screen is as it was at the last step, and the host holds
+    // that picture: the frame said again would be laid over it again,
+    // its shadow twice.
     window.step("copied")
 }
 
