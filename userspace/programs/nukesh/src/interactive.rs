@@ -110,6 +110,7 @@ fn eof_limit(shell: &Shell) -> u32 {
 pub fn run(shell: Shell) -> i32 {
     let shell = Rc::new(RefCell::new(shell));
     shell.borrow_mut().load_history();
+    crate::desktop::at_sign_in(&mut shell.borrow_mut());
     crate::folders::resume(&mut shell.borrow_mut());
     let mut editor = Editor::new(shell.clone());
     let mut eofs = 0;

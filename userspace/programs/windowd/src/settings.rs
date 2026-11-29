@@ -13,7 +13,8 @@
 //! windowd writes one thing itself: the person's choice, from a
 //! window's menu, of whether an application may draw a part of its
 //! title bars (ADR 0720). It goes into the person's file, where
-//! everything else stays as it was.
+//! everything else stays as it was. So does what `desktop
+//! --at-sign-in` keeps ([`at_sign_in`]).
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+pub mod at_sign_in;
 pub mod screens;
 
 use screens::ScreensSet;
@@ -272,6 +274,14 @@ impl Settings {
                     self.screens.lay_layouts(&mut reading, value);
                     continue;
                 }
+                // `desktop --signed-in` reads it, from the person's
+                // own file; here it is only looked over.
+                at_sign_in::KEY => {
+                    if let Err(why) = at_sign_in::words(value) {
+                        reading.wrong.push(format!("{file}: {why}"));
+                    }
+                    continue;
+                }
                 _ => {}
             }
             let name = |within: &str| format!("{key}.{within}");
@@ -403,21 +413,37 @@ pub fn with_app(text: Option<&str>, app: &str, lets: bool) -> Result<String, Str
 }
 
 /// Gives the application `app` an entry of its own in the settings
-/// file `file`, as [`with_app`] does. The file is written whole beside
-/// the old one and then takes its place, so that no reader finds half
-/// of it.
+/// file `file`, as [`with_app`] does, and as [`rewrite`] writes a file.
 ///
 /// # Errors
 ///
 /// Why the file was not written, for the person to read.
 pub fn keep_app(file: &Path, app: &str, lets: bool) -> Result<(), String> {
+    rewrite(file, |before| with_app(before, app, lets).map(Some))
+}
+
+/// Writes the settings file `file` as `change` makes it of its text,
+/// or of none when it is not there; `change` returns no text when
+/// nothing is to be written. The file is written whole beside the old
+/// one and then takes its place, so that no reader finds half of it.
+///
+/// # Errors
+///
+/// Why the file was not written, for the person to read: `change`'s
+/// reason among them.
+fn rewrite(
+    file: &Path,
+    change: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     let said = |why: &dyn Display| format!("{}: {why}", file.display());
     let before = match fs::read_to_string(file) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(said(&error)),
     };
-    let text = with_app(before.as_deref(), app, lets).map_err(|why| said(&why))?;
+    let Some(text) = change(before.as_deref()).map_err(|why| said(&why))? else {
+        return Ok(());
+    };
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder).map_err(|err| said(&err))?;
     }

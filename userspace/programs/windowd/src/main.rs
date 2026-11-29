@@ -10,6 +10,10 @@
 //! `windowd --serve`, the window server, which it starts again if that
 //! one ends without the person having ended the desktop.
 //!
+//! `desktop --at-sign-in` keeps the command a person's desktop starts
+//! with when they sign in at a console, and `desktop --signed-in`,
+//! which their sign-in shell runs there, starts it (ADR 0850).
+//!
 //! The window server borrows the screens from consoled, asks inputd for
 //! the keyboards and pointers, and shows the windows of the programs
 //! that connect to the desktop's socket, which speak Wayland. A
@@ -72,10 +76,23 @@ use socket::Listening;
 
 const USAGE: &str = "\
 usage: desktop [COMMAND [ARGUMENT]...]
+       desktop --at-sign-in [COMMAND [ARGUMENT]... | off]
+       desktop --signed-in
 Shows the desktop on the screens, and in it the windows of COMMAND and
 of the programs it starts. The desktop ends when COMMAND does, and with
 Ctrl+Alt+Backspace. Ctrl+Alt+F1 to F12 show a console; the desktop's own
-shows the desktop again.";
+shows the desktop again.
+With --at-sign-in, has the desktop start with COMMAND whenever you sign
+in at a console, or not start (off), or says which of the two is set.
+With --signed-in, starts it as you set it, as your shell does when you
+sign in at a console.";
+
+/// What `--at-sign-in` is given to keep no command.
+const OFF: &str = "off";
+
+/// The variable that names the console a person signed in at, which
+/// consoled sets in the session it starts there (consoled(8)).
+const CONSOLE: &str = "XDG_VTNR";
 
 /// What the program was started to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -87,8 +104,37 @@ enum Asked {
     /// say on that it is up. `again` if it is not the desktop's first
     /// window server.
     Serve { handed: [RawFd; 3], again: bool },
+    /// To keep this command as the one the person's desktop starts
+    /// with when they sign in at a console, or to keep none if it has
+    /// no word; with no command at all, to say what is kept.
+    AtSignIn(Option<Vec<String>>),
+    /// To start the desktop as the person set it to start when they
+    /// sign in, if they did and this is a sign-in at a console.
+    SignedIn,
     /// To say this and end.
     Say(String),
+}
+
+/// What `--at-sign-in` asks for with `words` after it.
+fn at_sign_in_asked(words: Vec<OsString>) -> Result<Asked, String> {
+    let text = |word: OsString| {
+        word.into_string().map_err(|word| {
+            format!(
+                "`{}` is not text, and the settings file keeps a command as text",
+                word.to_string_lossy()
+            )
+        })
+    };
+    let words = words.into_iter().map(text).collect::<Result<Vec<String>, String>>()?;
+    match words.as_slice() {
+        [] => Ok(Asked::AtSignIn(None)),
+        [off] if off == OFF => Ok(Asked::AtSignIn(Some(Vec::new()))),
+        [off, ..] if off == OFF => Err(format!("`{OFF}` takes nothing after it\n{USAGE}")),
+        [program, ..] if program.is_empty() => {
+            Err(format!("the command names no program\n{USAGE}"))
+        }
+        _ => Ok(Asked::AtSignIn(Some(words))),
+    }
 }
 
 /// The numbers `--serve` was given: three, with commas between.
@@ -119,6 +165,13 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
             .ok_or_else(|| {
                 format!("`--serve` is how `desktop` starts its window server\n{USAGE}")
             });
+        }
+        Some("--at-sign-in") => return at_sign_in_asked(arguments.skip(1).collect()),
+        Some("--signed-in") => {
+            return match arguments.nth(1) {
+                None => Ok(Asked::SignedIn),
+                Some(_) => Err(format!("`--signed-in` takes nothing after it\n{USAGE}")),
+            };
         }
         // A command may be named after `--`, as one that starts with a
         // dash is.
@@ -196,10 +249,61 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
     })
 }
 
+/// A command's words on one line, for the person to read.
+fn line_of(command: &[String]) -> String {
+    command.join(" ")
+}
+
+/// Keeps `command` in the person's settings as what their desktop
+/// starts with at sign-in, or none if it has no word, and says what is
+/// so now. With no command at all, only says it.
+fn at_sign_in(command: Option<Vec<String>>) -> Result<ExitCode, String> {
+    let file = settings::personal().ok_or("HOME is not set, so no settings file is yours")?;
+    let kept = match command {
+        Some(command) => {
+            settings::at_sign_in::keep(&file, &command)?;
+            command
+        }
+        None => settings::at_sign_in::kept(&file)?,
+    };
+    if kept.is_empty() {
+        println!("The desktop does not start when you sign in.");
+    } else {
+        println!("When you sign in at a console, the desktop starts with: {}", line_of(&kept));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Whether `console`, what the environment has for [`CONSOLE`], names
+/// a console: this program was then started in a console's session.
+fn at_a_console(console: Option<&str>) -> bool {
+    console.is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Starts the desktop as the person set it to start at sign-in, and
+/// keeps it to its end. Away from a console's session, in a desktop,
+/// and for a person who set no command, nothing is started and nothing
+/// said: every sign-in shell on a console runs this.
+fn signed_in() -> Result<ExitCode, String> {
+    let console = std::env::var(CONSOLE).ok();
+    let in_a_desktop = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let starts = at_a_console(console.as_deref()) && !in_a_desktop;
+    let Some(file) = settings::personal().filter(|_| starts) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let command = settings::at_sign_in::kept(&file)?;
+    if command.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    keeper::run(command.into_iter().map(OsString::from).collect())
+}
+
 fn main() -> ExitCode {
     let ran = asked(std::env::args_os().skip(1)).and_then(|asked| match asked {
         Asked::Desktop(command) => keeper::run(command),
         Asked::Serve { handed, again } => serve(handed, again),
+        Asked::AtSignIn(command) => at_sign_in(command),
+        Asked::SignedIn => signed_in(),
         Asked::Say(text) => {
             println!("{text}");
             Ok(ExitCode::SUCCESS)
@@ -230,6 +334,32 @@ mod arguments {
         assert!(matches!(asked_with(&["--help"]), Ok(Asked::Say(text)) if text == USAGE));
         assert!(matches!(asked_with(&["--version"]), Ok(Asked::Say(text))
             if text.starts_with("desktop (Dukovo) ")));
+    }
+
+    #[test]
+    fn the_command_at_sign_in_is_kept_asked_after_or_turned_off() {
+        let keeps = |words: &[&str]| {
+            Ok(Asked::AtSignIn(Some(words.iter().map(|&word| word.to_owned()).collect())))
+        };
+        assert_eq!(asked_with(&["--at-sign-in"]), Ok(Asked::AtSignIn(None)));
+        assert_eq!(asked_with(&["--at-sign-in", "off"]), keeps(&[]));
+        assert_eq!(asked_with(&["--at-sign-in", "sh", "-c", "off"]), keeps(&["sh", "-c", "off"]));
+        // A program named off is named by its path.
+        assert_eq!(asked_with(&["--at-sign-in", "./off", "now"]), keeps(&["./off", "now"]));
+        let wrong = asked_with(&["--at-sign-in", "off", "now"]).unwrap_err();
+        assert!(wrong.starts_with("`off` takes nothing after it"), "{wrong}");
+        let wrong = asked_with(&["--at-sign-in", "", "now"]).unwrap_err();
+        assert!(wrong.starts_with("the command names no program"), "{wrong}");
+        assert_eq!(asked_with(&["--signed-in"]), Ok(Asked::SignedIn));
+        let wrong = asked_with(&["--signed-in", "sh"]).unwrap_err();
+        assert!(wrong.starts_with("`--signed-in` takes nothing after it"), "{wrong}");
+    }
+
+    #[test]
+    fn a_sign_in_is_at_a_console_where_consoled_named_one() {
+        assert!(at_a_console(Some("1")) && at_a_console(Some("12")));
+        // Over the network, on a serial port, in a terminal window.
+        assert!(!at_a_console(None) && !at_a_console(Some("")) && !at_a_console(Some("tty1")));
     }
 
     #[test]

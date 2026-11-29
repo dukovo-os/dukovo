@@ -29,6 +29,7 @@ mod colors;
 mod complete;
 mod cond;
 mod coproc;
+mod desktop;
 mod diffmark;
 mod editor;
 mod exec;
