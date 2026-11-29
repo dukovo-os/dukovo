@@ -88,8 +88,8 @@ const UNLOCK: [&str; 2] = ["/system/commands/elevate", "-v"];
 /// The commands that have the window server started again: as after an
 /// update, which `desktop` passes on to it, and by ending it. Each
 /// names its process whole, so that neither reaches the other.
-const START_AGAIN: [&str; 4] = ["/system/commands/pkill", "-x", "-USR2", "desktop"];
-const END_SERVER: [&str; 4] = ["/system/commands/pkill", "-x", "-KILL", "windowd"];
+const START_AGAIN: [&str; 4] = ["/system/commands/pkill", "-USR2", "-x", "desktop"];
+const END_SERVER: [&str; 4] = ["/system/commands/pkill", "-KILL", "-x", "windowd"];
 
 /// The command that turns the desktop's start at sign-in off
 /// (desktop(1)).

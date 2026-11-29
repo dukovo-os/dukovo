@@ -93,7 +93,7 @@ build again.
 
 ## Consequences
 
-- An update of windowd is `pkill -x -USR2 desktop`: the person sees a
+- An update of windowd is `pkill -USR2 -x desktop`: the person sees a
   frame stand still and the windows of programs that speak the
   session protocol come back (ADR 0848). Programs that do not connect
   again lose their windows; the UI kit of release 1.4 connects again

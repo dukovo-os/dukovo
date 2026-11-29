@@ -430,7 +430,7 @@ To start the window server again yourself, as after installing a new
 one:
 
 ```
-$ pkill -x -USR2 desktop
+$ pkill -USR2 -x desktop
 ```
 
 A window server that keeps failing is not started for ever: after

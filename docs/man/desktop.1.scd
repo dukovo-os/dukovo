@@ -515,7 +515,7 @@ Start the window server again, as after an update, with the windows
 put back:
 
 ```
-pkill -x -USR2 desktop
+pkill -USR2 -x desktop
 ```
 
 # SEE ALSO
