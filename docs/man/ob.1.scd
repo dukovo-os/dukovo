@@ -1913,7 +1913,9 @@ _target/userspace/_).
 		(*window-test cost*) on a machine with a virtio graphics card,
 		keyboard and mouse. The key's rows are timed by the program; the
 		others are the time the host's processors ran the machine's CPUs
-		for the step, less what they run with nothing moving. The Linux
+		for the step, less what they run with nothing moving. Dukovo's
+		desktop then moves the window once more with its frame of glass
+		(ADR 0879), a row Linux has no number beside. The Linux
 		desktop is 83 of Ubuntu's packages, pinned in
 		_tools/xtask/src/linux_desktop.pins_ and fetched once into
 		_.cache/linux-desktop_, which takes *dpkg-deb*; *--no-linux*
