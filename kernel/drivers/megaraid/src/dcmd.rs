@@ -857,6 +857,17 @@ impl<'a> CtrlInfo<'a> {
         self.has(0x7ca, 1).then(|| u8_at(self.0, 0x7ca)).filter(|&v| v != 0)
     }
 
+    /// Whether the firmware keeps up to 256 logical drives, with target
+    /// IDs up to 255, rather than 64: its third word of adapter operations
+    /// says so (bit 5), or it allows more than 64 drives, as FreeBSD's
+    /// mrsas reads it. Such a firmware lists the drives whose target IDs
+    /// are 64 or more only in the long form of `LD_GET_LIST`
+    /// ([`LdList::request`]).
+    pub fn supports_256_lds(&self) -> bool {
+        let said = self.has(0x7e8, 4) && u32_at(self.0, 0x7e8) & (1 << 5) != 0;
+        said || self.max_lds() > 64
+    }
+
     fn has(&self, off: usize, len: usize) -> bool {
         self.0.len() >= off + len
     }
@@ -890,6 +901,26 @@ impl<'a> LdList<'a> {
     const ENTRY: usize = 16;
     /// The size of the structure, for 64 drives.
     pub const LEN: usize = 8 + 64 * 16;
+    /// The size of the long form, for 256 drives.
+    pub const LEN_256: usize = 8 + 256 * 16;
+
+    /// The mailbox and the answer's size of `LD_GET_LIST` for the
+    /// controller `ctrl` describes. A firmware that keeps 256 drives is
+    /// asked for the long form (mailbox byte 0 set), as Linux's and
+    /// FreeBSD's drivers ask: the short form lists only the drives with
+    /// target IDs below 64, and a PERC H740P in enhanced HBA mode gives
+    /// its RAID volumes IDs such as 238 and 239. Every other firmware is
+    /// asked for the short form, at its own size, since QEMU's models
+    /// refuse a longer buffer.
+    pub fn request(ctrl: &CtrlInfo<'_>) -> (mbox::Mailbox, usize) {
+        if ctrl.supports_256_lds() {
+            let mut mailbox = [0; 12];
+            mailbox[0] = 1;
+            (mailbox, Self::LEN_256)
+        } else {
+            ([0; 12], Self::LEN)
+        }
+    }
 
     /// A view of `bytes`.
     pub fn parse(bytes: &'a [u8]) -> Result<LdList<'a>, ParseError> {

@@ -59,6 +59,10 @@ Disk: MegaRAID SAS2108 controller at 0000:00:05.0: LSI MegaRAID SAS 9260-8i, fir
 ```
 
 A pass-through disk is numbered by its device ID, a volume by its target.
+A controller whose firmware keeps up to 256 volumes, as a PERC H740P's
+does, numbers them up to 255, and the kernel asks it for its long list
+of volumes, since its list of 64 leaves out every target past 63. Any
+other controller is asked for its list of 64.
 
 A device that is neither a volume nor a disk is logged and not used. A
 volume or disk that cannot be used is logged with the reason. A

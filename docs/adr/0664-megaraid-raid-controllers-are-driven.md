@@ -63,7 +63,10 @@ and does not ask.
   queue, and adds the disks. Up to four controllers are driven, with up to
   32 volumes and pass-through disks each.
 - **Volumes and pass-through disks are SCSI disks.** The volumes are
-  LD_GET_LIST's; the disks passed through are those PD_LIST_QUERY lists as
+  LD_GET_LIST's, in its long form (256 volumes, mailbox byte 0 set) where
+  the controller's facts say its firmware keeps 256, as Linux's and
+  FreeBSD's drivers ask, since the short form lists no target past 63; the
+  disks passed through are those PD_LIST_QUERY lists as
   handed to the host, as Linux takes them. Each takes the first free `sd`
   name, the volumes in the order of their targets and then the disks in the
   order of their device IDs, whatever order the firmware lists them in.
