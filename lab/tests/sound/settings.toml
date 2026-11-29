@@ -28,10 +28,11 @@ expect = ["45%", "volume = 45", "muted = false"]
 run = "audio mute && audio volume"
 root = true
 expect = ["muted", "45% (muted)"]
-# audiod looks at the file every two seconds and gives the outputs (if
-# the machine has any yet) what it says.
+# audio has set the outputs already. Told to read the file again, as
+# after a change made by hand, audiod gives the outputs (if the machine
+# has any yet) what it says.
 [[step]]
-run = "sh -c 'sleep 3 && log | grep audiod: | tail -n 5'"
+run = "sh -c 'service audiod reload && sleep 1 && log | grep audiod: | tail -n 5'"
 root = true
 expect = "audiod: volume 45%, muted"
 [[step]]

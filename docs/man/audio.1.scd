@@ -50,8 +50,8 @@ a gap).
 *volume* prints the volume, or sets it: a percent, or *+*_n_ or *-*_n_
 from the volume now. It is the volume of every output, kept in
 *audio.toml*(5), and setting it unmutes. *mute* mutes or unmutes, or with
-no argument does the other; the volume is kept for after. audiod(8) is
-told by the file; audio also sets the outputs at once.
+no argument does the other; the volume is kept for after. audio sets the
+outputs at once, and audiod(8) reads the file before it next uses it.
 
 *output* prints the output in use, or makes _name_ the one, kept in
 *audio.toml*(5) for after the next start.

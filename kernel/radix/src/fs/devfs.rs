@@ -126,6 +126,9 @@ pub fn add_block(name: &str, device: DeviceRef) {
     if let Err(err) = BlockNode::make(next_id(), device).and_then(|node| root.add(name, node)) {
         warn!("Files: could not add /devices/{name}: {err}");
     }
+    // The disk is in the kernel's list by now, whose callers add it
+    // there first: whoever looks finds both.
+    super::device_changes::changed();
 }
 
 /// Takes the block device `name` away: its disk is gone.
@@ -133,11 +136,14 @@ pub fn remove_block(name: &str) {
     if let Some(root) = ROOT.get() {
         root.remove_entry(name);
     }
+    super::device_changes::changed();
 }
 
 /// Adds the device `node` as `name`: a serial line's terminal.
 pub fn add(name: &str, node: NodeRef) -> Result<()> {
-    ROOT.get().ok_or(radix_vfs::Error::NoMemory)?.add(name, node)
+    ROOT.get().ok_or(radix_vfs::Error::NoMemory)?.add(name, node)?;
+    super::device_changes::changed();
+    Ok(())
 }
 
 /// Links `virtio-ports/{name}` to `target`: a virtio console's port the
@@ -159,6 +165,7 @@ pub fn remove(name: &str) {
     if let Some(root) = ROOT.get() {
         root.remove_entry(name);
     }
+    super::device_changes::changed();
 }
 
 /// The tree as a filesystem, for a `dev` mount.

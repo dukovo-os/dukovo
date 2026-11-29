@@ -43,6 +43,7 @@ pub mod capture;
 pub mod crashdump;
 pub mod crashes;
 pub mod devfs;
+pub mod device_changes;
 pub mod disk;
 pub mod fuse;
 pub mod inet;
@@ -168,6 +169,8 @@ enum Special {
     Crashes,
     /// A holder's file of `/devices/display` (ADR 0700).
     Display,
+    /// `/kernel/device_changes` (ADR 0821).
+    DeviceChanges,
 }
 
 /// The most bytes of a path an [`Opened`] keeps.
@@ -429,6 +432,9 @@ impl FileObject {
             Kind::CharDevice if crate::audio::is_audio(&at.node) => Special::Audio,
             Kind::CharDevice if crashes::is_crashes(&at.node) => Special::Crashes,
             Kind::CharDevice if crate::display::is_display(&at.node) => Special::Display,
+            Kind::CharDevice if device_changes::is_device_changes(&at.node) => {
+                Special::DeviceChanges
+            }
             _ => Special::No,
         };
         // The devices are the last kinds: one comparison for the others.
@@ -556,6 +562,11 @@ impl FileObject {
     /// Whether it is a holder's file of `/devices/display`.
     pub fn is_display(&self) -> bool {
         self.special == Special::Display
+    }
+
+    /// Whether it is of `/kernel/device_changes`.
+    pub fn is_device_changes(&self) -> bool {
+        self.special == Special::DeviceChanges
     }
 
     /// Whether its reads and writes are a pipe's, a socket's, a terminal's

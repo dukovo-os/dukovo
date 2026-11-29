@@ -21,8 +21,8 @@ port and text table
 
 A braille display shows the consoles through *brltty*(1), which
 *brailled*(8) starts when it finds one plugged in by USB (ADR 0326).
-braille changes the settings, in *braille.toml*(5), which brailled reads
-every two seconds.
+braille changes the settings, in *braille.toml*(5), and tells brailled,
+which reads them again at once.
 
 *status*, or no command, shows the settings and the display brailled
 would use now:

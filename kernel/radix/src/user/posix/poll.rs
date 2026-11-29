@@ -376,6 +376,8 @@ pub(crate) fn polled_by(object: &Object, each: &mut dyn FnMut(&Polled)) {
                 each(&crate::fs::crashes::POLLED);
             } else if file.is_display() {
                 each(crate::display::polled(file));
+            } else if file.is_device_changes() {
+                each(&crate::fs::device_changes::POLLED);
             }
         }
         Object::Notification(notification) => each(notification.polled()),
@@ -513,6 +515,8 @@ fn file_events(file: &FileObject) -> u16 {
         crate::fs::crashes::events(file)
     } else if file.is_display() {
         crate::display::events(file)
+    } else if file.is_device_changes() {
+        crate::fs::device_changes::events(file)
     } else {
         READABLE | WRITABLE
     }

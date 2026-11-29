@@ -352,8 +352,17 @@ impl Drive {
         self.changes.load(Ordering::Acquire)
     }
 
-    /// A medium went in, or came out: counted.
+    /// A medium went in, or came out: counted, and those who wait for
+    /// the devices to change are told.
     pub fn changed(&self) {
+        self.count_change();
+        crate::fs::device_changes::changed();
+    }
+
+    /// As [`Drive::changed`], but tells nobody: for a change of medium
+    /// that changes the kernel's list of disks, which counts it with the
+    /// list's lock held and tells once the medium's files are in place.
+    pub(super) fn count_change(&self) {
         self.changes.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -367,6 +376,7 @@ impl Drive {
     /// for volumed(8) to unmount the disc and eject it (ADR 0432).
     pub fn eject_requested(&self) {
         self.eject_requests.fetch_add(1, Ordering::AcqRel);
+        crate::fs::device_changes::changed();
     }
 
     /// Ejects the drive's medium, as eject(1) asks: the driver's thread

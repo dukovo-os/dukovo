@@ -201,6 +201,7 @@ audio-hda-ich9 userspace/programs/audio/ userspace/programs/systools/src/sound.r
 audio-usb kernel/drivers/usb/src/audio/ kernel/drivers/xhci/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-usb kernel/radix/src/usb/ userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 audio-usb tools/xtask/src/test/cases/audio-virtio.rs
+audio-usb kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
 audio-virtio kernel/drivers/virtio/ kernel/lib/audio/ kernel/radix/src/audio/
 audio-virtio userspace/programs/audio/ userspace/programs/systools/src/sound.rs
 backup kernel/fs/btrfs/ kernel/fs/exfat/ ports/openssh/ ports/uutils-coreutils/
@@ -232,6 +233,7 @@ blocking userspace/programs/systools/src/firewall.rs userspace/programs/systools
 blocking userspace/spark/tests/services/blocking/
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs
+braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
 btrfs kernel/fs/block/ kernel/fs/btrfs/ userspace/programs/systools/src/btrfs.rs
 btrfs userspace/programs/systools/src/nvme.rs userspace/programs/systools/src/subvolume.rs
 btrfs userspace/storage/
@@ -300,6 +302,7 @@ caps kernel/cap/
 card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs
 card-reader userspace/programs/systools/src/volumed.rs
+card-reader kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs
 catalog-bundles ports/bat/ ports/ripgrep/ tools/xtask/src/bundles.rs tools/xtask/src/catalog.rs
 catalog-bundles userspace/programs/catalog-repo/ userspace/programs/dkv/
 catalog-bundles userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
@@ -946,6 +949,12 @@ service-update userspace/programs/systools/src/releases.rs userspace/programs/tu
 service-views kernel/fs/vfs/ userspace/posix/programs.h userspace/posix/viewtest.c
 service-views userspace/programs/manifest/ userspace/programs/spark-api/
 service-views userspace/programs/systools/src/service.rs userspace/programs/systools/src/subvolume.rs
+services-at-rest kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
+services-at-rest userspace/programs/systools/src/certd.rs userspace/programs/systools/src/timed.rs userspace/programs/systools/src/timed/ userspace/programs/systools/src/logforward.rs userspace/programs/systools/src/logforward/
+services-at-rest userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/alertd.rs userspace/programs/systools/src/alertd/
+services-at-rest userspace/programs/systools/src/reportd.rs userspace/programs/systools/src/reportd/ userspace/programs/systools/src/logd.rs userspace/programs/systools/src/wgd.rs
+services-at-rest userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/sound.rs userspace/programs/systools/src/braille.rs
+services-at-rest userspace/defaults/spark/services/
 services userspace/defaults/spark/ userspace/posix/servicetest.c userspace/programs/manifest/
 services userspace/programs/systools/src/servicefiles.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
