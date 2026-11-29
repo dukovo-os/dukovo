@@ -846,10 +846,12 @@ fn moved(window: Window, code: u16, at: Point<f64, Logical>) -> Hold {
     Hold::Move { window, code, pressed: at, grip: None, was: None, to: None }
 }
 
-/// The row of a list for `framed`.
+/// The row of a list for `framed`: its title, after its icon or, for
+/// an elevated program's window, the shield (ADR 0875).
 fn row_of(framed: &Framed) -> Row {
     let title = if framed.title().is_empty() { UNTITLED } else { framed.title() };
-    Row::Line { words: title.to_owned(), key: "", mark: Mark::Icon, off: false }
+    let mark = if elevated(&framed.window) { Mark::Shield } else { Mark::Icon };
+    Row::Line { words: title.to_owned(), key: "", mark, off: false }
 }
 
 /// Maximizes `window`, or restores it if it is maximized.

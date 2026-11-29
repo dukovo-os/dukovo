@@ -181,7 +181,7 @@ pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
 
 /// Draws the shield of an elevated window, in the icon's place, its
 /// top left corner at `at`.
-fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
+pub(crate) fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), active: bool) {
     let marks = &theme.elevated;
     let scale = theme.icon_side as f32 / SHIELD_BOX;
     let point = |(x, y): (f32, f32)| (at.0 as f32 + x * scale, at.1 as f32 + y * scale);

@@ -5,14 +5,23 @@
 //! list of windows.
 //!
 //! A panel is lines one under another, some set apart by a line across.
+//! The line of an elevated program's window has the shield where
+//! another has its icon, and the word that says what it is at its end,
+//! as the window's frame has them (ADR 0875).
 //! [`place`] says how large a panel of given entries is and where each
 //! entry lies in it, from the panel's own top left corner; [`draw`]
 //! draws it. What a line does when it is chosen is windowd's to know.
 
 use crate::canvas::{Canvas, Rect, all_round};
-use crate::draw::{icon, tick};
+use crate::colour::reads;
+use crate::draw::{ADMINISTRATOR, icon, shield, tick};
 use crate::letters::{Letters, middle, words};
 use crate::theme::Theme;
+
+/// The least contrast the word that marks an elevated window's line
+/// has with the line's ground, in tenths: under it, the word is in the
+/// colour of a key's name, which the theme has set to read there.
+const WORD_READS: u8 = 45;
 
 /// What stands at the left of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +32,9 @@ pub enum Mark {
     Tick,
     /// The icon of a window.
     Icon,
+    /// The shield of an elevated program's window. The line's end has
+    /// the word that says so, where another line has a key's name.
+    Shield,
 }
 
 /// One entry of a panel.
@@ -119,7 +131,8 @@ pub fn draw(
             canvas.fill(line, panel.rule);
             continue;
         };
-        if chosen == Some(index) && !off {
+        let lit = chosen == Some(index) && !off;
+        if lit {
             canvas.round(*rect, all_round(panel.row_radius), |_| panel.chosen_line);
             canvas.round(rect.grown(-1), all_round(panel.row_radius - 1), |_| panel.chosen);
         }
@@ -129,20 +142,33 @@ pub fn draw(
             (false, false) => (panel.words, panel.key),
         };
         let room = Rect::new(rect.x, rect.y, panel.indent, rect.h);
+        let side = theme.icon_side;
+        let pictured = (room.x + (room.w - side) / 2, room.y + (room.h - side) / 2);
         match mark {
             Mark::None => {}
             Mark::Tick => tick(canvas, theme, room, colour),
-            Mark::Icon => {
-                let side = theme.icon_side;
-                icon(canvas, theme, (room.x + (room.w - side) / 2, room.y + (room.h - side) / 2));
-            }
+            Mark::Icon => icon(canvas, theme, pictured),
+            Mark::Shield => shield(canvas, theme, pictured, true),
         }
-        let row = middle(letters, face, rect.y, rect.h);
-        let key_width = letters.width(face, key);
-        let key_from = rect.right() - panel.margin - key_width;
-        letters.write(canvas, (key_from, row), face, key, key_colour);
+        // What stands at the line's end: a key's name, or the word
+        // that marks an elevated window, set as the frame sets it.
+        let (end, end_face, end_colour) = match mark {
+            Mark::Shield => {
+                let under = panel.fill.at(rect.y - 1, around.h - 2);
+                let ground = if lit { panel.chosen } else { under };
+                let word = theme.elevated.word_colour[0];
+                let colour = if reads(word, ground, WORD_READS) { word } else { key_colour };
+                (ADMINISTRATOR, theme.text.word_face(), colour)
+            }
+            _ => (*key, face, key_colour),
+        };
+        let end_width = letters.width(end_face, end);
+        let end_from = rect.right() - panel.margin - end_width;
+        let end_row = middle(letters, end_face, rect.y, rect.h);
+        letters.write(canvas, (end_from, end_row), end_face, end, end_colour);
         let from = rect.x + panel.indent;
-        let room = key_from - if key.is_empty() { 0 } else { panel.margin } - from;
+        let room = end_from - if end.is_empty() { 0 } else { panel.margin } - from;
+        let row = middle(letters, face, rect.y, rect.h);
         words(canvas, letters, (from, row), room, face, said, colour, None);
     }
 }
@@ -215,6 +241,41 @@ mod tests {
         // anything there.
         assert!(has(3, 0xe8_f0fa, 6, 40));
         assert!(!has(1, 0xe8_f0fa, 6, 40));
+    }
+
+    #[test]
+    fn an_elevated_windows_line_has_the_shield_and_the_word_at_its_end() {
+        let list = |mark| {
+            let entries = [Entry::Line { words: "Terminal", key: "", mark, off: false }];
+            let theme = Theme::basic();
+            let placed = place(&theme, 330, &entries);
+            let rect = Rect::new(0, 0, placed.size.0, placed.size.1);
+            let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
+            let letters = &crate::letters::Fixed::new();
+            draw(&theme, letters, 330, &entries, None, &mut Canvas::over(rect, &mut pixels));
+            (rect, pixels)
+        };
+        let (rect, own) = list(Mark::Icon);
+        let (_, elevated) = list(Mark::Shield);
+        let marks = Theme::basic().elevated;
+        let has = |pixels: &[u8], colour: crate::Colour, from: i32, to: i32| {
+            let colour = [colour.red, colour.green, colour.blue, 255];
+            (from..to).any(|x| (6..36).any(|y| at(pixels, rect, x, y) == colour))
+        };
+        // The shield's fill in the icon's place, and the word in its
+        // colour at the line's end; the other line has neither.
+        assert!(has(&elevated, marks.shield[0], 6, 40));
+        assert!(!has(&own, marks.shield[0], 6, 40));
+        let word = marks.word_colour[0];
+        // Thirteen letters 8 wide, struck twice, end 10 from the
+        // line's own end at 324.
+        let from = 314 - 13 * 8 - 2;
+        assert!(has(&elevated, word, from, 315));
+        assert!(!has(&elevated, word, 40, from));
+        assert!(!has(&own, word, 40, 324));
+        // The title is the same in both, where the word leaves it room.
+        let title = |pixels: &[u8]| has(pixels, Theme::basic().panel.words, 40, 120);
+        assert!(title(&own) && title(&elevated));
     }
 
     #[test]
