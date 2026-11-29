@@ -37,7 +37,7 @@ use window_protocols::title_bar::Mode;
 use self::pointer::Pointer;
 pub use self::pointer::Wish;
 use crate::desktop::{Asked, Desktop, Number};
-use crate::paint::{self, Grid, Row, Scale, Shows, Tabs};
+use crate::paint::{self, Grid, Row, Scale, Shows, Tabs, Tone};
 use crate::pixels::Pixels;
 use crate::strip::{self, Laid};
 use crate::tab::{self, Tab, Took};
@@ -109,8 +109,10 @@ pub struct Window {
     /// The text's size, in window units.
     text: f32,
     active: bool,
-    /// What the window server said of the title bar the layout is for.
+    /// What the window server said of the title bar the layout is for,
+    /// and of the bar's tone the tabs in it are drawn for.
     said: Option<BarSaid>,
+    tone: Option<Tone>,
     tabs: Vec<Tab>,
     /// How wide each tab's name is.
     widths: Vec<i32>,
@@ -151,6 +153,7 @@ impl Window {
             text: paint::TEXT,
             active: false,
             said: None,
+            tone: None,
             laid: strip::lay(&widths, 0, 0),
             tabs: vec![tab],
             widths,
@@ -297,6 +300,11 @@ impl Window {
         shown.serial = Some(serial);
         let said = shown.bar.as_ref().and_then(TitleBar::said);
         let bar_changed = std::mem::replace(&mut self.said, said) != said;
+        let tone = shown.bar.as_ref().and_then(TitleBar::tone);
+        let tone = tone.map(|tone| Tone::of(tone.scheme, tone.ground, tone.words));
+        if std::mem::replace(&mut self.tone, tone) != tone {
+            self.stale.row = true;
+        }
         if self.active != asked.active {
             self.active = asked.active;
             self.stale.row = true;
@@ -695,6 +703,7 @@ impl Window {
                 on: self.pointer.on(),
                 carried: self.pointer.carried(&self.laid),
                 active: self.active,
+                tone: self.tone,
             };
             let rect = Rect::new(0, 0, wide, scale.px(row.height));
             self.pixels.draw(rect, |canvas| paint::tabs(canvas, letters, scale, row, &tabs));
