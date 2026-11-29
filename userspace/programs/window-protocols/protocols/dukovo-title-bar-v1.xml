@@ -25,7 +25,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     From version 2 a program is also told the bar's tone, with the tone
     event: whether the desktop is dark, light or of high contrast, and
-    the bar's colours, so that what the program draws in the bar goes
+    the bar's colors, so that what the program draws in the bar goes
     with it.
   </description>
 
@@ -91,7 +91,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         The person chooses one of three schemes for the desktop. What a
         program draws in the bar is drawn for the scheme: light things
         on a dark bar, dark things on a light one, and in the scheme of
-        high contrast plain grounds, whole lines and no colour that
+        high contrast plain grounds, whole lines and no color that
         covers in part.
       </description>
       <entry name="dark" value="0" summary="a dark bar with light words"/>
@@ -153,15 +153,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </event>
 
     <event name="tone" since="2">
-      <description summary="the scheme and the bar's colours">
+      <description summary="the scheme and the bar's colors">
         Sent before the first bar event, and again whenever a value
         changes: the person chose another scheme, theme or window
-        colour. Each time a bar event and an xdg_surface.configure
+        color. Each time a bar event and an xdg_surface.configure
         event of the toplevel follow, and the program draws as the tone
         says from the commit that answers that configure event.
 
-        The ground is the colour in the middle of the title bar's rows,
-        and the words are the colour of the title, both of the window
+        The ground is the color in the middle of the title bar's rows,
+        and the words are the color of the title, both of the window
         the person works in and both as 0xRRGGBB. The window server has
         seen to it that the words read on the ground. The bar of a
         window the person does not work in is quieter than the ground;

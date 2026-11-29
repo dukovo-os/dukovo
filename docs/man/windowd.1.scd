@@ -192,7 +192,7 @@ the kind of that program (ADR 0844). It speaks *wl_data_device_manager*
 clipboard:
 
 - A *wl_data_device.set_selection* is taken from the program whose
-  window has the keyboard; another program's source is cancelled.
+  window has the keyboard; another program's source is canceled.
 - The data devices of the program with the keyboard are sent the
   selection when it gets the keyboard, and at each change while it has
   it.
@@ -211,7 +211,7 @@ clipboard:
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are
 kept. A drag (*wl_data_device.start_drag*) is not carried out: its
-source is cancelled at once. The primary selection is not served, and
+source is canceled at once. The primary selection is not served, and
 a control device is told that it is empty.
 
 # TITLE BARS
@@ -236,36 +236,36 @@ of the window worked in or not. *terminal*(1) draws its tabs so.
 
 From version 2 of the protocol a program is also told the bar's tone
 (ADR 0876): the scheme of the desktop's look, dark, light or high
-contrast (*LOOKS*), and two colours, the bar's in the middle of its
+contrast (*LOOKS*), and two colors, the bar's in the middle of its
 rows and the title's, of the window the person works in. windowd has
 seen to it that the second reads on the first. The tone comes before
 the first answer about the bar, and again whenever the person chooses
-another scheme, theme or window colour; a program draws its own words
+another scheme, theme or window color; a program draws its own words
 and edges in the bar by it, from its next configure on. A program of
 version 1 hears nothing of it and draws as for the dark scheme.
 
 # LOOKS
 
 What windowd draws itself, the frames, the menus and lists, the
-banners and the tips, it draws from a theme: a file of sizes, colours
+banners and the tips, it draws from a theme: a file of sizes, colors
 and fonts (*windowd-theme*(5), ADR 0870). The theme *dukovo* is built
 in. A person's settings name a theme, one of its three schemes, a
-window colour and an intensity (*windowd.json*(5), *LOOK*); a theme
+window color and an intensity (*windowd.json*(5), *LOOK*); a theme
 file of that name, the person's before the system's, is laid over the
 built-in one key by key.
 
 The schemes are dark, light and high contrast (ADR 0871). The window
-colour turns the colours of every ordinary frame by one rule, which
-keeps the design's highlights and shades in the new colour and the
+color turns the colors of every ordinary frame by one rule, which
+keeps the design's highlights and shades in the new color and the
 title readable on its bar (ADR 0872). The high contrast scheme takes no
-window colour. The frame of an elevated program's window never takes
-it, and has other colours of its own while the window colour is near
+window color. The frame of an elevated program's window never takes
+it, and has other colors of its own while the window color is near
 its usual ones (ADR 0875); in the list of windows and in the list
 after a snap such a window has the shield in its icon's place and the
 word ADMINISTRATOR at its row's end.
 
 A person may have the frames of glass (*look.frame*, ADR 0879). The
-frame of an ordinary window is then a tint in the window colour over
+frame of an ordinary window is then a tint in the window color over
 what lies beneath it on its screen, the desktop and the windows
 behind, blurred until nothing of it can be read. The window a person
 works in has a warm ring and a warm light around it, and the deeper
@@ -312,7 +312,7 @@ order, unless the person's settings say otherwise: a screen's mode, its
 scale, its turn, whether it is used, and where the screens of a set lie
 (*windowd.json*(5), ADR 0725). When a monitor is plugged in or pulled
 out, or the settings are read again, the screens are laid out anew.
-Where no window is, the desktop is one dark colour.
+Where no window is, the desktop is one dark color.
 
 A screen's area of the desktop is its mode's size, turned, divided by
 its scale. A program is told the scale of the screen its surface is
@@ -397,7 +397,7 @@ plane no pointer shows.
 The pointer's pictures are a set of drawings (*windowd-pointers*(5),
 ADR 0877): the set *dukovo* is built in, and a set of a person's own
 is laid over it shape by shape. The settings name the set, the
-pointer's size, from 24 to 64, and its colour, white, black or yellow
+pointer's size, from 24 to 64, and its color, white, black or yellow
 (*windowd.json*(5), *POINTER*). A picture is drawn for the very size
 it shows at, the size set times the scale of the screen the pointer is
 on, up to what that screen's pointer plane has room for: 128 pixels

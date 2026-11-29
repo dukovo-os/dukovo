@@ -202,6 +202,7 @@ pub struct Elevated {
     /// in the others.
     pub word_line: [Colour; 2],
     /// The word's colour, likewise.
+    #[serde(rename = "word-color")]
     pub word_colour: [Colour; 2],
     /// The radius of the box's corners.
     pub word_radius: i32,
@@ -452,6 +453,7 @@ pub struct Soft {
     /// How far past the box's edge it fades out.
     pub blur: i32,
     /// Its colour where it is darkest.
+    #[serde(rename = "color")]
     pub colour: Colour,
 }
 
@@ -501,16 +503,19 @@ pub struct Pane {
     /// works in is lit, and with what colour at the edge.
     pub glow: i32,
     /// See `glow`.
+    #[serde(rename = "glow-color")]
     pub glow_colour: Colour,
     /// How wide the warm ring just outside that frame is, the line at
     /// its edge among it, and its colour.
     pub warm_ring: i32,
     /// See `warm_ring`.
+    #[serde(rename = "warm-ring-color")]
     pub warm_ring_colour: Colour,
     /// How far the warm light around that frame fades out, and its
     /// colour at the frame.
     pub warm_halo: i32,
     /// See `warm_halo`.
+    #[serde(rename = "warm-halo-color")]
     pub warm_halo_colour: Colour,
     /// The shadows the frames cast.
     pub shadow: [Soft; 2],
@@ -520,6 +525,7 @@ pub struct Pane {
     /// How far the light around a button under the pointer fades out.
     pub button_glow: i32,
     /// That light's colour: of Minimize and Maximize, and of Close.
+    #[serde(rename = "button-glow-colors")]
     pub button_glow_colours: [Colour; 2],
     /// How far the title's shadow spreads around its letters. Its
     /// colour is the tone's `title-shadow`.
@@ -715,6 +721,7 @@ impl Chosen {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Design {
     /// The window colour: one of the theme's names, or a colour.
+    #[serde(rename = "color")]
     colour: String,
     /// The intensity.
     intensity: u8,
@@ -745,7 +752,7 @@ pub struct Refusal {
 
 /// The keys of a theme file that are tables of their own kind and no
 /// part of a scheme's sizes and colours.
-const APART: [&str; 3] = ["designed", "colours", "fonts"];
+const APART: [&str; 3] = ["designed", "colors", "fonts"];
 
 /// How high the frame is whose bar a program is told the colour of
 /// ([`Theme::bar_tone`]).
@@ -872,7 +879,7 @@ impl Source {
     fn checked(&self) -> Result<(), String> {
         let design = self.design()?;
         if self.colour(&design.colour).is_none() {
-            return Err(format!("`{}` is no colour of the theme's", design.colour));
+            return Err(format!("`{}` is no color of the theme's", design.colour));
         }
         if !(1..=100).contains(&design.intensity) || !(10..=210).contains(&design.contrast) {
             return Err("an intensity is 1 to 100 and a contrast 10 to 210".into());
@@ -902,7 +909,7 @@ impl Source {
     }
 
     fn colours_read(&self) -> Result<BTreeMap<String, Colour>, String> {
-        self.apart("colours")
+        self.apart("colors")
     }
 
     /// The fonts of the theme's words.
@@ -1652,7 +1659,7 @@ mod tests {
     #[test]
     fn a_file_laid_over_changes_its_keys_and_no_other() {
         let file = "bar = 40\n[active]\ntitle = \"#FFEEDD\"\n[light.active]\ntitle = \"#001122\"\n\
-                    [colours]\nplum = \"#7A3FD0\"\n[fonts]\nfamily = \"Inter\"\n";
+                    [colors]\nplum = \"#7A3FD0\"\n[fonts]\nfamily = \"Inter\"\n";
         let (source, refused) = Source::built_in().laid_over(file);
         assert_eq!(refused, []);
         let (theme, basic) = (source.theme(source.first()), Theme::basic());
@@ -1678,7 +1685,7 @@ mod tests {
     #[test]
     fn a_key_that_cannot_be_taken_is_refused_by_name_and_the_rest_is_taken() {
         let file = "bar = 400\nradius = 6\nsparkle = true\n[active]\ntitle = \"white\"\nedge = 0\n\
-                    [panel]\nrow = \"tall\"\n[designed]\ncolour = \"mauve\"\n[light]\nlightness = 101\n";
+                    [panel]\nrow = \"tall\"\n[designed]\ncolor = \"mauve\"\n[light]\nlightness = 101\n";
         let (source, refused) = Source::built_in().laid_over(file);
         let keys: Vec<&str> = refused.iter().map(|refusal| refusal.key.as_str()).collect();
         assert_eq!(
@@ -1687,7 +1694,7 @@ mod tests {
                 "active.edge",
                 "active.title",
                 "bar",
-                "designed.colour",
+                "designed.color",
                 "light.lightness",
                 "panel.row",
                 "sparkle"

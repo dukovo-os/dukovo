@@ -105,7 +105,7 @@ fn settings_of(look: &LookSaid) -> String {
         format!("\"name\": \"{}\"", look.theme),
         format!("\"theme\": \"{}\"", look.scheme.word()),
     ];
-    keys.extend(look.colour.iter().map(|colour| format!("\"colour\": \"{colour}\"")));
+    keys.extend(look.colour.iter().map(|colour| format!("\"color\": \"{colour}\"")));
     keys.extend(look.intensity.iter().map(|intensity| format!("\"intensity\": {intensity}")));
     if look.glass {
         keys.push("\"frame\": \"glass\"".to_owned());
@@ -275,16 +275,16 @@ mod tests {
         assert_eq!(light, "{\"look\": {\"name\": \"dukovo\", \"theme\": \"light\"}}\n");
         assert_eq!(
             duke,
-            "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"colour\": \"duke\", \
+            "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"color\": \"duke\", \
              \"intensity\": 85}}\n"
         );
-        assert!(own.contains("\"colour\": \"#7A3FD0\", \"intensity\": 20"), "{own}");
-        assert!(plum.contains("\"name\": \"plum\"") && plum.contains("\"colour\": \"plum\""));
+        assert!(own.contains("\"color\": \"#7A3FD0\", \"intensity\": 20"), "{own}");
+        assert!(plum.contains("\"name\": \"plum\"") && plum.contains("\"color\": \"plum\""));
         assert_eq!(
             glass,
             "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"frame\": \"glass\"}}\n"
         );
-        assert!(fern.contains("\"colour\": \"fern\", \"frame\": \"glass\""), "{fern}");
+        assert!(fern.contains("\"color\": \"fern\", \"frame\": \"glass\""), "{fern}");
         assert_eq!(designed, "{}\n");
     }
 

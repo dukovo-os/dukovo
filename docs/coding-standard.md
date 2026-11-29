@@ -189,7 +189,7 @@ open a file, see what it does and find where things go wrong without
 asking anyone.
 
 - A module's `//!` comment says what it does, how it fits with its
-  neighbours, and where to start when it misbehaves: the log lines it
+  neighbors, and where to start when it misbehaves: the log lines it
   writes, the `kdb` commands that show its state, the boot test that
   covers it.
 - Comments explain why: the reason for a choice, the hardware quirk or
@@ -205,6 +205,10 @@ asking anyone.
   to early returns, and long `match` arms move into named functions.
 - Error messages and log lines say what failed, on which object, and what
   the person can do about it, in plain words.
+- Spelling is American everywhere: `color`, `center`, `behavior`,
+  `gray`, `canceled`. That holds for names in the code, comments,
+  messages, settings keys, file formats and pages alike. A name another
+  project owns keeps the spelling its owner gave it.
 - No dead code, commented-out code, leftover debugging output or
   placeholder `TODO`s. A `TODO` names the follow-up issue or the phase that
   will do it.

@@ -5,7 +5,7 @@ windowd-theme(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-windowd-theme - a theme of the desktop: the sizes, colours and fonts of the windows' frames, the menus, the notifications and the tips
+windowd-theme - a theme of the desktop: the sizes, colors and fonts of the windows' frames, the menus, the notifications and the tips
 
 # SYNOPSIS
 
@@ -32,20 +32,20 @@ key by key. A theme file therefore holds only what it changes:
 
 ```
 # ~/.config/windowd/themes/plum.toml
-[colours]
+[colors]
 plum = "#8E4585"
 
 [light]
 ground = "#E6DCE6"
 ```
 
-This theme is the built-in one with one more window colour to choose,
+This theme is the built-in one with one more window color to choose,
 and another desktop behind the windows of its light scheme. A file
 named _dukovo.toml_ is laid over the built-in theme too.
 
 # VALUES
 
-A colour is *"#RRGGBB"*, or *"#RRGGBBAA"* to let what is under it
+A color is *"#RRGGBB"*, or *"#RRGGBBAA"* to let what is under it
 show: *"#00000059"* is black that covers 35 parts in 100.
 
 A size is a whole number of pixels of a screen at scale 1. On a
@@ -61,9 +61,9 @@ fill = { top = "#3E5C7E", knee = [41, "#1B3558"], bottom = "#122640" }
 ```
 
 It goes from *top* to *bottom* evenly, or by way of *knee*, a row and
-the colour there, if it has one.
+the color there, if it has one.
 
-A button is glass: four colours from its top to its bottom, of which
+A button is glass: four colors from its top to its bottom, of which
 the second is just above its middle and the third just below, and the
 ring inside its edge:
 
@@ -86,31 +86,31 @@ outside any table, *[light.active]* is laid over *[active]*,
 Beside its scheme a person chooses whether the frames are of glass
 (*GLASS* below), which the dark and the light scheme each have.
 
-# THE WINDOW COLOUR
+# THE WINDOW COLOR
 
 *[designed]*
-	What the colours of *[active]* and *[inactive]* were designed for:
-	*colour*, one of the names of *[colours]* or a colour; *intensity*,
+	What the colors of *[active]* and *[inactive]* were designed for:
+	*color*, one of the names of *[colors]* or a color; *intensity*,
 	of 100; and *contrast*, the least a title stands out from its bar,
 	in 10ths to one (45 is 4.5 to one). It is one table for all three
 	schemes.
 
-*[colours]*
-	The window colours a person chooses by name with *look.colour*,
-	each a name and a colour. A theme file adds names and may give a
-	name of the built-in theme another colour.
+*[colors]*
+	The window colors a person chooses by name with *look.color*,
+	each a name and a color. A theme file adds names and may give a
+	name of the built-in theme another color.
 
-When a person chooses another window colour or intensity than the
-designed ones, every colour of *[active]* and *[inactive]* but a
+When a person chooses another window color or intensity than the
+designed ones, every color of *[active]* and *[inactive]* but a
 title and a close button of the window worked in, and *content-ring*,
 are turned to it (ADR 0872): the hue goes round as far as the chosen
-colour is from the designed one, and the strength and the lightness
+color is from the designed one, and the strength and the lightness
 follow. The frame is then made darker or lighter, as little as it
 takes, until its title stands out by *contrast*. A theme's maker draws
-the frame once in each scheme, in the designed colour.
+the frame once in each scheme, in the designed color.
 
 *turns*
-	Whether the scheme takes the window colour at all. *false* in the
+	Whether the scheme takes the window color at all. *false* in the
 	built-in high contrast scheme.
 
 *edges-turn*
@@ -118,7 +118,7 @@ the frame once in each scheme, in the designed colour.
 	*button-line*, take it too. *true* in the built-in light scheme.
 
 *lightness*
-	How much of the difference in lightness between the chosen colour
+	How much of the difference in lightness between the chosen color
 	and the designed one the frame takes, in 100ths.
 
 # THE FRAME
@@ -138,7 +138,7 @@ Outside any table:
 
 *icon-at*, *icon-side*, *icon*, *title-gap*
 	Where the icon is from the frame's corner, how large it is, its
-	three colours (ground, mark and light), and the space between it
+	three colors (ground, mark and light), and the space between it
 	and the title.
 
 *button-height*, *button-widths*, *buttons-right*, *button-radius*, *button-line*
@@ -178,7 +178,7 @@ The tables *[active]*, the frame of the window a person works in, and
 	covers nothing is not drawn.
 
 *shadow-rows*, *shadow*
-	How many rows under the frame its shadow shows, and its colour.
+	How many rows under the frame its shadow shows, and its color.
 
 *mark*, *close-mark*, *hot-mark*
 	The marks on minimize and maximize, on close, and on a button under
@@ -197,21 +197,21 @@ The tables *[active]*, the frame of the window a person works in, and
 *[elevated]* is the frame of a window whose program runs as an
 administrator in a desktop that is not the administrator's (ADR 0843),
 with *[elevated.active]* and *[elevated.inactive]* as *[active]* and
-*[inactive]* above. It never takes the window colour. Its own keys:
+*[inactive]* above. It never takes the window color. Its own keys:
 
 *content-ring*, *button-line*
 	As outside the tables, for these frames.
 
 *shield*, *shield-edge*
-	The shield in the icon's place: its two colours and its edge.
+	The shield in the icon's place: its two colors and its edge.
 
-*word-fill*, *word-line*, *word-colour*, *word-radius*, *word-room*
+*word-fill*, *word-line*, *word-color*, *word-radius*, *word-room*
 	The word ADMINISTRATOR before the title: its box, the box's line and
-	the word's colour (each of the active window, then of the others),
+	the word's color (each of the active window, then of the others),
 	how round the box is and the room around the word.
 
 *[elevated-alternate]* is laid over *[elevated]* when the window
-colour a person chose is of a hue within 50 degrees of
+color a person chose is of a hue within 50 degrees of
 *[elevated.active]*'s *line*, so that the two cannot be taken for one
 another (ADR 0875).
 
@@ -219,7 +219,7 @@ another (ADR 0875).
 
 A person may have the frames drawn as glass (*look.frame* of
 *windowd.json*(5), ADR 0879). A frame's *fill* is then a tint, a fill
-of colours that cover in part, over a blurred picture of what lies
+of colors that cover in part, over a blurred picture of what lies
 beneath the frame: the desktop and the windows behind it.
 
 *[glass]* holds what the theme's frame of glass has otherwise than
@@ -238,7 +238,7 @@ person works in and the second of the others.
 	How far what lies beneath is blurred, from 0 to 64.
 
 *saturate*, *brighten*
-	How strong and how light its colours are made, in 100ths: from 0
+	How strong and how light its colors are made, in 100ths: from 0
 	to 300, and from 50 to 200. At 100 they are as they were.
 
 *sheen-rows*, *sheen*, *sheen-others*
@@ -249,24 +249,24 @@ person works in and the second of the others.
 *highlight*
 	The bright line along the frame's top, inside its edge.
 
-*glow*, *glow-colour*
+*glow*, *glow-color*
 	The light inside the edge of the window a person works in: how far
-	in it reaches, from 0 to 64, and its colour at the edge, which
-	takes the window colour.
+	in it reaches, from 0 to 64, and its color at the edge, which
+	takes the window color.
 
-*warm-ring*, *warm-ring-colour*
+*warm-ring*, *warm-ring-color*
 	The ring just outside that window's frame: how wide it is, from 0
-	to 8, and its colour.
+	to 8, and its color.
 
-*warm-halo*, *warm-halo-colour*
+*warm-halo*, *warm-halo-color*
 	The light around that frame: how far it fades out, from 0 to 64,
-	and its colour at the frame. Neither it nor the ring takes the
-	window colour.
+	and its color at the frame. Neither it nor the ring takes the
+	window color.
 
 *shadow*
-	The shadows the frames cast, each as *{ down, blur, colour }*: how
+	The shadows the frames cast, each as *{ down, blur, color }*: how
 	far below the frame it lies, from 0 to 64; how far past the frame's
-	edge it fades out, from 0 to 96; and its colour where it is
+	edge it fades out, from 0 to 96; and its color where it is
 	darkest.
 
 *grain*
@@ -274,14 +274,14 @@ person works in and the second of the others.
 	grain, of 255: from 0 to 32. A little of it keeps a smooth fill
 	from showing bands.
 
-*button-glow*, *button-glow-colours*
+*button-glow*, *button-glow-colors*
 	The light around a button under the pointer: how far it fades out,
-	from 0 to 32, and its colour around minimize and maximize, which
-	takes the window colour, and around close.
+	from 0 to 32, and its color around minimize and maximize, which
+	takes the window color, and around close.
 
 *title-halo*
 	How far the title's shadow spreads around its letters, from 0 to
-	16, so that the title reads over whatever shows through. Its colour
+	16, so that the title reads over whatever shows through. Its color
 	is the tone's *title-shadow*.
 
 *boxes*
@@ -343,8 +343,8 @@ answer is asked for at a console (*desktop*(1), *NOTIFICATIONS*):
 	*critical-ring*.
 
 *from*, *title*, *body*, *icon*, *warning*
-	The colours of the sender's name, the title and the body, and the
-	three colours of the icon and of a critical one's.
+	The colors of the sender's name, the title and the body, and the
+	three colors of the icon and of a critical one's.
 
 *ask-fill*, *ask-ring*, *ask-from*, *ask-icon*, *key-fill*, *key-words*, *key-radius*, *key-room*
 	The notice that something is asked for: its fill, ring, heading
@@ -356,7 +356,7 @@ answer is asked for at a console (*desktop*(1), *NOTIFICATIONS*):
 rests on it:
 
 *fill*, *line*, *outline*, *words*, *radius*, *room*
-	The box, the name's colour, and the room around the name: at the
+	The box, the name's color, and the room around the name: at the
 	sides, then above and below.
 
 *below*
@@ -388,14 +388,14 @@ Both tables are one for all three schemes.
 # MISTAKES
 
 A mistake in a theme never keeps the desktop from starting. A key the
-desktop does not know, a colour that is not a colour and a size
+desktop does not know, a color that is not a color and a size
 outside what a frame can be drawn with are said on the desktop's
 standard error, by the file and the key, and the key keeps what the
 built-in theme has:
 
 ```
 desktop: /users/ada/.config/windowd/themes/plum.toml: `bar` is refused: `bar` is 400, and may be 20 to 128
-desktop: /users/ada/.config/windowd/themes/plum.toml: `ground` is refused: `blue` is not a colour: a colour is #RRGGBB or #RRGGBBAA
+desktop: /users/ada/.config/windowd/themes/plum.toml: `ground` is refused: `blue` is not a color: a color is #RRGGBB or #RRGGBBAA
 desktop: /users/ada/.config/windowd/themes/plum.toml: `sparkle` is refused: a theme has no key of that name (windowd-theme(5))
 desktop: there is no theme plum: no /users/ada/.config/windowd/themes/plum.toml, no /system/resources/themes/plum.toml; the theme is dukovo
 ```

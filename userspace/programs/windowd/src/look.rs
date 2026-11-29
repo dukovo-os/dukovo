@@ -151,7 +151,7 @@ impl Dress {
         if let Some(name) = looks.colour.as_deref().filter(|name| source.colour(name).is_none()) {
             let names: Vec<String> = source.colours().into_keys().collect();
             wrong.push(format!(
-                "`look.colour` is \"{name}\", which the theme {} does not name ({}) and is not \
+                "`look.color` is \"{name}\", which the theme {} does not name ({}) and is not \
                  \"#RRGGBB\"",
                 looks.name,
                 names.join(", ")
@@ -230,7 +230,7 @@ mod tests {
         let mauve = Looks { colour: Some("mauve".into()), ..Looks::default() };
         let (dress, wrong) = set(&mauve);
         assert_eq!(dress.theme, Theme::basic());
-        let said = wrong.iter().find(|line| line.contains("look.colour")).unwrap();
+        let said = wrong.iter().find(|line| line.contains("look.color")).unwrap();
         assert!(said.contains("\"mauve\"") && said.contains("twilight"), "{said}");
         fs::remove_dir_all(dir).unwrap();
     }

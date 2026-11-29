@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The Dukovo look: every size and colour of a window's frame and of
+# The Dukovo look: every size and color of a window's frame and of
 # what windowd shows over the windows (windowd-theme(5)).
 #
 # The keys at the top and the tables without a scheme's name are the
@@ -9,19 +9,19 @@
 # it and are laid over it key by key, as a theme file of a person's is
 # laid over this one.
 #
-# A colour is "#RRGGBB", or "#RRGGBBAA" to let what is under it show.
+# A color is "#RRGGBB", or "#RRGGBBAA" to let what is under it show.
 # A size is in pixels of a screen at scale 1. A fill goes from `top` to
-# `bottom`, by way of `knee` (a row and its colour) if it has one. A
+# `bottom`, by way of `knee` (a row and its color) if it has one. A
 # button's fill has four stops: its top, just above its middle, just
 # below it, and its bottom.
 
-# Whether the frame takes the window colour a person chose, and whether
+# Whether the frame takes the window color a person chose, and whether
 # its outline, its buttons' marks and the lines at the content and the
 # buttons take it too.
 turns = true
 edges-turn = false
 # How much of the difference in lightness between the chosen window
-# colour and the designed one the frame takes, in 100ths.
+# color and the designed one the frame takes, in 100ths.
 lightness = 40
 # The desktop where no window is.
 ground = "#12161E"
@@ -52,16 +52,16 @@ corner = 20
 top-edge = 4
 drag-strip = 96
 
-# The window colour and intensity the colours of `active` and
+# The window color and intensity the colors of `active` and
 # `inactive` were designed for, and the least a title stands out from
 # its bar, in 10ths to one.
 [designed]
-colour = "twilight"
+color = "twilight"
 intensity = 42
 contrast = 45
 
-# The window colours a person chooses by name.
-[colours]
+# The window colors a person chooses by name.
+[colors]
 sky = "#3D85D6"
 twilight = "#1D4E94"
 steel = "#44596B"
@@ -126,7 +126,7 @@ buttons = { stops = ["#6F8299", "#4B617C", "#33475F", "#44597A"], ring = "#8497A
 close = { stops = ["#6F8299", "#4B617C", "#33475F", "#44597A"], ring = "#8497AE" }
 
 # The frame of an administrator's window in a desktop that is not the
-# administrator's (ADR 0843). It never takes the window colour.
+# administrator's (ADR 0843). It never takes the window color.
 [elevated]
 content-ring = "#6B4E1B"
 button-line = "#1A1003"
@@ -134,7 +134,7 @@ shield = ["#F2CB78", "#B8944E"]
 shield-edge = "#1A1003"
 word-fill = "#2A1C06"
 word-line = ["#D9A441", "#8F7234"]
-word-colour = ["#FFE2A6", "#E6D7B8"]
+word-color = ["#FFE2A6", "#E6D7B8"]
 word-radius = 3
 word-room = [7, 2]
 
@@ -170,7 +170,7 @@ close-mark = "#FFFFFF"
 buttons = { stops = ["#9C8A63", "#75603A", "#55411C", "#6C5730"], ring = "#B3A27C" }
 close = { stops = ["#9C8A63", "#75603A", "#55411C", "#6C5730"], ring = "#B3A27C" }
 
-# What is laid over [elevated] when the chosen window colour is of a
+# What is laid over [elevated] when the chosen window color is of a
 # hue near its own, so that the two cannot be taken for one another
 # (ADR 0875).
 [elevated-alternate]
@@ -180,7 +180,7 @@ shield = ["#C4B0F5", "#8F7AD0"]
 shield-edge = "#120A26"
 word-fill = "#1C1236"
 word-line = ["#B79CFF", "#7A68B0"]
-word-colour = ["#E6DBFF", "#D5CCEC"]
+word-color = ["#E6DBFF", "#D5CCEC"]
 
 [elevated-alternate.active]
 fill = { top = "#7A5AB8", knee = [41, "#46307A"], bottom = "#2E1F54" }
@@ -287,7 +287,7 @@ button-line = "#000A19B3"
 # window a person works in and the second the others.
 [glass.pane]
 # What lies beneath: how far it is blurred, and how strong and how
-# light its colours are made, in 100ths.
+# light its colors are made, in 100ths.
 blur = 22
 saturate = [165, 110]
 brighten = [110, 100]
@@ -298,26 +298,26 @@ sheen = { top = "#FFFFFF4D", knee = [12, "#FFFFFF12"], bottom = "#FFFFFF00" }
 sheen-others = 40
 highlight = ["#FFFFFF8C", "#FFFFFF33"]
 glow = 14
-glow-colour = "#AAD7FF24"
+glow-color = "#AAD7FF24"
 # The warm ring and the warm light around that window.
 warm-ring = 2
-warm-ring-colour = "#FFAA6E4D"
+warm-ring-color = "#FFAA6E4D"
 warm-halo = 22
-warm-halo-colour = "#FF8C4638"
+warm-halo-color = "#FF8C4638"
 shadow = [
-  { down = 18, blur = 50, colour = "#0000008C" },
-  { down = 9, blur = 28, colour = "#00000073" },
+  { down = 18, blur = 50, color = "#0000008C" },
+  { down = 9, blur = 28, color = "#00000073" },
 ]
 # How far a pixel may differ from the next by the grain, of 255.
 grain = 5
 # The light around a button under the pointer: of Minimize and
 # Maximize, and of Close.
 button-glow = 10
-button-glow-colours = ["#AADCFFF2", "#FF5A3CF2"]
+button-glow-colors = ["#AADCFFF2", "#FF5A3CF2"]
 # How far the title's shadow spreads around its letters.
 title-halo = 5
 # The shadow of a menu, a notice and a tip.
-boxes = { down = 5, blur = 17, colour = "#0000008C" }
+boxes = { down = 5, blur = 17, color = "#0000008C" }
 
 [glass.active]
 fill = { top = "#96C3F557", knee = [41, "#3464A05C"], bottom = "#18345C75" }
@@ -380,7 +380,7 @@ button-line = "#8A6A2A"
 shield-edge = "#3D2A0C"
 word-fill = "#FFF6DC"
 word-line = ["#B07A12", "#C9AE6E"]
-word-colour = ["#5A3D05", "#6B5A36"]
+word-color = ["#5A3D05", "#6B5A36"]
 
 [light.elevated.active]
 fill = { top = "#F7E2A8", knee = [41, "#EBC96F"], bottom = "#E0B954" }
@@ -414,7 +414,7 @@ button-line = "#7D6CA4"
 shield-edge = "#2E1F54"
 word-fill = "#F4EFFE"
 word-line = ["#6A45C0", "#A794DC"]
-word-colour = ["#2E1F54", "#5D5973"]
+word-color = ["#2E1F54", "#5D5973"]
 
 [light.elevated-alternate.active]
 fill = { top = "#E6DCFA", knee = [41, "#C9B6F0"], bottom = "#BBA4EA" }
@@ -484,12 +484,12 @@ content-line = "#000000BF"
 button-line = "#273A558C"
 
 [light.glass.pane]
-glow-colour = "#FFFFFF24"
+glow-color = "#FFFFFF24"
 shadow = [
-  { down = 18, blur = 50, colour = "#14243C52" },
-  { down = 9, blur = 28, colour = "#14243C3D" },
+  { down = 18, blur = 50, color = "#14243C52" },
+  { down = 9, blur = 28, color = "#14243C3D" },
 ]
-boxes = { down = 5, blur = 17, colour = "#14243C52" }
+boxes = { down = 5, blur = 17, color = "#14243C52" }
 
 [light.glass.active]
 fill = { top = "#F6FAFF9E", knee = [41, "#BED2EC85"], bottom = "#A8C0E08F" }
@@ -509,7 +509,7 @@ close-mark = "#1B2A3D8C"
 # ---------------------------------------------------------------------
 # High contrast: black and white, with yellow for the window in use
 # and for what the pointer or the keys are on. It takes no window
-# colour.
+# color.
 
 [high-contrast]
 turns = false
@@ -551,7 +551,7 @@ shield = ["#FFB86B", "#FFB86B"]
 shield-edge = "#000000"
 word-fill = "#000000"
 word-line = ["#FFB86B", "#FFB86B"]
-word-colour = ["#FFB86B", "#FFB86B"]
+word-color = ["#FFB86B", "#FFB86B"]
 
 [high-contrast.elevated.active]
 fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }
@@ -582,7 +582,7 @@ shadow-rows = 0
 buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 
-# In high contrast the orange ring is not near any window colour, for
+# In high contrast the orange ring is not near any window color, for
 # there is none: the alternate is the same.
 [high-contrast.elevated-alternate]
 content-ring = "#000000"
@@ -591,7 +591,7 @@ shield = ["#FFB86B", "#FFB86B"]
 shield-edge = "#000000"
 word-fill = "#000000"
 word-line = ["#FFB86B", "#FFB86B"]
-word-colour = ["#FFB86B", "#FFB86B"]
+word-color = ["#FFB86B", "#FFB86B"]
 
 [high-contrast.elevated-alternate.active]
 fill = { top = "#000000", knee = [41, "#000000"], bottom = "#000000" }

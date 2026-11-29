@@ -41,7 +41,7 @@ command (*AT SIGN-IN*):
   "look": {
     "name": "dukovo",
     "theme": "dark",
-    "colour": "twilight",
+    "color": "twilight",
     "intensity": 42,
     "motion": "full"
   },
@@ -50,7 +50,7 @@ command (*AT SIGN-IN*):
     "double_click_ms": 500,
     "set": "dukovo",
     "size": 32,
-    "colour": "white"
+    "color": "white"
   },
   "keyboard": {
     "repeat_delay_ms": 250,
@@ -172,17 +172,17 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	and white with one accent, for a person who sees little contrast.
 	*"dark"* as built.
 
-*look.colour*
-	The window colour, which the frames are turned to: one of the
-	theme's names, or any colour as *"#RRGGBB"*. The built-in theme
+*look.color*
+	The window color, which the frames are turned to: one of the
+	theme's names, or any color as *"#RRGGBB"*. The built-in theme
 	names *"sky"*, *"twilight"*, *"steel"*, *"lagoon"*, *"fern"*,
 	*"duke"*, *"orchid"* and *"graphite"*. A name the theme does not
-	have is said with the names it has. Without the key the colour is
+	have is said with the names it has. Without the key the color is
 	the one the theme was designed in, *"twilight"* for the built-in
 	theme.
 
 *look.intensity*
-	How strong the window colour is in a frame, a whole number from 15
+	How strong the window color is in a frame, a whole number from 15
 	to 85. Without the key it is the one the theme was designed at, 42
 	for the built-in theme.
 
@@ -197,14 +197,14 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	*"full"*, a button's fill fades in and out under the pointer, or
 	*"reduced"*, it changes at once. *"full"* as built.
 
-The high contrast scheme takes no window colour and has no glass:
-*look.colour*, *look.intensity* and *look.frame* are kept and not used
+The high contrast scheme takes no window color and has no glass:
+*look.color*, *look.intensity* and *look.frame* are kept and not used
 while it is chosen. Whatever
-the colour, a title is kept readable on its bar: a frame in a very
-light or a very dark colour is drawn a little darker or lighter than
+the color, a title is kept readable on its bar: a frame in a very
+light or a very dark color is drawn a little darker or lighter than
 written. The frame of a program that runs as an administrator keeps
-its own colour, and changes to another of its own when the window
-colour is near it. Nothing shows through it, whatever *look.frame* is.
+its own color, and changes to another of its own when the window
+color is near it. Nothing shows through it, whatever *look.frame* is.
 
 A change of look holds from the next frame for everything that
 shows, the open windows too.
@@ -235,11 +235,11 @@ shows, the open windows too.
 	magnified. A screen whose graphics card has room for a smaller
 	pointer only shows the largest that fits.
 
-*pointer.colour*
+*pointer.color*
 	*"white"*, with a black edge; *"black"*, with a white edge; or
 	*"yellow"*, with a black edge, the easiest to find. *"white"* as
 	built. What a set's drawings do not mark as the pointer's body
-	keeps its own colours.
+	keeps its own colors.
 
 A program's own picture of the pointer is shown as the program gives
 it, whatever these three say.

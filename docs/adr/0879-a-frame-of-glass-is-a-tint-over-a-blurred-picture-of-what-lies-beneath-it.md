@@ -11,13 +11,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 ## Context
 
 A theme says how windowd draws a frame (ADR 0870), in three schemes
-(ADR 0871) and in the window colour a person chose (ADR 0872). Every
-frame so far covers what is under it: its fill is a colour.
+(ADR 0871) and in the window color a person chose (ADR 0872). Every
+frame so far covers what is under it: its fill is a color.
 
 The design of release 1.1 has a second kind of frame beside that one,
 Glass. Its frame lets the desktop and the windows behind it show
 through, blurred until no letter of them can be read, under a tint in
-the window colour. A sheen lies over its top rows and a bright line
+the window color. A sheen lies over its top rows and a bright line
 along its top. The window a person works in has a warm ring and a
 warm light around it, a light inside its edge and the deeper of two
 soft shadows. A button under the pointer glows.
@@ -30,7 +30,7 @@ on both. A desktop at rest draws nothing (ADR 0714).
 
 ## Decision
 
-- **Glass is a choice beside the scheme and the window colour.**
+- **Glass is a choice beside the scheme and the window color.**
   `look.frame` of `windowd.json(5)` is `"basic"`, as built, or
   `"glass"`. The dark and the light scheme each have their glass. High
   contrast has none: its frames are black with one line whatever the
@@ -43,13 +43,13 @@ on both. A desktop at rest draws nothing (ADR 0714).
   schemes are laid over one another, so a theme's file changes one
   key of the glass as it changes one key of anything. What only glass
   has is the table `[glass.pane]`: how far what lies beneath is
-  blurred and how its colours are strengthened, the sheen, the
+  blurred and how its colors are strengthened, the sheen, the
   highlight, the light inside the edge, the warm ring and light, the
   two shadows, the grain, the buttons' glow and the shadow the boxes
   cast. A `pane` anywhere else is refused.
 - **A frame of glass is a tint over a picture.** The tone's `fill` is
-  the tint: a colour that covers in part. Under it lies a picture of
-  what the screen shows behind the frame, blurred, its colours made
+  the tint: a color that covers in part. Under it lies a picture of
+  what the screen shows behind the frame, blurred, its colors made
   stronger and lighter by the pane's numbers. Over it come the inner
   line, the highlight, the light inside the edge, the sheen and a
   grain that keeps the smooth fill from showing bands. The title has
@@ -85,16 +85,16 @@ on both. A desktop at rest draws nothing (ADR 0714).
   four more pictures around it. They cover in part, are no part of
   the frame to the pointer, and do not change with what lies beneath.
 - **An elevated program's frame lets nothing through.** It keeps its
-  own colours and a fill that covers (ADR 0875): what marks an
+  own colors and a fill that covers (ADR 0875): what marks an
   administrator's window must not take its look from what another
   program draws under it. It has the shadow of a frame of glass.
 - **Menus, lists, notices and tips stay solid.** Their words are small
   and many, and they are read at once. With Glass they cast a soft
   shadow on every side in place of the rows of shadow below them.
 - **A program that draws in its title bar is told the tint over the
-  desktop's own colour** as the bar's tone (ADR 0876). It is the
-  colour the bar is nearest to over most of what can lie beneath it,
-  and one colour is all the notice holds.
+  desktop's own color** as the bar's tone (ADR 0876). It is the
+  color the bar is nearest to over most of what can lie beneath it,
+  and one color is all the notice holds.
 
 ## Alternatives
 
@@ -123,7 +123,7 @@ on both. A desktop at rest draws nothing (ADR 0714).
 ## Consequences
 
 - A person chooses Glass with one key, and a theme that says nothing
-  of glass has the built-in theme's glass in its own colours.
+  of glass has the built-in theme's glass in its own colors.
 - A frame of glass costs the processor when what lies under it
   changes: its strips' pixels are drawn a second time and blurred. A
   video behind a frame of glass has the frame drawn anew for each of

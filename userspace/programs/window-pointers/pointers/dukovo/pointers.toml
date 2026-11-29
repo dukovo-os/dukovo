@@ -7,9 +7,9 @@
 # view box is 32 by 32, and `hot` the point of the drawing that points.
 #
 # In a drawing, class="body" marks what is filled with the pointer's
-# colour and edged with its edge, class="edge" a line in the edge's
-# colour, and class="core" a line and class="dot" a fill in the
-# pointer's colour. What has no class keeps its own colours.
+# color and edged with its edge, class="edge" a line in the edge's
+# color, and class="core" a line and class="dot" a fill in the
+# pointer's color. What has no class keeps its own colors.
 
 [default]
 file = "default.svg"

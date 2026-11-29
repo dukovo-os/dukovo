@@ -18,7 +18,7 @@ point, and the renderer made them larger. At twice the size every
 pixel became four, so a title's letters had the steps of letters half
 their size. Between whole numbers the picture was smoothed: at 1.25 a
 line of one point was a pixel and a quarter, which is a pixel and a
-grey one beside it, and the letters were soft. The frame and its
+gray one beside it, and the letters were soft. The frame and its
 window's pixels were each put at the nearest pixel to their own place,
 and could leave a pixel between them.
 
@@ -57,10 +57,10 @@ are set in an outline font that can be shaped at any size (ADR 0873).
   from the theme in the pixels of the screen they show on. A notice
   is drawn again when its screen's zoom changes.
 - **Under a window's content that shows at another size than its own
-  is the colour of the line around it.** Pixels made larger or smaller
+  is the color of the line around it.** Pixels made larger or smaller
   fade out over the last of them at each edge. What lies under the
   window would show through there, so the ground under them is the
-  line's colour. A program that draws for its screen's zoom has no such
+  line's color. A program that draws for its screen's zoom has no such
   edge, and no ground is put under it at a whole zoom.
 - **At a zoom of one nothing changes**: the theme in pixels is the
   theme, the two layouts are one, and every picture is the bytes it

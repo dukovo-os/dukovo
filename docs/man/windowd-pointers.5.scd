@@ -125,23 +125,23 @@ shows at, the size the person set times the scale of the screen the
 pointer is on, so a line stays sharp and thin at 64 as at 24. Leave
 a unit clear at each edge: a drawing is not cut to fit.
 
-The pointer has a colour, *pointer.colour*. A drawing says which of its
+The pointer has a color, *pointer.color*. A drawing says which of its
 parts take it with the *class* of a part:
 
 [[ *class*
 :[ *What the part takes*
 |  *body*
-:  The pointer's colour as its fill, and the colour of the pointer's
+:  The pointer's color as its fill, and the color of the pointer's
    edge as its line: the arrow, the hand.
 |  *edge*
-:  The colour of the pointer's edge as its line: the lines between a
+:  The color of the pointer's edge as its line: the lines between a
    hand's fingers, the outer line of a cross.
 |  *core*
-:  The pointer's colour as its line: the inner line of a cross.
+:  The pointer's color as its line: the inner line of a cross.
 |  *dot*
-:  The pointer's colour as its fill, with no line.
+:  The pointer's color as its fill, with no line.
 
-A part with none of these keeps the colours the file gives it, as the
+A part with none of these keeps the colors the file gives it, as the
 ring of the built-in *wait* and the red of *not-allowed* do. Give the
 marked parts a fill and a line in the file too, white and black, so
 that the drawing looks right in any program that shows SVG.

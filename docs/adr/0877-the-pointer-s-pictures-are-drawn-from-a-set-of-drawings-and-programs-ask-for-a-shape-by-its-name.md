@@ -15,7 +15,7 @@ arrows for the edges of a window, each a table of marks in its code at
 one size (ADR 0715). On a screen shown at twice the size the arrow
 was magnified, pixel for pixel. A person could not make it larger,
 which is the first thing asked for by anyone who loses sight of it,
-nor give it another colour. A program that asked for a pointer by
+nor give it another color. A program that asked for a pointer by
 name got the arrow, so the terminal showed an arrow over its text,
 and a program that was busy could not say so.
 
@@ -46,12 +46,12 @@ stay as they are.
   the pointer is on, up to what that screen's pointer plane has room
   for. resvg reads a drawing and tiny-skia draws it; a picture is
   drawn once for a size and kept.
-- **The pointer has a colour**, `pointer.colour`: white with a black
+- **The pointer has a color**, `pointer.color`: white with a black
   edge, black with a white edge, or yellow with a black edge. A
-  drawing marks what takes the colour (`class="body"`, `"edge"`,
+  drawing marks what takes the color (`class="body"`, `"edge"`,
   `"core"`, `"dot"`), and a style sheet windowd gives with the
-  drawing colours those parts. What a drawing does not mark keeps its
-  own colours: the ring of a busy pointer, the red of what is not
+  drawing colors those parts. What a drawing does not mark keeps its
+  own colors: the ring of a busy pointer, the red of what is not
   allowed.
 - **Programs ask for a shape by its name** with `wp_cursor_shape_v1`.
   A name windowd has no drawing for gets the nearest in meaning
@@ -77,7 +77,7 @@ stay as they are.
 
 - **Xcursor files, one for each size.** The format programs on other
   systems load. It holds pictures, not drawings: a size between two
-  of a set's is one of them magnified, a colour is another set, and
+  of a set's is one of them magnified, a color is another set, and
   a set of the project's own would be a build step that makes
   hundreds of pictures. A set of pointers exported as an Xcursor
   theme, for a program that loads one itself, is in
@@ -87,10 +87,10 @@ stay as they are.
   a size the build did not think of.
 - **Paths in windowd's own code.** No file format to explain, and no
   set for anyone to make.
-- **Any colour for the pointer.** A colour needs an edge that shows on
-  every ground, and not every colour has one. Three that do are
+- **Any color for the pointer.** A color needs an edge that shows on
+  every ground, and not every color has one. Three that do are
   enough to find the pointer by; a person who wants another makes a
-  set whose drawings carry their own colours.
+  set whose drawings carry their own colors.
 - **Turning the busy ring in the scene.** The pointer would be drawn
   into frames, and every screen under it redrawn 22 times a second.
 

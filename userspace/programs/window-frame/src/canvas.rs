@@ -42,7 +42,7 @@ impl<'de> serde::Deserialize<'de> for Colour {
         let text = String::deserialize(from)?;
         Colour::written(&text).ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "`{text}` is not a colour: a colour is #RRGGBB or #RRGGBBAA"
+                "`{text}` is not a color: a color is #RRGGBB or #RRGGBBAA"
             ))
         })
     }

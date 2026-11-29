@@ -199,32 +199,32 @@ windowd.json(5) lists every key.
 
 ## Looks
 
-The desktop has three schemes, and you choose the colour of your
+The desktop has three schemes, and you choose the color of your
 windows. Both are settings of the same file:
 
 ```
 {
-  "look": { "theme": "light", "colour": "fern", "intensity": 60 }
+  "look": { "theme": "light", "color": "fern", "intensity": 60 }
 }
 ```
 
 | Key | What it chooses | As built |
 | --- | --- | --- |
 | `theme` | The scheme: `"dark"`, `"light"` or `"high-contrast"` | `"dark"` |
-| `colour` | The colour of the windows' frames: a name, or any colour as `"#RRGGBB"` | `"twilight"` |
-| `intensity` | How strong that colour is, from 15 to 85 | 42 |
+| `color` | The color of the windows' frames: a name, or any color as `"#RRGGBB"` | `"twilight"` |
+| `intensity` | How strong that color is, from 15 to 85 | 42 |
 | `frame` | `"glass"` lets the desktop and the windows behind show through a window's frame, blurred | `"basic"` |
 | `motion` | `"reduced"` has a button change at once under the pointer where it otherwise fades | `"full"` |
 | `name` | A theme of your own or of someone else's making, by its name | `"dukovo"` |
 
-The colours with names are `sky`, `twilight`, `steel`, `lagoon`,
-`fern`, `duke`, `orchid` and `graphite`. Whatever colour you write,
+The colors with names are `sky`, `twilight`, `steel`, `lagoon`,
+`fern`, `duke`, `orchid` and `graphite`. Whatever color you write,
 the desktop keeps a window's title readable on its bar: a frame in a
-very pale or a very dark colour comes out a little darker or lighter
+very pale or a very dark color comes out a little darker or lighter
 than you wrote it.
 
 With `"frame": "glass"` the frames are of glass, in the dark scheme
-and the light one: each is a tint in your window colour over a blurred
+and the light one: each is a tint in your window color over a blurred
 view of whatever is behind it, the window you work in has a warm
 light around it, and a button glows under the pointer. Menus,
 notifications and tips stay solid, so that their words are as easy to
@@ -232,22 +232,22 @@ read as before. Glass asks more of the processor than Basic while
 things move behind a frame, and nothing while the desktop is still.
 
 The high contrast scheme is black and white with one yellow accent,
-for when low contrast is hard to read. It takes no window colour and
-has no glass; your colour and your frames are kept for when you go
+for when low contrast is hard to read. It takes no window color and
+has no glass; your color and your frames are kept for when you go
 back.
 
 The desktop's own words, the titles, the menus and the notifications,
 are set in Noto Sans. Programs choose their own fonts.
 
-A theme is a text file of sizes and colours, and you can make one.
+A theme is a text file of sizes and colors, and you can make one.
 The built-in theme is there to read, with a line about every key:
 `/system/resources/themes/dukovo.toml`. A theme of your own holds only
 what it changes. This one, saved as
-`~/.config/windowd/themes/plum.toml`, adds a window colour and
+`~/.config/windowd/themes/plum.toml`, adds a window color and
 changes the desktop behind the windows of the light scheme:
 
 ```
-[colours]
+[colors]
 plum = "#8E4585"
 
 [light]
@@ -256,7 +256,7 @@ ground = "#E6DCE6"
 
 ```
 {
-  "look": { "name": "plum", "theme": "light", "colour": "plum" }
+  "look": { "name": "plum", "theme": "light", "color": "plum" }
 }
 ```
 
@@ -267,13 +267,13 @@ has it. windowd-theme(5) lists every key.
 
 ## The pointer
 
-The pointer can be larger, and another colour. Its size is from 24 to
-64, 32 as built, and its colour white, black or yellow, each with an
+The pointer can be larger, and another color. Its size is from 24 to
+64, 32 as built, and its color white, black or yellow, each with an
 edge that shows on any ground. Yellow at 48 is hard to lose:
 
 ```
 {
-  "pointer": { "size": 48, "colour": "yellow" }
+  "pointer": { "size": 48, "color": "yellow" }
 }
 ```
 
@@ -307,7 +307,7 @@ hot = [3, 3]
 
 Every other shape stays the built-in set's. `hot` is the point of the
 drawing that points. windowd-pointers(5) says how a drawing takes the
-pointer's colour and lists every shape.
+pointer's color and lists every shape.
 
 ## Screens
 
@@ -438,7 +438,7 @@ or with *Full title bar for this app* in the terminal's window menu,
 the tabs lie in a row of the window's own beneath the bar. In the bar
 the tabs go with the look you chose ([Looks](#looks)): pale with dark
 names on the light scheme's bar, black with white lines in high
-contrast. The tab in front is always the colour of the page it belongs
+contrast. The tab in front is always the color of the page it belongs
 to.
 
 If the window server is started again, the terminal keeps every tab
@@ -478,8 +478,8 @@ window that paints an amber bar of its own has it inside an ordinary
 frame. The list of windows (Alt+Tab) shows the shield and the word on
 such a window's row.
 
-The amber is the desktop's own and does not follow the window colour
-you chose ([Looks](#looks)). If you choose a window colour that is
+The amber is the desktop's own and does not follow the window color
+you chose ([Looks](#looks)). If you choose a window color that is
 itself near amber, these frames are violet instead, so that the two
 can never be taken for one another.
 
@@ -507,7 +507,7 @@ draw or read a key.
 
 When `elevate` needs your password, or an app's permission is asked
 about, the desktop shows a notice in the corner where notifications
-show, in colours no notification has:
+show, in colors no notification has:
 
 > **A password is asked for**
 > Press Ctrl Alt Delete to type it at the system's own prompt.

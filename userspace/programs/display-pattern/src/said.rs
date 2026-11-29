@@ -241,7 +241,7 @@ const FRAMES: (&str, &str) = ("glass", "basic");
 /// scheme. It changes no size.
 pub const THEME: (&str, &str) = (
     "plum",
-    concat!("[colours]\n", "plum = \"#8E4585\"\n", "\n", "[light]\n", "ground = \"#E6DCE6\"\n"),
+    concat!("[colors]\n", "plum = \"#8E4585\"\n", "\n", "[light]\n", "ground = \"#E6DCE6\"\n"),
 );
 
 /// How far the host drags the window by its title bar at the step

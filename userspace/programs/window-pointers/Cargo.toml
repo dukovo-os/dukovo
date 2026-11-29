@@ -3,7 +3,7 @@
 
 [package]
 name = "window-pointers"
-description = "The pictures of the desktop's pointer: a set of drawings by the names programs ask for them by, drawn at any size in the pointer's colour (windowd-pointers(5))"
+description = "The pictures of the desktop's pointer: a set of drawings by the names programs ask for them by, drawn at any size in the pointer's color (windowd-pointers(5))"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
