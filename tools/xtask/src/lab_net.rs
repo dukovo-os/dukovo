@@ -6,8 +6,9 @@
 //! TFTP server that boots it.
 //!
 //! dukovo-lab's `amt` driver asks AMT to boot the machine from the
-//! network once, and its `plug` driver cuts and restores the machine's
-//! power, whose firmware boots from the network first; the firmware gets
+//! network once, its `redfish` driver asks the server's BMC the same,
+//! and its `plug` driver cuts and restores the machine's power, whose
+//! firmware boots from the network first; the firmware gets
 //! its address and its boot file from dnsmasq on the lab card; the boot
 //! file is the network GRUB ([`net_grub`]), which reads the boot script the driver wrote for that
 //! boot and loads the writer ([`writer_kit`]) from the driver's own HTTP
@@ -219,8 +220,9 @@ struct Host {
 }
 
 /// The real machines in `dukovo-lab machines --json`'s answer: those whose
-/// driver is `amt` or `plug`, each with its settings under its driver's
-/// name. Both boot from the lab network, so dnsmasq gives each its address.
+/// driver is `amt`, `plug` or `redfish`, each with its settings under its
+/// driver's name. All three boot from the lab network, so dnsmasq gives
+/// each its address.
 fn real_machines(json: &str) -> Result<Vec<Host>> {
     let value: Value = serde_json::from_str(json)
         .map_err(|err| Error::new(format!("dukovo-lab's list of machines is not JSON: {err}")))?;
@@ -230,7 +232,7 @@ fn real_machines(json: &str) -> Result<Vec<Host>> {
         let Some(driver) = machine
             .get("driver")
             .and_then(Value::as_str)
-            .filter(|driver| matches!(*driver, "amt" | "plug"))
+            .filter(|driver| matches!(*driver, "amt" | "plug" | "redfish"))
         else {
             continue;
         };
@@ -577,6 +579,24 @@ mod tests {
             [
                 host("m75q", "04:7b:cb:45:b6:ed", "10.77.0.3"),
                 host("optiplex", "aa:bb:cc:00:11:22", "10.77.0.2"),
+            ]
+        );
+        // So does a server whose BMC the redfish driver asks for a network
+        // boot: its MAC is the card it boots from, not the BMC's own.
+        let with_server = with_plug.replace(
+            "]}",
+            r#", {"name": "r740-1", "driver": "redfish", "redfish": {
+                "address": "10.77.0.11", "user": "root", "password_file": "p",
+                "mac": "24:6E:96:D8:A4:E5", "machine_address": "10.77.0.7",
+                "lab_address": "10.77.0.1", "tftp": "/srv/dukovo-lab/tftp",
+                "writer": "/srv/dukovo-lab/writer"}}]}"#,
+        );
+        assert_eq!(
+            real_machines(&with_server).unwrap(),
+            [
+                host("m75q", "04:7b:cb:45:b6:ed", "10.77.0.3"),
+                host("optiplex", "aa:bb:cc:00:11:22", "10.77.0.2"),
+                host("r740-1", "24:6e:96:d8:a4:e5", "10.77.0.7"),
             ]
         );
     }
