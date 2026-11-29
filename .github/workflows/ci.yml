@@ -83,6 +83,22 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      # rust-cache saves target/ after deleting what is not Cargo's from
+      # it, and goes on past what it fails to delete, so parts of the
+      # ports' sources come back with it. ob fetches a source of its own
+      # again when its tree is not whole, but Go takes a module folder
+      # that lost its files for a whole module once it has fetched the
+      # module's zip again, and the port fails with "cannot find module
+      # providing package". The ports are built on what the cache below
+      # restores, or, in the nightly run, on nothing. The jobs below build
+      # no port: they restore the cache this job leaves.
+      - name: Drop what the Rust cache kept of the ports' sources
+        run: |
+          if [ -e target/ports ]; then
+            chmod -R u+w target/ports
+            rm -rf target/ports
+          fi
+
       - name: Name the ports' cache
         id: name
         env:

@@ -62,6 +62,15 @@ jobs:
           workspaces: ". -> target"
           save-if: false
 
+      # As in ci.yml's ports job: the ports are built on what the cache
+      # below restores, not on what the Rust cache kept of their sources.
+      - name: Drop what the Rust cache kept of the ports' sources
+        run: |
+          if [ -e target/ports ]; then
+            chmod -R u+w target/ports
+            rm -rf target/ports
+          fi
+
       # The ports main built last, as in the build job.
       - name: Note the port toolchain's version
         id: ports-key
