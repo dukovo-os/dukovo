@@ -83,6 +83,9 @@ the dark scheme key by key: *[light]* holds the keys that stand
 outside any table, *[light.active]* is laid over *[active]*,
 *[light.panel]* over *[panel]*, and so on.
 
+Beside its scheme a person chooses whether the frames are of glass
+(*GLASS* below), which the dark and the light scheme each have.
+
 # THE WINDOW COLOUR
 
 *[designed]*
@@ -211,6 +214,85 @@ with *[elevated.active]* and *[elevated.inactive]* as *[active]* and
 colour a person chose is of a hue within 50 degrees of
 *[elevated.active]*'s *line*, so that the two cannot be taken for one
 another (ADR 0875).
+
+# GLASS
+
+A person may have the frames drawn as glass (*look.frame* of
+*windowd.json*(5), ADR 0879). A frame's *fill* is then a tint, a fill
+of colours that cover in part, over a blurred picture of what lies
+beneath the frame: the desktop and the windows behind it.
+
+*[glass]* holds what the theme's frame of glass has otherwise than
+its ordinary frame. When glass is chosen it is laid over the scheme
+key by key, as the schemes are laid over one another: the keys of
+*[glass]* over those outside any table, *[glass.active]* over
+*[active]*, *[glass.inactive]* over *[inactive]*. *[light.glass]*
+holds what differs from that in the light scheme. The high contrast
+scheme has no glass.
+
+*[glass.pane]* is what only a frame of glass has, and stands nowhere
+else. Where a key holds two values, the first is of the window a
+person works in and the second of the others.
+
+*blur*
+	How far what lies beneath is blurred, from 0 to 64.
+
+*saturate*, *brighten*
+	How strong and how light its colours are made, in 100ths: from 0
+	to 300, and from 50 to 200. At 100 they are as they were.
+
+*sheen-rows*, *sheen*, *sheen-others*
+	The sheen over the frame's top rows: how many rows, no more than
+	the bar has; its fill; and how much of it the other windows'
+	frames have, in 100ths.
+
+*highlight*
+	The bright line along the frame's top, inside its edge.
+
+*glow*, *glow-colour*
+	The light inside the edge of the window a person works in: how far
+	in it reaches, from 0 to 64, and its colour at the edge, which
+	takes the window colour.
+
+*warm-ring*, *warm-ring-colour*
+	The ring just outside that window's frame: how wide it is, from 0
+	to 8, and its colour.
+
+*warm-halo*, *warm-halo-colour*
+	The light around that frame: how far it fades out, from 0 to 64,
+	and its colour at the frame. Neither it nor the ring takes the
+	window colour.
+
+*shadow*
+	The shadows the frames cast, each as *{ down, blur, colour }*: how
+	far below the frame it lies, from 0 to 64; how far past the frame's
+	edge it fades out, from 0 to 96; and its colour where it is
+	darkest.
+
+*grain*
+	How far a pixel of the frame may differ from the next by the
+	grain, of 255: from 0 to 32. A little of it keeps a smooth fill
+	from showing bands.
+
+*button-glow*, *button-glow-colours*
+	The light around a button under the pointer: how far it fades out,
+	from 0 to 32, and its colour around minimize and maximize, which
+	takes the window colour, and around close.
+
+*title-halo*
+	How far the title's shadow spreads around its letters, from 0 to
+	16, so that the title reads over whatever shows through. Its colour
+	is the tone's *title-shadow*.
+
+*boxes*
+	The shadow that a menu, a list, a notification and a tip cast while
+	glass is chosen, written as one of *shadow*. They are solid, and
+	their own *shadow-rows* are then not drawn.
+
+A frame of glass has no *shadow-rows* under it: the *pane*'s shadow
+is its shadow. A window that is maximized casts none and has no warm
+light. The frame of an administrator's window keeps its
+own fill, which covers, and casts the same shadow.
 
 # MENUS AND LISTS
 

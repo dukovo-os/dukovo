@@ -16,7 +16,7 @@ windowd-pointers(5), consoled(8),
 inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
 windows and the clipboard ADRs 0840 to 0844, for notifications,
 passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
-for looks, pointers and scale ADRs 0870 to 0878.
+for looks, pointers and scale ADRs 0870 to 0879.
 
 ## Starting it
 
@@ -213,6 +213,7 @@ windows. Both are settings of the same file:
 | `theme` | The scheme: `"dark"`, `"light"` or `"high-contrast"` | `"dark"` |
 | `colour` | The colour of the windows' frames: a name, or any colour as `"#RRGGBB"` | `"twilight"` |
 | `intensity` | How strong that colour is, from 15 to 85 | 42 |
+| `frame` | `"glass"` lets the desktop and the windows behind show through a window's frame, blurred | `"basic"` |
 | `motion` | `"reduced"` has a button change at once under the pointer where it otherwise fades | `"full"` |
 | `name` | A theme of your own or of someone else's making, by its name | `"dukovo"` |
 
@@ -222,9 +223,18 @@ the desktop keeps a window's title readable on its bar: a frame in a
 very pale or a very dark colour comes out a little darker or lighter
 than you wrote it.
 
+With `"frame": "glass"` the frames are of glass, in the dark scheme
+and the light one: each is a tint in your window colour over a blurred
+view of whatever is behind it, the window you work in has a warm
+light around it, and a button glows under the pointer. Menus,
+notifications and tips stay solid, so that their words are as easy to
+read as before. Glass asks more of the processor than Basic while
+things move behind a frame, and nothing while the desktop is still.
+
 The high contrast scheme is black and white with one yellow accent,
-for when low contrast is hard to read. It takes no window colour; your
-colour is kept for when you go back.
+for when low contrast is hard to read. It takes no window colour and
+has no glass; your colour and your frames are kept for when you go
+back.
 
 The desktop's own words, the titles, the menus and the notifications,
 are set in Noto Sans. Programs choose their own fonts.

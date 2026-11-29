@@ -34,7 +34,7 @@ use display_pattern::pattern;
 use display_pattern::said::{self, BannerSaid, FrameButton, LookSaid, Rect, Said};
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{Scheme, Source};
+use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Shape, Theme, tip};
 
 use super::{Case, QEMU_EXIT_RESET, Qmp, Vm, boot_report, screen_shows, viewer};
@@ -228,7 +228,8 @@ fn theme_of(look: &LookSaid) -> Result<Theme, String> {
         name => return Err(format!("the test knows no theme named {name}")),
     };
     let scheme = Scheme::named(look.scheme.word()).ok_or("a scheme windowd has no name for")?;
-    Ok(source.theme(source.chosen(scheme, look.colour.as_deref(), look.intensity)))
+    let chosen = source.chosen(scheme, look.colour.as_deref(), look.intensity);
+    Ok(source.theme(Chosen { glass: look.glass, ..chosen }))
 }
 
 /// A window on the screen, for a test that points at its frame.
@@ -390,7 +391,7 @@ impl Watch {
             button.height as i32,
         );
         let at = tip::under(size, under, self.theme.tip.below, all);
-        let bounds = window_frame::Rect::new(0, 0, size.0, size.1);
+        let bounds = tip::bounds(&self.theme, letters, name);
         let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
         tip::draw(&self.theme, letters, name, &mut Canvas::over(bounds, &mut drawn));
         self.lay_over(screen, at, bounds, &drawn)
@@ -768,7 +769,7 @@ mod tests {
         };
         let frame = "frame virtio0/0 200x100 at 100,80 normal active ordinary hot close title A";
         let tip = "tip virtio0/0 56x22 at 250,51 name Close";
-        let look = "look dukovo light colour duke intensity 85";
+        let look = "look dukovo light colour duke intensity 85 frame basic";
         let (dark, light) =
             ("fill virtio0/0 400x300 colour 12161e", "fill virtio0/0 400x300 colour c3cedb");
         let plain = shown(&[dark, frame]);
@@ -801,14 +802,30 @@ mod tests {
         assert_ne!(at(&duke, middle, top + 1), line);
         // The program's own theme is its file laid over the built-in
         // one, and a theme the test does not know is refused.
-        let plum = watched(&["look plum light colour plum intensity designed"]).unwrap();
+        let plum =
+            watched(&["look plum light colour plum intensity designed frame basic"]).unwrap();
         let designed = Source::built_in();
         assert_eq!(plum.theme.ground, window_frame::Colour::rgb(0xe6_dce6));
         let light = designed.chosen(Scheme::Light, None, None);
         assert_ne!(plum.theme.active.fill, designed.theme(light).active.fill);
-        let back = watched(&[look, "look dukovo dark colour designed intensity designed"]).unwrap();
+        let designed = "look dukovo dark colour designed intensity designed frame";
+        let back = watched(&[look, &format!("{designed} basic")]).unwrap();
         assert_eq!(back.theme, theme);
-        let unknown = watched(&["look dusk dark colour designed intensity designed"]);
+        // On glass the frame lets the desktop's colour show, its
+        // shadow lies all around it, and so does the tip's.
+        let glass = format!("{designed} glass");
+        let glazed = shown(&[&glass, dark, frame, tip]);
+        assert_ne!(at(&glazed, bar.0, bar.1), at(&named, bar.0, bar.1));
+        let above = (200, 80 - theme.bar - 4);
+        assert_eq!(at(&named, above.0, above.1), [0x12, 0x16, 0x1e]);
+        assert_ne!(at(&glazed, above.0, above.1), [0x12, 0x16, 0x1e]);
+        let beside = (middle - width / 2 - 3, top + 8);
+        assert_eq!(at(&named, beside.0, beside.1), at(&plain, beside.0, beside.1));
+        assert_ne!(
+            at(&glazed, beside.0, beside.1),
+            at(&shown(&[&glass, dark, frame]), beside.0, beside.1)
+        );
+        let unknown = watched(&["look dusk dark colour designed intensity designed frame basic"]);
         assert!(unknown.unwrap_err().contains("no theme named dusk"));
         let early = watched(&[tip]);
         assert!(early.unwrap_err().contains("before it showed a picture"));

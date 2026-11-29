@@ -775,7 +775,8 @@ mod tests {
             glass: true,
         };
         assert_eq!(settings.look, set);
-        let (settings, wrong) = laid(&[r#"{"look": {"frame": "glass"}}"#, r#"{"look": {"frame": "basic"}}"#]);
+        let (settings, wrong) =
+            laid(&[r#"{"look": {"frame": "glass"}}"#, r#"{"look": {"frame": "basic"}}"#]);
         assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
         // What is wrong is named, and what was set before it stays.
         let (settings, wrong) = laid(&[

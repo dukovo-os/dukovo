@@ -452,7 +452,8 @@ fn spread_of(covers: &[u8], size: (usize, usize), spread: i32) -> Vec<u8> {
     for down in [false, true, false, true] {
         let (lines, along) = if down { size } else { (size.1, size.0) };
         for line in 0..lines {
-            let at = |place: usize| if down { place * size.0 + line } else { line * size.0 + place };
+            let at =
+                |place: usize| if down { place * size.0 + line } else { line * size.0 + place };
             let held = |place: isize| match usize::try_from(place) {
                 Ok(place) if place < along => u32::from(from[at(place)]),
                 _ => 0,
@@ -460,7 +461,8 @@ fn spread_of(covers: &[u8], size: (usize, usize), spread: i32) -> Vec<u8> {
             let mut sum: u32 = (-(span as isize)..=span as isize).map(held).sum();
             for place in 0..along {
                 to[at(place)] = (sum / count) as u8;
-                sum = sum + held((place + span + 1) as isize) - held(place as isize - span as isize);
+                sum =
+                    sum + held((place + span + 1) as isize) - held(place as isize - span as isize);
             }
         }
         std::mem::swap(&mut from, &mut to);
@@ -1223,8 +1225,10 @@ pub(crate) mod tests {
     fn a_frame_of_glass_shows_what_lies_beneath_it_through_its_tint() {
         let layout = of_glass(Shape::Normal);
         let bounds = layout.bounds();
-        let (dark, bright) =
-            (Beneath::plain(Colour::rgb(0x10_1010), 100, 100), Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100));
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
         let over_dark = glazed(&layout, &PLAIN, &dark, bounds);
         let over_bright = glazed(&layout, &PLAIN, &bright, bounds);
         // In the border, half way down: every pixel covers all, and is
@@ -1286,7 +1290,11 @@ pub(crate) mod tests {
                 let pixels = glazed(&layout, &look, &beneath, strip);
                 for y in strip.y..strip.bottom() {
                     for x in strip.x..strip.right() {
-                        assert_eq!(at(&pixels, strip, x, y), at(&whole, bounds, x, y), "({x}, {y})");
+                        assert_eq!(
+                            at(&pixels, strip, x, y),
+                            at(&whole, bounds, x, y),
+                            "({x}, {y})"
+                        );
                     }
                 }
             }
@@ -1299,13 +1307,18 @@ pub(crate) mod tests {
                 halo(&theme, &layout, &look, &mut Canvas::over(*part, &mut pixels));
                 for y in part.y..part.bottom() {
                     for x in part.x..part.right() {
-                        assert_eq!(at(&pixels, *part, x, y), at(&whole, bounds, x, y), "({x}, {y})");
+                        assert_eq!(
+                            at(&pixels, *part, x, y),
+                            at(&whole, bounds, x, y),
+                            "({x}, {y})"
+                        );
                     }
                 }
             }
             for y in bounds.y..bounds.bottom() {
                 for x in bounds.x..bounds.right() {
-                    let held = layout.strips().iter().chain(&around).any(|part| part.contains(x, y));
+                    let held =
+                        layout.strips().iter().chain(&around).any(|part| part.contains(x, y));
                     assert!(held || at(&whole, bounds, x, y) == [0; 4], "({x}, {y})");
                 }
             }
@@ -1324,8 +1337,10 @@ pub(crate) mod tests {
         assert!(pixels.iter().all(|byte| *byte == 0));
         // A maximized frame of glass is glass to its square corners.
         let layout = of_glass(Shape::Maximized);
-        let (dark, bright) =
-            (Beneath::plain(Colour::rgb(0x10_1010), 100, 100), Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100));
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
         let over_dark = glazed(&layout, &PLAIN, &dark, layout.frame);
         let over_bright = glazed(&layout, &PLAIN, &bright, layout.frame);
         let corner = (at(&over_dark, layout.frame, 0, 0), at(&over_bright, layout.frame, 0, 0));
@@ -1336,8 +1351,10 @@ pub(crate) mod tests {
     #[test]
     fn an_elevated_frame_of_glass_shows_nothing_through() {
         let layout = of_glass(Shape::Normal);
-        let (dark, bright) =
-            (Beneath::plain(Colour::rgb(0x10_1010), 100, 100), Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100));
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
         for strip in layout.strips() {
             assert_eq!(
                 glazed(&layout, &ELEVATED, &dark, strip),

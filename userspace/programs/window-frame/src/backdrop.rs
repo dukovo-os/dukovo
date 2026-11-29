@@ -129,12 +129,17 @@ impl Beneath {
             let eighths = ((at - from) * 2 + 1 - COARSE) * 8 / (2 * COARSE);
             let last = count as i32 - 1;
             let first = eighths.div_euclid(8);
-            (first.clamp(0, last) as usize, (first + 1).clamp(0, last) as usize, eighths - first * 8)
+            (
+                first.clamp(0, last) as usize,
+                (first + 1).clamp(0, last) as usize,
+                eighths - first * 8,
+            )
         };
         let (left, right, across) = part(x, self.rect.x, self.size.0);
         let (top, bottom, down) = part(y, self.rect.y, self.size.1);
         let pixel = |column: usize, row: usize| self.pixels[row * self.size.0 + column];
-        let corners = [pixel(left, top), pixel(right, top), pixel(left, bottom), pixel(right, bottom)];
+        let corners =
+            [pixel(left, top), pixel(right, top), pixel(left, bottom), pixel(right, bottom)];
         let mixed = |part: usize| {
             let of = |corner: usize| i32::from(corners[corner][part]);
             let upper = of(0) * (8 - across) + of(1) * across;
@@ -258,7 +263,8 @@ mod tests {
         assert_eq!([0, 2, 8, 22, 44].map(span), [0, 0, 1, 5, 10]);
         assert_eq!(reach(22), 68);
         // No blur: each coarse pixel is the mean of its square.
-        let seen: Vec<u32> = (0..64).map(|at| if at % 8 < 4 { rgb(100, 0, 0) } else { rgb(0, 0, 50) }).collect();
+        let seen: Vec<u32> =
+            (0..64).map(|at| if at % 8 < 4 { rgb(100, 0, 0) } else { rgb(0, 0, 50) }).collect();
         let beneath = Beneath::of(Rect::new(0, 0, 8, 8), &seen, 0, 100, 100);
         assert_eq!((beneath.at(1, 1).red, beneath.at(1, 1).blue), (100, 0));
         assert_eq!((beneath.at(6, 6).red, beneath.at(6, 6).blue), (0, 50));

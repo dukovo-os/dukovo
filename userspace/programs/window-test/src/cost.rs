@@ -14,6 +14,7 @@
 //! | `desktop_frame` | what they spend on one frame of the window drawn anew, this program's share with it |
 //! | `desktop_move` | the same for one motion of the mouse that drags the window |
 //! | `desktop_resize` | the same for one size of the window while the mouse resizes it, drawn anew at that size |
+//! | `desktop_glass_move` | the same as `desktop_move` with the window's frame of glass (ADR 0879), in Dukovo's desktop alone |
 //!
 //! The key rows are timed here and printed as `BENCH` lines. The time
 //! a key was stamped with is the one the window server tells
@@ -42,7 +43,10 @@
 //!    corner and says `cost: resizing`, and draws the window at each
 //!    size it is asked for until the button is let go; then `cost: drew
 //!    <count> sizes`.
-//! 4. `cost: done`.
+//! 4. In Dukovo's desktop, `cost: frames of glass` once the desktop
+//!    has read the settings that ask for them, and the third step's
+//!    press and `cost: moving` again.
+//! 5. `cost: done`.
 
 use std::time::Duration;
 
@@ -285,6 +289,24 @@ fn resized(client: &mut Client) -> Outcome {
     Ok(())
 }
 
+/// The settings that ask for frames of glass (windowd.json(5)), and
+/// the keys' repeat in them, by which the program knows them read.
+#[cfg(not(target_os = "linux"))]
+const GLASS: (&str, (i32, i32)) = (
+    "{\"look\": {\"frame\": \"glass\"}, \"keyboard\": {\"repeat_delay_ms\": 400, \"repeat_rate\": 12}}\n",
+    (400, 12),
+);
+
+/// The glass row's work: the desktop draws its frames of glass, and
+/// the window is moved as for the move row. Each place it is moved to
+/// has the desktop look at what lies beneath its frame again.
+#[cfg(not(target_os = "linux"))]
+fn glass(client: &mut Client) -> Outcome {
+    crate::windows::settle_and_hear(client, GLASS.0, GLASS.1)?;
+    say("frames of glass");
+    moved(client)
+}
+
 /// Goes through the rows' work in the desktop the environment names.
 pub fn run() -> Outcome {
     let mut client = Client::of_environment()?;
@@ -302,6 +324,8 @@ pub fn run() -> Outcome {
     pointer_inside(&mut client)?;
     moved(&mut client)?;
     resized(&mut client)?;
+    #[cfg(not(target_os = "linux"))]
+    glass(&mut client)?;
     say("done");
     Ok(())
 }

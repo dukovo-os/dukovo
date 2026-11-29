@@ -186,17 +186,25 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	to 85. Without the key it is the one the theme was designed at, 42
 	for the built-in theme.
 
+*look.frame*
+	How the frame of an ordinary window is drawn: *"basic"*, a fill
+	that covers what is under it, or *"glass"*, a tint through which
+	the desktop and the windows behind show blurred (*windowd*(1),
+	*LOOKS*). The menus, the lists, the notifications and the tips are
+	solid in both. *"basic"* as built.
+
 *look.motion*
 	*"full"*, a button's fill fades in and out under the pointer, or
 	*"reduced"*, it changes at once. *"full"* as built.
 
-The high contrast scheme takes no window colour: *look.colour* and
-*look.intensity* are kept and not used while it is chosen. Whatever
+The high contrast scheme takes no window colour and has no glass:
+*look.colour*, *look.intensity* and *look.frame* are kept and not used
+while it is chosen. Whatever
 the colour, a title is kept readable on its bar: a frame in a very
 light or a very dark colour is drawn a little darker or lighter than
 written. The frame of a program that runs as an administrator keeps
 its own colour, and changes to another of its own when the window
-colour is near it.
+colour is near it. Nothing shows through it, whatever *look.frame* is.
 
 A change of look holds from the next frame for everything that
 shows, the open windows too.
@@ -303,6 +311,7 @@ keeps what it had from before:
 desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number from -1 to 1
 desktop: /users/ada/.config/windowd.json: `screens.virtio0/1.scale` is 1.1, not a number from 1 to 4 in quarters
 desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light" or "high-contrast"
+desktop: /users/ada/.config/windowd.json: `look.frame` is "ice", not "basic" or "glass"
 ```
 
 What is wrong in a theme's file is said the same way, by the file and

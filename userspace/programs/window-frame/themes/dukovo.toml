@@ -274,8 +274,6 @@ shadow-rows = 3
 shadow = "#0000004D"
 
 # ---------------------------------------------------------------------
-# Light.
-
 # Frames of glass (ADR 0879): what differs from the frames above when
 # a person chooses Glass. A frame of glass is a tint, the `fill` of
 # `active` or `inactive`, over a blurred picture of what lies beneath
@@ -338,6 +336,9 @@ mark = "#FFFFFF8C"
 close-mark = "#FFFFFF8C"
 buttons = { stops = ["#FFFFFF46", "#FFFFFF1C", "#FFFFFF07", "#BEE1FF23"], ring = "#FFFFFF38" }
 close = { stops = ["#FFFFFF46", "#FFFFFF1C", "#FFFFFF07", "#BEE1FF23"], ring = "#FFFFFF38" }
+
+# ---------------------------------------------------------------------
+# Light.
 
 [light]
 edges-turn = true
@@ -476,11 +477,7 @@ outline = "#5F7391"
 words = "#1B1F24"
 shadow = "#00000029"
 
-# ---------------------------------------------------------------------
-# High contrast: black and white, with yellow for the window in use
-# and for what the pointer or the keys are on. It takes no window
-# colour.
-
+# The light scheme's frames of glass.
 [light.glass]
 content-ring = "#7896C438"
 content-line = "#000000BF"
@@ -508,6 +505,11 @@ title = "#3D4856"
 title-shadow = "#FFFFFF"
 mark = "#1B2A3D8C"
 close-mark = "#1B2A3D8C"
+
+# ---------------------------------------------------------------------
+# High contrast: black and white, with yellow for the window in use
+# and for what the pointer or the keys are on. It takes no window
+# colour.
 
 [high-contrast]
 turns = false

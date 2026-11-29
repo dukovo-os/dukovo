@@ -387,13 +387,21 @@ pub(crate) fn reload() -> Outcome {
 /// Has the desktop read a changed windowd.json, and waits until the
 /// window server tells `client` the keys' new repeat.
 fn reload_settings(client: &mut Client) -> Outcome {
+    settle_and_hear(client, SETTINGS_TEXT, REPEAT)
+}
+
+/// Writes `text` as the system's windowd.json, which has the keys
+/// repeat at `repeat` as they did not before, has the desktop read it,
+/// and waits until the window server tells `client` that repeat: the
+/// desktop has then read all of the file.
+pub(crate) fn settle_and_hear(client: &mut Client, text: &str, repeat: (i32, i32)) -> Outcome {
     let before = client.repeat();
-    ensure(before != Some(REPEAT), || format!("the keys repeat at {REPEAT:?} from the first"))?;
-    settle_on(SETTINGS_TEXT)?;
+    ensure(before != Some(repeat), || format!("the keys repeat at {repeat:?} from the first"))?;
+    settle_on(text)?;
     let until = Instant::now() + PATIENCE;
-    while client.repeat() != Some(REPEAT) {
+    while client.repeat() != Some(repeat) {
         ensure(Instant::now() < until, || {
-            format!("the keys' repeat stayed {:?}, not {REPEAT:?}, after SIGUSR1", client.repeat())
+            format!("the keys' repeat stayed {:?}, not {repeat:?}, after SIGUSR1", client.repeat())
         })?;
         client.listen(TURN)?;
     }

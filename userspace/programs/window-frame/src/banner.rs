@@ -340,11 +340,7 @@ pub fn place(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>) -> Place
     let shadow = sizes.shadow_rows.max(line);
     Placed {
         size: (sizes.width, height),
-        bounds: with_shadow(
-            theme,
-            Rect::new(0, 0, sizes.width, height).grown(line),
-            shadow - line,
-        ),
+        bounds: with_shadow(theme, Rect::new(0, 0, sizes.width, height).grown(line), shadow - line),
         icon,
         words: (from, room),
         from: above,

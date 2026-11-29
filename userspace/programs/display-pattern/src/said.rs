@@ -18,7 +18,7 @@
 //! window-test: frame virtio0/0 320x240 at 352,279 normal active ordinary hot none title A window
 //! window-test: banner virtio0/0 at 663,16 notification from backup title Done body 3 disks copied.
 //! window-test: banner virtio0/0 at 663,16 password
-//! window-test: look dukovo light colour duke intensity 85
+//! window-test: look dukovo light colour duke intensity 85 frame glass
 //! window-test: tip virtio0/0 56x22 at 601,283 name Close
 //! display-test: dark virtio0/1
 //! display-test: step shown.
@@ -208,6 +208,8 @@ pub struct LookSaid {
     pub colour: Option<String>,
     /// The intensity, if the person chose one.
     pub intensity: Option<u8>,
+    /// Whether the frames are of glass.
+    pub glass: bool,
 }
 
 /// The word for what a person left as the theme was designed.
@@ -224,9 +226,13 @@ impl Default for LookSaid {
             scheme: SchemeSaid::Dark,
             colour: None,
             intensity: None,
+            glass: false,
         }
     }
 }
+
+/// The words for the frames of a look: of glass, or not.
+const FRAMES: (&str, &str) = ("glass", "basic");
 
 /// The theme `window-test looks` writes among the system's themes, by
 /// its name and its file's text, which the host lays over the built-in
@@ -350,6 +356,15 @@ pub fn screen(card: &str, index: u32) -> String {
     format!("{card}/{index}")
 }
 
+/// Whether `word` is `yes`, if it is that or `no`.
+fn either(word: &str, yes: &str, no: &str) -> Option<bool> {
+    match word {
+        word if word == yes => Some(true),
+        word if word == no => Some(false),
+        _ => None,
+    }
+}
+
 /// A line as `display-test` says it.
 impl fmt::Display for Said {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -398,10 +413,11 @@ impl Said {
             Said::Banner { screen, at: (x, y), banner } => {
                 format!("banner {screen} at {x},{y} {}", banner.words())
             }
-            Said::Look(LookSaid { theme, scheme, colour, intensity }) => {
+            Said::Look(LookSaid { theme, scheme, colour, intensity, glass }) => {
                 let colour = colour.as_deref().unwrap_or(DESIGNED);
                 let intensity = intensity.map_or(DESIGNED.to_owned(), |share| share.to_string());
-                format!("look {theme} {} colour {colour} intensity {intensity}", scheme.word())
+                let (scheme, frame) = (scheme.word(), if *glass { FRAMES.0 } else { FRAMES.1 });
+                format!("look {theme} {scheme} colour {colour} intensity {intensity} frame {frame}")
             }
             Said::Tip { screen, button: Rect { x, y, width, height }, name } => {
                 format!("tip {screen} {width}x{height} at {x},{y} name {name}")
@@ -461,11 +477,6 @@ impl Said {
                     && words[10] == "title" =>
             {
                 let ((width, height), (x, y)) = (pair(words[2], 'x')?, pair(words[4], ',')?);
-                let either = |word: &str, yes: &str, no: &str| match word {
-                    word if word == yes => Some(true),
-                    word if word == no => Some(false),
-                    _ => None,
-                };
                 let hot = match words[9] {
                     "none" => None,
                     word => Some(FrameButton::WORDS.iter().find(|(_, other)| *other == word)?.0),
@@ -488,7 +499,10 @@ impl Said {
                 let banner = BannerSaid::read(said.split_once(&place)?.1)?;
                 Some(Said::Banner { screen: screen(1)?, at: pair(words[3], ',')?, banner })
             }
-            "look" if words.len() == 7 && words[3] == "colour" && words[5] == "intensity" => {
+            "look"
+                if words.len() == 9
+                    && (words[3], words[5], words[7]) == ("colour", "intensity", "frame") =>
+            {
                 let scheme = SchemeSaid::ALL.into_iter().find(|each| each.word() == words[2])?;
                 let intensity = match words[6] {
                     DESIGNED => None,
@@ -499,6 +513,7 @@ impl Said {
                     scheme,
                     colour: (words[4] != DESIGNED).then(|| words[4].to_owned()),
                     intensity,
+                    glass: either(words[8], FRAMES.0, FRAMES.1)?,
                 }))
             }
             "tip" if words.len() >= 6 && words[3] == "at" && words[5] == "name" => {
@@ -591,6 +606,7 @@ mod tests {
                 scheme: SchemeSaid::HighContrast,
                 colour: Some("#7A3FD0".into()),
                 intensity: Some(85),
+                glass: true,
             }),
             Said::Tip { screen: screen("virtio0", 0), button: rect, name: "Close".into() },
             Said::Tip { screen: screen("virtio0", 0), button: rect, name: "Restore  down".into() },
@@ -653,11 +669,11 @@ mod tests {
         });
         assert_eq!(
             look.said_by(WINDOW_START),
-            "window-test: look dukovo light colour duke intensity 85"
+            "window-test: look dukovo light colour duke intensity 85 frame basic"
         );
         assert_eq!(
             Said::Look(LookSaid::default()).said_by(WINDOW_START),
-            "window-test: look dukovo dark colour designed intensity designed"
+            "window-test: look dukovo dark colour designed intensity designed frame basic"
         );
         let tip = Said::Tip { screen: "virtio0/0".into(), button: rect, name: "Close".into() };
         assert_eq!(
@@ -693,9 +709,11 @@ mod tests {
             "window-test: frame virtio0/0 200x100 at 300,200 normal active hot none title A",
             "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot all title A",
             "window-test: frame virtio0/0 200x100 at 300,200 normal active ordinary hot none named A",
-            "window-test: look dukovo pale colour duke intensity 85",
-            "window-test: look dukovo light colour duke intensity strong",
-            "window-test: look dukovo light duke 85",
+            "window-test: look dukovo pale colour duke intensity 85 frame basic",
+            "window-test: look dukovo light colour duke intensity strong frame basic",
+            "window-test: look dukovo light colour duke intensity 85 frame wood",
+            "window-test: look dukovo light colour duke intensity 85",
+            "window-test: look dukovo light duke 85 basic",
             "window-test: tip virtio0/0 200x100 at 300,200 Close",
             "window-test: tip virtio0/0 200x100 at 300,200 name",
             "display-test: passed by",

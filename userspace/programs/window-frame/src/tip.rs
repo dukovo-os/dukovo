@@ -127,7 +127,8 @@ mod tests {
         let panel = Rect::new(0, 0, 300, 120);
         assert_eq!(crate::panel::bounds(&theme, (300, 120)), soft.around(panel.grown(line)));
         let body = [Run::Words("It is ready.")];
-        let notice = Banner { kind: Kind::Notification, from: "volumed", title: "Done", body: &body };
+        let notice =
+            Banner { kind: Kind::Notification, from: "volumed", title: "Done", body: &body };
         let placed = banner::place(&theme, &letters, &notice);
         let around = Rect::new(0, 0, placed.size.0, placed.size.1);
         assert_eq!(placed.bounds, soft.around(around.grown(line)));

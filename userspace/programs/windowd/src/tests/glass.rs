@@ -195,7 +195,10 @@ fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
     // spread along the frame's.
     let near_edge = (behind_at.0 - corner.0 + 4, layout.frame.h - 2);
     let spread = colour(&mut world, (corner.0 + near_edge.0, corner.1 + near_edge.1));
-    assert!(dark[1] + 20 < spread[1] && spread[1] + 20 < bright[1], "{dark:?} {spread:?} {bright:?}");
+    assert!(
+        dark[1] + 20 < spread[1] && spread[1] + 20 < bright[1],
+        "{dark:?} {spread:?} {bright:?}"
+    );
 
     // Carried away, the window leaves what was under it to be seen;
     // there and back, it is drawn over just what the screen has under

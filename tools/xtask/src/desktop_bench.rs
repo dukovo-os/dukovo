@@ -22,6 +22,7 @@
 //! | `desktop_key`, `desktop_key_p99` | a key, from the kernel's driver to the program | guest |
 //! | `desktop_move` | one motion of the mouse that drags the window | host |
 //! | `desktop_resize` | one size of the window while the mouse resizes it | host |
+//! | `desktop_glass_move` | the move row's motion with the window's frame of glass (ADR 0879): Dukovo alone | host |
 //!
 //! A row measured from the host is the time the host's processors ran
 //! the machine's CPUs for the step ([`Cpus::ran_ns`]), less what
@@ -115,13 +116,14 @@ const FAILED: &str = "window-test: FAILED";
 const LINUX_ENDED: &str = "linux-bench: done";
 
 /// The rows, in the report's order: the name, and what it is.
-const ROWS: [(&str, &str); 6] = [
+const ROWS: [(&str, &str); 7] = [
     ("desktop_idle", "A second with nothing moving (processor time)"),
     ("desktop_frame", "One frame of the window drawn anew"),
     ("desktop_key", "A key, from the driver to the program (the middle one)"),
     ("desktop_key_p99", "A key, from the driver to the program (99 in 100 are faster)"),
     ("desktop_move", "One motion of the mouse moving the window"),
     ("desktop_resize", "One size of the window, resized by the mouse"),
+    ("desktop_glass_move", "One motion of the mouse moving the window, its frame of glass"),
 ];
 
 /// `ob bench --desktop`: measures Radix booted from the test image
@@ -411,6 +413,18 @@ fn strokes(
     from.work_since(cpus, idle)
 }
 
+/// The processors' work for the window moved by the pointer: a press
+/// in the window, [`strokes`] by [`MOVE_BY`] while the desktop moves
+/// it, and the button let go.
+fn moving(vm: &mut Vm, cpus: &Cpus, idle: f64) -> std::result::Result<f64, String> {
+    step_said(vm, "cost: ready for a press")?;
+    vm.input_events(SCREEN, &left_button(true))?;
+    step_said(vm, "cost: moving")?;
+    let work = strokes(vm, cpus, MOVE_BY, idle)?;
+    vm.input_events(SCREEN, &left_button(false))?;
+    Ok(work)
+}
+
 /// The count in the program's `cost: drew <count> sizes`, which `vm` has
 /// just matched up to `drew `.
 fn sizes_drawn(vm: &mut Vm) -> std::result::Result<u32, String> {
@@ -471,11 +485,7 @@ fn drive(vm: &mut Vm, cpus: &Cpus) -> std::result::Result<Vec<Measurement>, Stri
     }
 
     // The window moved by the pointer.
-    step_said(vm, "cost: ready for a press")?;
-    vm.input_events(SCREEN, &left_button(true))?;
-    step_said(vm, "cost: moving")?;
-    rows.push(row("desktop_move", strokes(vm, cpus, MOVE_BY, idle)?, STROKES * STROKE * 2));
-    vm.input_events(SCREEN, &left_button(false))?;
+    rows.push(row("desktop_move", moving(vm, cpus, idle)?, STROKES * STROKE * 2));
 
     // The window resized by its corner, and drawn at each size.
     step_said(vm, "cost: ready for a press")?;
@@ -486,7 +496,16 @@ fn drive(vm: &mut Vm, cpus: &Cpus) -> std::result::Result<Vec<Measurement>, Stri
     step_said(vm, "cost: drew ")?;
     rows.push(row("desktop_resize", resizing, sizes_drawn(vm)?));
 
-    step_said(vm, "cost: done")?;
+    // The window moved again with its frame of glass, in the desktop
+    // that has such frames.
+    match vm.expect_first(&["cost: frames of glass", "cost: done", FAILED, LINUX_ENDED])? {
+        0 => {
+            rows.push(row("desktop_glass_move", moving(vm, cpus, idle)?, STROKES * STROKE * 2));
+            step_said(vm, "cost: done")?;
+        }
+        1 => {}
+        _ => return Err("the program ended before it said `cost: done`".into()),
+    }
     Ok(rows)
 }
 

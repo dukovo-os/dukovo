@@ -1334,10 +1334,13 @@ impl Theme {
     /// rows. A frame's fill runs over all its rows, so a bar's colours
     /// may differ a little with its window's height: they are taken of
     /// a frame [`ORDINARY_ROWS`] high. The built-in theme's do not
-    /// differ.
+    /// differ. Of a frame of glass the colour is its tint over the
+    /// desktop's own colour: what lies beneath a frame is not a
+    /// program's to know (ADR 0879).
     pub fn bar_tone(&self) -> (Colour, Colour) {
         let front = self.tone(true, false);
-        (front.fill.at(self.bar / 2, ORDINARY_ROWS), front.title)
+        let fill = front.fill.at(self.bar / 2, ORDINARY_ROWS);
+        (self.ground.towards(fill.covering(255), fill.cover), front.title)
     }
 
     /// The ring just outside the content of a window, elevated or not.

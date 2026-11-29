@@ -264,6 +264,20 @@ its usual ones (ADR 0875); in the list of windows and in the list
 after a snap such a window has the shield in its icon's place and the
 word ADMINISTRATOR at its row's end.
 
+A person may have the frames of glass (*look.frame*, ADR 0879). The
+frame of an ordinary window is then a tint in the window colour over
+what lies beneath it on its screen, the desktop and the windows
+behind, blurred until nothing of it can be read. The window a person
+works in has a warm ring and a warm light around it, and the deeper
+of two soft shadows; a button under the pointer glows. windowd looks
+at what lies beneath a frame only when something there changed, and
+draws that frame anew: a desktop at rest draws nothing, with glass as
+without. A window that lies over two screens has beneath its frame
+what the screen most of it is on has there. The menus, the lists, the
+banners and the tips stay solid and cast a soft shadow. An elevated
+program's frame lets nothing show through, and the high contrast
+scheme has no glass.
+
 The words are set in the theme's fonts, the files under
 _/system/resources/fonts_: Noto Sans for the built-in theme, with any
 other installed font for a letter it lacks (ADR 0873). A title too
