@@ -226,6 +226,8 @@ where
             return;
         }
         self.shell.windows.dress_in(dress);
+        // The programs that draw in a title bar hear its new tone.
+        self.shell.settle_bars();
         // A tip is drawn once, as the look was.
         self.manager.hush(&mut self.shell);
         self.shell.changed.windows = true;

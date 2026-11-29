@@ -30,6 +30,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use window_protocols::client::Global;
 
 /// The number the terminal knows a window by.
 pub type Number = u32;
@@ -119,9 +120,10 @@ pub struct Told {
     pub fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     copies: Option<wl_data_device_manager::WlDataDeviceManager>,
     device: Option<wl_data_device::WlDataDevice>,
-    /// The number of the global that shares title bars, and of the one
-    /// that knows windows again.
-    pub title_bars: Option<u32>,
+    /// The global that shares title bars, with the version the window
+    /// server has of it, and the number of the one that knows windows
+    /// again.
+    pub title_bars: Option<Global>,
     /// See [`Told::title_bars`].
     pub names: Option<u32>,
     /// What was heard and is not yet acted on.
@@ -336,7 +338,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "wp_fractional_scale_manager_v1" => {
                 told.fractions = Some(registry.bind(name, 1, handle, ()));
             }
-            "dukovo_title_bar_manager_v1" => told.title_bars = Some(name),
+            "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
             "dukovo_session_manager_v1" => told.names = Some(name),
             _ => {}
         }

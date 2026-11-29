@@ -12,6 +12,8 @@ use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc}
 #[derive(Debug, Default, PartialEq)]
 pub struct Message {
     pub name: String,
+    /// The version it came with.
+    pub since: u32,
     pub destructor: bool,
     /// Each argument's type, and the interface it names.
     pub args: Vec<(String, Option<String>)>,
@@ -54,6 +56,8 @@ pub fn read(xml: &str) -> Vec<Read> {
         };
         let message = || Message {
             name: named(),
+            since: attribute(&part, "since")
+                .map_or(1, |since| since.parse().expect("a version that cannot be read")),
             destructor: attribute(&part, "type").is_some_and(|kind| kind == "destructor"),
             args: Vec::new(),
         };
@@ -105,9 +109,9 @@ fn messages(messages: &[MessageDesc]) -> Vec<Message> {
             ArgumentType::Str(AllowNull::No) => ("string".to_owned(), None),
             other => panic!("the tests do not read {other:?} yet"),
         };
-        assert_eq!(message.since, 1, "the XML has no later message");
         Message {
             name: message.name.to_owned(),
+            since: message.since,
             destructor: message.is_destructor,
             args: message.signature.iter().map(arg).collect(),
         }

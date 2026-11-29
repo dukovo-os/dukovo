@@ -18,7 +18,7 @@ use std::{fs, io};
 
 use window_frame::Theme;
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{self, Chosen, Source};
+use window_frame::theme::{self, Chosen, Scheme, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
@@ -57,6 +57,8 @@ impl Places {
 /// frames, panels and banners are written in.
 #[derive(Clone, Debug)]
 pub struct Dress {
+    /// Which of the theme's schemes the sizes and colours are of.
+    pub scheme: Scheme,
     /// The sizes and the colours.
     pub theme: Theme,
     /// The letters.
@@ -71,6 +73,7 @@ impl Default for Dress {
     /// consoles' letters.
     fn default() -> Dress {
         Dress {
+            scheme: Scheme::Dark,
             theme: Theme::basic(),
             letters: Rc::new(Fixed::new()),
             named: theme::Fonts { family: String::new(), fallback: Vec::new() },
@@ -82,7 +85,9 @@ impl PartialEq for Dress {
     /// Whether the two draw the same: the same theme, with the very
     /// same letters.
     fn eq(&self, other: &Dress) -> bool {
-        self.theme == other.theme && Rc::ptr_eq(&self.letters, &other.letters)
+        self.scheme == other.scheme
+            && self.theme == other.theme
+            && Rc::ptr_eq(&self.letters, &other.letters)
     }
 }
 
@@ -161,14 +166,13 @@ impl Dress {
                 }
             }
         };
-        (Dress { theme: source.theme(chosen), letters, named }, wrong)
+        (Dress { scheme: looks.scheme, theme: source.theme(chosen), letters, named }, wrong)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use window_frame::Colour;
-    use window_frame::theme::Scheme;
 
     use super::*;
 

@@ -17,6 +17,10 @@
 //! as the program drew, so that frame and content never differ on the
 //! screen.
 //!
+//! A program whose object is of the protocol's second version is told
+//! the bar's [`Tone`] too, before the first `bar` event and whenever
+//! the person's look changes it (ADR 0876).
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -34,9 +38,11 @@ use smithay::reexports::wayland_server::backend::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::Serial;
-use window_frame::{Bar, Layout, Rect, Theme};
-use window_protocols::title_bar::{MANAGER, Mode, bar, manager};
+use window_frame::theme::Scheme;
+use window_frame::{Bar, Colour, Layout, Rect, Theme};
+use window_protocols::title_bar::{self, MANAGER, Mode, bar, manager};
 
+use crate::look::Dress;
 use crate::shell::Shell;
 
 /// Further than any window reaches: a region a program names is kept
@@ -44,13 +50,53 @@ use crate::shell::Shell;
 /// leaves the numbers' range.
 const FAR: i32 = 1 << 20;
 
+/// How high the frame is whose bar the tone's ground is taken from: a
+/// frame's fill runs over all its rows, so a bar's colours may differ
+/// a little with its window's height. The built-in theme's do not.
+const ORDINARY_ROWS: i32 = 480;
+
+/// The tone of the title bars, as a program is told it: the scheme,
+/// and the colour in the middle of the bar's rows and the title's, of
+/// the window the person works in, each as 0xRRGGBB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tone {
+    scheme: title_bar::Scheme,
+    ground: u32,
+    words: u32,
+}
+
+impl Tone {
+    /// The tone of the bars drawn with `dress`.
+    pub fn of(dress: &Dress) -> Tone {
+        let theme = &dress.theme;
+        let number = |colour: Colour| {
+            u32::from(colour.red) << 16 | u32::from(colour.green) << 8 | u32::from(colour.blue)
+        };
+        let scheme = match dress.scheme {
+            Scheme::Dark => title_bar::Scheme::Dark,
+            Scheme::Light => title_bar::Scheme::Light,
+            Scheme::HighContrast => title_bar::Scheme::HighContrast,
+        };
+        let front = theme.tone(true, false);
+        Tone {
+            scheme,
+            ground: number(front.fill.at(theme.bar / 2, ORDINARY_ROWS)),
+            words: number(front.title),
+        }
+    }
+}
+
 /// Whose the title bar of one window is.
 #[derive(Debug)]
 pub struct TitleBar {
-    /// The program's title bar object for the window, while it has one.
+    /// The program's title bar object for the window, while it has one,
+    /// and whether it is of a version that hears the tone.
     object: Option<ObjectId>,
-    /// Whether the object has been sent a `bar` event.
+    toned: bool,
+    /// Whether the object has been sent a `bar` event, and the tone it
+    /// was last sent.
     heard: bool,
+    tone: Option<Tone>,
     /// The region the program last named, which is the window's from
     /// its next commit.
     named: Option<Rect>,
@@ -74,7 +120,9 @@ impl TitleBar {
         let new = || {
             RefCell::new(TitleBar {
                 object: None,
+                toned: false,
                 heard: false,
+                tone: None,
                 named: None,
                 region: None,
                 out: VecDeque::new(),
@@ -116,29 +164,35 @@ impl TitleBar {
         }
     }
 
-    /// Whether the program is to hear that the bar is `bar`'s: it was
-    /// last told otherwise, or its object has heard nothing yet.
-    pub fn owes(&self, bar: Bar) -> bool {
-        bar != self.told() || (self.object.is_some() && !self.heard)
+    /// Whether the program is to hear that the bar is `bar`'s, in the
+    /// tone `tone`: it was last told otherwise, or its object has heard
+    /// nothing yet.
+    pub fn owes(&self, bar: Bar, tone: Tone) -> bool {
+        let unheard = !self.heard || (self.toned && self.tone != Some(tone));
+        bar != self.told() || (self.object.is_some() && unheard)
     }
 
     /// Tells the program's object, if there is one, that the bar is
-    /// `bar`'s, with the sizes of `theme`.
-    pub fn tell(&mut self, display: &DisplayHandle, theme: &Theme, bar: Bar) {
+    /// `bar`'s, with the sizes of `theme`: first the tone, if the
+    /// object hears it and was last told another.
+    pub fn tell(&mut self, display: &DisplayHandle, theme: &Theme, bar: Bar, tone: Tone) {
         let Some(object) = &self.object else { return };
+        let send = |opcode: u16, args: &[u32]| {
+            let args = args.iter().copied().map(Argument::Uint).collect();
+            let event = Message { sender_id: object.clone(), opcode, args };
+            // An object whose program is gone hears nothing.
+            let _ = display.backend_handle().send_event(event);
+        };
+        if self.toned && self.tone != Some(tone) {
+            send(bar::TONE, &[tone.scheme as u32, tone.ground, tone.words]);
+            self.tone = Some(tone);
+        }
         let mode = match bar {
             Bar::Full => Mode::Full,
             Bar::Shared => Mode::Shared,
         };
         let (left, right) = Layout::insets(theme);
-        let args = [mode as u32, theme.bar as u32, left as u32, right as u32];
-        let event = Message {
-            sender_id: object.clone(),
-            opcode: bar::BAR,
-            args: args.into_iter().map(Argument::Uint).collect(),
-        };
-        // An object whose program is gone hears nothing.
-        let _ = display.backend_handle().send_event(event);
+        send(bar::BAR, &[mode as u32, theme.bar as u32, left as u32, right as u32]);
         self.heard = true;
     }
 
@@ -220,10 +274,13 @@ impl ObjectData<Shell> for Manager {
             handle.post_error(request.sender_id, manager::ALREADY_EXISTS, said);
             return None;
         }
+        let version = handle.object_info(object.clone()).map_or(1, |info| info.version);
         {
             let mut bar = TitleBar::of(&window);
             bar.object = Some(object.clone());
+            bar.toned = version >= bar::TONE_SINCE;
             bar.heard = false;
+            bar.tone = None;
             bar.named = None;
         }
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface().clone());
@@ -287,7 +344,9 @@ mod tests {
     fn bar() -> TitleBar {
         TitleBar {
             object: None,
+            toned: false,
             heard: false,
+            tone: None,
             named: None,
             region: None,
             out: VecDeque::new(),
@@ -320,8 +379,27 @@ mod tests {
         let mut bar = bar();
         bar.sent(Bar::Shared, None);
         assert_eq!((bar.told(), bar.drawn().0), (Bar::Shared, Bar::Shared));
-        assert!(!bar.owes(Bar::Shared));
-        assert!(bar.owes(Bar::Full));
+        let tone = Tone::of(&Dress::default());
+        assert!(!bar.owes(Bar::Shared, tone));
+        assert!(bar.owes(Bar::Full, tone));
+    }
+
+    #[test]
+    fn the_tone_is_the_scheme_with_the_bars_middle_and_the_titles_colour() {
+        let dress = Dress::default();
+        let tone = Tone::of(&dress);
+        let front = dress.theme.tone(true, false);
+        let middle = front.fill.at(dress.theme.bar / 2, 900);
+        let (red, green, blue) = (tone.ground >> 16, (tone.ground >> 8) & 0xff, tone.ground & 0xff);
+        assert_eq!(tone.scheme, title_bar::Scheme::Dark);
+        assert_eq!(
+            (red, green, blue),
+            (middle.red.into(), middle.green.into(), middle.blue.into())
+        );
+        assert_eq!(tone.words, 0xff_ffff);
+        let mut light = dress;
+        light.scheme = Scheme::Light;
+        assert_eq!(Tone::of(&light).scheme, title_bar::Scheme::Light);
     }
 
     #[test]

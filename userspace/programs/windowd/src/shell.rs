@@ -95,7 +95,7 @@ use crate::settings::TitleBars;
 use crate::shm::Files;
 use crate::stamps::Stamps;
 use crate::tearing;
-use crate::titlebar::{self, TitleBar};
+use crate::titlebar::{self, TitleBar, Tone};
 use crate::windows::resize::answered;
 use crate::windows::{Desk, Known, Windows, elevated};
 
@@ -262,11 +262,12 @@ impl Shell {
     pub fn settle_bar(&mut self, window: &Window) {
         let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) else { return };
         let theme = *self.windows.theme();
+        let tone = Tone::of(self.windows.dress());
         let mut bar = TitleBar::of(window);
         let lets = !elevated(window) && self.title_bars.lets(&app_of(toplevel));
         let shared = bar.asked() && lets;
         let wanted = if shared { Bar::Shared } else { Bar::Full };
-        if !bar.owes(wanted) {
+        if !bar.owes(wanted, tone) {
             return;
         }
         let grows = match (bar.told(), wanted) {
@@ -274,7 +275,7 @@ impl Shell {
             (Bar::Shared, Bar::Full) => -theme.bar,
             _ => 0,
         };
-        bar.tell(&self.display, &theme, wanted);
+        bar.tell(&self.display, &theme, wanted, tone);
         toplevel.with_pending_state(|state| {
             if let Some(size) = &mut state.size {
                 size.h = (size.h + grows).max(1);
