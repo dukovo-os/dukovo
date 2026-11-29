@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The pointers of the set `dukovo`, which is built into the desktop
+# (windowd-pointers(5)). A table is a shape by the name programs ask
+# for it by; `file` is its drawing, an SVG file of this folder whose
+# view box is 32 by 32, and `hot` the point of the drawing that points.
+#
+# In a drawing, class="body" marks what is filled with the pointer's
+# colour and edged with its edge, class="edge" a line in the edge's
+# colour, and class="core" a line and class="dot" a fill in the
+# pointer's colour. What has no class keeps its own colours.
+
+[default]
+file = "default.svg"
+hot = [4, 2]
+
+[pointer]
+file = "pointer.svg"
+hot = [11, 4]
+
+[text]
+file = "text.svg"
+hot = [16, 16]
+
+# `turning` is drawn over the shape and turns about `about` once in
+# 1.1 seconds, unless the person asked for less motion.
+[wait]
+file = "wait.svg"
+hot = [16, 16]
+turning = { file = "wait-arc.svg", about = [16, 16] }
+
+[progress]
+file = "progress.svg"
+hot = [4, 2]
+turning = { file = "progress-arc.svg", about = [23, 23] }
+
+[help]
+file = "help.svg"
+hot = [4, 2]
+
+[move]
+file = "move.svg"
+hot = [16, 16]
+
+[ew-resize]
+file = "ew-resize.svg"
+hot = [16, 16]
+
+[ns-resize]
+file = "ns-resize.svg"
+hot = [16, 16]
+
+[nwse-resize]
+file = "nwse-resize.svg"
+hot = [16, 16]
+
+# `mirrored` shows the drawing with its left and right exchanged; `hot`
+# is the point as shown.
+[nesw-resize]
+file = "nwse-resize.svg"
+mirrored = true
+hot = [16, 16]
+
+[not-allowed]
+file = "not-allowed.svg"
+hot = [16, 16]
+
+[crosshair]
+file = "crosshair.svg"
+hot = [16, 16]
+
+[grab]
+file = "grab.svg"
+hot = [16, 18]
