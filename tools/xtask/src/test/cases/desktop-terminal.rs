@@ -362,7 +362,11 @@ fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
         return Err(format!("the first tab was closed, and the shell left is on {left}, not {two}"));
     }
     vm.type_text("exit\n")?;
-    vm.expect_screen(&["desktop 0"])
+    vm.expect_screen(&["desktop 0"])?;
+    // The terminal lost a window server on the way and found the next:
+    // nothing was said of that at the console the desktop was started
+    // from.
+    vm.expect_screen_without("error")
 }
 
 #[cfg(test)]

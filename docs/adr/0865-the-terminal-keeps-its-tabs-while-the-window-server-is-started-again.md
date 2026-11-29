@@ -30,6 +30,16 @@ whatever ran in a terminal at the time.
   and buffers, the keyboard's state, what a paste was waiting for. It
   keeps its tabs: each shell runs on, and what it writes is read and
   taken into its screen as before.
+- **Nothing is said of it where the desktop was started.** The
+  crate that speaks the protocol writes each error of a connection to
+  the program's standard error, which is the console `desktop` was
+  typed at: `Io error: Broken pipe (os error 32)` was there when the
+  desktop ended. `window-protocols` asks for wayland-backend's `log`
+  feature, which sends those words to the `log` crate, and no program
+  here listens to it. That holds for every program that shows
+  windows. The error still reaches the program, and the terminal says
+  what it means to: nothing while it finds a window server again, and
+  its own line when it ends for want of one.
 - **It connects again to the socket its environment names**, which
   `desktop` keeps through the restart, every 250 ms for 30 seconds:
   the time windowd awaits a session's windows.
@@ -75,3 +85,7 @@ whatever ran in a terminal at the time.
   so a program that writes much is not stopped by a full terminal.
 - The boot test `desktop-terminal` has the window server started
   again from a tab's own shell, and types into that shell afterwards.
+  When the desktop has ended, the console it was started from holds
+  no line of an error.
+- wayland-backend's lines for `WAYLAND_DEBUG` are its own and still
+  written. Its other lines are lost unless a program sets a logger.
