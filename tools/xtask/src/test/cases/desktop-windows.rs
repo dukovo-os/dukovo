@@ -92,7 +92,7 @@ fn hold(vm: &mut Vm, down: bool) -> Result<(), String> {
 }
 
 /// One click of the left button at `at`.
-fn click(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
+pub(super) fn click(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
     point(vm, at)?;
     hold(vm, true)?;
     hold(vm, false)

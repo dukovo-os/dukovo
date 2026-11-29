@@ -26,8 +26,6 @@
 //! The programs say their lines in the system's log, as her console's
 //! terminal is not the host's to read while the desktop shows.
 
-use display_pattern::said::{self, Said, WINDOW_START};
-
 use super::super::*;
 use super::desktop_windows::{CARD_AND_TABLET, REST, point};
 
@@ -100,12 +98,6 @@ fn desktop_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     watch.steps(vm, &["app", "elevated", "copied"])?;
 
     // Her program says how it went once the three it ran have ended.
-    let passed = Said::Passed.said_by(WINDOW_START);
-    if vm.expect_first(&[&passed, &said::failure(WINDOW_START)])? != 0 {
-        let from = vm.cursor;
-        vm.expect("\n")?;
-        let why = vm.log().get(from..vm.cursor).unwrap_or_default().trim_end().to_string();
-        return Err(format!("window-test failed after its last step{why}"));
-    }
+    screens::desktop_program_passed(vm)?;
     vm.expect_screen(&["desktop 0"])
 }

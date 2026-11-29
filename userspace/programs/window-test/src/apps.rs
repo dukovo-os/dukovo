@@ -38,19 +38,15 @@
 //! lines in the system's log, where the host reads them as it reads a
 //! program's that Spark started ([`say_in_log`]).
 
-use std::fs::OpenOptions;
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{ExitCode, ExitStatus};
 
 use display_pattern::said::{Rect, Said};
 use window_frame::{Bar, Layout, Shape, Theme};
 use window_test::{Client, DESKTOP, Heard, Open, Outcome, Screen};
 
-use crate::{KEY_SPACE, LOG, PATIENCE, STEP_PATIENCE, ensure, say};
-
-/// The system's log, which takes a line from any program and says
-/// whose it is (radix-kernel-log(2)).
-const LOG_FILE: &str = "/devices/kmsg";
+use crate::{
+    KEY_SPACE, PATIENCE, STEP_PATIENCE, ended, ensure, name_thread, say, say_in_log, start,
+};
 
 /// What the kernel starts each of the programs' lines in the log with:
 /// the name of the thread that wrote it. It is not the program's own
@@ -82,25 +78,6 @@ const AS_APP: [&str; 4] = ["/system/commands/bundle", "run", "org.example.shows"
 const AS_HIDDEN: [&str; 4] = ["/system/commands/bundle", "run", "org.example.hidden", "no-display"];
 const AS_ROOT: [&str; 3] =
     ["/system/commands/elevate", "/system/tests/posix/window-test", "as-root"];
-
-/// How long the person's program takes in what the window server sent
-/// before it looks whether the program it runs has ended.
-const TURN: Duration = Duration::from_millis(20);
-
-/// Names the thread for the log. A program whose output is the log
-/// already, as the three the person's program runs, says its lines
-/// there from then on.
-fn name_thread() -> Outcome {
-    sysapi::process::set_thread_name(THREAD).map_err(|err| format!("naming the thread: {err}"))
-}
-
-/// Has the program say its lines in the system's log from now on.
-fn say_in_log() -> Outcome {
-    name_thread()?;
-    let log = OpenOptions::new().write(true).open(LOG_FILE);
-    let log = log.map_err(|err| format!("{LOG_FILE}: {err}"))?;
-    LOG.set(log).map_err(|_| "the log was opened twice".to_owned())
-}
 
 /// One program's window, as the program reckons the screen shows it.
 struct Mine {
@@ -213,30 +190,7 @@ impl Person {
     /// end, taking in what the window server sends meanwhile: the
     /// command's program pastes what this one copied.
     fn run(&mut self, command: &[&str]) -> Outcome<ExitStatus> {
-        let line = command.join(" ");
-        let log = || {
-            let log = LOG.get().ok_or("the log is not open")?;
-            log.try_clone().map(Stdio::from).map_err(|err| format!("{LOG_FILE}: {err}"))
-        };
-        let mut running = Command::new(command[0])
-            .args(&command[1..])
-            .stdin(Stdio::null())
-            .stdout(log()?)
-            .stderr(log()?)
-            .spawn()
-            .map_err(|err| format!("{line}: {err}"))?;
-        let until = Instant::now() + STEP_PATIENCE * 3;
-        loop {
-            if let Some(ended) = running.try_wait().map_err(|err| format!("{line}: {err}"))? {
-                return Ok(ended);
-            }
-            if Instant::now() >= until {
-                let _ = running.kill();
-                let _ = running.wait();
-                return Err(format!("{line} did not end"));
-            }
-            self.window.client.listen(TURN)?;
-        }
+        ended(command, &mut start(command)?, &mut self.window.client)
     }
 
     /// Runs `command`, which says itself what it found wrong, and
@@ -249,7 +203,7 @@ impl Person {
 
 /// The person's program.
 pub fn run() -> Outcome {
-    say_in_log()?;
+    say_in_log(THREAD)?;
     let mut person = Person { window: Mine::open(0, OWN, false)? };
     let own = &mut person.window;
     own.client.use_clipboard()?;
@@ -338,7 +292,7 @@ fn as_root() -> Outcome {
 /// `no-display` or `as-root`. It says what it finds wrong and nothing
 /// else, as the person's program says how the test ended.
 pub fn child(mode: &str) -> ExitCode {
-    let outcome = name_thread().and_then(|()| match mode {
+    let outcome = name_thread(THREAD).and_then(|()| match mode {
         "app" => app(),
         "no-display" => no_display(),
         _ => as_root(),

@@ -11,24 +11,34 @@ windowd - the window server
 
 *windowd* [_command_ [_argument_...]]
 
+*windowd* *--serve* _socket_,_runners_,_up_ [*--again*]
+
 # DESCRIPTION
 
 windowd is the desktop: it shows the windows of programs on the
 screens, and gives the keyboard and the pointer to the window the person
 works in (ADR 0712). People start it by its other name, *desktop*(1),
-which this page's synopsis, keys, environment and exit status are
-those of. This page says what a program in the desktop is given, and
-how windowd knows which program it is (*PROGRAMS*).
+which this page's first synopsis, keys, environment and exit status
+are those of. This page says what a program in the desktop is given,
+and how windowd knows which program it is (*PROGRAMS*).
+
+The program is two things (ADR 0847). Started as *desktop* is, it
+keeps a desktop's session: it makes the sockets, starts the window
+server and the person's command, and draws nothing. Started with
+*--serve*, as desktop starts it, it is the window server this page
+describes (*THE WINDOW SERVER'S START*).
 
 A program speaks Wayland to windowd, on a socket (*FILES*). windowd is
 a compositor built from Smithay, and draws with pixman on the
 processor, straight into the pictures the display layer shows
 (*radix-display*(2)): a frame is copied nowhere on its way to a screen.
 
-windowd is one process of one thread, which runs as the person and
-holds no right of its own. It has the screens by a loan of
+The window server is one process of one thread, which runs as the
+person and holds no right of its own. It has the screens by a loan of
 *consoled*(8), and the keyboards and pointers by descriptors *inputd*(8)
-hands it, which read only while the desktop is in front.
+hands it, which read only while the desktop is in front. It goes on
+without either, and without *notifyd*(8), and asks each again when it
+is away (*SERVICES THAT GO AWAY*).
 
 # PROTOCOLS
 
@@ -335,13 +345,102 @@ shows, and never minimized. If its screen is not there it shows on the
 screen the pointer is on, and goes to its own when that is back.
 
 The places are in a file of the person's (*FILES*), written a second
-after the windows last changed and when the desktop ends. It holds the
-last 256 windows that changed, and outlives the desktop.
+after the windows last changed and when the window server ends. It
+holds the last 256 windows that changed, and outlives the desktop.
+
+The file also holds what a window server needs that is started again
+in its desktop (ADR 0848): for each named window its desktop, whether
+it was minimized and whether it was open; for each screen how many
+desktops its row has and which showed; and for each desktop where its
+snapped windows' zones meet. Such a window server has the rows and
+the zones as they were, and for 30 seconds from its start it awaits
+the windows that were open. One of them that shows within that time
+is put back on its desktop, minimized if it was; it is given the
+keyboard only if it shows on the desktop the person is on. A window
+that was closed, and one that shows after the 30 seconds, shows where
+the person is, as in a desktop's first window server, which reads
+neither the rows nor which windows were open. The rows of at most 64
+screens are read.
+
+# NOTIFICATIONS AND THE NOTICE
+
+windowd follows *notifyd*(8) over one connection, asking for every
+notification from then on and none from before, and shows those of its
+own person and of the system as banners (*desktop*(1), *NOTIFICATIONS*,
+ADR 0845). Whose a notification is, is the *user* notifyd puts on its
+line from what the kernel says of the sender: the number of the
+account windowd runs as, or 0. A line without it is not shown. A line
+longer than 64 KiB is not read.
+
+The banners are windowd's own pixels over the windows, and belong to
+no program. A press of a button on a banner is the banner's, unless
+another button is held already, as during a drag. Where a banner is,
+the pointer is over no window.
+
+consoled tells windowd, on the connection of the loan, when a password
+or a question waits at the prompt of the console the desktop stands in
+(*consoled*(8), *LENDING THE SCREENS*, ADR 0846). windowd shows its
+notice for as long as one waits. windowd reads Ctrl+Alt+Delete from no
+keyboard as a key for a program: the kernel keeps it for consoled, and
+where a keyboard's events reached windowd all the same, the press is
+given to no window.
+
+# THE WINDOW SERVER'S START
+
+*desktop*(1) starts the window server as
+
+```
+windowd --serve 5,6,9
+windowd --serve 5,6,9 --again
+```
+
+The three numbers are descriptors it hands down: the listening socket
+programs connect to, the listening socket of the bundles' runners
+(*APPS' SOCKETS*), and the writing end of a pipe. Once the window
+server has the screens and listens, it writes one line, *up*, on the
+pipe and closes it; desktop starts the person's command only then.
+*--again* says that it is not the desktop's first window server: it
+puts back what the one before kept (*WINDOWS' PLACES*), and draws its
+first frame over that one's last picture.
+
+A window server that is sent SIGUSR2 writes the places and ends with
+status 75, without giving the screens back, and desktop starts another
+(*desktop*(1), *THE SESSION*). Nobody else starts windowd with
+*--serve*: without the descriptors it says so and ends.
+
+# SERVICES THAT GO AWAY
+
+The window server waits for no service (ADR 0849):
+
+- When its connection to consoled ends, it keeps the screens and
+  the keys. It then asks consoled to stand in its console again, on
+  _/system/live/consoled/stands_, with a descriptor of its holder
+  that consoled may read and pass on. From consoled's *stands* on,
+  Ctrl+Alt+F1 to F12 work as before, and windowd logs *the desktop
+  stands in console N again*. At *refused* it asks no more.
+- When inputd's connection ends, it reads the devices it has until
+  inputd answers again, then lets those go and reads the ones inputd
+  hands it anew, and logs *inputd is back*. inputd is given a
+  descriptor that names the holder and can do nothing else.
+- When notifyd's connection ends, no notification shows until it is
+  there again.
+
+consoled and inputd are asked a second after they went, and after
+each try that fails twice as long after as the time before, up to a
+minute; notifyd from five seconds on, likewise. A desktop on which
+nothing changes is woken for nothing else.
 
 # SIGNALS
 
+Sent to *desktop*, which passes the first two on to its window server,
+or to the window server itself:
+
 *SIGUSR1*
 	windowd reads its settings again (*windowd.json*(5)).
+
+*SIGUSR2*
+	The window server ends so that another is started in its place
+	(*THE WINDOW SERVER'S START*).
 
 *SIGTERM*, *SIGHUP*, *SIGINT*
 	End the desktop (*desktop*(1), *EXIT STATUS*).
@@ -360,8 +459,15 @@ _$XDG_RUNTIME_DIR/wayland-N.apps_
 _/system/live/consoled/display_
 	Where windowd asks for the screens (*consoled*(8)).
 
+_/system/live/consoled/stands_
+	Where windowd asks to stand in its console again, under a consoled
+	that was started again.
+
 _/system/live/inputd/devices_
 	Where windowd asks for the keyboards and pointers (*inputd*(8)).
+
+_/system/live/notify/socket_
+	Where windowd follows the notifications (*notifyd*(8)).
 
 _/system/settings/keyboard_
 	The layout of the keyboard.
@@ -371,9 +477,10 @@ _/system/settings/windowd.json_, _~/.config/windowd.json_
 	(*windowd.json*(5)).
 
 _~/.config/windowd-session.json_
-	Where the named windows were (*WINDOWS' PLACES*). The file is
-	windowd's to write and the person's alone to read; taking it away
-	has every window placed as new.
+	Where the named windows were, and what a window server that is
+	started again puts back (*WINDOWS' PLACES*). The file is windowd's
+	to write and the person's alone to read; taking it away has every
+	window placed as new.
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.
@@ -381,5 +488,5 @@ _/system/resources/xkb_
 # SEE ALSO
 
 *desktop*(1), *windowd.json*(5), *bundle*(1), *elevate*(8),
-*consoled*(8), *inputd*(8), *keymap*(1), *radix-display*(2),
-*radix-input*(2)
+*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1),
+*radix-display*(2), *radix-input*(2)

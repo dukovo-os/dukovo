@@ -43,34 +43,6 @@ pub const SHOWN_MOST: usize = 4;
 /// that waited longest and is not critical is dropped.
 pub const WAITING_MOST: usize = 64;
 
-/// The notice that a password is asked for.
-const PASSWORD: Banner<'static> = Banner {
-    kind: Kind::Ask,
-    from: "Dukovo",
-    title: "A password is asked for",
-    body: &[
-        Run::Words("Press"),
-        Run::Key("Ctrl"),
-        Run::Key("Alt"),
-        Run::Key("Delete"),
-        Run::Words("to type it at the system's own prompt."),
-    ],
-};
-
-/// The notice that the answer to a question is asked for.
-const QUESTION: Banner<'static> = Banner {
-    kind: Kind::Ask,
-    from: "Dukovo",
-    title: "An answer is asked for",
-    body: &[
-        Run::Words("Press"),
-        Run::Key("Ctrl"),
-        Run::Key("Alt"),
-        Run::Key("Delete"),
-        Run::Words("to give it at the system's own prompt."),
-    ],
-};
-
 /// A banner that shows.
 #[derive(Debug)]
 struct Shown {
@@ -271,8 +243,8 @@ impl Banners {
         }
         self.ask = asked.map(|asked| {
             let notice = match asked {
-                Asked::Password => &PASSWORD,
-                Asked::Question => &QUESTION,
+                Asked::Password => &banner::PASSWORD,
+                Asked::Question => &banner::QUESTION,
             };
             (asked, Shown::new(theme, notice, None))
         });

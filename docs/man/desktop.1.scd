@@ -11,6 +11,10 @@ desktop - show the desktop, and a program's windows in it
 
 *desktop* [_command_ [_argument_...]]
 
+*desktop* *--at-sign-in* [_command_ [_argument_...] | *off*]
+
+*desktop* *--signed-in*
+
 *desktop* *--help* | *--version*
 
 # DESCRIPTION
@@ -23,8 +27,11 @@ the keyboard and the pointer. When _command_ ends, the desktop ends and
 the console shows again. Without a _command_ the desktop is empty, and
 stays until its key ends it.
 
-The desktop is the window server, *windowd*(1), which says what a
-program in it is given and how its windows show. A program draws its
+desktop keeps the desktop from its start to its end, and the window
+server, *windowd*(1), draws it: desktop starts the window server, and
+starts another in its place if that one ends without the person having
+ended the desktop (*THE SESSION*). *windowd*(1) says what a program in
+the desktop is given and how its windows show. A program draws its
 windows as a Wayland client: it finds the desktop through the
 environment _command_ is started with (*ENVIRONMENT*). What a program
 may do there follows from who it is: the person's own, a bundle's in
@@ -36,6 +43,9 @@ shows, and to root's. Typed elsewhere, as over *ssh*(1), it says so and
 ends. It runs as the person who typed it and needs no rights of its own:
 the screens are lent by consoled and the keyboards and pointers handed
 over by *inputd*(8).
+
+A person may have their desktop start whenever they sign in at a
+console (*AT SIGN-IN*).
 
 # WINDOWS
 
@@ -179,10 +189,8 @@ reach the desktop's process from its sandbox, so against a bundle the
 separation holds. A program that runs with the person's own access can
 do to the desktop's process what the person can: against such a
 program the separation is as strong as the desktop's interfaces, and
-no stronger. No password is typed into a window. elevate asks for one
-at the console the desktop was started at, which the desktop covers:
-*elevate -v*, typed there before the desktop is started, unlocks the
-console for the commands run in the desktop.
+no stronger. No password is typed into a window: elevate has it asked
+for at the system's own prompt (*PASSWORDS AND QUESTIONS*).
 
 # CLIPBOARD
 
@@ -210,6 +218,149 @@ ends, the clipboard is empty.
 There is one clipboard: what is selected is not pasted with the middle
 button. A drag out of a window ends as it starts, and carries nothing
 to another window.
+
+# NOTIFICATIONS
+
+The desktop shows the notifications *notifyd*(8) passes on, as those of
+*notify-send*(1), as banners over the windows (ADR 0845): a box with an
+icon, the name of the program that sent it, its title in bold and up
+to three lines of its body.
+
+Banners stack from a corner of the screen the pointer was on when the
+first of them came, the newest nearest the corner: the top right corner
+unless the person's settings name another (*windowd.json*(5)). At most
+four notifications show at a time, fewer on a screen too low for four.
+The others wait their turn, a critical one first. Of more than 64 that
+wait, the one that waited longest and is not critical is dropped.
+
+A banner goes when its time is over, or when it is pressed on with the
+pointer. Its time is what its sender asked for, and 5 seconds, or what
+the settings say, for one whose sender asked for none. A critical one,
+and one whose sender asked for 0 seconds, stays until it is pressed on.
+With *notifications.do_not_disturb* set, only critical ones show, and
+the others are not kept for later; *notifications*(1) lists them all.
+
+A banner is not a window. It never has the keyboard, and a press on it
+reaches no program. While one shows over a full-screen window, the
+screen is drawn as always (*windowd*(1), *FULL SCREEN*).
+
+A desktop shows its own person's notifications and the system's: those
+whose sender the kernel says acted for the person's account or for
+root's. Another person's program puts no words on this person's
+screens. Those sent before the desktop started do not show.
+
+# PASSWORDS AND QUESTIONS
+
+No password is typed into a window, and no question about an app's
+permission is answered in one (ADR 0846). When *elevate*(8) needs the
+person's password for a command run in the desktop, or *bundled*(8)
+asks whether an app may have a permission, *consoled*(8) asks, as it
+does at a console: on the bottom line of the console the desktop
+stands in, which the desktop covers.
+
+consoled tells the desktop that a prompt waits there, and the desktop
+shows a notice of its own, nearest the corner the notifications stack
+from, in colours no notification has:
+
+```
+A password is asked for
+Press [Ctrl] [Alt] [Delete] to type it at the system's own prompt.
+```
+
+For a question it says *An answer is asked for*, and *to give it at the
+system's own prompt*. The notice is the desktop's: no program can send
+it, a press on it does nothing, and it stays for as long as the prompt
+waits.
+
+*Ctrl+Alt+Delete* then shows the console with its prompt. No program is
+told of that key, and none can keep the console from showing, so what
+is typed next goes to consoled alone. When the prompt is answered, or
+closed with *Esc*, the desktop shows again as it was, the notice gone.
+
+What is asked for on a terminal that a program in the desktop made, as
+a terminal window does, is asked for the same way. *elevate -v* asks
+for the password once and unlocks elevate for that terminal, as at a
+console.
+
+An administrator may have consoled take no character of a password
+until the key was pressed (*prompt.toml*(5)). In the desktop the key
+is how the prompt is reached, so nothing changes there.
+
+# THE SESSION
+
+desktop draws nothing itself. It makes the sockets programs find the
+desktop at, starts the window server, and starts _command_ once the
+window server says the desktop is up (ADR 0847). It keeps what has to
+outlast a window server: the sockets, and _command_.
+
+When the window server ends and the person did not end the desktop,
+desktop starts another in its place: when the window server is asked to
+make way for a new one, as after an update (*SIGNALS*), and when a
+signal or a fault of its own ended it, which desktop says on its
+standard error. The sockets stayed open throughout, so a program finds
+the new window server where the old one was. A program's connection
+went with the old window server: one that connects again shows its
+windows again.
+
+The new window server puts back what the old one kept (ADR 0848): each
+screen's row of desktops and which of them showed, where the snapped
+windows' zones meet, and, for 30 seconds from its start, the named
+windows that were open (*windowd*(1), *WINDOWS' PLACES*). Such a window
+shows on its desktop, at its place and size, maximized, snapped or
+minimized as it was. A window that shows later is one the person
+opened, and shows where they are. The old window server's last picture
+stays on the screens until the new one's first, with no console
+between.
+
+A window server is started at most 3 times within 60 seconds. One that
+ends again within them is not replaced: the desktop ends with status
+1, and desktop says why.
+
+When _command_ ends, desktop asks the window server to end, ends it
+after 5 seconds if it has not, and ends with the command's status. A
+desktop whose keeper is ended by SIGKILL leaves its window server
+running, with nothing to start another.
+
+The desktop also goes on while a service it depends on is away
+(ADR 0849). When *consoled*(8) is started again under it, the desktop
+keeps the screens and the keys, and asks the new consoled to stand in
+its console again: *Ctrl+Alt+F1* to *F12* then work as before. When
+*inputd*(8) is started again, the desktop hears the keyboards and
+pointers it had until the new inputd hands them out anew, and devices
+plugged in later are heard too. While *notifyd*(8) is away no
+notification shows. Each is asked again a short time after it went,
+and then at longer and longer times, up to a minute.
+
+# AT SIGN-IN
+
+A person may have their desktop start whenever they sign in at a
+console of the machine (ADR 0850):
+
+```
+desktop --at-sign-in /users/ada/apps/editor
+```
+
+keeps the command, word by word, as *at_sign_in* in the person's own
+settings file (*windowd.json*(5)), and says what is kept:
+
+```
+When you sign in at a console, the desktop starts with: /users/ada/apps/editor
+```
+
+*desktop --at-sign-in off* keeps none, and *desktop --at-sign-in* with
+nothing after it only says what is kept. A command named *off* is given
+by its path.
+
+From then on the person's shell starts the desktop when they sign in
+at a console, before its first prompt, by running *desktop --signed-in*
+(*nukesh*(1)). When the desktop ends, the shell's prompt is there, and
+*exit* signs the person out. The desktop is not started for a sign-in
+elsewhere, as over *ssh*(1) or on a serial line, nor in a shell
+started in the session later, nor in a desktop.
+
+Whether a desktop starts is each person's own to say: *at_sign_in* in
+the system's settings file sets it for nobody. It is off until a person
+turns it on.
 
 # KEYS
 
@@ -270,12 +421,26 @@ These keys are the desktop's own and reach no program:
 
 *Ctrl+Alt+Delete*
 	The secure attention key, which the kernel gives to consoled alone
-	(*consoled*(8)): its menu shows over the desktop, and *Esc* there
-	shows the desktop again.
+	(*consoled*(8)). When a password or a question waits, consoled's
+	prompt shows over the desktop, and the desktop shows again once it
+	is answered or closed (*PASSWORDS AND QUESTIONS*). Otherwise
+	consoled's menu shows, and *Esc* there shows the desktop again.
 
 The keys type in the layout of the consoles (*keymap*(1)).
 
 # OPTIONS
+
+*--at-sign-in* [_command_ [_argument_...] | *off*]
+	Keeps _command_ as what the person's desktop starts with when they
+	sign in at a console, or with *off* keeps none, and says what is
+	kept. With nothing after it, only says it (*AT SIGN-IN*).
+
+*--signed-in*
+	Starts the desktop with the command *--at-sign-in* kept, and stays
+	until it ends, as the person's shell does when they sign in at a
+	console. It starts nothing, says nothing and ends with 0 where no
+	command is kept, away from a console's session (_XDG_VTNR_ is not
+	set), and in a desktop (_WAYLAND_DISPLAY_ is set).
 
 *--*
 	What follows is _command_, though it start with a dash.
@@ -301,14 +466,33 @@ set:
 	no one else can open it, and otherwise _/tmp/runtime-N_ for the
 	person of number _N_, which desktop makes.
 
+# SIGNALS
+
+Sent to desktop, as by *pkill*(1) with its name:
+
+*SIGUSR1*
+	The desktop reads its settings again (*windowd.json*(5)).
+
+*SIGUSR2*
+	The window server ends and another is started in its place, which
+	puts the windows back (*THE SESSION*): as after an update of
+	windowd.
+
+*SIGTERM*, *SIGHUP*, *SIGINT*
+	End the desktop.
+
 # EXIT STATUS
 
 The exit status of _command_ if the desktop ended because it did, and
 128 more than a signal's number if a signal ended it, as a shell says
 it. 0 if Ctrl+Alt+Backspace or a signal (SIGTERM, SIGHUP, SIGINT) ended
 the desktop. 1, with the reason, if the desktop could not start or go
-on: the screens were not lent, _command_ could not be started, or no
-screen is left.
+on: the screens were not lent, _command_ could not be started, no
+screen is left, or the window server did not stay up (*THE SESSION*).
+
+With *--at-sign-in*, 0, or 1 with the reason if the settings file could
+not be read or written. With *--signed-in*, the status of the desktop
+it started, and 0 if it started none.
 
 # EXAMPLES
 
@@ -318,7 +502,25 @@ The desktop with one program in it, which ends when the program does:
 desktop /users/ada/apps/editor notes.txt
 ```
 
+Have the desktop start with a program at every sign-in at a console,
+see what is set, and turn it off again:
+
+```
+desktop --at-sign-in /users/ada/apps/editor
+desktop --at-sign-in
+desktop --at-sign-in off
+```
+
+Start the window server again, as after an update, with the windows
+put back:
+
+```
+pkill -x -USR2 desktop
+```
+
 # SEE ALSO
 
 *windowd*(1), *windowd.json*(5), *bundle*(1), *manifest.json*(5),
-*elevate*(8), *consoled*(8), *inputd*(8), *keymap*(1), *radix-display*(2)
+*notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
+*consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
+*radix-display*(2)

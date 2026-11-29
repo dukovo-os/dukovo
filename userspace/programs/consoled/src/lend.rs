@@ -71,8 +71,9 @@
 //! A borrower whose connection is gone, though it and consoled are
 //! there, asks to stand in its console again (ADR 0849): consoled was
 //! started again under it, or stopped hearing it. It connects to
-//! [`STANDS`] and writes one line, with a descriptor that names its
-//! holder:
+//! [`STANDS`] and writes one line, with a descriptor of its holder
+//! that consoled may read, as the display layer asks of the description
+//! the screens are lent to:
 //!
 //! ```text
 //! stands 2

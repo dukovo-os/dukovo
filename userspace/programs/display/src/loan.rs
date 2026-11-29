@@ -24,8 +24,9 @@
 //!
 //! A borrower whose connection is gone, as when consoled was started
 //! again under it, asks to stand in its console again (ADR 0849). It
-//! connects to [`STANDS`] and writes a [`Stands`] with a descriptor that
-//! names its holder. consoled answers with the same line and keeps the
+//! connects to [`STANDS`] and writes a [`Stands`] with a descriptor of
+//! its holder that consoled may read: the display layer lends the
+//! screens to a description its lender may read. consoled answers with the same line and keeps the
 //! connection as the one above, or with [`Answer::Busy`] if another
 //! program stands in a console, or [`Answer::Refused`] for a program it
 //! would not lend the screens to in that console. Nothing is lent by
@@ -118,7 +119,7 @@ impl Ask {
 }
 
 /// What a borrower whose connection is gone writes on [`STANDS`], with
-/// a descriptor that names its holder: that it stands in the console of
+/// a descriptor of its holder that consoled may read: that it stands in the console of
 /// this number. And what consoled answers a borrower that then does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stands(pub u32);

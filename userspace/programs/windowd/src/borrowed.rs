@@ -19,7 +19,7 @@
 //! When the connection ends, as when consoled is started again, the
 //! desktop keeps the screens, and asks the consoled that is there to
 //! stand in its console again (ADR 0849): on consoled's other socket,
-//! with a descriptor that names its holder, a second after the
+//! with a descriptor of its holder to lend to ([`lendable`]), a second after the
 //! connection went and then ever more slowly ([`Retry`]). Once consoled
 //! lets it, that connection is the loan's as the first was. A consoled
 //! that refuses is not asked again.
@@ -30,7 +30,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use display::loan::{self, Answer, Ask, LINE_MAX, SOCKET, STANDS, Stands, Told};
-use sysapi::net;
+use radix_abi::capability::Rights;
+use sysapi::{kernel, net};
 
 use crate::retry::Retry;
 
@@ -38,6 +39,19 @@ use crate::retry::Retry;
 /// writes a line when a prompt comes or goes, so one read has them all,
 /// and what a read leaves wakes the next wait.
 const READS_MOST: usize = 4;
+
+/// A copy of the description `holder` of the desktop's holder of the
+/// screens for consoled to lend the screens to. The display layer lets
+/// a program lend to a description it may read, so the copy can be
+/// read and passed on and no more: less than consoled has of the
+/// description it makes for a first loan.
+///
+/// # Errors
+///
+/// When the kernel makes no copy, as with no place left for one.
+pub fn lendable(holder: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    kernel::narrowed(holder, Rights::READ.union(Rights::COPY)).map_err(kernel::io_error)
+}
 
 /// The loan.
 #[derive(Debug)]
@@ -118,9 +132,10 @@ impl Borrowed {
     }
 
     /// Asks consoled to let the desktop stand in its console again, if
-    /// that is due at `now_ns`. `holder` gives a descriptor that names
-    /// the desktop's holder of the screens, for consoled to lend them
-    /// to. The answer is read when it comes ([`Borrowed::hear`]).
+    /// that is due at `now_ns`. `holder` gives a descriptor of the
+    /// desktop's holder of the screens for consoled to lend them to
+    /// ([`lendable`]). The answer is read when it comes
+    /// ([`Borrowed::hear`]).
     pub fn stand_again(&mut self, now_ns: u64, holder: impl FnOnce() -> io::Result<OwnedFd>) {
         if !self.retry.is_due(now_ns) {
             return;

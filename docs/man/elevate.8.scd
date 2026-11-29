@@ -76,7 +76,10 @@ in the person's _/tmp_ is under _/system/live/authd/tmp/_ and their
 number there. A path that fails the check is left out, and the command
 runs with no desktop, as it does in a help session. The desktop draws
 the command's windows in a frame that says *Administrator*, and keeps
-them apart from other programs' windows.
+them apart from other programs' windows. In a desktop the password is
+asked for as on a console, at consoled's prompt and in no window: the
+desktop shows a notice that one is asked for, and Ctrl+Alt+Delete shows
+the prompt (*desktop*(1), PASSWORDS AND QUESTIONS).
 
 When the standard input, output or error is a terminal, the command
 gets a new pseudo-terminal of its own in its place, and elevate copies
@@ -199,9 +202,10 @@ audit log. A program running in an unlocked pane can elevate in its
 15 minutes, as with sudo; *elevate -k* ends them. On the consoles the
 password goes from the keyboard to consoled and authd only: a program
 that draws a prompt like it cannot keep it up through Ctrl+Alt+Delete,
-which brings the real one back, or consoled's menu. Elsewhere elevate
-draws its own prompt, as sudo does, and a program of the user's could
-draw one like it.
+which brings the real one back, or consoled's menu. An administrator
+may have that prompt take nothing typed until the key was pressed
+(*prompt.toml*(5)). Elsewhere elevate draws its own prompt, as sudo
+does, and a program of the user's could draw one like it.
 
 An elevated command is authd's child, in authd's resource domain, and
 ends if authd does.
@@ -209,4 +213,4 @@ ends if authd does.
 # SEE ALSO
 
 *sudo*(8), *authd*(8), *help-session*(1), *user*(8), *passwd*(1), *login*(1), *env*(1),
-*logd*(8), *systools*(1)
+*logd*(8), *systools*(1), *prompt.toml*(5), *desktop*(1)

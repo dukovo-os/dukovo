@@ -5,7 +5,7 @@ windowd.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-windowd.json - how the desktop's screens, title bars, pointer and keys are set
+windowd.json - how the desktop's screens, title bars, pointer, keys and notifications are set
 
 # SYNOPSIS
 
@@ -21,7 +21,8 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of five groups:
+Each is one JSON object of six groups, and in the person's own file a
+command (*AT SIGN-IN*):
 
 ```
 {
@@ -44,11 +45,16 @@ Each is one JSON object of five groups:
   "keyboard": {
     "repeat_delay_ms": 250,
     "repeat_rate": 30
+  },
+  "notifications": {
+    "position": "top-right",
+    "timeout_seconds": 5,
+    "do_not_disturb": false
   }
 }
 ```
 
-The example names every key of the last three groups with the value
+The example names every key of the last four groups with the value
 it has as built, but for the one application in *full*. As built no
 screen has an entry and there is no layout.
 
@@ -156,6 +162,40 @@ desktop wrote into has its keys in the order of the alphabet.
 The desktop tells every program these two, and each program repeats the
 keys it is given.
 
+# NOTIFICATIONS
+
+How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
+*NOTIFICATIONS*, ADR 0845):
+
+*notifications.position*
+	The corner of a screen the banners stack from: *"top-right"*,
+	*"top-left"*, *"bottom-right"* or *"bottom-left"*. *"top-right"* as
+	built.
+
+*notifications.timeout_seconds*
+	How many seconds a notification shows whose sender did not say how
+	long, from 1 to 60. 5 as built. A critical one stays until it is
+	pressed on, whatever this says.
+
+*notifications.do_not_disturb*
+	*true* shows only critical notifications. The others are not shown
+	later either; *notifications*(1) lists them. *false* as built.
+
+# AT SIGN-IN
+
+*at_sign_in*
+	The command the person's desktop starts with when they sign in at a
+	console, as a list of its words: the program and each of its
+	arguments, as *["/users/ada/apps/editor", "notes.txt"]*. Without the
+	key, or with an empty list, no desktop is started (ADR 0850).
+
+*desktop --at-sign-in* writes the key and leaves every other as it was
+(*desktop*(1), *AT SIGN-IN*). It is read from the person's own file
+alone: in the system's file it starts a desktop for nobody, as whether
+one starts is each person's to say. A value that is not a list of
+words, or whose first word is empty, is said as a mistake and starts
+nothing.
+
 # CHANGING THE SETTINGS
 
 The desktop reads both files again when it is sent SIGUSR1, and what
@@ -193,8 +233,9 @@ _/system/settings/windowd.json_
 
 _~/.config/windowd.json_
 	The person's own. The desktop makes it, and the folder, when the
-	person first chooses from a window's menu.
+	person first chooses from a window's menu or keeps a command with
+	*desktop --at-sign-in*.
 
 # SEE ALSO
 
-*desktop*(1), *windowd*(1)
+*desktop*(1), *windowd*(1), *notify-send*(1), *notifyd*(8)

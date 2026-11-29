@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A person's desktop from their sign-in on a machine in the lab (ADR
+# 0850), kept through its window server's restarts (ADRs 0847, 0848).
+# The lab account sets its desktop to start when it signs in at a
+# console, with window-test in it, signs out and signs in again: the
+# shell starts `desktop` before its first prompt. The program turns the
+# start at sign-in off again before anything else, so that a test that
+# ends early leaves the account as it found it. It shows a window under
+# a name, has it maximized, and has the window server, windowd, started
+# again twice: as after an update (SIGUSR2 to `desktop`), and by a
+# signal that ends it. Each time `desktop` starts another in its place,
+# the program finds it, and its window is asked to show maximized, as
+# it was. When the program ends, the desktop ends as it did and the
+# shell has its prompt, with what the program said. What needs someone
+# at the keyboard, a banner pressed on and a password typed after
+# Ctrl+Alt+Delete, is the boot test's: desktop-session.
+about = "a desktop set to start at sign-in starts when its person signs in at the console, and is kept through its window server's restarts: started again as after an update and after a signal ended it, the window server puts the program's maximized window back each time; the program's end ends the desktop, and the shell has its prompt (ADRs 0847, 0848, 0850)"
+time = "6m"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+type = "desktop --at-sign-in /system/tests/posix/window-test session alone\n"
+[[step]]
+screen = "When you sign in at a console, the desktop starts with:"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+
+# Signing in starts the desktop, with no command typed. What the
+# program said shows on the console once the desktop has ended.
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+screen = "window-test: passed"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop --at-sign-in | tr a-z A-Z; echo \"asked\"\": $?\"\n"
+[[step]]
+screen = ["THE DESKTOP DOES NOT START WHEN YOU SIGN IN.", "asked: 0"]
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

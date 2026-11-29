@@ -55,6 +55,35 @@ pub struct Banner<'a> {
     pub body: &'a [Run<'a>],
 }
 
+/// windowd's notice that a password is asked for at the console's
+/// prompt (ADR 0846).
+pub const PASSWORD: Banner<'static> = Banner {
+    kind: Kind::Ask,
+    from: "Dukovo",
+    title: "A password is asked for",
+    body: &[
+        Run::Words("Press"),
+        Run::Key("Ctrl"),
+        Run::Key("Alt"),
+        Run::Key("Delete"),
+        Run::Words("to type it at the system's own prompt."),
+    ],
+};
+
+/// Its notice that the answer to a question is asked for there.
+pub const QUESTION: Banner<'static> = Banner {
+    kind: Kind::Ask,
+    from: "Dukovo",
+    title: "An answer is asked for",
+    body: &[
+        Run::Words("Press"),
+        Run::Key("Ctrl"),
+        Run::Key("Alt"),
+        Run::Key("Delete"),
+        Run::Words("to give it at the system's own prompt."),
+    ],
+};
+
 /// A piece of a line of the body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {

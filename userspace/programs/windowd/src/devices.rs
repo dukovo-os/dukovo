@@ -113,6 +113,9 @@ pub struct Devices {
     socket: PathBuf,
     /// When inputd is next asked, while it is away.
     retry: Retry,
+    /// Whether the inputd there is one that was asked again and has
+    /// said nothing yet.
+    again: bool,
 }
 
 impl Devices {
@@ -139,6 +142,7 @@ impl Devices {
             handed: Vec::new(),
             socket: socket.to_owned(),
             retry: Retry::none(),
+            again: false,
         }
     }
 
@@ -174,7 +178,7 @@ impl Devices {
         });
         match asked {
             Ok(inputd) => {
-                self.inputd = Some(inputd);
+                (self.inputd, self.again) = (Some(inputd), true);
                 self.retry.tried();
             }
             // Not there yet.
@@ -226,6 +230,12 @@ impl Devices {
             }
             // It speaks: when it goes it is asked from a second on.
             self.retry = Retry::none();
+            if std::mem::take(&mut self.again) {
+                eprintln!(
+                    "desktop: inputd is back: the keyboards and pointers it hands out are heard \
+                     from here on"
+                );
+            }
             if self.handed.iter().any(|handed| handed.before) {
                 desktop.let_go(now_ns);
                 self.handed.retain(|handed| !handed.before);
@@ -311,7 +321,7 @@ impl Devices {
 
 /// A copy of the description `holder` of the desktop's holder of the
 /// screens that names it and can do nothing but be passed on, as inputd
-/// and consoled are sent one.
+/// is sent one.
 ///
 /// # Errors
 ///

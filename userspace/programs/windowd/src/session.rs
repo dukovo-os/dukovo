@@ -18,7 +18,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +30,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
 use sysapi::{process, time};
 
-use crate::borrowed::Borrowed;
+use crate::borrowed::{self, Borrowed};
 use crate::clients::{App, Who};
 use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
@@ -173,9 +173,9 @@ impl Session {
     /// console again, inputd for the keyboards and pointers.
     fn ask_again(&mut self, now_ns: u64) {
         let Session { desktop, borrowed, devices, .. } = self;
-        let holder = || -> io::Result<OwnedFd> { devices::named(desktop.holder().file().as_fd()) };
-        borrowed.stand_again(now_ns, holder);
-        devices.ask_again(now_ns, holder);
+        let holder = || desktop.holder().file().as_fd();
+        borrowed.stand_again(now_ns, || borrowed::lendable(holder()));
+        devices.ask_again(now_ns, || devices::named(holder()));
     }
 
     /// Gives the screens back so that `console` shows.
