@@ -57,7 +57,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -69,6 +69,7 @@ use crate::alerts::protocol::{
 };
 use crate::args::Args;
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 use deliver::{Message, Outbox};
 use notify::Tell;
 use settings::{Settings, Target};
@@ -76,6 +77,12 @@ use state::{Snapshot, State, Store};
 
 /// The most connections served at once; another is refused as busy.
 const CONNECTIONS_MAX: usize = 16;
+
+/// The longest the sender waits before it looks at the outbox again while
+/// a message waits in it. The times in the outbox are the clock's, and
+/// the wait is not: a clock that is set forward makes a message due
+/// sooner than the wait knew.
+const LOOK_AT_LEAST_EVERY: Duration = Duration::from_mins(1);
 
 /// Set by SIGTERM: alertd ends. Set by SIGHUP: alertd reads alerts.toml
 /// again.
@@ -112,6 +119,9 @@ impl Core {
 /// Everything alertd holds, shared by its threads.
 struct Alertd {
     core: Mutex<Core>,
+    /// Tells the sender, which waits for the next message to be due, that
+    /// the outbox changed.
+    outbox_changed: Condvar,
     store: Store,
     /// The state folder, which keeps `push.json`.
     dir: PathBuf,
@@ -165,6 +175,7 @@ impl Alertd {
     fn new(dir: &Path, core: Core, host: String, tells: SyncSender<Tell>) -> Alertd {
         Alertd {
             core: Mutex::new(core),
+            outbox_changed: Condvar::new(),
             store: Store::new(dir),
             dir: dir.to_path_buf(),
             pushes: Mutex::new(()),
@@ -180,6 +191,35 @@ impl Alertd {
         // A thread that panicked left the state whole: every rule runs
         // to its end before it can fail.
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wakes the sender if `snapshot` has a changed outbox in it: when
+    /// the next message is due may have changed with it.
+    fn wake_sender(&self, snapshot: &Snapshot) {
+        if snapshot.outbox.is_some() {
+            self.outbox_changed.notify_one();
+        }
+    }
+
+    /// Sends what is due and waits until more may be, again and again:
+    /// the sender's thread. With an empty outbox it waits for as long as
+    /// it stays empty.
+    fn send_when_due(self: &Arc<Self>) {
+        loop {
+            drop(self.send_due(now()));
+            let guard = self.lock();
+            let wait = guard
+                .outbox
+                .next_look()
+                .map(|at| Duration::from_secs(at.saturating_sub(now())).min(LOOK_AT_LEAST_EVERY));
+            // The outbox was read under the lock the wait gives up, so a
+            // change is either in what was read or wakes the wait. A
+            // poisoned lock is as `lock` says.
+            match wait {
+                Some(wait) => drop(self.outbox_changed.wait_timeout(guard, wait)),
+                None => drop(self.outbox_changed.wait(guard)),
+            }
+        }
     }
 
     /// Applies what `op` does to the state at the time now, queues the
@@ -205,6 +245,7 @@ impl Alertd {
         let writer = self.store.begin();
         let alerts = (!changes.is_empty()).then(|| core.state.active());
         drop(guard);
+        self.wake_sender(&snapshot);
         writer.write(snapshot);
         for line in dropped {
             log(4, &line);
@@ -335,6 +376,7 @@ impl Alertd {
         let snapshot = Snapshot { outbox: guard.outbox.take_text(), ..Snapshot::default() };
         let writer = self.store.begin();
         drop(guard);
+        self.wake_sender(&snapshot);
         writer.write(snapshot);
         for line in lines {
             log(4, &line);
@@ -458,6 +500,7 @@ impl Alertd {
         let snapshot = Snapshot { outbox: guard.outbox.take_text(), ..Snapshot::default() };
         let writer = self.store.begin();
         drop(guard);
+        self.wake_sender(&snapshot);
         writer.write(snapshot);
         for line in lines {
             log(4, &line);
@@ -506,6 +549,7 @@ impl Alertd {
         let snapshot = Snapshot { outbox: guard.outbox.take_text(), ..Snapshot::default() };
         let writer = self.store.begin();
         drop(guard);
+        self.wake_sender(&snapshot);
         writer.write(snapshot);
         for line in lines {
             log(4, &line);
@@ -522,7 +566,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
-    install_signals();
+    let wake = install_signals().map_err(|err| util::failed(&"a pipe", err))?;
     let host = util::hostname();
     let (settings, problems) = settings::load(&host);
     for problem in &problems {
@@ -554,7 +598,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let alertd = Arc::new(Alertd::new(dir, core, host, tells));
     start_threads(&alertd);
     log(6, &format!("keeping alerts at {SOCKET}; {channels} channels"));
-    let served = serve(&alertd, &listener);
+    let served = serve(&alertd, &listener, &wake);
     let _ = fs::remove_file(SOCKET);
     served.map_err(|err| util::failed(&"alertd", err))?;
     Ok(0)
@@ -577,13 +621,17 @@ fn load_outbox(dir: &Path) -> (Outbox, Option<String>) {
     }
 }
 
-fn install_signals() {
+/// Has SIGTERM and SIGHUP set their flags, and gives what they wake the
+/// wait for a connection through.
+fn install_signals() -> io::Result<Wake> {
     // A client that goes away must not end alertd: the write to it fails
     // instead.
     let _ = signal::ignore(libc::SIGPIPE);
+    let wake = Wake::on_each(&[&STOP, &RELOAD])?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
         let _ = signal::catch(number, caught, 0);
     }
+    Ok(wake)
 }
 
 /// The socket, open to every program: alertd checks who asks, and the
@@ -605,16 +653,11 @@ fn listen() -> Result<UnixListener, Fail> {
     Ok(listener)
 }
 
-/// The thread that sends what is due, once a second, and the thread that
-/// watches Spark.
+/// The thread that sends what is due, when it is due, and the thread
+/// that watches Spark. Both end with the process.
 fn start_threads(alertd: &Arc<Alertd>) {
     let sender = Arc::clone(alertd);
-    thread::spawn(move || {
-        while !STOP.is_set() {
-            thread::sleep(Duration::from_secs(1));
-            drop(sender.send_due(now()));
-        }
-    });
+    thread::spawn(move || sender.send_when_due());
     let watcher = Arc::clone(alertd);
     thread::spawn(move || watch_services(&watcher));
 }
@@ -649,14 +692,18 @@ fn watch_services(alertd: &Alertd) {
 }
 
 /// Accepts connections until SIGTERM, and reads alerts.toml again on
-/// SIGHUP.
-fn serve(alertd: &Arc<Alertd>, listener: &UnixListener) -> io::Result<()> {
+/// SIGHUP: it waits for a connection or for `wake`, which the signals
+/// wake through, for as long as either takes.
+fn serve(alertd: &Arc<Alertd>, listener: &UnixListener, wake: &Wake) -> io::Result<()> {
     while !STOP.is_set() {
         if RELOAD.take() {
             alertd.reload();
         }
-        let mut fds = [PollFd::new(listener.as_fd(), libc::POLLIN)];
-        if let Err(err) = poll::poll(&mut fds, Some(Duration::from_millis(500))) {
+        let mut fds =
+            [PollFd::new(listener.as_fd(), libc::POLLIN), PollFd::new(wake.fd(), libc::POLLIN)];
+        let polled = poll::poll(&mut fds, None);
+        wake.after(&polled, fds[1].revents());
+        if let Err(err) = polled {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }

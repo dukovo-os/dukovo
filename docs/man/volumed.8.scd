@@ -35,6 +35,13 @@ signed release on it, is always mounted read-only (ADR 0308). A volume BitLocker
 and the volume it unlocks, _/devices/_*name*-unlocked, is mounted as
 one plugged in (ADR 0240).
 
+volumed does nothing until the kernel says that its devices, or what is
+mounted, changed (_/kernel/device_changes_, *radix-sysfs*(5), ADR 0821).
+It then waits until they have stayed as they are for half a second, and
+for five seconds at most, and looks at _/kernel/block_: the kernel shows
+a disk before its partitions, and a look between the two would find a
+disk with none.
+
 A partition that appears on a disk that was there already was made by
 partitioning it (*rdisk*(8)), not plugged in: volumed leaves it
 unmounted, for its maker to put a filesystem on (ADR 0301):

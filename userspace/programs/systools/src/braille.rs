@@ -6,7 +6,9 @@
 //! names the display's driver, its port and the text table in
 //! braille.toml(5).
 //!
-//! brailled looks every [`POLL`] for a display: one plugged in by USB
+//! brailled looks for a display when the kernel says its devices changed
+//! (`/kernel/device_changes`, ADR 0821), and when it is told the settings
+//! did (SIGHUP, which braille(1) sends): one plugged in by USB
 //! whose IDs [`DISPLAYS`] knows, as the kernel shows it in
 //! _/kernel/bus/usb/devices_ with the terminal its serial port is
 //! (radix-sysfs(5)), or the port and driver braille.toml names, for a
@@ -19,7 +21,7 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use audio::settings::{entry, string};
@@ -27,7 +29,9 @@ use sysapi::process;
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
+use crate::device_changes::DeviceChanges;
 use crate::util::{self, Fail, fail, usage};
+use crate::wake::Wake;
 
 /// Where the settings are: state, as reader.toml(5) is.
 pub const PATH: &str = "/system/state/braille/braille.toml";
@@ -46,9 +50,6 @@ const CONFIGURATION: &str = "/system/settings/braille/brltty.conf";
 
 /// Where the kernel shows the USB devices.
 const USB_DEVICES: &str = "/kernel/bus/usb/devices";
-
-/// How often brailled looks for a display, and reads the settings again.
-const POLL: Duration = Duration::from_secs(2);
 
 /// How long brailled waits before starting BRLTTY again for the same
 /// display, after it ended.
@@ -347,6 +348,10 @@ pub fn wanted(settings: &Settings, found: Option<&Found>) -> Result<Option<Start
 
 /// Set by SIGTERM: brailled stops BRLTTY and ends.
 static STOP: Caught = Caught::new();
+/// Set by SIGHUP: braille.toml changed.
+static RELOAD: Caught = Caught::new();
+/// Set by SIGCHLD: BRLTTY ended.
+static CHILD: Caught = Caught::new();
 
 /// BRLTTY as brailled runs it.
 struct Running {
@@ -381,13 +386,25 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         println!("braille displays are off (braille.toml(5)); `braille on` turns them on");
         return Ok(0);
     }
+    let wake = Wake::on_each(&[&STOP, &RELOAD, &CHILD]).map_err(|e| util::failed(&"a pipe", e))?;
     let _ = signal::catch(libc::SIGTERM, &STOP, libc::SA_RESTART);
+    let _ = signal::catch(libc::SIGHUP, &RELOAD, libc::SA_RESTART);
+    let _ = signal::catch(libc::SIGCHLD, &CHILD, libc::SA_RESTART | libc::SA_NOCLDSTOP);
+    let mut changes = DeviceChanges::open(|line| println!("{line}"));
     println!("looking for a braille display");
     let mut running: Option<Running> = None;
     // The last start that ended, and when it may be tried again.
     let mut ended: Option<(Start, Instant)> = None;
     let mut complained = String::new();
     loop {
+        // Before the look, so that what changes during it ends the wait
+        // that follows: the count of the devices, and the flags, whose
+        // signals are in the wake already.
+        changes.note();
+        RELOAD.take();
+        CHILD.take();
+        // When BRLTTY may be started again for the display it ended on.
+        let mut retry: Option<Instant> = None;
         let settings = load();
         let found = find(Path::new(USB_DEVICES));
         let wanted = match wanted(&settings, found.as_ref()) {
@@ -420,9 +437,11 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         if running.is_none()
             && let Some(start) = wanted
         {
-            let waiting =
-                ended.as_ref().is_some_and(|(last, at)| *last == start && Instant::now() < *at);
-            if !waiting {
+            retry = ended
+                .as_ref()
+                .filter(|(last, at)| *last == start && Instant::now() < *at)
+                .map(|(_, at)| *at);
+            if retry.is_none() {
                 println!(
                     "found {} on {}: starting BRLTTY with its {} driver",
                     start.name, start.device, start.driver
@@ -437,10 +456,11 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
                 }
             }
         }
-        let until = Instant::now() + POLL;
-        while Instant::now() < until && !STOP.is_set() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        // Until a device comes or goes, the settings change, BRLTTY ends,
+        // or it may be started again: with no display, and with one that
+        // works, that is for as long as it takes.
+        let time = retry.map(|at| at.saturating_duration_since(Instant::now()));
+        changes.wait(Some(&wake), time);
         if STOP.is_set() {
             if let Some(now) = running.take() {
                 stop(now, "brailled is stopping");
@@ -448,6 +468,16 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
             return Ok(0);
         }
     }
+}
+
+/// Tells a running brailled that braille.toml changed. One that is not
+/// running is told nothing, and what service(8) says of that is not
+/// shown: it reads the file when it starts.
+fn reload() {
+    let _ = Command::new("/system/commands/service")
+        .args(["brailled", "reload", "--quiet"])
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Starts or stops brailled's service, and returns once it has started
@@ -523,6 +553,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Some(driver) if is_driver(driver) => {
                 settings.driver = driver.to_string();
                 saved(&settings)?;
+                reload();
                 println!("{driver}");
             }
             Some(driver) => {
@@ -536,6 +567,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Some(device) if is_device(device) => {
                 settings.device = device.to_string();
                 saved(&settings)?;
+                reload();
                 println!("{device}");
             }
             Some(device) => {
@@ -551,6 +583,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 }
                 settings.table = table.to_string();
                 saved(&settings)?;
+                reload();
                 println!("{table}");
             }
             Some(table) => return Err(usage(format!("not a table's name: {table}"))),

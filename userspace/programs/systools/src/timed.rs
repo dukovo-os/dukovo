@@ -41,7 +41,6 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use radix_abi::clock;
@@ -59,6 +58,7 @@ use crate::args::Args;
 use crate::sys::SYS;
 use crate::tls;
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 use netproto::ntp::{self, KEY_LEN};
 
 /// Its settings (timed(5)), what it did last, and where it keeps when it
@@ -663,19 +663,12 @@ fn write_file(path: &str, text: &str) -> bool {
     written.is_ok()
 }
 
-/// Sleeps for `time`, or until a signal asks for something.
-fn sleep(time: Duration) {
-    let until = Instant::now() + time;
-    while Instant::now() < until && !STOP.is_set() && !RELOAD.is_set() {
-        thread::sleep(Duration::from_secs(1).min(until.saturating_duration_since(Instant::now())));
-    }
-}
-
 /// Starts timed.
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
         let _ = signal::catch(number, caught, 0);
     }
@@ -750,7 +743,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 RETRY
             }
         };
-        sleep(wait);
+        // Until the next round is due, or a signal asks for something.
+        wake.wait(Some(wait));
     }
     let _ = fs::remove_file(PID);
     Ok(0)

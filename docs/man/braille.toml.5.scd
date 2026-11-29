@@ -14,8 +14,10 @@ _/system/state/braille/braille.toml_
 # DESCRIPTION
 
 The braille displays' settings, which *braille*(1) changes and
-*brailled*(8) reads every two seconds (ADR 0326). Until the first
-change there is no file, and the values are the defaults. They are
+*brailled*(8) reads at its start, when braille tells it of a change, and
+when a device is plugged in or unplugged (ADR 0326). After changing the
+file by hand, *service brailled reload* has brailled read it. Until the
+first change there is no file, and the values are the defaults. They are
 lines of TOML:
 ```
 on = true

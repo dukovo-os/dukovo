@@ -16,8 +16,8 @@ DISPLAYS* section of consoled(8) and ADR 0326.
 
 ## Plugging one in
 
-Plug the display in by USB. Within two seconds brailled finds it and
-starts BRLTTY for it, and the display shows the console. Nothing needs
+Plug the display in by USB. brailled finds it as soon as the kernel
+shows it and starts BRLTTY for it, and the display shows the console. Nothing needs
 setting for the displays brailled knows by their USB IDs:
 
 - Baum's, on a serial port by USB: Vario, SuperVario, VarioPro,

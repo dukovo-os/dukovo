@@ -842,7 +842,8 @@ fn replace(
             while !coming.is_empty() {
                 let _ = disks.push_within_capacity(coming.remove(0));
             }
-            drive.changed();
+            // Told of by `add_block` below, once the files are in place.
+            drive.count_change();
         }
     }
     for entry in &gone {

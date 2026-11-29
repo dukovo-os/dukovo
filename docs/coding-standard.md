@@ -115,6 +115,11 @@ program, which a function can check and a block in a program cannot:
   has more than one thread.
 - A signal is caught by sysapi's one handler, which sets a flag in a
   `static Caught` and may wake a pipe; the program never writes a handler.
+- A service waits for what it does next, and never sleeps a short time
+  to look at a flag again: its signals wake its `poll` through a pipe
+  (systools' `Wake`), whose timeout is the time of the next thing due,
+  and none when nothing is (ADR 0820). One that follows devices waits on
+  `/kernel/device_changes` with it (`DeviceChanges`, ADR 0821).
 - Memory shared with the kernel by a file is a `MemoryFile` sysapi makes,
   with no name and no descriptor given out, which is mapped once and
   keeps its length from then on: the one `SharedMapping` lends its pages

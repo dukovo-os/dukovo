@@ -8,6 +8,10 @@
 //! tools find it where they look (lspci reads `/sys/bus/pci/devices`):
 //!
 //! - `/kernel/version`, `/kernel/cmdline`, `/kernel/cpus`;
+//! - `/kernel/device_changes`: how many times the devices the kernel
+//!   shows, or what is mounted, have changed, which a service polls to
+//!   wait for the next change (Radix's own, ADR 0821,
+//!   [`super::device_changes`]);
 //! - `/kernel/settings/<name>`: each of the kernel's settings' value
 //!   ([`crate::settings`], ADR 0476);
 //! - `/kernel/block/<name>/size` (in 512-byte sectors) and `ro` (0 or 1),
@@ -188,6 +192,8 @@ pub fn make() -> Result<FsRef> {
     root.add("version", Generated::from_fn(next_id(), version)?)?;
     root.add("cmdline", Generated::from_fn(next_id(), cmdline)?)?;
     root.add("cpus", Generated::from_fn(next_id(), cpus)?)?;
+    let device_changes: NodeRef = mem::arc(super::device_changes::DeviceChanges(next_id()))?;
+    root.add("device_changes", device_changes)?;
     let boot = root.add_dir("boot", next_id())?;
     boot.add("times", Generated::from_fn(next_id(), boot_times)?)?;
     // The memory test's result, there only when `memtest=` ran it.

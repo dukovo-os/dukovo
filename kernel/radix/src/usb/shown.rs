@@ -21,6 +21,7 @@ use radix_usb::{DeviceDescriptor, InterfaceDescriptor, Speed};
 
 use super::MAX_CONTROLLERS;
 use super::controller::Path;
+use crate::fs::device_changes;
 
 /// The interfaces of a device shown, at most.
 pub const MAX_INTERFACES: usize = 8;
@@ -191,6 +192,8 @@ pub fn add(shown: &Shown) -> bool {
     let mut entry = shown.clone();
     entry.number = number;
     all[free] = Some(entry);
+    drop(all);
+    device_changes::changed();
     true
 }
 
@@ -202,6 +205,8 @@ pub fn remove(bus: usize, path: Path) {
             *slot = None;
         }
     }
+    drop(all);
+    device_changes::changed();
 }
 
 /// Changes the device at `path` on bus `bus` as `change` does.
@@ -212,6 +217,10 @@ fn change(bus: usize, path: Path, change: impl FnOnce(&mut Shown)) {
     {
         change(shown);
     }
+    drop(all);
+    // What a service found of the device before, such as no terminal for
+    // its serial port, may be different now.
+    device_changes::changed();
 }
 
 /// Says that `driver` took interface `interface` of the device at

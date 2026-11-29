@@ -28,14 +28,15 @@
 //! sockets and wg's connections, and every quarter second runs each
 //! peer's timers (handshakes, keepalives, the end of old sessions), as
 //! boringtun's own device does; every second it lets the handshakes'
-//! rate limiter count afresh.
+//! rate limiter count afresh. With no interface it waits for a signal
+//! alone, for as long as that takes.
 
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -49,7 +50,6 @@ use boringtun::x25519;
 use radix_abi::Status;
 use radix_abi::network::{self, Ipv6Flags, Ipv6Settings, LinkKind};
 use radix_abi::process::PipeFlags;
-use sysapi::fd;
 use sysapi::poll::PollFd;
 use sysapi::signal::{self, Caught};
 
@@ -57,6 +57,7 @@ use crate::args::Args;
 use crate::ip::{self, Cidr, Cidr6, Network as _};
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 use crate::wireguard::{self, Config, Key, Prefix};
 
 /// How often each peer's timers run, as boringtun's device runs them.
@@ -152,12 +153,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
-    let (wake_read, wake_write) = fd::pipe().map_err(|e| util::failed(&"pipe", e))?;
-    fd::set_nonblocking(&wake_read, true).map_err(|e| util::failed(&"pipe", e))?;
-    fd::set_nonblocking(&wake_write, true).map_err(|e| util::failed(&"pipe", e))?;
-    let wake_reload = wake_write.try_clone().map_err(|e| util::failed(&"pipe", e))?;
-    STOP.wake_through(wake_write).map_err(|e| util::failed(&"pipe", e))?;
-    RELOAD.wake_through(wake_reload).map_err(|e| util::failed(&"pipe", e))?;
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
     // A wg that goes away must not end wgd.
     let _ = signal::ignore(libc::SIGPIPE);
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
@@ -184,8 +180,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             reload(&mut interfaces);
         }
         let now = Instant::now();
-        let wait = tick.min(reset).saturating_duration_since(now);
-        poll(wake_read.as_fd(), &mut interfaces, wait, &mut buffers);
+        // With no interface there is no timer to run and no handshake to
+        // count: wgd waits for a signal for as long as it takes.
+        let wait = (!interfaces.is_empty()).then(|| tick.min(reset).saturating_duration_since(now));
+        poll(&wake, &mut interfaces, wait, &mut buffers);
         let now = Instant::now();
         if now >= tick {
             tick = now + TICK;
@@ -215,24 +213,23 @@ struct Buffers {
     output: Vec<u8>,
 }
 
-/// Waits up to `wait` for the wake pipe `wake`, a tunnel, a socket or a
-/// connection of wg's, and does what came.
-fn poll(wake: BorrowedFd<'_>, interfaces: &mut [Interface], wait: Duration, buffers: &mut Buffers) {
-    let mut fds = vec![PollFd::new(wake, libc::POLLIN)];
+/// Waits up to `wait` (none waits for as long as it takes) for a signal,
+/// which comes through `wake`, a tunnel, a socket or a connection of
+/// wg's, and does what came.
+fn poll(wake: &Wake, interfaces: &mut [Interface], wait: Option<Duration>, buffers: &mut Buffers) {
+    let mut fds = vec![PollFd::new(wake.fd(), libc::POLLIN)];
     for interface in interfaces.iter() {
         fds.push(PollFd::new(interface.tunnel.as_fd(), libc::POLLIN));
         fds.push(PollFd::optional(interface.socket.as_ref().map(AsFd::as_fd), libc::POLLIN));
         fds.push(PollFd::new(interface.listener.as_fd(), libc::POLLIN));
     }
-    let wait = wait.max(Duration::from_millis(1));
-    if !sysapi::poll::poll(&mut fds, Some(wait)).is_ok_and(|ready| ready > 0) {
-        return;
-    }
+    let wait = wait.map(|wait| wait.max(Duration::from_millis(1)));
+    let polled = sysapi::poll::poll(&mut fds, wait);
     let events: Vec<i16> = fds.iter().map(PollFd::revents).collect();
     drop(fds);
-    if events[0] != 0 {
-        let mut drain = [0u8; 64];
-        while fd::read(wake, &mut drain).is_ok_and(|read| read > 0) {}
+    wake.after(&polled, events[0]);
+    if !polled.is_ok_and(|ready| ready > 0) {
+        return;
     }
     for (interface, events) in interfaces.iter_mut().zip(events[1..].chunks(3)) {
         if events[0] != 0 {

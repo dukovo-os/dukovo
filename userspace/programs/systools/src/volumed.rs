@@ -8,11 +8,15 @@
 //!
 //! Spark mounts the disks there at boot, each at `/volumes/<name>`;
 //! volumed takes those it finds at its start as done, and looks at
-//! `/kernel/block` every second for disks and partitions that come or go.
-//! A partition that comes on a disk that was there already was made by
-//! partitioning it (rdisk(8)), not plugged in, and is left unmounted for
-//! whoever made it. As disks come and go, volumed keeps the links of
-//! `/devices/disk` (ADR 0303).
+//! `/kernel/block` for disks and partitions that come or go when the
+//! kernel says its devices or what is mounted changed
+//! (`/kernel/device_changes`, ADR 0821): once they have stayed as they
+//! are for half a second, as the kernel shows a disk before its
+//! partitions. Between changes it does nothing at all. A partition that
+//! comes on a disk that was there already was made by partitioning it
+//! (rdisk(8)), not plugged in, and is left unmounted for whoever made
+//! it. As disks come and go, volumed keeps the links of `/devices/disk`
+//! (ADR 0303).
 //!
 //! A drive whose medium comes and goes, such as a card reader's slot,
 //! stays while it is empty (ADR 0430). The kernel counts each medium that
@@ -43,14 +47,23 @@ use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, startup};
 
 use crate::args::{Arg, Args};
+use crate::device_changes::DeviceChanges;
 use crate::probe::{self, BLOCKS};
 use crate::proc::{self, Mount};
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
 use crate::{df, eject, links};
 
-/// How often `/kernel/block` is looked at.
-const PERIOD: Duration = Duration::from_secs(1);
+/// How long the devices must have stayed as they are before volumed
+/// looks at `/kernel/block`. The kernel shows a disk that is plugged in
+/// first and its partitions once it has read their table: a look between
+/// the two would take the disk for one with no partitions, and then its
+/// partitions for ones made by partitioning it.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// The longest volumed waits for the devices to stay as they are: it
+/// looks then, though they still change.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(5);
 
 /// The type of an EFI system partition, as `/kernel/block` gives it: in
 /// a GPT, and in an MBR. Spark leaves these alone, and so does volumed.
@@ -476,15 +489,27 @@ fn disc_note(drive: &str, empty: bool, disc: Option<&str>) -> Option<String> {
 
 /// Watches `/kernel/block` for good.
 fn watch() -> Result<i32, Fail> {
+    let mut out = io::stdout().lock();
+    let mut said = None;
+    let mut changes = DeviceChanges::open(|line| said = Some(line.to_string()));
+    if let Some(line) = said {
+        writeln!(out, "{line}")?;
+    }
+    // Before the first look, so that what changes during it ends the
+    // first wait.
+    changes.note();
     let mut drives = BTreeMap::new();
     let mut known = present(&mut drives);
-    let mut out = io::stdout().lock();
     if let Err(err) = links::refresh() {
         writeln!(out, "cannot make the links of /devices/disk: {}", util::strip_os_error(&err))?;
     }
     writeln!(out, "watching for volumes; {} disks and partitions now", known.names.len())?;
     loop {
-        std::thread::sleep(PERIOD);
+        // A volume that was mounted or unmounted is a change too: the
+        // look after it is what tells a later one, when a medium has
+        // gone, that the volume was of that medium.
+        changes.wait(None, None);
+        changes.settle(SETTLE, SETTLE_AT_MOST);
         let mut now = present(&mut drives);
         // What was on a drive whose medium changed is gone, and what is
         // on it now came, though the names be the same.

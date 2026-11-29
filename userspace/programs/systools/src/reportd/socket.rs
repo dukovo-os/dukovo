@@ -31,6 +31,7 @@ use crate::deadline::Deadline;
 use crate::reports::protocol::{Done, End, REQUEST_MAX, Refusal, Request, SOCKET};
 use crate::sys;
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 
 /// How long a request has to arrive.
 const REQUEST_TIME: Duration = Duration::from_secs(5);
@@ -61,15 +62,24 @@ pub fn listen() -> Result<UnixListener, Fail> {
     Ok(listener)
 }
 
-/// Accepts connections until `stop`.
+/// Accepts connections until `stop`, whose signal wakes through `wake`:
+/// it waits for a connection or the signal for as long as either takes.
 ///
 /// # Errors
 ///
 /// If waiting for a connection fails.
-pub fn serve(reportd: &Arc<Reportd>, listener: &UnixListener, stop: &Caught) -> io::Result<()> {
+pub fn serve(
+    reportd: &Arc<Reportd>,
+    listener: &UnixListener,
+    stop: &Caught,
+    wake: &Wake,
+) -> io::Result<()> {
     while !stop.is_set() {
-        let mut fds = [PollFd::new(listener.as_fd(), libc::POLLIN)];
-        if let Err(err) = poll::poll(&mut fds, Some(Duration::from_millis(500))) {
+        let mut fds =
+            [PollFd::new(listener.as_fd(), libc::POLLIN), PollFd::new(wake.fd(), libc::POLLIN)];
+        let polled = poll::poll(&mut fds, None);
+        wake.after(&polled, fds[1].revents());
+        if let Err(err) = polled {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }

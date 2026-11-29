@@ -1003,8 +1003,18 @@ pub fn directory_method(
             let results = directory::EnterResults { len: found as u64 };
             answer(label, directory::EnterResults::WORDS, results.encode())
         }
-        directory::MOUNT => mount_method(user, found, label, args),
-        directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),
+        // Whoever keeps up with the devices keeps up with what is mounted
+        // from them too, as volumed(8) does: a mount is a change of theirs.
+        directory::MOUNT => {
+            let answered = mount_method(user, found, label, args)?;
+            fs::device_changes::changed();
+            Ok(answered)
+        }
+        directory::MOUNT_FUSE => {
+            let answered = mount_fuse_method(user, found, label, args)?;
+            fs::device_changes::changed();
+            Ok(answered)
+        }
         directory::UNMOUNT => {
             let a = directory::UnmountArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
@@ -1015,6 +1025,7 @@ pub fn directory_method(
             let path = path.copy(a.path)?;
             let who = who(found.cap.rights(), dir)?;
             vfs()?.unmount(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
+            fs::device_changes::changed();
             answer(label, 0, [0; 8])
         }
         directory::SYNC => {
@@ -2961,6 +2972,8 @@ enum Target<'a> {
     Crashes,
     /// A holder's file of `/devices/display` (ADR 0700).
     Display,
+    /// `/kernel/device_changes` (ADR 0821).
+    DeviceChanges,
     /// A file of the tree, through its node.
     Node,
 }
@@ -2990,6 +3003,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::Crashes
     } else if file.is_display() {
         Target::Display
+    } else if file.is_device_changes() {
+        Target::DeviceChanges
     } else {
         Target::Node
     }
@@ -3055,6 +3070,7 @@ fn read_special(
         Target::Capture => fs::capture::read(file, out, non_blocking).map(|n| n as u64),
         Target::Crashes => fs::crashes::read(file, out, non_blocking).map(|n| n as u64),
         Target::Display => crate::display::read(file, out, non_blocking).map(|n| n as u64),
+        Target::DeviceChanges => fs::device_changes::read(file, out).map(|n| n as u64),
         Target::Audio | Target::Node => Ok(0),
     }
 }
@@ -3167,7 +3183,9 @@ fn write_special(
         Target::Tunnel => fs::tunnel::write(file, data).map(|n| n as u64),
         Target::Capture => Err(error(Kernel::NotSupported)),
         Target::Audio => crate::audio::write(file, data, non_blocking).map(|n| n as u64),
-        Target::Input | Target::Crashes | Target::Display => Err(error(Kernel::InvalidArgument)),
+        Target::Input | Target::Crashes | Target::Display | Target::DeviceChanges => {
+            Err(error(Kernel::InvalidArgument))
+        }
         Target::Node => Ok(0),
     }
 }
@@ -3217,8 +3235,10 @@ fn stands_for(
     rights: Rights,
     non_blocking: bool,
 ) -> Result<Option<NodeRef>> {
+    // The kernel's own trees hold their devices themselves: a node of
+    // `/devices`, and `/kernel/device_changes`, is what an open of it gets.
     if !matches!(kind, Kind::Pipe | Kind::CharDevice | Kind::BlockDevice | Kind::Socket)
-        || matches!(at.mount.fs.kind(), FsKind::Dev | FsKind::Pipe)
+        || matches!(at.mount.fs.kind(), FsKind::Dev | FsKind::Sys | FsKind::Pipe)
         || pipe::end_of(&at.node).is_some()
         || socket::socket_of(&at.node).is_some()
     {
