@@ -1,19 +1,23 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A desktop from its start to its end: what windowd waits on, and what
-//! it does when each speaks.
+//! A window server from its start to its end: what windowd waits on,
+//! and what it does when each speaks.
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
 //! consoled, inputd, notifyd, each device, each program and the next
 //! frame's time. Nothing it does between two waits waits itself.
+//!
+//! It ends when the person ends the desktop, with Ctrl+Alt+Backspace or
+//! a signal, or when it is asked to be started again, with SIGUSR2:
+//! `desktop`, which started it, then starts another in its place
+//! (ADR 0847).
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitCode};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,8 +40,9 @@ use crate::socket::Listening;
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
 pub static END: Caught = Caught::new();
 
-/// SIGCHLD came: the command may have ended.
-pub static CHILD: Caught = Caught::new();
+/// SIGUSR2 came: the window server is to end so that `desktop` starts
+/// it again, as after an update.
+pub static AGAIN: Caught = Caught::new();
 
 /// SIGUSR1 came: the settings files changed, and are to be read again
 /// (windowd.json(5)).
@@ -46,8 +51,14 @@ pub static RELOAD: Caught = Caught::new();
 /// How many of the layer's events are read at once.
 const EVENTS: usize = 32;
 
-/// The exit status of a command a signal ended, as the shell gives it.
-const SIGNALLED: u8 = 128;
+/// How a window server that ran ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The person ended the desktop.
+    ByPerson,
+    /// It was asked to be started again.
+    ToStartAgain,
+}
 
 /// What a wait ended for.
 #[derive(Debug, Default)]
@@ -67,7 +78,7 @@ struct Woke {
     apps: Vec<usize>,
 }
 
-/// A desktop that runs.
+/// A window server that runs.
 pub struct Session {
     /// The desktop.
     pub desktop: Desktop<Card>,
@@ -77,8 +88,6 @@ pub struct Session {
     pub borrowed: Borrowed,
     /// The sockets the programs and the runners of apps connect to.
     pub listening: Listening,
-    /// The command the desktop was started with, while it runs.
-    pub command: Option<Child>,
     /// The read end of the pipe the signals wake the wait through.
     pub woken: File,
     /// Whether inputd is still there to say which devices come and go.
@@ -90,13 +99,12 @@ pub struct Session {
 }
 
 impl Session {
-    /// Runs the desktop to its end. Returns the exit status: the
-    /// command's if the desktop ended because it did.
+    /// Runs the window server to its end. Returns how it ended.
     ///
     /// # Errors
     ///
     /// Why the desktop cannot go on, for the person to read.
-    pub fn run(&mut self) -> Result<ExitCode, String> {
+    pub fn run(&mut self) -> Result<Ended, String> {
         self.lay_settings()?;
         loop {
             for said in self.desktop.said() {
@@ -107,7 +115,7 @@ impl Session {
             }
             self.keep_choices();
             match self.desktop.asked() {
-                Some(Chord::End) => return Ok(ExitCode::SUCCESS),
+                Some(Chord::End) => return Ok(Ended::ByPerson),
                 Some(Chord::Console(console)) => self.leave_for(console)?,
                 None => {}
             }
@@ -204,20 +212,19 @@ impl Session {
         })
     }
 
-    /// Hears what `woke` says spoke. Returns the exit status if the
-    /// desktop is to end.
-    fn hear(&mut self, woke: Woke) -> Result<Option<ExitCode>, String> {
+    /// Hears what `woke` says spoke. Returns how the window server is
+    /// to end, if it is.
+    fn hear(&mut self, woke: Woke) -> Result<Option<Ended>, String> {
         if woke.signal {
             // The bytes only woke the wait: the flags say which came.
             let _ = (&self.woken).read(&mut [0u8; 64]);
         }
+        // A person who ends the desktop is not answered with another.
         if END.take() {
-            return Ok(Some(ExitCode::SUCCESS));
+            return Ok(Some(Ended::ByPerson));
         }
-        if CHILD.take()
-            && let Some(ended) = self.command_ended()
-        {
-            return Ok(Some(ended));
+        if AGAIN.take() {
+            return Ok(Some(Ended::ToStartAgain));
         }
         if RELOAD.take() {
             self.lay_settings()?;
@@ -252,17 +259,6 @@ impl Session {
         self.devices.devices_wrote(woke.devices, &mut self.desktop);
         self.desktop.programs_wrote(woke.programs);
         Ok(None)
-    }
-
-    /// The exit status the desktop ends with if the command ended.
-    fn command_ended(&mut self) -> Option<ExitCode> {
-        let status = self.command.as_mut()?.try_wait().ok()??;
-        self.command = None;
-        let signalled = || {
-            use std::os::unix::process::ExitStatusExt;
-            status.signal().map_or(1, |signal| SIGNALLED.saturating_add(signal as u8))
-        };
-        Some(ExitCode::from(status.code().map_or_else(signalled, |code| code as u8)))
     }
 
     /// Tells the desktop the events of the display layer that wait.
@@ -308,18 +304,19 @@ impl Session {
         }
     }
 
-    /// Ends the desktop: gives the screens back, and asks the command,
-    /// if it still runs, to end.
-    pub fn end(&mut self) {
+    /// Ends the window server, which ended as `ended` says, or with an
+    /// error if it says nothing. The screens are given back, but not
+    /// by a server that is started again: its last picture stays on
+    /// them until the next one's first (consoled(8)), with no console
+    /// between.
+    pub fn end(&mut self, ended: Option<Ended>) {
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");
         }
-        // In the back there is nothing to give back.
-        let _ = self.desktop.holder().give_back();
-        if let Some(command) = self.command.take() {
-            // A command that ended since is not there to be asked.
-            let _ = process::kill(command.id() as sysapi::Pid, libc::SIGTERM);
+        if ended != Some(Ended::ToStartAgain) {
+            // In the back there is nothing to give back.
+            let _ = self.desktop.holder().give_back();
         }
     }
 }
