@@ -53,7 +53,7 @@ use sysapi::time::monotonic_ns;
 
 use crate::banners::Banners;
 use crate::link::Link;
-use crate::pointer::{self, Arrows, SIDE, Shown};
+use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::Scene;
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
@@ -137,10 +137,6 @@ impl<L: Link> Pictures<L> {
 /// the pointer at four times its size.
 const SIDE_MOST: u32 = 128;
 
-/// How wide and tall, in points, the pointer is at most that is drawn
-/// whole at any zoom its plane has room for.
-const POINTER_POINTS: u32 = 32;
-
 /// A screen's pointer plane, and what it shows.
 struct PointerPlane<L: Link> {
     plane: u32,
@@ -213,8 +209,10 @@ pub struct Pointing<'a> {
     /// Counts the pictures the pointer has shown: another number is
     /// another picture.
     pub picture: u64,
-    /// windowd's own pictures.
-    pub own: &'a Arrows,
+    /// Which picture of its turn a shape that turns shows.
+    pub turn: u32,
+    /// The pointers the person chose.
+    pub own: &'a Pointers,
 }
 
 /// What an event of the layer's means for the desktop.
@@ -325,7 +323,6 @@ where
     }
 
     /// Whether the desktop is in front.
-    #[cfg(test)]
     pub fn front(&self) -> bool {
         self.front
     }
@@ -938,18 +935,17 @@ where
         let turn = transform(self.named.turn).invert();
         let Some(plane) = &mut self.pointer else { return Ok(None) };
         let side = plane.side as i32;
-        // As large as the screen's zoom makes it, or as the plane has
-        // room for.
-        let zoom = self.named.zoom.number().min(f64::from(plane.side / POINTER_POINTS));
+        let zoom = self.named.zoom.number();
         let drawn = pointing.and_then(|pointing| {
-            let drawn = pointer::drawn(renderer, pointing.shown, pointing.own, zoom)?;
-            Some((pointing.picture, drawn))
+            let Pointing { shown, own, turn, .. } = *pointing;
+            let ready = pointer::ready(renderer, shown, own, zoom, plane.side, turn)?;
+            Some((pointing.picture, ready))
         });
         let wanted = drawn.as_ref().map(|(picture, _)| *picture);
         if wanted == plane.asked {
             return Ok(None);
         }
-        let Some((_, (drawn, spot))) = drawn else {
+        let Some((_, pointer::Ready { drawn, zoom, spot })) = drawn else {
             change.set(plane.plane, PLANE_PICTURE, 0);
             return Ok(Some(None));
         };
@@ -963,8 +959,8 @@ where
         let _ = frame.finish()?;
         // The pixel of the picture, as it is turned, that shows the
         // spot.
-        let spot = Point::<f64, Logical>::from((f64::from(spot.0), f64::from(spot.1)));
-        let spot = Rectangle::new(spot.to_physical(zoom).to_i32_floor(), Size::from((1, 1)));
+        let spot = Point::<i32, Physical>::from((spot.0 as i32, spot.1 as i32));
+        let spot = Rectangle::new(spot, Size::from((1, 1)));
         let spot = turn.transform_rect_in(spot, &all.size).loc;
         let spot = (spot.x.clamp(0, side - 1) as u64, spot.y.clamp(0, side - 1) as u64);
         change.set(plane.plane, PLANE_PIPE, u64::from(self.on.pipe));

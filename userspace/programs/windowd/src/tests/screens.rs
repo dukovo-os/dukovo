@@ -97,12 +97,13 @@ fn at_twice_the_size_a_point_of_the_desktop_is_four_pixels() {
     let screen = &screens[0];
     assert_eq!((screen.width, screen.height, screen.scale, screen.turned), (1024, 768, 2, 0));
     // The pointer is where it is in pixels: the middle of the point
-    // (100, 50) is the pixel (201, 101).
+    // (100, 50) is the pixel (201, 101), and the arrow's tip, drawn at
+    // twice the size, is 8 across and 4 down in its picture.
     let before = world.showed();
     point_in(&mut world, (512, 384), (100, 50));
     world.settle();
     let showed = world.showed_since(before);
-    assert_eq!(showed.last().and_then(|showed| showed.pointer_at), Some((201, 101)), "{showed:?}");
+    assert_eq!(showed.last().and_then(|showed| showed.pointer_at), Some((193, 97)), "{showed:?}");
 }
 
 #[test]
@@ -155,14 +156,15 @@ fn a_turned_screen_shows_the_desktop_turned_and_says_where_it_changed() {
         rect.x >= 0 && rect.y >= 0 && right(rect) <= 1024 && bottom(rect) <= 768
     };
     assert!(rects.iter().all(within), "{rects:?}");
-    // The pointer's picture is turned with it: its tip, the arrow's
-    // top left corner, is the top right pixel of the picture.
+    // The pointer's picture is turned with it: the arrow's tip, 4
+    // across and 2 down from its top left corner, is 2 across and 4
+    // down from the top right pixel of the picture.
     let before = world.showed();
     point_in(&mut world, (768, 1024), (100, 50));
     world.settle();
     let showed = world.showed_since(before);
     let at = showed.last().and_then(|showed| showed.pointer_at);
-    assert_eq!(at, Some((1023 - 50 - 127, 100)), "{showed:?}");
+    assert_eq!(at, Some((1023 - 50 - 127 + 2, 100 - 4)), "{showed:?}");
 }
 
 #[test]

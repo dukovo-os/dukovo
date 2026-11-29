@@ -17,6 +17,7 @@ mod kept;
 mod laid;
 mod managed;
 mod notices;
+mod pointers;
 mod rig;
 mod screens;
 mod shared;
@@ -715,16 +716,17 @@ fn the_pointer_moves_at_once_and_the_window_under_it_is_told() {
     let showed = world.showed_since(before);
     assert_eq!(showed.len(), 1, "{showed:?}");
     assert!(showed[0].moved && showed[0].damage.is_empty());
-    assert_eq!(showed[0].pointer_at, Some((516, 382)));
+    // The picture's corner, with the arrow's tip 4 across and 2 down.
+    assert_eq!(showed[0].pointer_at, Some((512, 380)));
     let heard = world.heard(&program, |heard| matches!(heard, Heard::Motion(..)));
     assert_eq!(heard.last(), Some(&Heard::Motion(x + 4.0, y - 2.0)));
     // Off the window, and against the screen's edge.
     world.desktop.moved(now + 20_000_000, -4000, -4000);
     let heard = world.heard(&program, |heard| *heard == Heard::Leave);
     assert_eq!(heard.last(), Some(&Heard::Leave));
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((0, 0)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((-4, -2)));
     world.desktop.pointed(now, Some(1.0), Some(1.0));
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((1023, 767)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((1019, 765)));
 }
 
 #[test]

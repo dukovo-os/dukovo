@@ -872,7 +872,11 @@ fn a_look_of_other_sizes_lays_each_frame_out_again_and_a_window_that_fills_is_dr
     let themes = std::env::temp_dir().join(format!("windowd-sizes-{}", std::process::id()));
     std::fs::create_dir_all(&themes).unwrap();
     std::fs::write(themes.join("tall.toml"), "bar = 44\n").unwrap();
-    let places = Places { themes: vec![themes.clone()], fonts: "/no/fonts/here".into() };
+    let places = Places {
+        themes: vec![themes.clone()],
+        pointers: Vec::new(),
+        fonts: "/no/fonts/here".into(),
+    };
     let dress_in = |world: &mut World, looks: &Looks| {
         let (dress, _) = world.desktop.dress().as_set(looks, &places);
         world.desktop.dress_in(dress);

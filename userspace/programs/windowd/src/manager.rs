@@ -41,7 +41,7 @@ use smithay::utils::Rectangle;
 use crate::keys::Ask;
 use crate::panel::{Panel, Row};
 use crate::picker::Picker;
-use crate::pointer::Picture;
+use crate::pointer::{self, Shape};
 use crate::scene::{Over, Preview, Shade};
 use crate::settings::Settings;
 use crate::shell::{Shell, app_of};
@@ -370,14 +370,16 @@ impl Manager {
         }
     }
 
-    /// The picture windowd shows as the pointer over `under`, or `None`
-    /// for the picture of the program whose surface is there.
-    pub fn picture(&self, under: &Under) -> Option<Picture> {
+    /// The shape windowd shows as the pointer over `under`, or `None`
+    /// for what the program whose surface is there asks for.
+    pub fn picture(&self, under: &Under) -> Option<Shape> {
         match (&self.hold, under) {
-            (Hold::Resize { edge, .. } | Hold::Split { edge, .. }, _) => Some(Picture::of(*edge)),
-            (Hold::None, Under::Part { part: Part::Edge(edge), .. }) => Some(Picture::of(*edge)),
+            (Hold::Resize { edge, .. } | Hold::Split { edge, .. }, _) => Some(pointer::of(*edge)),
+            (Hold::None, Under::Part { part: Part::Edge(edge), .. }) => Some(pointer::of(*edge)),
+            // A window that follows the pointer.
+            (Hold::Move { grip: Some(_), .. }, _) => Some(Shape::Move),
             (Hold::None, Under::Surface { .. }) => None,
-            _ => Some(Picture::Arrow),
+            _ => Some(Shape::Default),
         }
     }
 

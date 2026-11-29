@@ -43,7 +43,7 @@ use crate::look::Dress;
 use crate::manager::Manager;
 use crate::notices::Notice;
 use crate::places::Places;
-use crate::pointer::{Arrows, Picture, Shown};
+use crate::pointer::{Pointers, Shape, Shown};
 use crate::scene::Scene;
 use crate::screens::{Failed, Pointing, Screens, Told};
 use crate::settings::Settings;
@@ -99,11 +99,14 @@ where
     manager: Manager,
     /// What is under the pointer.
     under: Under,
-    /// windowd's own pictures of the pointer.
-    pictures: Arrows,
-    /// Which of them the pointer shows, or `None` for the picture of
-    /// the program whose surface is under it.
-    own: Option<Picture>,
+    /// The pointers the person chose.
+    pictures: Pointers,
+    /// Which shape of them the pointer shows over windowd's own
+    /// things, or `None` for what the program whose surface is under
+    /// it asks for.
+    own: Option<Shape>,
+    /// Which picture of its turn a shape that turns shows.
+    turn: u32,
     /// Counts the pictures the pointer has shown.
     pointer_picture: u64,
     curve: Curve,
@@ -124,6 +127,15 @@ where
     asked: Option<Chord>,
     /// How many frames in a row could not be drawn.
     spoiled: u8,
+}
+
+/// What the pointer shows when windowd's own choice of a shape is
+/// `own`: that, or what the program under it asked `shell` for.
+fn shown(own: Option<Shape>, shell: &Shell) -> Shown<'_> {
+    match own {
+        Some(own) => Shown::Own(own),
+        None => Shown::Programs(&shell.pointer),
+    }
 }
 
 impl<L: Link> Desktop<L>
@@ -169,8 +181,9 @@ where
             said: Vec::new(),
             manager: Manager::default(),
             under: Under::Nothing,
-            pictures: Arrows::default(),
-            own: Some(Picture::Arrow),
+            pictures: Pointers::default(),
+            own: Some(Shape::Default),
+            turn: 0,
             pointer_picture: 0,
             curve: Curve::default(),
             super_alone: false,
@@ -212,6 +225,33 @@ where
             self.banners.set(&dress, settings.notifications, monotonic_ns());
         self.settle();
         Ok(())
+    }
+
+    /// Has the pointer show `pointers`' pictures from now on, if they
+    /// are not what it shows.
+    pub fn point_with(&mut self, pointers: Pointers) {
+        if pointers == self.pictures {
+            return;
+        }
+        self.pictures = pointers;
+        self.pointer_picture += 1;
+        self.screens.stale();
+    }
+
+    /// What the pointer shows: a shape of windowd's choice, or what
+    /// the program under it asked for.
+    fn shown(&self) -> Shown<'_> {
+        shown(self.own, &self.shell)
+    }
+
+    /// When a pointer that turns is due its next picture, at `now_ns`
+    /// on the monotonic clock: now, if the one it shows is behind.
+    fn turn_due(&self, now_ns: u64) -> Option<u64> {
+        let shape = self.shown().shape().filter(|_| self.screens.front())?;
+        if self.pictures.turn(shape, now_ns) != self.turn {
+            return Some(now_ns);
+        }
+        self.pictures.turns_at(shape, now_ns)
     }
 
     /// What the desktop's own things are drawn with.
@@ -798,6 +838,7 @@ where
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
             self.banners.due(),
+            self.turn_due(now_ns),
         ];
         due.into_iter().flatten().min()
     }
@@ -833,14 +874,19 @@ where
             self.write_places();
         }
         let Some(pointer) = self.shell.seat.get_pointer() else { return Ok(()) };
-        let shown = match self.own {
-            Some(own) => Shown::Own(own),
-            None => Shown::Programs(&self.shell.pointer),
-        };
+        // A shape that turns is another picture each step of its
+        // turn, which only the pointer's plane is drawn for.
+        let turn = self.shown().shape().map_or(0, |shape| self.pictures.turn(shape, now_ns));
+        if turn != self.turn {
+            self.turn = turn;
+            self.pointer_picture += 1;
+            self.screens.stale();
+        }
         let pointing = Pointing {
             at: pointer.current_location(),
-            shown,
+            shown: shown(self.own, &self.shell),
             picture: self.pointer_picture,
+            turn,
             own: &self.pictures,
         };
         let scene = Scene {

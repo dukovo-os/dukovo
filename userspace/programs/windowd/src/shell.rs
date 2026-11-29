@@ -66,6 +66,7 @@ use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData,
     get_parent, is_sync_subsurface, with_states,
 };
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::presentation::{
@@ -78,10 +79,12 @@ use smithay::wayland::shell::xdg::{
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::{
-    delegate_compositor, delegate_fractional_scale, delegate_output, delegate_presentation,
-    delegate_seat, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_cursor_shape, delegate_fractional_scale, delegate_output,
+    delegate_presentation, delegate_seat, delegate_viewporter, delegate_xdg_decoration,
+    delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
@@ -123,6 +126,9 @@ pub struct Shell {
     _decorations: XdgDecorationState,
     _views: ViewporterState,
     _fractions: FractionalScaleManagerState,
+    /// Kept for as long as programs may ask for a pointer by the name
+    /// of its shape (ADR 0877).
+    _shapes: CursorShapeManagerState,
     /// Kept for as long as programs may ask when their frames showed,
     /// and say that their frames need not wait for a beat.
     _presentation: PresentationState,
@@ -198,6 +204,7 @@ impl Shell {
             _decorations: XdgDecorationState::new::<Shell>(display),
             _views: ViewporterState::new::<Shell>(display),
             _fractions: FractionalScaleManagerState::new::<Shell>(display),
+            _shapes: CursorShapeManagerState::new::<Shell>(display),
             // The times are the monotonic clock's, as the layer's are.
             _presentation: PresentationState::new::<Shell>(display, libc::CLOCK_MONOTONIC as u32),
             _tearing: tearing::offer(display),
@@ -925,6 +932,12 @@ delegate_xdg_decoration!(Shell);
 delegate_viewporter!(Shell);
 delegate_presentation!(Shell);
 delegate_fractional_scale!(Shell);
+delegate_cursor_shape!(Shell);
+
+// `wp_cursor_shape_v1` gives a pen's tool a shape too, and Smithay
+// asks for this to tell of it. No pen is offered to programs yet
+// (docs/deferred.md), so nothing is ever told.
+impl TabletSeatHandler for Shell {}
 
 impl FractionalScaleHandler for Shell {
     fn new_fractional_scale(&mut self, surface: WlSurface) {

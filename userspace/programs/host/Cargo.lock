@@ -6734,6 +6734,7 @@ dependencies = [
  "smithay",
  "sysapi",
  "window-frame",
+ "window-pointers",
  "window-protocols",
  "window-test",
 ]

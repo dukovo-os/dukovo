@@ -38,6 +38,7 @@ use crate::keys::Chord;
 use crate::link::Card;
 use crate::look::Places;
 use crate::notices::Notices;
+use crate::pointer::Pointers;
 use crate::settings::{self, Settings};
 use crate::socket::Listening;
 
@@ -152,10 +153,14 @@ impl Session {
         let (settings, mut wrong) = Settings::read(files.into_iter().flatten());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
+        let (pointers, more) =
+            Pointers::as_set(&settings.pointer, settings.look.still, &self.places.pointers);
+        wrong.extend(more);
         for wrong in wrong {
             eprintln!("desktop: {wrong}");
         }
         self.desktop.dress_in(dress);
+        self.desktop.point_with(pointers);
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 

@@ -31,11 +31,20 @@ const SYSTEM_THEMES: &str = "/system/resources/themes";
 /// Where a person's own themes are, below their home folder.
 const PERSONAL_THEMES: &str = ".config/windowd/themes";
 
-/// Where themes and fonts are read from.
+/// Where the system's sets of pointers are.
+const SYSTEM_POINTERS: &str = "/system/resources/pointers";
+
+/// Where a person's own sets of pointers are, below their home folder.
+const PERSONAL_POINTERS: &str = ".config/windowd/pointers";
+
+/// Where themes, pointers and fonts are read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Places {
     /// The folders a theme's file is looked for in, in their order.
     pub themes: Vec<PathBuf>,
+    /// The folders a set of pointers' folder is looked for in, in
+    /// their order.
+    pub pointers: Vec<PathBuf>,
     /// The folder of the fonts.
     pub fonts: PathBuf,
 }
@@ -45,9 +54,13 @@ impl Places {
     /// environment says where their home folder is, then the system's.
     pub fn installed() -> Places {
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-        let personal = home.map(|home| Path::new(&home).join(PERSONAL_THEMES));
+        let within = |personal: &str, system: &str| -> Vec<PathBuf> {
+            let personal = home.as_ref().map(|home| Path::new(home).join(personal));
+            personal.into_iter().chain([PathBuf::from(system)]).collect()
+        };
         Places {
-            themes: personal.into_iter().chain([PathBuf::from(SYSTEM_THEMES)]).collect(),
+            themes: within(PERSONAL_THEMES, SYSTEM_THEMES),
+            pointers: within(PERSONAL_POINTERS, SYSTEM_POINTERS),
             fonts: FONTS.into(),
         }
     }
@@ -174,8 +187,11 @@ mod tests {
         for folder in ["mine", "system", "fonts"] {
             fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        let places =
-            Places { themes: vec![dir.join("mine"), dir.join("system")], fonts: dir.join("fonts") };
+        let places = Places {
+            themes: vec![dir.join("mine"), dir.join("system")],
+            pointers: Vec::new(),
+            fonts: dir.join("fonts"),
+        };
         (dir, places)
     }
 

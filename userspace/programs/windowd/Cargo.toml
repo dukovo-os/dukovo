@@ -28,6 +28,9 @@ sysapi = { path = "../sysapi" }
 # The frame around every window: its sizes and colours, where its parts
 # are, and its pixels (ADR 0719).
 window-frame = { path = "../window-frame" }
+# The pointer's pictures, drawn from the set of drawings the person
+# chose (ADR 0877).
+window-pointers = { path = "../window-pointers" }
 # The tables of the title bar's protocol (ADR 0720).
 window-protocols = { path = "../window-protocols" }
 
