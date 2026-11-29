@@ -35,6 +35,7 @@
 //! windowd.json and sends the desktop SIGUSR1, as windowd.json(5) says
 //! to: the window server tells it the new repeat.
 
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -62,7 +63,7 @@ pub(crate) const TURN: Duration = Duration::from_millis(10);
 /// The system's settings of the desktop, what the program writes there,
 /// and the keys' repeat the window server then tells: after so many
 /// milliseconds, so many a second.
-const SETTINGS: &str = "/system/settings/windowd.json";
+pub(crate) const SETTINGS: &str = "/system/settings/windowd.json";
 const SETTINGS_TEXT: &str = "{\"keyboard\": {\"repeat_delay_ms\": 400, \"repeat_rate\": 12}}\n";
 const REPEAT: (i32, i32) = (400, 12);
 
@@ -365,7 +366,18 @@ impl Desk {
 /// Writes `text` as the system's windowd.json and has the desktop read
 /// it.
 pub(crate) fn settle_on(text: &str) -> Outcome {
-    std::fs::write(SETTINGS, text).map_err(|err| format!("{SETTINGS}: {err}"))?;
+    settle_at(Path::new(SETTINGS), text)
+}
+
+/// Writes `text` as the settings file `file` and has the desktop read
+/// its settings.
+pub(crate) fn settle_at(file: &Path, text: &str) -> Outcome {
+    std::fs::write(file, text).map_err(|err| format!("{}: {err}", file.display()))?;
+    reload()
+}
+
+/// Has the desktop read its settings again.
+pub(crate) fn reload() -> Outcome {
     let [command, arguments @ ..] = RELOAD;
     let ended = Command::new(command).args(arguments).status();
     let ended = ended.map_err(|err| format!("{command}: {err}"))?;

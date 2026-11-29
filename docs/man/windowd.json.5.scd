@@ -5,7 +5,7 @@ windowd.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-windowd.json - how the desktop's screens, title bars, pointer, keys and notifications are set
+windowd.json - how the desktop's screens, title bars, looks, pointer, keys and notifications are set
 
 # SYNOPSIS
 
@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of six groups, and in the person's own file a
+Each is one JSON object of seven groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -37,6 +37,13 @@ command (*AT SIGN-IN*):
     "apps": "decide",
     "full": ["org.example.editor"],
     "shared": []
+  },
+  "look": {
+    "name": "dukovo",
+    "theme": "dark",
+    "colour": "twilight",
+    "intensity": 42,
+    "motion": "full"
   },
   "pointer": {
     "speed": 0,
@@ -54,7 +61,7 @@ command (*AT SIGN-IN*):
 }
 ```
 
-The example names every key of the last four groups with the value
+The example names every key of the last five groups with the value
 it has as built, but for the one application in *full*. As built no
 screen has an entry and there is no layout.
 
@@ -138,6 +145,56 @@ file and takes it out of *title_bars.shared*; choosing it again does
 the reverse. Every other key of the file stays as it was. A file the
 desktop wrote into has its keys in the order of the alphabet.
 
+# LOOK
+
+How the desktop draws what is its own: the frames of the windows, the
+menus and lists, the notifications and the tips (*windowd*(1),
+*LOOKS*).
+
+*look.name*
+	The theme, by its name: small letters, digits and hyphens. The
+	theme *"dukovo"* is built in. For any name the desktop looks for
+	_~/.config/windowd/themes/NAME.toml_, then
+	_/system/resources/themes/NAME.toml_, and lays the first it finds
+	over the built-in theme key by key (*windowd-theme*(5)). A name
+	with no file is said, and the theme is the built-in one. *"dukovo"*
+	as built.
+
+*look.theme*
+	The theme's scheme: *"dark"*, light words on dark frames;
+	*"light"*, dark words on pale frames; or *"high-contrast"*, black
+	and white with one accent, for a person who sees little contrast.
+	*"dark"* as built.
+
+*look.colour*
+	The window colour, which the frames are turned to: one of the
+	theme's names, or any colour as *"#RRGGBB"*. The built-in theme
+	names *"sky"*, *"twilight"*, *"steel"*, *"lagoon"*, *"fern"*,
+	*"duke"*, *"orchid"* and *"graphite"*. A name the theme does not
+	have is said with the names it has. Without the key the colour is
+	the one the theme was designed in, *"twilight"* for the built-in
+	theme.
+
+*look.intensity*
+	How strong the window colour is in a frame, a whole number from 15
+	to 85. Without the key it is the one the theme was designed at, 42
+	for the built-in theme.
+
+*look.motion*
+	*"full"*, a button's fill fades in and out under the pointer, or
+	*"reduced"*, it changes at once. *"full"* as built.
+
+The high contrast scheme takes no window colour: *look.colour* and
+*look.intensity* are kept and not used while it is chosen. Whatever
+the colour, a title is kept readable on its bar: a frame in a very
+light or a very dark colour is drawn a little darker or lighter than
+written. The frame of a program that runs as an administrator keeps
+its own colour, and changes to another of its own when the window
+colour is near it.
+
+A change of look holds from the next frame for everything that
+shows, the open windows too.
+
 # POINTER
 
 *pointer.speed*
@@ -215,7 +272,12 @@ keeps what it had from before:
 ```
 desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number from -1 to 1
 desktop: /users/ada/.config/windowd.json: `screens.virtio0/1.scale` is 1.1, not a number from 1 to 4 in quarters
+desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light" or "high-contrast"
 ```
+
+What is wrong in a theme's file is said the same way, by the file and
+the key, and the key keeps what the built-in theme has
+(*windowd-theme*(5)).
 
 A mode its screen does not have and a layout that cannot be used are
 said when the screens are laid out, and the screen shows in the mode
@@ -236,6 +298,10 @@ _~/.config/windowd.json_
 	person first chooses from a window's menu or keeps a command with
 	*desktop --at-sign-in*.
 
+_~/.config/windowd/themes/_, _/system/resources/themes/_
+	The person's themes and the system's (*windowd-theme*(5)).
+
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *notify-send*(1), *notifyd*(8)
+*desktop*(1), *windowd*(1), *windowd-theme*(5), *notify-send*(1),
+*notifyd*(8)

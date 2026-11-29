@@ -9,12 +9,13 @@ The desktop shows the windows of programs on the screens, in place of
 a console's text. Each window has a title bar and a frame, and you
 move, resize, maximize, minimize and close it with the mouse or the
 keys; the console is back when the desktop's program ends. You snap
-windows side by side, sort them into several desktops, and say where
-your monitors stand. The full references are desktop(1), windowd(1),
-windowd.json(5), consoled(8), inputd(8), prompt.toml(5), ADRs 0712 to
-0729, for apps, elevated windows and the clipboard ADRs 0840 to 0844,
-and for notifications, passwords, restarts and the desktop at sign-in
-ADRs 0845 to 0850.
+windows side by side, sort them into several desktops, say where your
+monitors stand, and choose how it all looks. The full references are
+desktop(1), windowd(1), windowd.json(5), windowd-theme(5), consoled(8),
+inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
+windows and the clipboard ADRs 0840 to 0844, for notifications,
+passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
+for looks ADRs 0870 to 0876.
 
 ## Starting it
 
@@ -75,6 +76,10 @@ border.
 | Minimize it | Click the left button of the three. The window is out of sight and still in the list of windows. |
 | Close it | Click the right button, or press Alt+F4. The program is asked to close the window, and may ask you about unsaved work first. |
 | See the window's menu | Click the title bar with the right button, or press Alt+Space. |
+
+If you are not sure what a button does, rest the pointer on it: after
+half a second its name shows under it, Minimize, Maximize, Restore or
+Close.
 
 The menu's Move and Size hand the window to the arrow keys: each press
 moves the window, or its right and bottom edges, by 16 pixels, and by
@@ -190,6 +195,64 @@ A running desktop reads the files again when you tell it to, with
 `pkill -USR1 desktop`. A mistake in a file never keeps the desktop from
 starting: it says which key is wrong and goes on with the rest.
 windowd.json(5) lists every key.
+
+## Looks
+
+The desktop has three schemes, and you choose the colour of your
+windows. Both are settings of the same file:
+
+```
+{
+  "look": { "theme": "light", "colour": "fern", "intensity": 60 }
+}
+```
+
+| Key | What it chooses | As built |
+| --- | --- | --- |
+| `theme` | The scheme: `"dark"`, `"light"` or `"high-contrast"` | `"dark"` |
+| `colour` | The colour of the windows' frames: a name, or any colour as `"#RRGGBB"` | `"twilight"` |
+| `intensity` | How strong that colour is, from 15 to 85 | 42 |
+| `motion` | `"reduced"` has a button change at once under the pointer where it otherwise fades | `"full"` |
+| `name` | A theme of your own or of someone else's making, by its name | `"dukovo"` |
+
+The colours with names are `sky`, `twilight`, `steel`, `lagoon`,
+`fern`, `duke`, `orchid` and `graphite`. Whatever colour you write,
+the desktop keeps a window's title readable on its bar: a frame in a
+very pale or a very dark colour comes out a little darker or lighter
+than you wrote it.
+
+The high contrast scheme is black and white with one yellow accent,
+for when low contrast is hard to read. It takes no window colour; your
+colour is kept for when you go back.
+
+The desktop's own words, the titles, the menus and the notifications,
+are set in Noto Sans. Programs choose their own fonts.
+
+A theme is a text file of sizes and colours, and you can make one.
+The built-in theme is there to read, with a line about every key:
+`/system/resources/themes/dukovo.toml`. A theme of your own holds only
+what it changes. This one, saved as
+`~/.config/windowd/themes/plum.toml`, adds a window colour and
+changes the desktop behind the windows of the light scheme:
+
+```
+[colours]
+plum = "#8E4585"
+
+[light]
+ground = "#E6DCE6"
+```
+
+```
+{
+  "look": { "name": "plum", "theme": "light", "colour": "plum" }
+}
+```
+
+Tell the desktop to read the files again (`pkill -USR1 desktop`) and
+every window is drawn the new way at once. A mistake in a theme is
+said by the file and the key, and that key stays as the built-in theme
+has it. windowd-theme(5) lists every key.
 
 ## Screens
 
@@ -314,7 +377,11 @@ its cross or the middle button closes it.
 
 If you chose a full title bar, for every window (*Settings*, below)
 or with *Full title bar for this app* in the terminal's window menu,
-the tabs lie in a row of the window's own beneath the bar.
+the tabs lie in a row of the window's own beneath the bar. In the bar
+the tabs go with the look you chose ([Looks](#looks)): pale with dark
+names on the light scheme's bar, black with white lines in high
+contrast. The tab in front is always the colour of the page it belongs
+to.
 
 If the window server is started again, the terminal keeps every tab
 and what runs in it, and its window comes back where it was (*If
@@ -350,7 +417,13 @@ other window, the desktop draws their frame itself, in amber on every
 side, with a shield in place of the icon and the word *Administrator*
 before the title. No program can draw that frame or any part of it: a
 window that paints an amber bar of its own has it inside an ordinary
-frame.
+frame. The list of windows (Alt+Tab) shows the shield and the word on
+such a window's row.
+
+The amber is the desktop's own and does not follow the window colour
+you chose ([Looks](#looks)). If you choose a window colour that is
+itself near amber, these frames are violet instead, so that the two
+can never be taken for one another.
 
 The desktop also keeps such a window apart. What you copy in it can be
 pasted only into another window that runs as root, and no program can

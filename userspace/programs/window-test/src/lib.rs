@@ -994,6 +994,16 @@ impl Client {
         self.sent()
     }
 
+    /// Has the program speak the title bar's protocol as one written
+    /// for its version `version` does, whatever the window server
+    /// offers: the title bar objects it asks for from here on are of
+    /// that version at most.
+    pub fn speak_title_bars_of(&mut self, version: u32) {
+        if let Some((_, has)) = &mut self.told.title_bars {
+            *has = (*has).min(version);
+        }
+    }
+
     /// Asks the window server for a part of the window's title bar. The
     /// window server says whose the bar then is ([`Client::bar`]), and
     /// with a shared bar the program draws the window the bar's rows

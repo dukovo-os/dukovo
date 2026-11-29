@@ -36,7 +36,14 @@
 //! of its bar, waits until that is told the tone of the look it chose,
 //! and takes it away again. The step's line is said once the first
 //! window is the one worked in again.
+//!
+//! `window-test looks alone` is what of this needs nobody at the
+//! pointer or at the screen, for a machine in the lab: a person signed
+//! in there has their own desktop take the same looks, by their own
+//! settings file and a theme of their own, and is told each look's
+//! tone. The files are left as they were found.
 
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use display_pattern::said::{BUILT_IN_THEME, FrameButton, LookSaid, SchemeSaid, THEME};
@@ -44,11 +51,15 @@ use window_frame::theme::{Scheme, Source};
 use window_frame::{Button, Colour, Theme};
 use window_test::{Client, Heard, Open, Outcome, ToneSaid};
 
-use crate::windows::{Desk, FIRST, settle_on};
+use crate::windows::{Desk, FIRST, SETTINGS, TURN, reload, settle_at};
 use crate::{PATIENCE, ensure};
 
-/// Where the system's themes are (windowd-theme(5)).
+/// Where the system's themes are (windowd-theme(5)), and where a
+/// person's own settings and themes are below their home folder
+/// (windowd.json(5)).
 const THEMES: &str = "/system/resources/themes";
+const OWN_SETTINGS: &str = ".config/windowd.json";
+const OWN_THEMES: &str = ".config/windowd/themes";
 
 /// The size of the window that asks for a part of its title bar, and
 /// the seed of its picture.
@@ -132,21 +143,30 @@ fn hears_tone(desk: &mut Desk, tone: ToneSaid) -> Outcome {
         ensure(Instant::now() < until, || {
             format!("a title bar's tone is {told:?}, not {tone:?}, {PATIENCE:?} after SIGUSR1")
         })?;
-        sharing.listen(crate::windows::TURN)?;
+        sharing.listen(TURN)?;
     }
     drop(sharing);
     desk.listen("the keyboard's coming back", |heard| *heard == Heard::Keyboard(true))?;
     desk.front().await_active(true)
 }
 
-/// Has the desktop take `look`, and waits until it has.
-fn dress(desk: &mut Desk, look: LookSaid) -> Outcome {
+/// Has the desktop take `look` by the settings file `settings`, and
+/// waits until it has.
+fn dress(desk: &mut Desk, look: LookSaid, settings: &Path) -> Outcome {
     let (theme, scheme) = theme_of(&look)?;
-    settle_on(&settings_of(&look))?;
+    settle_at(settings, &settings_of(&look))?;
     hears_tone(desk, tone_of(&theme, scheme))?;
     let ground = theme.ground;
     desk.look = Some((look, [ground.red, ground.green, ground.blue]));
     Ok(())
+}
+
+/// Writes the program's theme among the themes of `folder`, and gives
+/// its file.
+fn write_theme(folder: &Path) -> Outcome<PathBuf> {
+    let theme = folder.join(format!("{}.toml", THEME.0));
+    std::fs::write(&theme, THEME.1).map_err(|err| format!("{}: {err}", theme.display()))?;
+    Ok(theme)
 }
 
 /// Goes through the steps.
@@ -176,10 +196,9 @@ pub fn run() -> Outcome {
     // The pointer leaves the window, and the tip goes with it.
     desk.front().hot = None;
     desk.tip = None;
-    let theme = format!("{THEMES}/{}.toml", THEME.0);
-    std::fs::write(&theme, THEME.1).map_err(|err| format!("{theme}: {err}"))?;
+    write_theme(Path::new(THEMES))?;
     for (step, look) in looks() {
-        dress(&mut desk, look)?;
+        dress(&mut desk, look, Path::new(SETTINGS))?;
         desk.step(step)?;
         if step == "light" {
             // A tip in the light scheme has a shadow under it.
@@ -191,6 +210,35 @@ pub fn run() -> Outcome {
         }
     }
     desk.listen("the close button's asking", |heard| *heard == Heard::Close)
+}
+
+/// What needs nobody at the pointer or at the screen: the person's own
+/// desktop takes each look by the person's own files, and a window
+/// that asks for a part of its title bar is told each look's tone.
+pub fn alone() -> Outcome {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let home = PathBuf::from(home.ok_or("HOME is not set")?);
+    let (settings, themes) = (home.join(OWN_SETTINGS), home.join(OWN_THEMES));
+    let screens = Client::of_environment()?.screens();
+    ensure(!screens.is_empty(), || "the desktop has no screen".to_owned())?;
+    let mut desk = Desk::on(screens);
+    desk.open(0, FIRST)?;
+    // What the person's settings were is put back whatever happens:
+    // a test that fails leaves the account's desktop as it found it.
+    let were = std::fs::read(&settings).ok();
+    std::fs::create_dir_all(&themes).map_err(|err| format!("{}: {err}", themes.display()))?;
+    let went = write_theme(&themes).and_then(|theme| {
+        let went = looks().into_iter().try_for_each(|(_, look)| dress(&mut desk, look, &settings));
+        let _ = std::fs::remove_file(theme);
+        went
+    });
+    let back = match were {
+        Some(were) => std::fs::write(&settings, were),
+        None => std::fs::remove_file(&settings),
+    };
+    went?;
+    back.map_err(|err| format!("{}: {err}", settings.display()))?;
+    reload()
 }
 
 #[cfg(test)]

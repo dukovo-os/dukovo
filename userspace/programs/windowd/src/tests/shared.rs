@@ -427,6 +427,29 @@ fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_change
 }
 
 #[test]
+fn a_program_of_the_protocols_first_version_hears_of_the_bar_and_never_of_its_tone() {
+    let mut world = World::one_screen();
+    let old = world.program();
+    let said = world.ask(&old, |client| {
+        client.speak_title_bars_of(1);
+        client.open(Open { shares_bar: true, ..Open::default() }).unwrap();
+        client.region(REGION).unwrap();
+        (client.bar().unwrap(), client.tone().unwrap())
+    });
+    assert_eq!(said, (Some(SHARED_BAR), None));
+    world.show(&old, SHARED, 7);
+    // Another look changes the bar it shares, and it is told no tone.
+    let looks = Looks { scheme: window_frame::theme::Scheme::Light, ..Looks::default() };
+    let places = Places { themes: Vec::new(), fonts: "/no/fonts/here".into() };
+    let (dress, _) = world.desktop.dress().as_set(&looks, &places);
+    world.desktop.dress_in(dress);
+    world.settle();
+    world.told(&old);
+    let said = world.ask(&old, |client| (client.bar().unwrap(), client.tone().unwrap()));
+    assert_eq!(said, (Some(SHARED_BAR), None));
+}
+
+#[test]
 fn a_program_that_names_no_part_of_the_bar_yet_is_told_the_tone_all_the_same() {
     // As the boot test of the looks asks what the desktop's look is
     // (window-test looks): a second window that asks for a part of its

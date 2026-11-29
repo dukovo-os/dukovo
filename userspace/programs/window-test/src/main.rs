@@ -24,7 +24,8 @@
 //! program says what the screen shows after each. `looks` is the boot
 //! test of the desktop's looks ([`looks`]): the program has the desktop
 //! take one after another, and the host rests the pointer on the
-//! frame's buttons for their names. `screens` is the boot
+//! frame's buttons for their names; `looks alone` is what of it needs
+//! nobody at the pointer, for a machine in the lab. `screens` is the boot
 //! test of the desktop on two screens ([`screens`]). `cost` does the
 //! work `ob bench --desktop` measures ([`cost`]). `panes` shows three
 //! windows that stay, for a person who tries the desktop by hand
@@ -462,6 +463,7 @@ fn main() -> ExitCode {
         ["cost"] => cost::run(),
         ["windows"] => windows::run(),
         ["looks"] => looks::run(),
+        ["looks", "alone"] => looks::alone(),
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
         ["apps"] => apps::run(),
@@ -474,7 +476,7 @@ fn main() -> ExitCode {
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks | screens | panes | apps | session [alone] | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | screens | panes | apps | session [alone] | alone | cost"
                 .into())
         }
     };

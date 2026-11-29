@@ -110,7 +110,7 @@ fn source_of(looks: &Looks, folders: &[PathBuf], wrong: &mut Vec<String>) -> Sou
         let (source, refused) = built_in.laid_over(&text);
         wrong.extend(refused.into_iter().map(|refusal| match refusal.key.as_str() {
             "" => format!("{}: {}", path.display(), refusal.why),
-            key => format!("{}: `{key}` {}", path.display(), refusal.why),
+            key => format!("{}: `{key}` is refused: {}", path.display(), refusal.why),
         }));
         return source;
     }
@@ -233,7 +233,11 @@ mod tests {
         let (dress, wrong) = plain.as_set(&plum, &places);
         assert_eq!(dress.theme, Theme { bar: 40, ..Theme::basic() });
         let said = wrong.iter().find(|line| line.contains("sparkle")).unwrap();
-        assert!(said.starts_with(&dir.join("system/plum.toml").display().to_string()), "{said}");
+        let file = dir.join("system/plum.toml").display().to_string();
+        assert!(
+            said.starts_with(&format!("{file}: `sparkle` is refused: unknown field")),
+            "{said}"
+        );
         // The person's is found first, and the system's is not read.
         fs::write(dir.join("mine/plum.toml"), "bar = 44\n").unwrap();
         assert_eq!(plain.as_set(&plum, &places).0.theme.bar, 44);

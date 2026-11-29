@@ -231,6 +231,58 @@ covers in part, shows the bar and never what is behind the window: a
 program draws its tabs, and the bar around them is the window's own,
 of the window worked in or not. *terminal*(1) draws its tabs so.
 
+From version 2 of the protocol a program is also told the bar's tone
+(ADR 0876): the scheme of the desktop's look, dark, light or high
+contrast (*LOOKS*), and two colours, the bar's in the middle of its
+rows and the title's, of the window the person works in. windowd has
+seen to it that the second reads on the first. The tone comes before
+the first answer about the bar, and again whenever the person chooses
+another scheme, theme or window colour; a program draws its own words
+and edges in the bar by it, from its next configure on. A program of
+version 1 hears nothing of it and draws as for the dark scheme.
+
+# LOOKS
+
+What windowd draws itself, the frames, the menus and lists, the
+banners and the tips, it draws from a theme: a file of sizes, colours
+and fonts (*windowd-theme*(5), ADR 0870). The theme *dukovo* is built
+in. A person's settings name a theme, one of its three schemes, a
+window colour and an intensity (*windowd.json*(5), *LOOK*); a theme
+file of that name, the person's before the system's, is laid over the
+built-in one key by key.
+
+The schemes are dark, light and high contrast (ADR 0871). The window
+colour turns the colours of every ordinary frame by one rule, which
+keeps the design's highlights and shades in the new colour and the
+title readable on its bar (ADR 0872). The high contrast scheme takes no
+window colour. The frame of an elevated program's window never takes
+it, and has other colours of its own while the window colour is near
+its usual ones (ADR 0875); in the list of windows and in the list
+after a snap such a window has the shield in its icon's place and the
+word ADMINISTRATOR at its row's end.
+
+The words are set in the theme's fonts, the files under
+_/system/resources/fonts_: Noto Sans for the built-in theme, with any
+other installed font for a letter it lacks (ADR 0873). A title too
+wide for its bar ends in an ellipsis. Without the theme's family
+windowd writes in the consoles' letters and says so once.
+
+A button of a frame under the pointer changes its fill over 96
+milliseconds, or at once if the settings ask for reduced motion. A
+pointer that rests on Minimize or Close for half a second is shown
+the button's name in a tip under it; under Maximize the picker of
+layouts shows, with the button's name at its head (ADR 0874). A tip
+takes nothing: the keys and the pointer go where they went. It goes
+when the pointer leaves the button, with a press or a key, and when
+the window moves; after a key none comes until the pointer has left
+the button and come back.
+
+The look is read when windowd starts and again with the settings at
+SIGUSR1. Everything that shows is then drawn anew, and each program
+that draws in its title bar is told the bar's new tone (*TITLE BARS*).
+What is wrong in the settings or in a theme's file is said on the
+standard error and never keeps windowd from starting.
+
 # SCREENS AND FRAMES
 
 The desktop is on every screen that has a monitor, each in the mode the
@@ -442,7 +494,8 @@ Sent to *desktop*, which passes the first two on to its window server,
 or to the window server itself:
 
 *SIGUSR1*
-	windowd reads its settings again (*windowd.json*(5)).
+	windowd reads its settings again (*windowd.json*(5)), and the theme
+	they name (*LOOKS*).
 
 *SIGUSR2*
 	The window server ends so that another is started in its place
@@ -482,6 +535,13 @@ _/system/settings/windowd.json_, _~/.config/windowd.json_
 	The desktop's settings, the system's and the person's own
 	(*windowd.json*(5)).
 
+_~/.config/windowd/themes/_, _/system/resources/themes/_
+	The person's themes and the system's (*windowd-theme*(5)). The
+	built-in theme's file is among the system's, to read.
+
+_/system/resources/fonts/_
+	The fonts of the desktop's words.
+
 _~/.config/windowd-session.json_
 	Where the named windows were, and what a window server that is
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
@@ -493,6 +553,6 @@ _/system/resources/xkb_
 
 # SEE ALSO
 
-*desktop*(1), *windowd.json*(5), *bundle*(1), *elevate*(8),
+*desktop*(1), *windowd.json*(5), *windowd-theme*(5), *bundle*(1), *elevate*(8),
 *consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1),
 *radix-display*(2), *radix-input*(2)
