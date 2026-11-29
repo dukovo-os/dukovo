@@ -33,7 +33,7 @@ use core::sync::atomic::Ordering;
 
 use radix_mm::Kmalloc;
 use radix_sched::{
-    CpuLoad, DOMAIN_WEIGHT_DEFAULT, Entity, FairQueue, Level, NICE_0_WEIGHT, Placement,
+    CpuLoad, CpuSet, DOMAIN_WEIGHT_DEFAULT, Entity, FairQueue, Level, NICE_0_WEIGHT, Placement,
     RR_QUANTUM_NS, RtEntry, RtQueue, is_cache_hot, mul_div, mul_div_unsigned,
 };
 
@@ -367,6 +367,15 @@ impl Rq {
         (0..self.rt.len()).any(|i| Some(i) != rt && self.rt.key_of(i).is_some_and(usable))
             || (0..self.fair.len())
                 .any(|i| Some(i) != fair && self.fair.key_of(i).is_some_and(usable))
+    }
+
+    /// The CPUs that the threads waiting here may run on, taken together.
+    pub(super) fn waiters_may_use(&self) -> CpuSet {
+        let (rt, fair) = (self.rt.running(), self.fair.running());
+        let rt = (0..self.rt.len()).filter(|&i| Some(i) != rt).filter_map(|i| self.rt.key_of(i));
+        let fair =
+            (0..self.fair.len()).filter(|&i| Some(i) != fair).filter_map(|i| self.fair.key_of(i));
+        rt.chain(fair).fold(CpuSet::EMPTY, |cpus, thread| cpus.or(&thread.allowed()))
     }
 
     /// Calls `f` with every queued thread, whether it is running, and its

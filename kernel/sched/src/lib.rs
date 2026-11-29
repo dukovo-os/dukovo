@@ -21,6 +21,8 @@
 //!   [`haltpoll::Others`], which ends the poll once no other CPU has work;
 //! - [`TickPause`]: whether an idle CPU stops its tick as it halts, or
 //!   lets the armed one come first;
+//! - [`HandOn`]: whether a thread that wakes another keeps it on its own
+//!   CPU, because it waits once it has handed its work on;
 //! - [`account`]: user and system time from the timer's samples, and the
 //!   load averages.
 //!
@@ -43,6 +45,7 @@ pub mod account;
 pub mod cpuset;
 pub mod fair;
 pub mod haltpoll;
+pub mod handon;
 pub mod idle;
 pub mod resched;
 pub mod rt;
@@ -59,6 +62,7 @@ pub use fair::{
     BASE_SLICE_NS, Entity, FairQueue, Placement, mul_div, mul_div_unsigned, virtual_ns,
 };
 pub use haltpoll::HaltPoll;
+pub use handon::HandOn;
 pub use resched::Resched;
 pub use rt::{RR_QUANTUM_NS, RtEntry, RtQueue};
 pub use tickless::TickPause;

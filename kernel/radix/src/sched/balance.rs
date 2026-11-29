@@ -218,6 +218,50 @@ pub(super) fn offer(cpu: usize) {
     }
 }
 
+/// From the timer interrupt on CPU `cpu`, with interrupts off: gives a
+/// thread that waits here to an idle CPU it may use, the one a wake-up
+/// here would choose now, and has that CPU run it. For a thread whose
+/// waker kept it here and then went on (`super::grace_over`): it has not
+/// run since it woke, so nothing asks whether its caches are warm.
+/// Returns whether a thread went.
+pub(super) fn send_on(cpu: usize, now: u64) -> bool {
+    let Some(topology) = TOPOLOGY.get() else { return false };
+    let online = online();
+    let usable = {
+        let guard = CPUS.get(cpu).rq.lock();
+        let Some(rq) = guard.as_ref() else { return false };
+        rq.waiters_may_use().and(&online)
+    };
+    if usable.is_empty() {
+        return false;
+    }
+    let to = topology.select_cpu(cpu, &usable, &LiveLoads);
+    if to == cpu || !usable.contains(to) {
+        return false;
+    }
+    // Both queues, in CPU order.
+    let (first, second) = (cpu.min(to), cpu.max(to));
+    let mut low = CPUS.get(first).rq.lock();
+    let mut high = CPUS.get(second).rq.lock_nested(1);
+    let (Some(low_rq), Some(high_rq)) = (low.as_mut(), high.as_mut()) else { return false };
+    let (here, there) = if first == cpu { (low_rq, high_rq) } else { (high_rq, low_rq) };
+    // Idle still, now that nothing can queue a thread there: behind
+    // another it would be no better off.
+    if there.load().running != 0 {
+        return false;
+    }
+    let Some((thread, class)) = here.take_for(to, now, Level::Machine, true) else {
+        return false;
+    };
+    adopt(there, to, thread, class);
+    CPUS.get(to).publish(there);
+    CPUS.get(cpu).publish(here);
+    drop(high);
+    drop(low);
+    super::kick(to);
+    true
+}
+
 /// How many CPUs have a thread waiting for them, as they last published
 /// their loads ([`waiting_changed`]). A CPU pulls only from one that has
 /// (`Topology::find_busiest`), so an idle CPU reads the others' loads

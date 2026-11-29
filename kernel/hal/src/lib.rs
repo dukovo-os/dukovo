@@ -462,6 +462,16 @@ pub trait Timer {
     /// replaces it; `u64::MAX` cancels it. Call with interrupts masked.
     fn set_deadline(deadline_ns: u64);
 
+    /// As [`Timer::set_deadline`], for a deadline that takes the place
+    /// of an earlier one which no longer holds: a timer armed for the
+    /// earlier time is written again, so that it does not interrupt, or
+    /// bring the CPU out of a halt, for nothing. The default leaves the
+    /// timer armed, for one whose write costs more than an interrupt
+    /// that finds nothing due. Call with interrupts masked.
+    fn put_off_deadline(deadline_ns: u64) {
+        Self::set_deadline(deadline_ns);
+    }
+
     /// When this CPU's timer next interrupts, on the [`Timer::now_ns`]
     /// clock: the earlier of its next tick and its deadline, or
     /// `u64::MAX` when it is not armed. With interrupts masked.
