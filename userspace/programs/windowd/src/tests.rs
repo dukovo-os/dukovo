@@ -12,6 +12,7 @@ mod direct;
 mod feedback;
 mod full;
 mod held;
+mod inputd;
 mod kept;
 mod laid;
 mod managed;

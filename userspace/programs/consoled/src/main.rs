@@ -88,9 +88,13 @@ use screen::Screen;
 use session::{Console, Shell};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
-use sysapi::{fd, kernel, process, users};
+use sysapi::{Pid, fd, kernel, process, users};
 
 const USAGE: &str = "usage: consoled [--consoles N] [--shell PATH]";
+
+/// Where the consoles' masters begin in the list the loop waits on,
+/// after what it waits on whatever the consoles are.
+const CONSOLES_FROM: usize = 12;
 
 /// The consoles there are, at most: Alt+F1 to Alt+F12.
 const CONSOLES_MAX: usize = 12;
@@ -881,7 +885,9 @@ impl Consoled {
             // The wake pipe, the keyboard, notifyd, authd's prompts,
             // readerd, the braille display's socket and its connection,
             // the display layer's events, the socket the screens are
-            // asked for on, then each console's master.
+            // asked for on, the borrower's connection, the socket a
+            // borrower asks on to stand again and the one that asked,
+            // then each console's master.
             let now = Instant::now();
             let next = self
                 .consoles
@@ -909,6 +915,8 @@ impl Consoled {
                 fds.push(PollFd::new(self.screen.fd(), libc::POLLIN));
                 fds.push(PollFd::optional(self.lender.fd(), libc::POLLIN));
                 fds.push(PollFd::optional(self.lender.borrower_fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.stands_fd(), libc::POLLIN));
+                fds.push(PollFd::optional(self.lender.asking_fd(), libc::POLLIN));
                 for (i, console) in self.consoles.iter().enumerate() {
                     let held = i == self.active && self.keyboard.scroll;
                     let fd = console.master_fd().filter(|_| !held);
@@ -998,6 +1006,18 @@ impl Consoled {
                 let session = self.consoles[self.active].session();
                 self.lender.accept(&mut self.screen, self.active, session);
             }
+            // The one that asked before is heard before the next takes
+            // its place.
+            if revents[10] != 0 || revents[11] != 0 {
+                let sessions: Vec<Option<Pid>> =
+                    self.consoles.iter().map(Console::session).collect();
+                if revents[11] != 0 {
+                    self.lender.stand(&mut self.screen, self.active, &sessions);
+                }
+                if revents[10] != 0 {
+                    self.lender.accept_standing(&sessions);
+                }
+            }
             self.secure_key();
             // After the events, one of which may start the wait for
             // another borrower.
@@ -1005,7 +1025,7 @@ impl Consoled {
                 self.fit_consoles();
             }
             for (i, console) in self.consoles.iter_mut().enumerate() {
-                if revents[10 + i] != 0 {
+                if revents[CONSOLES_FROM + i] != 0 {
                     console.read();
                 }
             }
@@ -1149,7 +1169,7 @@ fn main() -> ExitCode {
         access,
         slow,
         braille: Braille::listen(braille::SOCKET),
-        lender: Lender::listen(lend::SOCKET),
+        lender: Lender::listen(lend::SOCKET, lend::STANDS),
         keys_away: false,
         cleared: false,
         stays: false,

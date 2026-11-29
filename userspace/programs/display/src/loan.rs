@@ -22,11 +22,25 @@
 //! waits, and the person presses the secure key to answer it at
 //! consoled's own prompt.
 //!
+//! A borrower whose connection is gone, as when consoled was started
+//! again under it, asks to stand in its console again (ADR 0849). It
+//! connects to [`STANDS`] and writes a [`Stands`] with a descriptor that
+//! names its holder. consoled answers with the same line and keeps the
+//! connection as the one above, or with [`Answer::Busy`] if another
+//! program stands in a console, or [`Answer::Refused`] for a program it
+//! would not lend the screens to in that console. Nothing is lent by
+//! the answer: the borrower has the screens still, or is lent them when
+//! the person next chooses its console.
+//!
 //! Every line ends with a newline and is no longer than [`LINE_MAX`].
 //! Each end puts the other's lines together with [`said`].
 
 /// Where consoled listens for a program that asks for the screens.
 pub const SOCKET: &str = "/system/live/consoled/display";
+
+/// Where consoled listens for a borrower that asks to stand in its
+/// console again.
+pub const STANDS: &str = "/system/live/consoled/stands";
 
 /// The bytes of the longest line, with its newline.
 pub const LINE_MAX: usize = 32;
@@ -100,6 +114,26 @@ impl Ask {
     pub fn parse(line: &str) -> Option<Ask> {
         let line = line.strip_suffix('\n').unwrap_or(line);
         line.strip_prefix("console ").and_then(console).map(Ask::Console)
+    }
+}
+
+/// What a borrower whose connection is gone writes on [`STANDS`], with
+/// a descriptor that names its holder: that it stands in the console of
+/// this number. And what consoled answers a borrower that then does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands(pub u32);
+
+impl Stands {
+    /// The line that says it.
+    pub fn line(self) -> String {
+        format!("stands {}\n", self.0)
+    }
+
+    /// What `line` says, with or without its newline, if it is such a
+    /// line.
+    pub fn parse(line: &str) -> Option<Stands> {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_prefix("stands ").and_then(console).map(Stands)
     }
 }
 
@@ -185,6 +219,17 @@ mod tests {
             assert!(line.len() <= LINE_MAX);
             assert_eq!(Ask::parse(&line), Some(Ask::Console(console)));
         }
+        for console in 1..=CONSOLES_MAX {
+            let line = Stands(console).line();
+            assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
+            assert_eq!(Stands::parse(&line), Some(Stands(console)));
+            assert_eq!(Stands::parse(line.trim_end()), Some(Stands(console)));
+            // It is no line of the loan's own connection.
+            assert_eq!(
+                (Ask::parse(&line), Told::parse(&line), Answer::parse(&line)),
+                (None, None, None)
+            );
+        }
         let asked = [Some(Asked::Password), Some(Asked::Question), None];
         for told in asked.map(Told::Prompt) {
             let line = told.line();
@@ -207,6 +252,9 @@ mod tests {
         }
         for line in ["prompt", "prompt 1", "prompt none ", "prompt  none", "Prompt password"] {
             assert_eq!(Told::parse(line), None, "{line:?}");
+        }
+        for line in ["stands", "stands 0", "stands 13", "stands 02", "stands 2 3", "lent 2"] {
+            assert_eq!(Stands::parse(line), None, "{line:?}");
         }
     }
 

@@ -8,6 +8,9 @@
 //! consoled, inputd, notifyd, each device, each program and the next
 //! frame's time. Nothing it does between two waits waits itself.
 //!
+//! It goes on without consoled, inputd and notifyd, and asks each
+//! again when it is away (ADRs 0845 and 0849).
+//!
 //! It ends when the person ends the desktop, with Ctrl+Alt+Backspace or
 //! a signal, or when it is asked to be started again, with SIGUSR2:
 //! `desktop`, which started it, then starts another in its place
@@ -15,7 +18,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +33,7 @@ use sysapi::{process, time};
 use crate::borrowed::Borrowed;
 use crate::clients::{App, Who};
 use crate::desktop::Desktop;
-use crate::devices::Devices;
+use crate::devices::{self, Devices};
 use crate::keys::Chord;
 use crate::link::Card;
 use crate::notices::Notices;
@@ -90,8 +93,6 @@ pub struct Session {
     pub listening: Listening,
     /// The read end of the pipe the signals wake the wait through.
     pub woken: File,
-    /// Whether inputd is still there to say which devices come and go.
-    pub inputd_there: bool,
     /// The person's settings file, if their home folder is known.
     pub personal: Option<PathBuf>,
     /// The connection to notifyd.
@@ -125,7 +126,14 @@ impl Session {
                 continue;
             }
             self.notices.tick(now);
-            let due = [self.desktop.due(now), self.notices.due()].into_iter().flatten().min();
+            self.ask_again(now);
+            let due = [
+                self.desktop.due(now),
+                self.notices.due(),
+                self.borrowed.due(),
+                self.devices.due(),
+            ];
+            let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
             let woke = self.wait(until).map_err(|err| format!("poll: {err}"))?;
             if let Some(ended) = self.hear(woke)? {
@@ -160,6 +168,16 @@ impl Session {
         }
     }
 
+    /// Asks consoled and inputd again, whichever is away and due to be
+    /// asked at `now_ns`: consoled to let the desktop stand in its
+    /// console again, inputd for the keyboards and pointers.
+    fn ask_again(&mut self, now_ns: u64) {
+        let Session { desktop, borrowed, devices, .. } = self;
+        let holder = || -> io::Result<OwnedFd> { devices::named(desktop.holder().file().as_fd()) };
+        borrowed.stand_again(now_ns, holder);
+        devices.ask_again(now_ns, holder);
+    }
+
     /// Gives the screens back so that `console` shows.
     fn leave_for(&mut self, console: u32) -> Result<(), String> {
         let leaves = self.borrowed.leaves_for(console);
@@ -173,12 +191,11 @@ impl Session {
     /// Waits until something windowd waits on speaks, or `until` passes.
     fn wait(&self, until: Option<Duration>) -> io::Result<Woke> {
         let heard = libc::POLLIN;
-        let inputd = self.inputd_there.then(|| self.devices.inputd());
         let mut fds = vec![
             PollFd::new(self.woken.as_fd(), heard),
             PollFd::new(self.desktop.holder().file().as_fd(), heard),
             PollFd::optional(self.borrowed.consoled(), heard),
-            PollFd::optional(inputd, heard),
+            PollFd::optional(self.devices.inputd(), heard),
             PollFd::new(self.listening.listener.as_fd(), heard),
             PollFd::optional(self.notices.waited_on(), heard),
         ];
@@ -234,17 +251,12 @@ impl Session {
         }
         if woke.consoled {
             let now = time::monotonic_ns();
-            for Told::Prompt(asked) in self.borrowed.hear() {
+            for Told::Prompt(asked) in self.borrowed.hear(now) {
                 self.desktop.asks(now, asked);
             }
         }
-        if woke.inputd
-            && let Err(error) = self.devices.inputd_wrote()
-        {
-            // The devices it handed out are heard on. Those that come
-            // from here on are not (docs/deferred.md).
-            eprintln!("desktop: inputd: {error}");
-            self.inputd_there = false;
+        if woke.inputd {
+            self.devices.inputd_wrote(time::monotonic_ns(), &mut self.desktop);
         }
         if woke.program_came {
             self.take_in();

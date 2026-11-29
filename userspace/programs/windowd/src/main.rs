@@ -36,6 +36,7 @@ mod panel;
 mod picker;
 mod places;
 mod pointer;
+mod retry;
 mod scene;
 mod screens;
 mod session;
@@ -180,7 +181,6 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
         borrowed,
         listening,
         woken,
-        inputd_there: true,
         personal: settings::personal(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
     };

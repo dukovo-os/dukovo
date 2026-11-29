@@ -68,17 +68,37 @@
 //! answer: the person presses the secure key, and consoled, in front,
 //! asks on the console's bottom line as on any console.
 //!
+//! A borrower whose connection is gone, though it and consoled are
+//! there, asks to stand in its console again (ADR 0849): consoled was
+//! started again under it, or stopped hearing it. It connects to
+//! [`STANDS`] and writes one line, with a descriptor that names its
+//! holder:
+//!
+//! ```text
+//! stands 2
+//! ```
+//!
+//! consoled answers with the same line if the program is one it would
+//! lend the screens to in that console, root's or one of the session
+//! whose terminal the console is, and no other program stands in a
+//! console; with `busy` if one does; with `refused` otherwise. The
+//! connection is then the borrower's as above. Nothing is lent by the
+//! answer, unless the person is at that console and consoled has the
+//! screens: the borrower has them then, as when its console is chosen.
+//! One program asks at a time, and one that connects and says nothing
+//! is let go when the next does.
+//!
 //! While the screens are lent, and through those five seconds, what is
 //! typed on the keyboard is not typed into a console.
 
-use std::fs::Permissions;
+use std::fs::{File, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
-pub use display::loan::SOCKET;
-use display::loan::{self, Answer, Ask, Asked, LINE_MAX, Told};
+use display::loan::{self, Answer, Ask, Asked, LINE_MAX, Stands, Told};
+pub use display::loan::{SOCKET, STANDS};
 use sysapi::{Pid, kernel, net};
 
 use crate::braille;
@@ -113,35 +133,65 @@ pub struct Heard {
     pub left: bool,
 }
 
-/// The socket programs ask for the screens on, and the borrower that
-/// stands in a console.
+/// A program that connected to ask to stand in a console again, and has
+/// not said in which.
+#[derive(Debug)]
+struct Asking {
+    stream: UnixStream,
+    asker: Asker,
+}
+
+/// The socket programs ask for the screens on, the one a borrower asks
+/// on to stand in its console again, and the borrower that stands in a
+/// console.
 #[derive(Debug, Default)]
 pub struct Lender {
     listener: Option<UnixListener>,
+    stands: Option<UnixListener>,
+    /// The program that last connected to `stands`, until it has said
+    /// where it stands.
+    asking: Option<Asking>,
     loan: Option<Loan>,
 }
 
+/// Listens on `path`, which any program may open.
+fn listening(path: &str) -> io::Result<UnixListener> {
+    let listener = braille::listener(path)?;
+    std::fs::set_permissions(path, Permissions::from_mode(0o666))?;
+    Ok(listener)
+}
+
 impl Lender {
-    /// Listens on `path`, which any program may open: who may have the
-    /// screens is decided when one asks. If it cannot listen, it says
-    /// why, and the screens stay the consoles'.
-    pub fn listen(path: &str) -> Lender {
-        let listening = braille::listener(path).and_then(|listener| {
-            std::fs::set_permissions(path, Permissions::from_mode(0o666))?;
-            Ok(listener)
+    /// Listens on `path` for the programs that ask for the screens, and
+    /// on `stands` for a borrower that asks to stand in its console
+    /// again. Any program may open either: who may have the screens is
+    /// decided when one asks. If it cannot listen on one, it says why:
+    /// the screens stay the consoles', or no borrower stands again.
+    pub fn listen(path: &str, stands: &str) -> Lender {
+        let listener = listening(path).map_err(|err| {
+            eprintln!("consoled: the screens cannot be lent: {path}: {err}");
         });
-        match listening {
-            Ok(listener) => Lender { listener: Some(listener), loan: None },
-            Err(err) => {
-                eprintln!("consoled: the screens cannot be lent: {path}: {err}");
-                Lender::default()
-            }
-        }
+        let stands = listening(stands).map_err(|err| {
+            eprintln!("consoled: no program can stand in a console again: {stands}: {err}");
+        });
+        Lender { listener: listener.ok(), stands: stands.ok(), asking: None, loan: None }
     }
 
     /// The listening socket, if there is one, to wait on.
     pub fn fd(&self) -> Option<BorrowedFd<'_>> {
         self.listener.as_ref().map(AsFd::as_fd)
+    }
+
+    /// The socket a borrower asks on to stand in its console again, if
+    /// there is one, to wait on.
+    pub fn stands_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.stands.as_ref().map(AsFd::as_fd)
+    }
+
+    /// The connection of the program that asked to stand in a console
+    /// and has not said in which, if there is one, to wait on.
+    pub fn asking_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.asking.as_ref().map(|asking| asking.stream.as_fd())
     }
 
     /// The connection of the borrower that stands in a console, if one
@@ -275,6 +325,92 @@ impl Lender {
         }
     }
 
+    /// Takes in the program that connected to ask to stand in a console
+    /// again, if it is one consoled lends the screens to in any:
+    /// root's, or one of a session whose terminal is a console.
+    /// `sessions` has each console's session, by the console's index.
+    /// It is heard when it says in which ([`Lender::stand`]), and the
+    /// one before it that has said nothing is let go.
+    pub fn accept_standing(&mut self, sessions: &[Option<Pid>]) {
+        let Some(listener) = &self.stands else { return };
+        let client = match listener.accept() {
+            Ok((client, _)) => client,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return,
+            Err(err) => {
+                eprintln!(
+                    "consoled: a program that asked to stand in a console could not connect: {err}"
+                );
+                return;
+            }
+        };
+        let asker = asker(&client).filter(|asker| {
+            let own = session_of(asker.process);
+            sessions.iter().any(|&session| may_borrow(Some(*asker), session, |_| own))
+        });
+        match asker {
+            Some(asker) if client.set_nonblocking(true).is_ok() => {
+                self.asking = Some(Asking { stream: client, asker });
+            }
+            _ => drop(send(&client, Answer::Refused, None)),
+        }
+    }
+
+    /// Hears the program that asked to stand in a console say in
+    /// which, and answers it. If it may, it stands there from now on;
+    /// and has `screen` at once if that console, the one of index
+    /// `shown`, is the one that shows and consoled has the screens to
+    /// lend. `sessions` is as for [`Lender::accept_standing`].
+    pub fn stand(&mut self, screen: &mut Screen, shown: usize, sessions: &[Option<Pid>]) {
+        let Some(asking) = self.asking.take() else { return };
+        let mut line = [0u8; LINE_MAX];
+        let mut passed = Vec::new();
+        let read = match net::receive_with_fds(&asking.stream, &mut line, &mut passed, 1) {
+            // Woken for nothing: it is heard when it has written.
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                self.asking = Some(asking);
+                return;
+            }
+            // It left.
+            Ok(0) | Err(_) => return,
+            Ok(read) => read,
+        };
+        // A borrower that ended a moment ago is no reason to refuse the
+        // one that asks now.
+        self.hear();
+        let stands = standing(
+            asking.asker,
+            &line[..read],
+            passed.pop(),
+            self.loan.is_some(),
+            sessions,
+            session_of,
+        );
+        let (console, holder) = match stands {
+            Ok(stands) => stands,
+            Err(answer) => {
+                let _ = send(&asking.stream, answer, None);
+                return;
+            }
+        };
+        let said = Stands(console as u32 + 1).line();
+        // A few bytes, which a socket nobody has written to takes whole
+        // or not at all. One that left stands nowhere.
+        if !matches!((&asking.stream).write(said.as_bytes()), Ok(wrote) if wrote == said.len()) {
+            return;
+        }
+        eprintln!("consoled: the program that has the screens stands in tty{} again", console + 1);
+        self.loan = Some(Loan {
+            stream: asking.stream,
+            holder: Device::handed(File::from(holder)),
+            console,
+            line: vec![],
+            prompt: None,
+        });
+        if console == shown {
+            self.lend_again(screen);
+        }
+    }
+
     /// Lends `screen` again to the borrower that stands in a console:
     /// the person chose its console. Returns whether it has the screens;
     /// if not, the console itself shows.
@@ -318,6 +454,32 @@ fn may_borrow(
     let Some(asker) = asker else { return false };
     asker.user == 0
         || session.is_some_and(|session| session > 0 && session_of(asker.process) == Some(session))
+}
+
+/// Whether `asker` stands in a console again, which wrote `line` on
+/// [`STANDS`] with the descriptor `holder`, if it passed one: the index
+/// of the console and the descriptor, or what it is answered instead.
+/// `taken` says a program stands in a console already, `sessions` has
+/// each console's session by the console's index, and `session_of`
+/// gives a process's.
+fn standing(
+    asker: Asker,
+    line: &[u8],
+    holder: Option<OwnedFd>,
+    taken: bool,
+    sessions: &[Option<Pid>],
+    session_of: impl FnOnce(u64) -> Option<Pid>,
+) -> Result<(usize, OwnedFd), Answer> {
+    let said = str::from_utf8(line).ok().and_then(Stands::parse);
+    let (Some(Stands(number)), Some(holder)) = (said, holder) else {
+        return Err(Answer::Refused);
+    };
+    let console = number as usize - 1;
+    let session = sessions.get(console).copied().ok_or(Answer::Refused)?;
+    if !may_borrow(Some(asker), session, session_of) {
+        return Err(Answer::Refused);
+    }
+    if taken { Err(Answer::Busy) } else { Ok((console, holder)) }
 }
 
 /// Sends `answer` on `client`, with the descriptor `passed` if there is
@@ -411,12 +573,12 @@ mod tests {
         theirs.set_nonblocking(true).unwrap();
         let loan = Loan {
             stream: ours,
-            holder: Device::standing_in(tempfile()),
+            holder: Device::handed(tempfile()),
             console,
             line: vec![],
             prompt: None,
         };
-        (Lender { listener: None, loan: Some(loan) }, theirs)
+        (Lender { loan: Some(loan), ..Lender::default() }, theirs)
     }
 
     /// What the borrower's end has to read.
@@ -468,6 +630,38 @@ mod tests {
         assert!(lender.hear().left);
         lender.tell(|_| panic!("nobody stands in a console"));
         Lender::default().tell(|_| panic!("nobody stands in a console"));
+    }
+
+    #[test]
+    fn a_program_stands_in_a_console_again_if_it_would_be_lent_the_screens_there() {
+        let root = Asker { user: 0, process: 40 };
+        let person = Asker { user: 1000, process: 77 };
+        // Nobody is signed in at the first console; session 12 is on
+        // the second, which process 77 is of.
+        let sessions = [None, Some(12)];
+        let of_twelve = |process| (process == 77).then_some(12);
+        let holder = || Some(OwnedFd::from(tempfile()));
+        let stands = |asker, line: &[u8], holder, taken| {
+            standing(asker, line, holder, taken, &sessions, of_twelve).map(|(console, _)| console)
+        };
+        assert_eq!(stands(person, b"stands 2\n", holder(), false), Ok(1));
+        assert_eq!(stands(root, b"stands 1\n", holder(), false), Ok(0));
+        assert_eq!(stands(root, b"stands 2", holder(), false), Ok(1));
+        // Another program stands in a console.
+        assert_eq!(stands(person, b"stands 2\n", holder(), true), Err(Answer::Busy));
+        // Not its console, no such console, no holder, and no such line:
+        // refused, whether or not another program stands.
+        for taken in [false, true] {
+            assert_eq!(stands(person, b"stands 1\n", holder(), taken), Err(Answer::Refused));
+            assert_eq!(stands(root, b"stands 3\n", holder(), taken), Err(Answer::Refused));
+            assert_eq!(stands(root, b"stands 2\n", None, taken), Err(Answer::Refused));
+            assert_eq!(stands(root, b"console 2\n", holder(), taken), Err(Answer::Refused));
+            assert_eq!(
+                stands(root, b"stands 2\nstands 1\n", holder(), taken),
+                Err(Answer::Refused)
+            );
+            assert_eq!(stands(root, &[0xff, b'\n'], holder(), taken), Err(Answer::Refused));
+        }
     }
 
     #[test]
