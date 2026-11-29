@@ -389,7 +389,9 @@ static void notices(void) {
 	CHECK(strstr(output, "  notify-send (backup): Backup done\n    All 3 disks\n    are copied.\n"));
 	CHECK(strstr(output, "  notify-send [critical]: Disk full\n"));
 	run_program((const char *const[]){NOTIFICATIONS, "-n", "1", "--json", NULL}, "", 0);
-	CHECK(strstr(output, "\"name\":\"notify-send\",\"urgency\":\"critical\",\"title\":\"Disk full\""));
+	// Whose it is comes after its sender's name: root's, as this test is.
+	CHECK(strstr(output,
+			"\"name\":\"notify-send\",\"user\":0,\"urgency\":\"critical\",\"title\":\"Disk full\""));
 	CHECK(strstr(output, "\"seconds\":0}") && !strstr(output, "Backup"));
 	STATUS(1, NOTIFY_SEND);
 	STATUS(1, NOTIFY_SEND, "-u", "loud", "x");
@@ -403,8 +405,8 @@ static void notices(void) {
 			sizeof answer);
 	CHECK(strstr(answer, "{\"id\":3}"));
 	char sender[96];
-	snprintf(sender, sizeof sender, "\"process\":%d,\"name\":\"logtest\",\"app\":\"authd\"",
-			(int)getpid());
+	snprintf(sender, sizeof sender,
+			"\"process\":%d,\"name\":\"logtest\",\"user\":0,\"app\":\"authd\"", (int)getpid());
 	CONTAINS(sender, NOTIFICATIONS, "-n", "1", "--json");
 	CONTAINS("  logtest (authd): from logtest\n", NOTIFICATIONS);
 	// At most 10 in 10 seconds from one process.
