@@ -22,6 +22,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"windowd", "the desktop-window boot test's: the window server, which borrows the screens consoled has and the devices inputd hands out"},
 		{"desktop", "the desktop-window boot test's: windowd by the name a person starts a desktop with"},
 		{"desktop-reader", "the desktop-reader boot test's: the desktop's screen reader, which the window server starts with its connection"},
+		{"screen-check", "the hardware-screens boot test's: the pictures of hardware check screens, which the check shows in a desktop and a person answers"},
 		{"volumed", "the volumes boot test's service: it mounts a stick plugged in after boot"},
 		{"eject", "the volumes boot test's: it unmounts the stick volumed mounted"},
 		{"remount", "the volumes boot test's: it mounts the stick volumed mounted again"},
