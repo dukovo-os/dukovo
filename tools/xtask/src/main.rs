@@ -43,6 +43,7 @@ mod licenses;
 mod lint;
 mod manuals;
 mod memtest;
+mod npm;
 mod patched;
 mod pin;
 mod ports;

@@ -204,11 +204,17 @@ impl Package {
     }
 
     /// Its package URL, by which advisories name it (ADR 0389): a crate's
-    /// from crates.io, and none for other components.
+    /// from crates.io, an npm package's from npm's registry (a scope's `@`
+    /// written `%40`), and none for other components.
     fn purl(&self) -> Option<String> {
-        self.download
-            .starts_with(CRATES_DOWNLOAD)
-            .then(|| format!("pkg:cargo/{}@{}", self.name, self.version.replace('+', "%2B")))
+        let version = self.version.replace('+', "%2B");
+        if self.download.starts_with(CRATES_DOWNLOAD) {
+            Some(format!("pkg:cargo/{}@{version}", self.name))
+        } else if self.download.starts_with(crate::npm::REGISTRY) {
+            Some(format!("pkg:npm/{}@{version}", self.name.replacen('@', "%40", 1)))
+        } else {
+            None
+        }
     }
 }
 
@@ -1409,7 +1415,73 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             packages.push(package);
         }
     }
-    go_packages(ctx, ports, port, packages)
+    go_packages(ctx, ports, port, packages)?;
+    npm_packages(ctx, port, packages)
+}
+
+/// A port whose build runs npm, which lists the packages its output holds
+/// in `npm-packages.json`: each of them, with the license its
+/// `package.json` gives or the recipe's `[npm-licenses]` states, and the
+/// license and notice files at the top of its tarball; each added to
+/// `packages` unless it is there already (ADR 0904).
+fn npm_packages(ctx: &Ctx, port: &Port, packages: &mut Vec<Package>) -> Result<()> {
+    let recipe = &port.recipe;
+    let Some(npm) = &recipe.npm else {
+        if let Some(name) = recipe.npm_licenses.keys().next() {
+            crate::bail!("port {}: [npm-licenses] names {name}, and it has no [npm]", recipe.name);
+        }
+        return Ok(());
+    };
+    let locked = crate::npm::read_lock(&port.dir.join(&npm.lock))?;
+    let info = ports::info_dir(ctx, &recipe.name);
+    let Some(shipped) = crate::npm::shipped(&info, npm, &locked, &recipe.name)? else {
+        return Ok(());
+    };
+    let mut unread = Vec::new();
+    for package in &shipped {
+        let tarball = crate::npm::sources(ctx).join(package.file_name());
+        let (license, notices) = crate::npm::license_and_notices(ctx, &tarball, NOTICE_PREFIXES)?;
+        let Some(license) = recipe.npm_licenses.get(&package.name).cloned().or(license) else {
+            unread.push(format!("{} {}", package.name, package.version));
+            continue;
+        };
+        if packages.iter().any(|p| p.name == package.name && p.version == package.version) {
+            continue;
+        }
+        packages.push(Package {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            license,
+            area: Area::Port,
+            download: package.resolved.clone(),
+            sha256: Some(process::sha256(ctx, &tarball)?),
+            notices,
+            comment: format!(
+                "An npm package, built into {} {} by ports/{} of Dukovo.",
+                recipe.name, recipe.version, recipe.name
+            ),
+        });
+    }
+    if !unread.is_empty() {
+        return Err(Error::new(format!(
+            "port {}: the license of an npm package its output holds is not known:\n  {}",
+            recipe.name,
+            unread.join("\n  ")
+        ))
+        .hint(
+            "a recipe gives the license of a package whose package.json names none under \
+             [npm-licenses], with a comment saying where it is stated",
+        ));
+    }
+    if let Some(name) =
+        recipe.npm_licenses.keys().find(|name| !shipped.iter().any(|p| &p.name == *name))
+    {
+        crate::bail!(
+            "port {}: [npm-licenses] gives a license for {name}, which its output does not hold",
+            recipe.name
+        );
+    }
+    Ok(())
 }
 
 /// A port in Go, which lists the modules its programs link in
@@ -2586,6 +2658,101 @@ mod tests {
             .iter()
             .map(|n| n.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// A port whose build ran npm, `web`, whose lock has two packages,
+    /// both fetched: `a`, MIT, with its license file, and `@s/b`, whose
+    /// package.json names no license. Its build listed both as shipped.
+    fn npm_bundle(root: &Path) -> (Ctx, Ports) {
+        let ctx = context(root);
+        let fetched = crate::npm::sources(&ctx);
+        std::fs::create_dir_all(&fetched).unwrap();
+        let tarball = |file: &str, manifest: &str, license: Option<&str>| {
+            let dir = root.join("pack").join(file);
+            std::fs::create_dir_all(dir.join("package/lib")).unwrap();
+            std::fs::write(dir.join("package/package.json"), manifest).unwrap();
+            std::fs::write(dir.join("package/lib/index.js"), "export {}\n").unwrap();
+            if let Some(text) = license {
+                std::fs::write(dir.join("package/LICENSE"), text).unwrap();
+            }
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(fetched.join(file))
+                .arg("-C")
+                .arg(&dir)
+                .arg("package")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        tarball(
+            "a-1.0.0.tgz",
+            r#"{"name": "a", "version": "1.0.0", "license": "MIT"}"#,
+            Some(&text_of("MIT")),
+        );
+        tarball("@s+b-2.0.0.tgz", r#"{"name": "@s/b", "version": "2.0.0"}"#, None);
+        let web = recipe(
+            "web",
+            "3.0",
+            "MIT",
+            "[npm]\nlock = \"package-lock.json\"\n\
+             [npm-licenses]\n\"@s/b\" = \"ISC\"\n",
+        );
+        let dir = root.join("ports/web");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package-lock.json"),
+            r#"{"lockfileVersion": 3, "packages": {
+                "": {"name": "web"},
+                "node_modules/a": {"version": "1.0.0",
+                    "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+                    "integrity": "sha512-AAAA"},
+                "node_modules/a/node_modules/@s/b": {"version": "2.0.0",
+                    "resolved": "https://registry.npmjs.org/@s/b/-/b-2.0.0.tgz",
+                    "integrity": "sha512-BBBB"}
+            }}"#,
+        )
+        .unwrap();
+        let info = ports::info_dir(&ctx, "web");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(
+            info.join(crate::npm::SHIPPED_LIST),
+            r#"[{"path": "node_modules/a", "name": "a", "version": "1.0.0"},
+                {"path": "node_modules/a/node_modules/@s/b", "name": "@s/b", "version": "2.0.0"}]"#,
+        )
+        .unwrap();
+        let ports = Ports {
+            toolchain: Toolchain::bare(root.join("out/toolchain")),
+            ports: vec![port(web, root, None, vec![])],
+        };
+        (ctx, ports)
+    }
+
+    #[test]
+    fn a_port_built_with_npm_has_a_package_for_each_package_its_output_holds() {
+        let root = scratch("npm-packages");
+        let (ctx, mut ports) = npm_bundle(&root);
+        let packages = listed(&ctx, &ports, "web").unwrap();
+        assert_eq!(named(&packages), [("a", "1.0.0", "MIT"), ("@s/b", "2.0.0", "ISC")]);
+        assert_eq!(notice_names_of(&packages[0]), ["LICENSE"]);
+        assert!(packages[1].notices.is_empty());
+        assert_eq!(packages[0].download, "https://registry.npmjs.org/a/-/a-1.0.0.tgz");
+        assert!(packages[0].comment.contains("built into web 3.0"), "{}", packages[0].comment);
+        assert_eq!(packages[0].purl().as_deref(), Some("pkg:npm/a@1.0.0"));
+        assert_eq!(packages[1].purl().as_deref(), Some("pkg:npm/%40s/b@2.0.0"));
+
+        // A package whose license is stated nowhere fails the bundle.
+        let web = &mut ports.ports[0].recipe;
+        web.npm_licenses.clear();
+        let err = listed(&ctx, &ports, "web").unwrap_err().to_string();
+        assert!(err.contains("not known:\n  @s/b 2.0.0"), "{err}");
+
+        // As does a license for a package the output does not hold.
+        let web = &mut ports.ports[0].recipe;
+        web.npm_licenses.insert("@s/b".into(), "ISC".into());
+        web.npm_licenses.insert("c".into(), "MIT".into());
+        let err = listed(&ctx, &ports, "web").unwrap_err().to_string();
+        assert!(err.contains("gives a license for c, which its output does not hold"), "{err}");
     }
 
     #[test]

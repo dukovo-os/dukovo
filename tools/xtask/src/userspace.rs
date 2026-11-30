@@ -1009,26 +1009,23 @@ fn admin_manifest(ctx: &Ctx, pages: &[(String, PathBuf)]) -> Result<String> {
     Ok(lines.concat())
 }
 
-/// Where to get a Node new enough: some distributions' own package is
-/// older (Ubuntu 24.04's is 18).
-const NODE_HINT: &str = "install Node 20 or later, from the nodejs package where it is new enough or from \
-     https://nodejs.org/, then run ./ob doctor";
-
 /// Runs the script tests of the console's pages with Node's own test
 /// runner. They are plain ES modules, so there is nothing to install.
 pub fn test_admin_scripts(ctx: &Ctx) -> Result<()> {
     match doctor::node_installed() {
         None => {
-            return Err(Error::new(
-                "the console's script tests need Node 20 or later, and node is not installed",
-            )
-            .hint(NODE_HINT));
+            return Err(Error::new(format!(
+                "the console's script tests need Node {} or later, and node is not installed",
+                doctor::node_minimum()
+            ))
+            .hint(doctor::NODE_HINT));
         }
         Some(version) if !doctor::node_is_new_enough(&version) => {
             return Err(Error::new(format!(
-                "the console's script tests need Node 20 or later, and this node is {version}"
+                "the console's script tests need Node {} or later, and this node is {version}",
+                doctor::node_minimum()
             ))
-            .hint(NODE_HINT));
+            .hint(doctor::NODE_HINT));
         }
         Some(_) => {}
     }

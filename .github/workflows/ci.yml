@@ -38,6 +38,10 @@ env:
   KANI_VERSION: 0.68.0
   # Keep in step with tools/xtask/src/tla.rs (ADR 0024).
   TLA_VERSION: 1.7.4
+  # Keep in step with tools/container/Containerfile: the tests of the web
+  # console's scripts and the ports built with npm need Node 22.17 or
+  # later (doctor::NODE_MINIMUM, ADR 0904).
+  NODE_VERSION: 22.23.4
 
 jobs:
   # The ports, built once for the whole run (ADR 0560): every job below
@@ -75,6 +79,11 @@ jobs:
           packages: >-
             gcc flex gawk scdoc mandoc
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+
+      # npm builds the ports of web front ends (ADR 0904).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
@@ -377,6 +386,11 @@ jobs:
             xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
             udftools udfclient genisoimage
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev
+
+      # The tests of the web console's scripts run on Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       # smbcacls has no -p: smbd's unit test and boot test listen on
       # SMB's own port, 445, for it (ADR 0229). Installing samba started
