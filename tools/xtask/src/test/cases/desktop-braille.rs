@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use super::super::*;
 use super::braille::Display;
-use super::desktop_terminal::{DISKS, alice_installs_terminal};
+use super::desktop_terminal::{DISKS, alice_installs_terminal, window_shows};
 use super::desktop_windows::{REST, point};
 
 /// The machine's graphics card with its tablet, and the braille
@@ -79,6 +79,8 @@ fn desktop_braille(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere("brailled: looking for a braille display")?;
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     vm.expect("consoled: the screens are lent to another program")?;
+    // The terminal's window shows before anything is typed into it.
+    window_shows(vm)?;
     point(vm, REST)?;
     // A short prompt, so that the lines below fit the display's 40
     // cells. The log's line says the terminal's shell runs.

@@ -57,7 +57,7 @@ const MACHINE: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-reader",
-    about: "the desktop's screen reader (ADRs 0880 to 0885): with the kernel flag speech, the window server starts desktop-reader in alice's desktop, and readerd says what it reads: the terminal's window, a command's output and the reader keys' review of it; a test window's buttons by Tab, one pressed by the reader's Enter, and a protected field whose value is never said; the list of windows, the window menu, maximized and restored, and a notification; an elevated window as an administrator's, after elevate's question in the terminal; consoled's own menu after Ctrl+Alt+Delete, as trusted",
+    about: "the desktop's screen reader (ADRs 0880 to 0885): with the kernel flag speech, the window server starts desktop-reader in alice's desktop, and readerd says what it reads: the terminal's window, a command's output and the reader keys' review of it; a test window's buttons by Tab, one pressed by the reader's Enter, and a protected field whose value is never said; the list of windows, the window menu, maximized and restored, and a notification; an elevated window as an administrator's, after elevate's password at the system's own prompt; consoled's own menu after Ctrl+Alt+Delete, as trusted",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep speech reader-log",
@@ -209,13 +209,18 @@ fn desktop_reader(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.press(&["caps_lock-n"])?;
     said_alone(vm, "Notification from notify-send: backup-42. copied")?;
 
-    // The same program as root. elevate asks for her password in the
-    // tab, which is no console's: its question is the terminal's text
-    // and is said, and what she types is not. The window is said to be
-    // an administrator's.
+    // The same program as root. elevate's password is asked for at the
+    // system's own prompt: the desktop says so, the secure key puts the
+    // console in front, where consoled speaks as trusted, and what she
+    // types is not said. The window is said to be an administrator's.
     vm.type_text(&format!("elevate {TEST_WINDOW}\n"))?;
-    said(vm, "password for alice")?;
-    vm.type_text(&format!("{PASSWORD}\n"))?;
+    said_alone(
+        vm,
+        "A password is asked for. Press Control Alt Delete to type it at the system's own prompt.",
+    )?;
+    vm.press(&["ctrl-alt-delete"])?;
+    vm.expect("readerd: says (trusted): ")?;
+    answer_prompt(vm, "in this pane:", PASSWORD)?;
     let window = said(vm, "Reader test, ")?;
     if !window.ends_with(", window, Administrator") {
         return Err(format!("the elevated test window is said as `{window}`"));

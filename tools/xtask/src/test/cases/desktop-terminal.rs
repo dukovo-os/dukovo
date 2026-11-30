@@ -252,6 +252,12 @@ fn terminal_of(vm: &mut Vm, mark: &str) -> Result<String, String> {
     Ok(said)
 }
 
+/// Waits until the terminal's window shows and stays as it is, for a
+/// test that types into it.
+pub(super) fn window_shows(vm: &mut Vm) -> Result<(), String> {
+    settled(vm).map(|_| ())
+}
+
 /// Alice signs in at the console as the owner, installs the terminal's
 /// bundle from the second of [`DISKS`], and answers its first run's
 /// question once: from here on `terminal` is a command of hers.
