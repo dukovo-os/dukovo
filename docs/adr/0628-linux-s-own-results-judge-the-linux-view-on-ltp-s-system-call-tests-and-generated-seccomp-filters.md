@@ -98,7 +98,12 @@ rules as written; they cannot show that the rules were read right.
   ordinary user, 662 do not apply and 42 fail, break, time out or were
   not built. The cases that pass take 6 and a half minutes of those. The
   Dukovo machine may run for 1 hour 45 minutes, 75 of them for the cases,
-  so that cases that hang until LTP ends them do not stop the run.
+  so that cases that hang until LTP ends them do not stop the run. On
+  CI's runners, with all 850 cases that passed on Linux run on Dukovo,
+  before any skip, the cases took 417 s on Dukovo and 306 s on Linux;
+  with the skips, the Dukovo machine's whole run, from its boot to its
+  power off, takes 344 s, and the CI job about 35 minutes with the ports
+  built.
 - **gVisor's tests later.** gVisor's `test/syscalls` join the run with
   Phase 18's runtime work (`docs/deferred.md`): their Bazel build fetches
   its toolchains and libraries from the network as it goes, which a
