@@ -119,7 +119,12 @@ _target/userspace/_).
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
-	(see *PORTS*, ADR 0370).
+	(see *PORTS*, ADR 0370), once ld.so would find every library each
+	ELF file of it needs, in a folder of the file's run path that starts
+	with _$ORIGIN_ or among the shared libraries the image carries in
+	_/system/libraries_; a bundle that lacks one, or whose run path names
+	a folder outside it, is refused, with the file and the library (ADR
+	0900).
 
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
@@ -2843,7 +2848,12 @@ for C++, on LLVM's libc++, libc++abi and libunwind, which the
 *llvm-runtimes* port builds (ADR 0090): it puts libc++'s headers before
 the C library's, unless given *-nostdinc++*, and links the three
 libraries before the C library, unless given *-nostdlib++* or
-*-nodefaultlibs*.
+*-nodefaultlibs*. The sysroot has them as static libraries only. The
+port keeps them as one shared library too, _libc++.so.1_ with libc++abi
+and libunwind in it, in its _for-bundles/libraries_, for a bundle whose
+C++ code is in shared libraries of its own: given *-L* that folder,
+*-dynamic* and *-shared* links take _libc++.so.1_, which the bundle then
+carries beside them (ADR 0900).
 
 _cmake/radix.cmake_ is the toolchain file for ports that build with
 CMake (3.28 or later): it names the wrappers and the sysroot, in which
@@ -2900,7 +2910,13 @@ patched module needs, it raises the *go* line in _.radix-go.mod_ and
 adds a *godebug* line, so that the program keeps the defaults of the Go
 it names. A program whose _go.mod_ replaces a module the port patches is
 refused. With *--host* first, it builds for the build machine instead,
-as a program's generator of its own sources needs.
+as a program's generator of its own sources needs. With *--cgo* first,
+it builds the program's C code too, with cgo on and *CC* and *CXX* the
+toolchain's *x86_64-radix-cc* and *x86_64-radix-c++* in their
+*-dynamic* mode, as *ob* builds Go's own cgo tests (ADRs 0357 and
+0901): the program then needs, as every Go program on Radix does,
+_/system/libraries/ld.so_ and _libc.so_. *--cgo* and *--host* together
+are refused.
 
 After building Rust's standard library, *ob* checks its *libc* crate
 against the C library: the size and alignment of every structure and

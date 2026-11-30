@@ -1177,7 +1177,7 @@ impl Toolchain {
         // `ld.lld-20`).
         write_script(&self.bin().join("ld.lld"), &script("ld", &self.tools["ld"]))?;
         write_script(&self.cargo(), &self.cargo_script(ctx)?)?;
-        write_script(&self.go(), &self.go_script(ctx))?;
+        write_script(&self.go(), &self.go_script(ctx)?)?;
         // Ports with GNU configure scripts (autoconf's) run them with this.
         write_script(
             &self.bin().join(format!("{TRIPLE}-configure")),
@@ -1480,20 +1480,34 @@ exec cargo "$command" "$@"
     /// module comes from Go's module proxy, checked against go.sum, which
     /// nothing changes: one go.sum does not name stops the build. With
     /// `--host` first, it builds for the build machine instead, with the
-    /// same modules: a generator a program runs as it builds, say.
-    fn go_script(&self, ctx: &Ctx) -> String {
+    /// same modules: a generator a program runs as it builds, say. With
+    /// `--cgo` first, it builds a Radix program's C code too, with the
+    /// toolchain's compilers in their `-dynamic` mode, as ob builds Go's
+    /// own cgo tests (ADRs 0357 and 0901); without it, cgo is off.
+    fn go_script(&self, ctx: &Ctx) -> Result<String> {
         let go_root = self.dir.join("go");
         let caches = ctx.target.join("go");
-        format!(
+        let cc = crate::golang::compiler_command(ctx, &self.dir, "cc")?;
+        let cxx = crate::golang::compiler_command(ctx, &self.dir, "c++")?;
+        Ok(format!(
             r#"#!/bin/sh
 # Written by ob (ob(1), PORTS): Go for Radix's programs.
 set -eu
 me={TRIPLE}-go
 modules='{modules}'
 host=
-if [ "${{1:-}}" = --host ]; then
-	host=yes
+cgo=
+while :; do
+	case ${{1:-}} in
+	--host) host=yes ;;
+	--cgo) cgo=yes ;;
+	*) break ;;
+	esac
 	shift
+done
+if [ -n "$host" ] && [ -n "$cgo" ]; then
+	echo "$me: --cgo builds C code for Radix, and --host builds for this machine" >&2
+	exit 1
 fi
 # The module: go.mod here or above.
 dir=$(pwd)
@@ -1583,7 +1597,13 @@ cp "$sum" "$dir/.radix-go.sum"
 unset GOBIN GODEBUG GOEXPERIMENT GOFIPS140 GOINSECURE GONOPROXY GONOSUMDB GOPRIVATE GOVCS
 unset GOOS GOARCH GOAMD64
 [ -n "$host" ] || export GOOS=radix GOARCH=amd64 GOAMD64=v1
-export CGO_ENABLED=0
+# Go splits CC and CXX into words itself: each compiler's path is in
+# quotes of its own inside the value, then its mode.
+if [ -n "$cgo" ]; then
+	export CGO_ENABLED=1 CC={cc} CXX={cxx}
+else
+	export CGO_ENABLED=0
+fi
 export GOROOT='{root}' GOTOOLCHAIN=local GOTELEMETRY=off GOENV=off GOWORK=off
 export GOPROXY={proxy} GOSUMDB=off
 export GOFLAGS="-mod=readonly -modfile=$dir/.radix-go.mod -trimpath -buildvcs=false -modcacherw"
@@ -1597,7 +1617,9 @@ exec '{root}/bin/go' "$@"
             cache = caches.join("cache").display(),
             modcache = go_module_cache(ctx).display(),
             path = caches.join("path").display(),
-        )
+            cc = crate::deploy::quote(&cc),
+            cxx = crate::deploy::quote(&cxx),
+        ))
     }
 
     /// The cross file the C library is built with: Clang for no OS, so
@@ -3265,7 +3287,8 @@ mod tests {
         write_script(
             &bin.join("go"),
             "#!/bin/sh\necho \"GOFLAGS=$GOFLAGS\"\necho \"GOOS=$GOOS GOPROXY=$GOPROXY \
-             GOSUMDB=$GOSUMDB GOTOOLCHAIN=$GOTOOLCHAIN\"\necho \"args=$*\"\n",
+             GOSUMDB=$GOSUMDB GOTOOLCHAIN=$GOTOOLCHAIN\"\necho \"CGO_ENABLED=$CGO_ENABLED \
+             CC=${CC:-} CXX=${CXX:-}\"\necho \"args=$*\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(toolchain.go_modules()).unwrap();
@@ -3277,7 +3300,7 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(toolchain.bin()).unwrap();
-        write_script(&toolchain.go(), &toolchain.go_script(&test_ctx(root))).unwrap();
+        write_script(&toolchain.go(), &toolchain.go_script(&test_ctx(root)).unwrap()).unwrap();
         toolchain
     }
 
@@ -3353,6 +3376,35 @@ mod tests {
         assert!(printed.contains("args=run ./gen\n"), "{printed}");
         // go.mod itself is as it was.
         assert_eq!(std::fs::read_to_string(app.join("go.mod")).unwrap(), go_mod);
+    }
+
+    #[test]
+    fn go_for_radix_builds_c_code_with_the_dynamic_compilers_only_when_asked() {
+        let root = scratch("radix-go-cgo");
+        let toolchain = go_for_radix(&root);
+        let app = go_program(&root, "module example.com/app\n\ngo 1.26.0\n", "");
+        let run = |args: &[&str]| {
+            Command::new("sh").arg(toolchain.go()).args(args).current_dir(&app).output().unwrap()
+        };
+        let bin = toolchain.bin();
+        let out = run(&["--cgo", "build", "."]);
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            printed.contains(&format!(
+                "CGO_ENABLED=1 CC='{}/x86_64-radix-cc' -dynamic CXX='{}/x86_64-radix-c++' \
+                 -dynamic\n",
+                bin.display(),
+                bin.display()
+            )),
+            "{printed}"
+        );
+        assert!(printed.contains("GOOS=radix "), "{printed}");
+        assert!(printed.contains("args=build .\n"), "{printed}");
+        let printed = String::from_utf8_lossy(&run(&["build", "."]).stdout).into_owned();
+        assert!(printed.contains("CGO_ENABLED=0 "), "{printed}");
+        let out = run(&["--host", "--cgo", "build", "."]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--cgo builds C code for Radix"));
     }
 
     #[test]
