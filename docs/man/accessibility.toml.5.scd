@@ -22,6 +22,12 @@ pressed five times turns them on or off; the rest of the file, comments
 too, is kept. A key that is wrong is logged and keeps its default. The
 screen reader has its own, *reader.toml*(5).
 
+The desktop has sticky keys and slow keys by the same rules, and
+follows *sticky-keys*, *slow-keys* and *slow-keys-delay* of this file
+where a person's own settings do not say (*windowd.json*(5),
+*KEYBOARD*). It reads the file when it starts and when its settings
+are read again, and never writes it.
+
 # KEYS
 
 *text-size =* *"normal"* | *"larger"* | *"largest"*
@@ -58,4 +64,4 @@ _/system/settings/console/accessibility.toml_
 
 # SEE ALSO
 
-*consoled*(8), *reader.toml*(5), *reader*(1)
+*consoled*(8), *reader.toml*(5), *reader*(1), *windowd.json*(5)

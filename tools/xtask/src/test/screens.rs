@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use display_pattern::pattern;
 use display_pattern::said::{self, BannerSaid, FrameButton, LookSaid, Rect, Said};
 use window_frame::banner::{self, Banner, Kind, Run};
+use window_frame::filter::Filter;
 use window_frame::letters::{Fixed, Fonts, Letters};
 use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Shape, Theme, tip};
@@ -169,6 +170,55 @@ enum Expected {
     Picture(usize, Vec<[u8; 3]>),
 }
 
+/// How far around a window's own pixels its frame and the frame's
+/// shadow reach at the most, in pixels: the bar, the edges, and what
+/// glows or is shaded around them.
+const FRAME_REACH: u32 = 96;
+
+/// How far the place `at` of a screen is from `rect`, along the axis it
+/// is farther along: 0 inside it.
+fn reach(rect: &Rect, at: (usize, usize)) -> u32 {
+    let along = |at: usize, from: u32, length: u32| {
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        from.saturating_sub(at).max((at + 1).saturating_sub(from + length))
+    };
+    along(at.0, rect.x, rect.width).max(along(at.1, rect.y, rect.height))
+}
+
+/// What a pixel of a screen the magnifier enlarges should show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enlarged {
+    /// A pixel of a window's own.
+    Own([u8; 3]),
+    /// The ground, away from every window.
+    Ground([u8; 3]),
+    /// A frame or its shadow, drawn for the larger size: not compared.
+    Frame,
+}
+
+/// Why `image` is not `wanted`, a screen `width` wide as the magnifier
+/// shows it, or `None` if it is.
+fn differs_enlarged(wanted: &[Enlarged], width: usize, image: &Image) -> Option<String> {
+    let height = wanted.len() / width.max(1);
+    if (image.width, image.height) != (width, height) {
+        return Some(format!("it is {}x{}, not {width}x{height}", image.width, image.height));
+    }
+    let wrong = |&(x, y): &(usize, usize)| match wanted[y * width + x] {
+        Enlarged::Own(pixel) | Enlarged::Ground(pixel) => image.pixel(x, y) != pixel,
+        Enlarged::Frame => false,
+    };
+    let mut wrong =
+        (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).filter(|place| wrong(place));
+    let (x, y) = wrong.next()?;
+    Some(format!(
+        "{} of its {} pixels are not as enlarged, the first at ({x}, {y}): {:?}, not {:?}",
+        wrong.count() + 1,
+        wanted.len(),
+        image.pixel(x, y),
+        wanted[y * width + x]
+    ))
+}
+
 /// Why `image` is not what is `expected`, or `None` if it is.
 fn differs(expected: &Expected, image: &Image) -> Option<String> {
     let pixels = (0..image.height).flat_map(|y| (0..image.width).map(move |x| (x, y)));
@@ -215,6 +265,9 @@ pub(super) struct Watch {
     /// The theme the desktop's own things are drawn with: the built-in
     /// one as it is designed, until the program says another look.
     theme: Theme,
+    /// The color filter the desktop has on, which changes every pixel
+    /// of what the program says the screens show (ADR 0887).
+    filter: Option<Filter>,
 }
 
 /// The theme of the look the program said, as windowd reads it: the
@@ -259,6 +312,7 @@ impl Default for Watch {
             banner: None,
             letters: Box::new(Fixed::new()),
             theme: Theme::basic(),
+            filter: None,
         }
     }
 }
@@ -471,14 +525,33 @@ impl Watch {
         Ok(())
     }
 
+    /// From now on the desktop has the color filter `filter` on, or
+    /// none: the screens are to show what the program says with every
+    /// pixel changed as the filter changes it.
+    pub(super) fn filtered(&mut self, filter: Option<Filter>) {
+        self.filter = filter;
+    }
+
+    /// What the screen is to show where the program said `expected`:
+    /// that, through the color filter that is on.
+    fn through(&self, expected: &Expected) -> Expected {
+        match (expected, &self.filter) {
+            (Expected::Picture(width, pixels), Some(filter)) => {
+                Expected::Picture(*width, pixels.iter().map(|pixel| filter.color(*pixel)).collect())
+            }
+            (Expected::Picture(width, pixels), None) => Expected::Picture(*width, pixels.clone()),
+            (Expected::Dark, _) => Expected::Dark,
+        }
+    }
+
     /// Compares a picture of every screen the program has named with
     /// what it said of it, for as long as a frame may take to follow
     /// the log.
     pub(super) fn look(&self, vm: &mut Vm) -> Result<(), String> {
         for (name, expected) in &self.screens {
-            let head = head_of(name)?;
+            let (head, expected) = (head_of(name)?, self.through(expected));
             let until = Instant::now() + PATIENCE;
-            while let Some(why) = differs(expected, &vm.screenshot_of(head)?) {
+            while let Some(why) = differs(&expected, &vm.screenshot_of(head)?) {
                 if Instant::now() >= until {
                     let program = self.program();
                     return Err(format!("{name} does not show what {program} said: {why}"));
@@ -487,6 +560,85 @@ impl Watch {
             }
         }
         Ok(())
+    }
+
+    /// Waits until some screen shows something other than what the
+    /// program said of it: a thing of the desktop's own lies over it,
+    /// as a notification does that the program left unsaid.
+    pub(super) fn covered(&self, vm: &mut Vm) -> Result<(), String> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            for (name, expected) in &self.screens {
+                let (head, expected) = (head_of(name)?, self.through(expected));
+                if differs(&expected, &vm.screenshot_of(head)?).is_some() {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= until {
+                let program = self.program();
+                return Err(format!(
+                    "the screens show only what {program} said, with nothing over it"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// Compares the picture of the screen `name` with what the program
+    /// said of it as the magnifier shows it, `times` as large from the
+    /// corner `shift` of the enlarged picture (ADR 0886): the pixel
+    /// (x, y) of the screen shows the pixel ((x + `shift.0`) / `times`,
+    /// (y + `shift.1`) / `times`) of what was said. That holds for a
+    /// window's own pixels, which are enlarged as squares where the
+    /// magnifier does not smooth, and for the ground. A frame is drawn
+    /// anew for the larger size, so what shows a place nearer than
+    /// [`FRAME_REACH`] to a window's own pixels is not compared.
+    /// Returns how many pixels of the screen show a window's own.
+    pub(super) fn look_enlarged(
+        &self,
+        vm: &mut Vm,
+        name: &str,
+        times: usize,
+        shift: (usize, usize),
+    ) -> Result<usize, String> {
+        let Some(Expected::Picture(width, said)) = self.screens.get(name) else {
+            return Err(format!("{} said no picture of {name}", self.program()));
+        };
+        let own: Vec<&Rect> = self.windows.values().map(|(rect, _)| rect).collect();
+        let (width, height) = (*width, said.len() / (*width).max(1));
+        let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        let wanted: Vec<Enlarged> = places
+            .map(|(x, y)| {
+                let from = ((x + shift.0) / times, (y + shift.1) / times);
+                let pixel = said.get(from.1 * width + from.0).filter(|_| from.0 < width);
+                let pixel = pixel.map(|pixel| match &self.filter {
+                    Some(filter) => filter.color(*pixel),
+                    None => *pixel,
+                });
+                match pixel {
+                    Some(pixel) if own.iter().any(|rect| reach(rect, from) == 0) => {
+                        Enlarged::Own(pixel)
+                    }
+                    Some(pixel) if own.iter().all(|rect| reach(rect, from) > FRAME_REACH) => {
+                        Enlarged::Ground(pixel)
+                    }
+                    _ => Enlarged::Frame,
+                }
+            })
+            .collect();
+        let head = head_of(name)?;
+        let until = Instant::now() + PATIENCE;
+        while let Some(why) = differs_enlarged(&wanted, width, &vm.screenshot_of(head)?) {
+            if Instant::now() >= until {
+                return Err(format!(
+                    "{name} does not show what {} said {times} times as large from {shift:?}: \
+                     {why}",
+                    self.program()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(wanted.iter().filter(|wanted| matches!(wanted, Enlarged::Own(_))).count())
     }
 
     /// Waits until the program is at its step `name`, where it waits for

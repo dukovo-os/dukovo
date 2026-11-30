@@ -75,15 +75,23 @@ pub const CASE: Case = Case {
 };
 
 /// What a tablet says along an axis `size` pixels long to point at the
-/// middle of the pixel `at`: the desktop has the tablet's whole range
-/// reach from the first pixel's place to the last's (windowd(1)).
-fn pointing(at: i32, size: i32) -> i32 {
-    ((f64::from(at) + 0.5) / f64::from(size - 1) * ABS_MOST).round().clamp(0.0, ABS_MOST) as i32
+/// place `at`, in pixels from the first one's edge: the desktop has
+/// the tablet's whole range reach from the first pixel's place to the
+/// last's (windowd(1)).
+fn pointing(at: f64, size: i32) -> i32 {
+    (at / f64::from(size - 1) * ABS_MOST).round().clamp(0.0, ABS_MOST) as i32
 }
 
-/// Points at the pixel `at` of the screen.
-pub(super) fn point(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
+/// Points at the place `at` of the screen, in pixels and parts of one
+/// from its corner, as near as a tablet says a place: within a
+/// sixtieth of a pixel.
+pub(super) fn point_within(vm: &mut Vm, at: (f64, f64)) -> Result<(), String> {
     vm.input_events(CARD, &[abs("x", pointing(at.0, SCREEN.0)), abs("y", pointing(at.1, SCREEN.1))])
+}
+
+/// Points at the middle of the pixel `at` of the screen.
+pub(super) fn point(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
+    point_within(vm, (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5))
 }
 
 /// The left button goes down, or up.
@@ -191,16 +199,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tablet_points_at_the_middle_of_a_pixel() {
+    fn a_tablet_points_at_a_place_within_a_sixtieth_of_a_pixel() {
         // The desktop puts the pointer at the tablet's share of the way
         // from 0 to the last pixel's place.
         let placed = |said: i32, size: i32| f64::from(said) / ABS_MOST * f64::from(size - 1);
-        for (at, size) in [(0, 1024), (511, 1024), (1022, 1024), (0, 768), (759, 768)] {
+        for (at, size) in [(0.5, 1024), (511.5, 1024), (512.25, 1024), (0.5, 768), (384.25, 768)] {
             let lands = placed(pointing(at, size), size);
-            let off = lands - (f64::from(at) + 0.5);
-            assert!(off.abs() < 0.05, "{at} of {size} lands at {lands}");
+            assert!((lands - at).abs() < 1.0 / 60.0, "{at} of {size} lands at {lands}");
         }
         // The middle of the last pixel is past the tablet's range.
-        assert_eq!(pointing(1023, 1024), ABS_MOST as i32);
+        assert_eq!(pointing(1023.5, 1024), ABS_MOST as i32);
     }
 }

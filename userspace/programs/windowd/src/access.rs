@@ -32,8 +32,10 @@ use smithay::reexports::wayland_server::backend::{
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
-use smithay::utils::SERIAL_COUNTER;
-use window_protocols::accessibility::{MANAGER, UPDATE_MOST, accessible, manager, wanted};
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
+use window_protocols::accessibility::{MANAGER, Spot, UPDATE_MOST, accessible, manager, wanted};
+
+use crate::reader::FAR;
 
 use crate::shell::Shell;
 
@@ -56,6 +58,10 @@ pub struct Accessible {
     unread: u32,
     /// Whether the program was told to stop until they are read.
     stopped: bool,
+    /// Where in the window the thing with the keyboard is and where
+    /// the text cursor is, as the program last said while it was
+    /// asked ([`Spot`]).
+    spots: [Option<Rectangle<i32, Logical>>; 2],
 }
 
 impl Accessible {
@@ -80,6 +86,11 @@ impl Accessible {
             // was stopped begins again when one listens.
             (self.unread, self.stopped) = (0, false);
         }
+        if listens & wanted::SPOT == 0 {
+            // What the program said while it was asked is out of date
+            // by the time it is asked again.
+            self.spots = [None; 2];
+        }
         let what = if self.stopped { listens & !wanted::TREE } else { listens };
         if self.told == Some(what) {
             return;
@@ -98,6 +109,20 @@ impl Accessible {
     /// wanted.
     fn tree_wanted(&self) -> bool {
         self.told.is_some_and(|told| told & wanted::TREE != 0)
+    }
+
+    /// Where in the window `spot` is, if the program said.
+    pub fn spot(&self, spot: Spot) -> Option<Rectangle<i32, Logical>> {
+        self.spots[spot as usize]
+    }
+
+    /// The program says that `spot` is at `area` of the window, or
+    /// nowhere for an empty one. What it says while the spot is not
+    /// wanted is dropped.
+    fn spotted(&mut self, spot: Spot, area: Rectangle<i32, Logical>) {
+        if self.told.is_some_and(|told| told & wanted::SPOT != 0) {
+            self.spots[spot as usize] = (!area.is_empty()).then_some(area);
+        }
     }
 
     /// An update is passed to the reader. Returns its serial, and
@@ -233,9 +258,26 @@ impl ObjectData<Shell> for Object {
         _client: ClientId,
         mut request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
-        // `destroy` is told of in `destroyed`, and where the focus and
-        // the text cursor are is nothing's to follow yet: no magnifier
-        // asks for the spot (docs/deferred.md).
+        if request.opcode == accessible::SPOT {
+            let &[
+                Argument::Uint(kind),
+                Argument::Int(x),
+                Argument::Int(y),
+                Argument::Int(width),
+                Argument::Int(height),
+            ] = &request.args[..]
+            else {
+                return None;
+            };
+            let spot = Spot::of(kind)?;
+            let window = self.window(shell, &request.sender_id)?;
+            let near = |value: i32| value.clamp(-FAR, FAR);
+            let area =
+                Rectangle::new((near(x), near(y)).into(), (near(width), near(height)).into());
+            Accessible::of(&window).spotted(spot, area);
+            return None;
+        }
+        // `destroy` is told of in `destroyed`.
         if request.opcode != accessible::UPDATE {
             return None;
         }

@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The color filter's and the magnifier's keys on a machine in the lab
+# (desktop(1), KEYS; ADRs 0886 to 0888): a person signed in at the
+# console chooses grayscale in their own windowd.json and starts
+# `desktop`, which is windowd, on this machine's card. The lab presses
+# the keys on the machine's keyboard: Super+Ctrl+C turns the filter
+# off, Super+Plus turns the magnifier on at twice the size, Super+Esc
+# turns it off, and Ctrl+Alt+Plus and Ctrl+Alt+Minus make everything
+# larger and as it was. The desktop draws each change on the real
+# screen and ends as its command does, and the person's file has what
+# the keys chose: the filter off, the magnifier off at 200 percent. The
+# file is left as it was found.
+#
+# What the screen shows through a filter and through the magnifier is
+# compared pixel for pixel by the boot test: desktop-seeing.
+about = "desktop, started at the console with grayscale chosen in the person's own windowd.json, takes Super+Ctrl+C, Super+Plus, Super+Esc, Ctrl+Alt+Plus and Ctrl+Alt+Minus from the machine's keyboard, draws each on the machine's card, and keeps what the keys chose in the person's file (ADRs 0886 to 0888)"
+time = "5m"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The person's file as it was is kept aside, and grayscale chosen.
+[[step]]
+type = "mkdir -p .config; mv .config/windowd.json windowd.kept 2> /dev/null; echo '{\"colors\": {\"filter\": \"grayscale\"}}' > .config/windowd.json\n"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop sleep 40 2> seeing.said; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The desktop shows a moment after it has the screens.
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["meta_l-ctrl-c"]
+[[step]]
+wait = "1s"
+[[step]]
+keys = ["meta_l-equal"]
+[[step]]
+wait = "2s"
+[[step]]
+keys = ["meta_l-esc"]
+[[step]]
+wait = "1s"
+[[step]]
+keys = ["ctrl-alt-equal"]
+[[step]]
+wait = "2s"
+[[step]]
+keys = ["ctrl-alt-minus"]
+[[step]]
+screen = "desktop ended: 0"
+# What the keys chose, in the file without its white space, and
+# whether the desktop complained of anything.
+[[step]]
+type = "f=$(tr -d ' \\n' < .config/windowd.json); case $f in *'\"colors\":{\"filter\":\"grayscale\",\"on\":false}'*'\"magnifier\":{\"on\":false,\"percent\":200}'*) echo \"kept\"\": yes $(wc -l < seeing.said)\";; *) echo \"kept\"\": no $f\";; esac\n"
+[[step]]
+screen = "kept: yes 0"
+[[step]]
+type = "rm -f seeing.said .config/windowd.json; mv windowd.kept .config/windowd.json 2> /dev/null; exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

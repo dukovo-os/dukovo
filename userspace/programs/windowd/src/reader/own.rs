@@ -159,6 +159,14 @@ impl Own {
         alerts.map(|node| node.name.clone()).collect()
     }
 
+    /// Where on the desktop the thing of windowd's own that has the
+    /// keys is, if one has them.
+    pub fn focused_at(&self) -> Option<Rectangle<i32, Logical>> {
+        let focused = self.nodes.iter().find(|node| self.has_keys() && node.id == self.focus)?;
+        let [x, y, width, height] = focused.at?;
+        Some(Rectangle::new((x, y).into(), (width, height).into()))
+    }
+
     /// The tree whole, as an update of window 0.
     pub fn update(&self) -> Update {
         Update {

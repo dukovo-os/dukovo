@@ -23,6 +23,8 @@
 //! | `desktop_move` | one motion of the mouse that drags the window | host |
 //! | `desktop_resize` | one size of the window while the mouse resizes it | host |
 //! | `desktop_glass_move` | the move row's motion with the window's frame of glass (ADR 0879): Dukovo alone | host |
+//! | `desktop_filter_frame` | the frame row's frame shown through a color filter (ADR 0887): Dukovo alone | host |
+//! | `desktop_magnified_move` | the move row's motion with the screen enlarged to twice its size about the pointer (ADR 0886): Dukovo alone | host |
 //!
 //! A row measured from the host is the time the host's processors ran
 //! the machine's CPUs for the step ([`Cpus::ran_ns`]), less what
@@ -116,7 +118,7 @@ const FAILED: &str = "window-test: FAILED";
 const LINUX_ENDED: &str = "linux-bench: done";
 
 /// The rows, in the report's order: the name, and what it is.
-const ROWS: [(&str, &str); 7] = [
+const ROWS: [(&str, &str); 9] = [
     ("desktop_idle", "A second with nothing moving (processor time)"),
     ("desktop_frame", "One frame of the window drawn anew"),
     ("desktop_key", "A key, from the driver to the program (the middle one)"),
@@ -124,6 +126,8 @@ const ROWS: [(&str, &str); 7] = [
     ("desktop_move", "One motion of the mouse moving the window"),
     ("desktop_resize", "One size of the window, resized by the mouse"),
     ("desktop_glass_move", "One motion of the mouse moving the window, its frame of glass"),
+    ("desktop_filter_frame", "One frame of the window drawn anew, through a color filter"),
+    ("desktop_magnified_move", "One motion of the mouse moving the window, the screen magnified"),
 ];
 
 /// `ob bench --desktop`: measures Radix booted from the test image
@@ -425,6 +429,17 @@ fn moving(vm: &mut Vm, cpus: &Cpus, idle: f64) -> std::result::Result<f64, Strin
     Ok(work)
 }
 
+/// The processors' work for the program's [`FRAMES`] frames, which a
+/// key starts once the program is ready for it.
+fn framing(vm: &mut Vm, cpus: &Cpus, idle: f64) -> std::result::Result<f64, String> {
+    let from = Ran::now(cpus)?;
+    vm.keys_on(SCREEN, &["a"], true)?;
+    step_said(vm, "cost: drew the frames")?;
+    let work = from.work_since(cpus, idle)?;
+    vm.keys_on(SCREEN, &["a"], false)?;
+    Ok(work)
+}
+
 /// The count in the program's `cost: drew <count> sizes`, which `vm` has
 /// just matched up to `drew `.
 fn sizes_drawn(vm: &mut Vm) -> std::result::Result<u32, String> {
@@ -456,12 +471,7 @@ fn drive(vm: &mut Vm, cpus: &Cpus) -> std::result::Result<Vec<Measurement>, Stri
     let idle = ran / took.as_secs_f64();
     rows.push(row("desktop_idle", idle, 1));
 
-    // A key starts the frames.
-    let from = Ran::now(cpus)?;
-    vm.keys_on(SCREEN, &["a"], true)?;
-    step_said(vm, "cost: drew the frames")?;
-    rows.push(row("desktop_frame", from.work_since(cpus, idle)?, FRAMES));
-    vm.keys_on(SCREEN, &["a"], false)?;
+    rows.push(row("desktop_frame", framing(vm, cpus, idle)?, FRAMES));
 
     // The keys the program times itself.
     step_said(vm, &format!("cost: ready for {KEYS} keys"))?;
@@ -496,11 +506,20 @@ fn drive(vm: &mut Vm, cpus: &Cpus) -> std::result::Result<Vec<Measurement>, Stri
     step_said(vm, "cost: drew ")?;
     rows.push(row("desktop_resize", resizing, sizes_drawn(vm)?));
 
-    // The window moved again with its frame of glass, in the desktop
-    // that has such frames.
+    // Dukovo's desktop alone: the window moved again with its frame of
+    // glass, the frames again through a color filter, and the window
+    // moved a third time with the screen magnified.
     match vm.expect_first(&["cost: frames of glass", "cost: done", FAILED, LINUX_ENDED])? {
         0 => {
-            rows.push(row("desktop_glass_move", moving(vm, cpus, idle)?, STROKES * STROKE * 2));
+            let motions = STROKES * STROKE * 2;
+            rows.push(row("desktop_glass_move", moving(vm, cpus, idle)?, motions));
+            step_said(vm, "cost: a color filter")?;
+            step_said(vm, "cost: ready for a key")?;
+            // The desktop has just drawn the screen for its new settings.
+            std::thread::sleep(SETTLE);
+            rows.push(row("desktop_filter_frame", framing(vm, cpus, idle)?, FRAMES));
+            step_said(vm, "cost: magnified")?;
+            rows.push(row("desktop_magnified_move", moving(vm, cpus, idle)?, motions));
             step_said(vm, "cost: done")?;
         }
         1 => {}

@@ -307,6 +307,20 @@ impl Banners {
         true
     }
 
+    /// Takes away every notification that shows, at `now_ns`, as a
+    /// press on each would, and shows those that waited for their
+    /// room. The notice of what is asked for at the console's prompt
+    /// stays until that is answered. Returns how many went.
+    pub fn dismiss(&mut self, dress: &Dress, now_ns: u64) -> usize {
+        let went = self.shown.len();
+        if went > 0 {
+            self.shown.clear();
+            self.stack(&dress.theme);
+            self.fill(dress, now_ns);
+        }
+        went
+    }
+
     /// Has the banners be as `set`, the person's settings, say, from
     /// `now_ns` on. Returns whether what shows changed.
     pub fn set(&mut self, dress: &Dress, set: Notifications, now_ns: u64) -> bool {
@@ -321,6 +335,11 @@ impl Banners {
         self.stack(&dress.theme);
         self.fill(dress, now_ns);
         true
+    }
+
+    /// The corner of the screen the banners stack on.
+    pub fn screen_at(&self) -> Point<i32, Logical> {
+        self.screen.loc
     }
 
     /// The screens changed: the banners stack on the one whose area

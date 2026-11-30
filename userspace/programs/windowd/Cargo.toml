@@ -11,6 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Sticky keys and slow keys by the consoles' rules, and the consoles'
+# accessibility.toml(5) for what a person has not set here (ADR 0889).
+aids = { path = "../aids" }
 display = { path = "../display" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
@@ -46,6 +49,9 @@ display-pattern = { path = "../display-pattern" }
 # The display layer itself, which the tests draw through with stand-in
 # cards, so that the kernel's own code checks what windowd asks for.
 radix-display = { path = "../../../kernel/lib/display" }
+# The check of the screens by eye itself, which a test walks through on
+# the desktop's screens (ADR 0890).
+screen-check = { path = "../screen-check" }
 # A Wayland program, which the tests run against the desktop over a
 # socket pair.
 window-test = { path = "../window-test" }

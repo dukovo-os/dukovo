@@ -23,16 +23,16 @@ use crate::screens::BACKGROUND;
 
 /// The size of the windows of these tests, in points, and the shade
 /// they are all over.
-const SIZE: (u32, u32) = (160, 100);
-const SHADE: u8 = 200;
+pub(super) const SIZE: (u32, u32) = (160, 100);
+pub(super) const SHADE: u8 = 200;
 
-fn zoom(number: f64) -> Zoom {
+pub(super) fn zoom(number: f64) -> Zoom {
     Zoom::of(number).expect("a zoom")
 }
 
 /// The pixel of a screen at `zoom` that the point (`x`, `y`) of its
 /// area is at.
-fn pixels(zoom: Zoom, (x, y): (i32, i32)) -> (i32, i32) {
+pub(super) fn pixels(zoom: Zoom, (x, y): (i32, i32)) -> (i32, i32) {
     let pixel = |points: i32| (f64::from(points) * zoom.number()).round() as i32;
     (pixel(x), pixel(y))
 }
@@ -52,7 +52,7 @@ fn frame(zoom: Zoom) -> (Theme, Layout) {
 /// window's own shade in every pixel the frame leaves it. Where the
 /// window's pixels are not the screen's one for one, the last of them
 /// at each edge fade into the line around them, by half at the most.
-fn shows_frame(world: &mut World, screen: usize, zoom: Zoom, corner: (i32, i32)) {
+pub(super) fn shows_frame(world: &mut World, screen: usize, zoom: Zoom, corner: (i32, i32)) {
     let (theme, layout) = frame(zoom);
     let bounds = layout.bounds();
     let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
@@ -162,9 +162,9 @@ fn a_window_carried_to_a_screen_of_another_zoom_has_its_frame_drawn_anew_for_it(
     let twice = zoom(2.0);
     let carried = (corner.0 * 400 / 1024, corner.1 * 300 / 768);
     shows_frame(&mut world, 1, twice, pixels(twice, carried));
+    // Carried back, it is where it was, to the point.
     carry(&mut world, KEY_LEFT);
-    let back = (carried.0 * 1024 / 400, carried.1 * 768 / 300);
-    shows_frame(&mut world, 0, Zoom::ONE, back);
+    shows_frame(&mut world, 0, Zoom::ONE, corner);
 }
 
 #[test]

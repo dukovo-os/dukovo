@@ -17,16 +17,21 @@
 //! answers; their temperature; the machine checks), the hardware
 //! monitors' temperatures and fans, the battery's capacity, and the
 //! network cards' links. A quick check takes about three minutes; a full
-//! one, which `--full` asks for, takes hours, mostly for the disks.
+//! one, which `--full` asks for, takes hours, mostly for the disks. A
+//! seventh area, the screens, is checked only when it is named, since it
+//! asks a person what they see: `hardware check screens` starts
+//! screen-check(8) in the desktop and makes a check of each answer (ADR
+//! 0890).
 //!
 //! Where to look: `check` holds a check's result and its exit status,
-//! and the IDs of what it finds (HW-101 to HW-153, each with a page in
+//! and the IDs of what it finds (HW-101 to HW-164, each with a page in
 //! docs/errors); `plan` what a run does and how long it takes; `run` the
 //! order it does it in; `saved` the result kept in
 //! `/system/state/hardware/last.json`; `history` the line of each kept
 //! result, in `/system/state/hardware/history`; `show` what the machine
 //! is; `sensors` and `devices` the temperatures and the devices it has;
-//! `memtest` the memory test at the next start; one module for each area;
+//! `memtest` the memory test at the next start; one module for each area
+//! (`seen` for the screens as a person sees them);
 //! and `drivetest` and `scan` for a disk's self-test and read scan.
 
 mod battery;
@@ -47,6 +52,7 @@ mod run;
 pub(crate) mod saved;
 mod scan;
 mod screens;
+mod seen;
 mod sensors;
 mod show;
 mod words;
@@ -415,7 +421,8 @@ mod tests {
         let message = |items: &[&str]| options(items).unwrap_err().message;
         assert_eq!(
             message(&["video"]),
-            "no area named video; the areas are memory, disks, cpu, sensors, battery, network"
+            "no area named video; the areas are memory, disks, cpu, sensors, battery, network, \
+             screens"
         );
         assert_eq!(message(&["--time", "0"]), "--time takes a number of seconds above 0");
         assert_eq!(message(&["--time", "soon"]), "'soon' is not a valid number");

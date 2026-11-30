@@ -29,6 +29,9 @@
 //!   that a password is asked for.
 //! - [`picker`] is the picker of layouts a window snaps to.
 //! - [`tip`] is the name of a button, shown under it.
+//! - [`filter`] is a color filter over everything a screen shows (ADR
+//!   0887), which windowd runs over what it drew and the host over the
+//!   screen it expects.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
 //! which is what the frame's fill covers: a line and a shadow lie
@@ -41,6 +44,7 @@ pub mod banner;
 pub mod canvas;
 pub mod colour;
 pub mod draw;
+pub mod filter;
 pub mod layout;
 pub mod letters;
 pub mod panel;

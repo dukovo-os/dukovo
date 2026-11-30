@@ -25,8 +25,13 @@
 //! test of the desktop's looks ([`looks`]): the program has the desktop
 //! take one after another, and the host rests the pointer on the
 //! frame's buttons for their names; `looks alone` is what of it needs
-//! nobody at the pointer, for a machine in the lab. `screens` is the boot
-//! test of the desktop on two screens ([`screens`]). `cost` does the
+//! nobody at the pointer, for a machine in the lab. `seeing` is the boot
+//! test of the color filters and the magnifier ([`seeing`]): the program
+//! has the desktop take each filter, and the host works the keys.
+//! `keys` is the boot test of sticky keys, mouse keys and the key that
+//! closes the notifications ([`keys`]).
+//! `screens` is the boot test of the desktop on two screens
+//! ([`screens`]). `cost` does the
 //! work `ob bench --desktop` measures ([`cost`]). `panes` shows three
 //! windows that stay, for a person who tries the desktop by hand
 //! ([`panes`]). `apps` is the boot test of who a program is to the
@@ -46,9 +51,11 @@
 mod access;
 mod apps;
 mod cost;
+mod keys;
 mod looks;
 mod panes;
 mod screens;
+mod seeing;
 mod session;
 mod windows;
 
@@ -451,9 +458,13 @@ fn in_desktop(inside: &[&str]) -> Outcome {
     }
     let itself = std::env::current_exe().map_err(|err| format!("the program's own path: {err}"))?;
     let mut desktop = Command::new(DESKTOP_COMMAND);
-    // `looks` writes a theme of a person's own, and spark runs this
-    // program as nobody's: the desktop is given a home folder.
-    if inside.first() == Some(&"looks") && std::env::var_os("HOME").is_none() {
+    // `looks` writes a theme of a person's own, and in `seeing` and
+    // `keys` the desktop keeps what a key chose in the person's file;
+    // spark runs this program as nobody's: the desktop is given a home
+    // folder.
+    if matches!(inside.first(), Some(&("looks" | "seeing" | "keys")))
+        && std::env::var_os("HOME").is_none()
+    {
         desktop.env("HOME", looks::HOME);
     }
     let ended = desktop.arg(itself).args(inside).status();
@@ -472,6 +483,8 @@ fn main() -> ExitCode {
         ["windows"] => windows::run(),
         ["looks"] => looks::run(),
         ["looks", "alone"] => looks::alone(),
+        ["seeing"] => seeing::run(),
+        ["keys"] => keys::run(),
         ["screens"] => screens::run(),
         ["panes"] => panes::run(),
         ["apps"] => apps::run(),
@@ -485,7 +498,7 @@ fn main() -> ExitCode {
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | screens | panes | apps | session [alone] | access | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | seeing | keys | screens | panes | apps | session [alone] | access | alone | cost"
                 .into())
         }
     };

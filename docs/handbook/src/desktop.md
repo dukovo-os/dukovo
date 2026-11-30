@@ -57,6 +57,16 @@ first prompt. When the desktop ends you are at that prompt, and `exit`
 signs you out. `desktop --at-sign-in` alone says what is set, and
 `desktop --at-sign-in off` turns it off again.
 
+A desktop that does not show cannot keep you from your prompt. If it
+is started three times at a sign-in and ends each time before it shows
+anything, you are back at the console, with a line that says so, and
+your next sign-in starts no desktop. Type `desktop` to start it by
+hand: once it shows, it starts at sign-in again. `log desktop windowd`
+shows what went wrong. And if the screen stays dark with the desktop,
+the start menu's **Troubleshooting** has **Start without the desktop
+(text consoles only)**, which starts the computer once with no desktop
+at any sign-in; see [Updates](updates.md#troubleshooting-at-start).
+
 The setting is yours alone, kept in your `~/.config/windowd.json`, and
 it is off until you turn it on: nobody else, and no setting of the
 system's, starts a desktop for you. It holds for the consoles of the
@@ -155,6 +165,13 @@ These keys belong to the desktop, and no program in it reads them:
 | Super with an arrow | Snaps the window to a half or a quarter of its screen ([Side by side](#side-by-side)). A window that is not snapped is maximized by Super+Up and minimized by Super+Down; a maximized or a full-screen one is as it was at Super+Down. |
 | Super+Shift+Left, Super+Shift+Right | Carry the window to the screen before or after its own. |
 | Super+Ctrl with D, Left, Right or F4 | Make, show and close desktops ([Several desktops](#several-desktops)). |
+| Ctrl+Alt+Plus, Ctrl+Alt+Minus | Make everything on the screen the pointer is on larger or smaller ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
+| Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
+| Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
+| Super+Ctrl+C | Turns the color filter you chose on and off. |
+| Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
+| Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
+| Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
 | Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
 | Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
 | Ctrl+Alt+Delete | The secure key, as everywhere. When a password or a question waits ([Passwords and questions](#passwords-and-questions)), the system's prompt shows over the desktop. Otherwise consoled's menu does, and Esc there shows the desktop again. |
@@ -264,6 +281,48 @@ Tell the desktop to read the files again (`pkill -USR1 desktop`) and
 every window is drawn the new way at once. A mistake in a theme is
 said by the file and the key, and that key stays as the built-in theme
 has it. windowd-theme(5) lists every key.
+
+## Colors and the magnifier
+
+A color filter changes the colors of everything the desktop shows, on
+every screen, the pointer too. Choose one in `~/.config/windowd.json`:
+
+```
+{
+  "colors": { "filter": "grayscale" }
+}
+```
+
+| Filter | What it does |
+| --- | --- |
+| `inverted` | Light is dark and dark is light. |
+| `grayscale` | No colors, only how light each is. |
+| `inverted-grayscale` | Both. |
+| `red-green` | Moves apart the reds and greens a person with weak green tells apart poorly. |
+| `red-green-weak-red` | The same for a person with weak red. |
+| `blue-yellow` | The same for the blues and yellows of a person with weak blue. |
+
+Super+Ctrl+C turns your filter off and on again, and the desktop
+remembers which. `colors.strength`, from 0 to 100, has less of a filter
+show: grayscale at 50 keeps half of each color.
+
+The magnifier shows a part of the screen larger. Super+Plus turns it
+on at twice the size, and each press after makes it larger, up to
+sixteen times; Super+Minus makes it smaller, Super with the mouse's
+wheel does both, and Super+Esc turns it off. The part that shows moves
+when the pointer nears its edge, and goes to where you type and to
+what the screen reader reads. The desktop's own title bars, menus and
+notifications stay sharp up to four times their size.
+
+Super+Ctrl+M makes the magnifier a lens: a box around the pointer that
+shows what is under it larger, while the rest of the screen stays as it
+is. What is under the pointer's tip in the lens is what a click
+reaches.
+
+The consoles are neither filtered nor magnified; there
+Ctrl+Alt+Plus gives [bigger text](text-size-and-keys.md#bigger-text).
+windowd.json(5) lists every key of both, the magnifier's step and the
+lens's size among them.
 
 ## The pointer
 
@@ -543,7 +602,8 @@ banner in the top right corner of the screen the pointer is on: an
 icon, the program's name, the title and a few lines of the text.
 
 - A banner goes by itself after five seconds, or after the time its
-  program asked for. Click it to dismiss it sooner.
+  program asked for. Click it to dismiss it sooner, or press
+  Super+Shift+N, which closes all that show.
 - A critical one, with a red ring around it, stays until you click
   it.
 - At most four show at a time, the newest nearest the corner. The rest
@@ -576,7 +636,8 @@ desktop is read to you: the window that has the keyboard, the thing in
 it the keyboard is on, what a terminal's programs write, and each
 notification. Nothing is set in the desktop for it; `reader on` is
 enough ([The screen reader](screen-reader.md),
-[Braille displays](braille-displays.md)).
+[Braille displays](braille-displays.md)). Super+N has the reader
+say the notifications that show.
 
 ## Copy and paste
 

@@ -6,6 +6,7 @@
 //! desktop told of each thing as `main` tells it.
 
 mod again;
+mod checked;
 mod clipboard;
 mod desks;
 mod direct;
@@ -22,8 +23,10 @@ mod pointers;
 mod reader;
 mod rig;
 mod screens;
+mod seeing;
 mod shared;
 mod snap;
+mod typing;
 mod who;
 mod zoomed;
 

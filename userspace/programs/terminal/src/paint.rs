@@ -111,6 +111,16 @@ impl Scale {
         (pixels * 120 - 60 + scale - 1).div_euclid(scale)
     }
 
+    /// The window units that hold the pixels `rect`, as few as do: the
+    /// left and top one, how many across and how many down.
+    pub fn around(self, rect: Rect) -> (i32, i32, i32, i32) {
+        let scale = self.0 as i32;
+        let first = |pixel: i32| (pixel * 120).div_euclid(scale);
+        let end = |pixel: i32| (pixel * 120 + scale - 1).div_euclid(scale);
+        let (left, top) = (first(rect.x), first(rect.y));
+        (left, top, end(rect.x + rect.w) - left, end(rect.y + rect.h) - top)
+    }
+
     /// A length that need not be whole, in pixels of the screen: a
     /// text's size, a stroke's width.
     pub fn of(self, units: f32) -> f32 {
@@ -619,6 +629,27 @@ fn letter(
     Some(rect)
 }
 
+/// The cell of `screen`'s view the cursor is in, by its column and
+/// row, and where `grid` has it in the window's pixels: two cells of
+/// a wide character. `None` when the program has the cursor hidden,
+/// or the view is scrolled back past it.
+fn cursor_cell(screen: &Term<Heard>, grid: &Grid) -> Option<((usize, usize), Rect)> {
+    let point = screen.grid().cursor.point;
+    let row = usize::try_from(point.line.0 + screen.grid().display_offset() as i32).ok()?;
+    if !screen.mode().contains(TermMode::SHOW_CURSOR) || row >= screen.screen_lines() {
+        return None;
+    }
+    let wide = screen.grid()[point.line][point.column].flags.contains(Flags::WIDE_CHAR);
+    Some(((point.column.0, row), grid.rect(point.column.0, row, if wide { 2 } else { 1 })))
+}
+
+/// Where the text cursor of `screen` is in the window's pixels, if it
+/// is anywhere in what `grid` shows of the screen: whether it blinks
+/// is not asked.
+pub fn cursor(screen: &Term<Heard>, grid: &Grid) -> Option<Rect> {
+    cursor_cell(screen, grid).map(|(_, rect)| rect)
+}
+
 /// Draws the rows `rows` of `screen`'s view where `grid` says: each
 /// cell's ground, its character, and the lines under it; what is
 /// selected in the selection's colours; and the cursor, if it is in
@@ -669,15 +700,13 @@ pub fn rows(
     }
 
     let style = screen.cursor_style();
-    let point = screen.grid().cursor.point;
-    let row = point.line.0 + back;
-    let shown = screen.mode().contains(TermMode::SHOW_CURSOR) && (shows.lit || !style.blinking);
-    if !shown || row < 0 || !rows.contains(&(row as usize)) {
+    let Some((at, rect)) = cursor_cell(screen, grid) else { return };
+    let dark = style.blinking && !shows.lit;
+    if dark || !rows.contains(&at.1) {
         return;
     }
-    let at = (point.column.0, row as usize);
+    let point = screen.grid().cursor.point;
     let cell = &screen.grid()[point.line][point.column];
-    let rect = grid.rect(at.0, at.1, if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
     let thick = grid.line();
     match if shows.active { style.shape } else { CursorShape::HollowBlock } {
         CursorShape::Block => {
@@ -763,6 +792,7 @@ mod tests {
         }
     }
 
+    use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::index::Side;
     use alacritty_terminal::selection::{Selection, SelectionType};
 
@@ -869,6 +899,35 @@ mod tests {
             rows(canvas, &mut Blocks, tab.screen(), &grid, 0..3, ACTIVE);
         });
         assert!(picture.is(cursor.x, cursor.y + 10, palette::GROUND));
+    }
+
+    #[test]
+    fn the_cursor_s_place_is_its_cell_unless_it_is_hidden_or_scrolled_away() {
+        let (mut tab, mut program) = tab(10, 3);
+        program.write_all(b"ab").unwrap();
+        tab.take(&mut [0; 256], true);
+        let grid = grid();
+        assert_eq!(cursor(tab.screen(), &grid), Some(grid.rect(2, 0, 1)));
+        // A cursor that blinks is where it is while it does not show.
+        program.write_all(b"\x1b[1 q\r\nc").unwrap();
+        tab.take(&mut [0; 256], true);
+        assert_eq!(cursor(tab.screen(), &grid), Some(grid.rect(1, 1, 1)));
+        // Scrolled back by a line it is a row lower, and then gone.
+        program.write_all(b"\r\nd\r\ne\r\nf").unwrap();
+        tab.take(&mut [0; 256], true);
+        assert_eq!(cursor(tab.screen(), &grid), Some(grid.rect(1, 2, 1)));
+        tab.screen_mut().scroll_display(Scroll::Delta(1));
+        assert_eq!(cursor(tab.screen(), &grid), None);
+        tab.screen_mut().scroll_display(Scroll::Bottom);
+        // Hidden by its program, it is nowhere.
+        program.write_all(b"\x1b[?25l").unwrap();
+        tab.take(&mut [0; 256], true);
+        assert_eq!(cursor(tab.screen(), &grid), None);
+        // In window units, the fewest that hold its pixels.
+        let cell = Rect::new(13, 31, 9, 20);
+        assert_eq!(Scale::ONE.around(cell), (13, 31, 9, 20));
+        assert_eq!(Scale(180).around(cell), (8, 20, 7, 14));
+        assert_eq!(Scale(240).around(cell), (6, 15, 5, 11));
     }
 
     #[test]

@@ -1222,7 +1222,10 @@ mod tests {
         for area in AREAS {
             assert!(crate::hardware::check::Area::parse(area).is_some(), "{area}");
         }
-        let known: Vec<&str> = crate::hardware::check::Area::ALL.iter().map(|a| a.name()).collect();
+        // The screens are checked by a person at the desktop, not from
+        // the web console.
+        let unattended = crate::hardware::check::Area::UNATTENDED;
+        let known: Vec<&str> = unattended.iter().map(|area| area.name()).collect();
         assert_eq!(known, AREAS);
     }
 

@@ -67,8 +67,8 @@ use radix_abi::input::INPUT_TIE;
 use radix_fbcon::{Font, builtin_font, choose_font_for};
 use sysapi::kernel;
 
-use crate::access::Size;
 use crate::term::{Cell, Palette, Terminal, default_palette};
+use aids::settings::Size;
 use display::outputs::{self, Found, Output};
 use paint::{Drawn, Look, Span};
 

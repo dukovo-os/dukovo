@@ -13,7 +13,8 @@
 //! windowd writes one thing itself: the person's choice, from a
 //! window's menu, of whether an application may draw a part of its
 //! title bars (ADR 0720). It goes into the person's file, where
-//! everything else stays as it was. So does what `desktop
+//! everything else stays as it was. So does what a key of the
+//! desktop's turned on or off ([`Choice`]), and what `desktop
 //! --at-sign-in` keeps ([`at_sign_in`]).
 
 use std::collections::BTreeSet;
@@ -22,10 +23,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use aids::settings::Access;
 use serde_json::{Map, Value};
-use window_frame::theme::{Chosen, Scheme};
+use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
+
+use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
+use crate::mouse_keys;
+use window_frame::filter::Kind;
 
 pub mod at_sign_in;
 pub mod screens;
@@ -171,6 +178,8 @@ pub struct Looks {
     /// Whether the frames are of glass: what lies beneath one shows
     /// through it, blurred (ADR 0879).
     pub glass: bool,
+    /// How large the bars, the menus and the words are (ADR 0888).
+    pub size: theme::Size,
 }
 
 impl Default for Looks {
@@ -182,6 +191,7 @@ impl Default for Looks {
             intensity: None,
             still: false,
             glass: false,
+            size: theme::Size::Normal,
         }
     }
 }
@@ -206,6 +216,165 @@ impl Default for PointerLooks {
         PointerLooks { set: window_pointers::BUILT_IN.to_owned(), size: 32, colour: Colour::White }
     }
 }
+
+/// How strong a color filter may be set to be, in hundredths.
+const STRENGTHS: RangeInclusive<u32> = 0..=100;
+
+/// What the person has set of the color filter (ADR 0887).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colors {
+    /// The filter that is chosen.
+    pub filter: Kind,
+    /// How strong it is, from 0 to 100, for a filter that has a
+    /// strength.
+    pub strength: u8,
+    /// Whether the chosen filter is on.
+    pub on: bool,
+}
+
+impl Default for Colors {
+    fn default() -> Colors {
+        Colors { filter: Kind::None, strength: 100, on: true }
+    }
+}
+
+/// How long slow keys may be set to wait, in milliseconds: the
+/// consoles' range (accessibility.toml(5)).
+const SLOW_DELAY_MS: RangeInclusive<u32> = 100..=2000;
+
+/// How long they wait where neither a file of the desktop's nor the
+/// consoles' says.
+const SLOW_DELAY_BUILT_MS: u32 = 300;
+
+/// How fast mouse keys may be set to move the pointer at the most, in
+/// points a second.
+const MOUSE_SPEED: RangeInclusive<u32> = mouse_keys::SPEED_LEAST..=mouse_keys::SPEED_MOST;
+
+/// How long mouse keys may be set to take to reach that speed, in
+/// milliseconds.
+const MOUSE_RAMP_MS: RangeInclusive<u32> = 0..=mouse_keys::RAMP_MOST_MS;
+
+/// What the person has set of the keyboard's aids (ADRs 0889 and
+/// 0893). What no file says of sticky keys and slow keys is as the
+/// consoles have it (accessibility.toml(5)), so that what a person
+/// chose when the system was installed holds in the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keys {
+    /// Whether sticky keys are on, if a file says.
+    pub sticky: Option<bool>,
+    /// Whether slow keys are on, if a file says.
+    pub slow: Option<bool>,
+    /// How long a key is held before it counts with slow keys, in
+    /// milliseconds, if a file says.
+    pub slow_delay_ms: Option<u32>,
+    /// Whether the number pad moves the pointer.
+    pub mouse: bool,
+    /// The speed the pointer reaches then, in points a second.
+    pub mouse_speed: u32,
+    /// How long it takes to reach it, in milliseconds.
+    pub mouse_ramp_ms: u32,
+}
+
+impl Default for Keys {
+    fn default() -> Keys {
+        Keys {
+            sticky: None,
+            slow: None,
+            slow_delay_ms: None,
+            mouse: false,
+            mouse_speed: mouse_keys::SPEED_BUILT,
+            mouse_ramp_ms: mouse_keys::RAMP_BUILT_MS,
+        }
+    }
+}
+
+impl Keys {
+    /// These with what they leave open of sticky keys and slow keys as
+    /// the `consoles` have it.
+    #[must_use]
+    pub fn following(self, consoles: &Access) -> Keys {
+        let delay = u32::try_from(consoles.slow_delay.as_millis()).ok();
+        Keys {
+            sticky: self.sticky.or(Some(consoles.sticky)),
+            slow: self.slow.or(Some(consoles.slow.is_some())),
+            slow_delay_ms: self.slow_delay_ms.or(delay),
+            ..self
+        }
+    }
+
+    /// Whether sticky keys are on.
+    pub fn sticky(&self) -> bool {
+        self.sticky.unwrap_or(false)
+    }
+
+    /// How long a key is held before it counts, if slow keys are on.
+    pub fn slow(&self) -> Option<Duration> {
+        let delay = self.slow_delay_ms.unwrap_or(SLOW_DELAY_BUILT_MS);
+        self.slow.unwrap_or(false).then(|| Duration::from_millis(u64::from(delay)))
+    }
+}
+
+/// What the magnifier's view of the whole screen follows
+/// (`magnifier.follow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Follows {
+    /// The pointer.
+    pub pointer: bool,
+    /// What has the keyboard.
+    pub focus: bool,
+    /// The text cursor.
+    pub caret: bool,
+    /// What the screen reader reads.
+    pub reader: bool,
+}
+
+impl Follows {
+    /// Everything.
+    const ALL: Follows = Follows { pointer: true, focus: true, caret: true, reader: true };
+    /// Nothing.
+    const NONE: Follows = Follows { pointer: false, focus: false, caret: false, reader: false };
+}
+
+/// What the person has set of the magnifier (ADRs 0886 and 0894).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Magnifying {
+    /// Whether it is on.
+    pub on: bool,
+    /// By how much it enlarges, in percent.
+    pub percent: u32,
+    /// By how many percent a press of its keys changes that.
+    pub step: u32,
+    /// What the whole screen's view follows.
+    pub follow: Follows,
+    /// How that view follows the pointer.
+    pub pointer: magnify::Pointer,
+    /// Whether what is enlarged is smoothed.
+    pub smooth: bool,
+    /// Whether it is a lens around the pointer, and not the whole
+    /// screen.
+    pub lens: bool,
+    /// The lens's width and height, in points.
+    pub lens_size: (u32, u32),
+}
+
+impl Default for Magnifying {
+    fn default() -> Magnifying {
+        Magnifying {
+            on: false,
+            percent: 200,
+            step: 100,
+            follow: Follows::ALL,
+            pointer: magnify::Pointer::Edge,
+            smooth: true,
+            lens: false,
+            lens_size: (LENS_BUILT.0 as u32, LENS_BUILT.1 as u32),
+        }
+    }
+}
+
+/// The most a side of the lens may be set to, in points: a lens is
+/// never larger than its screen, whatever is set.
+const LENS_MOST: u32 = 16384;
 
 /// Whether `name` can be a theme's or a set of pointers': the name of
 /// a file, of small letters, digits and hyphens.
@@ -242,6 +411,12 @@ pub struct Settings {
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
+    /// What is set of the color filter.
+    pub colors: Colors,
+    /// What is set of the magnifier.
+    pub magnifier: Magnifying,
+    /// What is set of the keyboard's aids.
+    pub keys: Keys,
 }
 
 impl Default for Settings {
@@ -257,6 +432,9 @@ impl Default for Settings {
             look: Looks::default(),
             pointer: PointerLooks::default(),
             reader_mark: true,
+            colors: Colors::default(),
+            magnifier: Magnifying::default(),
+            keys: Keys::default(),
         }
     }
 }
@@ -312,6 +490,67 @@ impl Reading<'_> {
             self.complain(key, format_args!("is {value}, not true or false"));
         }
         flag
+    }
+
+    /// `value`, which is to be one of `words`, with what each stands
+    /// for.
+    fn word<T: Copy>(&mut self, key: &str, value: &Value, words: &[(&str, T)]) -> Option<T> {
+        let word = value.as_str().and_then(|word| words.iter().find(|(its, _)| *its == word));
+        if word.is_none() {
+            let (last, others) =
+                words.split_last().map_or(("", &[][..]), |(last, others)| (last.0, others));
+            let others: Vec<String> =
+                others.iter().map(|(word, _)| format!("\"{word}\"")).collect();
+            self.complain(key, format_args!("is {value}, not {} or \"{last}\"", others.join(", ")));
+        }
+        word.map(|(_, stands_for)| *stands_for)
+    }
+
+    /// `value`, which is to be a list of what the magnifier follows.
+    fn follows(&mut self, key: &str, value: &Value) -> Option<Follows> {
+        let Some(list) = value.as_array() else {
+            self.complain(key, "is not a list");
+            return None;
+        };
+        let mut follows = Follows::NONE;
+        for entry in list {
+            match entry.as_str() {
+                Some("pointer") => follows.pointer = true,
+                Some("focus") => follows.focus = true,
+                Some("caret") => follows.caret = true,
+                Some("reader") => follows.reader = true,
+                _ => self.complain(
+                    key,
+                    format_args!(
+                        "has {entry}, not \"pointer\", \"focus\", \"caret\" or \"reader\""
+                    ),
+                ),
+            }
+        }
+        Some(follows)
+    }
+
+    /// `value`, which is to be the lens's width and height.
+    fn lens(&mut self, key: &str, value: &Value) -> Option<(u32, u32)> {
+        let side = |side: &Value, least: f64| {
+            let side = side.as_u64().and_then(|side| u32::try_from(side).ok());
+            side.filter(|side| (least as u32..=LENS_MOST).contains(side))
+        };
+        let size = match value.as_array().map(Vec::as_slice) {
+            Some([width, height]) => side(width, LENS_LEAST.0).zip(side(height, LENS_LEAST.1)),
+            _ => None,
+        };
+        if size.is_none() {
+            let (wide, high) = (LENS_LEAST.0 as u32, LENS_LEAST.1 as u32);
+            self.complain(
+                key,
+                format_args!(
+                    "is {value}, not a width and a height in whole numbers, {wide} by {high} at \
+                     the least"
+                ),
+            );
+        }
+        size
     }
 
     /// `value`, which is to be a list of applications' names.
@@ -418,6 +657,84 @@ impl Settings {
                         let shows = reading.flag(&key, value);
                         self.reader_mark = shows.unwrap_or(self.reader_mark);
                     }
+                    "colors.filter" => match value.as_str().and_then(Kind::parse) {
+                        Some(filter) => self.colors.filter = filter,
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not \"none\", \"inverted\", \"grayscale\", \
+                                 \"inverted-grayscale\", \"red-green\", \
+                                 \"red-green-weak-red\" or \"blue-yellow\""
+                            ),
+                        ),
+                    },
+                    "colors.strength" => {
+                        if let Some(strength) = reading.whole(&key, value, &STRENGTHS) {
+                            self.colors.strength = u8::try_from(strength).unwrap_or(100);
+                        }
+                    }
+                    "colors.on" => {
+                        let on = reading.flag(&key, value);
+                        self.colors.on = on.unwrap_or(self.colors.on);
+                    }
+                    "keyboard.sticky_keys" => {
+                        self.keys.sticky = reading.flag(&key, value).or(self.keys.sticky);
+                    }
+                    "keyboard.slow_keys" => {
+                        self.keys.slow = reading.flag(&key, value).or(self.keys.slow);
+                    }
+                    "keyboard.slow_keys_delay_ms" => {
+                        let ms = reading.whole(&key, value, &SLOW_DELAY_MS);
+                        self.keys.slow_delay_ms = ms.or(self.keys.slow_delay_ms);
+                    }
+                    "keyboard.mouse_keys" => {
+                        let on = reading.flag(&key, value);
+                        self.keys.mouse = on.unwrap_or(self.keys.mouse);
+                    }
+                    "keyboard.mouse_keys_speed" => {
+                        let speed = reading.whole(&key, value, &MOUSE_SPEED);
+                        self.keys.mouse_speed = speed.unwrap_or(self.keys.mouse_speed);
+                    }
+                    "keyboard.mouse_keys_ramp_ms" => {
+                        let ms = reading.whole(&key, value, &MOUSE_RAMP_MS);
+                        self.keys.mouse_ramp_ms = ms.unwrap_or(self.keys.mouse_ramp_ms);
+                    }
+                    "magnifier.on" => {
+                        let on = reading.flag(&key, value);
+                        self.magnifier.on = on.unwrap_or(self.magnifier.on);
+                    }
+                    "magnifier.percent" => {
+                        let percent = reading.whole(&key, value, &(PERCENT_LEAST..=PERCENT_MOST));
+                        self.magnifier.percent = percent.unwrap_or(self.magnifier.percent);
+                    }
+                    "magnifier.step" => match value.as_u64() {
+                        Some(step @ (25 | 50 | 100)) => self.magnifier.step = step as u32,
+                        _ => reading.complain(&key, format_args!("is {value}, not 25, 50 or 100")),
+                    },
+                    "magnifier.follow" => {
+                        let follows = reading.follows(&key, value);
+                        self.magnifier.follow = follows.unwrap_or(self.magnifier.follow);
+                    }
+                    "magnifier.pointer" => {
+                        let words = [
+                            ("edge", magnify::Pointer::Edge),
+                            ("centered", magnify::Pointer::Centered),
+                        ];
+                        let how = reading.word(&key, value, &words);
+                        self.magnifier.pointer = how.unwrap_or(self.magnifier.pointer);
+                    }
+                    "magnifier.smooth" => {
+                        let smooth = reading.flag(&key, value);
+                        self.magnifier.smooth = smooth.unwrap_or(self.magnifier.smooth);
+                    }
+                    "magnifier.shape" => {
+                        let lens = reading.word(&key, value, &[("screen", false), ("lens", true)]);
+                        self.magnifier.lens = lens.unwrap_or(self.magnifier.lens);
+                    }
+                    "magnifier.lens" => {
+                        let size = reading.lens(&key, value);
+                        self.magnifier.lens_size = size.unwrap_or(self.magnifier.lens_size);
+                    }
                     "notifications.position" => match value.as_str().and_then(Corner::named) {
                         Some(corner) => self.notifications.position = corner,
                         None => reading.complain(
@@ -478,6 +795,11 @@ impl Settings {
                         _ => reading
                             .complain(&key, format_args!("is {value}, not \"basic\" or \"glass\"")),
                     },
+                    "look.size" => {
+                        if let Some(size) = reading.word(&key, value, &theme::Size::WORDS) {
+                            self.look.size = size;
+                        }
+                    }
                     "look.motion" => match value.as_str() {
                         Some("full") => self.look.still = false,
                         Some("reduced") => self.look.still = true,
@@ -505,7 +827,8 @@ impl Settings {
 
     /// The settings of the files `files`, each laid over those before
     /// it, with what is wrong in them. A file that is not there is not
-    /// wrong.
+    /// wrong. What they leave open of sticky keys and slow keys is as
+    /// the consoles' file has it, whose mistakes consoled(8) says.
     pub fn read<'a>(files: impl IntoIterator<Item = &'a Path>) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
         let mut wrong = Vec::new();
@@ -517,6 +840,7 @@ impl Settings {
                 Err(error) => wrong.push(format!("{name}: {error}")),
             }
         }
+        settings.keys = settings.keys.following(&Access::read().0);
         (settings, wrong)
     }
 }
@@ -572,6 +896,74 @@ pub fn with_app(text: Option<&str>, app: &str, lets: bool) -> Result<String, Str
 /// Why the file was not written, for the person to read.
 pub fn keep_app(file: &Path, app: &str, lets: bool) -> Result<(), String> {
     rewrite(file, |before| with_app(before, app, lets).map(Some))
+}
+
+/// A setting a key of the desktop's changed, which windowd keeps in
+/// the person's file for the next start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// The group of settings the setting is in, as `colors`.
+    pub group: &'static str,
+    /// The entry of the group it is in, where a group is of entries:
+    /// a screen's name in `screens`.
+    pub entry: Option<String>,
+    /// Its key in the group or in the entry, as `on`.
+    pub key: &'static str,
+    /// What it is now.
+    pub value: Value,
+}
+
+impl Choice {
+    /// The setting `key` of `group` is `value` now.
+    pub fn of(group: &'static str, key: &'static str, value: impl Into<Value>) -> Choice {
+        Choice { group, entry: None, key, value: value.into() }
+    }
+
+    /// The setting's name, as a mistake in it is named.
+    pub fn name(&self) -> String {
+        match &self.entry {
+            None => format!("{}.{}", self.group, self.key),
+            Some(entry) => format!("{}.{entry}.{}", self.group, self.key),
+        }
+    }
+}
+
+/// The text of a settings file that had `text`, or was not there, once
+/// it has `choice`. Everything else in the file stays; its keys are
+/// written in the alphabet's order.
+///
+/// # Errors
+///
+/// Why the setting cannot be put into the text: the text is not what a
+/// settings file is, and is not to be written over.
+pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String> {
+    let mut root = match text {
+        Some(text) => {
+            serde_json::from_str::<Value>(text).map_err(|err| format!("not JSON: {err}"))?
+        }
+        None => Value::Object(Map::new()),
+    };
+    let mut within = root.as_object_mut().ok_or("not a JSON object")?;
+    let mut named = String::new();
+    for part in core::iter::once(choice.group).chain(choice.entry.as_deref()) {
+        named = if named.is_empty() { part.to_owned() } else { format!("{named}.{part}") };
+        let inner = within.entry(part).or_insert_with(|| Value::Object(Map::new()));
+        within = inner.as_object_mut().ok_or_else(|| format!("`{named}` is not an object"))?;
+    }
+    within.insert(choice.key.to_owned(), choice.value.clone());
+    let mut text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Keeps `choice` in the settings file `file`, as [`with_choice`] has
+/// it, and as [`rewrite`] writes a file.
+///
+/// # Errors
+///
+/// Why the file was not written, for the person to read.
+pub fn keep_choice(file: &Path, choice: &Choice) -> Result<(), String> {
+    rewrite(file, |before| with_choice(before, choice).map(Some))
 }
 
 /// Writes the settings file `file` as `change` makes it of its text,
@@ -743,6 +1135,173 @@ mod tests {
     }
 
     #[test]
+    fn a_color_filter_is_chosen_by_its_word_and_is_on_unless_it_is_said_not_to_be() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        assert_eq!(settings.colors, Colors { filter: Kind::None, strength: 100, on: true });
+        let system = r#"{ "colors": { "filter": "red-green", "strength": 60 } }"#;
+        let personal = r#"{ "colors": { "on": false } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        assert_eq!(settings.colors, Colors { filter: Kind::RedGreen, strength: 60, on: false });
+        let (settings, wrong) = laid(&[
+            system,
+            r#"{ "colors": { "filter": "greyscale", "strength": 101, "on": "yes" } }"#,
+        ]);
+        assert_eq!(settings.colors, Colors { filter: Kind::RedGreen, strength: 60, on: true });
+        assert_eq!(
+            wrong,
+            [
+                "personal: `colors.filter` is \"greyscale\", not \"none\", \"inverted\", \
+                 \"grayscale\", \"inverted-grayscale\", \"red-green\", \
+                 \"red-green-weak-red\" or \"blue-yellow\"",
+                "personal: `colors.on` is \"yes\", not true or false",
+                "personal: `colors.strength` is 101, not a whole number from 0 to 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_keyboard_s_aids_follow_the_consoles_where_no_file_says() {
+        let ms = Duration::from_millis;
+        let mut settings = Settings::default();
+        assert_eq!(settings.keys, Keys::default());
+        assert!(!settings.keys.sticky() && settings.keys.slow().is_none());
+        // What the consoles have holds where no file of the desktop's
+        // says.
+        let consoles =
+            Access { sticky: true, slow: Some(ms(400)), slow_delay: ms(400), ..Access::default() };
+        let keys = settings.keys.following(&consoles);
+        assert!(keys.sticky());
+        assert_eq!(keys.slow(), Some(ms(400)));
+        assert!(!keys.mouse);
+        // A file's word wins, key by key: slow keys stay the consoles',
+        // with a delay of the desktop's own.
+        let personal = r#"{ "keyboard": { "sticky_keys": false, "slow_keys_delay_ms": 800,
+            "mouse_keys": true, "mouse_keys_speed": 1200, "mouse_keys_ramp_ms": 0 } }"#;
+        assert_eq!(settings.lay("personal", personal), Vec::<String>::new());
+        let keys = settings.keys.following(&consoles);
+        assert!(!keys.sticky());
+        assert_eq!(keys.slow(), Some(ms(800)));
+        assert_eq!((keys.mouse, keys.mouse_speed, keys.mouse_ramp_ms), (true, 1200, 0));
+        // Slow keys on here and off at the consoles wait as long as
+        // the consoles' file says they would.
+        let mut settings = Settings::default();
+        assert!(settings.lay("personal", r#"{ "keyboard": { "slow_keys": true } }"#).is_empty());
+        let consoles = Access { slow_delay: ms(500), ..Access::default() };
+        assert_eq!(settings.keys.following(&consoles).slow(), Some(ms(500)));
+        assert_eq!(settings.keys.slow(), Some(ms(300)));
+        // What is wrong is said, and the key stays as it was.
+        let wrong = settings.lay(
+            "personal",
+            r#"{ "keyboard": { "sticky_keys": "yes", "slow_keys": 1, "slow_keys_delay_ms": 50,
+                "mouse_keys": 0, "mouse_keys_speed": 5000, "mouse_keys_ramp_ms": 6000 } }"#,
+        );
+        assert_eq!(settings.keys, Keys { slow: Some(true), ..Keys::default() });
+        assert_eq!(
+            wrong,
+            [
+                "personal: `keyboard.mouse_keys` is 0, not true or false",
+                "personal: `keyboard.mouse_keys_ramp_ms` is 6000, not a whole number from 0 to 5000",
+                "personal: `keyboard.mouse_keys_speed` is 5000, not a whole number from 100 to 4000",
+                "personal: `keyboard.slow_keys` is 1, not true or false",
+                "personal: `keyboard.slow_keys_delay_ms` is 50, not a whole number from 100 to 2000",
+                "personal: `keyboard.sticky_keys` is \"yes\", not true or false",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_magnifier_is_off_and_at_twice_the_size_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        let built = Magnifying {
+            on: false,
+            percent: 200,
+            step: 100,
+            follow: Follows::ALL,
+            pointer: magnify::Pointer::Edge,
+            smooth: true,
+            lens: false,
+            lens_size: (480, 300),
+        };
+        assert_eq!(settings.magnifier, built);
+        let system = r#"{ "magnifier": { "on": true, "percent": 350, "step": 50,
+            "follow": ["pointer", "caret"], "pointer": "centered", "smooth": false } }"#;
+        let personal = r#"{ "magnifier": { "shape": "lens", "lens": [640, 200] } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        let set = Magnifying {
+            on: true,
+            percent: 350,
+            step: 50,
+            follow: Follows { pointer: true, caret: true, ..Follows::NONE },
+            pointer: magnify::Pointer::Centered,
+            smooth: false,
+            lens: true,
+            lens_size: (640, 200),
+        };
+        assert_eq!(settings.magnifier, set);
+        let personal = r#"{ "magnifier": { "percent": 99, "step": 30, "follow": ["mouse"],
+            "pointer": "middle", "shape": "round", "lens": [100, 100], "on": 1 } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        // What is wrong keeps what the file before had; a list with a
+        // wrong word in it is the rest of the list.
+        let kept = Magnifying { lens: false, lens_size: (480, 300), follow: Follows::NONE, ..set };
+        assert_eq!(settings.magnifier, kept);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `magnifier.follow` has \"mouse\", not \"pointer\", \"focus\", \
+                 \"caret\" or \"reader\"",
+                "personal: `magnifier.lens` is [100,100], not a width and a height in whole \
+                 numbers, 160 by 100 at the least",
+                "personal: `magnifier.on` is 1, not true or false",
+                "personal: `magnifier.percent` is 99, not a whole number from 100 to 1600",
+                "personal: `magnifier.pointer` is \"middle\", not \"edge\" or \"centered\"",
+                "personal: `magnifier.shape` is \"round\", not \"screen\" or \"lens\"",
+                "personal: `magnifier.step` is 30, not 25, 50 or 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_choice_made_by_a_key_is_kept_with_everything_else_as_it_was() {
+        let choice = Choice::of("colors", "on", false);
+        let before = r#"{ "colors": { "filter": "inverted" }, "pointer": { "speed": 0.5 } }"#;
+        let after = with_choice(Some(before), &choice).unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        assert_eq!(settings.colors, Colors { filter: Kind::Inverted, strength: 100, on: false });
+        assert_eq!(settings.pointer_speed, 0.5);
+        // A file that is not there is made, and a group that is not.
+        let new = with_choice(None, &choice).unwrap();
+        assert_eq!(new, "{\n  \"colors\": {\n    \"on\": false\n  }\n}\n");
+        // What is no settings file is not written over.
+        assert_eq!(with_choice(Some("[]"), &choice).unwrap_err(), "not a JSON object");
+        let wrong = with_choice(Some(r#"{ "colors": 3 }"#), &choice);
+        assert_eq!(wrong.unwrap_err(), "`colors` is not an object");
+        // A screen's scale goes into the screen's entry, beside what
+        // else the entry has.
+        let scale =
+            Choice { entry: Some("DEL U2720Q".into()), ..Choice::of("screens", "scale", 1.5) };
+        assert_eq!(scale.name(), "screens.DEL U2720Q.scale");
+        let before = r#"{ "screens": { "DEL U2720Q": { "turn": 90, "scale": 1 } } }"#;
+        let after = with_choice(Some(before), &scale).unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        let set = settings.screens.of("virtio0/0", "DEL U2720Q");
+        assert_eq!((set.zoom, set.turn), (screens::Zoom::of(1.5), Some(screens::Turn::Quarter)));
+        let new = with_choice(None, &scale).unwrap();
+        assert_eq!(
+            new,
+            "{\n  \"screens\": {\n    \"DEL U2720Q\": {\n      \"scale\": 1.5\n    }\n  }\n}\n"
+        );
+        let wrong = with_choice(Some(r#"{ "screens": { "DEL U2720Q": [] } }"#), &scale);
+        assert_eq!(wrong.unwrap_err(), "`screens.DEL U2720Q` is not an object");
+    }
+
+    #[test]
     fn notifications_show_top_right_for_five_seconds_unless_the_person_says_otherwise() {
         let (settings, wrong) = laid(&[]);
         assert!(wrong.is_empty());
@@ -788,7 +1347,7 @@ mod tests {
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "color": "duke", "intensity": 60}}"#,
             r##"{"look": {"theme": "high-contrast", "color": "#7A3FD0", "motion": "reduced",
-                "frame": "glass"}}"##,
+                "frame": "glass", "size": "largest"}}"##,
         ]);
         assert_eq!(wrong, Vec::<String>::new());
         let set = Looks {
@@ -798,6 +1357,7 @@ mod tests {
             intensity: Some(60),
             still: true,
             glass: true,
+            size: theme::Size::Largest,
         };
         assert_eq!(settings.look, set);
         let (settings, wrong) =
@@ -807,7 +1367,7 @@ mod tests {
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "intensity": 60, "motion": "reduced"}}"#,
             r#"{"look": {"name": "../plum", "theme": "dusk", "color": 7, "intensity": 90,
-                "motion": "none", "frame": "wood"}}"#,
+                "motion": "none", "frame": "wood", "size": "huge"}}"#,
         ]);
         assert_eq!(
             wrong,
@@ -818,6 +1378,7 @@ mod tests {
                 "personal: `look.motion` is \"none\", not \"full\" or \"reduced\"",
                 "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \
                  and hyphens",
+                "personal: `look.size` is \"huge\", not \"normal\", \"larger\" or \"largest\"",
                 "personal: `look.theme` is \"dusk\", not \"dark\", \"light\" or \"high-contrast\"",
             ]
         );

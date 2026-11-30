@@ -24,12 +24,19 @@
 //! when the desktop comes to the front or screens come and go, it draws
 //! the screen whole at once. That frame takes the place of one that
 //! still waits (`NEWEST_WINS`).
+//!
+//! The screen the pointer is on may be magnified (ADRs 0886 and 0894).
+//! As a whole it is drawn larger than it is, from the corner of the
+//! part of it that shows: the same pieces, at more pixels to a point.
+//! As a lens, the frame is drawn as ever and a box around the pointer
+//! is drawn over it a second time, larger, about the pointer's tip.
 
 mod direct;
 mod feedback;
 pub mod layout;
 pub mod pace;
 
+use std::cell::Cell;
 use std::io;
 
 use display::abi::{
@@ -43,6 +50,9 @@ use display::{Holder, Unmade};
 use smithay::backend::renderer::damage::{Error as DamageError, OutputDamageTracker};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::draw_render_elements;
+use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+use smithay::backend::renderer::element::{Id, Kind as PieceKind};
+use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer, TextureFilter};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
@@ -53,11 +63,14 @@ use sysapi::time::monotonic_ns;
 
 use crate::banners::Banners;
 use crate::link::Link;
+use crate::magnify::{self, View};
+use crate::near::Near;
 use crate::pointer::{self, Pointers, SIDE, Shown};
-use crate::scene::Scene;
+use crate::scene::{Onto, Piece, Scene};
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use window_frame::Colour;
+use window_frame::filter::{Filter, Part};
 
 use crate::tearing;
 use direct::{Direct, Fit};
@@ -185,8 +198,11 @@ struct Screen<L: Link> {
     /// The mode, as a value of the holder's.
     mode_value: u32,
     pictures: Pictures<L>,
-    /// What changed between its frames.
+    /// What changed between its frames, and how many pixels to a
+    /// point it reckons with if not the screen's own: a magnified
+    /// screen is drawn at more.
     tracker: OutputDamageTracker,
+    tracked: Option<f64>,
     pace: Pace,
     pointer: Option<PointerPlane<L>>,
     /// What it shows straight from a program's memory.
@@ -197,6 +213,79 @@ struct Screen<L: Link> {
     /// What the programs asked to be told of the frames that have not
     /// shown yet.
     waiting: Waiting,
+}
+
+/// How the screen the pointer is on is magnified (ADRs 0886, 0894).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnifier {
+    /// By how much, in percent.
+    pub percent: u32,
+    /// The width and the height of the lens, in points, if the
+    /// magnifier is a lens and not the whole screen.
+    pub lens: Option<(f64, f64)>,
+    /// How the whole screen's view follows the pointer, if it does.
+    pub pointer: Option<magnify::Pointer>,
+    /// Whether what is enlarged is smoothed. Otherwise a pixel that
+    /// is a whole number of pixels across shows as a square.
+    pub smooth: bool,
+}
+
+/// How a screen is seen in a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Seen {
+    /// As it is.
+    #[default]
+    Plain,
+    /// A part of it over all of it: so many times larger, from the
+    /// place of the screen `at`.
+    View { times: f64, at: (f64, f64), smooth: bool },
+    /// As it is, and in a box of `size` around the pointer's tip, at
+    /// `tip` of the screen, so many times larger about the tip.
+    Lens { times: f64, tip: (f64, f64), size: (f64, f64), smooth: bool },
+}
+
+impl Seen {
+    /// How many times larger than it is the screen is seen, or the
+    /// part of it under the lens.
+    fn times(self) -> f64 {
+        match self {
+            Seen::Plain => 1.0,
+            Seen::View { times, .. } | Seen::Lens { times, .. } => times,
+        }
+    }
+
+    /// How a picture that is drawn larger than it is has its pixels
+    /// filled in, on a screen at `zoom`: as they are when each is a
+    /// whole number of pixels across, unless the magnifier smooths,
+    /// and smoothed between them otherwise.
+    fn smoothing(self, zoom: Zoom) -> TextureFilter {
+        let whole = match self {
+            Seen::Plain => zoom.is_whole(),
+            Seen::View { times, smooth, .. } | Seen::Lens { times, smooth, .. } => {
+                !smooth && (zoom.number() * times).fract() == 0.0
+            }
+        };
+        if whole { TextureFilter::Nearest } else { TextureFilter::Linear }
+    }
+}
+
+/// The lines around the magnifier's lens, in points: the theme's, and
+/// the dark one outside it.
+const LENS_LINE: i32 = 2;
+const LENS_EDGE: i32 = 1;
+
+/// What a screen's frame is drawn of.
+#[derive(Clone, Copy)]
+struct Drawn<'a, 'scene> {
+    scene: &'a Scene<'scene>,
+    /// The pointer, if it is on the screen.
+    pointing: Option<&'a Pointing<'a>>,
+    /// The color filter, if one is on.
+    filter: Option<&'a Filter>,
+    /// How the magnifier has the screen seen.
+    seen: Seen,
+    /// What the renderer knows the lens's box by.
+    lens: &'a Id,
 }
 
 /// Where the pointer is and what it shows, for the screens' frames.
@@ -298,6 +387,19 @@ pub struct Screens<L: Link> {
     cookie: u64,
     /// Which screen the pointer was last put on.
     pointed: Option<usize>,
+    /// The color filter every screen shows through, if one is on (ADR
+    /// 0887).
+    filter: Option<Filter>,
+    /// How the screen the pointer is on is magnified, if it is.
+    magnifier: Option<Magnifier>,
+    /// The part of a screen that shows over all of it, and which
+    /// screen's, while the magnifier is the whole screen.
+    view: Option<(usize, View)>,
+    /// Where the pointer was when the view last followed it: a
+    /// pointer that stays leaves the view where the keys took it.
+    followed: Option<Point<f64, Logical>>,
+    /// What the renderer knows the lens's box by.
+    lens: Id,
 }
 
 impl<L: Link> Screens<L>
@@ -314,7 +416,135 @@ where
             front: true,
             cookie: 0,
             pointed: None,
+            filter: None,
+            magnifier: None,
+            view: None,
+            followed: None,
+            lens: Id::new(),
         }
+    }
+
+    /// The screen the pointer is on is magnified as `magnifier` says
+    /// from the next frame on, or not at all for `None`; the pointer
+    /// is at `pointer` of the desktop. Every screen is drawn anew,
+    /// whole, and the pointer's picture too.
+    pub fn magnify(&mut self, magnifier: Option<Magnifier>, pointer: Point<f64, Logical>) {
+        if magnifier == self.magnifier {
+            return;
+        }
+        self.magnifier = magnifier;
+        for screen in &mut self.shown {
+            screen.pictures.forget();
+            screen.pace.stale();
+            if let Some(pointer) = &mut screen.pointer {
+                // No pointer shows that was drawn for this size.
+                pointer.asked = None;
+            }
+        }
+        self.follow(pointer);
+        self.point(pointer);
+    }
+
+    /// Whether a part of a screen shows over all of it: the magnifier
+    /// is on, as the whole screen.
+    pub fn views(&self) -> bool {
+        self.view.is_some()
+    }
+
+    /// The screen that shows a part of itself over all of it, by its
+    /// name, and the zoom nearest to how large it shows a point: what
+    /// is drawn for that zoom is drawn for the pixels the person sees,
+    /// up to the most a zoom is (ADR 0878). `None` while no screen
+    /// does.
+    pub fn enlarged(&self) -> Option<(&str, Zoom)> {
+        let (of, view) = self.view?;
+        let named = &self.shown.get(of)?.named;
+        Some((named.name.as_str(), Zoom::nearest(named.zoom.number() * view.times())))
+    }
+
+    /// Has the whole screen's view be of the screen the pointer is on,
+    /// at `pointer` of the desktop, as large as the magnifier is set,
+    /// and follow the pointer there. A screen whose view moved is due
+    /// a frame.
+    fn follow(&mut self, pointer: Point<f64, Logical>) {
+        let whole = self.magnifier.filter(|magnifier| magnifier.lens.is_none());
+        self.followed = Some(pointer);
+        let Some((magnifier, on)) = whole.zip(self.on(pointer)) else {
+            self.view = None;
+            return;
+        };
+        let area = self.shown[on].area().to_f64();
+        let within = (pointer.x - area.loc.x, pointer.y - area.loc.y);
+        let size = (area.size.w, area.size.h);
+        let before = self.view.filter(|(of, view)| *of == on && view.screen() == size);
+        let mut view = before.map_or(View::of(size), |(_, view)| view);
+        view.enlarge(magnifier.percent, within);
+        if let Some(how) = magnifier.pointer {
+            view.follow(within, how);
+        }
+        if before.map(|(_, view)| view) != Some(view) {
+            self.shown[on].pace.stale();
+        }
+        self.view = Some((on, view));
+    }
+
+    /// Brings `thing`, a rectangle of the desktop, into the whole
+    /// screen's view if it is on the screen that is magnified: what
+    /// has the keyboard, the text cursor, or what the screen reader
+    /// reads.
+    pub fn look_at(&mut self, thing: Rectangle<i32, Logical>) {
+        let Some((on, view)) = &mut self.view else { return };
+        let screen = &mut self.shown[*on];
+        let area = screen.area();
+        let Some(shown) = thing.intersection(area) else { return };
+        let (at, size) = ((shown.loc - area.loc).to_f64(), shown.size.to_f64());
+        if !view.show(&magnify::Area::new(at.x, at.y, size.w, size.h)) {
+            return;
+        }
+        screen.pace.stale();
+        // The pointer shows where the view has its place now.
+        if let Some(pointer) = self.followed {
+            self.place_pointer(pointer);
+        }
+    }
+
+    /// How the screen at place `at` is seen while the pointer is at
+    /// `pointer` of the desktop, on the screen at place `on`.
+    fn seen(&self, at: usize, on: Option<usize>, pointer: Point<f64, Logical>) -> Seen {
+        let Some(magnifier) = self.magnifier else { return Seen::Plain };
+        let times = f64::from(magnifier.percent) / 100.0;
+        let smooth = magnifier.smooth;
+        match (magnifier.lens, self.view) {
+            (Some(size), _) if on == Some(at) => {
+                let corner = self.shown[at].area().loc.to_f64();
+                let tip = (pointer.x - corner.x, pointer.y - corner.y);
+                Seen::Lens { times, tip, size, smooth }
+            }
+            (None, Some((of, view))) if of == at => {
+                let area = view.area();
+                Seen::View { times: view.times(), at: (area.x, area.y), smooth }
+            }
+            _ => Seen::Plain,
+        }
+    }
+
+    /// The screens show through `filter` from the next frame on, or as
+    /// they are drawn for `None`. Returns whether that is a change:
+    /// each screen and its pointer are then drawn anew, whole.
+    pub fn filter(&mut self, filter: Option<Filter>) -> bool {
+        if filter == self.filter {
+            return false;
+        }
+        self.filter = filter;
+        for screen in &mut self.shown {
+            screen.pictures.forget();
+            screen.pace.stale();
+            if let Some(pointer) = &mut screen.pointer {
+                // No pointer shows that was drawn through this filter.
+                pointer.asked = None;
+            }
+        }
+        true
     }
 
     /// The holder.
@@ -385,6 +615,7 @@ where
         shell.windows.screens_changed(&screens_before);
         shell.windows.tell_all();
         self.pointed = None;
+        (self.view, self.followed) = (None, None);
         // The banners are put on the screens there are now once this is
         // done, and show with the frame after these.
         let banners = Banners::default();
@@ -515,6 +746,7 @@ where
             named,
             global: output.create_global::<Shell>(display),
             tracker: OutputDamageTracker::from_output(&output),
+            tracked: None,
             output,
             mode_value: holder.make_mode(&on.mode)?,
             pictures,
@@ -535,9 +767,13 @@ where
         scene: &Scene<'_>,
     ) -> Result<(), Failed> {
         let mut made = Vec::new();
+        let filter = self.filter.as_ref();
+        // The magnifier comes with the frame after: these show every
+        // screen there is, whole.
+        let plain = Drawn { scene, pointing: None, filter, seen: Seen::Plain, lens: &self.lens };
         for screen in &mut self.shown {
             screen.pictures.forget();
-            let (picture, _) = screen.draw(renderer, scene)?;
+            let (picture, _) = screen.draw(renderer, &plain)?;
             screen.pictures.drew();
             made.push((picture, screen.mode_value));
         }
@@ -653,8 +889,11 @@ where
             }
             let pointer = (on == Some(at)).then_some(pointing);
             self.cookie += 1;
+            let seen = self.seen(at, on, pointing.at);
             let screen = &mut self.shown[at];
-            let made = screen.frame(&self.holder, renderer, shell, scene, pointer, self.cookie);
+            let filter = self.filter.as_ref();
+            let drawn = Drawn { scene, pointing: pointer, filter, seen, lens: &self.lens };
+            let made = screen.frame(&self.holder, renderer, shell, &drawn, self.cookie);
             match made {
                 // The place the pointer was put at was reckoned from
                 // the hot spot its picture had before.
@@ -674,6 +913,13 @@ where
             }
         }
         Ok(())
+    }
+
+    /// The screen the place `at` of the desktop is on: its name, its
+    /// monitor's maker and model, which may be nothing, and its zoom.
+    pub fn named_at(&self, at: Point<f64, Logical>) -> Option<(&str, &str, Zoom)> {
+        let named = &self.shown[self.on(at)?].named;
+        Some((named.name.as_str(), named.monitor.as_str(), named.zoom))
     }
 
     /// Which screen the place `at` of the desktop is on.
@@ -714,14 +960,46 @@ where
             }
             self.pointed = on;
         }
+        if self.followed != Some(at) {
+            self.follow(at);
+            let lens = self.magnifier.is_some_and(|magnifier| magnifier.lens.is_some());
+            if let Some(screen) = on.and_then(|on| self.shown.get_mut(on)).filter(|_| lens) {
+                // The lens goes where the pointer does.
+                screen.pace.stale();
+            }
+        }
+        self.place_pointer(at);
+    }
+
+    /// Has the pointer's plane show the pointer where the place `at`
+    /// of the desktop shows on its screen.
+    fn place_pointer(&mut self, at: Point<f64, Logical>) {
+        let on = self.on(at);
         let Some(screen) = on.map(|on| &self.shown[on]) else { return };
         let Some(pointer) = &screen.pointer else { return };
-        let within = (at - screen.area().loc.to_f64()).to_physical(screen.named.zoom.number());
-        let pixel = screen.turned(Rectangle::new(within.to_i32_floor(), Size::from((1, 1)))).loc;
+        // On a screen that shows a part of itself the pointer is where
+        // the view shows its place.
+        let within = at - screen.area().loc.to_f64();
+        let zoom = screen.named.zoom.number();
+        let within = match self.view {
+            // The picture is drawn larger and from a whole pixel: the
+            // pointer is counted from the same one, so that its tip is
+            // over the enlarged pixel a press reaches.
+            Some((of, view)) if Some(of) == on => {
+                let scale = zoom * view.times();
+                let area = view.area();
+                let (left, top) = magnify::view_shift((area.x, area.y), scale);
+                within.to_physical(scale).to_i32_floor() - Point::from((left, top))
+            }
+            _ => within.to_physical(zoom).to_i32_floor(),
+        };
+        let pixel = screen.turned(Rectangle::new(within, Size::from((1, 1)))).loc;
         if self.front {
             // A holder that went to the back meanwhile moves nothing,
             // and is told so by an event.
-            let _ = self.holder.move_pointer(pointer.plane, pixel.x as i16, pixel.y as i16);
+            // Far off a magnified screen is off it still.
+            let near = |at: i32| at.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+            let _ = self.holder.move_pointer(pointer.plane, near(pixel.x), near(pixel.y));
         }
     }
 
@@ -741,6 +1019,17 @@ where
         let pictures = &mut screen.pictures;
         let last = (pictures.next + pictures.made.len() - 1) % pictures.made.len();
         ((screen.on.mode.width, screen.on.mode.height), &mut pictures.made[last].1)
+    }
+
+    /// The side of the pointer's picture on the screen at place `at`,
+    /// and the pixels of the one it last showed, if the screen has a
+    /// plane for the pointer.
+    #[cfg(test)]
+    pub fn pointer_pixels(&mut self, at: usize) -> Option<(u32, &mut L::Pixels)> {
+        let plane = self.shown[at].pointer.as_mut()?;
+        let pictures = &mut plane.pictures;
+        let last = (pictures.next + pictures.made.len() - 1) % pictures.made.len();
+        Some((plane.side, &mut pictures.made[last].1))
     }
 }
 
@@ -791,13 +1080,16 @@ where
         &mut self,
         holder: &Holder<L>,
         shell: &Shell,
-        scene: &Scene<'_>,
+        drawn: &Drawn<'_, '_>,
     ) -> Option<(u32, Fit)> {
         // No card of release 1.1 turns a picture: windowd does, as it
-        // draws.
-        if self.named.turn != Turn::None {
+        // draws. Nor does one change a picture's colors or show it
+        // larger: what a filter or the magnifier shows is not what the
+        // program drew.
+        if self.named.turn != Turn::None || drawn.filter.is_some() || drawn.seen != Seen::Plain {
             return None;
         }
+        let scene = drawn.scene;
         let area = self.area();
         let surface = scene.alone(area)?;
         let mode = (self.on.mode.width, self.on.mode.height);
@@ -817,28 +1109,151 @@ where
         }
     }
 
-    /// Draws what the screen shows into the picture that is next.
-    /// Returns the picture and the rectangles of it that changed.
+    /// Has the damage tracker reckon with `scale` pixels to a point,
+    /// or with the screen's own for `None`. A tracker that reckoned
+    /// otherwise knows nothing of what the pictures hold.
+    fn track(&mut self, scale: Option<f64>) {
+        if scale == self.tracked {
+            return;
+        }
+        self.tracked = scale;
+        self.tracker = match scale {
+            None => OutputDamageTracker::from_output(&self.output),
+            Some(scale) => {
+                let mode = (self.on.mode.width as i32, self.on.mode.height as i32);
+                OutputDamageTracker::new(mode, scale, transform(self.named.turn))
+            }
+        };
+        self.pictures.forget();
+    }
+
+    /// Where the lens is in the screen's frame, upright, for a lens of
+    /// `size` with the pointer's tip at `tip` of the screen: its box,
+    /// the box inside the dark line around it, and inside the theme's
+    /// line what it shows.
+    fn lens_at(&self, tip: (f64, f64), size: (f64, f64)) -> [Rectangle<i32, Physical>; 3] {
+        let area = self.area();
+        let screen = (f64::from(area.size.w), f64::from(area.size.h));
+        let lens = magnify::lens_box(tip, size, screen);
+        let (at, size) = ((lens.x as i32, lens.y as i32), (lens.width as i32, lens.height as i32));
+        let onto = Onto::new(area, self.named.zoom.number());
+        [0, LENS_EDGE, LENS_EDGE + LENS_LINE].map(|inset| {
+            let at = area.loc + Point::from((at.0 + inset, at.1 + inset));
+            onto.rect(Rectangle::new(at, Size::from((size.0 - 2 * inset, size.1 - 2 * inset))))
+        })
+    }
+
+    /// Draws the lens over the frame in `pixels`, in the boxes `lens`
+    /// as [`Screen::lens_at`] gives them: its two lines, and inside
+    /// them what `scene` shows there `times` larger about the
+    /// pointer's tip, at `tip` of the screen.
+    fn draw_lens(
+        &self,
+        renderer: &mut PixmanRenderer,
+        pixels: &mut L::Pixels,
+        scene: &Scene<'_>,
+        (times, tip): (f64, (f64, f64)),
+        [outer, line, inner]: [Rectangle<i32, Physical>; 3],
+    ) -> Result<(), Failed> {
+        let zoom = self.named.zoom.number();
+        let scale = zoom * times;
+        let area = self.area();
+        let onto = Onto::seen_from(area, scale, magnify::lens_shift(tip, zoom, scale));
+        let pieces = scene.pieces(renderer, area, onto)?;
+        let theme = scene.windows.theme();
+        let mode = Size::from((self.on.mode.width as i32, self.on.mode.height as i32));
+        let mut target = renderer.bind(pixels)?;
+        let mut frame = renderer.render(&mut target, mode, transform(self.named.turn).invert())?;
+        frame.clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[outer])?;
+        frame.clear(ground_of(theme.lens_border_color), &[line])?;
+        frame.clear(ground_of(theme.ground), &[inner])?;
+        for piece in pieces.iter().rev() {
+            piece.draw_in_place(&mut frame, scale, inner)?;
+        }
+        // pixman has drawn by the time it returns: nothing to wait for.
+        let _ = frame.finish()?;
+        Ok(())
+    }
+
+    /// Draws what the screen shows into the picture that is next, as
+    /// `drawn` has it seen and colored. Returns the picture and the
+    /// rectangles of it that changed.
     fn draw(
         &mut self,
         renderer: &mut PixmanRenderer,
-        scene: &Scene<'_>,
+        drawn: &Drawn<'_, '_>,
     ) -> Result<(u32, Vec<Rectangle<i32, Physical>>), Failed> {
-        let age = self.pictures.age();
+        let Drawn { scene, filter, seen, .. } = *drawn;
         let zoom = self.named.zoom;
-        let pieces = scene.pieces(renderer, self.area(), zoom.number())?;
-        // What is drawn larger than it is has its pixels as they are
-        // at a whole zoom, and smoothed between them otherwise.
-        let filter = if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
-        renderer.upscale_filter(filter)?;
+        let area = self.area();
+        let onto = match seen {
+            Seen::View { times, at, .. } => {
+                let scale = zoom.number() * times;
+                self.track(Some(scale));
+                Onto::seen_from(area, scale, magnify::view_shift(at, scale))
+            }
+            Seen::Plain | Seen::Lens { .. } => {
+                self.track(None);
+                Onto::new(area, zoom.number())
+            }
+        };
+        let age = self.pictures.age();
+        let mut pieces = scene.pieces(renderer, area, onto)?;
+        let lens = match seen {
+            Seen::Lens { times, tip, size, .. } => Some(((times, tip), self.lens_at(tip, size))),
+            _ => None,
+        };
+        if let Some((_, [outer, ..])) = lens {
+            // The box itself shows nothing here: it has the tracker
+            // draw anew what the lens leaves, and say what changed
+            // under it.
+            let clear = Color32F::TRANSPARENT;
+            let (id, commit) = (drawn.lens.clone(), CommitCounter::default());
+            let lens =
+                SolidColorRenderElement::new(id, outer, commit, clear, PieceKind::Unspecified);
+            pieces.insert(0, Piece::Solid(lens));
+        }
+        renderer.upscale_filter(seen.smoothing(zoom))?;
         let (picture, pixels) = self.pictures.target();
         let ground = ground_of(scene.windows.theme().ground);
-        let changed = {
+        let mut changed = {
+            // Magnified, a piece may reach further from the frame
+            // than the renderer counts.
+            let mode = Size::from((self.on.mode.width as i32, self.on.mode.height as i32));
+            let upright = transform(self.named.turn).transform_size(mode);
+            let pieces: Vec<_> = pieces.iter().map(|piece| Near::new(piece, upright)).collect();
             let mut target = renderer.bind(pixels)?;
             let drawn = self.tracker.render_output(renderer, &mut target, age, &pieces, ground)?;
             drawn.damage.cloned().unwrap_or_default()
         };
-        Ok((picture, changed.into_iter().map(|rect| self.turned(rect)).collect()))
+        if let Some((about, boxes)) = lens
+            && changed.iter().any(|rect| rect.overlaps(boxes[0]))
+        {
+            // What changed under the lens, or the lens itself: all of
+            // the box is drawn anew. The picture is taken out for it
+            // and put back, since the screen is looked at meanwhile.
+            let next = self.pictures.next;
+            let (_, mut pixels) = self.pictures.made.swap_remove(next);
+            let lens = self.draw_lens(renderer, &mut pixels, scene, about, boxes);
+            self.pictures.made.push((picture, pixels));
+            let last = self.pictures.made.len() - 1;
+            self.pictures.made.swap(next, last);
+            lens?;
+            changed.push(boxes[0]);
+        }
+        let changed: Vec<_> = changed.into_iter().map(|rect| self.turned(rect)).collect();
+        if let Some(filter) = filter
+            && !changed.is_empty()
+        {
+            // What was just drawn, and no pixel of it twice.
+            let parts = parts(&changed);
+            let (_, pixels) = self.pictures.target();
+            let filtered = &mut |bytes: &[Cell<u8>], row_bytes| {
+                filter.apply(bytes, row_bytes, &parts, false);
+            };
+            L::change(pixels, renderer, filtered)?;
+        }
+        Ok((picture, changed))
     }
 
     /// Draws the screen a frame, with the pointer's picture if the
@@ -855,12 +1270,12 @@ where
         holder: &Holder<L>,
         renderer: &mut PixmanRenderer,
         shell: &Shell,
-        scene: &Scene<'_>,
-        pointing: Option<&Pointing<'_>>,
+        drawn: &Drawn<'_, '_>,
         cookie: u64,
     ) -> Result<bool, Failed> {
         let started = monotonic_ns();
-        let mut straight = self.straight(holder, shell, scene);
+        let Drawn { pointing, filter, seen, .. } = *drawn;
+        let mut straight = self.straight(holder, shell, drawn);
         let lone = straight.as_ref().map(|(_, fit)| fit.surface.clone());
         let at_once = lone.as_ref().is_some_and(tearing::at_once);
         // A frame that still waits for its beat is one the screen was
@@ -883,7 +1298,7 @@ where
                     // What its own pictures hold is long out of date.
                     self.pictures.forget();
                 }
-                let (picture, changed) = self.draw(renderer, scene)?;
+                let (picture, changed) = self.draw(renderer, drawn)?;
                 drew = !changed.is_empty();
                 if back || (drew && self.pictures.made.len() > 1) {
                     change.set(self.on.plane, PLANE_PICTURE, u64::from(picture));
@@ -892,7 +1307,7 @@ where
             }
         }
         let main = !change.is_empty();
-        let pointer = self.point(renderer, pointing, &mut change)?;
+        let pointer = self.point(renderer, pointing, (filter, seen.times()), &mut change)?;
         // A beat that is only asked for comes when it comes.
         let at_once = at_once && !change.is_empty();
         if change.is_empty() {
@@ -930,18 +1345,21 @@ where
 
     /// Adds to `change` what makes the pointer plane show the pointer
     /// `pointing` describes, or no pointer for `None`, if it does not
-    /// show that already, drawing the pointer's picture if need be.
-    /// Returns what the plane is then asked to show, if that is new.
+    /// show that already, drawing the pointer's picture if need be:
+    /// through `filter` if one is on, and `times` larger than it is
+    /// for the magnifier. Returns what the plane is then asked to
+    /// show, if that is new.
     fn point(
         &mut self,
         renderer: &mut PixmanRenderer,
         pointing: Option<&Pointing<'_>>,
+        (filter, times): (Option<&Filter>, f64),
         change: &mut ChangeBytes,
     ) -> Result<Option<Option<u64>>, Failed> {
         let turn = transform(self.named.turn).invert();
         let Some(plane) = &mut self.pointer else { return Ok(None) };
         let side = plane.side as i32;
-        let zoom = self.named.zoom.number();
+        let zoom = self.named.zoom.number() * times;
         let drawn = pointing.and_then(|pointing| {
             let Pointing { shown, own, turn, .. } = *pointing;
             let ready = pointer::ready(renderer, shown, own, zoom, plane.side, turn)?;
@@ -956,13 +1374,23 @@ where
             return Ok(Some(None));
         };
         let (picture, pixels) = plane.pictures.target();
-        let mut target = renderer.bind(pixels)?;
         let all = Rectangle::from_size(Size::from((side, side)));
-        let mut frame = renderer.render(&mut target, all.size, turn)?;
-        frame.clear(Color32F::TRANSPARENT, &[all])?;
-        draw_render_elements(&mut frame, zoom, &drawn, &[all])?;
-        // pixman has drawn by the time it returns: nothing to wait for.
-        let _ = frame.finish()?;
+        {
+            let mut target = renderer.bind(pixels)?;
+            let mut frame = renderer.render(&mut target, all.size, turn)?;
+            frame.clear(Color32F::TRANSPARENT, &[all])?;
+            draw_render_elements(&mut frame, zoom, &drawn, &[all])?;
+            // pixman has drawn by the time it returns: nothing to wait
+            // for.
+            let _ = frame.finish()?;
+        }
+        if let Some(filter) = filter {
+            let whole = [(0, 0, plane.side as usize, plane.side as usize)];
+            let filtered = &mut |bytes: &[Cell<u8>], row_bytes| {
+                filter.apply(bytes, row_bytes, &whole, true);
+            };
+            L::change(pixels, renderer, filtered)?;
+        }
         // The pixel of the picture, as it is turned, that shows the
         // spot.
         let spot = Point::<i32, Physical>::from((spot.0 as i32, spot.1 as i32));
@@ -974,6 +1402,26 @@ where
         change.set(plane.plane, PLANE_HOT_SPOT, spot.0 | spot.1 << 16);
         Ok(Some(wanted))
     }
+}
+
+/// `rects` as parts of a picture for a filter: what of each lies in no
+/// rectangle before it, since the rectangles a frame changed may
+/// overlap.
+fn parts(rects: &[Rectangle<i32, Physical>]) -> Vec<Part> {
+    let mut apart: Vec<Rectangle<i32, Physical>> = Vec::with_capacity(rects.len());
+    for rect in rects {
+        let new = rect.subtract_rects(apart.iter().copied());
+        apart.extend(new);
+    }
+    let part = |rect: Rectangle<i32, Physical>| {
+        // A rectangle that begins left of or above the picture is cut
+        // there.
+        let (left, top) = (rect.loc.x.max(0), rect.loc.y.max(0));
+        let (right, bottom) = (rect.loc.x + rect.size.w, rect.loc.y + rect.size.h);
+        let (wide, high) = ((right - left).max(0), (bottom - top).max(0));
+        (left as usize, top as usize, wide as usize, high as usize)
+    };
+    apart.into_iter().map(part).collect()
 }
 
 /// `rects`, or the one rectangle around them when they are more than a

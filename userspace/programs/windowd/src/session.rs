@@ -23,7 +23,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,12 +34,13 @@ use display::loan::Told;
 use display::loan::reader::Speech;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
-use sysapi::{process, time};
+use sysapi::{fd, process, time};
 
 use crate::borrowed::{self, Borrowed};
 use crate::clients::{App, Who};
 use crate::desktop::Desktop;
 use crate::devices::{self, Devices};
+use crate::keeper;
 use crate::keys::Chord;
 use crate::link::Card;
 use crate::look::Places;
@@ -118,6 +119,9 @@ pub struct Session {
     pub notices: Notices,
     /// The desktop's screen reader.
     pub reading: Child,
+    /// The pipe to the `desktop` that keeps this window server, until
+    /// it was told that the desktop shows.
+    pub says_shown: Option<OwnedFd>,
 }
 
 impl Session {
@@ -186,9 +190,9 @@ impl Session {
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 
-    /// Keeps what the person chose from a window's menu in their
-    /// settings file. A choice that cannot be kept holds until the
-    /// settings are next read.
+    /// Keeps what the person chose, from a window's menu or by a key
+    /// of the desktop's, in their settings file. A choice that cannot
+    /// be kept holds until the settings are next read.
     fn keep_choices(&mut self) {
         for (app, lets) in self.desktop.chosen() {
             let kept = match &self.personal {
@@ -197,6 +201,15 @@ impl Session {
             };
             if let Err(why) = kept {
                 eprintln!("desktop: the choice for {app} is not kept: {why}");
+            }
+        }
+        for choice in self.desktop.chose() {
+            let kept = match &self.personal {
+                Some(file) => settings::keep_choice(file, &choice),
+                None => Err("HOME is not set".to_owned()),
+            };
+            if let Err(why) = kept {
+                eprintln!("desktop: `{}` is not kept: {why}", choice.name());
             }
         }
     }
@@ -375,9 +388,17 @@ impl Session {
                 self.desktop.layer_said(&event).map_err(|err| err.to_string())?;
             }
             if read < bytes.len() {
-                return Ok(());
+                break;
             }
         }
+        // The first frame on a screen: the desktop came up (ADR 0891).
+        // A `desktop` that is gone is not there to be told.
+        if self.desktop.showed()
+            && let Some(says_shown) = self.says_shown.take()
+        {
+            let _ = fd::write(&says_shown, keeper::SHOWN);
+        }
+        Ok(())
     }
 
     /// Takes in the programs that connected to the desktop's socket.

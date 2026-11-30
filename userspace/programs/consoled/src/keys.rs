@@ -15,11 +15,11 @@
 //! For those who cannot hold two keys or press one briefly (ADR 0325):
 //! with sticky keys, Shift, Ctrl and Alt pressed and let go alone hold
 //! for the next key, and pressed twice hold until pressed again; Shift
-//! pressed five times turns sticky keys on or off. With slow keys
-//! ([`SlowKeys`]), a key counts only once it has been held a while.
+//! pressed five times turns sticky keys on or off. With slow keys, a
+//! key counts only once it has been held a while. The rules of both are
+//! the library `aids`', which the desktop goes by too (ADR 0889).
 
-use std::time::{Duration, Instant};
-
+use aids::{Did, Modifier, Sticky};
 use display::loan::reader::Named;
 use keymap::{Dead, Keymap, Sym, compose};
 use radix_abi::input::*;
@@ -51,43 +51,6 @@ pub enum Action {
     Latch(&'static str),
 }
 
-/// A modifier sticky keys hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Modifier {
-    Shift,
-    Ctrl,
-    Alt,
-}
-
-impl Modifier {
-    fn of(code: u16) -> Option<Modifier> {
-        match code {
-            KEY_LEFTSHIFT | KEY_RIGHTSHIFT => Some(Modifier::Shift),
-            KEY_LEFTCTRL | KEY_RIGHTCTRL => Some(Modifier::Ctrl),
-            KEY_LEFTALT | KEY_RIGHTALT => Some(Modifier::Alt),
-            _ => None,
-        }
-    }
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-/// How a sticky modifier holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum Latch {
-    #[default]
-    Off,
-    /// Until the next key.
-    Next,
-    /// Until it is pressed again.
-    Locked,
-}
-
-/// How many times Shift is pressed alone to turn sticky keys on or off.
-const STICKY_TAPS: u8 = 5;
-
 /// The layout, and the state of the modifier, lock and dead keys.
 #[derive(Clone, Debug)]
 pub struct Keyboard {
@@ -108,14 +71,9 @@ pub struct Keyboard {
     pub num: bool,
     /// Scroll Lock: the console's output is held while it is on.
     pub scroll: bool,
-    /// Sticky keys are on.
-    pub sticky: bool,
-    /// How each of Shift, Ctrl and Alt holds, with sticky keys.
-    latches: [Latch; 3],
-    /// The modifier pressed last, while no other key has been since.
-    alone: Option<u16>,
-    /// Shift pressed alone, and nothing else, so many times in a row.
-    shift_taps: u8,
+    /// Sticky keys: whether they are on, and which of Shift, Ctrl and
+    /// Alt they hold.
+    sticky: Sticky,
 }
 
 /// The control character Ctrl and `c` type, as on a VT100.
@@ -247,10 +205,7 @@ impl Keyboard {
             caps: false,
             num: true,
             scroll: false,
-            sticky: false,
-            latches: [Latch::Off; 3],
-            alone: None,
-            shift_taps: 0,
+            sticky: Sticky::new(false),
         }
     }
 
@@ -262,20 +217,18 @@ impl Keyboard {
         (self.shift, self.ctrl, self.alt) = ([false; 2], [false; 2], [false; 2]);
         self.altgr = false;
         self.dead = None;
-        self.latches = [Latch::Off; 3];
-        self.alone = None;
-        self.shift_taps = 0;
+        self.sticky.let_go();
     }
 
     /// Turns sticky keys on or off; what holds lets go.
     pub fn set_sticky(&mut self, on: bool) {
-        self.sticky = on;
-        self.latches = [Latch::Off; 3];
+        self.sticky.set(on);
     }
 
-    /// Whether sticky keys hold `modifier`.
-    fn latched(&self, modifier: Modifier) -> bool {
-        self.latches[modifier.index()] != Latch::Off
+    /// Whether sticky keys are on.
+    #[cfg(test)]
+    fn sticky(&self) -> bool {
+        self.sticky.on()
     }
 
     /// Types in `keymap` from now; Right Alt and a dead key waiting start
@@ -288,56 +241,15 @@ impl Keyboard {
     }
 
     fn shift(&self) -> bool {
-        self.shift[0] || self.shift[1] || self.latched(Modifier::Shift)
+        self.shift[0] || self.shift[1] || self.sticky.holds(Modifier::Shift)
     }
 
     fn ctrl(&self) -> bool {
-        self.ctrl[0] || self.ctrl[1] || self.latched(Modifier::Ctrl)
+        self.ctrl[0] || self.ctrl[1] || self.sticky.holds(Modifier::Ctrl)
     }
 
     fn alt(&self) -> bool {
-        self.alt[0] || self.alt[1] || self.latched(Modifier::Alt)
-    }
-
-    /// A modifier let go: if it was pressed alone, Shift counts towards
-    /// turning sticky keys on or off, and with sticky keys on, the
-    /// modifier holds for the next key, then until pressed again, then
-    /// lets go.
-    fn tapped(&mut self, code: u16) -> Action {
-        let Some(modifier) = Modifier::of(code) else { return Action::None };
-        if self.alone.take() != Some(code) {
-            return Action::None;
-        }
-        if modifier == Modifier::Shift {
-            self.shift_taps += 1;
-            if self.shift_taps == STICKY_TAPS {
-                self.shift_taps = 0;
-                self.set_sticky(!self.sticky);
-                return Action::Sticky(self.sticky);
-            }
-        } else {
-            self.shift_taps = 0;
-        }
-        if !self.sticky {
-            return Action::None;
-        }
-        let latch = &mut self.latches[modifier.index()];
-        *latch = match *latch {
-            Latch::Off => Latch::Next,
-            Latch::Next => Latch::Locked,
-            Latch::Locked => Latch::Off,
-        };
-        Action::Latch(match (modifier, *latch) {
-            (Modifier::Shift, Latch::Next) => "shift",
-            (Modifier::Shift, Latch::Locked) => "shift locked",
-            (Modifier::Shift, Latch::Off) => "shift off",
-            (Modifier::Ctrl, Latch::Next) => "control",
-            (Modifier::Ctrl, Latch::Locked) => "control locked",
-            (Modifier::Ctrl, Latch::Off) => "control off",
-            (Modifier::Alt, Latch::Next) => "alt",
-            (Modifier::Alt, Latch::Locked) => "alt locked",
-            (Modifier::Alt, Latch::Off) => "alt off",
-        })
+        self.alt[0] || self.alt[1] || self.sticky.holds(Modifier::Alt)
     }
 
     /// The input(2) LED_* bits for the lock keys that are on.
@@ -359,19 +271,19 @@ impl Keyboard {
     /// REPEATED) does, for a console in `modes`.
     pub fn key(&mut self, code: u16, value: u16, modes: Modes) -> Action {
         let down = value != RELEASED;
-        if Modifier::of(code).is_some() {
-            if value == PRESSED {
-                self.alone = Some(code);
-            } else if value == RELEASED {
-                let tapped = self.tapped(code);
-                if tapped != Action::None {
-                    self.release(code);
-                    return tapped;
-                }
+        if value == PRESSED {
+            self.sticky.pressed(code);
+        } else if value == RELEASED {
+            // A modifier pressed alone: what sticky keys make of it.
+            let action = match self.sticky.released(code) {
+                Did::Nothing => Action::None,
+                Did::Turned(on) => Action::Sticky(on),
+                Did::Latched { says, .. } => Action::Latch(says),
+            };
+            if action != Action::None {
+                self.release(code);
+                return action;
             }
-        } else if value == PRESSED {
-            self.alone = None;
-            self.shift_taps = 0;
         }
         match code {
             KEY_LEFTSHIFT => self.shift[0] = down,
@@ -399,11 +311,7 @@ impl Keyboard {
             _ if down => {
                 let action = self.pressed(code, modes);
                 // What held for this key lets go; what is locked holds.
-                for latch in &mut self.latches {
-                    if *latch == Latch::Next {
-                        *latch = Latch::Off;
-                    }
-                }
+                self.sticky.used();
                 return action;
             }
             _ => {}
@@ -546,76 +454,6 @@ impl Keyboard {
     }
 }
 
-/// Slow keys (ADR 0325): a key counts only once it has been held for the
-/// delay, so that a key brushed on the way to another types nothing.
-/// Held on, it repeats as usual; let go before, it is as if never
-/// pressed. Every key waits, Shift and the others too.
-#[derive(Debug, Default)]
-pub struct SlowKeys {
-    /// How long a key must be held; None while slow keys are off.
-    delay: Option<Duration>,
-    /// The keys held down: each with when it was pressed and whether it
-    /// has counted yet.
-    held: Vec<(u16, Instant, bool)>,
-}
-
-impl SlowKeys {
-    /// Slow keys with `delay`, or off. Keys held now go on as they were.
-    pub fn set(&mut self, delay: Option<Duration>) {
-        self.delay = delay;
-        if delay.is_none() {
-            self.held.clear();
-        }
-    }
-
-    /// Key `code` went `value` at `now`: the key events that count now,
-    /// as (code, value).
-    pub fn event(&mut self, code: u16, value: u16, now: Instant) -> Vec<(u16, u16)> {
-        if self.delay.is_none() {
-            return vec![(code, value)];
-        }
-        let at = self.held.iter().position(|&(held, ..)| held == code);
-        match (value, at) {
-            (PRESSED, None) => {
-                self.held.push((code, now, false));
-                Vec::new()
-            }
-            (RELEASED, Some(at)) => {
-                let (_, _, counted) = self.held.remove(at);
-                if counted { vec![(code, RELEASED)] } else { Vec::new() }
-            }
-            (REPEATED, Some(at)) if self.held[at].2 => vec![(code, REPEATED)],
-            // A repeat or a release of a key that has not counted, or a
-            // key pressed before slow keys came on.
-            (_, None) if value != PRESSED => vec![(code, value)],
-            _ => Vec::new(),
-        }
-    }
-
-    /// The keys held for the delay by `now`, pressed as they count.
-    pub fn tick(&mut self, now: Instant) -> Vec<(u16, u16)> {
-        let Some(delay) = self.delay else { return Vec::new() };
-        let mut pressed = Vec::new();
-        for (code, since, counted) in &mut self.held {
-            if !*counted && now.duration_since(*since) >= delay {
-                *counted = true;
-                pressed.push((*code, PRESSED));
-            }
-        }
-        pressed
-    }
-
-    /// When the next key held down counts, if one waits.
-    pub fn deadline(&self) -> Option<Instant> {
-        let delay = self.delay?;
-        self.held
-            .iter()
-            .filter(|&&(.., counted)| !counted)
-            .map(|&(_, since, _)| since + delay)
-            .min()
-    }
-}
-
 /// `c` in UTF-8.
 fn utf8(c: char) -> Vec<u8> {
     c.encode_utf8(&mut [0; 4]).as_bytes().to_vec()
@@ -696,7 +534,7 @@ mod tests {
         for _ in 0..4 {
             tap(&mut keyboard, KEY_LEFTSHIFT);
         }
-        assert!(keyboard.sticky);
+        assert!(keyboard.sticky());
         assert_eq!(tap(&mut keyboard, KEY_LEFTSHIFT), Action::Sticky(false));
         assert_eq!(bytes(&tap(&mut keyboard, KEY_A)), b"a");
     }
@@ -715,32 +553,6 @@ mod tests {
             Action::TextSize(1)
         );
         assert_eq!(with(&mut de, &[KEY_LEFTCTRL, KEY_LEFTALT], KEY_SLASH), Action::TextSize(-1));
-    }
-
-    #[test]
-    fn slow_keys_count_a_key_held_for_the_delay() {
-        let mut slow = SlowKeys::default();
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        // Off: every key as it comes.
-        assert_eq!(slow.event(KEY_A, PRESSED, at(0)), [(KEY_A, PRESSED)]);
-        assert_eq!(slow.event(KEY_A, RELEASED, at(10)), [(KEY_A, RELEASED)]);
-        slow.set(Some(Duration::from_millis(300)));
-        // Brushed: nothing.
-        assert!(slow.event(KEY_B, PRESSED, at(100)).is_empty());
-        assert_eq!(slow.deadline(), Some(at(400)));
-        assert!(slow.event(KEY_B, RELEASED, at(200)).is_empty());
-        assert!(slow.tick(at(500)).is_empty());
-        assert_eq!(slow.deadline(), None);
-        // Held: it counts at the delay, and repeats after.
-        assert!(slow.event(KEY_C, PRESSED, at(1000)).is_empty());
-        assert!(slow.event(KEY_C, REPEATED, at(1250)).is_empty());
-        assert!(slow.tick(at(1299)).is_empty());
-        assert_eq!(slow.tick(at(1300)), [(KEY_C, PRESSED)]);
-        assert_eq!(slow.event(KEY_C, REPEATED, at(1350)), [(KEY_C, REPEATED)]);
-        assert_eq!(slow.event(KEY_C, RELEASED, at(1400)), [(KEY_C, RELEASED)]);
-        // A key held as slow keys came on lets go as usual.
-        assert_eq!(slow.event(KEY_D, RELEASED, at(1500)), [(KEY_D, RELEASED)]);
     }
 
     #[test]

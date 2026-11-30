@@ -966,6 +966,15 @@ them to *init*, and the kernel does not read them.
 	them (ADR 0501), as Windows' safe mode starts only its own. The boot
 	menu's Troubleshooting entry *Start only the essentials* gives it.
 
+*no-desktop*
+	Read by *desktop*(1), not the kernel: no desktop starts at a
+	sign-in. A person who set theirs to start when they sign in at a
+	console is told so in a line and has their prompt, where *desktop*
+	starts it by hand (ADR 0891), as Windows' safe mode with a command
+	prompt leaves the desktop out. The boot menu's Troubleshooting entry
+	*Start without the desktop (text consoles only)* gives it, for a
+	desktop that does not show.
+
 *firmware-from*=_slot_
 	Read by the health check, not the kernel: the boot menu's
 	Troubleshooting entry *Start with the previous firmware* started this

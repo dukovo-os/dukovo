@@ -10,8 +10,10 @@
 //! And memory a program shares with the kernel by a file: a
 //! [`MemoryFile`], which has no name, and the one [`SharedMapping`] of
 //! its pages, as a picture's memory is shared with the display layer
-//! (radix-display(2)).
+//! (radix-display(2)). A file a library draws in as well is mapped as
+//! [`SharedCells`].
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -163,11 +165,14 @@ const NAMES_TRIED: u32 = 64;
 /// (radix-display(2)), or with another program by handing the file on.
 /// It is gone with its last descriptor and mapping.
 ///
-/// The kernel makes the file with no name, and nothing here gives its
-/// descriptor out. So the program reaches its pages only through the one
-/// [`SharedMapping`] it may make, and whatever else reaches them was
-/// named the file's [`slot`](MemoryFile::slot) in a request of the
-/// kernel's. That is why the mapping lends them as slices: see there.
+/// The kernel makes the file with no name, and a file that is mapped
+/// with [`MemoryFile::map`] gives its descriptor to nothing. So the
+/// program reaches its pages only through the one [`SharedMapping`] it
+/// may make, and whatever else reaches them was named the file's
+/// [`slot`](MemoryFile::slot) in a request of the kernel's. That is why
+/// the mapping lends them as slices: see there. A file whose descriptor
+/// goes to a library that draws in its pages is not mapped so, but as
+/// [`SharedCells`] ([`MemoryFile::map_and_give`]).
 #[derive(Debug)]
 pub struct MemoryFile {
     file: File,
@@ -318,6 +323,23 @@ impl MemoryFile {
         }
         Ok(OwnedFd::from(self.file))
     }
+
+    /// Maps its first `len` bytes, as [`MemoryFile::map`] does, and
+    /// gives its descriptor as well, as [`MemoryFile::into_fd`] does:
+    /// for a program that changes what a library drew in the pages
+    /// where it lies, as a color filter changes a frame. The pages then
+    /// have two ways to them, so this one lends them as cells
+    /// ([`SharedCells`]). The library draws on the thread that has it
+    /// draw, as a renderer in memory does, and that thread keeps the
+    /// mapping.
+    ///
+    /// # Errors
+    ///
+    /// As [`MemoryFile::map`].
+    pub fn map_and_give(mut self, len: usize) -> io::Result<(SharedCells, OwnedFd)> {
+        let mapping = self.map(len)?;
+        Ok((SharedCells(mapping), OwnedFd::from(self.file)))
+    }
 }
 
 /// The pages of a [`MemoryFile`], mapped to read and write and unmapped
@@ -373,6 +395,50 @@ impl Drop for SharedMapping {
         // SAFETY: the range is this mapping's own, unmapped once, and no
         // loan of its bytes outlives `self`.
         unsafe { libc::munmap(self.at.as_ptr().cast(), self.len) };
+    }
+}
+
+/// The pages of a [`MemoryFile`] that a library draws in through the
+/// file's descriptor ([`MemoryFile::map_and_give`]), mapped to read and
+/// write and unmapped when it is dropped.
+///
+/// Its bytes are lent as cells, because they have another way to them:
+/// a cell says of its byte only that it is one, whatever the library
+/// wrote there since the program last read it. A loan of slices, as a
+/// [`SharedMapping`] gives, would say that nothing else writes them. The
+/// type is on one thread for good, and so are its loans.
+#[derive(Debug)]
+pub struct SharedCells(
+    /// The mapping, of which this type uses the address, the length and
+    /// the unmapping, and none of its loans.
+    SharedMapping,
+);
+
+impl SharedCells {
+    /// How many bytes it has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len
+    }
+
+    /// Whether it has no bytes, which a mapping never does.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.len == 0
+    }
+
+    /// Its bytes, to read and to change.
+    #[must_use]
+    pub fn cells(&self) -> &[Cell<u8>] {
+        // SAFETY: the mapping is `len` bytes from `at`, readable and
+        // writable, inside the file as `map` checked, and stays mapped
+        // while `self` is borrowed. A `Cell<u8>` is laid out as a `u8`,
+        // and every byte is one. A cell may be written while it is lent,
+        // which is all that the loans of this mapping and the library's
+        // own mapping of the pages do to each other: both are on the
+        // thread that holds `self`, which goes to no other
+        // (`map_and_give`).
+        unsafe { std::slice::from_raw_parts(self.0.at.as_ptr().cast::<Cell<u8>>(), self.0.len) }
     }
 }
 
@@ -451,6 +517,36 @@ mod tests {
         let ours = format!("memory-{}-", std::process::id());
         let mut left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
         assert!(!left.any(|entry| entry.file_name().to_string_lossy().starts_with(&ours)));
+    }
+
+    #[test]
+    fn a_file_a_library_draws_in_is_mapped_as_cells_that_hold_what_it_draws() {
+        use std::os::unix::fs::FileExt;
+        let mut file = MemoryFile::new().unwrap();
+        file.set_len(8192).unwrap();
+        let (mapping, descriptor) = file.map_and_give(8192).unwrap();
+        assert_eq!((mapping.len(), mapping.is_empty()), (8192, false));
+        let cells = mapping.cells();
+        assert!(cells.iter().all(|cell| cell.get() == 0));
+        // What goes in by the other way is in a cell that is lent.
+        let other = File::from(descriptor);
+        other.write_all_at(&[7], 5000).unwrap();
+        assert_eq!(cells[5000].get(), 7);
+        // And what a cell is set to is in the file.
+        cells[5001].set(9);
+        let mut read = [0u8; 2];
+        other.read_exact_at(&mut read, 5000).unwrap();
+        assert_eq!(read, [7, 9]);
+        // The mapping outlives the descriptor.
+        drop(other);
+        assert_eq!(mapping.cells()[5001].get(), 9);
+        // A file is mapped once, this way or the other, and within its
+        // length.
+        let mut mapped = MemoryFile::new().unwrap();
+        mapped.set_len(4096).unwrap();
+        let _mapping = mapped.map(4096).unwrap();
+        assert!(mapped.map_and_give(4096).is_err(), "a second mapping");
+        assert!(MemoryFile::new().unwrap().map_and_give(4096).is_err(), "past the file's end");
     }
 
     #[cfg(target_arch = "x86_64")]

@@ -7,7 +7,9 @@
 //! reload`), and writes back what a person changes from the keyboard: the
 //! text size with Ctrl+Alt+Plus and Ctrl+Alt+Minus, sticky keys with
 //! Shift pressed five times. The installer writes it for the system it
-//! installs.
+//! installs. The desktop reads it for sticky keys and slow keys where a
+//! person's own settings do not say (windowd.json(5), ADR 0889), and
+//! never writes it.
 //!
 //! ```toml
 //! text-size = "larger"    # "normal", "larger" or "largest"
@@ -37,9 +39,12 @@ const DELAY_MS: (u64, u64) = (100, 2000);
 /// one or two steps bigger.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Size {
+    /// The font the screen's size chooses.
     #[default]
     Normal,
+    /// A step bigger.
     Larger,
+    /// Two steps bigger.
     Largest,
 }
 
@@ -79,17 +84,24 @@ impl Size {
 /// The settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Access {
+    /// How big the consoles' text is.
     pub size: Size,
     /// Shift, Ctrl and Alt, pressed and let go alone, hold until the next
     /// key.
     pub sticky: bool,
     /// How long a key must be held before it counts, if slow keys are on.
     pub slow: Option<Duration>,
+    /// How long slow keys wait when they are on, here or where the
+    /// desktop turns them on by a setting of its own.
+    pub slow_delay: Duration,
 }
+
+/// How long slow keys wait unless the file says.
+const DELAY: Duration = Duration::from_millis(300);
 
 impl Default for Access {
     fn default() -> Access {
-        Access { size: Size::Normal, sticky: false, slow: None }
+        Access { size: Size::Normal, sticky: false, slow: None, slow_delay: DELAY }
     }
 }
 
@@ -105,7 +117,7 @@ impl Access {
             Err(err) => return (access, vec![err.to_string().trim().replace('\n', " ")]),
         };
         let mut slow = false;
-        let mut delay = Duration::from_millis(300);
+        let mut delay = DELAY;
         for (key, value) in &table {
             match (key.as_str(), value) {
                 ("text-size", toml::Value::String(name)) => match Size::parse(name) {
@@ -132,20 +144,18 @@ impl Access {
             }
         }
         access.slow = slow.then_some(delay);
+        access.slow_delay = delay;
         (access, problems)
     }
 
-    /// The settings in [`SETTINGS`], its mistakes logged; the defaults if
-    /// it is not there.
-    pub fn read() -> Access {
-        let Ok(text) = std::fs::read_to_string(SETTINGS) else {
-            return Access::default();
-        };
-        let (access, problems) = Access::parse(&text);
-        for problem in problems {
-            eprintln!("consoled: {SETTINGS}: {problem}");
+    /// The settings in [`SETTINGS`], and what was wrong in it; the
+    /// defaults if it is not there.
+    #[must_use]
+    pub fn read() -> (Access, Vec<String>) {
+        match std::fs::read_to_string(SETTINGS) {
+            Ok(text) => Access::parse(&text),
+            Err(_) => (Access::default(), Vec::new()),
         }
-        access
     }
 }
 
@@ -194,14 +204,15 @@ mod tests {
         let (access, problems) = Access::parse(
             "text-size = \"larger\"\nsticky-keys = true\nslow-keys = true\nslow-keys-delay = 500\n",
         );
+        let delay = Duration::from_millis(500);
         assert_eq!(
             access,
-            Access { size: Size::Larger, sticky: true, slow: Some(Duration::from_millis(500)) }
+            Access { size: Size::Larger, sticky: true, slow: Some(delay), slow_delay: delay }
         );
         assert!(problems.is_empty());
-        // Slow keys off: no delay, whatever it says.
+        // Slow keys off: no key waits, and the delay is still known.
         let (access, _) = Access::parse("slow-keys-delay = 500");
-        assert_eq!(access.slow, None);
+        assert_eq!((access.slow, access.slow_delay), (None, delay));
         let (access, problems) =
             Access::parse("text-size = \"huge\"\nslow-keys = true\nslow-keys-delay = 5\nfont = 1");
         assert_eq!(access.size, Size::Normal);

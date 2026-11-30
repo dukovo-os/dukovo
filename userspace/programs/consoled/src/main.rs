@@ -52,7 +52,6 @@
 
 #![forbid(unsafe_code)]
 
-mod access;
 mod braille;
 mod descent;
 mod keys;
@@ -75,12 +74,13 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use access::{Access, Size};
+use aids::SlowKeys;
+use aids::settings::{self as access, Access, Size};
 use braille::Braille;
 use display::loan::Told;
 use display::loan::reader::{Named, Readers, Typed as BrailleKey};
 use keymap::Keymap;
-use keys::{Action, Keyboard, SlowKeys};
+use keys::{Action, Keyboard};
 use lend::Lender;
 use notices::Notices;
 use prompts::{Prompts, Typed};
@@ -155,6 +155,16 @@ static CHILD: Caught = Caught::new();
 
 /// Set by SIGHUP: read the keyboard layout's setting again.
 static RELOAD: Caught = Caught::new();
+
+/// The consoles' accessibility.toml(5), its mistakes logged; the
+/// defaults if it is not there.
+fn read_access() -> Access {
+    let (access, problems) = Access::read();
+    for problem in problems {
+        eprintln!("consoled: {}: {problem}", access::SETTINGS);
+    }
+    access
+}
 
 /// The layout the setting names, saying which; US when it cannot be had.
 fn chosen_keymap() -> Keymap {
@@ -660,7 +670,7 @@ impl Consoled {
     /// accessibility.toml(5) again, on SIGHUP: its text size, sticky keys
     /// and slow keys from now on.
     fn reload_access(&mut self) {
-        let access = Access::read();
+        let access = read_access();
         if access == self.access {
             return;
         }
@@ -1127,7 +1137,7 @@ fn main() -> ExitCode {
     log_geometry(&screen);
     // The text size accessibility.toml(5) asks for, before the consoles
     // take their size from the screen.
-    let access = Access::read();
+    let access = read_access();
     if screen.set_size(access.size) {
         eprintln!("consoled: text size {}", access.size.name());
         log_geometry(&screen);

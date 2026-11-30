@@ -68,7 +68,9 @@ here, and a braille display shows what it reads.
 
 Around the thing the reader is on, the desktop draws a mark, for a
 person who sees some of the screen. *reader.mark* in *windowd.json*(5)
-turns it off.
+turns it off. The magnifier, as the whole screen, goes to what the
+reader is on; as a lens it follows the pointer alone (*desktop*(1),
+*MAGNIFIER*).
 
 # KEYS
 
@@ -122,6 +124,10 @@ is held are the reader's, which no program receives:
 *Ctrl* alone stops what is being said, and so does any key typed for a
 program. The reader key pressed twice within 0.4 seconds is the key
 itself, for the program.
+
+In the desktop *Super+N* says the notifications that show as the
+reader key with *N* does, and *Super+Shift+N* closes them
+(*desktop*(1), *NOTIFICATIONS*).
 
 # EXIT STATUS
 

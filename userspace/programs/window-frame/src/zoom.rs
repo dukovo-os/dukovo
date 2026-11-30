@@ -15,6 +15,33 @@
 
 use crate::Rect;
 
+/// By how much every length of a theme is made larger: so many times
+/// it, of so many. A zoom makes pixels of points so, and a person's
+/// choice of larger bars and text larger points (ADR 0888).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct By {
+    times: i32,
+    per: i32,
+}
+
+impl By {
+    /// `times` of `per`, which is no less than one.
+    pub(crate) const fn new(times: i32, per: i32) -> By {
+        By { times, per }
+    }
+
+    /// `length` made larger, to the nearest whole number, a half
+    /// upwards: a length that is not nothing stays one at the least.
+    pub(crate) const fn of(self, length: i32) -> i32 {
+        (length * self.times + self.per / 2).div_euclid(self.per)
+    }
+
+    /// The size `(width, height)` made larger.
+    pub(crate) const fn size(self, size: (i32, i32)) -> (i32, i32) {
+        (self.of(size.0), self.of(size.1))
+    }
+}
+
 /// How many of a screen's pixels a point of the desktop is across:
 /// from 1 to 4, in quarters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,6 +71,14 @@ impl Zoom {
         fits.then_some(Zoom(quarters as u32))
     }
 
+    /// The zoom nearest to `number`: what is shown `number` pixels to
+    /// a point, which need be no zoom of a screen's, is drawn for it.
+    pub fn nearest(number: f64) -> Zoom {
+        let quarters = (number * f64::from(Zoom::QUARTERS)).round();
+        // What is no number is the least.
+        Zoom(quarters.max(f64::from(Zoom::QUARTERS)).min(f64::from(Zoom::MOST)) as u32)
+    }
+
     /// The zoom, as a number.
     pub fn number(self) -> f64 {
         f64::from(self.0) / f64::from(Zoom::QUARTERS)
@@ -65,12 +100,16 @@ impl Zoom {
         self.0 == Zoom::QUARTERS
     }
 
+    /// By how much it makes a length of points larger in pixels.
+    pub(crate) const fn by(self) -> By {
+        By { times: self.0 as i32, per: Zoom::QUARTERS as i32 }
+    }
+
     /// `points` in pixels, to the nearest pixel, a half upwards. A
     /// length that is not nothing stays a pixel at the least, since
     /// no zoom is under one.
     pub const fn pixels(self, points: i32) -> i32 {
-        let (quarters, per) = (self.0 as i32, Zoom::QUARTERS as i32);
-        (points * quarters + per / 2).div_euclid(per)
+        self.by().of(points)
     }
 
     /// `rect` in pixels, each of its edges to the nearest pixel, so
@@ -106,6 +145,18 @@ mod tests {
             assert_eq!(Zoom::of(wrong), None, "{wrong}");
         }
         assert!(zoom(1.25) < zoom(1.5));
+    }
+
+    #[test]
+    fn the_nearest_zoom_to_any_number_is_a_zoom() {
+        let nearest = [(2.0, 2.0), (1.6, 1.5), (1.63, 1.75), (3.9, 4.0), (16.0, 4.0), (0.3, 1.0)];
+        for (number, is) in nearest {
+            assert_eq!(Zoom::nearest(number), zoom(is), "{number}");
+        }
+        for none in [f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(Zoom::nearest(none), Zoom::ONE);
+        }
+        assert_eq!(Zoom::nearest(f64::INFINITY), zoom(4.0));
     }
 
     #[test]

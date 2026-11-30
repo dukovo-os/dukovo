@@ -267,6 +267,12 @@ its usual ones (ADR 0875); in the list of windows and in the list
 after a snap such a window has the shield in its icon's place and the
 word ADMINISTRATOR at its row's end.
 
+A person may have all of it larger (*look.size*, ADR 0888): windowd
+takes every length of the theme and the size of every text in it a
+third or two thirds larger, each to a whole point, and draws from that
+theme as from any other. A window's content keeps its size, and its
+frame takes more room around it.
+
 A person may have the frames of glass (*look.frame*, ADR 0879). The
 frame of an ordinary window is then a tint in the window color over
 what lies beneath it on its screen, the desktop and the windows
@@ -388,6 +394,27 @@ often and after as long as the settings say (*windowd.json*(5)): 30
 times a second after 250 milliseconds as built. The lock lights of
 every keyboard show what the keymap says is locked.
 
+Two aids stand between the keyboards and everything that reads a key
+(ADR 0889), by the rules the consoles have (*accessibility.toml*(5)).
+With slow keys a key is none until it has been held for the delay,
+for the screen reader's key and windowd's own chords as for a program.
+With sticky keys a modifier pressed alone, Shift, Ctrl, Alt or Super,
+is held down for the programs: windowd keeps its release back until
+the next key has gone down, or until the modifier is pressed alone
+again once it is locked. A program is told of a key that is down and
+cannot tell sticky keys from a hand that holds two keys; windowd's
+chords read the same keyboard. The settings turn both on, and where
+they say nothing the consoles' settings do (*windowd.json*(5),
+*KEYBOARD*).
+
+With mouse keys the number pad's keys are the pointer's and reach no
+program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as
+for a mouse that moved so far, after the speed's curve: a program that
+asked for a mouse's own motion is told it, a constraint holds it, and
+a window dragged by it snaps as by a mouse. While a direction key is
+held windowd moves the pointer every 8 milliseconds; with none held
+nothing wakes it.
+
 The pointer is the display layer's pointer plane, and moves when the
 mouse does without a frame being drawn (ADR 0715). A mouse moved slowly
 moves the pointer a pixel for each count, to point at a pixel; moved
@@ -485,7 +512,10 @@ longer than 64 KiB is not read.
 The banners are windowd's own pixels over the windows, and belong to
 no program. A press of a button on a banner is the banner's, unless
 another button is held already, as during a drag. Where a banner is,
-the pointer is over no window.
+the pointer is over no window. Super+Shift+N takes away every
+notification that shows, as a press on each would, and a screen reader
+is told how many went; Super+N is the reader's own key for the
+notifications (*reader*(1)) without its key held.
 
 consoled tells windowd, on the connection of the loan, when a password
 or a question waits at the prompt of the console the desktop stands in
@@ -533,6 +563,62 @@ A reader that ends by itself is started again, three times in a
 minute at the most. windowd logs *the screen reader ended*, and says
 *The screen reader started again* in words and as a notification. One that cannot be started is
 logged as *the screen reader could not be started*, with why.
+
+# COLOR FILTERS
+
+A color filter (*windowd.json*(5), *COLORS*) is one matrix of three
+rows and an offset, in whole numbers with 12 bits after the point (ADR
+0887). windowd draws a frame as it does without one, and then puts
+each pixel of the rectangles it just drew through the matrix, where
+the frame's picture lies in memory: nine multiplications a pixel, for
+the pixels that changed and no others. The pointer's picture is
+filtered when it is drawn; what is added to a pixel of it is added by
+as much as the pixel shows, so that the picture's clear part stays
+clear.
+
+A filtered screen shows no program's buffer from where it is (*FULL
+SCREEN*): a program's pixels are its own, and windowd changes none of
+them. When a filter goes on or off every screen is drawn whole once.
+
+The three corrections add, to channels the person sees well, the
+difference of two channels they tell apart poorly: how much greener
+than red a color is for the two red-green kinds, and how much greener
+than blue for the blue-yellow kind. A gray, whose channels are equal,
+stays the gray it was under each of them.
+
+# MAGNIFIER
+
+As the whole screen (*windowd.json*(5), *MAGNIFIER*), the magnifier
+has one screen, the one the pointer is on, show a part of itself, its
+view (ADR 0886). windowd draws that screen from the same scene at the
+screen's scale times the magnification, with everything moved up and
+to the left by the whole pixel nearest to the view's corner. Nothing
+of the layout changes, and no program is told. What is windowd's own
+on that screen, the frames, the menus and lists and the notifications,
+is drawn for the zoom nearest to how large it shows, up to four, and
+enlarged from there; a program's pixels are enlarged, by the nearest
+pixel at a whole factor when *magnifier.smooth* is *false*. A still
+view draws nothing, and a view that moved draws what changed place.
+
+The view follows the pointer, and goes to the thing with the keyboard,
+to the text cursor and to the reader's mark when one of them is
+somewhere else than it was, each if *magnifier.follow* names it. For
+windowd's own lists and menus it knows where those are. A program is
+asked for the two with *wanted*'s bit 2 while the view follows either,
+and answers with *spot* (*dukovo-accessibility*(7)). After it went to
+one of them the view stays until the pointer moves.
+
+As a lens (ADR 0894), the screen is drawn as it is, and then the scene
+is drawn a second time into the lens's box, enlarged about the
+pointer's tip, with the theme's *lens-border-color* around it
+(*windowd-theme*(5)). All of the box is drawn again whenever it moves
+or anything under it changes, and no more of the screen than without
+it.
+
+The pointer's picture is drawn as much larger, up to the 128 pixels of
+its plane. A screen the magnifier is on shows no program's buffer from
+where it is (*FULL SCREEN*). A color filter changes what the magnifier
+shows as it does all else, once.
 
 # THE WINDOW SERVER'S START
 

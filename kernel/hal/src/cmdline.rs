@@ -363,6 +363,13 @@ pub const FLAGS: &[Flag] = &[
                   or an administrator added; the boot menu's Troubleshooting sets it",
     },
     Flag {
+        name: "no-desktop",
+        value: None,
+        summary: "for desktop, not the kernel: no desktop starts at a sign-in, which leaves a \
+                  person at their console's prompt, where `desktop` starts it by hand; the boot \
+                  menu's Troubleshooting sets it",
+    },
+    Flag {
         name: "firmware-from",
         value: Some("slot"),
         summary: "for the health check, not the kernel: the boot menu's Troubleshooting started \

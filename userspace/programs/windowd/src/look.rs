@@ -171,7 +171,8 @@ impl Dress {
                 }
             }
         };
-        (Dress { scheme: looks.scheme, theme: source.theme(chosen), letters, named }, wrong)
+        let theme = source.theme(chosen).sized(looks.size);
+        (Dress { scheme: looks.scheme, theme, letters, named }, wrong)
     }
 }
 

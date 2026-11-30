@@ -171,10 +171,12 @@ mod tests {
             // A shell writes the script, not the test: a descriptor of
             // the test's own that is open for writing is held for a
             // moment by whatever another test starts just then, and a
-            // file that is open for writing does not run (ETXTBSY).
+            // file that is open for writing does not run (ETXTBSY). The
+            // script is bash's: the connection's number is whichever is
+            // free, and dash writes to no descriptor past 9.
             let written = Command::new("/bin/sh")
                 .arg("-c")
-                .arg("printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"")
+                .arg("printf '#!/bin/bash\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"")
                 .arg(&program)
                 .arg(script)
                 .status()

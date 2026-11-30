@@ -46,7 +46,12 @@ _dukovo-accessibility-v1.xml_ of the window protocols. In short:
   the keyboard; 1, do what a click on it does; 2, scroll it into sight.
   A program may ignore any of them.
 . While the spot is wanted, the request *spot* says where in the window
-  the thing with the keyboard is, and where the text cursor is.
+  the thing with the keyboard is (0), or where the text cursor is (1):
+  a rectangle in the window's own points, or one with no width or no
+  height for nowhere. The program sends it when the place changes, and
+  the first time when *wanted* begins to ask for it. The magnifier's
+  view goes there (*desktop*(1), *MAGNIFIER*). A place or a size of
+  more than 1048576 points is taken as that many.
 
 An update of more than 262144 bytes is a protocol error. One sent while
 the tree is not wanted is dropped, and so is one whose file does not

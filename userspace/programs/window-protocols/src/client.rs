@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Interface, Message};
 
-use crate::accessibility::{self, Action, accessible, wanted};
+use crate::accessibility::{self, Action, Spot, accessible, wanted};
 use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, request as asks};
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
@@ -371,6 +371,27 @@ impl Accessible {
     pub fn wants_tree(&self) -> bool {
         let heard = self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner);
         heard.what.is_some_and(|what| what & wanted::TREE != 0)
+    }
+
+    /// Whether the window server wants to be told where the thing with
+    /// the keyboard and the text cursor are now: a magnifier follows
+    /// them.
+    pub fn wants_spot(&self) -> bool {
+        let heard = self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner);
+        heard.what.is_some_and(|what| what & wanted::SPOT != 0)
+    }
+
+    /// Says that `spot` is at `(x, y, width, height)` of the window,
+    /// or nowhere with a width or a height of 0.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn spot(&self, spot: Spot, area: (i32, i32, i32, i32)) -> Result<(), NotSent> {
+        let (x, y, width, height) = area;
+        let args = [x, y, width, height].map(Argument::Int);
+        let args = core::iter::once(Argument::Uint(spot as u32)).chain(args);
+        request(&self.backend, &self.object, accessible::SPOT, args, None, None).map(|_| ())
     }
 
     /// What the screen reader asked of the window's nodes since this

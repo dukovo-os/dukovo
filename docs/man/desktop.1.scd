@@ -246,10 +246,12 @@ four notifications show at a time, fewer on a screen too low for four.
 The others wait their turn, a critical one first. Of more than 64 that
 wait, the one that waited longest and is not critical is dropped.
 
-A banner goes when its time is over, or when it is pressed on with the
-pointer. Its time is what its sender asked for, and 5 seconds, or what
-the settings say, for one whose sender asked for none. A critical one,
-and one whose sender asked for 0 seconds, stays until it is pressed on.
+A banner goes when its time is over, when it is pressed on with the
+pointer, or with *Super+Shift+N*, which closes all that show. Its time
+is what its sender asked for, and 5 seconds, or what the settings say,
+for one whose sender asked for none. A critical one, and one whose
+sender asked for 0 seconds, stays until it is closed. With the screen
+reader on, *Super+N* has it say the notifications that show.
 With *notifications.do_not_disturb* set, only critical ones show, and
 the others are not kept for later; *notifications*(1) lists them all.
 
@@ -278,6 +280,136 @@ it is held the reader's, which no program receives (*reader*(1),
 A program's window is read by what the program says it holds
 (*dukovo-accessibility*(7)). Of a window whose program says nothing,
 its title is said.
+
+# LARGER
+
+Two things make what the desktop shows larger, and stay (ADR 0888).
+The magnifier, below, shows a part of a screen larger for a while.
+
+*look.size* in the person's settings (*windowd.json*(5), *LOOK*)
+makes larger what the desktop draws itself: the title bars with their
+buttons, the menus, the lists, the notifications and the tips, and the
+words in them, by a third or by two thirds. What a program shows in
+its window stays as large.
+
+*Ctrl+Alt+Plus* and *Ctrl+Alt+Minus*, the keys that change the size of
+a console's text, make everything on the screen the pointer is on
+larger or smaller, the programs' windows too: the screen's scale goes
+a quarter up or down, from 1 to 3. A window is as far across and down
+the screen as it was and takes more of it, a window that filled the
+screen fills it still, and a program is told the scale to draw for.
+A window that was not moved meanwhile is where it was, to the point,
+when the screen has the scale it had.
+The scale is kept in the person's settings for that monitor, at
+whatever plug it is. With the screen reader on, the scale is said.
+
+# COLOR FILTERS
+
+A color filter changes the colors of everything the desktop shows, on
+every screen, and of the pointer (ADR 0887). The person chooses one in
+their settings (*windowd.json*(5), *COLORS*): inverted, grayscale, both
+together, or one of three that move apart the colors a person with
+weak green, weak red or weak blue tells apart poorly. *Super+Ctrl+C*
+turns the chosen filter on and off, and the choice is kept for the next
+start. With the screen reader on, what the key did is said. With no
+filter chosen the key changes nothing, and a notice says so.
+
+The consoles are not filtered.
+
+# MAGNIFIER
+
+The magnifier shows a part of the screen larger, from a little more
+than its size to sixteen times (ADRs 0886 and 0894). *Super+Plus*
+turns it on, and then makes it larger a step at a time; *Super+Minus*
+makes it smaller; Super held while the wheel turns does both; and
+*Super+Esc* turns it off. How large it was is kept for the next time
+and the next start. With the screen reader on, what a key did is said.
+
+As the whole screen, it enlarges the screen the pointer is on about
+the pointer, and that screen shows a part of itself. The part moves
+when the pointer nears its edge, and goes to the thing the keyboard is
+on, to the text cursor and to what the screen reader reads when one of
+those moves; it then stays there until the pointer moves. The windows
+are where they were and as large: only what shows of them changes. The
+desktop's own frames, menus and notifications are drawn anew for the
+size they show at, up to four times; what a program drew is enlarged.
+
+*Super+Ctrl+M* makes the magnifier a lens, and the whole screen again.
+The lens is a box around the pointer that shows what is under it
+larger, while the rest of the screen stays as it is. It enlarges about
+the pointer's tip: the thing under the tip in the lens is the thing a
+press reaches. The lens follows the pointer alone.
+
+The step, the lens's size, what the whole screen's part follows and
+whether the enlarged picture is smoothed are the person's to set
+(*windowd.json*(5), *MAGNIFIER*). A terminal says where its text cursor
+is; a program that says neither where the keyboard nor where the
+cursor is in its window (*dukovo-accessibility*(7)) is followed by the
+pointer.
+
+The consoles are not magnified.
+
+# STICKY AND SLOW KEYS
+
+Sticky keys are for a person who cannot hold two keys at once (ADR
+0889). Shift, Ctrl, Alt or Super, pressed and let go alone, holds for
+the next key: Ctrl and then C is Ctrl+C, and Super and then the left
+arrow snaps the window to the left. Pressed twice, it holds until it
+is pressed a third time, for several keys in a row. Shift pressed five
+times turns sticky keys on, and off again; a notification says which,
+and the choice is kept for the next start. With the screen reader on,
+what a modifier does is said: "control", "control locked", "control
+off".
+
+With sticky keys on, Super pressed three times shows the list of
+windows, as Super alone does without them: the three presses hold it,
+lock it and let it go.
+
+Slow keys are for a person who brushes keys on the way to the one
+they mean. A key counts only once it has been held for a delay, 300
+milliseconds unless set otherwise, and a key let go before that is
+none, for a program and for the desktop's own keys alike.
+
+Both go by the consoles' rules, and are on in the desktop when they
+are on at the consoles (*accessibility.toml*(5)), unless the person's
+settings say otherwise (*windowd.json*(5), *KEYBOARD*). The screen
+reader's key is not sticky.
+
+# MOUSE KEYS
+
+With mouse keys the number pad moves the pointer and presses its
+buttons, for a person who uses no mouse (ADR 0893). *Alt+Left
+Shift+Num Lock* turns them on and off; a notification says which, and
+the choice is kept for the next start. While they are on the pad's keys
+reach no program, whatever Num Lock says, and numbers are typed on the
+row above the letters.
+
+*1* to *4*, *6* to *9*
+	Move the pointer the way the key lies from the *5*. A tap moves it
+	one point. A key held moves it on, slowly at first and faster the
+	longer it is held; with Shift it stays slow, for fine work. Two
+	keys held together move it along both.
+
+*5*
+	Clicks: presses the chosen button and lets it go.
+
+*Plus*
+	Clicks twice.
+
+*0*
+	Presses the chosen button and holds it, to drag.
+
+*Period*
+	Lets the held button go. So does *5*.
+
+*Slash*, *Star*, *Minus*
+	Choose the left, the middle or the right button. The left is
+	chosen at first.
+
+With the screen reader on, the button chosen is said, and "held" and
+"let go". With Ctrl, Alt or Super held a key of the pad is a key like
+any other, so *Super+Plus* of the pad still enlarges. How fast the
+pointer goes is set in *windowd.json*(5), *KEYBOARD*.
 
 # PASSWORDS AND QUESTIONS
 
@@ -348,6 +480,11 @@ A window server is started at most 3 times within 60 seconds. One that
 ends again within them is not replaced: the desktop ends with status
 1, and desktop says why.
 
+Why a window server ended, and why the desktop did, are kept in the
+system's log as well as said, and a fault of the window server's own
+with them: *log desktop windowd* shows them to the person whose desktop
+it was (*log*(1)).
+
 When _command_ ends, desktop asks the window server to end, ends it
 after 5 seconds if it has not, and ends with the command's status. A
 desktop whose keeper is ended by SIGKILL leaves its window server
@@ -393,6 +530,27 @@ started in the session later, nor in a desktop.
 Whether a desktop starts is each person's own to say: *at_sign_in* in
 the system's settings file sets it for nobody. It is off until a person
 turns it on.
+
+A desktop that starts at sign-in stands between a person and their
+prompt, so it is not started where it would not show (ADR 0891), and
+the person is told in a line, at their prompt:
+
+- On a start without the desktop: the start menu's Troubleshooting
+  entry *Start without the desktop (text consoles only)* starts the
+  computer once with the kernel's word *no-desktop*
+  (*dukovo-boot*(7)).
+- After a sign-in at which the desktop did not come up. The window
+  server tells desktop when its first frame is on a screen. When a
+  desktop that a sign-in started ends because its window server was
+  started 3 times and ended each time (*THE SESSION*), and none had
+  shown a frame, desktop leaves a note,
+  _~/.local/state/windowd/did-not-come-up_, and says so. While the
+  note is there, the person's sign-in starts no desktop.
+
+*desktop*, typed by hand, starts the desktop in both cases. Once a
+desktop shows a frame, however it was started, the note is taken away,
+and the next sign-in starts the desktop again. Removing the file does
+the same.
 
 # KEYS
 
@@ -442,6 +600,39 @@ These keys are the desktop's own and reach no program:
 	Closes the desktop that shows: its windows go to the one before it,
 	or to the one after for the first.
 
+*Super+Ctrl+C*
+	Turns the chosen color filter on, or off if it is on (*COLOR
+	FILTERS*).
+
+*Ctrl+Alt+Plus*, *Ctrl+Alt+Minus*
+	Makes everything on the screen the pointer is on larger; smaller
+	(*LARGER*). The plus and the minus of the number pad do the same.
+
+*Super+Plus*, *Super+Minus*
+	Turns the magnifier on, or makes it larger if it is on; makes it
+	smaller (*MAGNIFIER*). The plus and the minus of the number pad do
+	the same, and so does Super held while the wheel turns.
+
+*Super+Esc*
+	Turns the magnifier off.
+
+*Super+N*
+	Has the screen reader say the notifications that show.
+
+*Super+Shift+N*
+	Closes the notifications that show (*NOTIFICATIONS*).
+
+*Shift* five times
+	Turns sticky keys on, or off if they are on (*STICKY AND SLOW
+	KEYS*).
+
+*Alt+Left Shift+Num Lock*
+	Turns mouse keys on, or off if they are on (*MOUSE KEYS*).
+
+*Super+Ctrl+M*
+	Makes the magnifier a lens around the pointer, or the whole screen
+	again, while it is on.
+
 *Ctrl+Alt+F1* to *Ctrl+Alt+F12*
 	Shows the console of that number, as Alt and the key do at a console
 	(*consoled*(8)). The desktop stands in the console it was started
@@ -472,7 +663,10 @@ The keys type in the layout of the consoles (*keymap*(1)).
 	until it ends, as the person's shell does when they sign in at a
 	console. It starts nothing, says nothing and ends with 0 where no
 	command is kept, away from a console's session (_XDG_VTNR_ is not
-	set), and in a desktop (_WAYLAND_DISPLAY_ is set).
+	set), and in a desktop (_WAYLAND_DISPLAY_ is set). On a start
+	without the desktop, and after a sign-in at which the desktop did
+	not come up, it starts nothing, says so in a line and ends with 0
+	(*AT SIGN-IN*).
 
 *--*
 	What follows is _command_, though it start with a dash.
@@ -497,6 +691,16 @@ set:
 	environment names with this variable, if it is the person's own and
 	no one else can open it, and otherwise _/tmp/runtime-N_ for the
 	person of number _N_, which desktop makes.
+
+# FILES
+
+_~/.config/windowd.json_
+	The person's settings, the command at sign-in among them
+	(*windowd.json*(5)).
+
+_~/.local/state/windowd/did-not-come-up_
+	The note of a desktop that a sign-in started and that did not come
+	up. While it is there, a sign-in starts no desktop (*AT SIGN-IN*).
 
 # SIGNALS
 
@@ -564,4 +768,4 @@ desktop terminal
 *desktop-reader*(8), *dukovo-accessibility*(7),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
 *consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
-*radix-display*(2)
+*log*(1), *dukovo-boot*(7), *radix-display*(2)

@@ -401,6 +401,13 @@ desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ use
 desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-firmware ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-keys kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-keys kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-keys tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-keys userspace/programs/systools/src/signals.rs
+desktop-keys userspace/programs/aids/ userspace/programs/systools/src/notifyd.rs
 desktop-looks userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-looks userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-looks kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
@@ -422,6 +429,12 @@ desktop-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ 
 desktop-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 desktop-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-screens userspace/programs/systools/src/signals.rs
+desktop-seeing userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
+desktop-seeing userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-seeing kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+desktop-seeing kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-seeing tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-seeing userspace/programs/systools/src/signals.rs
 desktop-session userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-session userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-session kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -553,6 +566,12 @@ hardware-check userspace/programs/systools/src/priority.rs userspace/programs/sy
 hardware-check userspace/programs/systools/src/sensors.rs userspace/programs/systools/src/elevate.rs
 hardware-check userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 hardware-check abi/block.ridl kernel/fs/block/ kernel/radix/src/fs/disk/ahci.rs kernel/radix/src/fs/disk/mod.rs
+hardware-screens userspace/programs/screen-check/ userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
+hardware-screens userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/inputd/ userspace/programs/display/
+hardware-screens userspace/programs/input/ userspace/programs/keymap/ userspace/programs/systools/src/elevate.rs
+hardware-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
+hardware-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
+hardware-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-protocols/ userspace/programs/reading/
 help-session userspace/programs/systools/src/help_session.rs userspace/programs/systools/src/authd.rs
 help-session userspace/programs/systools/src/authd/ userspace/programs/sshd/ userspace/programs/accounts/
 help-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/signin.rs

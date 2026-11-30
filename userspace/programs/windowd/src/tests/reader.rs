@@ -18,8 +18,9 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_INSERT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
-    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_KP0,
+    KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -503,6 +504,153 @@ fn what_a_key_does_to_the_window_with_the_keyboard_is_said() {
     assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["restored"]);
     world.chord(KEY_LEFTMETA, KEY_LEFT);
     assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["left half"]);
+}
+
+#[test]
+fn what_the_color_filter_s_key_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let settings = |text: &str| {
+        let look = Looks { still: true, ..Looks::default() };
+        let mut settings = Settings { look, ..Settings::default() };
+        assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+        settings
+    };
+    let mut turn_colors = |world: &mut World| {
+        world.key(KEY_LEFTMETA, true);
+        world.chord(KEY_LEFTCTRL, KEY_C);
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // With no filter chosen the notice that says so is read.
+    let said = turn_colors(&mut world);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("No color filter is chosen"), "{said:?}");
+    world.desktop.set(&settings(r#"{"colors": {"filter": "red-green", "on": false}}"#)).unwrap();
+    assert_eq!(turn_colors(&mut world), ["Colors for weak green"]);
+    assert_eq!(turn_colors(&mut world), ["Color filter off"]);
+}
+
+#[test]
+fn what_the_magnifier_s_keys_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut super_with = |world: &mut World, ctrl: bool, code: u16| {
+        world.key(KEY_LEFTMETA, true);
+        if ctrl {
+            world.chord(KEY_LEFTCTRL, code);
+        } else {
+            world.tap(code);
+        }
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // Off, the keys that make it smaller or a lens say nothing.
+    assert_eq!(super_with(&mut world, false, KEY_MINUS), Vec::<String>::new());
+    assert_eq!(super_with(&mut world, true, KEY_M), Vec::<String>::new());
+    assert_eq!(super_with(&mut world, false, KEY_EQUAL), ["Magnifier 200 percent"]);
+    assert_eq!(super_with(&mut world, false, KEY_EQUAL), ["Magnifier 300 percent"]);
+    assert_eq!(super_with(&mut world, true, KEY_M), ["Magnifier lens"]);
+    assert_eq!(super_with(&mut world, false, KEY_MINUS), ["Magnifier 200 percent"]);
+    assert_eq!(super_with(&mut world, true, KEY_M), ["Magnifier whole screen"]);
+    assert_eq!(super_with(&mut world, false, KEY_ESC), ["Magnifier off"]);
+    assert_eq!(super_with(&mut world, false, KEY_ESC), Vec::<String>::new());
+}
+
+#[test]
+fn what_the_scale_s_keys_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut ctrl_alt = |world: &mut World, code: u16| {
+        world.key(KEY_LEFTCTRL, true);
+        world.chord(KEY_LEFTALT, code);
+        world.key(KEY_LEFTCTRL, false);
+        world.settle();
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // At its least the scale is said too: the key was heard.
+    assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 100 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 125 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 150 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 125 percent"]);
+}
+
+#[test]
+fn what_sticky_keys_and_mouse_keys_do_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut tap = |world: &mut World, codes: &[u16]| {
+        for &code in codes {
+            world.tap(code);
+        }
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // That sticky keys went on is a notice, which is read as any.
+    let said = tap(&mut world, &[KEY_LEFTSHIFT; 5]);
+    assert_eq!(
+        said,
+        ["Notification from Desktop: Sticky keys on. Shift, Ctrl, Alt and Super hold for the \
+          next key. Shift five times turns this off."]
+    );
+    // What holds, by the consoles' words, and Super by its own.
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control locked"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control off"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTMETA]), ["super"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFT]), Vec::<String>::new());
+    let said = tap(&mut world, &[KEY_LEFTSHIFT; 5]);
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said[4].starts_with("Notification from Desktop: Sticky keys off."), "{said:?}");
+    // Mouse keys: on is a notice, and the pad's keys say the button
+    // they choose and whether it is held.
+    world.key(KEY_LEFTALT, true);
+    world.chord(KEY_LEFTSHIFT, KEY_NUMLOCK);
+    world.key(KEY_LEFTALT, false);
+    let said = tap(&mut world, &[]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Notification from Desktop: Mouse keys on."), "{said:?}");
+    assert_eq!(tap(&mut world, &[KEY_KPMINUS]), ["right button"]);
+    assert_eq!(tap(&mut world, &[KEY_KP0]), ["held"]);
+    assert_eq!(tap(&mut world, &[KEY_KPDOT]), ["let go"]);
+    assert_eq!(tap(&mut world, &[KEY_KP6]), Vec::<String>::new());
+}
+
+#[test]
+fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    notify(&mut world, notice("Backup done"));
+    notify(&mut world, notice("Backup started"));
+    world.reader_told(&reader);
+    // The reader's own key for them, as if its key were held.
+    world.chord(KEY_LEFTMETA, KEY_N);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Key(KEY_N, false)), "{told:?}");
+    let mut close = |world: &mut World| {
+        world.key(KEY_LEFTMETA, true);
+        world.chord(KEY_LEFTSHIFT, KEY_N);
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    assert_eq!(close(&mut world), ["2 notifications closed"]);
+    assert_eq!(close(&mut world), ["No notifications"]);
+    notify(&mut world, notice("Backup done"));
+    assert_eq!(close(&mut world).last().map(String::as_str), Some("1 notification closed"));
 }
 
 #[test]

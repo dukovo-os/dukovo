@@ -42,6 +42,7 @@ use smithay::wayland::seat::WaylandFocus;
 use window_frame::{Colour, Shape, Theme};
 
 use crate::banners::Banners;
+use crate::near;
 use crate::picture::{Fit, Laid, Picture};
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows};
@@ -83,7 +84,28 @@ impl Piece {
             return cut.draw_within(frame, geometry, dst, shown);
         }
         let within = Rectangle::new(shown.loc - geometry.loc, shown.size);
-        self.draw(frame, self.src(), dst, &[within], &[])
+        let around = Rectangle::from_size(seen.size);
+        near::draw(self, frame, (self.src(), dst), &[within], &[], around)
+    }
+
+    /// Draws what of the piece lies in the pixels `seen` of its
+    /// screen's frame into `frame`, that screen's frame itself, where
+    /// the piece lies at `scale` pixels to a point: the magnifier's
+    /// lens is drawn so, over what the frame holds (ADR 0894).
+    ///
+    /// # Errors
+    ///
+    /// What the renderer fails with.
+    pub fn draw_in_place(
+        &self,
+        frame: &mut PixmanFrame<'_, '_>,
+        scale: f64,
+        seen: Rectangle<i32, Physical>,
+    ) -> Result<(), PixmanError> {
+        let geometry = self.geometry(Scale::from(scale));
+        let Some(shown) = geometry.intersection(seen) else { return Ok(()) };
+        let within = Rectangle::new(shown.loc - geometry.loc, shown.size);
+        near::draw(self, frame, (self.src(), geometry), &[within], &[], seen)
     }
 
     /// What tells the piece and what it shows from any other: what it
@@ -122,7 +144,8 @@ impl Cut {
         if damage.is_empty() {
             return Ok(());
         }
-        self.around.draw(frame, self.src(), dst, &damage, &[])
+        let around = Rectangle::from_size(seen.size);
+        near::draw(&self.around, frame, (self.src(), dst), &damage, &[], around)
     }
 
     /// `surface` where it lies in `parts` of a screen's frame, if
@@ -388,29 +411,41 @@ pub struct Scene<'a> {
 
 /// A screen as a frame is drawn for it: where the top left corner of
 /// its area of the desktop is, and how many of its pixels a point of
-/// the desktop is across.
+/// the desktop is across. For the magnifier a screen is drawn larger
+/// than it is, and from a place of it other than its corner (ADR
+/// 0886): by more pixels to a point, with every place moved up and to
+/// the left by as many pixels as the view's corner is from the
+/// screen's.
 #[derive(Debug, Clone, Copy)]
 pub struct Onto {
     corner: Point<i32, Logical>,
     zoom: f64,
+    shift: Point<i32, Physical>,
 }
 
 impl Onto {
     /// The screen whose area of the desktop is `screen`, at `zoom`.
     pub fn new(screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
-        Onto { corner: screen.loc, zoom }
+        Onto { corner: screen.loc, zoom, shift: Point::default() }
+    }
+
+    /// That screen drawn at `zoom` pixels to a point, with what would
+    /// lie at the pixel `shift` in its frame's corner.
+    pub fn seen_from(screen: Rectangle<i32, Logical>, zoom: f64, shift: (i32, i32)) -> Onto {
+        Onto { corner: screen.loc, zoom, shift: shift.into() }
     }
 
     /// The place of the desktop `at` as a place of the frame, to the
     /// nearest pixel.
     pub fn place(self, at: Point<i32, Logical>) -> Point<i32, Physical> {
-        (at - self.corner).to_physical_precise_round(self.zoom)
+        let place: Point<i32, Physical> = (at - self.corner).to_physical_precise_round(self.zoom);
+        place - self.shift
     }
 
     /// The rectangle of the desktop `rect` as one of the frame, each
     /// of its edges to the nearest pixel, so that two that share an
     /// edge on the desktop share it in the frame.
-    fn rect(self, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Physical> {
+    pub fn rect(self, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Physical> {
         let (from, to) = (self.place(rect.loc), self.place(rect.loc + rect.size.to_point()));
         Rectangle::new(from, (to - from).to_size())
     }
@@ -423,7 +458,8 @@ impl Onto {
 
 impl Scene<'_> {
     /// What the frame of the screen whose area of the desktop is
-    /// `screen` is drawn from, from the front to the back.
+    /// `screen` is drawn from, as `onto` has the screen drawn, from the
+    /// front to the back.
     ///
     /// # Errors
     ///
@@ -432,9 +468,8 @@ impl Scene<'_> {
         &self,
         renderer: &mut PixmanRenderer,
         screen: Rectangle<i32, Logical>,
-        zoom: f64,
+        onto: Onto,
     ) -> Result<Vec<Piece>, PixmanError> {
-        let onto = Onto::new(screen, zoom);
         let mut pieces = Vec::new();
         let theme = self.windows.theme();
         if let Some(mark) = self.mark {

@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of eight groups, and in the person's own file a
+Each is one JSON object of ten groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -43,6 +43,8 @@ command (*AT SIGN-IN*):
     "theme": "dark",
     "color": "twilight",
     "intensity": 42,
+    "frame": "basic",
+    "size": "normal",
     "motion": "full"
   },
   "pointer": {
@@ -54,7 +56,10 @@ command (*AT SIGN-IN*):
   },
   "keyboard": {
     "repeat_delay_ms": 250,
-    "repeat_rate": 30
+    "repeat_rate": 30,
+    "mouse_keys": false,
+    "mouse_keys_speed": 600,
+    "mouse_keys_ramp_ms": 1500
   },
   "notifications": {
     "position": "top-right",
@@ -63,13 +68,30 @@ command (*AT SIGN-IN*):
   },
   "reader": {
     "mark": true
+  },
+  "colors": {
+    "filter": "none",
+    "strength": 100,
+    "on": true
+  },
+  "magnifier": {
+    "on": false,
+    "percent": 200,
+    "step": 100,
+    "shape": "screen",
+    "lens": [480, 300],
+    "follow": ["pointer", "focus", "caret", "reader"],
+    "pointer": "edge",
+    "smooth": true
   }
 }
 ```
 
-The example names every key of the last six groups with the value
-it has as built, but for the one application in *full*. As built no
-screen has an entry and there is no layout.
+The example names every key of the last eight groups with the value
+it has as built, but for the one application in *full* and for the
+three keys of *keyboard* that follow the consoles' settings unless
+they are written (*KEYBOARD*). As built no screen has an entry and
+there is no layout.
 
 # SCREENS
 
@@ -93,7 +115,11 @@ by key (ADR 0725).
 	high. 1 as built. The frames, the lists, the notices and the
 	pointer are drawn for the scale, with lines of whole pixels at
 	every one (*windowd*(1), *SCREENS AND FRAMES*); a program that
-	draws for the scale it is told is as sharp.
+	draws for the scale it is told is as sharp. *Ctrl+Alt+Plus* and
+	*Ctrl+Alt+Minus* change the scale of the screen the pointer is on
+	and write this key (*desktop*(1), *LARGER*): into the entry by the
+	monitor, or into the one by the screen's name if that sets a scale
+	already or the monitor says no maker and model.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands
@@ -196,6 +222,15 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	*LOOKS*). The menus, the lists, the notifications and the tips are
 	solid in both. *"basic"* as built.
 
+*look.size*
+	How large the desktop draws what is its own: *"normal"*,
+	*"larger"*, a third larger, or *"largest"*, two thirds larger (ADR
+	0888). Every length and every text of the theme grows by as much,
+	to a whole point: a title bar of 36 points is 48 or 60 high, and
+	its title of 15 is 20 or 25. What a program draws in its window
+	stays as large; a screen's scale makes that larger too
+	(*screens.*_key_*.scale*). *"normal"* as built.
+
 *look.motion*
 	*"full"*, a button's fill fades in and out under the pointer, or
 	*"reduced"*, it changes at once. *"full"* as built.
@@ -260,6 +295,48 @@ it, whatever these three say.
 The desktop tells every program these two, and each program repeats the
 keys it is given.
 
+For a person who cannot hold two keys at once or press one briefly
+(*desktop*(1), *STICKY AND SLOW KEYS*, ADR 0889):
+
+*keyboard.sticky_keys*
+	*true* or *false*. With sticky keys Shift, Ctrl, Alt and Super
+	pressed and let go alone hold for the next key, and pressed twice
+	hold until pressed again. Shift pressed five times turns them on
+	and off, and the desktop writes this key into the person's own
+	file when it does, leaving every other as it was.
+
+*keyboard.slow_keys*
+	*true* or *false*. With slow keys a key counts only once it has
+	been held for *keyboard.slow_keys_delay_ms*, so that a key brushed
+	on the way to another is none.
+
+*keyboard.slow_keys_delay_ms*
+	How long that is, in milliseconds, from 100 to 2000.
+
+Where neither file has one of these three, it is as the consoles'
+settings have it: *sticky-keys*, *slow-keys* and *slow-keys-delay* of
+*accessibility.toml*(5), which the installer writes from what a person
+chose there. Where that file does not say either, sticky keys and slow
+keys are off and the delay is 300.
+
+For a person who uses no mouse (*desktop*(1), *MOUSE KEYS*, ADR 0893):
+
+*keyboard.mouse_keys*
+	Whether the keys of the number pad move the pointer and press its
+	buttons: *true* or *false*. *false* as built. *Alt+Left Shift+Num
+	Lock* turns mouse keys on and off, and the desktop writes this key
+	into the person's own file when it does.
+
+*keyboard.mouse_keys_speed*
+	The speed the pointer reaches while a key of the pad is held, in
+	points a second, from 100 to 4000. 600 as built.
+
+*keyboard.mouse_keys_ramp_ms*
+	How long the pointer takes to reach that speed from the 20 points
+	a second it starts at, in milliseconds, from 0 to 5000. 1500 as
+	built. It starts once the key has been held for
+	*keyboard.repeat_delay_ms*.
+
 # NOTIFICATIONS
 
 How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
@@ -289,6 +366,80 @@ How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
 
 Whether the screen reader runs is not set here: it reads the desktop
 while *reader*(1) is on or a braille display is plugged in.
+
+# COLORS
+
+A color filter changes the colors of everything the desktop shows, the
+pointer too, for a person who sees them better so (*desktop*(1),
+*COLOR FILTERS*, ADR 0887):
+
+*colors.filter*
+	The filter: *"none"*, *"inverted"*, *"grayscale"*,
+	*"inverted-grayscale"*, or one that moves apart the colors a person
+	tells apart poorly: *"red-green"* for weak green (deuteranomaly),
+	*"red-green-weak-red"* for weak red (protanomaly), *"blue-yellow"*
+	for weak blue (tritanomaly). *"none"* as built.
+
+*colors.strength*
+	How much of the filter shows, from 0 to 100: for grayscale how much
+	of the color goes, and for the last three how far the colors are
+	moved apart. *"inverted"* has no strength. 100 as built.
+
+*colors.on*
+	Whether the chosen filter is on: *true* or *false*. *true* as
+	built. *Super+Ctrl+C* turns the filter on and off, and the desktop
+	writes this key into the person's own file when it does, leaving
+	every other as it was.
+
+# MAGNIFIER
+
+The magnifier shows a part of a screen larger, for a person who reads
+it better so (*desktop*(1), *MAGNIFIER*, ADRs 0886 and 0894):
+
+*magnifier.on*
+	Whether the magnifier is on: *true* or *false*. *false* as built.
+	*Super+Plus* turns it on and *Super+Esc* off, and the desktop
+	writes this key into the person's own file when they do, leaving
+	every other as it was.
+
+*magnifier.percent*
+	How large it shows the screen, in percent: a whole number from 100
+	to 1600. At 100 the screen shows as it is. 200 as built. The keys
+	that step it write this key too.
+
+*magnifier.step*
+	By how many percent *Super+Plus*, *Super+Minus* and Super with the
+	wheel change it: 25, 50 or 100. 100 as built.
+
+*magnifier.shape*
+	*"screen"*, and the screen the pointer is on shows a part of itself
+	over all of it; or *"lens"*, and a box around the pointer shows
+	what is under it larger while the rest of the screen stays as it
+	is. *"screen"* as built. *Super+Ctrl+M* changes it while the
+	magnifier is on, and the desktop writes this key when it does.
+
+*magnifier.lens*
+	The lens's width and height in points, as a list of two whole
+	numbers, 160 by 100 at the least. A screen smaller than that shows
+	a lens of its own size. *[480, 300]* as built.
+
+*magnifier.follow*
+	What the whole screen's view goes to, as a list of any of
+	*"pointer"*, *"focus"* (the thing with the keyboard), *"caret"*
+	(the text cursor) and *"reader"* (what the screen reader is on).
+	All four as built. The lens follows the pointer whatever this
+	says.
+
+*magnifier.pointer*
+	How the whole screen's view follows the pointer: *"edge"*, and it
+	moves when the pointer comes within an eighth of it of its edge; or
+	*"centered"*, and the pointer stays in its middle. *"edge"* as
+	built.
+
+*magnifier.smooth*
+	Whether what is enlarged is smoothed: *true* or *false*. With
+	*false*, a magnification that is a whole number of the screen's
+	pixels shows each pixel as a square. *true* as built.
 
 # AT SIGN-IN
 
@@ -337,9 +488,10 @@ said when the screens are laid out, and the screen shows in the mode
 its monitor prefers, or the screens side by side.
 
 A file that is not JSON is said so and is as if it were not there. The
-desktop does not write a choice from a window's menu into such a file:
-it says that the choice is not kept, and the choice holds until the
-desktop ends or reads its settings again.
+desktop does not write a choice from a window's menu, or what a key of
+its own turned on or off, into such a file: it says that the choice is
+not kept, and the choice holds until the desktop ends or reads its
+settings again.
 
 # FILES
 
@@ -348,7 +500,8 @@ _/system/settings/windowd.json_
 
 _~/.config/windowd.json_
 	The person's own. The desktop makes it, and the folder, when the
-	person first chooses from a window's menu or keeps a command with
+	person first chooses from a window's menu, turns something on or
+	off with a key of the desktop's, or keeps a command with
 	*desktop --at-sign-in*.
 
 _~/.config/windowd/themes/_, _/system/resources/themes/_

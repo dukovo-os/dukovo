@@ -1,0 +1,56 @@
+SPDX-FileCopyrightText: 2018 Jesse Duffield
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A copy goes to the terminal where no clipboard program is there
+
+Dukovo has none of the programs lazygit's clipboard module runs, so
+every copy failed with a message that names programs to install. Its
+desktop's terminal takes a program's copy by OSC 52 and puts it on the
+desktop's clipboard, and answers no read of it; a text console has no
+clipboard and passes the sequence over.
+
+Where the module says the clipboard is unsupported and no command is set
+for it, a copy is given to the terminal through the screen lazygit
+draws with, and a paste says that the terminal's own key pastes: that
+key's text reaches lazygit as typed. `os.copyToClipboardCmd` and
+`os.readFromClipboardCmd` still take both over.
+
+diff --git a/pkg/commands/oscommands/os.go b/pkg/commands/oscommands/os.go
+index 1a6921c..9f9f0ae 100644
+--- a/pkg/commands/oscommands/os.go
++++ b/pkg/commands/oscommands/os.go
+@@ -12,6 +12,7 @@ import (
+ 	"github.com/atotto/clipboard"
+ 	"github.com/jesseduffield/lazygit/pkg/common"
+ 	"github.com/jesseduffield/lazygit/pkg/config"
++	"github.com/jesseduffield/lazygit/pkg/gocui"
+ 	"github.com/jesseduffield/lazygit/pkg/utils"
+ )
+ 
+@@ -256,6 +257,14 @@ func (c *OSCommand) CopyToClipboard(str string) error {
+ 		return c.Cmd.NewShell(cmdStr, c.UserConfig().OS.ShellFunctionsFile).Run()
+ 	}
+ 
++	// Where no clipboard program is there to run, as on Dukovo, the copy is
++	// given to the terminal (OSC 52), which puts it on the desktop's
++	// clipboard. A terminal that has none passes it over.
++	if clipboard.Unsupported && gocui.Screen != nil {
++		gocui.Screen.SetClipboard([]byte(str))
++		return nil
++	}
++
+ 	return clipboard.WriteAll(str)
+ }
+ 
+@@ -265,6 +274,10 @@ func (c *OSCommand) PasteFromClipboard() (string, error) {
+ 	if c.UserConfig().OS.CopyToClipboardCmd != "" {
+ 		cmdStr := c.UserConfig().OS.ReadFromClipboardCmd
+ 		s, err = c.Cmd.NewShell(cmdStr, c.UserConfig().OS.ShellFunctionsFile).RunWithOutput()
++	} else if clipboard.Unsupported {
++		// A terminal is given a copy and is not asked for one: it pastes
++		// with a key of its own, as typed text.
++		return "", errors.New("No program here reads the clipboard: paste with your terminal's own key, Ctrl+V in Dukovo's terminal")
+ 	} else {
+ 		s, err = clipboard.ReadAll()
+ 	}

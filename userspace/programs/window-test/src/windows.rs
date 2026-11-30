@@ -48,7 +48,7 @@ use crate::{KEY_SPACE, PATIENCE, STEP_PATIENCE, ensure, say};
 /// The sizes of the two windows' own pixels, their titles and the seeds
 /// of their pictures.
 pub(crate) const FIRST: (u32, u32) = (320, 240);
-const SECOND: (u32, u32) = (240, 160);
+pub(crate) const SECOND: (u32, u32) = (240, 160);
 const TITLES: [&str; 2] = ["window-test", "window-test two"];
 const SEEDS: [u32; 2] = [7, 9];
 
@@ -69,6 +69,12 @@ const REPEAT: (i32, i32) = (400, 12);
 
 /// The command that has the desktop read its settings again.
 const RELOAD: [&str; 3] = ["/system/commands/pkill", "-USR1", "desktop"];
+
+/// How long the desktop may take to read its settings again. It reads
+/// the theme's file anew each time and checks the theme at every key
+/// of it, which takes a machine that is emulated without the host's
+/// help most of ten seconds (docs/deferred.md).
+const RELOAD_PATIENCE: Duration = Duration::from_secs(30);
 
 /// One of the program's windows, as the program reckons its screen
 /// shows it.
@@ -95,7 +101,7 @@ pub(crate) struct Pane {
     pub(crate) away: bool,
     /// Whether the window server last said it is the window the person
     /// works in.
-    active: bool,
+    pub(crate) active: bool,
     /// The button of its frame the host put the pointer on.
     pub(crate) hot: Option<FrameButton>,
 }
@@ -190,7 +196,7 @@ pub(crate) struct Desk {
     /// The names of the screens that show nothing: their monitors are
     /// gone.
     pub(crate) dark: Vec<String>,
-    panes: Vec<Pane>,
+    pub(crate) panes: Vec<Pane>,
     /// The look the program had the desktop take, with the colour of
     /// the desktop where no window is in it. While it had it take
     /// none, the look is the one the desktop starts in, which goes
@@ -398,7 +404,7 @@ pub(crate) fn settle_and_hear(client: &mut Client, text: &str, repeat: (i32, i32
     let before = client.repeat();
     ensure(before != Some(repeat), || format!("the keys repeat at {repeat:?} from the first"))?;
     settle_on(text)?;
-    let until = Instant::now() + PATIENCE;
+    let until = Instant::now() + RELOAD_PATIENCE;
     while client.repeat() != Some(repeat) {
         ensure(Instant::now() < until, || {
             format!("the keys' repeat stayed {:?}, not {repeat:?}, after SIGUSR1", client.repeat())

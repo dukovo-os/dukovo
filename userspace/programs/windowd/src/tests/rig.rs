@@ -35,7 +35,13 @@ use radix_display::frame::{
 use radix_display::layer::{Asked, Found, Layer, Made, Unmade};
 use radix_display::state::PictureShape;
 use radix_display::wire as kernel;
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
+use smithay::backend::renderer::{
+    Bind, Color32F, ExportMem, Frame as Drawing, ImportMem, Renderer,
+};
 use smithay::reexports::pixman::{FormatCode, Image};
+use smithay::utils::{Point, Rectangle, Size, Transform};
 
 use crate::link::{Link, Source};
 
@@ -442,5 +448,43 @@ impl Link for Wire {
         let file = File::from(file.try_clone_to_owned()?);
         fake.brought.borrow_mut().push(Brought { picture, source: *source, file });
         Ok(picture)
+    }
+
+    /// A pixman image gives no safe way to its bytes: the frame is
+    /// copied out through the renderer, changed, and drawn back whole.
+    fn change(
+        pixels: &mut Image<'static, 'static>,
+        renderer: &mut PixmanRenderer,
+        change: &mut dyn FnMut(&[Cell<u8>], usize),
+    ) -> Result<(), PixmanError> {
+        let size = Size::from((pixels.width() as i32, pixels.height() as i32));
+        let format = match pixels.format() {
+            FormatCode::A8R8G8B8 => Fourcc::Argb8888,
+            _ => Fourcc::Xrgb8888,
+        };
+        let mut bytes = {
+            let target = renderer.bind(pixels)?;
+            let copy = renderer.copy_framebuffer(&target, Rectangle::from_size(size), format)?;
+            renderer.map_texture(&copy)?.to_vec()
+        };
+        change(Cell::from_mut(&mut bytes[..]).as_slice_of_cells(), size.w as usize * 4);
+        let changed = renderer.import_memory(&bytes, format, size, false)?;
+        let all = Rectangle::from_size(Size::from((size.w, size.h)));
+        let mut target = renderer.bind(pixels)?;
+        let mut frame = renderer.render(&mut target, all.size, Transform::Normal)?;
+        frame.clear(Color32F::TRANSPARENT, &[all])?;
+        frame.render_texture_at(
+            &changed,
+            Point::default(),
+            1,
+            1.0,
+            Transform::Normal,
+            &[all],
+            &[],
+            1.0,
+        )?;
+        // pixman has drawn by the time it returns.
+        let _ = frame.finish()?;
+        Ok(())
     }
 }

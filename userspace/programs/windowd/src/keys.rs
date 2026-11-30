@@ -25,12 +25,24 @@
 //! right arrow to carry it to the next screen; with Ctrl and D, F4 or
 //! an arrow for the screen's desktops. Super pressed and let go alone
 //! shows the list.
+//!
+//! The desktop's aids have keys too, which work whatever else shows:
+//! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
+//! turns the magnifier on and enlarges more, Super+Minus less, and
+//! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
+//! screen. Plus and Minus are the keys that type them unshifted in the
+//! layout *us*, and those of the number pad. Ctrl+Alt+Plus and
+//! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
+//! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
+//! back. Super+N has the screen reader say the notifications that
+//! show, and Super+Shift+N closes them.
 
 use input::abi::{
-    KEY_BACKSPACE, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10, KEY_F11,
-    KEY_F12, KEY_KPDOT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
-    KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
-    KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB, KEY_UP,
+    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
+    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_LEFT, KEY_LEFTALT,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT,
+    KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
+    KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -91,6 +103,67 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
         KEY_BACKSPACE => Some(Chord::End),
         _ => None,
     }
+}
+
+/// What a key asks of the desktop's aids for seeing and for typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aid {
+    /// The chosen color filter is to go on, or off if it is on.
+    Colors,
+    /// The magnifier is to go on, or to enlarge more; or less for
+    /// `out`.
+    Magnify {
+        /// Whether less.
+        out: bool,
+    },
+    /// The magnifier is to go off.
+    MagnifyOff,
+    /// The magnifier is to be a lens, or the whole screen if it is a
+    /// lens.
+    Lens,
+    /// Everything on the screen the pointer is on is to be a step
+    /// larger; or smaller for `down`.
+    Scale {
+        /// Whether smaller.
+        down: bool,
+    },
+    /// Mouse keys are to go on, or off if they are on.
+    MouseKeys,
+    /// The notifications that show are to be said by the screen
+    /// reader; or to go, for `close`.
+    Notices {
+        /// Whether they are to go.
+        close: bool,
+    },
+}
+
+/// What pressing the key of Linux code `code` asks of the desktop's
+/// aids while the modifiers are `held`, if anything.
+pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
+    let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
+    // Plus is typed with Shift in many layouts.
+    let super_only = held.logo && !held.ctrl && !held.alt;
+    // The consoles' keys for their text's size (consoled(8)).
+    let ctrl_alt = held.ctrl && held.alt && !held.logo;
+    match code {
+        KEY_EQUAL | KEY_KPPLUS if ctrl_alt => Some(Aid::Scale { down: false }),
+        KEY_MINUS | KEY_KPMINUS if ctrl_alt && !held.shift => Some(Aid::Scale { down: true }),
+        KEY_C if super_ctrl => Some(Aid::Colors),
+        KEY_M if super_ctrl => Some(Aid::Lens),
+        KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
+        KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
+        KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
+        KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
+        _ => None,
+    }
+}
+
+/// Whether pressing the key of Linux code `code` turns mouse keys on
+/// or off while the modifiers are `held` (ADR 0893): Num Lock with Alt
+/// and the left Shift, the chord other systems have for it.
+/// `left_shift` is whether that key is down.
+pub fn turns_mouse_keys(held: &ModifiersState, code: u16, left_shift: bool) -> bool {
+    code == KEY_NUMLOCK && left_shift && held.alt && held.shift && !held.ctrl && !held.logo
 }
 
 /// Whether pressing the key of Linux code `code` is the secure key
@@ -269,6 +342,84 @@ mod tests {
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);
         assert_eq!(chord(&held(true, true, true), KEY_F1), None);
+    }
+
+    #[test]
+    fn the_aids_keys_are_super_with_ctrl() {
+        let held = |logo, ctrl, more| ModifiersState {
+            logo,
+            ctrl,
+            alt: more,
+            shift: more,
+            ..ModifiersState::default()
+        };
+        assert_eq!(aid(&held(true, true, false), KEY_C), Some(Aid::Colors));
+        assert_eq!(aid(&held(true, false, false), KEY_C), None);
+        assert_eq!(aid(&held(false, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, true), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_D), None);
+        // It is none of the window manager's.
+        assert_eq!(ask(&held(true, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_M), Some(Aid::Lens));
+    }
+
+    #[test]
+    fn the_magnifier_s_keys_are_super_with_plus_minus_and_esc() {
+        let held = |logo, shift, ctrl| ModifiersState { logo, shift, ctrl, ..Default::default() };
+        let more = Some(Aid::Magnify { out: false });
+        let less = Some(Aid::Magnify { out: true });
+        assert_eq!(aid(&held(true, false, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, false, false), KEY_KPPLUS), more);
+        assert_eq!(aid(&held(true, false, false), KEY_MINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_KPMINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_ESC), Some(Aid::MagnifyOff));
+        for code in [KEY_EQUAL, KEY_MINUS, KEY_ESC] {
+            assert_eq!(aid(&held(false, false, false), code), None);
+            assert_eq!(aid(&held(true, false, true), code), None);
+        }
+    }
+
+    #[test]
+    fn the_scale_s_keys_are_the_consoles_ctrl_and_alt_with_plus_and_minus() {
+        let held = |ctrl, alt, shift| ModifiersState { ctrl, alt, shift, ..Default::default() };
+        let (up, down) = (Some(Aid::Scale { down: false }), Some(Aid::Scale { down: true }));
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, true), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, false), KEY_KPPLUS), up);
+        assert_eq!(aid(&held(true, true, false), KEY_MINUS), down);
+        assert_eq!(aid(&held(true, true, false), KEY_KPMINUS), down);
+        for code in [KEY_EQUAL, KEY_MINUS] {
+            assert_eq!(aid(&held(true, false, false), code), None);
+            assert_eq!(aid(&held(false, true, false), code), None);
+            let with_super = ModifiersState { logo: true, ..held(true, true, false) };
+            assert_eq!(aid(&with_super, code), None);
+        }
+    }
+
+    #[test]
+    fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
+        let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
+        assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
+        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
+        assert_eq!(aid(&held(false, false), KEY_N), None);
+        assert_eq!(aid(&held(false, true), KEY_N), None);
+        let more = ModifiersState { ctrl: true, ..held(true, false) };
+        assert_eq!(aid(&more, KEY_N), None);
+    }
+
+    #[test]
+    fn mouse_keys_are_turned_by_num_lock_with_alt_and_the_left_shift() {
+        let held = |alt, shift| ModifiersState { alt, shift, ..Default::default() };
+        assert!(turns_mouse_keys(&held(true, true), KEY_NUMLOCK, true));
+        // The right Shift is another chord's on other systems.
+        assert!(!turns_mouse_keys(&held(true, true), KEY_NUMLOCK, false));
+        assert!(!turns_mouse_keys(&held(false, true), KEY_NUMLOCK, true));
+        assert!(!turns_mouse_keys(&held(true, true), KEY_CAPSLOCK, true));
+        let more = ModifiersState { ctrl: true, ..held(true, true) };
+        assert!(!turns_mouse_keys(&more, KEY_NUMLOCK, true));
+        // Num Lock alone is the keyboard's.
+        assert!(!turns_mouse_keys(&ModifiersState::default(), KEY_NUMLOCK, false));
     }
 
     #[test]
