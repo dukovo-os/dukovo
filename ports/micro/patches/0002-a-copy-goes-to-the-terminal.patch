@@ -1,0 +1,112 @@
+SPDX-FileCopyrightText: 2016 Zachary Yedidia, et al.
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A copy goes to the terminal, and a paste is micro's own
+
+Dukovo has no clipboard program for micro to run. Its desktop's terminal
+takes a program's copy by OSC 52 and puts it on the desktop's clipboard,
+and answers no read of it, so that a program cannot take what a person
+copied elsewhere; a text console has no clipboard and passes the
+sequence over.
+
+So `clipboard` is `terminal` unless set, and that method gives each copy
+to the terminal and keeps it in micro's own register too. A paste reads
+that register and never asks the terminal, which would only be waited
+for: what micro copied is pasted as before, on a console as well, and
+the desktop's clipboard is pasted with the terminal's own key, which
+micro takes as typed text.
+
+diff --git a/internal/clipboard/clipboard.go b/internal/clipboard/clipboard.go
+index 3a57caf..1349acc 100644
+--- a/internal/clipboard/clipboard.go
++++ b/internal/clipboard/clipboard.go
+@@ -122,16 +122,10 @@ func read(r Register, m Method) (string, error) {
+ 	case Internal:
+ 		return internal.read(r), nil
+ 	case Terminal:
+-		switch r {
+-		case ClipboardReg:
+-			// terminal paste works by sending an esc sequence to the
+-			// terminal to trigger a paste event
+-			return terminal.read("clipboard")
+-		case PrimaryReg:
+-			return terminal.read("primary")
+-		default:
+-			return internal.read(r), nil
+-		}
++		// Dukovo's terminals take a copy and answer no read: what was
++		// copied here is read back from micro's own registers, and
++		// the desktop's clipboard is pasted with the terminal's key.
++		return internal.read(r), nil
+ 	}
+ 	return "", errors.New("Invalid clipboard method")
+ }
+@@ -150,13 +144,13 @@ func write(text string, r Register, m Method) error {
+ 	case Internal:
+ 		internal.write(text, r)
+ 	case Terminal:
++		// Kept here too, for a paste (see read).
++		internal.write(text, r)
+ 		switch r {
+ 		case ClipboardReg:
+ 			return terminal.write(text, "c")
+ 		case PrimaryReg:
+ 			return terminal.write(text, "p")
+-		default:
+-			internal.write(text, r)
+ 		}
+ 	}
+ 	return nil
+diff --git a/internal/config/settings.go b/internal/config/settings.go
+index 2f81583..6f84e4a 100644
+--- a/internal/config/settings.go
++++ b/internal/config/settings.go
+@@ -111,7 +111,7 @@ var defaultCommonSettings = map[string]any{
+ // default values
+ var DefaultGlobalOnlySettings = map[string]any{
+ 	"autosave":       float64(0),
+-	"clipboard":      "external",
++	"clipboard":      "terminal",
+ 	"colorscheme":    "default",
+ 	"divchars":       "|-",
+ 	"divreverse":     true,
+diff --git a/runtime/help/options.md b/runtime/help/options.md
+index d4832c5..f2557d4 100644
+--- a/runtime/help/options.md
++++ b/runtime/help/options.md
+@@ -61,17 +61,16 @@ Here are the available options:
+        Windows. On Linux, if you do not have one of the tools installed, or if
+        they are not working, micro will throw an error and use an internal
+        clipboard.
+-    * `terminal`: accesses the clipboard via your terminal emulator. Note that
+-       there is limited support among terminal emulators for this feature
+-       (called OSC 52). Terminals that are known to work are Kitty (enable
+-       reading with `clipboard_control` setting), iTerm2 (only copying),
+-       st, rxvt-unicode and xterm if enabled (see `> help copypaste` for
+-       details). Note that Gnome-terminal does not support this feature. With
+-       this setting, copy-paste **will** work over ssh. See `> help copypaste`
+-       for details.
++    * `terminal`: gives each copy to your terminal emulator (by OSC 52), which
++       puts it on the desktop's clipboard, and keeps it for micro's own paste.
++       On Dukovo the desktop's terminal takes a copy this way, and a text
++       console has no clipboard: there a copy stays in micro. A terminal is
++       never asked for the clipboard: paste it with the terminal's own key,
++       Ctrl-V in Dukovo's terminal. With this setting, copying **will** work
++       over ssh. See `> help copypaste` for details.
+     * `internal`: micro will use an internal clipboard.
+ 
+-    default value: `external`
++    default value: `terminal`
+ 
+ * `colorcolumn`: if this is not set to 0, it will display a column at the
+    specified column. This is useful if you want column 80 to be highlighted
+@@ -559,7 +558,7 @@ so that you can see what the formatting should look like.
+     "backup": true,
+     "backupdir": "",
+     "basename": false,
+-    "clipboard": "external",
++    "clipboard": "terminal",
+     "colorcolumn": 0,
+     "colorscheme": "default",
+     "comment": true,

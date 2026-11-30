@@ -22,6 +22,8 @@
 //!   the lines kept, and gone again with Ctrl+Shift+End;
 //! - two clicks select a word, Ctrl+C copies it, and Ctrl+V pastes it
 //!   to the shell of the other tab, which Ctrl+Shift+Tab put in front;
+//! - a program in a tab puts text on the clipboard by OSC 52, as micro
+//!   and lazygit of the catalog do (ADR 0892), and Ctrl+V pastes it;
 //! - with the terminal in `title_bars.full` of her windowd.json, the
 //!   desktop draws the whole bar and the tabs lie in a row beneath it;
 //!   without, they are back in the bar;
@@ -62,7 +64,7 @@ pub(super) const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-terminal",
-    about: "the terminal, the catalog's bundle org.dukovo.terminal (ADRs 0860 to 0866): alice installs it from a disk, answers its first run's question, and starts the desktop with it; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell; with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
+    about: "the terminal, the catalog's bundle org.dukovo.terminal (ADRs 0860 to 0866): alice installs it from a disk, answers its first run's question, and starts the desktop with it; its window shows with a tab in the title bar; what is typed reaches a shell on a terminal of its own that finds an xterm with 24-bit colour; Ctrl+Shift+T opens a second tab with another shell; a 24-bit colour shows, scrolls away, and is back among the lines kept; a word selected with two clicks and copied with Ctrl+C is pasted with Ctrl+V into the other tab's shell, and so is what a program copied by OSC 52 (ADR 0892); with the full title bar chosen in windowd.json the tabs lie beneath the bar, and are back in it without; the window server is started again and the window is back with both tabs and their shells; closing the tabs ends the desktop",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -114,6 +116,11 @@ const TAB_RISE: usize = 8;
 /// letters in, whatever the padding around the text.
 const WORD: &str = "pasteme-4471";
 const IN_WORD: (i32, i32) = (40, 20);
+
+/// What a program in a tab puts on the clipboard, and the same in
+/// base64, as OSC 52 carries it.
+const COPY: &str = "osc-52-7713";
+const COPY_BASE64: &str = "b3NjLTUyLTc3MTM=";
 
 /// What the screen shows of the terminal's window: where its text's
 /// ground begins, and the tab in front, whose ground is the same and
@@ -332,6 +339,18 @@ fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.press(&["ctrl-v"])?;
     vm.type_text("\n")?;
     vm.expect(&format!("alice: pasted {WORD}"))?;
+
+    // A program's own copy (OSC 52), written as the catalog's editor
+    // writes one: the clipboard cleared, then set, each ended by ST. It
+    // is pasted as the word was, and no program is given it to read.
+    vm.type_text(&format!(
+        "printf '\\033]52;c;!\\033\\\\\\033]52;c;{COPY_BASE64}\\033\\\\'; logger copied now\n"
+    ))?;
+    vm.expect("alice: copied now")?;
+    vm.type_text("logger pasted ")?;
+    vm.press(&["ctrl-v"])?;
+    vm.type_text("\n")?;
+    vm.expect(&format!("alice: pasted {COPY}"))?;
 
     // The whole bar is the desktop's for the terminal, and the tabs
     // lie beneath it; then it is shared again.

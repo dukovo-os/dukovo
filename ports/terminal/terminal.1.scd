@@ -167,7 +167,10 @@ press a key you did not. A paste of more than a megabyte is not
 pasted.
 
 The clipboard is the desktop's one (*desktop*(1), *CLIPBOARD*). A
-program in a tab may put text on it (OSC 52) and never reads it.
+program in a tab may put text on it (OSC 52) and never reads it. micro
+and lazygit of the catalog copy this way (ADR 0892): what is copied in
+them is pasted anywhere in the desktop, and what was copied elsewhere
+is pasted into them with *Ctrl+V*, as typed.
 
 # SCREEN READER
 
