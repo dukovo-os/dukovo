@@ -5022,6 +5022,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "screen-check"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "keymap",
+ "radix-abi",
+ "radix-fbcon",
+ "reading",
+ "sysapi",
+ "wayland-client",
+ "wayland-protocols",
+ "window-protocols",
+]
+
+[[package]]
 name = "scrypt"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6714,6 +6728,7 @@ dependencies = [
  "radix-abi",
  "radix-display",
  "reading",
+ "screen-check",
  "serde_json",
  "smithay",
  "sysapi",

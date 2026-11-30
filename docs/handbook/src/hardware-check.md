@@ -78,6 +78,7 @@ administrator, or because every check was skipped.
 | Sensors | The temperatures and fans of the hardware monitors, at rest, against the limits each monitor gives |
 | Battery | How much each battery holds when full, against what it held new |
 | Network | Each card's link: its speed and duplex, and the receive errors it counted during the check |
+| Screens | Only when named: shows each screen plain pictures and asks you what you saw ("The screens, by eye" below) |
 
 To check only some areas, name them: `elevate hardware check memory disks`.
 `--disk sdb` checks one disk, `--time 30` runs the processors for 30
@@ -152,6 +153,52 @@ may be starting to fail; an uncorrected one means the memory gave wrong
 data, and is a failure (HW-102). A machine that counts none, as a virtual
 machine does not, gets a `skipped` line that says so.
 
+## The screens, by eye
+
+Some faults of a screen no program can find: a dot that stays dark, a
+line down the picture, a corner dimmer than the rest, a picture that
+reaches past the glass. For those the check shows the screen and asks
+you. It is the one area that is checked only when it is named, since it
+needs a person. Run it from a terminal in the desktop:
+
+```
+elevate hardware check screens
+```
+
+Each screen in turn names itself and then shows eight pictures over the
+whole of it: red, green, blue, white, black, a gray ramp, a grid and
+color bars. **Space** or **Enter** goes on, **Backspace** goes back, and
+**Esc** ends the check. Look at each picture for a moment, from straight
+in front:
+
+| Picture | Look for |
+| --- | --- |
+| Red, green, blue, white | A dot that stays dark or is the wrong color; a patch that is dimmer or tinted |
+| Black | A dot that stays lit; light that comes in at an edge |
+| Gray ramp | 32 steps from black to white, each apart from the next; bands |
+| Grid | A white line at every edge of the screen, with a red one just inside it; thin lines that are sharp |
+| Color bars | White, yellow, cyan, green, magenta, red, blue and black, from the left |
+
+After the last picture the screen asks *Was every picture whole and
+even?* **Y** passes the screen, **S** skips it, and **N** asks what you
+saw: press the number of each thing that fits, then Enter. Each is a
+finding with a page of its own (HW-161 to HW-164):
+
+```
+Checking the screens by eye: each screen shows its pictures in turn, and asks what you saw. Esc ends it.
+screens  DP-1                   passed   every picture was whole and even, at 1920 by 1080
+screens  HDMI-A-1 dots          warning  dots that stay dark or lit were seen
+         HW-161: Ask the screen's maker whether the number of such dots is within its warranty: they do not spread.
+1 passed, 1 warning, 0 FAILED, 0 skipped
+```
+
+A picture is drawn pixel for pixel whatever scale the screen is set to.
+Turn a color filter and the magnifier off first, since they change what
+every picture shows. With the screen reader on, each picture is said by
+its name and what the screen should show, and the questions are read.
+`screen-check` alone shows the pictures and keeps nothing;
+screen-check(8) has the keys and the pictures in full.
+
 ## Seeing the last result
 
 Each check that ends keeps its result in
@@ -200,6 +247,10 @@ memory](web-console.md#testing-the-memory) in the chapter on the console.
 | HW-142 | A UPS says its battery should be replaced | Replace the UPS's battery |
 | HW-152 | A network link is at half duplex | Check the cable and the switch port |
 | HW-153 | A card counted receive errors during the check | Replace the cable; try another port |
+| HW-161 | A person saw dots on a screen that stay dark or lit | Ask the screen's maker about its warranty |
+| HW-162 | A person saw lines or bands on a screen | Reseat or replace the cable; try another port |
+| HW-163 | A person saw uneven color or brightness | Reset the screen's own picture settings |
+| HW-164 | A person saw a picture cut off at an edge | Turn off overscan in the screen's own menu |
 
 Most of these say the same first thing: **back up what is on the disk, now**.
 A disk that is failing may be readable today and not tomorrow, and a
@@ -216,7 +267,8 @@ check is what to run when that alert comes, or to look before it does.
 | `no check has run yet` from `hardware last` | Run `elevate hardware check` first |
 | A line says `skipped` and why | It is not a fault: the machine has no such part, or the part keeps no record, or a self-test was already running; the line says which |
 | Every check says `skipped` and the status is 3 | Nothing could be checked: the lines say why |
-| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery and network; `--disk` takes a name from `lsblk` |
+| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery, network and screens; `--disk` takes a name from `lsblk` |
+| The screens' line says `skipped` and to start a desktop | The pictures show in a desktop: run `desktop`, and the check in its terminal |
 | The check ends at once with `not run: a full check was not confirmed` | A full check asks; answer `y`, or give `--yes` |
 | A disk's self-test line says it was aborted or interrupted | A reset or another program stopped it: run the check again |
 | The disk scan takes long | A disk with bad sectors does, since each failed read is tried again several times; Ctrl-C stops it |

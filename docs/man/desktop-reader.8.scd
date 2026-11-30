@@ -46,8 +46,10 @@ again*, in words and as a notification.
 # WHAT IT SAYS
 
 A window as it takes the keyboard, over what was being said: its
-title, the last part of its program's name unless the title has it,
-*window*, and *Administrator* for a program run with *elevate*(8).
+title, the last part of its program's name unless the title has it
+(_Screen check_ has _screen-check_: the letters and the numbers are
+compared), *window*, and *Administrator* for a program run with
+*elevate*(8).
 Then the thing in it that has the keyboard: *Save, button*. With no
 window, *Desktop*.
 

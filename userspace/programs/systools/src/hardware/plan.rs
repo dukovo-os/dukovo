@@ -76,10 +76,22 @@ impl Plan {
             .collect()
     }
 
-    /// What the run says first.
+    /// What the run says first. The screens are checked first, while
+    /// the person who started the run is there, and take as long as
+    /// the person does.
     pub(crate) fn heading(&self) -> String {
+        const SCREENS: &str = "each screen shows its pictures in turn, and asks what you saw";
+        if self.areas == [Area::Screens] {
+            return format!("Checking the screens by eye: {SCREENS}. Esc ends it.");
+        }
         let kind = if self.full { "full" } else { "quick" };
         let time = duration_text(self.estimate(&self.disk_times()));
+        if self.has(Area::Screens) {
+            return format!(
+                "Checking the hardware: first the screens by eye ({SCREENS}), then a {kind} \
+                 check, {time}. Ctrl-C stops it."
+            );
+        }
         format!("Checking the hardware: a {kind} check, {time}. Ctrl-C stops it.")
     }
 
@@ -127,7 +139,8 @@ pub(crate) fn build(
     available_kib: u64,
     disks: Vec<(Disk, u32)>,
 ) -> Plan {
-    let areas = if options.areas.is_empty() { Area::ALL.to_vec() } else { options.areas.clone() };
+    let areas =
+        if options.areas.is_empty() { Area::UNATTENDED.to_vec() } else { options.areas.clone() };
     let default = if options.full { FULL_SECONDS } else { QUICK_SECONDS };
     Plan {
         areas,
@@ -173,7 +186,7 @@ mod tests {
     #[test]
     fn no_area_named_means_every_area_and_the_time_follows_the_kind_of_check() {
         let quick = build(&Options::default(), 4, 8 << 20, Vec::new());
-        assert_eq!(quick.areas, Area::ALL);
+        assert_eq!(quick.areas, Area::UNATTENDED);
         assert_eq!(quick.time, Duration::from_secs(60));
         // A quarter of 8 GiB is 2 GiB, over what a quick check tests at most.
         assert_eq!(quick.memory, 1 << 30);
@@ -200,6 +213,24 @@ mod tests {
         let alone = build(&Options::default(), 4, 8 << 20, Vec::new());
         let memory = memory_time(1 << 30);
         assert_eq!(alone.estimate(&[]), memory + Duration::from_secs(60 + 2));
+    }
+
+    #[test]
+    fn a_check_of_the_screens_says_that_a_person_is_asked() {
+        let screens = Options { areas: vec![Area::Screens], ..Options::default() };
+        let alone = build(&screens, 0, 0, Vec::new());
+        assert_eq!(
+            alone.heading(),
+            "Checking the screens by eye: each screen shows its pictures in turn, and asks what \
+             you saw. Esc ends it."
+        );
+        let both = Options { areas: vec![Area::Cpu, Area::Screens], ..Options::default() };
+        let both = build(&both, 4, 0, Vec::new()).heading();
+        assert!(both.starts_with("Checking the hardware: first the screens by eye ("), "{both}");
+        assert!(
+            both.ends_with("), then a quick check, about a minute. Ctrl-C stops it."),
+            "{both}"
+        );
     }
 
     #[test]

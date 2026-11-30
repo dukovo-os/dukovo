@@ -7,8 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The part of the machine a check looks at, in the order the lines of a
-/// run come in.
+/// The part of the machine a check looks at, in the order a result has
+/// its lines in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Area {
@@ -18,11 +18,25 @@ pub(crate) enum Area {
     Sensors,
     Battery,
     Network,
+    /// The screens, as a person sees them: checked only when named.
+    Screens,
 }
 
 impl Area {
     /// Every area.
-    pub(crate) const ALL: [Area; 6] =
+    pub(crate) const ALL: [Area; 7] = [
+        Area::Memory,
+        Area::Disks,
+        Area::Cpu,
+        Area::Sensors,
+        Area::Battery,
+        Area::Network,
+        Area::Screens,
+    ];
+
+    /// The areas a check looks at when none is named: those that need
+    /// no person at the machine.
+    pub(crate) const UNATTENDED: [Area; 6] =
         [Area::Memory, Area::Disks, Area::Cpu, Area::Sensors, Area::Battery, Area::Network];
 
     /// The area `name` names on the command line.
@@ -38,6 +52,7 @@ impl Area {
             Area::Sensors => "sensors",
             Area::Battery => "battery",
             Area::Network => "network",
+            Area::Screens => "screens",
         }
     }
 }
@@ -88,12 +103,16 @@ pub(crate) enum Problem {
     UpsBattery,
     LinkHalfDuplex,
     LinkErrors,
+    ScreenDots,
+    ScreenLines,
+    ScreenUneven,
+    ScreenCut,
 }
 
 impl Problem {
     /// Every problem, for the tests that check each one's ID and advice.
     #[cfg(test)]
-    pub(crate) const ALL: [Problem; 17] = [
+    pub(crate) const ALL: [Problem; 21] = [
         Problem::MemoryCorrected,
         Problem::MemoryUncorrected,
         Problem::MemoryTest,
@@ -111,6 +130,10 @@ impl Problem {
         Problem::UpsBattery,
         Problem::LinkHalfDuplex,
         Problem::LinkErrors,
+        Problem::ScreenDots,
+        Problem::ScreenLines,
+        Problem::ScreenUneven,
+        Problem::ScreenCut,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -132,6 +155,10 @@ impl Problem {
             Problem::UpsBattery => "HW-142",
             Problem::LinkHalfDuplex => "HW-152",
             Problem::LinkErrors => "HW-153",
+            Problem::ScreenDots => "HW-161",
+            Problem::ScreenLines => "HW-162",
+            Problem::ScreenUneven => "HW-163",
+            Problem::ScreenCut => "HW-164",
         }
     }
 
@@ -184,6 +211,22 @@ impl Problem {
                 "Check the cable and the switch port: both ends must agree on full duplex."
             }
             Problem::LinkErrors => "Replace the cable, and try another port of the switch.",
+            Problem::ScreenDots => {
+                "Ask the screen's maker whether the number of such dots is within its warranty: \
+                 they do not spread."
+            }
+            Problem::ScreenLines => {
+                "Reseat or replace the screen's cable and try another port; lines that stay are \
+                 a failing panel."
+            }
+            Problem::ScreenUneven => {
+                "Reset the screen's own picture settings; a patch that stays is the panel's, \
+                 and its maker's to answer for."
+            }
+            Problem::ScreenCut => {
+                "Turn off overscan in the screen's own menu, or set its picture size to fit, so \
+                 that the white line shows at every edge."
+            }
         }
     }
 }
@@ -418,5 +461,10 @@ mod tests {
             assert_eq!(Area::parse(area.name()), Some(area));
         }
         assert_eq!(Area::parse("disk"), None);
+        // A check with no area named leaves out the one that needs a
+        // person, and nothing else.
+        let unattended: Vec<Area> =
+            Area::ALL.into_iter().filter(|area| *area != Area::Screens).collect();
+        assert_eq!(unattended, Area::UNATTENDED);
     }
 }

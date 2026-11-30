@@ -280,7 +280,7 @@ says what it means, why it matters and what to do.
 
 A line of *health* that repeats another tool's finding has that tool's
 ID: *MET-101* to *MET-104* for the early warnings of *metricsd*(8), and
-*HW-101* to *HW-153* for those of *hardware*(8).
+*HW-101* to *HW-164* for those of *hardware*(8).
 
 # EXIT STATUS
 

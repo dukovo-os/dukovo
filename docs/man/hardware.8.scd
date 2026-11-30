@@ -155,8 +155,9 @@ start after it is the usual one. See *THE MEMORY TEST AT THE START*.
 
 # AREAS
 
-With no _area_, every one is checked. Name one or more to check only
-those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
+With no _area_, every one is checked but the screens, which need a
+person to look at them. Name one or more to check only those: *memory*,
+*disks*, *cpu*, *sensors*, *battery*, *network*, *screens*.
 
 *memory*
 	The memory controller's counts of the errors it found since the
@@ -227,6 +228,22 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
 	counts at its end. Half duplex is a warning, and so are receive
 	errors that rose. A card with no link is skipped: *netcheck*(8) looks
 	at what is above it.
+
+*screens*
+	Each screen, as a person sees it: checked only when it is named.
+	The check starts *screen-check*(8) in the desktop, which fills each
+	screen in turn with plain pictures (red, green, blue, white, black,
+	a gray ramp, a grid and color bars) and asks whether every one was
+	whole and even. A screen that was passes. Each thing that was wrong
+	is a finding of its own: dots that stay dark or lit, uneven color
+	or brightness, and a picture cut off at an edge are warnings, and
+	lines or bands a failure. A screen that was skipped at the question,
+	or not come to because *Esc* ended the check, is skipped. Named with
+	other areas, the screens are checked first, while the person who
+	started the check is there. The check is run in a desktop's
+	terminal (*desktop*(1)); anywhere else it is skipped, and says to
+	start a desktop. With the screen reader on, each picture is said by
+	its name.
 
 # OPTIONS
 
@@ -770,6 +787,22 @@ support center says what it means and what to do.
 :  network
 :  warning
 :  Receive errors were counted during the check
+|  HW-161
+:  screens
+:  warning
+:  A person saw dots that stay dark or lit
+|  HW-162
+:  screens
+:  failure
+:  A person saw lines or bands
+|  HW-163
+:  screens
+:  warning
+:  A person saw color or brightness that is not even
+|  HW-164
+:  screens
+:  warning
+:  A person saw a picture cut off at an edge
 
 # EXIT STATUS
 
@@ -883,6 +916,12 @@ on standard output:
 elevate hardware check memory cpu --json --progress > result.json
 ```
 
+The screens by eye, from a terminal in the desktop:
+
+```
+elevate hardware check screens
+```
+
 The checks that were kept, and what the machine is:
 
 ```
@@ -923,4 +962,4 @@ hardware memtest --status
 *elevate*(8), *hwinfo*(8), *inputd*(8), *lscpu*(1), *lspci*(8), *lsusb*(8),
 *radix-block*(2), *radix-display*(2), *radix-input*(2), *radix-sysfs*(5), *log*(1), *metrics*(1),
 *metricsd*(8),
-*changes*(1), *alertd*(8), *shutdown*(8), *systools*(1)
+*changes*(1), *alertd*(8), *shutdown*(8), *screen-check*(8), *desktop*(1), *systools*(1)

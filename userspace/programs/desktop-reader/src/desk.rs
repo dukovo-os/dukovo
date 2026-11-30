@@ -58,12 +58,17 @@ struct Window {
 impl Window {
     /// What the window is called: its title, the last part of its
     /// program's name unless the title has it, and whose it is when it
-    /// is an administrator's.
+    /// is an administrator's. The title has the name when it has its
+    /// letters and numbers, however they are set apart: `Screen check`
+    /// has `screen-check`.
     fn name(&self) -> String {
         let title = self.title.trim();
         let mut parts = vec![if title.is_empty() { UNTITLED } else { title }];
         let program = self.program.rsplit('.').next().unwrap_or_default().trim();
-        if !program.is_empty() && !title.to_lowercase().contains(&program.to_lowercase()) {
+        let letters = |words: &str| -> String {
+            words.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+        };
+        if !letters(program).is_empty() && !letters(title).contains(&letters(program)) {
             parts.push(program);
         }
         parts.push("window");

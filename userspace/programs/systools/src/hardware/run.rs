@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The run of `hardware check`: the areas that take no time (the sensors
-//! and the battery) first, while the machine is at rest; then each disk
+//! The run of `hardware check`: the screens first, if they were named,
+//! while the person who started the run is there to look at them; then
+//! the areas that take no time (the sensors and the battery), while the
+//! machine is at rest; then each disk
 //! on a thread of its own, since a disk's self-test takes most of the
 //! time and runs by itself, alongside the memory test and the load; and
 //! last the network, whose counts are read at the start and at the end.
@@ -20,7 +22,7 @@ use std::thread;
 
 use super::check::{Area, Check};
 use super::plan::Plan;
-use super::{battery, cpu, disks, memory, monitors, network};
+use super::{battery, cpu, disks, memory, monitors, network, seen};
 use crate::sensors::HWMON;
 
 /// Where the lines that say how far a run is go.
@@ -126,6 +128,9 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     } else {
         Vec::new()
     };
+    // The screens ask a person, who is there when the run starts and may
+    // not be when it ends.
+    let screens = if plan.has(Area::Screens) { seen::run() } else { Vec::new() };
     // The sensors and the battery take no time, so the run knows what
     // they give before it shows its first line, and so how many checks it
     // is to give in all.
@@ -136,7 +141,9 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     } else {
         Vec::new()
     };
-    sink.expect(sensors.len() + battery.len() + timed_checks(plan, network_before.len()));
+    let known = screens.len() + sensors.len() + battery.len();
+    sink.expect(known + timed_checks(plan, network_before.len()));
+    emit_all(sink, screens);
     emit_all(sink, sensors);
     emit_all(sink, battery);
     thread::scope(|scope| {

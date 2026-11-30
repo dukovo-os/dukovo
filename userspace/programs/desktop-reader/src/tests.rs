@@ -209,6 +209,25 @@ fn a_window_that_comes_to_have_the_keyboard_is_named_and_then_what_has_it_there(
 }
 
 #[test]
+fn a_program_s_name_is_not_said_after_a_title_that_has_its_letters() {
+    let mut world = World::new();
+    let named = |world: &mut World, id: u32, title: &str, program: &str| {
+        world.desk.window(id, title.to_owned(), program.to_owned(), Kind::Own);
+        world.desk.keyboard(id);
+        world.settle();
+        world.said()
+    };
+    // The title is the name with a blank where the name has a hyphen.
+    let check = named(&mut world, 1, "Screen check", "org.dukovo.screen-check");
+    assert_eq!(check, [now("Screen check, window")]);
+    // A title without the name's letters is followed by the name.
+    let notes = named(&mut world, 2, "Notes", "org.example.text-editor");
+    assert_eq!(notes, [now("Notes, text-editor, window")]);
+    // A name of no letters is not said.
+    assert_eq!(named(&mut world, 3, "Notes", "org.example.--"), [now("Notes, window")]);
+}
+
+#[test]
 fn a_thing_the_keyboard_comes_to_is_said_and_one_that_changes_says_what_changed() {
     let mut world = World::with_window("Save");
     world.update(1, DIALOG);

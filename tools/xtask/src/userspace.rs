@@ -145,6 +145,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/nfs", "nfs"),
     ("system/commands/nfsd", "nfsd"),
     ("system/commands/nukesh", "nukesh"),
+    ("system/commands/screen-check", "screen-check"),
     ("system/commands/smb", "smb"),
     ("system/commands/smbd", "smbd"),
     ("system/commands/sshd", "sshd"),
@@ -564,6 +565,7 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// host: what they test does not need Radix.
 pub const HOST_TESTED: &[&str] = &[
     "accounts",
+    "aids",
     "audio",
     "catalog-repo",
     "consoled",
@@ -585,6 +587,7 @@ pub const HOST_TESTED: &[&str] = &[
     "nfsd",
     "nukesh",
     "reading",
+    "screen-check",
     "slots",
     "smb",
     "smbd",
