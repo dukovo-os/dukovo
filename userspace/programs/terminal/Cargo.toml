@@ -18,6 +18,7 @@ alacritty_terminal = { version = "0.25.1", default-features = false }
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 keymap = { path = "../keymap" }
 libc = "0.2.191"
+reading = { path = "../reading" }
 sysapi = { path = "../sysapi" }
 wayland-client = "0.31.14"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }

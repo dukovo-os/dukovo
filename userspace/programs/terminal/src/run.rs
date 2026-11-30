@@ -225,6 +225,7 @@ impl Terminal {
         let Some(desktop) = &self.desktop else { return };
         if self.ready {
             for window in &mut self.windows {
+                window.describe();
                 if let Err(error) = window.draw(&mut self.letters, desktop, self.lit) {
                     eprintln!("terminal: window {}: {error}", window.number());
                 }

@@ -86,6 +86,20 @@ impl Client {
         Ok(self.accessible()?.asked())
     }
 
+    /// Whether updates of the window's tree are wanted, and what the
+    /// screen reader asked of the window's nodes since this was last
+    /// asked, as far as the program has read what the window server
+    /// sent: for a program that listens ([`Client::listen`]) and serves
+    /// its window, which waits for nothing here.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not describe its window.
+    pub fn described_now(&self) -> Outcome<(bool, Vec<(u32, Action)>)> {
+        let accessible = self.accessible()?;
+        Ok((accessible.wants_tree(), accessible.asked()))
+    }
+
     /// Stops saying what the window holds.
     ///
     /// # Errors

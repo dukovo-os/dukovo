@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod boxes;
 mod clipboard;
 mod desktop;

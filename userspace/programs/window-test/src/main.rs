@@ -33,7 +33,8 @@
 //! desktop, which a person signed in at a console starts ([`apps`]).
 //! `session` is the boot test of a person's desktop from their sign-in
 //! to its end, and `session alone` what of it needs nobody at the
-//! keyboard ([`session`]).
+//! keyboard ([`session`]). `access` is a window that says what it holds,
+//! for the boot test of the desktop's screen reader ([`access`]).
 //!
 //! `in-desktop` starts the desktop itself, with the program in it, once
 //! consoled is there to lend the screens. A boot test's command starts
@@ -42,6 +43,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod apps;
 mod cost;
 mod looks;
@@ -476,13 +478,14 @@ fn main() -> ExitCode {
         [mode @ ("app" | "app-again" | "no-display" | "as-root")] => return apps::child(mode),
         ["session"] => session::run(),
         ["session", "alone"] => session::alone(),
+        ["access"] => access::run(),
         // The program in the desktop has said whether it passed.
         ["in-desktop", ref inside @ ..] => match in_desktop(inside) {
             Ok(()) => return ExitCode::SUCCESS,
             failed => failed,
         },
         _ => {
-            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | screens | panes | apps | session [alone] | alone | cost"
+            Err("usage: window-test [in-desktop] steps [pointer-drawn] | windows | looks [alone] | screens | panes | apps | session [alone] | access | alone | cost"
                 .into())
         }
     };

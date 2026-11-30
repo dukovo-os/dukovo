@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize as SizeAnswer};
@@ -30,6 +31,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use sysapi::terminal::WindowSize;
 use sysapi::{Pid, fd};
 
+use crate::access::Names;
 use crate::{label, palette};
 
 /// How much of what a program wrote is read in one turn.
@@ -41,6 +43,9 @@ pub const OWED_MOST: usize = 1 << 20;
 
 /// The lines a tab keeps above its screen.
 const KEPT_LINES: usize = 10_000;
+
+/// The number the next tab is known by ([`Tab::number`]).
+static NEXT: AtomicU32 = AtomicU32::new(1);
 
 /// A screen's size in cells, and a cell's in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +147,8 @@ pub struct Tab {
     /// What is owed to the program.
     owed: VecDeque<u8>,
     ended: bool,
+    number: u32,
+    names: Names,
 }
 
 impl std::fmt::Debug for Tab {
@@ -179,7 +186,21 @@ impl Tab {
             size,
             owed: VecDeque::new(),
             ended: false,
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
+            names: Names::default(),
         }
+    }
+
+    /// The number the tab is known by for as long as it is open, in
+    /// whatever window and at whatever place it is: no other tab of
+    /// the terminal has it. A screen reader is told of the tab by it.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// What the tab's program names for a screen reader.
+    pub fn names(&mut self) -> &mut Names {
+        &mut self.names
     }
 
     /// The screen.
@@ -268,6 +289,7 @@ impl Tab {
                 Ok(0) => self.ended = true,
                 Ok(count) => {
                     self.parser.advance(&mut self.screen, &buffer[..count]);
+                    self.names.hear(&buffer[..count]);
                     read += count;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
