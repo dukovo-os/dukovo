@@ -12,44 +12,81 @@
 # the system has tzdata (Phase 12). CMake is told that the C++ compiler
 # works: it would check by linking a program, which x86_64-radix-c++
 # links with libc++, not there until this has built it.
+#
+# A second build makes libc++ a shared library, libc++.so.1, with
+# libc++abi and libunwind in it, for the catalog's bundles whose C++
+# code is in shared libraries of their own (ADR 0900). It goes into
+# $PORT_INFO/for-bundles, beside the port's stamp, and never into the
+# sysroot: x86_64-radix-c++ links -lc++ after -Bdynamic in its -dynamic
+# and -shared modes, so a libc++.so in /system/libraries would be taken
+# by every dynamic C++ link of the image's ports, and the image carries
+# no libc++.so. Both builds take the same settings but the ones that say
+# what is shared, so both have the same ABI and the same headers.
 set -eu
+
+# Configures and builds the runtimes in the folder $1 with the settings
+# both builds take, then the rest of the arguments.
+build_in() {
+	folder=$1
+	shift
+	mkdir -p "$folder"
+	cmake -G Ninja -S "$PORT_SRC/runtimes" -B "$folder" -Wno-dev \
+		-DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$PREFIX" \
+		-DLIBUNWIND_INSTALL_LIBRARY_DIR=libraries \
+		-DLIBCXXABI_INSTALL_LIBRARY_DIR=libraries \
+		-DLIBCXX_INSTALL_LIBRARY_DIR=libraries \
+		-DLIBCXX_INSTALL_MODULES_DIR=resources/libc++/v1 \
+		-DCMAKE_CXX_COMPILER_WORKS=ON \
+		-DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" \
+		-DLLVM_INCLUDE_TESTS=OFF \
+		-DLLVM_INCLUDE_DOCS=OFF \
+		-DLIBUNWIND_ENABLE_SHARED=OFF \
+		-DLIBUNWIND_USE_COMPILER_RT=ON \
+		-DLIBUNWIND_INCLUDE_TESTS=OFF \
+		-DLIBCXXABI_ENABLE_SHARED=OFF \
+		-DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+		-DLIBCXXABI_USE_COMPILER_RT=ON \
+		-DLIBCXXABI_INCLUDE_TESTS=OFF \
+		-DLIBCXXABI_HAS_PTHREAD_API=ON \
+		-DLIBCXX_CXX_ABI=libcxxabi \
+		-DLIBCXX_USE_COMPILER_RT=ON \
+		-DLIBCXX_INCLUDE_TESTS=OFF \
+		-DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+		-DLIBCXX_HAS_PTHREAD_API=ON \
+		-DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+		"$@" >"$folder/configure.log" 2>&1 || {
+		tail -n 40 "$folder/configure.log" >&2
+		exit 1
+	}
+	ninja -C "$folder" -j"$JOBS" >"$folder/build.log" 2>&1 || {
+		tail -n 60 "$folder/build.log" >&2
+		exit 1
+	}
+}
 
 # Nothing of an earlier build's headers in the way of this one's.
 rm -rf "$SYSROOT/system/include/c++"
-cd "$PORT_BUILD"
-cmake -G Ninja -S "$PORT_SRC/runtimes" -B . -Wno-dev \
-	-DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
-	-DCMAKE_BUILD_TYPE=Release \
-	-DCMAKE_INSTALL_PREFIX="$PREFIX" \
-	-DLIBUNWIND_INSTALL_LIBRARY_DIR=libraries \
-	-DLIBCXXABI_INSTALL_LIBRARY_DIR=libraries \
-	-DLIBCXX_INSTALL_LIBRARY_DIR=libraries \
-	-DLIBCXX_INSTALL_MODULES_DIR=resources/libc++/v1 \
-	-DCMAKE_CXX_COMPILER_WORKS=ON \
-	-DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" \
-	-DLLVM_INCLUDE_TESTS=OFF \
-	-DLLVM_INCLUDE_DOCS=OFF \
-	-DLIBUNWIND_ENABLE_SHARED=OFF \
-	-DLIBUNWIND_USE_COMPILER_RT=ON \
-	-DLIBUNWIND_INCLUDE_TESTS=OFF \
-	-DLIBCXXABI_ENABLE_SHARED=OFF \
-	-DLIBCXXABI_USE_LLVM_UNWINDER=ON \
-	-DLIBCXXABI_USE_COMPILER_RT=ON \
-	-DLIBCXXABI_INCLUDE_TESTS=OFF \
-	-DLIBCXXABI_HAS_PTHREAD_API=ON \
-	-DLIBCXX_ENABLE_SHARED=OFF \
-	-DLIBCXX_CXX_ABI=libcxxabi \
-	-DLIBCXX_USE_COMPILER_RT=ON \
-	-DLIBCXX_INCLUDE_TESTS=OFF \
-	-DLIBCXX_INCLUDE_BENCHMARKS=OFF \
-	-DLIBCXX_HAS_PTHREAD_API=ON \
-	-DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
-	>configure.log 2>&1 || {
-	tail -n 40 configure.log >&2
-	exit 1
-}
-ninja -j"$JOBS" >build.log 2>&1 || {
-	tail -n 60 build.log >&2
-	exit 1
-}
-DESTDIR="$SYSROOT" ninja install >install.log 2>&1
+build_in "$PORT_BUILD/static" -DLIBCXX_ENABLE_SHARED=OFF
+DESTDIR="$SYSROOT" ninja -C "$PORT_BUILD/static" install >"$PORT_BUILD/static/install.log" 2>&1
+
+# libc++abi and libunwind go into libc++.so.1 whole, and export their
+# functions from it (__cxa_throw, _Unwind_RaiseException), as a program
+# linked with the static libraries has them: there is one unwinder and
+# one copy of the exception runtime in a process, whichever of its
+# libraries throws and catches.
+build_in "$PORT_BUILD/shared" \
+	-DLIBUNWIND_HIDE_SYMBOLS=OFF \
+	-DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON \
+	-DLIBCXX_ENABLE_SHARED=ON \
+	-DLIBCXX_ENABLE_STATIC=OFF \
+	-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON
+kept="$PORT_INFO/for-bundles/libraries"
+rm -rf "$PORT_INFO/for-bundles"
+mkdir -p "$kept"
+# libc++.so.1 is the soname every library linked with it asks for, and
+# the file itself, as a bundle has no links; libc++.so is the name -lc++
+# looks for, in this folder only.
+cp "$PORT_BUILD/shared/lib/libc++.so.1.0" "$kept/libc++.so.1"
+ln -s libc++.so.1 "$kept/libc++.so"

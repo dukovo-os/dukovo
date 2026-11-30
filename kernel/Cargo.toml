@@ -84,6 +84,7 @@ members = [
     "lib/lockdep",
     "lib/mca",
     "lib/ksyms",
+    "lib/cpuflaws",
     "lib/microcode",
     "lib/posix",
     "lib/pstate",
@@ -93,14 +94,16 @@ members = [
     "lib/smbios",
     "lib/spd",
     "lib/sync",
+    "lib/thunks",
     "lib/tty",
     "lib/uacpi",
+    "lib/vdso",
     "mm",
     "sched",
 ]
 
 [workspace.package]
-version = "0.17.0"
+version = "1.0.0-alpha.1"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/dukovo-os/dukovo"

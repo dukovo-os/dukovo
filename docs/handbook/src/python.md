@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
+<!-- guide: org.python.python -->
+
 # Python
 
 Python comes from the catalog as a bundle: CPython, the reference

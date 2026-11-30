@@ -1256,6 +1256,7 @@ registry![
     hardware::BmcEvents,
     hardware::Identify,
     hardware::Errors,
+    hardware::Power,
     hardware::Memtest,
     hardware::MemtestCancel,
     hardware::MemtestStatus,

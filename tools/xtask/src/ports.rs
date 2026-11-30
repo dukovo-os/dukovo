@@ -27,8 +27,10 @@
 //!
 //! Sources are fetched once into `target/ports`, with git by commit, as
 //! release archives by checksum (from their home, or from a mirror when
-//! that cannot be reached) and from crates.io by checksum, and checked to
-//! be what the recipe names, so a build uses nothing else. Of a large
+//! that cannot be reached), from crates.io by checksum, and, for a port
+//! whose build runs npm, from npm's registry by the SHA-512 its lock pins
+//! (crate::npm), and checked to be what the recipe names, so a build uses
+//! nothing else. Of a large
 //! repository, such as LLVM's, a recipe can name the directories it
 //! needs, and only their files are fetched. A port is
 //! built again only when something that went into its last build
@@ -118,6 +120,17 @@ pub struct Recipe {
     /// links is an error, so that an entry does not outlive its module.
     #[serde(default, rename = "go-licenses")]
     pub go_licenses: BTreeMap<String, String>,
+    /// For a port whose build runs npm: its lock, whose packages ob
+    /// fetches and gives the build offline (ADR 0904).
+    #[serde(default)]
+    pub npm: Option<crate::npm::Npm>,
+    /// For a port whose build runs npm: the license of a package its
+    /// output holds whose `package.json` names none, as an SPDX expression
+    /// by the package's name. The recipe says in a comment above each line
+    /// where the license is stated. A name the output does not hold is an
+    /// error, so that an entry does not outlive its package.
+    #[serde(default, rename = "npm-licenses")]
+    pub npm_licenses: BTreeMap<String, String>,
     /// Files of the sysroot the boot archive holds, as paths beneath it;
     /// one that ends in `/` is a directory, with everything in it.
     #[serde(default)]
@@ -205,6 +218,11 @@ pub struct BundleRecipe {
     /// Which of its folders it keeps (manifest.json(5)'s `data`).
     #[serde(default)]
     pub data: Option<toml::Table>,
+    /// Its folders of test data, whose ELF files its tests read and never
+    /// run, such as the programs for Linux in Go's: packing checks the
+    /// libraries of the bundle's other files (ADR 0900).
+    #[serde(default, rename = "test-data")]
+    pub test_data: Vec<String>,
 }
 
 /// Where a source comes from: a git repository and a commit in it, a
@@ -935,8 +953,8 @@ fn go_release_at_least(version: &str, minimum: &str) -> Option<bool> {
 
 /// The first path `recipe` names that leaves the tree it is taken from:
 /// an extra source's place in the source, the source's paths, the
-/// sysroot's files for the image (a directory ends in `/`), and the
-/// notices in the source or in the port's directory.
+/// sysroot's files for the image (a directory ends in `/`), the notices
+/// in the source or in the port's directory, and its npm lock.
 fn outside_path(recipe: &Recipe) -> Option<&str> {
     let image = recipe.image.iter().map(|p| p.strip_suffix('/').unwrap_or(p));
     let bundled = recipe.bundled.iter().flat_map(|b| b.notices.iter().map(String::as_str));
@@ -948,6 +966,7 @@ fn outside_path(recipe: &Recipe) -> Option<&str> {
         .chain(image)
         .chain(recipe.notices.iter().map(String::as_str))
         .chain(bundled)
+        .chain(recipe.npm.iter().map(|npm| npm.lock.as_str()))
         .find(|path| !inside(path))
 }
 
@@ -972,6 +991,9 @@ pub struct Toolchain {
     resource: PathBuf,
     builtins: PathBuf,
     tools: BTreeMap<&'static str, PathBuf>,
+    /// The line of each LLVM tool's `--version` that names its version,
+    /// by the tool's name in [`TOOLS`].
+    tool_versions: BTreeMap<&'static str, String>,
 }
 
 /// The LLVM tools the toolchain wraps, by the name the wrapper gets.
@@ -985,27 +1007,93 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("ld", "ld.lld"),
 ];
 
-/// The first of `name-N` for N from the newest down to [`CLANG_MIN`], or
-/// `name`, that is on `PATH`.
-pub fn find_llvm(name: &str) -> Option<PathBuf> {
+/// The first of `clang-N` for N from the newest down to [`CLANG_MIN`], or
+/// `clang`, that is on `PATH`.
+fn find_newest_clang() -> Option<PathBuf> {
     (CLANG_MIN..CLANG_MIN + 10)
         .rev()
-        .find_map(|major| process::find_program(format!("{name}-{major}")))
-        .or_else(|| process::find_program(name))
+        .find_map(|major| process::find_program(format!("clang-{major}")))
+        .or_else(|| process::find_program("clang"))
 }
 
-/// Clang's major version from the first line of `clang --version`.
-fn clang_major(line: &str) -> Option<u32> {
-    let after = line.split("clang version ").nth(1)?;
-    after.split('.').next()?.parse().ok()
+/// The major version in a line of a tool's `--version`: the first word
+/// that starts with a digit and holds a dot, as 20 in `Ubuntu clang
+/// version 20.1.2 (0ubuntu1)`, `Ubuntu LLD 20.1.2 (compatible with GNU
+/// linkers)` and `LLVM version 20.1.2`.
+fn major_in(line: &str) -> Option<u32> {
+    let word = line
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.'))?;
+    word.split('.').next()?.parse().ok()
+}
+
+/// The first line of `program --version` that names a version, with that
+/// version's major number. LLVM's tools print a line of their own before
+/// it in some builds (`LLVM (http://llvm.org/):`).
+fn tool_version(program: &Path) -> Option<(String, u32)> {
+    let out = Command::new(program).arg("--version").output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| Some((line.trim().to_string(), major_in(line)?)))
 }
 
 /// Clang, [`CLANG_MIN`] or later, and the first line of its `--version`.
 pub fn find_clang() -> Option<(PathBuf, String)> {
-    let clang = find_llvm("clang")?;
+    let clang = find_newest_clang()?;
     let out = Command::new(&clang).arg("--version").output().ok()?;
     let version = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
-    (clang_major(&version)? >= CLANG_MIN).then_some((clang, version))
+    let clangs = version.contains("clang version");
+    (clangs && major_in(&version)? >= CLANG_MIN).then_some((clang, version))
+}
+
+/// The LLVM tool `name` of LLVM `major`, Clang's, and its version line:
+/// `name-MAJOR` on `PATH`, or else `name` when it is that version. A tool
+/// of another LLVM gives other files than CI's from the same sources (LLD
+/// 18 writes an 8-byte build ID where LLD 20 writes 20 bytes), so it is
+/// never taken.
+///
+/// # Errors
+///
+/// Says which tool is missing, or which version `name` is and where.
+pub fn find_llvm_tool(name: &str, major: u32) -> std::result::Result<(PathBuf, String), String> {
+    llvm_tool_among(name, major, |program| process::find_program(program))
+}
+
+/// [`find_llvm_tool`], with `find` for the search of `PATH`.
+fn llvm_tool_among(
+    name: &str,
+    major: u32,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) -> std::result::Result<(PathBuf, String), String> {
+    let candidates = [find(&format!("{name}-{major}")), find(name)];
+    let mut other = None;
+    for path in candidates.into_iter().flatten() {
+        match tool_version(&path) {
+            Some((line, found)) if found == major => return Ok((path, line)),
+            Some((_, found)) => other = other.or(Some((path, found))),
+            None => {}
+        }
+    }
+    Err(match other {
+        Some((path, found)) => {
+            format!("{name} is LLVM {found}'s ({}), not Clang's LLVM {major}", path.display())
+        }
+        None => format!("there is no {name}-{major} or {name} of LLVM {major} on PATH"),
+    })
+}
+
+/// The LLVM tool `name` of the newest Clang's own LLVM, for the builds
+/// that need a tool and not the whole toolchain (the kernel's AML
+/// interpreter's archive).
+pub fn find_clangs_tool(name: &str) -> Option<PathBuf> {
+    let (_, version) = find_clang()?;
+    find_llvm_tool(name, major_in(&version)?).ok().map(|(path, _)| path)
+}
+
+/// The apt line that installs LLD and the LLVM tools of LLVM `major`,
+/// the packages CI installs.
+pub fn llvm_packages(major: u32) -> String {
+    format!("sudo apt install lld-{major} llvm-{major}")
 }
 
 /// `clang`'s resource directory, and compiler-rt's x86-64 builtins in it.
@@ -1025,7 +1113,12 @@ pub fn find_builtins(clang: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((resource, builtins))
 }
 
-/// Finds Clang, LLD and the LLVM tools, and compiler-rt's builtins.
+/// Finds Clang, LLD and the LLVM tools of Clang's own LLVM, and
+/// compiler-rt's builtins.
+///
+/// # Errors
+///
+/// If one is missing, or LLD or a tool is another LLVM's than Clang's.
 pub fn find_toolchain(ctx: &Ctx) -> Result<Toolchain> {
     let missing = || {
         Error::new(format!(
@@ -1035,12 +1128,26 @@ pub fn find_toolchain(ctx: &Ctx) -> Result<Toolchain> {
     };
     let (clang, version) = find_clang().ok_or_else(missing)?;
     let (resource, builtins) = find_builtins(&clang).ok_or_else(missing)?;
+    let major = major_in(&version).ok_or_else(missing)?;
     let mut tools = BTreeMap::new();
+    let mut tool_versions = BTreeMap::new();
     for (name, program) in TOOLS {
-        let path = find_llvm(program).ok_or_else(missing)?;
+        let (path, line) = find_llvm_tool(program, major).map_err(|why| {
+            Error::new(format!("LLD and LLVM's tools must be Clang's LLVM {major}: {why}"))
+                .hint(llvm_packages(major))
+        })?;
         tools.insert(*name, path);
+        tool_versions.insert(*name, line);
     }
-    Ok(Toolchain { dir: ctx.out.join("toolchain"), version, clang, resource, builtins, tools })
+    Ok(Toolchain {
+        dir: ctx.out.join("toolchain"),
+        version,
+        clang,
+        resource,
+        builtins,
+        tools,
+        tool_versions,
+    })
 }
 
 impl Toolchain {
@@ -1055,7 +1162,21 @@ impl Toolchain {
             resource: PathBuf::new(),
             builtins: PathBuf::new(),
             tools: BTreeMap::new(),
+            tool_versions: BTreeMap::new(),
         }
+    }
+
+    /// What the toolchain is, a line for Clang and one for each LLVM tool
+    /// by the program's name: what `toolchain.txt` beside a release
+    /// build holds after rustc's line, and what a port's stamp counts.
+    pub fn version_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("clang: {}", self.version)];
+        for (name, program) in TOOLS {
+            if let Some(line) = self.tool_versions.get(name) {
+                lines.push(format!("{program}: {line}"));
+            }
+        }
+        lines
     }
 
     pub fn bin(&self) -> PathBuf {
@@ -1177,7 +1298,7 @@ impl Toolchain {
         // `ld.lld-20`).
         write_script(&self.bin().join("ld.lld"), &script("ld", &self.tools["ld"]))?;
         write_script(&self.cargo(), &self.cargo_script(ctx)?)?;
-        write_script(&self.go(), &self.go_script(ctx))?;
+        write_script(&self.go(), &self.go_script(ctx)?)?;
         // Ports with GNU configure scripts (autoconf's) run them with this.
         write_script(
             &self.bin().join(format!("{TRIPLE}-configure")),
@@ -1480,20 +1601,34 @@ exec cargo "$command" "$@"
     /// module comes from Go's module proxy, checked against go.sum, which
     /// nothing changes: one go.sum does not name stops the build. With
     /// `--host` first, it builds for the build machine instead, with the
-    /// same modules: a generator a program runs as it builds, say.
-    fn go_script(&self, ctx: &Ctx) -> String {
+    /// same modules: a generator a program runs as it builds, say. With
+    /// `--cgo` first, it builds a Radix program's C code too, with the
+    /// toolchain's compilers in their `-dynamic` mode, as ob builds Go's
+    /// own cgo tests (ADRs 0357 and 0901); without it, cgo is off.
+    fn go_script(&self, ctx: &Ctx) -> Result<String> {
         let go_root = self.dir.join("go");
         let caches = ctx.target.join("go");
-        format!(
+        let cc = crate::golang::compiler_command(ctx, &self.dir, "cc")?;
+        let cxx = crate::golang::compiler_command(ctx, &self.dir, "c++")?;
+        Ok(format!(
             r#"#!/bin/sh
 # Written by ob (ob(1), PORTS): Go for Radix's programs.
 set -eu
 me={TRIPLE}-go
 modules='{modules}'
 host=
-if [ "${{1:-}}" = --host ]; then
-	host=yes
+cgo=
+while :; do
+	case ${{1:-}} in
+	--host) host=yes ;;
+	--cgo) cgo=yes ;;
+	*) break ;;
+	esac
 	shift
+done
+if [ -n "$host" ] && [ -n "$cgo" ]; then
+	echo "$me: --cgo builds C code for Radix, and --host builds for this machine" >&2
+	exit 1
 fi
 # The module: go.mod here or above.
 dir=$(pwd)
@@ -1583,7 +1718,13 @@ cp "$sum" "$dir/.radix-go.sum"
 unset GOBIN GODEBUG GOEXPERIMENT GOFIPS140 GOINSECURE GONOPROXY GONOSUMDB GOPRIVATE GOVCS
 unset GOOS GOARCH GOAMD64
 [ -n "$host" ] || export GOOS=radix GOARCH=amd64 GOAMD64=v1
-export CGO_ENABLED=0
+# Go splits CC and CXX into words itself: each compiler's path is in
+# quotes of its own inside the value, then its mode.
+if [ -n "$cgo" ]; then
+	export CGO_ENABLED=1 CC={cc} CXX={cxx}
+else
+	export CGO_ENABLED=0
+fi
 export GOROOT='{root}' GOTOOLCHAIN=local GOTELEMETRY=off GOENV=off GOWORK=off
 export GOPROXY={proxy} GOSUMDB=off
 export GOFLAGS="-mod=readonly -modfile=$dir/.radix-go.mod -trimpath -buildvcs=false -modcacherw"
@@ -1597,7 +1738,9 @@ exec '{root}/bin/go' "$@"
             cache = caches.join("cache").display(),
             modcache = go_module_cache(ctx).display(),
             path = caches.join("path").display(),
-        )
+            cc = crate::deploy::quote(&cc),
+            cxx = crate::deploy::quote(&cxx),
+        ))
     }
 
     /// The cross file the C library is built with: Clang for no OS, so
@@ -1701,9 +1844,24 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
 fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
+    let recipes = recipes(ctx)?;
+    let again = with_dependents(&recipes, rebuild)?;
+    if !rebuild.is_empty() {
+        let brought: Vec<&str> = again
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !rebuild.iter().any(|r| r == name))
+            .collect();
+        let named = rebuild.join(", ");
+        step(&if brought.is_empty() {
+            format!("Building {named} again; no other port needs it")
+        } else {
+            format!("Building {named} again, with the ports that need it: {}", brought.join(", "))
+        });
+    }
     let mut stamps: BTreeMap<String, u64> = BTreeMap::new();
     let mut ports = Vec::new();
-    for (recipe, dir) in recipes(ctx)? {
+    for (recipe, dir) in recipes {
         let source = &recipe.source;
         let source = if source.rust_src {
             Some(rust_src(ctx)?.0)
@@ -1727,6 +1885,12 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         for module in &recipe.modules {
             modules.push(fetch_go_module(ctx, module)?);
         }
+        // Fetched whether or not the port is built, as the licenses of the
+        // packages its bundle holds are read from them.
+        if let Some(npm) = &recipe.npm {
+            let packages = crate::npm::read_lock(&dir.join(&npm.lock))?;
+            crate::npm::fetch(ctx, &recipe.name, &packages)?;
+        }
         let port = Port { recipe, dir, source, extras, crates, modules };
         let recipe = &port.recipe;
         let stamp = inputs_hash(ctx, &port.dir, &toolchain, recipe, &stamps)?;
@@ -1742,7 +1906,7 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
             || (crate::bundles::staging(ctx, &recipe.name).is_dir()
                 && crate::licenses::crates_fetched(ctx, &recipe.name)
                 && crate::licenses::go_modules_fetched(ctx, &recipe.name));
-        if built && staged && !rebuild.contains(&recipe.name) {
+        if built && staged && !again.contains(&recipe.name) {
             step(&format!("Port {} {} is up to date", recipe.name, recipe.version));
         } else {
             build(ctx, &toolchain, &port)?;
@@ -1757,17 +1921,37 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         stamps.insert(recipe.name.clone(), stamp);
         ports.push(port);
     }
-    for name in rebuild {
-        if !stamps.contains_key(name) {
-            return Err(Error::new(format!("no port is named {name}"))
-                .hint("the ports are the directories of ports/"));
-        }
-    }
     let ports = Ports { toolchain, ports };
     if pack {
         crate::bundles::pack_all(ctx, &ports)?;
     }
     Ok(ports)
+}
+
+/// The ports `rebuild` names and every port that needs one of them,
+/// directly or through others, from `recipes` in the order they build. A
+/// port built again with the same inputs keeps its stamp, which is all the
+/// ports that need it count of it, so they are built again with it: built
+/// again alone, Rust's standard library left every Rust port linked with
+/// the one before.
+///
+/// # Errors
+///
+/// If `rebuild` names something that is not a port.
+fn with_dependents(recipes: &[(Recipe, PathBuf)], rebuild: &[String]) -> Result<BTreeSet<String>> {
+    for name in rebuild {
+        if !recipes.iter().any(|(recipe, _)| &recipe.name == name) {
+            return Err(Error::new(format!("no port is named {name}"))
+                .hint("the ports are the directories of ports/"));
+        }
+    }
+    let mut again: BTreeSet<String> = rebuild.iter().cloned().collect();
+    for (recipe, _) in recipes {
+        if recipe.depends.iter().any(|dep| again.contains(dep)) {
+            again.insert(recipe.name.clone());
+        }
+    }
+    Ok(again)
 }
 
 /// The environment variables that name the toolchain's programs for a
@@ -1820,7 +2004,7 @@ fn inputs_hash(
         // comment in abi/ does not rebuild every port.
         hash_folder(dir, dir == headers, &mut hasher)?;
     }
-    toolchain.version.hash(&mut hasher);
+    toolchain.version_lines().hash(&mut hasher);
     toolchain.builtins.hash(&mut hasher);
     BUILD_TOOLS.hash(&mut hasher);
     crate::rustc_wrapper::FORMAT.hash(&mut hasher);
@@ -2465,6 +2649,20 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         copy_tree(ctx, source, &src.join(module.dir()))?;
     }
     apply_patches(ctx, dir, &src)?;
+    // The lock, at the top of the patched source, and an npm cache that
+    // holds every package of it, for an `npm ci` without the network.
+    let mut npm_env = Vec::new();
+    if let Some(npm) = &recipe.npm {
+        crate::npm::check_node(&recipe.name)?;
+        let lock = dir.join(&npm.lock);
+        std::fs::copy(&lock, src.join(crate::npm::LOCK_NAME))
+            .context(|| format!("copying {} to the source", lock.display()))?;
+        let packages = crate::npm::read_lock(&lock)?;
+        let tarballs = crate::npm::fetch(ctx, &recipe.name, &packages)?;
+        let cache = work.join("npm-cache");
+        crate::npm::fill_cache(ctx, &cache, &tarballs)?;
+        npm_env = crate::npm::build_env(&cache);
+    }
     if !recipe.modules.is_empty() {
         // Each module's path, version, folder, and whether it takes the
         // place of every version, for build.sh to install them by.
@@ -2540,7 +2738,8 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         // does not record where it was built (ADR 0535): the flags for
         // Rust's compiler, as Cargo's CARGO_ENCODED_RUSTFLAGS has them,
         // separated by the unit separator.
-        .env("REMAP_RUSTFLAGS", crate::repro::rustc_flags(ctx).join("\x1f"));
+        .env("REMAP_RUSTFLAGS", crate::repro::rustc_flags(ctx).join("\x1f"))
+        .envs(npm_env);
     // A port's crates and the crates ports patch for Radix are path
     // dependencies outside its workspace, whose identity Cargo would take
     // from where the checkout is (ADR 0535).
@@ -2556,6 +2755,15 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
                 )));
             }
         }
+    }
+    // The packages of npm's that reach the output are listed, so that
+    // their licenses are known.
+    if recipe.npm.is_some() && !info.join(crate::npm::SHIPPED_LIST).is_file() {
+        return Err(Error::new(format!(
+            "port {}: build.sh wrote no $PORT_INFO/{}, the npm packages its output holds",
+            recipe.name,
+            crate::npm::SHIPPED_LIST
+        )));
     }
     // Nothing a recipe or build.sh says goes in the image may be missing.
     for file in &image_list(ctx, recipe)? {
@@ -2718,10 +2926,87 @@ mod tests {
     }
 
     #[test]
-    fn reads_clang_versions() {
-        assert_eq!(clang_major("Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"), Some(20));
-        assert_eq!(clang_major("clang version 21.0.0git"), Some(21));
-        assert_eq!(clang_major("gcc (GCC) 14.2.1"), None);
+    fn reads_the_major_version_of_clang_lld_and_llvms_tools() {
+        assert_eq!(major_in("Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"), Some(20));
+        assert_eq!(major_in("clang version 21.0.0git"), Some(21));
+        assert_eq!(major_in("Ubuntu LLD 18.1.3 (compatible with GNU linkers)"), Some(18));
+        assert_eq!(major_in("  Ubuntu LLVM version 20.1.2"), Some(20));
+        assert_eq!(major_in("LLVM (http://llvm.org/):"), None);
+    }
+
+    /// Stand-ins for LLVM tools in `dir`, each printing `version` as its
+    /// `--version` does, and a search of `dir` alone for them.
+    fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, version) in tools {
+            let script = format!("#!/bin/sh\necho 'LLVM (http://llvm.org/):'\necho '{version}'\n");
+            write_script(&dir.join(name), &script).unwrap();
+        }
+        let dir = dir.to_path_buf();
+        move |name| Some(dir.join(name)).filter(|path| path.is_file())
+    }
+
+    #[test]
+    fn an_lld_of_another_llvm_than_clangs_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ob-llvm-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let find = fake_tools(
+            &dir,
+            &[
+                ("ld.lld-18", "Ubuntu LLD 18.1.3 (compatible with GNU linkers)"),
+                ("ld.lld", "Ubuntu LLD 18.1.3 (compatible with GNU linkers)"),
+                ("llvm-ar", "  Ubuntu LLVM version 20.1.2"),
+                ("llvm-nm-20", "  Ubuntu LLVM version 20.1.2"),
+                ("llvm-nm", "  Ubuntu LLVM version 18.1.3"),
+            ],
+        );
+        let lld = llvm_tool_among("ld.lld", 20, &find);
+        let ar = llvm_tool_among("llvm-ar", 20, &find);
+        let nm = llvm_tool_among("llvm-nm", 20, &find);
+        let strip = llvm_tool_among("llvm-strip", 20, &find);
+        let _ = std::fs::remove_dir_all(&dir);
+        let refused = lld.unwrap_err();
+        assert!(refused.starts_with("ld.lld is LLVM 18's ("), "{refused}");
+        assert!(refused.ends_with("), not Clang's LLVM 20"), "{refused}");
+        assert_eq!(ar.unwrap(), (dir.join("llvm-ar"), "Ubuntu LLVM version 20.1.2".into()));
+        assert_eq!(nm.unwrap().0, dir.join("llvm-nm-20"));
+        assert_eq!(
+            strip.unwrap_err(),
+            "there is no llvm-strip-20 or llvm-strip of LLVM 20 on PATH"
+        );
+        assert_eq!(llvm_packages(20), "sudo apt install lld-20 llvm-20");
+    }
+
+    #[test]
+    fn a_port_built_again_builds_again_every_port_that_needs_it() {
+        let recipe = |name: &str, depends: &str| {
+            let text = format!(
+                "name = \"{name}\"\nversion = \"1\"\nsummary = \"s\"\nlicense = \"MIT\"\n\
+                 homepage = \"https://example.org\"\ndepends = [{depends}]\n[source]\n"
+            );
+            (toml::from_str::<Recipe>(&text).unwrap(), PathBuf::new())
+        };
+        let recipes = [
+            recipe("mlibc", ""),
+            recipe("rust-std", "\"mlibc\""),
+            recipe("rust-crates", "\"rust-std\""),
+            recipe("zlib", "\"mlibc\""),
+            recipe("rustls-ffi", "\"rust-crates\""),
+            recipe("curl", "\"mlibc\", \"rustls-ffi\", \"zlib\""),
+            recipe("git", "\"mlibc\", \"zlib\", \"curl\""),
+            recipe("uutils-coreutils", "\"rust-crates\""),
+            recipe("lua", "\"mlibc\""),
+        ];
+        let again = with_dependents(&recipes, &["rust-std".into()]).unwrap();
+        let again: Vec<&str> = again.iter().map(String::as_str).collect();
+        assert_eq!(
+            again,
+            ["curl", "git", "rust-crates", "rust-std", "rustls-ffi", "uutils-coreutils"]
+        );
+        assert_eq!(with_dependents(&recipes, &["lua".into()]).unwrap().len(), 1);
+        assert!(with_dependents(&recipes, &[]).unwrap().is_empty());
+        let refused = with_dependents(&recipes, &["kernel".into()]).unwrap_err();
+        assert!(refused.to_string().contains("no port is named kernel"), "{refused}");
     }
 
     #[test]
@@ -3265,7 +3550,8 @@ mod tests {
         write_script(
             &bin.join("go"),
             "#!/bin/sh\necho \"GOFLAGS=$GOFLAGS\"\necho \"GOOS=$GOOS GOPROXY=$GOPROXY \
-             GOSUMDB=$GOSUMDB GOTOOLCHAIN=$GOTOOLCHAIN\"\necho \"args=$*\"\n",
+             GOSUMDB=$GOSUMDB GOTOOLCHAIN=$GOTOOLCHAIN\"\necho \"CGO_ENABLED=$CGO_ENABLED \
+             CC=${CC:-} CXX=${CXX:-}\"\necho \"args=$*\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(toolchain.go_modules()).unwrap();
@@ -3277,7 +3563,7 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(toolchain.bin()).unwrap();
-        write_script(&toolchain.go(), &toolchain.go_script(&test_ctx(root))).unwrap();
+        write_script(&toolchain.go(), &toolchain.go_script(&test_ctx(root)).unwrap()).unwrap();
         toolchain
     }
 
@@ -3353,6 +3639,35 @@ mod tests {
         assert!(printed.contains("args=run ./gen\n"), "{printed}");
         // go.mod itself is as it was.
         assert_eq!(std::fs::read_to_string(app.join("go.mod")).unwrap(), go_mod);
+    }
+
+    #[test]
+    fn go_for_radix_builds_c_code_with_the_dynamic_compilers_only_when_asked() {
+        let root = scratch("radix-go-cgo");
+        let toolchain = go_for_radix(&root);
+        let app = go_program(&root, "module example.com/app\n\ngo 1.26.0\n", "");
+        let run = |args: &[&str]| {
+            Command::new("sh").arg(toolchain.go()).args(args).current_dir(&app).output().unwrap()
+        };
+        let bin = toolchain.bin();
+        let out = run(&["--cgo", "build", "."]);
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            printed.contains(&format!(
+                "CGO_ENABLED=1 CC='{}/x86_64-radix-cc' -dynamic CXX='{}/x86_64-radix-c++' \
+                 -dynamic\n",
+                bin.display(),
+                bin.display()
+            )),
+            "{printed}"
+        );
+        assert!(printed.contains("GOOS=radix "), "{printed}");
+        assert!(printed.contains("args=build .\n"), "{printed}");
+        let printed = String::from_utf8_lossy(&run(&["build", "."]).stdout).into_owned();
+        assert!(printed.contains("CGO_ENABLED=0 "), "{printed}");
+        let out = run(&["--host", "--cgo", "build", "."]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--cgo builds C code for Radix"));
     }
 
     #[test]

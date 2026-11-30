@@ -119,7 +119,13 @@ _target/userspace/_).
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
-	(see *PORTS*, ADR 0370).
+	(see *PORTS*, ADR 0370), once ld.so would find every library that
+	each program and shared library for x86-64 in it needs, but those in
+	the folders its recipe names as *test-data*, in a folder of the
+	file's run path that starts with _$ORIGIN_ or among the shared
+	libraries the image carries in _/system/libraries_; a bundle that
+	lacks one, or whose run path names a folder outside it, is refused,
+	with the file and the library (ADR 0900).
 
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
@@ -179,7 +185,9 @@ _target/userspace/_).
 	third: Btrfs made and filled by the kernel's Btrfs crate, as
 	*mkfs-btrfs*(8) makes one, whose read-only subvolume _release_ holds
 	the release, signed with this machine's keys, which *ob* makes in
-	_.cache/release-keys_ the first time (*system-release*(8)). The boot
+	_.cache/release-keys_ the first time (*system-release*(8)); the
+	project's stick and ISO of a release are made by *release images*,
+	and trust the project's release root instead. The boot
 	menu starts the live system, which Spark runs from memory without
 	taking any disk's root (*spark*(8)), or boots the machine's first
 	disk.
@@ -263,10 +271,11 @@ _target/userspace/_).
 		*"kdb loglevel=debug"*. *dukovo-boot*(7) lists the flags.
 
 	*--microcode* _path_
-		Add the Intel microcode updates in _path_, a file or a directory
-		such as _/lib/firmware/intel-ucode_, instead of those named by
-		*image.microcode*. Every update is checked, and the command fails
-		if _path_ holds none. See *MICROCODE* in *dukovo-boot*(7).
+		Add the Intel updates and AMD containers in _path_, a file or a
+		directory such as _/lib/firmware/intel-ucode_ or
+		_/lib/firmware/amd-ucode_, or one that holds both, instead of
+		those named by *image.microcode*. Every update and container is
+		checked, and the command fails if _path_ holds none. See *MICROCODE* in *dukovo-boot*(7).
 
 	*--disk-check* _serial_
 		Add a second boot menu entry, *Dukovo disk check: erases the disk
@@ -985,7 +994,8 @@ _target/userspace/_).
 	*fpu*
 		Boot 4 CPUs with *selftest=fpu*: three threads per CPU fill the
 		vector registers with their own values and check them after
-		every switch, a thousand times each.
+		every switch, a thousand times each; then one thread moves
+		between two CPUs and must find its own values on each arrival.
 
 	*sched-fair*
 		Boot 4 CPUs under UEFI with *selftest=sched-fair*: fair threads
@@ -1651,21 +1661,20 @@ _target/userspace/_).
 	step is skipped once it is done.
 
 	The lab network (ADR 0429) is what a real lab machine, one with
-	*driver = "amt"*, boots from this PC before each fresh boot: *ob*
-	builds the disk writer's kit (_tools/lab-writer_ as the init of the
-	pinned Linux of *bench*, with the disk and network drivers of most
-	PCs) in _out/lab-writer_ and the network GRUB in _out/lab-net_,
-	installs them in _/srv/dukovo-lab_ (the machine files' *amt.writer*
-	and *amt.tftp*), and runs dnsmasq (from *dnsmasq-base*) as the system
-	service *dukovo-lab-dnsmasq*, configured in
-	_/etc/dukovo-lab/dnsmasq.conf_. dnsmasq answers on the lab card alone:
-	the one card holding the lab PC's lab address (*amt.lab_address*,
+	*driver* "amt", "plug" or "redfish", boots from this PC before each
+	fresh boot: *ob* builds the disk writer's kit (_tools/lab-writer_ as
+	the init of the pinned Linux of *bench*, with the disk and network
+	drivers of most PCs) in _out/lab-writer_ and the network GRUB in
+	_out/lab-net_, installs them in _/srv/dukovo-lab_ (each machine file's
+	*writer* and *tftp*, under its driver's name), and runs dnsmasq (from
+	*dnsmasq-base*) as the system service *dukovo-lab-dnsmasq*, configured
+	in _/etc/dukovo-lab/dnsmasq.conf_. dnsmasq answers on the lab card
+	alone: the one card holding the lab PC's lab address (*lab_address*,
 	_10.77.0.1/24_), which must not carry this PC's default route. It
 	serves no DNS, offers no gateway, and gives addresses only to the real
-	machines, each its *amt.machine_address* by its *amt.mac*. Installing
-	takes *sudo*, asked for only when something changed. When the lab
-	network cannot be set up, *ob* says why and goes on, for QEMU's
-	tests.
+	machines, each its *machine_address* by its *mac*. Installing takes
+	*sudo*, asked for only when something changed. When the lab network
+	cannot be set up, *ob* says why and goes on, for QEMU's tests.
 
 	*attack* [_test_...] is a name for running the security range. It
 	becomes *run* of the *security* category, or of the tests named in it
@@ -1726,6 +1735,33 @@ _target/userspace/_).
 	the actions that name it. The host test *actions_toml* writes the
 	file from the registry; *UPDATE_ACTIONS=1 ./ob test unit* rewrites
 	it.
+
+	*canary* _name_ [*--config* _dir_] [*--store* _dir_] is *ob*'s own too: it
+	makes the lab machine _name_ a canary of the beta channel (ADR 0784), in
+	20 to 40 minutes, in a terminal on the lab PC, which needs KVM, QEMU
+	with OVMF, *gh* and *dukovo-lab*. The machine's file must have a
+	*driver* that boots it from the lab network ("amt", "plug" or "redfish")
+	and its network card's *mac*, and _name_ must be a canary's name, 1 to
+	32 of _a-z_, _0-9_ and _-_, not starting or ending with _-_ (it is the
+	machine's host name too). It reads the release that the update server
+	serves on beta, takes its install stick from _out/release-images/VERSION_
+	or downloads it from the release's page on GitHub into
+	_out/lab-canary/VERSION_, and checks it as *release publish* does. It
+	installs it in QEMU from the stick's serial console entry, onto a blank
+	8 GiB disk, with the lab account as the administrator and the hash of
+	the lab's password, never the password, in the answers (*install-answers*(5)),
+	boots that disk alone, signs in on the serial console, and runs
+	*sysupdate channel beta* and *sysupdate canary enrol* _name_. It then
+	puts *role = "canary"* in the machine's file and removes its *pool*
+	and *spare*, sets up the lab network as plain *ob lab* does, with
+	a route out for canaries that takes *sudo* once, and has *dukovo-lab
+	run --canary* write the disk to the machine and wait until it has
+	reported to the update server as the canary. Everything it says goes
+	to the standard error but the last line, on the standard output,
+	which is the one to run for the update server's list: *./ob release
+	canary add* _name_ _key_. Making a canary again enrolls it with a new
+	key, so *./ob release canary remove* _name_ comes first. The serial
+	logs of the two QEMU runs are in _out/lab-canary/NAME_.
 
 	For *run* and *ui*, also build the ports and pack the catalog's
 	bundles, for the service bundles' tests, and name their folders to
@@ -1792,8 +1828,8 @@ _target/userspace/_).
 	calls on a tmpfs, and last the same POSIX benchmarks, built from the
 	same file with this machine's C library, with the same disk, card
 	and disc opened with *O_DIRECT*). This
-	Linux boots with *mitigations=off*, since Radix has no mitigations of
-	CPU vulnerabilities yet. Under KVM, Radix and this Linux are measured
+	Linux boots with its default protections against CPU vulnerabilities,
+	as Radix does. Under KVM, Radix and this Linux are measured
 	three times in turn, and each operation counts its fastest run on
 	each side. Last, run _tools/linux-bench_ on this machine too, for
 	reference.
@@ -2171,10 +2207,26 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *build* [*--out* _dir_] | *key* *yubikey* [*--serial* _n_] | *root* | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
+
+	A release is made in Dukovo Ops' release card, which runs these
+	commands in order (ADR 0783), or by hand with them. *status* says
+	where the release of the version main builds is: the checkout, the
+	three gates on its commit, read with *gh*, this machine's build beside
+	CI's, what is signed and made in _out/_, the version updates.dukovo.org
+	serves on beta, and the release's tag and GitHub page. Its last line
+	is what moves the release on, and the command that does it; with
+	*--json*, it prints all of it as one line of JSON, the format Dukovo
+	Ops reads. It writes nothing but CI's lists of the commit, which it
+	downloads once the reproducible run has passed. *start* pulls main,
+	refuses unless it builds _version_, has its notes in
+	_releases/notes/VERSION.md_ and this machine can build it, starts each
+	gate that has not run on the commit, and waits until GitHub shows a
+	run of each. *rerun* runs the failed jobs of each gate that failed
+	again.
 
 	*build* builds the system as this commit makes it, as the slot of
 	an image holds it, and writes what two builds of the commit are
@@ -2201,22 +2253,100 @@ _target/userspace/_).
 	unless it is set. CI runs *build* twice in different
 	places and compares the results (_.github/workflows/reproducible.yml_).
 
+	*sign* signs the release of this checkout's commit on a YubiKey
+	(ADRs 0457 and 0778), as _releases/README.md_ walks through. It
+	refuses unless the checkout has nothing changed and builds
+	_version_, and, read with *gh* from GitHub, the commit is on main or
+	a release branch with *CI passed*, a full run of the update test
+	matrix and a run of the reproducible workflow green on it. It
+	downloads that run's two builds into _out/release-sign/ci-COMMIT_,
+	runs *build*, and refuses unless all three have the same
+	_system.json.sha256_ and _files.txt_. Then *system-release*(8)
+	*fetch* reads what the update server serves into
+	_out/release-sign/version_, and *offer* adds the release there and
+	points _channel_, *beta* by default, at it, with the security
+	advisories of _security/advisories_, in one targets version: it
+	shows what it is about to sign and asks for the version to be
+	typed, and the YubiKey, or the one *--serial* names, asks for its PIN
+	and a touch. Last, it sends the signature to Sigstore's Rekor log,
+	keeps the answer in _out/release-sign/version.rekor.json_ and prints
+	the entry's address; *record* sends it again when the log could not
+	be reached. *$DUKOVO_REKOR* names another log, such as
+	_https://rekor.sigstage.dev_. The repository is then sent with
+	*deploy*.
+
+	*--preview* does everything *sign* does but sign: it writes what
+	would be signed, the files the release's GitHub page will get, the
+	notes as the page will show them, and a digest of what the YubiKey
+	would sign, to _out/release-sign/plan.json_, and prints *Plan:*
+	_path_ last. *--expect* _digest_ signs that without the version typed,
+	from the build the preview made, and signs nothing when what the
+	update server serves has changed since, as the digest then differs.
+
+	*images* makes the project's install stick and ISO of _version_ once
+	it is signed and deployed (ADR 0779), as _releases/README.md_ walks
+	through. It refuses unless the checkout has nothing changed and
+	builds _version_. It runs *build*, and *system-release*(8) *medium*
+	reads the release as the update server serves it, from
+	_releases/metadata/1.root.json_, and refuses unless it is the one
+	just built, byte for byte. The stick and the ISO trust that root and
+	carry the release as served, so a system installed from one takes
+	its updates from the server. Then *system-release sums* writes their
+	_SHA256SUMS_, shows it, asks for the version to be typed, and signs
+	it on the YubiKey, or the one *--serial* names, into
+	_SHA256SUMS.yubikey-SERIAL.sig_, which *openssl dgst -sha256 -verify*
+	checks with _releases/keys/yubikey-SERIAL.pem_. It sends the
+	signature to the Rekor log as *sign* does; *record* sends the
+	release's and the images' entries the log has not answered. All of
+	it is left in _out/release-images/version_. With *--expect* _sha256_,
+	the release built must be the one whose list has that SHA-256, the
+	one reviewed and signed, and the checksums are signed without the
+	version typed.
+
+	*publish* puts the release on GitHub: it checks the images as a
+	tester does, with *openssl* and *sha256sum*, sends a signature the
+	Rekor log has not answered yet, pushes the annotated tag v_version_
+	on the commit the release was signed from, and makes the GitHub
+	release, a pre-release for a version with a pre-release part, with
+	the notes and the four files, or completes the one there, uploading
+	only what differs. A tag is never moved. The notes are
+	_releases/notes/VERSION.md_ at the tag, with the download section in
+	place of its line *<!-- dukovo: download -->*; with *--notes-from
+	main*, main's file, for a fix that merged after the tag. It prints
+	the release's address last. *notes* prints the notes as *publish*
+	puts them.
+
 	*key yubikey* and *root* are the key ceremony (ADRs 0457 and 0538),
 	which _releases/README.md_ walks through. *key yubikey* adds
 	_releases/keys/yubikey-SERIAL.json_, the public half of the P-256
 	key in slot 95 of the YubiKey plugged in, or of the one *--serial*
-	names, made with ykman. *root* signs root version 1 of the system's
+	names, made with ykman, and the key alone in PEM beside it,
+	_releases/keys/yubikey-SERIAL.pem_. *root* signs root version 1 of the system's
 	releases on both YubiKeys, a PIN and a touch for each, from their
 	keys and the server's online key in _releases/keys/_, and writes
 	_releases/metadata/1.root.json_. The last line it prints is the
 	root's SHA-256. It signs the first root once (*system-release*(8)
 	*first-root*).
 
+	Once the first root is there, *root* signs the next (ADR 0780;
+	*system-release*(8) *next-root*), from _releases/keys/_ as it is
+	now: a YubiKey whose files were taken out is dropped, one whose
+	files were added is named and signs it too, and a new
+	_releases/keys/online.json_ is named for snapshot and timestamp. It
+	reads what updates.dukovo.org serves into _out/release-root/N_, adding
+	the roots of _releases/metadata/_ the server lacks, shows the root
+	and signs it once *root N* is typed, signs the targets again as they
+	are, writes _releases/metadata/N.root.json_ and says how to deploy
+	it; with nothing served yet, it keeps no folder, as the root then
+	goes out with the first release *sign* signs. With *--repo*, it signs into
+	_repository_ instead, which a server that cannot be read needs. The
+	handbook's *Keys and incidents* says when.
+
 	*server setup* is *catalog server setup*, which sets up both; it
 	writes the server's online key for the system's releases to
 	_releases/keys/online.json_, for the release keys' next root to name
-	for snapshot and timestamp beside their own keys (*system-release*(8)
-	*keys --online*), and fails if a different one is there.
+	for snapshot and timestamp beside their own keys (*root*), and fails
+	if a different one is there.
 
 	*channel* has the channel of an update _repository_, which
 	*system-release add* added a release to, offer that release, or with
@@ -2450,7 +2580,11 @@ _target/userspace/_).
 		test named for it (*guide-*_name_, *tutorial-*_name_ or
 		*runbook-*_name_); or when the code gives an error ID of an area
 		listed in _docs/errors/README.md_ that has no page in
-		_docs/errors/_, or a page there is for an ID no code gives.
+		_docs/errors/_, or a page there is for an ID no code gives. Fail
+		too when a bundle of _ports/_ has no guide in the handbook, or
+		more than one: the section that says how to set it up and start
+		using it, marked by a line _<!-- guide: ID -->_ above its heading,
+		whose opening the app's page on dukovo.org shows (ADR 0907).
 
 *docs site* [*--check*] [*--version* _name_]
 	Build the support center, the site dukovo.org/support serves, into
@@ -2483,12 +2617,14 @@ _target/userspace/_).
 		default is this tree's version).
 
 *lint*
-	Check formatting with rustfmt and run Clippy, treating every warning as
-	an error, on the build tool, on the kernel for x86-64, on the
-	architecture-independent kernel against the AArch64 and RISC-V stubs
-	of the hardware abstraction layer (with the RISC-V smoke boot), on the
-	kernel libraries with their
-	tests, and on the user programs. CI runs the same command.
+	Check formatting with rustfmt; check that every crate outside the
+	trusted computing base starts each of its targets with
+	*#![forbid(unsafe_code)]* (ADR 0730); and run Clippy, treating every
+	warning as an error, on the build tool, on the kernel for x86-64, on
+	the architecture-independent kernel against the AArch64 and RISC-V
+	stubs of the hardware abstraction layer (with the RISC-V smoke boot),
+	on the kernel libraries with their tests, and on the user programs. CI
+	runs the same command.
 
 *fmt*
 	Format all Rust code with rustfmt.
@@ -2651,6 +2787,15 @@ _recipe.toml_
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
 	the license is stated;
+	for a port whose build runs npm, such as a web front end built with
+	Vite, its *[npm]*: the *lock*, an npm lock file in the port's
+	directory, which *ob* puts at the top of the patched source as
+	_package-lock.json_, and the *generators*, packages by name whose
+	code a build tool writes into the output without the output's
+	modules naming them, such as Tailwind's CSS (ADR 0904); and its
+	*[npm-licenses]*: the license of a package the output holds whose
+	_package.json_ names none, by the package's name, each with a
+	comment above it that says where the license is stated;
 	the ports it *depends* on; whether it belongs to the
 	*toolchain*, so that what it installs is only used to build and
 	never reaches an image; the files of the sysroot it puts in the boot
@@ -2673,9 +2818,11 @@ _recipe.toml_
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as
-	*manifest.json*(5) has them, written in TOML; and its *aliases*,
+	*manifest.json*(5) has them, written in TOML; its *aliases*,
 	commands that run another of its programs by their own name, as
-	_valkey-check-rdb = "valkey-server"_ (ADR 0492).
+	_valkey-check-rdb = "valkey-server"_ (ADR 0492); and its
+	*test-data*, the bundle's folders of files its tests read and never
+	run, which packing does not check for their libraries (ADR 0900).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each
@@ -2696,13 +2843,21 @@ _build.sh_
 	_crates.txt_, the crates it links as *cargo tree -e
 	normal,no-proc-macro --prefix none --format '{p}|{l}'* lists them,
 	and its _Cargo.lock_; for a program in Go, _modules.txt_, what *go
-	version -m* says of each program it installs; and what other builds
+	version -m* says of each program it installs; for a port with
+	*[npm]*, _npm-packages.json_, the packages of its lock whose files
+	its output holds, a JSON list of their folders in the lock (*path*,
+	as _node_modules/a/node_modules/b_), *name* and *version*, which the
+	build must write; and what other builds
 	take from the port:
 	_for-bundles/_, which the ports of bundles build from, and
 	_for-lab/_, what the lab's tests use, which *lab* names in
 	*DUKOVO_LAB_PORTS*), for a bundle's port an empty folder for the
 	bundle (*PORT_BUNDLE*), *SYSROOT*, *TOOLCHAIN*, Cargo for Radix
-	(*CARGO_RADIX*), Go for Radix (*GO_RADIX*), *PREFIX* (_/system_), *JOBS*, *HOST*
+	(*CARGO_RADIX*), Go for Radix (*GO_RADIX*), for a port with
+	*[npm]*, npm's settings, a cache of its own that holds every package
+	of the lock (*NPM_CONFIG_CACHE*), offline, with no install scripts,
+	audit or funding notes, so that *npm ci* installs only what the lock
+	pins, *PREFIX* (_/system_), *JOBS*, *HOST*
 	(*x86_64-radix*), the toolchain's programs as *CC*, *CXX*, *AR*,
 	*RANLIB*, *NM*, *STRIP* and *OBJCOPY*, by their names (such as
 	*x86_64-radix-cc*), which *PATH* finds in the toolchain's _bin/_
@@ -2721,8 +2876,14 @@ Sources are fetched once into _target/ports/_: with git by commit, and
 checked to be that commit; release archives from their *url* or, when
 that cannot be reached, from each of their *mirrors* in turn, the first
 copy whose SHA-256 is the one pinned; crates from crates.io, checked
-against their SHA-256; and Go modules from proxy.golang.org, checked
-against theirs. The modules a program in Go names in its _go.mod_ are
+against their SHA-256; Go modules from proxy.golang.org, checked
+against theirs; and the packages of an npm lock from npm's registry,
+at the address the lock gives, which must be on registry.npmjs.org,
+checked against the SHA-512 the lock pins, into
+_target/ports/sources/npm/_, leaving out those whose *os*, *cpu* or
+*libc* is not the build machine's (Linux, x64 and glibc), such as a
+native tool's builds for other machines. npm runs on the build
+machine's Node, 22.17 or later (*ob doctor*). The modules a program in Go names in its _go.mod_ are
 fetched by Go itself into Go's module cache,
 _target/ports/sources/go-mod_, checked against the program's _go.sum_. An unpacked archive or crate is used again only
 while it holds the files, of the same sizes, that *ob* noted when it
@@ -2748,13 +2909,19 @@ _sbom.spdx_, listing every component the port builds in as the image's
 manifest does, and _licenses/_ with their texts and notices, after
 checking them against the ports' allow-list, MPL-2.0, PCRE2's license
 with its exception, the Boost license, those of PHP and what it
-bundles, and the Unlicense. For a program in Go, each module
+bundles, the Unlicense, and the public domain notices of llama.cpp's
+hashes. For a program in Go, each module
 _modules.txt_ names is a component: one the *go-modules* port patched,
 with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;
 a text it cannot read, or one of a license the lists do not allow,
 fails the bundle unless *[go-licenses]* gives the module's license. Go's
-standard library and runtime, in every program, are a component too. It then signs the folder and packs it into
+standard library and runtime, in every program, are a component too.
+For a port with *[npm]*, each package _npm-packages.json_ lists, and
+each of its *generators*, is a component, with the license its
+_package.json_ gives or *[npm-licenses]* states, and the license and
+notice files at the top of its tarball; a package the lock does not
+have, or whose license is not known, fails the bundle. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
 _out/bundles/build.key_, made the first time; Dukovo trusts neither, and
@@ -2784,7 +2951,12 @@ for C++, on LLVM's libc++, libc++abi and libunwind, which the
 *llvm-runtimes* port builds (ADR 0090): it puts libc++'s headers before
 the C library's, unless given *-nostdinc++*, and links the three
 libraries before the C library, unless given *-nostdlib++* or
-*-nodefaultlibs*.
+*-nodefaultlibs*. The sysroot has them as static libraries only. The
+port keeps them as one shared library too, _libc++.so.1_ with libc++abi
+and libunwind in it, in its _for-bundles/libraries_, for a bundle whose
+C++ code is in shared libraries of its own: given *-L* that folder,
+*-dynamic* and *-shared* links take _libc++.so.1_, which the bundle then
+carries beside them (ADR 0900).
 
 _cmake/radix.cmake_ is the toolchain file for ports that build with
 CMake (3.28 or later): it names the wrappers and the sysroot, in which
@@ -2841,7 +3013,13 @@ patched module needs, it raises the *go* line in _.radix-go.mod_ and
 adds a *godebug* line, so that the program keeps the defaults of the Go
 it names. A program whose _go.mod_ replaces a module the port patches is
 refused. With *--host* first, it builds for the build machine instead,
-as a program's generator of its own sources needs.
+as a program's generator of its own sources needs. With *--cgo* first,
+it builds the program's C code too, with cgo on and *CC* and *CXX* the
+toolchain's *x86_64-radix-cc* and *x86_64-radix-c++* in their
+*-dynamic* mode, as *ob* builds Go's own cgo tests (ADRs 0357 and
+0901): the program then needs, as every Go program on Radix does,
+_/system/libraries/ld.so_ and _libc.so_. *--cgo* and *--host* together
+are refused.
 
 After building Rust's standard library, *ob* checks its *libc* crate
 against the C library: the size and alignment of every structure and
@@ -3088,10 +3266,11 @@ gdb -x out/qemu/radix.gdb
 ```
 
 Build an image that loads Intel microcode, here from Debian's
-*intel-microcode* package:
+*intel-microcode* package, or AMD's, from its *amd64-microcode* package:
 
 ```
 ./ob image --microcode /lib/firmware/intel-ucode
+./ob image --microcode /lib/firmware/amd-ucode
 ```
 
 Build the image and write it to a USB stick. Check the device name with
@@ -3100,7 +3279,7 @@ Build the image and write it to a USB stick. Check the device name with
 ```
 ./ob image
 lsblk -d -o NAME,SIZE,MODEL,TRAN
-sudo dd if=out/dukovo-0.17.0-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/dukovo-1.0.0-alpha.1-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Graphical alternatives that write the same image are balenaEtcher, GNOME

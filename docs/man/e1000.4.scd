@@ -39,8 +39,8 @@ error is left stopped, and the log says so.
 The 82579LM and 82579V, with Intel's 6 and 7 series chipsets (from
 2011), the I217 and I218 with the 8 and 9 series chipsets and the
 Haswell and Broadwell laptops' chips (from 2013), and the I219-LM and
-I219-V from the 100 series (from 2015) to Nova Lake, as on many Dell
-OptiPlex, Precision and Latitude machines: a MAC in the chipset with a
+I219-V from the 100 series (from 2015) to Nova Lake, as on many business
+desktops and laptops: a MAC in the chipset with a
 PHY chip beside it, with the same legacy descriptors, and an MSI (ADR
 0361, ADR 0580). Their PHY is shared with Intel's management engine,
 which runs AMT on vPro machines: while an AMT Serial-over-LAN or IDE-R

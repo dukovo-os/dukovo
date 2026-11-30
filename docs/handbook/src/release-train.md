@@ -58,8 +58,9 @@ labelled `release`, with a checklist of what a release needs:
 
 - only fixes are merged into the branch, each by the `backport` label;
 - the check "CI passed" is successful on the head of the branch;
-- the release is in the update repository and the beta channel offers
-  it;
+- the release is signed on a YubiKey and the beta channel offers it;
+- its install images are made and their checksums signed, to publish
+  with the release notes;
 - the betas have soaked on the canaries, and the canaries are green;
 - the release's security advisories are checked and signed;
 - the release notes are written;
@@ -337,7 +338,8 @@ Both builds run `./ob release build`. The first is made in the runner's
 own checkout with the ports that `ci.yml` cached. The second is made on
 another runner in `/srv/dukovo-second`, by another user with a home of
 its own, under `umask 0002`, in the time zone of Auckland, with
-`LC_ALL=C.UTF-8` and one processor fewer, and builds every port from its
+`LC_ALL=C.UTF-8` and one processor fewer, in a terminal 137 columns
+wide, as Dukovo Ops builds in one, and builds every port from its
 source. It takes about two hours. A third job compares the lists of
 files, and when they differ it names each path that does, runs diffoscope
 on the first twenty that differ in content, uploads the reports as the
@@ -354,10 +356,16 @@ $ cat out/mine/system.json.sha256
 
 The job "Compare the builds" prints both builds' values, and
 `system.json.sha256` is in the artifacts `reproducible-first` and
-`reproducible-second`; the three are the same when the builds agree. `files.txt` lists every folder, file and
-link of the tree, with its mode, SHA-256, size and time, sorted, so that
-`diff` of two of them shows what differs. The tree itself stays in
-`out/release-build-tree`.
+`reproducible-second`; the three are the same when the builds agree.
+`files.txt` lists every folder, file and link of the tree, with its mode,
+SHA-256, size and time, sorted, so that `diff` of two of them shows what
+differs. The tree itself stays in `out/release-build-tree`, and CI's are
+the artifacts `reproducible-first-tree` and `reproducible-second-tree`.
+`./ob release sign` makes this comparison itself before it signs
+(`releases/README.md`), and `./ob release status` once the run passed.
+Each build also writes `toolchain.txt`, the version of rustc, Clang, LLD
+and each LLVM tool it built with: when a build of one's own differs,
+the first line of the two that differs is the usual cause.
 
 The build trusts the repository's own root, not the machine's release
 keys, and signs nothing; `releases/README.md` says which root.

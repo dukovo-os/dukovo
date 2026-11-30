@@ -103,7 +103,10 @@ bytes or more whose destination is 1 to 511 bytes ahead of its source,
 modulo 4 KiB, goes from the end in 8-byte moves instead: AMD's Zen 3 and
 later run `rep movsb` many times slower there, each load waiting on a
 store just before it with the same low 12 bits of address (4K aliasing),
-and glibc's `memmove` copies backward in the same case. A page fault on
+and glibc's `memmove` copies backward in the same case. A copy of at
+most 63 bytes goes from the end too, by bytes and words, as `rep movsb`
+takes some 30 cycles to start on CPUs without fast short REP MOVSB, more
+than such a copy (ADR 0774). A page fault on
 a copying instruction does not panic: the fault handler moves the
 instruction pointer to the end of the copy (`fixup`) and the copy
 reports failure, which becomes `bad_address`. Memory the kernel shares
@@ -365,8 +368,8 @@ machine set up the same way (q35, 2 CPUs, 1 GiB, KVM, `-cpu host`), with
 a static `tools/linux-bench` as its only process, for the closest Linux
 operations, and runs `linux-bench` on the host too, for reference
 (ADR 0039). The Linux in the virtual machine is the runner's own kernel,
-booted with `mitigations=off`, since Radix has no mitigations of CPU
-vulnerabilities yet. The method follows lmbench's `lat_syscall`,
+booted with its default protections against CPU vulnerabilities, as
+Radix is. The method follows lmbench's `lat_syscall`,
 `lat_ctx`, `lat_pipe` and `lat_unix`:
 
 - each measurement times a loop of many operations (200,000 system calls,
@@ -420,8 +423,13 @@ through a pipe in 64 KiB writes from a child, both on one CPU, per MiB
 (`posix_signal`); `poll` on a pipe with data to read (`posix_poll`); and
 two threads passing a turn there and back through two semaphores, on
 one CPU and on two
-(`posix_futex_same_cpu`, `posix_futex_cross_cpu`), and two processes
-doing the same through semaphores in shared memory
+(`posix_futex_same_cpu`, `posix_futex_cross_cpu`); the same on two CPUs
+with each thread holding the turn 5 µs before it passes it on, long
+enough for the other to be asleep in the kernel, less those holds
+(`posix_futex_asleep_cross_cpu`): a pair that passes the turn straight
+back can find it passed before it sleeps, when the wake-ups are quick,
+so only this row is sure to time the wake-up of a sleeping thread; and
+two processes doing the same through semaphores in shared memory
 (`posix_futex_shared_same_cpu`, `posix_futex_shared_cross_cpu`, ADR
 0110). Given `--network`, it then uses TCP and UDP on the loopback
 interface, at 127.0.0.1 (ADR 0185): a connection made, accepted and

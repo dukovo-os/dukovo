@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Ollama from the catalog (ADRs 0902 and 0903), on the machine's own
+# network card: installed for everyone and enabled, its command, run by
+# its path as a script runs it, reaches its service on the machine. Then,
+# set as its handbook section says to answer every address, the lab PC
+# reaches its API with no firewall rule, as a service's port is open while
+# it runs (ADR 0334). The boot test `ollama` runs a model; this one needs
+# no model, so it downloads nothing.
+about = "Ollama from the catalog answers its command on the machine and, set to listen on every address, the lab PC's requests with no firewall rule (ADRs 0902, 0903)"
+time = "4m"
+host_needs = ["curl", "scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh com.ollama.ollama {machine} {machine-port:22}"
+expect = "copied: com.ollama.ollama"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.ollama.ollama > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.ollama.ollama.dkv | tail -1'"
+root = true
+expect = "installed com.ollama.ollama"
+[[step]]
+run = "service ollama enable"
+root = true
+[[step]]
+run = "sh -c 'for i in $(seq 1 30); do /applications/com.ollama.ollama/bin/ollama list > /dev/null 2>&1 && echo answering && break; sleep 1; done'"
+expect = "answering"
+[[step]]
+run = "/applications/com.ollama.ollama/bin/ollama --version"
+expect = "0.40.19"
+# Its first start copied its settings into its data folder: there, every
+# address, then a restart.
+[[step]]
+run = '''sh -c 'c=/shared/services/com.ollama.ollama/ollama/conf/ollama.conf; for i in 1 2 3 4 5 6 7 8 9 10; do [ -e $c ] && break; sleep 1; done; sed -i "s/^OLLAMA_HOST=.*/OLLAMA_HOST=0.0.0.0:11434/" $c && service ollama restart && echo restarted' '''
+root = true
+expect = "restarted"
+[[step]]
+host = "sh -c 'for i in $(seq 1 30); do curl -s http://{machine}:{machine-port:11434}/api/version && exit 0; sleep 1; done; exit 1'"
+expect = "0.40.19"
+[[step]]
+host = "curl -s http://{machine}:{machine-port:11434}/api/tags"
+expect = "models"
+[[step]]
+run = "/applications/com.ollama.ollama/bin/ollama ps"
+expect = "NAME"
+# Its log is the system's.
+[[step]]
+run = '''sh -c 'log ollama | grep -q "Listening on" && echo listening' '''
+root = true
+expect = "listening"
+[[step]]
+run = "bundle remove --for-everyone --purge com.ollama.ollama"
+root = true
+expect = "removed com.ollama.ollama"

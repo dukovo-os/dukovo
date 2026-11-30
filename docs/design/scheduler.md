@@ -188,7 +188,8 @@ only if a dead thread's lock was held while it looked.
 preemption count; nothing else holds off preemption. They reach it, and
 mutexes the running thread's token, through functions the kernel defines
 by name, which fat LTO inlines into each lock, not through the hooks'
-table (ADR 0406). A request to switch is
+table (ADR 0406), as do the spin locks taken with interrupts masked for
+the masking (ADR 0776). A request to switch is
 acted on as the interrupt that set it returns, if the count is 0, or when
 the last spin lock is let go: the guard restores the interrupt flag
 first and then drops the count, so the reschedule it may trigger runs
@@ -220,7 +221,17 @@ the thread from the waker took the idle CPU's lock and wrote its queue
 and published load there, and the idle CPU then took each of those lines
 back to pick the thread: each line crossed twice, at some 170 ns a
 crossing on CI's Intel runners. A CPU that runs a thread, or the waker's
-own, still gets the thread queued directly. An IPC call or reply
+own, still gets the thread queued directly. A waker whose thread last
+ran on another CPU that may run it, and that placement would choose
+anyway if it were idle, first tries one compare-and-swap of that CPU's
+word from exactly "watched, nothing asked, empty inbox"
+(`hand_over_to_idle`, ADR 0798), with the thread's lock still held: it
+reads nothing of that CPU before, so the word's line comes to it once,
+to own, rather than once to share for the load and again for the swap.
+If the swap fails, the waker chooses a CPU as above. A futex waker
+gives the wake-up its waiter's reference (`wake_given`), which goes to
+the queue or inbox as is, so no reference is counted on the waker's
+CPU. An IPC call or reply
 (`wake_sync`) puts the woken thread on the waker's CPU when it may run
 there, and otherwise hands it over the same way. An idle CPU with a
 switch pending does not balance, since a thread on its way is on no
@@ -263,8 +274,14 @@ The waker asks for the switch and reads whether the word is watched in
 one atomic read-modify-write; the poller stops watching and reads the
 request in another. The two are ordered on the one word, so either the
 poller sees the request or the waker sees the word unwatched and sends
-the IPI. The TLA+ model `kernel/sched/tla/IdleWake.tla` checks that no
-wake-up is lost with polling, MWAIT and HLT, that every thread handed to
+the IPI. Which state a halt waits in, C1 or one of the deeper states
+the firmware describes, the idle governor picks for each idle period
+(ADR 0795); only MWAIT's states watch the word, so before HLT or a state
+entered through an I/O port the CPU reads `pending` without setting the
+watched bit, and wakers interrupt it. The TLA+ model
+`kernel/sched/tla/IdleWake.tla` checks that no wake-up is lost with
+polling and any mix of MWAIT's states and the others from one sleep to
+the next, that every thread handed to
 the CPU's inbox or queued on it runs, that no switch takes the word while
 the idle thread watches it, and that a request a switch took is acted on
 before the CPU runs on.
@@ -373,6 +390,25 @@ running one, and threads that ran within the level's cache window
 (`is_cache_hot`: 0.5 ms within a cache, 2 ms between the caches of a
 package, 5 ms across nodes) stay unless attempts at that level have
 failed several times in a row.
+
+**Cores of more than one kind.** Intel's processors from the 12th
+generation Core on have performance cores, with two hardware threads
+each, and slower efficient cores of one; CPUID leaf 1Ah tells each CPU
+which kind it is (ADR 0740). Once every CPU is up, `rank_cores` gives each
+a rank, highest first: a performance core's first thread, an efficient
+core, a performance core's other threads, which share their core with a
+first thread that is busy whenever they are chosen after it. The topology
+is then *ranked*, and a waking thread goes to an idle CPU of the highest
+rank it may use, the nearest of them, before any slower idle CPU; the
+shortcut back to an idle last CPU holds only when that CPU is of the top
+rank. Balancing still counts threads alone, and never moves a running
+thread, so a thread running alone on a slower CPU for 4 ms
+(`MOVE_UP_NS`), with a faster CPU it may use idle, is moved there at its
+next preemption, which the tick asks for (`move_up`, `faster_idle`). With
+every rank equal a ranked topology chooses as an unranked one, which a
+property test checks, and on a processor whose cores are all of one
+kind, or with `hybrid=off`, nothing is ranked. `/processes/stat` counts
+the moves (`moves_up`).
 
 **Affinity.** A thread's affinity is a `CpuSet`. `set_affinity` updates
 it under the thread's lock. A queued thread on a CPU it may no longer use
@@ -759,6 +795,7 @@ the incoming one). The mapping to the code:
 | `Release`, `Acquire` | the two halves of the context switch around `on_cpu` |
 | `Pull` | `balance` and `enqueue_ready` moving a queued thread |
 | `Wake` then `Hand` | `wake` for an idle CPU: ready under the thread's lock, then `hand_over` |
+| `Wake` into an inbox | `wake` handing over to an idle CPU under the thread's lock (`hand_over_to_idle`) |
 | `Drain` | `take_handed` queuing a thread from the inbox, here or where its affinity allows |
 
 Each action is atomic in the model because the code it stands for runs
@@ -813,6 +850,13 @@ picking, `AllFinish` fails.
 - The timing checks of `sched-rt` assume KVM or real hardware. Under TCG
   they pass on an idle machine with room to spare, but a loaded host can
   delay a virtual CPU past them.
+- On cores of more than one kind, balancing counts threads alike on
+  every CPU, rather than by each CPU's speed, and the hints of Intel's
+  Thread Director (the hardware feedback interface's table of each core's
+  performance and efficiency, and its classes of each thread's work) are
+  not read: ranks come from the kind of core alone. QEMU cannot present
+  cores of two kinds, so ranking is tested on the host, and the first
+  run of it is on real hardware.
 - MWAIT idle is used where CPUID offers it and works. QEMU does not offer
   it by default, so the boot tests exercise HLT; the first boot on real
   hardware is its first run.

@@ -32,6 +32,7 @@ pub mod boot;
 pub mod clock;
 pub mod cmdline;
 pub mod hyperv;
+pub mod idle;
 pub mod topology;
 pub mod user;
 pub mod vmware;
@@ -44,6 +45,7 @@ pub use boot::{
     Reservation,
 };
 pub use hyperv::{Hyperv, Synic};
+pub use idle::{FirmwareState, IdleState};
 pub use radix_hw::pci::Address as PciAddress;
 pub use radix_hw::{Dma, Mmio, MsiMessage, Page};
 pub use user::{
@@ -66,21 +68,46 @@ pub trait Cpu {
     /// Sleeps until the next interrupt arrives.
     fn wait_for_interrupt();
 
-    /// Sleeps until an interrupt arrives or another CPU writes to `wake`'s
-    /// cache line, setting `wake`'s lowest bit, in the CPU's light sleep
-    /// state: MONITOR and MWAIT on x86-64 when it has them, so a waker need
-    /// not send an interrupt, else HLT. Call with interrupts masked; it
-    /// returns with them masked, after any interrupt that woke it was
-    /// handled. Returns at once if `wake`'s lowest bit is already set.
-    fn idle_until(wake: &AtomicUsize);
+    /// Sleeps until an interrupt arrives, or, in a state that watches
+    /// (MWAIT's), until another CPU writes to `wake`'s cache line, setting
+    /// `wake`'s lowest bit: in idle state `state` of this CPU's
+    /// [`Cpu::idle_states`], or its first if there is no such state. The
+    /// first is the CPU's light sleep: MONITOR and MWAIT on x86-64 when it
+    /// has them, so a waker need not send an interrupt, else HLT. Call
+    /// with interrupts masked; it returns with them masked, after any
+    /// interrupt that woke it was handled. Returns at once if `wake`'s
+    /// lowest bit is already set.
+    fn idle_until(wake: &AtomicUsize, state: usize);
 
-    /// Whether [`Cpu::idle_until`] notices writes to `wake` without an
+    /// Whether the first idle state notices writes to `wake` without an
     /// interrupt (MWAIT), and its name for the boot report.
     fn idle_mode() -> (bool, &'static str);
+
+    /// CPU `cpu`'s idle states, shallowest first; never empty. Deeper
+    /// states come once the firmware has described them
+    /// ([`Devices::set_idle_states`]), and do not change after.
+    fn idle_states(_cpu: usize) -> &'static [IdleState] {
+        core::slice::from_ref(&idle::ONLY)
+    }
 
     /// Whether the kernel runs in a virtual machine, where halting and
     /// interprocessor interrupts are exits to the hypervisor.
     fn virtualized() -> bool;
+
+    /// The speculative-execution flaws the architecture reports on, by
+    /// the names of their files in `/kernel/devices/system/cpu/
+    /// vulnerabilities`, which are Linux's (ADR 0790); none by default.
+    fn cpu_flaws() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Writes the line, with its newline, that the file of flaw `name`
+    /// shows: whether the processor has it and how the kernel closes it,
+    /// in Linux's words. Fails for a name [`Cpu::cpu_flaws`] does not
+    /// give.
+    fn cpu_flaw(_name: &str, _out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        Err(core::fmt::Error)
+    }
 
     /// Whether this CPU accepts interrupts.
     fn interrupts_enabled() -> bool;
@@ -201,6 +228,38 @@ pub trait Cpu {
     /// What the running CPU's own temperature sensors say (ADR 0205):
     /// Intel's digital thermal sensors, which Linux's `coretemp` shows.
     fn core_temperature() -> Option<radix_sensors::coretemp::Sample>;
+
+    /// What kind of core the running CPU is, on a processor whose cores
+    /// differ (ADR 0740).
+    fn core_kind() -> CoreKind;
+}
+
+/// What kind of core a CPU is, on a processor with cores of more than
+/// one kind, as Intel's from the 12th generation Core on have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CoreKind {
+    /// The processor's cores are all of one kind, or it does not say.
+    #[default]
+    Only,
+    /// One of the processor's faster cores (Intel's performance cores).
+    Performance,
+    /// One of its slower, smaller cores (Intel's efficient cores).
+    Efficient,
+}
+
+impl CoreKind {
+    /// The kind of core an Intel CPU says it is: `hybrid` when CPUID leaf
+    /// 7's EDX bit 15 says the processor has cores of more than one kind,
+    /// and `core_type` the top byte of leaf 1Ah's EAX, 40h for a
+    /// performance core and 20h for an efficient one (Intel's Software
+    /// Developer's Manual, volume 2A, CPUID).
+    pub const fn of_intel(hybrid: bool, core_type: u8) -> CoreKind {
+        match (hybrid, core_type) {
+            (true, 0x40) => CoreKind::Performance,
+            (true, 0x20) => CoreKind::Efficient,
+            _ => CoreKind::Only,
+        }
+    }
 }
 
 /// An error a machine-check bank held, as [`Cpu::poll_machine_checks`]
@@ -384,6 +443,13 @@ pub trait Timer {
     /// replaces it; `u64::MAX` cancels it. Call with interrupts masked.
     fn set_deadline(deadline_ns: u64);
 
+    /// When this CPU's timer next interrupts, on the [`Timer::now_ns`]
+    /// clock: the earlier of its next tick and its deadline, or
+    /// `u64::MAX` when it is not armed. With interrupts masked.
+    fn next_interrupt_ns() -> u64 {
+        u64::MAX
+    }
+
     /// How many times CPU `cpu` wrote its timer hardware to arm it. Under
     /// a hypervisor each write is usually a VM exit, so the benchmarks
     /// report it.
@@ -416,6 +482,14 @@ pub trait Timer {
 
     /// The slew still to come, in nanoseconds.
     fn wall_clock_slew_ns() -> i64;
+
+    /// The physical address of the clock page ([`clock::ClockPage`]),
+    /// which programs map read-only and read both clocks from, once it
+    /// names the counter the monotonic clock runs on: `None` where
+    /// programs have no vDSO to read it with.
+    fn clock_page() -> Option<u64> {
+        None
+    }
 
     /// The real-time clock read now: seconds since 1970, if the machine
     /// has one the kernel reaches and it holds a valid date.
@@ -591,6 +665,32 @@ pub trait Devices {
     /// for the rest of the kernel's life. `None` for any other signature,
     /// and on machines without ACPI.
     fn firmware_table(signature: &[u8; 4]) -> Option<&'static [u8]>;
+
+    /// The ACPI processor ID or `_UID` the firmware's interrupt controller
+    /// table gives CPU `cpu`, by which its processor object in the
+    /// namespace is found.
+    fn acpi_processor_id(_cpu: usize) -> Option<u32> {
+        None
+    }
+
+    /// Gives the running CPU the idle states its firmware describes,
+    /// shallowest first, and returns how many of them it now uses beyond
+    /// its first state: those the architecture can enter and that keep
+    /// time and timers going. Only the first call on a CPU counts. Run on
+    /// each CPU, from a thread.
+    fn set_idle_states(_states: &[FirmwareState]) -> usize {
+        0
+    }
+
+    /// Gives the running CPU the P-states its firmware describes, fastest
+    /// first, of which the first `limit` are off limits, and returns how
+    /// many it now uses: none if it controls its own speed, or has no
+    /// register that chooses them (ADR 0796). Only the first call on a CPU
+    /// counts. Run on each CPU, from a thread, before the speed control
+    /// starts.
+    fn set_performance_states(_states: &[radix_pstate::firmware::State], _limit: usize) -> usize {
+        0
+    }
 
     /// Maps `len` bytes of device registers from physical address `phys`,
     /// uncached, for the rest of the kernel's life. `None` when the
@@ -1164,3 +1264,16 @@ pub trait Platform {
 /// Signature of the kernel's entry point, `radix_kernel_main`, which the
 /// architecture calls once it has set up the boot CPU.
 pub type KernelMain = fn(BootParams) -> !;
+
+#[cfg(test)]
+mod tests {
+    use super::CoreKind;
+
+    #[test]
+    fn intel_names_its_kinds_of_core_only_on_a_hybrid_processor() {
+        assert_eq!(CoreKind::of_intel(true, 0x40), CoreKind::Performance);
+        assert_eq!(CoreKind::of_intel(true, 0x20), CoreKind::Efficient);
+        assert_eq!(CoreKind::of_intel(true, 0x10), CoreKind::Only);
+        assert_eq!(CoreKind::of_intel(false, 0x40), CoreKind::Only);
+    }
+}

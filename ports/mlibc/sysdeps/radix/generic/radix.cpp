@@ -64,6 +64,65 @@ static_assert(AT_RADIX_STARTUP == RADIX_PROCESS_AUX_STARTUP);
 constexpr size_t FIRST_STACK_BYTES = 8 << 20;
 uintptr_t first_stack_top;
 
+// The vDSO's clock (ADR 0616), which start-up finds: null if the program
+// has no vDSO.
+using ClockRead = int (*)(int clock, uint64_t *ns);
+ClockRead vdso_clock_read;
+
+// Whether the strings `a` and `b` are the same. (The dynamic linker, which
+// has this code too, has no strcmp.)
+bool same(const char *a, const char *b) {
+	while(*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+// The address of the function `name` that the vDSO whose ELF header is at
+// `base` exports, or null: found in its dynamic symbols, which its hash
+// table counts, as a dynamic linker finds a name. The vDSO is mapped as
+// it is, so an address in it is its load address plus the one it gives.
+void *vdso_function(uintptr_t base, const char *name) {
+	auto header = reinterpret_cast<const Elf64_Ehdr *>(base);
+	auto segments = reinterpret_cast<const Elf64_Phdr *>(base + header->e_phoff);
+	const Elf64_Dyn *dynamic = nullptr;
+	uintptr_t bias = 0;
+	bool loaded = false;
+	for(size_t i = 0; i < header->e_phnum; i++) {
+		if(segments[i].p_type == PT_LOAD && !loaded) {
+			bias = base + segments[i].p_offset - segments[i].p_vaddr;
+			loaded = true;
+		} else if(segments[i].p_type == PT_DYNAMIC) {
+			dynamic = reinterpret_cast<const Elf64_Dyn *>(base + segments[i].p_offset);
+		}
+	}
+	if(!loaded || !dynamic)
+		return nullptr;
+	const uint32_t *hash = nullptr;
+	const Elf64_Sym *symbols = nullptr;
+	const char *strings = nullptr;
+	for(; dynamic->d_tag != DT_NULL; dynamic++) {
+		uintptr_t at = bias + dynamic->d_un.d_ptr;
+		if(dynamic->d_tag == DT_HASH)
+			hash = reinterpret_cast<const uint32_t *>(at);
+		else if(dynamic->d_tag == DT_SYMTAB)
+			symbols = reinterpret_cast<const Elf64_Sym *>(at);
+		else if(dynamic->d_tag == DT_STRTAB)
+			strings = reinterpret_cast<const char *>(at);
+	}
+	if(!hash || !symbols || !strings)
+		return nullptr;
+	// The hash table's second word counts the symbols.
+	for(uint32_t i = 1; i < hash[1]; i++) {
+		const Elf64_Sym &symbol = symbols[i];
+		if(symbol.st_shndx != SHN_UNDEF && ELF64_ST_TYPE(symbol.st_info) == STT_FUNC
+				&& same(strings + symbol.st_name, name))
+			return reinterpret_cast<void *>(bias + symbol.st_value);
+	}
+	return nullptr;
+}
+
 } // namespace
 
 int to_errno(uint64_t status) {
@@ -137,6 +196,7 @@ void SlotClaim::keep_if_full() {
 
 void fd_taken(int fd) {
 	__atomic_fetch_or(word_of(fd), bit_of(fd), __ATOMIC_ACQUIRE);
+	note_socket_kind(fd, SocketKind::unknown);
 }
 
 void fd_freed(int fd) {
@@ -154,6 +214,7 @@ uint64_t delete_fd(int fd) {
 int close_fd(int fd) {
 	// One call from close's system layer, which these are inlined into.
 	forget_dir_path(fd);
+	note_socket_kind(fd, SocketKind::unknown);
 	return to_errno(delete_fd(fd));
 }
 
@@ -243,6 +304,7 @@ int free_slot(int min_fd, SlotClaim *claim) {
 			}
 			claim->slot_ = FD_BASE + static_cast<uint32_t>(fd);
 			forget_dir_path(fd);
+			note_socket_kind(fd, SocketKind::unknown);
 			// A claim that cannot be had is free again as it goes.
 			return reach_slot(claim->slot_);
 		}
@@ -408,6 +470,9 @@ void init_from_auxv(const uintptr_t *auxv) {
 			last = dir;
 		} else if(auxv[0] == AT_EXECFN && !last) {
 			last = reinterpret_cast<const char *>(auxv[1]);
+		} else if(auxv[0] == AT_SYSINFO_EHDR && auxv[1]) {
+			vdso_clock_read = reinterpret_cast<ClockRead>(
+					vdso_function(auxv[1], "__dukovo_clock_read"));
 		}
 	}
 	// The working directory's string is the stack's last, or with none
@@ -415,6 +480,10 @@ void init_from_auxv(const uintptr_t *auxv) {
 	// top, as on Linux.
 	if(last)
 		first_stack_top = reinterpret_cast<uintptr_t>(last) + strlen(last) + 1 + 8;
+}
+
+bool vdso_clock(enum radix_clock_kind kind, uint64_t *ns) {
+	return vdso_clock_read && vdso_clock_read(static_cast<int>(kind), ns) == 0;
 }
 
 int first_stack(void **base, size_t *size) {
@@ -626,6 +695,25 @@ size_t dir_path(int fd, char *out) {
 	return len;
 }
 
+namespace {
+
+// Each descriptor's SocketKind, which only atomic stores change, as the
+// directory paths' notes are: close and dup2 are async-signal-safe.
+uint8_t socket_kinds[MAX_FDS];
+
+} // namespace
+
+SocketKind socket_kind(int fd) {
+	if(fd < 0 || fd >= MAX_FDS)
+		return SocketKind::unknown;
+	return static_cast<SocketKind>(__atomic_load_n(&socket_kinds[fd], __ATOMIC_RELAXED));
+}
+
+void note_socket_kind(int fd, SocketKind kind) {
+	if(fd >= 0 && fd < MAX_FDS)
+		__atomic_store_n(&socket_kinds[fd], static_cast<uint8_t>(kind), __ATOMIC_RELAXED);
+}
+
 // The numbers are the same up to CLOCK_BOOTTIME. TAI reads as REALTIME,
 // which it is until something sets the offset between them: nothing does
 // on Radix, nor by default on Linux. The alarm clocks are EINVAL, as on a
@@ -705,43 +793,24 @@ void log(const char *text, size_t len) {
 
 #ifndef MLIBC_BUILDING_RTLD
 
-extern "C" uint64_t __radix_cancellable_syscall(uint64_t number, const uint64_t in[10],
-		uint64_t out[10], uint64_t masked);
-
-// Acts on a cancel that is due (x86_64/cancel.S): ends the thread, or
-// returns CANCELED for the call that is masked.
-extern "C" [[gnu::visibility("hidden")]] uint64_t __radix_cancel(uint64_t masked) {
-	if(masked)
-		return radix::CANCELED;
+// Ends the thread for a cancel that is due (x86_64/cancel.S's
+// __radix_cancel_now).
+extern "C" [[gnu::visibility("hidden"), noreturn]] void __radix_cancel() {
 	__mlibc_do_cancel();
 	__builtin_unreachable();
 }
 
 namespace radix {
 
-namespace {
-
-uint64_t cancellable_call(uint64_t number, const uint64_t in[10], uint64_t out[10],
-		uint64_t masked) {
-	uint64_t status = __radix_cancellable_syscall(number, in, out, masked);
-	// A signal interrupted the call before it did anything: a cancel that
-	// came while it waited is acted on as one due before it.
-	if(RADIX_STATUS_DOMAIN(status) == RADIX_KERNEL_ERROR_DOMAIN
-			&& RADIX_STATUS_CODE(status) == RADIX_KERNEL_INTERRUPTED
-			&& mlibc::tcb_cancelled(__atomic_load_n(&mlibc::get_current_tcb()->cancelBits,
-					__ATOMIC_RELAXED)))
-		return __radix_cancel(masked);
-	return status;
-}
-
-} // namespace
-
-uint64_t cancellable(uint64_t number, const uint64_t in[10], uint64_t out[10]) {
-	return cancellable_call(number, in, out, 0);
-}
-
-uint64_t cancellable_masked(uint64_t number, const uint64_t in[10], uint64_t out[10]) {
-	return cancellable_call(number, in, out, 1);
+// A signal interrupted the call before it did anything: a cancel that
+// came while it waited is acted on as one due before it.
+uint64_t after_interrupt(uint64_t status, bool masked) {
+	if(!mlibc::tcb_cancelled(__atomic_load_n(&mlibc::get_current_tcb()->cancelBits,
+			__ATOMIC_RELAXED)))
+		return status;
+	if(masked)
+		return CANCELED;
+	__radix_cancel();
 }
 
 } // namespace radix

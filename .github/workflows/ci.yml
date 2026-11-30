@@ -38,6 +38,10 @@ env:
   KANI_VERSION: 0.68.0
   # Keep in step with tools/xtask/src/tla.rs (ADR 0024).
   TLA_VERSION: 1.7.4
+  # Keep in step with tools/container/Containerfile: the tests of the web
+  # console's scripts and the ports built with npm need Node 22.17 or
+  # later (doctor::NODE_MINIMUM, ADR 0904).
+  NODE_VERSION: 22.23.4
 
 jobs:
   # The ports, built once for the whole run (ADR 0560): every job below
@@ -76,12 +80,33 @@ jobs:
             gcc flex gawk scdoc mandoc
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
 
+      # npm builds the ports of web front ends (ADR 0904).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+
+      # rust-cache saves target/ after deleting what is not Cargo's from
+      # it, and goes on past what it fails to delete, so parts of the
+      # ports' sources come back with it. ob fetches a source of its own
+      # again when its tree is not whole, but Go takes a module folder
+      # that lost its files for a whole module once it has fetched the
+      # module's zip again, and the port fails with "cannot find module
+      # providing package". The ports are built on what the cache below
+      # restores, or, in the nightly run, on nothing. The jobs below build
+      # no port: they restore the cache this job leaves.
+      - name: Drop what the Rust cache kept of the ports' sources
+        run: |
+          if [ -e target/ports ]; then
+            chmod -R u+w target/ports
+            rm -rf target/ports
+          fi
 
       - name: Name the ports' cache
         id: name
@@ -361,6 +386,11 @@ jobs:
             xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
             udftools udfclient genisoimage
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev
+
+      # The tests of the web console's scripts run on Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       # smbcacls has no -p: smbd's unit test and boot test listen on
       # SMB's own port, 445, for it (ADR 0229). Installing samba started
@@ -1120,7 +1150,7 @@ jobs:
           cat > "$context/Containerfile" <<EOF
           FROM $base
           COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-          RUN sed -i 's#http://[a-z.]*ubuntu\.com/ubuntu#https://mirrors.edge.kernel.org/ubuntu#g' \\
+          RUN sed -i 's#http://[a-z0-9.-]*ubuntu\.com/ubuntu#https://mirrors.edge.kernel.org/ubuntu#g' \\
                 /etc/apt/sources.list.d/ubuntu.sources
           EOF
           "$engine" pull "$base"

@@ -99,18 +99,19 @@ pub fn go_command(ctx: &Ctx, toolchain: &Toolchain) -> Command {
 /// Fails when the path of the toolchain holds a quote character, which Go
 /// could not tell from the quotes it reads in the compiler's command.
 pub fn cgo_command(ctx: &Ctx, toolchain: &Toolchain) -> Result<Command> {
-    let compiler = compiler_command(ctx, &toolchain.dir)?;
+    let compiler = OsString::from(compiler_command(ctx, &toolchain.dir, "cc")?);
     Ok(go_in(&toolchain.dir, &ctx.target, Some(&compiler)))
 }
 
-/// The value of `CC` for a Go build with cgo: the toolchain's C compiler in
-/// its mode for a program the dynamic linker starts. Go splits it into
-/// words as `cmd/internal/quoted` does, where a field may be in single or
-/// double quotes and nothing escapes, so the path is quoted for the
-/// folders with a space in their names, and one with a quote in it has no
-/// way to be written.
-fn compiler_command(ctx: &Ctx, toolchain: &Path) -> Result<OsString> {
-    let compiler = toolchain.join("bin").join(format!("{}-cc", ports::TRIPLE));
+/// The value of `CC` or `CXX` for a Go build with cgo: the toolchain's C
+/// or C++ compiler (`compiler`, `cc` or `c++`) in its mode for a program
+/// the dynamic linker starts. Go splits it into words as
+/// `cmd/internal/quoted` does, where a field may be in single or double
+/// quotes and nothing escapes, so the path is quoted for the folders with
+/// a space in their names, and one with a quote in it has no way to be
+/// written.
+pub fn compiler_command(ctx: &Ctx, toolchain: &Path, compiler: &str) -> Result<String> {
+    let compiler = toolchain.join("bin").join(format!("{}-{compiler}", ports::TRIPLE));
     let text = compiler.to_str().filter(|text| !text.contains(['\'', '"'])).ok_or_else(|| {
         Error::new(format!(
             "the C compiler's path {} has a quote or is not text",
@@ -118,7 +119,7 @@ fn compiler_command(ctx: &Ctx, toolchain: &Path) -> Result<OsString> {
         ))
         .hint("build in a folder whose path has neither")
     })?;
-    Ok(format!("'{text}' -dynamic").into())
+    Ok(format!("'{text}' -dynamic"))
 }
 
 /// The `go` command of the toolchain in `toolchain`, with its build cache
@@ -520,11 +521,11 @@ mod tests {
     fn the_c_compiler_is_quoted_for_go_and_a_quote_in_its_path_is_an_error() {
         let ctx = context("/repo");
         assert_eq!(
-            compiler_command(&ctx, Path::new("/repo/my out/toolchain")).unwrap(),
+            compiler_command(&ctx, Path::new("/repo/my out/toolchain"), "cc").unwrap(),
             "'/repo/my out/toolchain/bin/x86_64-radix-cc' -dynamic"
         );
         for path in ["/repo/it's/toolchain", "/repo/\"x\"/toolchain"] {
-            let err = compiler_command(&ctx, Path::new(path)).unwrap_err();
+            let err = compiler_command(&ctx, Path::new(path), "cc").unwrap_err();
             assert!(err.to_string().contains("has a quote"), "{err}");
         }
     }

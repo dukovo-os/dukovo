@@ -1,0 +1,12 @@
+llama.cpp's vendor/hash builds in two hashes that are in the public
+domain, which their files give with the following notices:
+
+vendor/hash/sha1/sha1.c:
+
+SHA-1 in C
+By Steve Reid <steve@edmweb.com>
+100% Public Domain
+
+vendor/hash/sha256/LICENSE:
+
+2010-06-11 : Igor Pavlov : Public domain

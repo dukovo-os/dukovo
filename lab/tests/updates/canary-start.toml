@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The last step of `./ob lab canary NAME` (ADR 0784): the lab writes the
+# disk that was installed and enrolled in QEMU to the canary, and waits
+# until its system is up and its updater has asked beta for updates.
+#
+# Only the serial console is read. A canary has no lab account over SSH and
+# no lab key, so there is no `run` step and no `wait = "ready"`, which waits
+# for SSH; a test that wrote to it would wipe its enrollment too, which is
+# why dukovo-lab runs only this test on a canary, and only for ob. It is
+# `only_by_name` so that no run of a category or of every test names it.
+#
+# Ten minutes after the system starts, updated checks the update server and
+# then starts the job that reports a canary's state, dukovo-canary-report
+# (ADR 0533), which says so on success: sysupdate prints `reported as the
+# canary NAME`, and Spark puts the service's name before it. A canary's
+# first report is from this check, so the line also shows that the machine
+# reached the update server through the lab PC.
+about = "A canary written by ob lab canary starts, sees its start through and, once its updater has asked the beta channel for updates, reports as the canary to the update server (ADRs 0533, 0784)"
+time = "25m"
+fresh = true
+only_by_name = true
+# Nothing is printed between the health check and updated's first check.
+stall = "15m"
+
+[[step]]
+serial = "is seen through"
+[[step]]
+serial = "dukovo-canary-report: sysupdate: reported as the canary "

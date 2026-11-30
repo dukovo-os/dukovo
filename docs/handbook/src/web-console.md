@@ -725,6 +725,7 @@ words under the ring say what its colour says:
 | SEC-150 | A service gave up after its restarts, each, at most 12 in all | 4 |
 | SEC-160 | No snapshot schedule covers the people's and shared folders | 8 |
 | SEC-170 | Alerts reach nobody: each channel that is set up failed, and none took one in a day | 6 |
+| SEC-180 | The processor's microcode cannot close a flaw | 6 |
 | MET-… | An early warning is active, each | 4 |
 | HW-… | The last hardware check warned or failed, each | 6 |
 | Any other | A check this table does not know yet | 3 |
@@ -4028,6 +4029,7 @@ takes off, **+6**, its ID as a link to its help page, and a button for the fix:
 | **SEC-150** A service gave up | **See it** | Opens that service |
 | **SEC-160** No snapshots of the folders people use | **Snapshots** | Opens Snapshots |
 | **SEC-170** No alert has reached anyone | **Where alerts go** | Opens Alerts |
+| **SEC-180** The processor's microcode cannot close a flaw | **Show how** | Says to install a newer firmware set, or the BIOS update from the maker |
 | **MET-…** A disk or a filesystem | **See it** | Opens Storage, or the Overview for the rest |
 | **HW-…** The hardware | **See it** | Opens Hardware |
 
@@ -4314,16 +4316,16 @@ Buttons are 44 pixels tall at least.
 
 **Hardware**, in the list of pages, says what this machine is, what its last
 hardware check found, how hot it runs, how its disks and memory are, which
-devices the system found and which driver took each, and restarts or shuts the
-machine down. Anyone who signs in can look at it. Checking the hardware, testing
+devices the system found and which driver took each, how its UPS or battery is,
+and restarts or shuts the machine down. Anyone who signs in can look at it. Checking the hardware, testing
 the memory, reading the disks' own tests and the memory modules, restarting
 and shutting down are for administrators, who unlock the console first (see
 "Unlocking the console"). The page is at `/hardware`, and its cards have
 addresses of their own: `#machine`, `#check`, `#errors`, `#temps`, `#disks`,
-`#memory`, `#devices` and `#power`.
+`#memory`, `#supplies`, `#devices` and `#power`.
 
 It reads `hardware show`, `hardware last`, `hardware history`, `hardware
-sensors`, `hardware devices`, `hardware errors`, `hardware memtest --status`,
+sensors`, `hardware devices`, `hardware errors`, `hardware power`, `hardware memtest --status`,
 `metrics show` and `shutdown --show`, and runs `hardware check`, `hardware memtest`, `shutdown -r`, `shutdown -P` and
 `shutdown -c` (hardware(8), diskhealth(8), shutdown(8)). "Checking the
 hardware" says what a check looks at and what each result means.
@@ -4428,6 +4430,20 @@ event log follow, the newest first; a critical one is in red. **Identify** light
 the machine's identify light for 15 seconds (`bmc identify 15`), to find it in a
 rack. The same is in the chapter on checking the hardware, under "Server
 management".
+
+### Battery and UPS
+
+**Battery and UPS** is there on a machine with a UPS plugged in by USB, or a
+battery. For each, the UPSes first, it gives its model, its state as a pill
+(**On mains**, **On battery**, **Battery low**, **Replace battery**, or a
+battery's **Charging** and **Full**), a bar of its charge, and rows for what it
+says: **State**, **Charge**, **Lasts** (how long the charge lasts at the load
+now) and, for a UPS, **Load**. Under a UPS a line says when the machine shuts
+down: **On its battery, this machine shuts down cleanly at 10% or 2 min
+left.**, the limits being the UPS's own. A machine started with `ups=show`
+says instead that it stays on. A UPS that says its battery should be replaced
+says so in red, with HW-142. The page reads it again every minute, with the
+temperatures. hardware(8)'s POWER says where each value comes from.
 
 ### Disks
 

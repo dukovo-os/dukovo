@@ -29,10 +29,10 @@
 //! lights the identify light for 15 seconds, and is an administrator's
 //! change that ends by itself.
 //!
-//! `hardware.sensors`, `hardware.highest`, `hardware.devices` and
-//! `hardware.errors` run as the person, as the commands answer anyone; with
-//! no history, the highest is `[]`. `hardware.memtest` asks the start menu
-//! for the memory to be tested at the next start, and
+//! `hardware.sensors`, `hardware.highest`, `hardware.devices`,
+//! `hardware.errors` and `hardware.power` run as the person, as the commands
+//! answer anyone; with no history, the highest is `[]`. `hardware.memtest`
+//! asks the start menu for the memory to be tested at the next start, and
 //! `hardware.memtest-cancel` takes that back; each is the other's undo.
 //! Both write the start menu's block on the EFI system partitions and a
 //! file of `/system/state/hardware`, which admind may not name, so their
@@ -521,6 +521,29 @@ impl Action for Errors {
     }
 }
 
+/// `hardware power --json`: the batteries, adapters and UPSes, with their
+/// charge and when a UPS shuts the machine down (ADR 0741).
+pub struct Power;
+
+impl Action for Power {
+    const ID: &'static str = "hardware.power";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/power";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the batteries and UPSes";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "power", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
 /// The read that says what is asked, which each change of the memory
 /// test uses as its probe.
 fn memtest_shown() -> Vec<String> {
@@ -672,7 +695,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 15] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 16] = [
         (
             "hardware.show",
             "/api/1/hardware",
@@ -758,6 +781,13 @@ mod tests {
             &["hardware", "errors", "--json"],
         ),
         (
+            "hardware.power",
+            "/api/1/hardware/power",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "power", "--json"],
+        ),
+        (
             "hardware.memtest",
             "/api/1/hardware/memtest/next-start",
             true,
@@ -781,7 +811,7 @@ mod tests {
     ];
 
     /// The reads that take nothing.
-    const READS: [&str; 11] = [
+    const READS: [&str; 12] = [
         "hardware.show",
         "hardware.inventory",
         "hardware.bmc-sensors",
@@ -792,6 +822,7 @@ mod tests {
         "hardware.highest",
         "hardware.devices",
         "hardware.errors",
+        "hardware.power",
         "hardware.memtest-status",
     ];
 
@@ -1109,6 +1140,7 @@ mod tests {
             ("/api/1/hardware/highest", "hardware.highest"),
             ("/api/1/hardware/devices", "hardware.devices"),
             ("/api/1/hardware/errors", "hardware.errors"),
+            ("/api/1/hardware/power", "hardware.power"),
             ("/api/1/hardware/memtest", "hardware.memtest-status"),
             ("/api/1/hardware/bmc/sensors", "hardware.bmc-sensors"),
             ("/api/1/hardware/bmc/events", "hardware.bmc-events"),
@@ -1157,6 +1189,7 @@ mod tests {
             "/api/1/hardware/bmc/sensors/x",
             "/api/1/hardware/bmc/identify/15",
             "/api/1/hardware/errors/x",
+            "/api/1/hardware/power/x",
         ] {
             assert!(matches!(find(REGISTRY, false, path), Found::None), "{path}");
             assert!(matches!(find(REGISTRY, true, path), Found::None), "{path}");
@@ -1179,6 +1212,7 @@ mod tests {
             ("hardware.highest", true, true, true),
             ("hardware.devices", true, true, true),
             ("hardware.errors", true, true, true),
+            ("hardware.power", true, true, true),
             ("hardware.memtest-status", true, true, true),
             ("hardware.inventory", false, true, false),
             ("hardware.check", false, true, false),
@@ -1224,6 +1258,7 @@ mod tests {
             "hardware.highest",
             "hardware.devices",
             "hardware.errors",
+            "hardware.power",
             "hardware.memtest-status",
         ] {
             for list in ["hardware", "hardware:read", "*"] {
@@ -1389,6 +1424,7 @@ mod tests {
         assert_eq!(argv("hardware.sensors", json!({})), ["hardware", "sensors", "--json"]);
         assert_eq!(argv("hardware.devices", json!({})), ["hardware", "devices", "--json"]);
         assert_eq!(argv("hardware.errors", json!({})), ["hardware", "errors", "--json"]);
+        assert_eq!(argv("hardware.power", json!({})), ["hardware", "power", "--json"]);
         assert_eq!(
             argv("hardware.memtest-status", json!({})),
             ["hardware", "memtest", "--status", "--json"]
@@ -1399,6 +1435,7 @@ mod tests {
             "hardware.highest",
             "hardware.devices",
             "hardware.errors",
+            "hardware.power",
             "hardware.memtest-status",
         ] {
             assert_eq!(action(id).runs(), Runs::AsThePerson, "{id}");

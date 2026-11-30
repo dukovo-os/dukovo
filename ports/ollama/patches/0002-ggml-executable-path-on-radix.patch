@@ -1,0 +1,52 @@
+SPDX-FileCopyrightText: The ggml authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The program's folder from the auxiliary vector on Radix
+
+ggml loads its CPU backends, one shared library for each level of the
+x86-64 instruction set (GGML_CPU_ALL_VARIANTS), from the folder of the
+program first, then from the current folder. It finds the program's
+folder through /proc/self/exe on Linux, which Radix does not have, so on
+Radix it looked only in the current folder and found no backend. The
+kernel gives the path a program was run as in the auxiliary vector
+(AT_EXECFN), as Linux does: this takes its real path's folder, as
+/proc/self/exe gives on Linux. Meant for upstream.
+
+diff --git a/llama.cpp/ggml/src/ggml-backend-reg.cpp b/llama.cpp/ggml/src/ggml-backend-reg.cpp
+index c3bc926..b53456c 100644
+--- a/llama.cpp/ggml/src/ggml-backend-reg.cpp
++++ b/llama.cpp/ggml/src/ggml-backend-reg.cpp
+@@ -23,6 +23,11 @@
+ #else
+ #    include <dlfcn.h>
+ #    include <unistd.h>
++#    if defined(__radix__)
++#        include <climits>
++#        include <cstdlib>
++#        include <sys/auxv.h>
++#    endif
+ #endif
+ 
+ // Backend registry
+@@ -456,6 +461,20 @@ static fs::path get_executable_path() {
+         base_path = base_path.substr(0, last_slash);
+     }
+     return base_path + L"\\";
++#elif defined(__radix__)
++    // Radix has no /proc/self/exe: the kernel gives the path the program
++    // was run as (AT_EXECFN), which realpath makes absolute.
++    std::string base_path = ".";
++    const char * run_as = reinterpret_cast<const char *>(getauxval(AT_EXECFN));
++    char resolved[PATH_MAX];
++    if (run_as != nullptr && realpath(run_as, resolved) != nullptr) {
++        base_path = resolved;
++        auto last_slash = base_path.find_last_of('/');
++        if (last_slash != std::string::npos) {
++            base_path = base_path.substr(0, last_slash);
++        }
++    }
++    return base_path + "/";
+ #else
+     return {};
+ #endif
