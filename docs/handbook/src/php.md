@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
+<!-- guide: net.php.php -->
+
 # PHP
 
 PHP comes from the catalog as a bundle: the `php` command, the language's

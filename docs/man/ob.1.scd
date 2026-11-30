@@ -2580,7 +2580,11 @@ _target/userspace/_).
 		test named for it (*guide-*_name_, *tutorial-*_name_ or
 		*runbook-*_name_); or when the code gives an error ID of an area
 		listed in _docs/errors/README.md_ that has no page in
-		_docs/errors/_, or a page there is for an ID no code gives.
+		_docs/errors/_, or a page there is for an ID no code gives. Fail
+		too when a bundle of _ports/_ has no guide in the handbook, or
+		more than one: the section that says how to set it up and start
+		using it, marked by a line _<!-- guide: ID -->_ above its heading,
+		whose opening the app's page on dukovo.org shows (ADR 0907).
 
 *docs site* [*--check*] [*--version* _name_]
 	Build the support center, the site dukovo.org/support serves, into

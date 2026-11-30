@@ -19,6 +19,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Nukesh guide and scripting](nukesh.md)
 - [Files, the directory hierarchy and /volumes](files.md)
 - [Bundles and permissions](bundles.md)
+- [Command-line tools from the catalog](tools.md)
 - [Users and administration](users.md)
 - [Your keyring](keyring.md)
 - [Networking](networking.md)
