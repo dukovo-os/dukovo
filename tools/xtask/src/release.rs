@@ -119,10 +119,15 @@ pub fn tool_for(ctx: &Ctx, release: bool) -> Result<PathBuf> {
 /// deploy is ready, which the lab's test of the move shows is never published.
 pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["status", rest @ ..] => crate::release_status::status(ctx, rest),
+        ["start", rest @ ..] => crate::release_status::start(ctx, rest),
+        ["rerun", rest @ ..] => crate::release_status::rerun(ctx, rest),
         ["build", rest @ ..] => build(ctx, rest),
         ["sign", rest @ ..] => crate::release_sign::sign(ctx, rest),
         ["record", version] => crate::release_sign::record(ctx, version),
         ["images", rest @ ..] => crate::release_images::images(ctx, rest),
+        ["publish", rest @ ..] => crate::release_publish::publish(ctx, rest),
+        ["notes", rest @ ..] => crate::release_publish::notes(ctx, rest),
         ["key", "yubikey"] => release_key(ctx, None),
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
         ["root"] => root(ctx, None),
@@ -148,9 +153,12 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["canaries", "--json"] => canaries(ctx, true),
         ["canary", rest @ ..] if !rest.is_empty() => canary(ctx, rest),
         _ => bail!(
-            "usage: ./ob release build [--out <dir>] \
-             | sign <version> [--channel <channel>] [--serial <number>] | record <version> \
-             | images <version> [--serial <number>] \
+            "usage: ./ob release status [--json] | start <version> | rerun <version> \
+             | build [--out <dir>] \
+             | sign <version> [--channel <channel>] [--serial <number>] [--preview | --expect \
+             <digest>] | record <version> \
+             | images <version> [--serial <number>] [--expect <list SHA-256>] \
+             | publish <version> [--notes-from main] | notes <version> \
              | key yubikey [--serial <number>] | root [--repo <repository>] \
              | server setup [--dukovo] | channel <repository> (<channel> \
              <version> | --firmware <version>|none <channel>) | advisories <repository> \
@@ -543,6 +551,13 @@ fn build_root(ctx: &Ctx) -> PathBuf {
 /// folder: the tree's file list, the release list and its SHA-256.
 pub const BUILD_FILES: [&str; 3] = ["files.txt", "system.json", "system.json.sha256"];
 
+/// The file `./ob release build` writes beside [`BUILD_FILES`]: what
+/// built the release, a line for rustc and one for Clang and each LLVM
+/// tool (ports::Toolchain::version_lines). Two builds are not compared
+/// by it, but when they differ it is read first, since a tool of another
+/// version is the usual cause.
+pub const TOOLCHAIN_FILE: &str = "toolchain.txt";
+
 /// Where `./ob release build` stages the tree, below `out/`, and leaves
 /// it: a file that differs between two builds is read from there.
 pub(crate) const BUILD_TREE: &str = "release-build-tree";
@@ -625,7 +640,45 @@ fn build_in(
     let digest = hex(&Sha256::digest(&bytes));
     std::fs::write(&sum, format!("{digest}  system.json\n"))
         .context(|| format!("writing {}", sum.display()))?;
+    let toolchain = out.join(TOOLCHAIN_FILE);
+    let mut lines = toolchain_lines(ctx)?.join("\n");
+    lines.push('\n');
+    std::fs::write(&toolchain, lines).context(|| format!("writing {}", toolchain.display()))?;
     Ok(digest)
+}
+
+/// The lines of [`TOOLCHAIN_FILE`] for this machine: `rustc -V` of the
+/// toolchain rust-toolchain.toml pins, then the ports' toolchain's.
+///
+/// # Errors
+///
+/// If rustc does not run, or the ports' toolchain is not whole or not of
+/// one LLVM (ports::find_toolchain).
+pub(crate) fn toolchain_lines(ctx: &Ctx) -> Result<Vec<String>> {
+    let mut rustc = Command::new("rustc");
+    rustc.arg("-V").current_dir(&ctx.root);
+    let rustc = process::output(ctx, &mut rustc)?;
+    let mut lines = vec![format!("rustc: {}", String::from_utf8_lossy(&rustc.stdout).trim())];
+    lines.extend(crate::ports::find_toolchain(ctx)?.version_lines());
+    Ok(lines)
+}
+
+/// The first line that differs between two [`TOOLCHAIN_FILE`]s, as this
+/// machine's and the other's, or `None` when they are the same.
+pub(crate) fn toolchain_differs(here: &str, other: &str) -> Option<(String, String)> {
+    let (mut here, mut other) = (here.lines(), other.lines());
+    loop {
+        match (here.next(), other.next()) {
+            (None, None) => return None,
+            (a, b) if a == b => {}
+            (a, b) => {
+                return Some((
+                    a.unwrap_or("nothing").to_string(),
+                    b.unwrap_or("nothing").to_string(),
+                ));
+            }
+        }
+    }
 }
 
 /// What a tree holds, as lines of text that two builds of one commit

@@ -51,6 +51,13 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# A release's notes (ADR 0783), which its GitHub page shows as they are
+# written.
+[[annotations]]
+path = "releases/notes/*.md"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Spleen 2.1.0 by Frederic Cambus, https://github.com/fcambus/spleen, unmodified
 # (ADR 0015). Its license file is fonts/LICENSE-spleen.
 [[annotations]]

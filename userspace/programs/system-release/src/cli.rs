@@ -37,7 +37,8 @@ usage: system-release keys [--rotate ROLE | --online KEY] DIR
        system-release sums --root FILE --yubikey-helper FILE [--serial NUMBER]
                            --version VERSION --out DIR [--record FILE] [--yes] IMAGE...
        system-release offer --repo DIR SIGNER --tree DIR [--advisories SOURCE]
-                            [--record FILE] [--yes] LIST CHANNEL
+                            [--record FILE] [--yes | --expect DIGEST | --preview FILE]
+                            LIST CHANNEL
        system-release firmware --repo DIR --keys DIR --version VERSION
                                --microcode FILE --license LICENSE
        system-release pull --repo DIR SIGNER --version VERSION --reason TEXT
@@ -170,6 +171,12 @@ struct Options {
     /// For `offer` and `sums`: sign without asking for the version to be
     /// typed.
     yes: bool,
+    /// For `offer`: sign without asking for the version to be typed, only
+    /// if what is signed has this digest ([`updates::Proposal::digest`]).
+    expect: Option<String>,
+    /// For `offer`: write what would be signed to this file, as JSON, and
+    /// sign nothing.
+    preview: Option<PathBuf>,
     /// For tests: the time the canaries are judged at, in place of now.
     now: Option<i64>,
     json: bool,
@@ -211,6 +218,8 @@ impl Options {
                 "--yubikey-helper" => options.yubikey_helper = Some(value()?.into()),
                 "--record" => options.record = Some(value()?.into()),
                 "--yes" => options.yes = true,
+                "--expect" => options.expect = Some(value()?),
+                "--preview" => options.preview = Some(value()?.into()),
                 "--serial" => {
                     let text = value()?;
                     let serial = text.parse().map_err(|_| {
@@ -726,10 +735,32 @@ fn offer(options: &Options) -> Result<(), String> {
     let list = std::fs::read(list).map_err(|err| format!("{list}: {err}"))?;
     let sources = options.advisories.as_deref().map(load_advisories).transpose()?;
     let new = updates::NewRelease { tree, list: &list, channel, advisories: sources.as_deref() };
-    let offered = updates::offer(dir, &keys, &new, tuf::time::now(), |proposal| {
-        print!("{}", proposal_lines(proposal));
-        if options.yes { Ok(()) } else { typed(&proposal.version) }
-    })?;
+    let now = tuf::time::now();
+    let prepared = updates::prepare(dir, &new, now)?;
+    print!("{}", proposal_lines(&prepared.proposal));
+    if let Some(preview) = &options.preview {
+        let yubikey = match &options.yubikey_helper {
+            Some(helper) => Some(crate::yubikey::one(helper, options.serial)?),
+            None => None,
+        };
+        let text = preview_json(&prepared.proposal, yubikey)?;
+        std::fs::write(preview, text).map_err(|err| format!("{}: {err}", preview.display()))?;
+        println!("system-release: nothing was signed; what would be is in {}", preview.display());
+        return Ok(());
+    }
+    match &options.expect {
+        Some(digest) if *digest != prepared.proposal.digest => {
+            return Err(format!(
+                "the server serves something new since the review; nothing was signed (the \
+                 digest is {}, not {digest})",
+                prepared.proposal.digest
+            ));
+        }
+        Some(_) => {}
+        None if options.yes => {}
+        None => typed(&prepared.proposal.version)?,
+    }
+    let offered = prepared.sign(dir, &keys, now)?;
     let proposal = &offered.proposal;
     println!(
         "system-release: signed targets version {}: the {} channel of {} offers Dukovo {}, with {} \
@@ -747,6 +778,36 @@ fn offer(options: &Options) -> Result<(), String> {
         println!("system-release: the Rekor entry of the signature is in {}", record.display());
     }
     Ok(())
+}
+
+/// What `offer --preview` writes: what would be signed, with the digest
+/// `offer --expect` holds it to, and the serial number of the YubiKey
+/// that would sign it.
+fn preview_json(proposal: &updates::Proposal, yubikey: Option<u64>) -> Result<String, String> {
+    let advisories = proposal.advised.as_ref().map(|advised| {
+        serde_json::json!({
+            "count": advised.count,
+            "added": advised.added,
+            "changed": advised.changed,
+            "removed": advised.removed,
+        })
+    });
+    let preview = serde_json::json!({
+        "format": 1,
+        "version": proposal.version,
+        "list_sha256": proposal.name,
+        "commit": proposal.commit,
+        "files": proposal.files,
+        "bytes": proposal.bytes,
+        "channel": proposal.channel,
+        "replaces": proposal.replaces,
+        "targets_version": proposal.targets_version,
+        "expires": proposal.expires,
+        "advisories": advisories,
+        "yubikey": yubikey,
+        "digest": proposal.digest,
+    });
+    serde_json::to_string_pretty(&preview).map_err(|err| format!("the preview: {err}"))
 }
 
 /// What `offer` is about to sign, in lines for the person who signs it.
@@ -1822,6 +1883,7 @@ mod tests {
             targets_version: 4,
             expires: "2027-05-27T00:00:00Z".into(),
             advised: None,
+            digest: "cd".repeat(32),
         };
         let shown = proposal_lines(&proposal);
         assert!(shown.contains("Dukovo 1.0.0-alpha.1, release list SHA-256 abab"), "{shown}");
@@ -1838,6 +1900,18 @@ mod tests {
         let shown = proposal_lines(&proposal);
         assert!(shown.contains("beta channel, in place of 0.18.0"), "{shown}");
         assert!(shown.contains("2 security advisories, new: DKSA-2026-0002"), "{shown}");
+        // `offer --preview` writes the same, with what `--expect` takes.
+        let preview: serde_json::Value =
+            serde_json::from_str(&preview_json(&proposal, Some(38_775_539)).unwrap()).unwrap();
+        assert_eq!(preview["format"], 1);
+        assert_eq!(preview["digest"], "cd".repeat(32));
+        assert_eq!(preview["list_sha256"], "ab".repeat(32));
+        assert_eq!(
+            (preview["replaces"].as_str(), preview["yubikey"].as_u64()),
+            (Some("0.18.0"), Some(38_775_539))
+        );
+        assert_eq!(preview["advisories"]["added"][0], "DKSA-2026-0002");
+        assert_eq!(preview["expires"], "2027-05-27T00:00:00Z");
     }
 
     #[test]

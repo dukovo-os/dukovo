@@ -299,7 +299,7 @@ fn side_needs(area: &'static str, what: &str, served: &Value, now: i64) -> Vec<N
 const SHOWN_BUNDLES: usize = 5;
 
 /// `n` of `thing`, as `1 bundle` or `2 bundles`.
-fn count(n: usize, thing: &str) -> String {
+pub(crate) fn count(n: usize, thing: &str) -> String {
     if n == 1 { format!("1 {thing}") } else { format!("{n} {thing}s") }
 }
 

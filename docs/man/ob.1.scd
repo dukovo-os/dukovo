@@ -1730,6 +1730,33 @@ _target/userspace/_).
 	file from the registry; *UPDATE_ACTIONS=1 ./ob test unit* rewrites
 	it.
 
+	*canary* _name_ [*--config* _dir_] [*--store* _dir_] is *ob*'s own too: it
+	makes the lab machine _name_ a canary of the beta channel (ADR 0784), in
+	20 to 40 minutes, in a terminal on the lab PC, which needs KVM, QEMU
+	with OVMF, *gh* and *dukovo-lab*. The machine's file must have a
+	*driver* that boots it from the lab network ("amt", "plug" or "redfish")
+	and its network card's *mac*, and _name_ must be a canary's name, 1 to
+	32 of _a-z_, _0-9_ and _-_, not starting or ending with _-_ (it is the
+	machine's host name too). It reads the release that the update server
+	serves on beta, takes its install stick from _out/release-images/VERSION_
+	or downloads it from the release's page on GitHub into
+	_out/lab-canary/VERSION_, and checks it as *release publish* does. It
+	installs it in QEMU from the stick's serial console entry, onto a blank
+	8 GiB disk, with the lab account as the administrator and the hash of
+	the lab's password, never the password, in the answers (*install-answers*(5)),
+	boots that disk alone, signs in on the serial console, and runs
+	*sysupdate channel beta* and *sysupdate canary enrol* _name_. It then
+	puts *role = "canary"* in the machine's file and removes its *pool*
+	and *spare*, sets up the lab network as plain *ob lab* does, with
+	a route out for canaries that takes *sudo* once, and has *dukovo-lab
+	run --canary* write the disk to the machine and wait until it has
+	reported to the update server as the canary. Everything it says goes
+	to the standard error but the last line, on the standard output,
+	which is the one to run for the update server's list: *./ob release
+	canary add* _name_ _key_. Making a canary again enrolls it with a new
+	key, so *./ob release canary remove* _name_ comes first. The serial
+	logs of the two QEMU runs are in _out/lab-canary/NAME_.
+
 	For *run* and *ui*, also build the ports and pack the catalog's
 	bundles, for the service bundles' tests, and name their folders to
 	the tests' host steps: *DUKOVO_LAB_BUNDLES*, _out/bundles_, and
@@ -2174,10 +2201,26 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] | *record* _version_ | *images* _version_ [*--serial* _n_] | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *status* [*--json*] | *start* _version_ | *rerun* _version_ | *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] [*--preview* | *--expect* _digest_] | *record* _version_ | *images* _version_ [*--serial* _n_] [*--expect* _sha256_] | *publish* _version_ [*--notes-from* *main*] | *notes* _version_ | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
+
+	A release is made in Dukovo Ops' release card, which runs these
+	commands in order (ADR 0783), or by hand with them. *status* says
+	where the release of the version main builds is: the checkout, the
+	three gates on its commit, read with *gh*, this machine's build beside
+	CI's, what is signed and made in _out/_, the version updates.dukovo.org
+	serves on beta, and the release's tag and GitHub page. Its last line
+	is what moves the release on, and the command that does it; with
+	*--json*, it prints all of it as one line of JSON, the format Dukovo
+	Ops reads. It writes nothing but CI's lists of the commit, which it
+	downloads once the reproducible run has passed. *start* pulls main,
+	refuses unless it builds _version_, has its notes in
+	_releases/notes/VERSION.md_ and this machine can build it, starts each
+	gate that has not run on the commit, and waits until GitHub shows a
+	run of each. *rerun* runs the failed jobs of each gate that failed
+	again.
 
 	*build* builds the system as this commit makes it, as the slot of
 	an image holds it, and writes what two builds of the commit are
@@ -2226,6 +2269,14 @@ _target/userspace/_).
 	_https://rekor.sigstage.dev_. The repository is then sent with
 	*deploy*.
 
+	*--preview* does everything *sign* does but sign: it writes what
+	would be signed, the files the release's GitHub page will get, the
+	notes as the page will show them, and a digest of what the YubiKey
+	would sign, to _out/release-sign/plan.json_, and prints *Plan:*
+	_path_ last. *--expect* _digest_ signs that without the version typed,
+	from the build the preview made, and signs nothing when what the
+	update server serves has changed since, as the digest then differs.
+
 	*images* makes the project's install stick and ISO of _version_ once
 	it is signed and deployed (ADR 0779), as _releases/README.md_ walks
 	through. It refuses unless the checkout has nothing changed and
@@ -2241,7 +2292,23 @@ _target/userspace/_).
 	checks with _releases/keys/yubikey-SERIAL.pem_. It sends the
 	signature to the Rekor log as *sign* does; *record* sends the
 	release's and the images' entries the log has not answered. All of
-	it is left in _out/release-images/version_.
+	it is left in _out/release-images/version_. With *--expect* _sha256_,
+	the release built must be the one whose list has that SHA-256, the
+	one reviewed and signed, and the checksums are signed without the
+	version typed.
+
+	*publish* puts the release on GitHub: it checks the images as a
+	tester does, with *openssl* and *sha256sum*, sends a signature the
+	Rekor log has not answered yet, pushes the annotated tag v_version_
+	on the commit the release was signed from, and makes the GitHub
+	release, a pre-release for a version with a pre-release part, with
+	the notes and the four files, or completes the one there, uploading
+	only what differs. A tag is never moved. The notes are
+	_releases/notes/VERSION.md_ at the tag, with the download section in
+	place of its line *<!-- dukovo: download -->*; with *--notes-from
+	main*, main's file, for a fix that merged after the tag. It prints
+	the release's address last. *notes* prints the notes as *publish*
+	puts them.
 
 	*key yubikey* and *root* are the key ceremony (ADRs 0457 and 0538),
 	which _releases/README.md_ walks through. *key yubikey* adds

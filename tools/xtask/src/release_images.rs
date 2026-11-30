@@ -16,7 +16,10 @@
 //! stick and the ISO around that, writes their `SHA256SUMS`, shows them,
 //! asks for the version to be typed, and signs the checksums on a YubiKey
 //! with its PIN and a touch, and sends the signature to Sigstore's Rekor
-//! log. Everything is left in `out/release-images/VERSION`.
+//! log. Everything is left in `out/release-images/VERSION`. With `--expect
+//! LIST`, the release built must be the one whose list has that SHA-256,
+//! the one reviewed and signed, and the checksums are signed without the
+//! version typed (Dukovo Ops' Sign and publish, ADR 0783).
 //!
 //! When it stops at the server's release, the release is not deployed
 //! yet, or this checkout is not its commit; when it stops at the YubiKey,
@@ -35,21 +38,38 @@ use crate::{Context, Ctx, Result, VERSION, bail};
 /// The images a release is installed from, in the order they are made.
 const KINDS: [Kind; 2] = [Kind::Stick, Kind::Iso];
 
-/// What `images` is asked for: the version, and the YubiKey that signs.
+/// What `images` is asked for: the version, the YubiKey that signs, and
+/// with `--expect`, the release list's SHA-256 of the release reviewed
+/// and signed, which the images must carry.
 #[derive(Debug, PartialEq, Eq)]
 struct Request<'a> {
     version: &'a str,
     serial: Option<&'a str>,
+    expect: Option<&'a str>,
 }
 
 fn request<'a>(args: &[&'a str]) -> Result<Request<'a>> {
-    match args {
-        [version] if !version.starts_with('-') => Ok(Request { version, serial: None }),
-        [version, "--serial", serial] if !version.starts_with('-') => {
-            Ok(Request { version, serial: Some(serial) })
-        }
-        _ => bail!("usage: ./ob release images <version> [--serial <number>]"),
+    let usage =
+        "usage: ./ob release images <version> [--serial <number>] [--expect <list SHA-256>]";
+    let [version, rest @ ..] = args else { bail!("{usage}") };
+    if version.starts_with('-') {
+        bail!("{usage}");
     }
+    let mut request = Request { version, serial: None, expect: None };
+    let mut rest = rest.iter();
+    while let Some(option) = rest.next() {
+        match (*option, rest.next()) {
+            ("--serial", Some(serial)) => request.serial = Some(serial),
+            ("--expect", Some(list)) if crate::release_sign::is_digest(list) => {
+                request.expect = Some(list);
+            }
+            ("--expect", _) => {
+                bail!("--expect takes the release list's SHA-256, 64 hexadecimal digits")
+            }
+            _ => bail!("{usage}"),
+        }
+    }
+    Ok(request)
 }
 
 /// Where `images` leaves the images of each version.
@@ -106,7 +126,15 @@ pub fn images(ctx: &Ctx, args: &[&str]) -> Result<()> {
 /// The heart of [`images`], working in `work` and writing into `out`.
 fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
     let built = work.join("build");
-    release::build_release(ctx, &built)?;
+    let list = release::build_release(ctx, &built)?;
+    if let Some(signed) = request.expect
+        && list != signed
+    {
+        bail!(
+            "this commit builds the release whose list's SHA-256 is {list}, not {signed}, the one \
+             reviewed and signed: no image was made"
+        );
+    }
     // The build pinned the release root for every build of this run: the
     // live system trusts it, as the release does.
     let root = release::production_root(ctx)?;
@@ -149,6 +177,9 @@ fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
         .arg(out)
         .arg("--record")
         .arg(entry_paths(ctx, request.version).0)
+        // The release was reviewed whole before it was signed, and the
+        // images carry it as the server serves it.
+        .args(request.expect.map(|_| "--yes"))
         .args(&made);
     // The terminal, for the version to be typed and the YubiKey's PIN.
     process::run(ctx, &mut sums)
@@ -160,11 +191,22 @@ mod tests {
 
     #[test]
     fn the_images_are_asked_for_by_version_and_signed_on_a_yubikey_named_or_plugged_in() {
-        let plugged = Request { version: "1.0.0-alpha.1", serial: None };
+        let plugged = Request { version: "1.0.0-alpha.1", serial: None, expect: None };
         assert_eq!(request(&["1.0.0-alpha.1"]).unwrap(), plugged);
-        let named = Request { version: "1.0.0-alpha.1", serial: Some("38775519") };
+        let named = Request { version: "1.0.0-alpha.1", serial: Some("38775519"), expect: None };
         assert_eq!(request(&["1.0.0-alpha.1", "--serial", "38775519"]).unwrap(), named);
-        for wrong in [&[][..], &["--serial", "1"], &["1.0.0", "--serial"], &["1.0.0", "x"]] {
+        let list = "7c".repeat(32);
+        let expected =
+            Request { version: "1.0.0-alpha.1", serial: None, expect: Some(list.as_str()) };
+        assert_eq!(request(&["1.0.0-alpha.1", "--expect", &list]).unwrap(), expected);
+        for wrong in [
+            &[][..],
+            &["--serial", "1"],
+            &["1.0.0", "--serial"],
+            &["1.0.0", "x"],
+            &["1.0.0", "--expect", "7c"],
+            &["1.0.0", "--expect", &"7C".repeat(32)],
+        ] {
             assert!(request(wrong).is_err(), "{wrong:?}");
         }
     }

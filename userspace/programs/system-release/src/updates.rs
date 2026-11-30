@@ -535,6 +535,20 @@ pub struct Proposal {
     pub expires: String,
     /// What the advisories change, when they are signed too.
     pub advised: Option<Advised>,
+    /// The SHA-256 of what the signature covers, which another offer of
+    /// the same release on the same server gives again: see
+    /// [`signed_digest`].
+    pub digest: String,
+}
+
+/// An offer made in the repository and shown, not signed yet: what
+/// [`prepare`] gives and [`Prepared::sign`] signs.
+pub struct Prepared {
+    /// What will be signed, for the person who signs it.
+    pub proposal: Proposal,
+    current: Option<Current>,
+    targets: BTreeMap<String, Value>,
+    new_files: usize,
 }
 
 /// What [`offer`] signed.
@@ -571,6 +585,19 @@ pub fn offer(
     now: i64,
     confirm: impl FnOnce(&Proposal) -> Result<(), String>,
 ) -> Result<Offering, String> {
+    let prepared = prepare(dir, new, now)?;
+    confirm(&prepared.proposal)?;
+    prepared.sign(dir, keys, now)
+}
+
+/// The first half of [`offer`]: the release's files in the store of the
+/// repository at `dir`, its list and the channel's move among the targets
+/// to be signed, and what signing them will mean, with nothing signed.
+///
+/// # Errors
+///
+/// As [`offer`]'s, but for the signature.
+pub fn prepare(dir: &Path, new: &NewRelease, now: i64) -> Result<Prepared, String> {
     let release = Release::parse(new.list)?;
     if release.to_bytes() != new.list {
         return Err("the release list is not as system-release writes one: it was changed".into());
@@ -599,7 +626,8 @@ pub fn offer(
     targets.insert(channel_path(new.channel), signing::file_info(&bytes));
     let advised = new.advisories.map(|s| put_advisories(dir, &mut targets, s)).transpose()?;
     let targets_version = current.as_ref().map_or(0, |c| c.targets_version) + 1;
-    let mut proposal = Proposal {
+    let digest = signed_digest(&release.version, targets_version, &targets, &repo::roots_in(dir)?)?;
+    let proposal = Proposal {
         name: hex(ring::digest::digest(&ring::digest::SHA256, new.list).as_ref()),
         commit: release.commit.clone(),
         files: release.files.iter().filter(|e| e.file().is_some()).count(),
@@ -610,18 +638,64 @@ pub fn offer(
         expires: expires(now, "targets"),
         advised,
         version: release.version.clone(),
+        digest,
     };
-    confirm(&proposal)?;
-    let signed = sign(dir, keys, current.as_ref(), Some(&targets), None, now)?;
-    let metadata = read(&dir.join(format!("metadata/{targets_version}.targets.json")))?;
-    signed_as_shown(&metadata, keys, &targets)?;
-    if let Signed::All { .. } = signed {
-        repo::open(dir, &keys.roots()[0], Some(&release.version))?;
+    Ok(Prepared { proposal, current, targets, new_files })
+}
+
+impl Prepared {
+    /// Signs the targets [`prepare`] made in the repository at `dir`, as
+    /// the second half of [`offer`].
+    ///
+    /// # Errors
+    ///
+    /// If a signature fails, the targets do not check, or a write fails.
+    pub fn sign(self, dir: &Path, keys: &Keys, now: i64) -> Result<Offering, String> {
+        let Prepared { mut proposal, current, targets, new_files } = self;
+        let signed = sign(dir, keys, current.as_ref(), Some(&targets), None, now)?;
+        let version = proposal.targets_version;
+        let metadata = read(&dir.join(format!("metadata/{version}.targets.json")))?;
+        signed_as_shown(&metadata, keys, &targets)?;
+        if let Signed::All { .. } = signed {
+            repo::open(dir, &keys.roots()[0], Some(&proposal.version))?;
+        }
+        if let Some(advised) = proposal.advised.as_mut() {
+            advised.signed = true;
+        }
+        Ok(Offering { proposal, new_files, targets: metadata })
     }
-    if let Some(advised) = proposal.advised.as_mut() {
-        advised.signed = true;
-    }
-    Ok(Offering { proposal, new_files, targets: metadata })
+}
+
+/// The SHA-256 of what an offer of `version` signs: the targets, as
+/// `targets_version`, and the roots of the repository (`roots`, from the
+/// first), which a root added with the release is among. It leaves out
+/// the time the targets expire, which moves with the clock, so that an
+/// offer made again a minute later on the same server has the same
+/// digest, and one made after the server served anything new has another
+/// (`ob release sign --expect`, ADR 0783).
+///
+/// # Errors
+///
+/// If the targets cannot be written as JSON.
+pub fn signed_digest(
+    version: &str,
+    targets_version: u64,
+    targets: &BTreeMap<String, Value>,
+    roots: &[Vec<u8>],
+) -> Result<String, String> {
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| hex(ring::digest::digest(&ring::digest::SHA256, root).as_ref()))
+        .collect();
+    let signed = serde_json::json!({
+        "format": 1,
+        "version": version,
+        "targets_version": targets_version,
+        "targets": targets,
+        "roots": roots,
+    });
+    let bytes = serde_json::to_vec(&signed).map_err(|err| format!("the targets: {err}"))?;
+    Ok(hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()))
 }
 
 /// Signs the targets of the repository at `dir` again, as they are, as
@@ -1908,6 +1982,54 @@ pub(crate) mod tests {
         pub(crate) fn deploy(&self, work: &Path, secret: &[u8]) -> Result<Deployed, String> {
             publish(&self.dir.join("server"), work, secret, None, tuf::time::now())
         }
+    }
+
+    #[test]
+    fn an_offer_made_again_later_has_the_same_digest_and_one_after_the_server_moved_has_another() {
+        let dir = scratch("updates-digest");
+        let (helper, first, secret) = ceremony(&dir);
+        let server = dir.join("server");
+        let url = tuf::Url::parse(&format!("file://{}/", server.display())).unwrap();
+        let slot = dir.join("slot");
+        tree(&slot);
+        let list = Release::of_tree(&slot, about("0.18.0", "0.14.1")).unwrap().to_bytes();
+        let new = NewRelease { tree: &slot, list: &list, channel: "beta", advisories: None };
+        let now = tuf::time::now();
+        let prepared_in = |work: &str, now: i64| {
+            let work = dir.join(work);
+            repo::fetch(&url, &first, &work).unwrap();
+            (prepare(&work, &new, now).unwrap(), work)
+        };
+        // The review and the signing, a minute apart, as `ob release sign
+        // --preview` and `--expect` make them.
+        let (review, _) = prepared_in("review", now);
+        let (signing, work) = prepared_in("signing", now + 60);
+        assert_eq!(review.proposal.digest, signing.proposal.digest);
+        assert_ne!(review.proposal.expires, signing.proposal.expires);
+        assert_eq!(review.proposal.digest.len(), 64);
+        // Another channel is another offer.
+        let stable = NewRelease { channel: "stable", ..new };
+        let other_work = dir.join("stable");
+        repo::fetch(&url, &first, &other_work).unwrap();
+        let other = prepare(&other_work, &stable, now).unwrap();
+        assert_ne!(other.proposal.digest, review.proposal.digest);
+        // Once the server serves the release, what is offered next follows
+        // another targets version, whatever it holds.
+        let keys = yubikey_keys(&work, &helper, 1001);
+        signing.sign(&work, &keys, now).unwrap();
+        publish(&server, &work, &secret, None, now).unwrap();
+        std::fs::write(slot.join("commands/spark"), b"spark, newer").unwrap();
+        let next = Release::of_tree(&slot, about("0.18.1", "0.14.1")).unwrap().to_bytes();
+        let after = |work: &str| {
+            let work = dir.join(work);
+            repo::fetch(&url, &first, &work).unwrap();
+            let next = NewRelease { tree: &slot, list: &next, channel: "beta", advisories: None };
+            prepare(&work, &next, now).unwrap().proposal
+        };
+        let (one, two) = (after("after-1"), after("after-2"));
+        assert_eq!((one.targets_version, one.digest.as_str()), (2, two.digest.as_str()));
+        assert_ne!(one.digest, review.proposal.digest);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -36,7 +36,7 @@ const QEMU_EXIT_PANIC: i32 = 35;
 /// QEMU's exit status when the guest restarts under `-no-reboot`.
 const QEMU_EXIT_RESET: i32 = 0;
 /// QEMU's exit status when the guest powers the machine off.
-const QEMU_EXIT_POWER_OFF: i32 = 0;
+pub(crate) const QEMU_EXIT_POWER_OFF: i32 = 0;
 
 /// The SSDT `acpi-power` gives QEMU (`src/acpi/power.asl`), and the
 /// argument `run_case` replaces with the file it writes it to.
