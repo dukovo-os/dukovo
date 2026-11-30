@@ -165,6 +165,10 @@ Outside any table:
 	The box around what the screen reader reads (*desktop-reader*(8)).
 	A dark line is drawn outside it, so that it shows on any ground.
 
+*lens-border-color*
+	The line around the magnifier's lens (*desktop*(1), *MAGNIFIER*).
+	A dark line is drawn outside it too.
+
 The tables *[active]*, the frame of the window a person works in, and
 *[inactive]*, the frames of the others:
 

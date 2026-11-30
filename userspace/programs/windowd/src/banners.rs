@@ -323,6 +323,11 @@ impl Banners {
         true
     }
 
+    /// The corner of the screen the banners stack on.
+    pub fn screen_at(&self) -> Point<i32, Logical> {
+        self.screen.loc
+    }
+
     /// The screens changed: the banners stack on the one whose area
     /// and zoom are `on` now, and are drawn again for its pixels if
     /// its zoom is another.

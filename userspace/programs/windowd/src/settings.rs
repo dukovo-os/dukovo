@@ -29,6 +29,7 @@ use window_frame::theme::{Chosen, Scheme};
 use window_pointers::Colour;
 
 use crate::filter::Kind;
+use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 
 pub mod at_sign_in;
 pub mod screens;
@@ -231,6 +232,68 @@ impl Default for Colors {
     }
 }
 
+/// What the magnifier's view of the whole screen follows
+/// (`magnifier.follow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Follows {
+    /// The pointer.
+    pub pointer: bool,
+    /// What has the keyboard.
+    pub focus: bool,
+    /// The text cursor.
+    pub caret: bool,
+    /// What the screen reader reads.
+    pub reader: bool,
+}
+
+impl Follows {
+    /// Everything.
+    const ALL: Follows = Follows { pointer: true, focus: true, caret: true, reader: true };
+    /// Nothing.
+    const NONE: Follows = Follows { pointer: false, focus: false, caret: false, reader: false };
+}
+
+/// What the person has set of the magnifier (ADRs 0886 and 0894).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Magnifying {
+    /// Whether it is on.
+    pub on: bool,
+    /// By how much it enlarges, in percent.
+    pub percent: u32,
+    /// By how many percent a press of its keys changes that.
+    pub step: u32,
+    /// What the whole screen's view follows.
+    pub follow: Follows,
+    /// How that view follows the pointer.
+    pub pointer: magnify::Pointer,
+    /// Whether what is enlarged is smoothed.
+    pub smooth: bool,
+    /// Whether it is a lens around the pointer, and not the whole
+    /// screen.
+    pub lens: bool,
+    /// The lens's width and height, in points.
+    pub lens_size: (u32, u32),
+}
+
+impl Default for Magnifying {
+    fn default() -> Magnifying {
+        Magnifying {
+            on: false,
+            percent: 200,
+            step: 100,
+            follow: Follows::ALL,
+            pointer: magnify::Pointer::Edge,
+            smooth: true,
+            lens: false,
+            lens_size: (LENS_BUILT.0 as u32, LENS_BUILT.1 as u32),
+        }
+    }
+}
+
+/// The most a side of the lens may be set to, in points: a lens is
+/// never larger than its screen, whatever is set.
+const LENS_MOST: u32 = 16384;
+
 /// Whether `name` can be a theme's or a set of pointers': the name of
 /// a file, of small letters, digits and hyphens.
 fn names_a_theme(name: &str) -> bool {
@@ -268,6 +331,8 @@ pub struct Settings {
     pub reader_mark: bool,
     /// What is set of the color filter.
     pub colors: Colors,
+    /// What is set of the magnifier.
+    pub magnifier: Magnifying,
 }
 
 impl Default for Settings {
@@ -284,6 +349,7 @@ impl Default for Settings {
             pointer: PointerLooks::default(),
             reader_mark: true,
             colors: Colors::default(),
+            magnifier: Magnifying::default(),
         }
     }
 }
@@ -339,6 +405,67 @@ impl Reading<'_> {
             self.complain(key, format_args!("is {value}, not true or false"));
         }
         flag
+    }
+
+    /// `value`, which is to be one of `words`, with what each stands
+    /// for.
+    fn word<T: Copy>(&mut self, key: &str, value: &Value, words: &[(&str, T)]) -> Option<T> {
+        let word = value.as_str().and_then(|word| words.iter().find(|(its, _)| *its == word));
+        if word.is_none() {
+            let (last, others) =
+                words.split_last().map_or(("", &[][..]), |(last, others)| (last.0, others));
+            let others: Vec<String> =
+                others.iter().map(|(word, _)| format!("\"{word}\"")).collect();
+            self.complain(key, format_args!("is {value}, not {} or \"{last}\"", others.join(", ")));
+        }
+        word.map(|(_, stands_for)| *stands_for)
+    }
+
+    /// `value`, which is to be a list of what the magnifier follows.
+    fn follows(&mut self, key: &str, value: &Value) -> Option<Follows> {
+        let Some(list) = value.as_array() else {
+            self.complain(key, "is not a list");
+            return None;
+        };
+        let mut follows = Follows::NONE;
+        for entry in list {
+            match entry.as_str() {
+                Some("pointer") => follows.pointer = true,
+                Some("focus") => follows.focus = true,
+                Some("caret") => follows.caret = true,
+                Some("reader") => follows.reader = true,
+                _ => self.complain(
+                    key,
+                    format_args!(
+                        "has {entry}, not \"pointer\", \"focus\", \"caret\" or \"reader\""
+                    ),
+                ),
+            }
+        }
+        Some(follows)
+    }
+
+    /// `value`, which is to be the lens's width and height.
+    fn lens(&mut self, key: &str, value: &Value) -> Option<(u32, u32)> {
+        let side = |side: &Value, least: f64| {
+            let side = side.as_u64().and_then(|side| u32::try_from(side).ok());
+            side.filter(|side| (least as u32..=LENS_MOST).contains(side))
+        };
+        let size = match value.as_array().map(Vec::as_slice) {
+            Some([width, height]) => side(width, LENS_LEAST.0).zip(side(height, LENS_LEAST.1)),
+            _ => None,
+        };
+        if size.is_none() {
+            let (wide, high) = (LENS_LEAST.0 as u32, LENS_LEAST.1 as u32);
+            self.complain(
+                key,
+                format_args!(
+                    "is {value}, not a width and a height in whole numbers, {wide} by {high} at \
+                     the least"
+                ),
+            );
+        }
+        size
     }
 
     /// `value`, which is to be a list of applications' names.
@@ -464,6 +591,42 @@ impl Settings {
                     "colors.on" => {
                         let on = reading.flag(&key, value);
                         self.colors.on = on.unwrap_or(self.colors.on);
+                    }
+                    "magnifier.on" => {
+                        let on = reading.flag(&key, value);
+                        self.magnifier.on = on.unwrap_or(self.magnifier.on);
+                    }
+                    "magnifier.percent" => {
+                        let percent = reading.whole(&key, value, &(PERCENT_LEAST..=PERCENT_MOST));
+                        self.magnifier.percent = percent.unwrap_or(self.magnifier.percent);
+                    }
+                    "magnifier.step" => match value.as_u64() {
+                        Some(step @ (25 | 50 | 100)) => self.magnifier.step = step as u32,
+                        _ => reading.complain(&key, format_args!("is {value}, not 25, 50 or 100")),
+                    },
+                    "magnifier.follow" => {
+                        let follows = reading.follows(&key, value);
+                        self.magnifier.follow = follows.unwrap_or(self.magnifier.follow);
+                    }
+                    "magnifier.pointer" => {
+                        let words = [
+                            ("edge", magnify::Pointer::Edge),
+                            ("centered", magnify::Pointer::Centered),
+                        ];
+                        let how = reading.word(&key, value, &words);
+                        self.magnifier.pointer = how.unwrap_or(self.magnifier.pointer);
+                    }
+                    "magnifier.smooth" => {
+                        let smooth = reading.flag(&key, value);
+                        self.magnifier.smooth = smooth.unwrap_or(self.magnifier.smooth);
+                    }
+                    "magnifier.shape" => {
+                        let lens = reading.word(&key, value, &[("screen", false), ("lens", true)]);
+                        self.magnifier.lens = lens.unwrap_or(self.magnifier.lens);
+                    }
+                    "magnifier.lens" => {
+                        let size = reading.lens(&key, value);
+                        self.magnifier.lens_size = size.unwrap_or(self.magnifier.lens_size);
                     }
                     "notifications.position" => match value.as_str().and_then(Corner::named) {
                         Some(corner) => self.notifications.position = corner,
@@ -859,6 +1022,60 @@ mod tests {
                  \"red-green-weak-red\" or \"blue-yellow\"",
                 "personal: `colors.on` is \"yes\", not true or false",
                 "personal: `colors.strength` is 101, not a whole number from 0 to 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_magnifier_is_off_and_at_twice_the_size_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        let built = Magnifying {
+            on: false,
+            percent: 200,
+            step: 100,
+            follow: Follows::ALL,
+            pointer: magnify::Pointer::Edge,
+            smooth: true,
+            lens: false,
+            lens_size: (480, 300),
+        };
+        assert_eq!(settings.magnifier, built);
+        let system = r#"{ "magnifier": { "on": true, "percent": 350, "step": 50,
+            "follow": ["pointer", "caret"], "pointer": "centered", "smooth": false } }"#;
+        let personal = r#"{ "magnifier": { "shape": "lens", "lens": [640, 200] } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        let set = Magnifying {
+            on: true,
+            percent: 350,
+            step: 50,
+            follow: Follows { pointer: true, caret: true, ..Follows::NONE },
+            pointer: magnify::Pointer::Centered,
+            smooth: false,
+            lens: true,
+            lens_size: (640, 200),
+        };
+        assert_eq!(settings.magnifier, set);
+        let personal = r#"{ "magnifier": { "percent": 99, "step": 30, "follow": ["mouse"],
+            "pointer": "middle", "shape": "round", "lens": [100, 100], "on": 1 } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        // What is wrong keeps what the file before had; a list with a
+        // wrong word in it is the rest of the list.
+        let kept = Magnifying { lens: false, lens_size: (480, 300), follow: Follows::NONE, ..set };
+        assert_eq!(settings.magnifier, kept);
+        assert_eq!(
+            wrong,
+            [
+                "personal: `magnifier.follow` has \"mouse\", not \"pointer\", \"focus\", \
+                 \"caret\" or \"reader\"",
+                "personal: `magnifier.lens` is [100,100], not a width and a height in whole \
+                 numbers, 160 by 100 at the least",
+                "personal: `magnifier.on` is 1, not true or false",
+                "personal: `magnifier.percent` is 99, not a whole number from 100 to 1600",
+                "personal: `magnifier.pointer` is \"middle\", not \"edge\" or \"centered\"",
+                "personal: `magnifier.shape` is \"round\", not \"screen\" or \"lens\"",
+                "personal: `magnifier.step` is 30, not 25, 50 or 100",
             ]
         );
     }

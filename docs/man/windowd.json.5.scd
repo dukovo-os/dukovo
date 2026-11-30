@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of nine groups, and in the person's own file a
+Each is one JSON object of ten groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -68,11 +68,21 @@ command (*AT SIGN-IN*):
     "filter": "none",
     "strength": 100,
     "on": true
+  },
+  "magnifier": {
+    "on": false,
+    "percent": 200,
+    "step": 100,
+    "shape": "screen",
+    "lens": [480, 300],
+    "follow": ["pointer", "focus", "caret", "reader"],
+    "pointer": "edge",
+    "smooth": true
   }
 }
 ```
 
-The example names every key of the last seven groups with the value
+The example names every key of the last eight groups with the value
 it has as built, but for the one application in *full*. As built no
 screen has an entry and there is no layout.
 
@@ -318,6 +328,56 @@ pointer too, for a person who sees them better so (*desktop*(1),
 	built. *Super+Ctrl+C* turns the filter on and off, and the desktop
 	writes this key into the person's own file when it does, leaving
 	every other as it was.
+
+# MAGNIFIER
+
+The magnifier shows a part of a screen larger, for a person who reads
+it better so (*desktop*(1), *MAGNIFIER*, ADRs 0886 and 0894):
+
+*magnifier.on*
+	Whether the magnifier is on: *true* or *false*. *false* as built.
+	*Super+Plus* turns it on and *Super+Esc* off, and the desktop
+	writes this key into the person's own file when they do, leaving
+	every other as it was.
+
+*magnifier.percent*
+	How large it shows the screen, in percent: a whole number from 100
+	to 1600. At 100 the screen shows as it is. 200 as built. The keys
+	that step it write this key too.
+
+*magnifier.step*
+	By how many percent *Super+Plus*, *Super+Minus* and Super with the
+	wheel change it: 25, 50 or 100. 100 as built.
+
+*magnifier.shape*
+	*"screen"*, and the screen the pointer is on shows a part of itself
+	over all of it; or *"lens"*, and a box around the pointer shows
+	what is under it larger while the rest of the screen stays as it
+	is. *"screen"* as built. *Super+Ctrl+M* changes it while the
+	magnifier is on, and the desktop writes this key when it does.
+
+*magnifier.lens*
+	The lens's width and height in points, as a list of two whole
+	numbers, 160 by 100 at the least. A screen smaller than that shows
+	a lens of its own size. *[480, 300]* as built.
+
+*magnifier.follow*
+	What the whole screen's view goes to, as a list of any of
+	*"pointer"*, *"focus"* (the thing with the keyboard), *"caret"*
+	(the text cursor) and *"reader"* (what the screen reader is on).
+	All four as built. The lens follows the pointer whatever this
+	says.
+
+*magnifier.pointer*
+	How the whole screen's view follows the pointer: *"edge"*, and it
+	moves when the pointer comes within an eighth of it of its edge; or
+	*"centered"*, and the pointer stays in its middle. *"edge"* as
+	built.
+
+*magnifier.smooth*
+	Whether what is enlarged is smoothed: *true* or *false*. With
+	*false*, a magnification that is a whole number of the screen's
+	pixels shows each pixel as a square. *true* as built.
 
 # AT SIGN-IN
 

@@ -28,16 +28,20 @@ use input::abi::{KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTALT};
 use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
 use reading::{Pressed, ReaderKey};
+use serde_json::Value;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::desktop::Window;
 use smithay::input::keyboard::{FilterResult, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
+use window_protocols::accessibility::Spot;
 
+use crate::access::Accessible;
 use crate::banners::Banners;
 use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
@@ -46,6 +50,7 @@ use crate::filter::{self, Filter};
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
 use crate::look::Dress;
+use crate::magnify::{self, PERCENT_LEAST};
 use crate::manager::Manager;
 use crate::notices::Notice;
 use crate::picture::On;
@@ -53,9 +58,9 @@ use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
 use crate::scene::{Mark, MarkParts, Scene};
-use crate::screens::{Failed, Pointing, Screens, Told};
+use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::settings::screens::ScreensSet;
-use crate::settings::{Choice, Colors, Settings};
+use crate::settings::{Choice, Colors, Magnifying, Settings};
 use crate::shell::Shell;
 use crate::windows::Under;
 
@@ -83,6 +88,23 @@ enum Kept {
     /// The secure key, where the kernel did not keep it: it asks
     /// nothing.
     Secure,
+}
+
+/// A thing the magnifier's view is brought to: a rectangle of a
+/// window, or of the desktop for no window.
+type Thing = (Option<Window>, Rectangle<i32, Logical>);
+
+/// Where the things were that the magnifier's view follows beside the
+/// pointer, when the desktop last settled: a thing is looked at when
+/// it is somewhere else than it was.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Looked {
+    /// What has the keyboard.
+    focus: Option<Thing>,
+    /// The text cursor.
+    caret: Option<Thing>,
+    /// What the screen reader reads.
+    reader: Option<Thing>,
 }
 
 /// A time of the monotonic clock as the protocols carry it: in
@@ -151,6 +173,10 @@ where
     /// What the person has set of the color filter, and turned on or
     /// off since.
     colors: Colors,
+    /// What the person has set of the magnifier, and changed with its
+    /// keys since.
+    magnifying: Magnifying,
+    looked: Looked,
     /// What a key of the desktop's changed of the settings, until
     /// `main` keeps it in the person's file.
     chose: Vec<Choice>,
@@ -227,6 +253,8 @@ where
             marks: true,
             mark: MarkParts::default(),
             colors: Colors::default(),
+            magnifying: Magnifying::default(),
+            looked: Looked::default(),
             chose: Vec::new(),
         };
         desktop.centre();
@@ -256,6 +284,10 @@ where
         if self.colors != settings.colors {
             self.colors = settings.colors;
             self.color();
+        }
+        if self.magnifying != settings.magnifier {
+            self.magnifying = settings.magnifier;
+            self.magnify();
         }
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
@@ -413,7 +445,130 @@ where
         self.color();
         let said = if self.colors.on { self.colors.filter.said() } else { "Color filter off" };
         self.shell.reader.did(said);
-        self.chose.push(Choice { group: "colors", key: "on", value: self.colors.on.into() });
+        self.keep("colors", "on", self.colors.on);
+    }
+
+    /// Notes that a key of the desktop's made the setting `key` of
+    /// `group` be `value`, for the person's file.
+    fn keep(&mut self, group: &'static str, key: &'static str, value: impl Into<Value>) {
+        self.chose.push(Choice { group, key, value: value.into() });
+    }
+
+    /// Has the screens magnify as the magnifier is set now, and the
+    /// programs say where their focus and text cursor are while the
+    /// whole screen's view follows those.
+    fn magnify(&mut self) {
+        let set = self.magnifying;
+        // At 100 percent the screen shows as it is.
+        let shows = set.on && set.percent > PERCENT_LEAST;
+        let magnifier = shows.then(|| Magnifier {
+            percent: set.percent,
+            lens: set.lens.then(|| (f64::from(set.lens_size.0), f64::from(set.lens_size.1))),
+            pointer: set.follow.pointer.then_some(set.pointer),
+            smooth: set.smooth,
+        });
+        self.screens.magnify(magnifier, self.shell.pointer_at());
+        let spots = shows && !set.lens && (set.follow.focus || set.follow.caret);
+        let Shell { reader, windows, .. } = &mut self.shell;
+        reader.want_spots(windows, spots);
+    }
+
+    /// Turns the magnifier on, or has it enlarge by a step more if it
+    /// is on, or less for `out`; one that is off stays off for `out`.
+    fn enlarge(&mut self, out: bool) {
+        let set = &mut self.magnifying;
+        if set.on {
+            set.percent = magnify::stepped(set.percent, set.step, !out);
+        } else if out {
+            return;
+        } else {
+            set.on = true;
+            if set.percent <= PERCENT_LEAST {
+                set.percent = magnify::stepped(PERCENT_LEAST, set.step, true);
+            }
+            self.keep("magnifier", "on", true);
+        }
+        let percent = self.magnifying.percent;
+        self.magnify();
+        self.shell.reader.did(&format!("Magnifier {percent} percent"));
+        self.keep("magnifier", "percent", percent);
+    }
+
+    /// Turns the magnifier off, if it is on.
+    fn magnifier_off(&mut self) {
+        if !self.magnifying.on {
+            return;
+        }
+        self.magnifying.on = false;
+        self.magnify();
+        self.shell.reader.did("Magnifier off");
+        self.keep("magnifier", "on", false);
+    }
+
+    /// Makes the magnifier a lens, or the whole screen if it is a
+    /// lens, while it is on.
+    fn turn_lens(&mut self) {
+        if !self.magnifying.on {
+            return;
+        }
+        let lens = !self.magnifying.lens;
+        self.magnifying.lens = lens;
+        self.magnify();
+        self.shell.reader.did(if lens { "Magnifier lens" } else { "Magnifier whole screen" });
+        self.keep("magnifier", "shape", if lens { "lens" } else { "screen" });
+    }
+
+    /// Does what a key of the desktop's aids asked at `now_ns`.
+    fn aid(&mut self, now_ns: u64, aid: Aid) {
+        match aid {
+            Aid::Colors => self.turn_colors(now_ns),
+            Aid::Magnify { out } => self.enlarge(out),
+            Aid::MagnifyOff => self.magnifier_off(),
+            Aid::Lens => self.turn_lens(),
+        }
+    }
+
+    /// Brings into the magnifier's view what the person works with by
+    /// the keys, where it is somewhere else than when the desktop last
+    /// settled: the thing with the keyboard, of windowd's `own` or as
+    /// the window's program says, the text cursor, and what the screen
+    /// reader reads, each if the person has the view follow it.
+    fn show_spots(&mut self, own: &Own) {
+        let active = self.shell.active().cloned();
+        let said = |spot: Spot| -> Option<Thing> {
+            let window = active.as_ref()?;
+            let area = Accessible::of(window).spot(spot)?;
+            Some((Some(window.clone()), area))
+        };
+        let now = Looked {
+            focus: own.focused_at().map(|area| (None, area)).or_else(|| said(Spot::Focus)),
+            caret: said(Spot::Caret).filter(|_| !own.has_keys()),
+            reader: self.shell.reader.mark(&self.shell.windows).map(|area| (None, area)),
+        };
+        let before = core::mem::replace(&mut self.looked, now.clone());
+        let follow = self.magnifying.follow;
+        let things = [
+            (follow.focus, now.focus, before.focus),
+            (follow.caret, now.caret, before.caret),
+            (follow.reader, now.reader, before.reader),
+        ];
+        for (follows, now, before) in things {
+            let Some((window, area)) = now.filter(|now| follows && Some(now) != before.as_ref())
+            else {
+                continue;
+            };
+            let at = match window {
+                None => Some(area.loc),
+                Some(window) => {
+                    let framed = self.shell.windows.framed(&window);
+                    let shows = framed.filter(|framed| !framed.minimized());
+                    shows.map(|framed| framed.geometry_at() + area.loc)
+                }
+            };
+            if let Some(at) = at {
+                self.screens.look_at(Rectangle::new(at, area.size));
+            }
+        }
     }
 
     /// What the keys of the desktop's changed of the settings since
@@ -510,11 +665,18 @@ where
             }
         }
         self.manager.check(&mut self.shell);
-        if self.shell.reader.listens() {
-            // The screen reader hears what the desktop is like now.
+        let (listens, views) = (self.shell.reader.listens(), self.screens.views());
+        if listens || views {
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);
-            reader::settle(&mut self.shell, self.screens.front(), &own);
-        } else {
+            if listens {
+                // The screen reader hears what the desktop is like now.
+                reader::settle(&mut self.shell, self.screens.front(), &own);
+            }
+            if views {
+                self.show_spots(&own);
+            }
+        }
+        if !listens {
             self.reader_key = ReaderKey::default();
         }
         let changed = core::mem::take(&mut self.shell.changed);
@@ -587,6 +749,14 @@ where
         let under = if programs { &nothing } else { &self.under };
         let (hot, pressed) = self.manager.buttons(under);
         let active = self.shell.active().cloned();
+        // On a screen the magnifier shows larger, what is windowd's
+        // own is drawn for the pixels that show.
+        if self.shell.windows.draw_for(self.screens.enlarged()) {
+            // The banners stay on their screen, which may be that one.
+            let dress = self.shell.windows.dress().clone();
+            let screen = self.shell.windows.on_at(self.banners.screen_at().to_f64());
+            self.banners.on(&dress, screen);
+        }
         let mut changed = self.shell.windows.redraw(active.as_ref(), hot, pressed);
         let own = if programs { None } else { self.manager.picture(&self.under) };
         if own != self.own {
@@ -793,7 +963,7 @@ where
         match what {
             Some(Kept::Chord(chord)) => self.asked = self.asked.or(Some(chord)),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
-            Some(Kept::Aid(Aid::Colors)) => self.turn_colors(time_ns),
+            Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Secure) | None => {}
@@ -963,6 +1133,15 @@ where
     /// from the person, `horizontal` to the right.
     pub fn wheel(&mut self, time_ns: u64, vertical: i32, horizontal: i32) {
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
+        let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+        if held.is_some_and(|held| held.logo) && vertical != 0 {
+            // With Super held the wheel is the magnifier's: turned
+            // away from the person it enlarges more. Super was not
+            // pressed alone, then.
+            self.super_alone = false;
+            self.enlarge(vertical < 0);
+            return self.settle();
+        }
         let mut frame = AxisFrame::new(ms(time_ns)).source(AxisSource::Wheel);
         // The protocol's vertical axis grows towards the person.
         for (axis, turned) in [(Axis::Vertical, -vertical), (Axis::Horizontal, horizontal)] {

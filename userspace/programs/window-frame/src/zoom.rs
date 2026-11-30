@@ -44,6 +44,14 @@ impl Zoom {
         fits.then_some(Zoom(quarters as u32))
     }
 
+    /// The zoom nearest to `number`: what is shown `number` pixels to
+    /// a point, which need be no zoom of a screen's, is drawn for it.
+    pub fn nearest(number: f64) -> Zoom {
+        let quarters = (number * f64::from(Zoom::QUARTERS)).round();
+        // What is no number is the least.
+        Zoom(quarters.max(f64::from(Zoom::QUARTERS)).min(f64::from(Zoom::MOST)) as u32)
+    }
+
     /// The zoom, as a number.
     pub fn number(self) -> f64 {
         f64::from(self.0) / f64::from(Zoom::QUARTERS)
@@ -106,6 +114,18 @@ mod tests {
             assert_eq!(Zoom::of(wrong), None, "{wrong}");
         }
         assert!(zoom(1.25) < zoom(1.5));
+    }
+
+    #[test]
+    fn the_nearest_zoom_to_any_number_is_a_zoom() {
+        let nearest = [(2.0, 2.0), (1.6, 1.5), (1.63, 1.75), (3.9, 4.0), (16.0, 4.0), (0.3, 1.0)];
+        for (number, is) in nearest {
+            assert_eq!(Zoom::nearest(number), zoom(is), "{number}");
+        }
+        for none in [f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(Zoom::nearest(none), Zoom::ONE);
+        }
+        assert_eq!(Zoom::nearest(f64::INFINITY), zoom(4.0));
     }
 
     #[test]

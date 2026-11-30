@@ -27,13 +27,18 @@
 //! shows the list.
 //!
 //! The desktop's aids have keys too, which work whatever else shows:
-//! Super+Ctrl+C turns the chosen color filter on and off.
+//! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
+//! turns the magnifier on and enlarges more, Super+Minus less, and
+//! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
+//! screen. Plus and Minus are the keys that type them unshifted in the
+//! layout *us*, and those of the number pad.
 
 use input::abi::{
-    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10,
-    KEY_F11, KEY_F12, KEY_KPDOT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
-    KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
-    KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB, KEY_UP,
+    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
+    KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_LEFT, KEY_LEFTALT,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_NUMLOCK, KEY_RIGHT,
+    KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
+    KEY_UP,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -101,14 +106,31 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
 pub enum Aid {
     /// The chosen color filter is to go on, or off if it is on.
     Colors,
+    /// The magnifier is to go on, or to enlarge more; or less for
+    /// `out`.
+    Magnify {
+        /// Whether less.
+        out: bool,
+    },
+    /// The magnifier is to go off.
+    MagnifyOff,
+    /// The magnifier is to be a lens, or the whole screen if it is a
+    /// lens.
+    Lens,
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
 /// aids while the modifiers are `held`, if anything.
 pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
     let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
+    // Plus is typed with Shift in many layouts.
+    let super_only = held.logo && !held.ctrl && !held.alt;
     match code {
         KEY_C if super_ctrl => Some(Aid::Colors),
+        KEY_M if super_ctrl => Some(Aid::Lens),
+        KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
+        KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
+        KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
         _ => None,
     }
 }
@@ -307,6 +329,24 @@ mod tests {
         assert_eq!(aid(&held(true, true, false), KEY_D), None);
         // It is none of the window manager's.
         assert_eq!(ask(&held(true, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_M), Some(Aid::Lens));
+    }
+
+    #[test]
+    fn the_magnifier_s_keys_are_super_with_plus_minus_and_esc() {
+        let held = |logo, shift, ctrl| ModifiersState { logo, shift, ctrl, ..Default::default() };
+        let more = Some(Aid::Magnify { out: false });
+        let less = Some(Aid::Magnify { out: true });
+        assert_eq!(aid(&held(true, false, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), more);
+        assert_eq!(aid(&held(true, false, false), KEY_KPPLUS), more);
+        assert_eq!(aid(&held(true, false, false), KEY_MINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_KPMINUS), less);
+        assert_eq!(aid(&held(true, false, false), KEY_ESC), Some(Aid::MagnifyOff));
+        for code in [KEY_EQUAL, KEY_MINUS, KEY_ESC] {
+            assert_eq!(aid(&held(false, false, false), code), None);
+            assert_eq!(aid(&held(true, false, true), code), None);
+        }
     }
 
     #[test]

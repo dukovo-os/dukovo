@@ -292,6 +292,39 @@ filter chosen the key changes nothing, and a notice says so.
 
 The consoles are not filtered.
 
+# MAGNIFIER
+
+The magnifier shows a part of the screen larger, from a little more
+than its size to sixteen times (ADRs 0886 and 0894). *Super+Plus*
+turns it on, and then makes it larger a step at a time; *Super+Minus*
+makes it smaller; Super held while the wheel turns does both; and
+*Super+Esc* turns it off. How large it was is kept for the next time
+and the next start. With the screen reader on, what a key did is said.
+
+As the whole screen, it enlarges the screen the pointer is on about
+the pointer, and that screen shows a part of itself. The part moves
+when the pointer nears its edge, and goes to the thing the keyboard is
+on, to the text cursor and to what the screen reader reads when one of
+those moves; it then stays there until the pointer moves. The windows
+are where they were and as large: only what shows of them changes. The
+desktop's own frames, menus and notifications are drawn anew for the
+size they show at, up to four times; what a program drew is enlarged.
+
+*Super+Ctrl+M* makes the magnifier a lens, and the whole screen again.
+The lens is a box around the pointer that shows what is under it
+larger, while the rest of the screen stays as it is. It enlarges about
+the pointer's tip: the thing under the tip in the lens is the thing a
+press reaches. The lens follows the pointer alone.
+
+The step, the lens's size, what the whole screen's part follows and
+whether the enlarged picture is smoothed are the person's to set
+(*windowd.json*(5), *MAGNIFIER*). A terminal says where its text cursor
+is; a program that says neither where the keyboard nor where the
+cursor is in its window (*dukovo-accessibility*(7)) is followed by the
+pointer.
+
+The consoles are not magnified.
+
 # PASSWORDS AND QUESTIONS
 
 No password is typed into a window, and no question about an app's
@@ -458,6 +491,18 @@ These keys are the desktop's own and reach no program:
 *Super+Ctrl+C*
 	Turns the chosen color filter on, or off if it is on (*COLOR
 	FILTERS*).
+
+*Super+Plus*, *Super+Minus*
+	Turns the magnifier on, or makes it larger if it is on; makes it
+	smaller (*MAGNIFIER*). The plus and the minus of the number pad do
+	the same, and so does Super held while the wheel turns.
+
+*Super+Esc*
+	Turns the magnifier off.
+
+*Super+Ctrl+M*
+	Makes the magnifier a lens around the pointer, or the whole screen
+	again, while it is on.
 
 *Ctrl+Alt+F1* to *Ctrl+Alt+F12*
 	Shows the console of that number, as Alt and the key do at a console

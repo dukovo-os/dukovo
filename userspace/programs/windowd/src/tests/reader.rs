@@ -18,8 +18,9 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_INSERT, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_LEFT,
+    KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_SPACE, KEY_T,
+    KEY_TAB, KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -531,6 +532,35 @@ fn what_the_color_filter_s_key_did_is_said() {
     world.desktop.set(&settings(r#"{"colors": {"filter": "red-green", "on": false}}"#)).unwrap();
     assert_eq!(turn_colors(&mut world), ["Colors for weak green"]);
     assert_eq!(turn_colors(&mut world), ["Color filter off"]);
+}
+
+#[test]
+fn what_the_magnifier_s_keys_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut super_with = |world: &mut World, ctrl: bool, code: u16| {
+        world.key(KEY_LEFTMETA, true);
+        if ctrl {
+            world.chord(KEY_LEFTCTRL, code);
+        } else {
+            world.tap(code);
+        }
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // Off, the keys that make it smaller or a lens say nothing.
+    assert_eq!(super_with(&mut world, false, KEY_MINUS), Vec::<String>::new());
+    assert_eq!(super_with(&mut world, true, KEY_M), Vec::<String>::new());
+    assert_eq!(super_with(&mut world, false, KEY_EQUAL), ["Magnifier 200 percent"]);
+    assert_eq!(super_with(&mut world, false, KEY_EQUAL), ["Magnifier 300 percent"]);
+    assert_eq!(super_with(&mut world, true, KEY_M), ["Magnifier lens"]);
+    assert_eq!(super_with(&mut world, false, KEY_MINUS), ["Magnifier 200 percent"]);
+    assert_eq!(super_with(&mut world, true, KEY_M), ["Magnifier whole screen"]);
+    assert_eq!(super_with(&mut world, false, KEY_ESC), ["Magnifier off"]);
+    assert_eq!(super_with(&mut world, false, KEY_ESC), Vec::<String>::new());
 }
 
 #[test]

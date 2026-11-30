@@ -684,6 +684,9 @@ pub struct Windows {
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
     desks: Desks,
+    /// The screen that shows larger than it is, by its name, and the
+    /// zoom that what is windowd's own is drawn for on it meanwhile.
+    enlarged: Option<(String, Zoom)>,
 }
 
 impl Windows {
@@ -885,9 +888,33 @@ impl Windows {
         self.space.outputs().filter_map(named).collect()
     }
 
-    /// Each screen's name and its zoom.
+    /// The magnifier shows the screen of the name `enlarged.0` so
+    /// much larger that it is as a screen of the zoom `enlarged.1`, or
+    /// none for `None`: the frames on it, and the boxes windowd shows
+    /// there, are drawn for those pixels from now on (ADR 0886).
+    /// Nothing of where they are changes, and no program is told.
+    /// Returns whether that is a change.
+    pub fn draw_for(&mut self, enlarged: Option<(&str, Zoom)>) -> bool {
+        let before = self.enlarged.as_ref().map(|(name, zoom)| (name.as_str(), *zoom));
+        if before == enlarged {
+            return false;
+        }
+        self.enlarged = enlarged.map(|(name, zoom)| (name.to_owned(), zoom));
+        true
+    }
+
+    /// The zoom that what is windowd's own is drawn for on `screen`:
+    /// the screen's, unless the magnifier shows it larger.
+    fn drawn_for(&self, screen: &Output) -> Zoom {
+        match &self.enlarged {
+            Some((name, zoom)) if *name == screen.name() => *zoom,
+            _ => zoom_of(screen),
+        }
+    }
+
+    /// Each screen's name and the zoom its frames are drawn for.
     fn zooms(&self) -> Vec<(String, Zoom)> {
-        self.space.outputs().map(|screen| (screen.name(), zoom_of(screen))).collect()
+        self.space.outputs().map(|screen| (screen.name(), self.drawn_for(screen))).collect()
     }
 
     /// The area and the zoom of the screen the place `at` is on, or
@@ -896,7 +923,7 @@ impl Windows {
     pub fn on_at(&self, at: Point<f64, Logical>) -> On {
         let under = self.space.output_under(at).next();
         let screen = under.or_else(|| self.space.outputs().next());
-        (self.screen_at(at), screen.map_or(Zoom::ONE, zoom_of))
+        (self.screen_at(at), screen.map_or(Zoom::ONE, |screen| self.drawn_for(screen)))
     }
 
     /// The screen most of `area` is on, or the first.

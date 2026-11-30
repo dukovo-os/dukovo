@@ -67,7 +67,7 @@ const NAME_MAX: usize = 512;
 
 /// Further than any window reaches: the mark's rectangle is kept
 /// within this of its window's corner.
-const FAR: i32 = 1 << 20;
+pub const FAR: i32 = 1 << 20;
 
 /// A window the reader was told of.
 #[derive(Debug)]
@@ -108,6 +108,11 @@ pub struct Reader {
     /// What a key of the desktop's did, to be said when the desktop
     /// next settles.
     did: Vec<String>,
+    /// Whether every window's program is asked where the thing with
+    /// the keyboard and the text cursor are (`wanted`'s spot): the
+    /// magnifier follows them, whether a reader listens or not (ADR
+    /// 0886).
+    spots: bool,
     /// What it asked to have said, until the session takes it.
     speech: Vec<Speech>,
     /// The text screen it is sending, and the last one that came
@@ -191,6 +196,7 @@ impl Reader {
             own_serial: 0,
             notices: Vec::new(),
             did: Vec::new(),
+            spots: false,
             speech: Vec::new(),
             rows: Rows::default(),
             screen: None,
@@ -205,9 +211,30 @@ impl Reader {
 
     /// What is wanted of the program of `window` now
     /// (`dukovo_accessible_v1.wanted`): its tree, once a reader that
-    /// listens was told of the window.
+    /// listens was told of the window, and the spot while the
+    /// magnifier follows it.
     pub fn listens_to(&self, window: &Window) -> u32 {
-        if self.number_of(window).is_some() { wanted::TREE } else { 0 }
+        let tree = if self.number_of(window).is_some() { wanted::TREE } else { 0 };
+        tree | self.spot()
+    }
+
+    /// The spot, as `wanted` has it, while it is wanted.
+    fn spot(&self) -> u32 {
+        if self.spots { wanted::SPOT } else { 0 }
+    }
+
+    /// The magnifier follows the thing with the keyboard and the text
+    /// cursor from now on, if `wants`, or does not: the program of
+    /// each window of `windows` is told.
+    pub fn want_spots(&mut self, windows: &Windows, wants: bool) {
+        if self.spots == wants {
+            return;
+        }
+        self.spots = wants;
+        for framed in windows.by_use() {
+            let listens = self.listens_to(&framed.window);
+            Accessible::of(&framed.window).want(&self.display, listens);
+        }
     }
 
     /// The number the reader knows `window` by, if it was told of it.
@@ -295,10 +322,11 @@ impl Reader {
     /// No reader listens any more: no program is asked for its tree,
     /// and nothing the reader asked for is kept.
     fn unbound(&mut self) {
+        let spot = self.spot();
         for known in self.known.drain(..) {
-            Accessible::of(&known.window).want(&self.display, 0);
+            Accessible::of(&known.window).want(&self.display, spot);
         }
-        *self = Reader { last: self.last, ..Reader::new(&self.display) };
+        *self = Reader { last: self.last, spots: self.spots, ..Reader::new(&self.display) };
     }
 
     /// The reader has `speech` said: at once and in the place of what
@@ -453,7 +481,7 @@ impl Reader {
                     let number = self.last;
                     tell(self, number);
                     let window = framed.window.clone();
-                    Accessible::of(&window).want(&self.display, wanted::TREE);
+                    Accessible::of(&window).want(&self.display, wanted::TREE | self.spot());
                     self.known.push(Known { number, window, title, program, shape });
                 }
             }

@@ -9,7 +9,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 
 use wayland_client::Proxy;
-use window_protocols::accessibility::Action;
+use window_protocols::accessibility::{Action, Spot};
 use window_protocols::client::{self, Reader};
 
 use crate::{Client, Outcome};
@@ -53,6 +53,30 @@ impl Client {
     pub fn wants_tree(&mut self) -> Outcome<bool> {
         self.sent()?;
         Ok(self.accessible()?.wants_tree())
+    }
+
+    /// Whether the window server wants to be told where the window's
+    /// focus and text cursor are, once the program has all the window
+    /// server sent.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not describe its window, or the window
+    /// server is gone.
+    pub fn wants_spot(&mut self) -> Outcome<bool> {
+        self.sent()?;
+        Ok(self.accessible()?.wants_spot())
+    }
+
+    /// Says that `spot` is at `(x, y, width, height)` of the window.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not describe its window, or the window
+    /// server is gone.
+    pub fn spot(&mut self, spot: Spot, area: (i32, i32, i32, i32)) -> Outcome {
+        self.accessible()?.spot(spot, area)?;
+        self.sent()
     }
 
     /// Sends `update`, an update of the window's tree as JSON

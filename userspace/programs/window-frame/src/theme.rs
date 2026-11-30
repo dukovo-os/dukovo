@@ -642,6 +642,8 @@ pub struct Theme {
     pub drag_strip: i32,
     /// The box around what the screen reader reads (ADR 0883).
     pub reading_mark_color: Colour,
+    /// The line around the magnifier's lens (ADR 0894).
+    pub lens_border_color: Colour,
     /// The menu and the list.
     pub panel: Panel,
     /// The banners.

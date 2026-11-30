@@ -33,7 +33,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_frame::Rect;
-use window_protocols::accessibility::Action;
+use window_protocols::accessibility::{self, Action};
 use window_protocols::client::{self, Accessible, BarSaid, TitleBar};
 use window_protocols::title_bar::Mode;
 
@@ -78,6 +78,9 @@ struct Shown {
     /// and what one was last told.
     accessible: Option<Accessible>,
     described: Described,
+    /// Where the window server was last told the text cursor is,
+    /// while it wants to be told.
+    caret: Option<(i32, i32, i32, i32)>,
     /// The configure the next drawing answers.
     serial: Option<u32>,
     /// Whether the window server said what the window is to be: until
@@ -260,6 +263,7 @@ impl Window {
             bar,
             accessible,
             described: Described::default(),
+            caret: None,
             serial: None,
             configured: false,
             awaited: false,
@@ -691,6 +695,30 @@ impl Window {
             // The reader has less than was noted: it is told of
             // everything the next time.
             shown.described.forget();
+        }
+    }
+
+    /// Tells the window server where the text cursor is, while a
+    /// magnifier follows it and when it is somewhere else than the
+    /// window server was last told (dukovo-accessibility(7)): nowhere,
+    /// when the program in front hides its cursor or the screen is
+    /// scrolled back past it.
+    pub fn tell_cursor(&mut self) {
+        let cursor = paint::cursor(self.tabs[self.front].screen(), &self.grid);
+        let scale = self.scale;
+        let Some(shown) = &mut self.shown else { return };
+        let Some(accessible) = &shown.accessible else { return };
+        if !accessible.wants_spot() {
+            // Whoever follows next is told where it is then.
+            shown.caret = None;
+            return;
+        }
+        let area = cursor.map_or((0, 0, 0, 0), |cursor| scale.around(cursor));
+        if shown.configured
+            && shown.caret != Some(area)
+            && accessible.spot(accessibility::Spot::Caret, area).is_ok()
+        {
+            shown.caret = Some(area);
         }
     }
 

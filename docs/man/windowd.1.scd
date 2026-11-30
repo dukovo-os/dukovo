@@ -556,6 +556,40 @@ than red a color is for the two red-green kinds, and how much greener
 than blue for the blue-yellow kind. A gray, whose channels are equal,
 stays the gray it was under each of them.
 
+# MAGNIFIER
+
+As the whole screen (*windowd.json*(5), *MAGNIFIER*), the magnifier
+has one screen, the one the pointer is on, show a part of itself, its
+view (ADR 0886). windowd draws that screen from the same scene at the
+screen's scale times the magnification, with everything moved up and
+to the left by the whole pixel nearest to the view's corner. Nothing
+of the layout changes, and no program is told. What is windowd's own
+on that screen, the frames, the menus and lists and the notifications,
+is drawn for the zoom nearest to how large it shows, up to four, and
+enlarged from there; a program's pixels are enlarged, by the nearest
+pixel at a whole factor when *magnifier.smooth* is *false*. A still
+view draws nothing, and a view that moved draws what changed place.
+
+The view follows the pointer, and goes to the thing with the keyboard,
+to the text cursor and to the reader's mark when one of them is
+somewhere else than it was, each if *magnifier.follow* names it. For
+windowd's own lists and menus it knows where those are. A program is
+asked for the two with *wanted*'s bit 2 while the view follows either,
+and answers with *spot* (*dukovo-accessibility*(7)). After it went to
+one of them the view stays until the pointer moves.
+
+As a lens (ADR 0894), the screen is drawn as it is, and then the scene
+is drawn a second time into the lens's box, enlarged about the
+pointer's tip, with the theme's *lens-border-color* around it
+(*windowd-theme*(5)). All of the box is drawn again whenever it moves
+or anything under it changes, and no more of the screen than without
+it.
+
+The pointer's picture is drawn as much larger, up to the 128 pixels of
+its plane. A screen the magnifier is on shows no program's buffer from
+where it is (*FULL SCREEN*). A color filter changes what the magnifier
+shows as it does all else, once.
+
 # THE WINDOW SERVER'S START
 
 *desktop*(1) starts the window server as

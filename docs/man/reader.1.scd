@@ -68,7 +68,9 @@ here, and a braille display shows what it reads.
 
 Around the thing the reader is on, the desktop draws a mark, for a
 person who sees some of the screen. *reader.mark* in *windowd.json*(5)
-turns it off.
+turns it off. The magnifier, as the whole screen, goes to what the
+reader is on; as a lens it follows the pointer alone (*desktop*(1),
+*MAGNIFIER*).
 
 # KEYS
 

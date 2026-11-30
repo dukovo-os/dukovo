@@ -23,10 +23,10 @@ use crate::screens::BACKGROUND;
 
 /// The size of the windows of these tests, in points, and the shade
 /// they are all over.
-const SIZE: (u32, u32) = (160, 100);
-const SHADE: u8 = 200;
+pub(super) const SIZE: (u32, u32) = (160, 100);
+pub(super) const SHADE: u8 = 200;
 
-fn zoom(number: f64) -> Zoom {
+pub(super) fn zoom(number: f64) -> Zoom {
     Zoom::of(number).expect("a zoom")
 }
 
@@ -52,7 +52,7 @@ fn frame(zoom: Zoom) -> (Theme, Layout) {
 /// window's own shade in every pixel the frame leaves it. Where the
 /// window's pixels are not the screen's one for one, the last of them
 /// at each edge fade into the line around them, by half at the most.
-fn shows_frame(world: &mut World, screen: usize, zoom: Zoom, corner: (i32, i32)) {
+pub(super) fn shows_frame(world: &mut World, screen: usize, zoom: Zoom, corner: (i32, i32)) {
     let (theme, layout) = frame(zoom);
     let bounds = layout.bounds();
     let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
