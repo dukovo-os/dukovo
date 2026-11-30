@@ -119,6 +119,14 @@ same_answer() {
 	test "$(jq -r '.response' /tmp/first.json)" = "$(jq -r '.response' /tmp/second.json)"
 }
 
+# Whether the model's engine was told to read the model, not map it, by
+# its arguments: the log keeps a line's first 200 bytes, and the line
+# that names them is longer. The brackets keep elevate's own arguments
+# from matching.
+engine_reads() {
+	elevate pgrep -f '[l]lama-server .*--load-mode none'
+}
+
 # The TCP ports listening, one a line.
 ports() {
 	ss -t -l -n -H | awk '{ print $4 }' | sort
@@ -151,7 +159,7 @@ model)
 	check second generate /tmp/second.json
 	check same same_answer
 	check backend logged 'load_backend: loaded CPU backend from /applications/com.ollama.ollama/lib/ollama/libggml-cpu-'
-	check read logged 'starting llama-server.*--load-mode none'
+	check read engine_reads
 	check on_cpu sh -c 'ollama ps | grep "^tiny:latest" | grep -q "100% CPU"'
 	;;
 engine)
