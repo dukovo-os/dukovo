@@ -552,19 +552,26 @@ static void say_why(const char *what, const char *command) {
 	printf("logforwardtest: why: %s: %s\n", what, said);
 }
 
-// Says what may tell why a record never reached the UDP server: what that
-// server got, each machine's UDP sockets and card counts, the processor
-// time each process took, and what b's datagrams destination says.
+// Says what may tell why a record never reached the UDP server: how many
+// datagrams that server got and its last ones, each machine's card
+// counts, what a's firewall dropped, each machine's UDP sockets, the
+// processor time each process took, and what b's datagrams destination
+// says. The counts come first, each on a line short enough that the
+// boot test's report holds it whole.
 static void explain_datagrams(void) {
-	say_why("a's UDP server got", "cut -c 18-110 " UDP_OUT);
+	say_why("a's UDP server got",
+			"sh -c 'echo $(grep -c . " UDP_OUT ") datagrams, $(grep -c \" forwardtest \" " UDP_OUT
+			") from logger, the last:; tail -n 3 " UDP_OUT " | cut -c 18-80'");
+	say_why("a's net0 RX and TX", "sh -c \"ip -s link show dev net0 | sed -n '4p;6p' | tr -s ' '\"");
+	say_why("a's firewall dropped", "sh -c 'firewall dropped | tail -n 4'");
 	say_why("a's UDP sockets", "ss -u -a -n");
-	say_why("a's net0", "ip -s link show dev net0");
 	say_why("a's processes", "ps -e -o pid,time,comm");
 	static const char *const commands[][2] = {
+		{"b's datagrams destination", "run logforward status datagrams | tail -n 1"},
+		{"b's net0 RX and TX",
+				"run ip -s link show dev net0 | sed -n '4p;6p' | tr -s ' ' | tr '\\n' '|'"},
 		{"b's UDP sockets", "run ss -u -a -n | tr '\\n' '|'"},
-		{"b's net0", "run ip -s link show dev net0 | tr '\\n' '|'"},
 		{"b's processes", "run ps -e -o pid,time,comm | tr '\\n' '|'"},
-		{"b's datagrams destination", "run logforward status datagrams | tr '\\n' '|'"},
 	};
 	for(size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
 		ask(commands[i][1], "ok ");
