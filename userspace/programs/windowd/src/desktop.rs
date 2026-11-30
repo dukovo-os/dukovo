@@ -18,11 +18,16 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
+use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
+use input::abi::{KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTALT};
+use keymap::Keymap;
+use radix_abi::input::{PRESSED, RELEASED};
+use reading::{Pressed, ReaderKey};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
@@ -45,7 +50,8 @@ use crate::notices::Notice;
 use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
-use crate::scene::Scene;
+use crate::reader::{self, own::Own};
+use crate::scene::{Mark, MarkParts, Scene};
 use crate::screens::{Failed, Pointing, Screens, Told};
 use crate::settings::Settings;
 use crate::settings::screens::ScreensSet;
@@ -128,6 +134,17 @@ where
     asked: Option<Chord>,
     /// How many frames in a row could not be drawn.
     spoiled: u8,
+    /// The reader key, while a screen reader listens (ADR 0884), and
+    /// the time the keys' times are counted from for it.
+    reader_key: ReaderKey,
+    began: Instant,
+    /// The keys of the keyboard's layout, to type what a braille
+    /// display types with.
+    typing: Keymap,
+    /// Whether a box shows around what the screen reader reads, and
+    /// what the renderer knows the box by.
+    marks: bool,
+    mark: MarkParts,
 }
 
 /// What the pointer shows when windowd's own choice of a shape is
@@ -155,6 +172,7 @@ where
             |what: &str, why: &dyn core::fmt::Display| Failed::Start(format!("{what}: {why}"));
         let display = Display::new().map_err(|err| start("the Wayland display", &err))?;
         let mut shell = Shell::new(&display.handle());
+        let typing = keys::typing(layout);
         let (layout, variant) = keys::xkb_names(layout);
         let named = XkbConfig { layout, variant, ..XkbConfig::default() };
         // As built, until the person's settings are laid
@@ -194,6 +212,11 @@ where
             on_banner: Vec::new(),
             asked: None,
             spoiled: 0,
+            reader_key: ReaderKey::default(),
+            began: Instant::now(),
+            typing,
+            marks: true,
+            mark: MarkParts::default(),
         };
         desktop.centre();
         Ok(desktop)
@@ -217,6 +240,8 @@ where
         self.shell.title_bars = settings.title_bars.clone();
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
+        self.shell.changed.windows |= self.marks != settings.reader_mark;
+        self.marks = settings.reader_mark;
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
             self.arrange()?;
@@ -361,7 +386,6 @@ where
     }
 
     /// Whether the desktop is in front.
-    #[cfg(test)]
     pub fn front(&self) -> bool {
         self.screens.front()
     }
@@ -389,6 +413,23 @@ where
     /// As [`Clients::take_in`].
     pub fn take_in(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
         self.clients.take_in(&self.display, stream, who)
+    }
+
+    /// Takes in the desktop's screen reader, which windowd started as
+    /// `who` with the other end of `stream`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Clients::take_in`].
+    pub fn take_in_reader(&mut self, stream: UnixStream, who: Who) -> io::Result<()> {
+        self.clients.take_in_reader(&self.display, stream, who)
+    }
+
+    /// What the screen reader asked to have said, and the text screen
+    /// it last sent whole for a braille display, since this was last
+    /// asked.
+    pub fn read_out(&mut self) -> (Vec<Speech>, Option<Screen>) {
+        self.shell.reader.take()
     }
 
     /// What to wait on for each program, in an order that holds until
@@ -420,6 +461,13 @@ where
             }
         }
         self.manager.check(&mut self.shell);
+        if self.shell.reader.listens() {
+            // The screen reader hears what the desktop is like now.
+            let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows);
+            reader::settle(&mut self.shell, self.screens.front(), &own);
+        } else {
+            self.reader_key = ReaderKey::default();
+        }
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
             self.find_under();
@@ -561,8 +609,74 @@ where
     }
 
     /// A key of a keyboard, of Linux code `code`, went down or up at
-    /// `time_ns`.
+    /// `time_ns`. While a screen reader listens, the reader key and
+    /// the keys pressed with it held are the reader's, which no program
+    /// and no chord of windowd's sees (ADR 0884).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if !self.shell.reader.listens() {
+            return self.keyed(time_ns, code, pressed);
+        }
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        let at = self.began.checked_add(Duration::from_nanos(time_ns)).unwrap_or(self.began);
+        let made = self.reader_key.key(code, if pressed { PRESSED } else { RELEASED }, at);
+        // A key that went down as a program's goes up as one, whatever
+        // was pressed since.
+        let down = keyboard.pressed_keys().contains(&(u32::from(code) + 8).into());
+        match made {
+            _ if !pressed && down => self.keyed(time_ns, code, false),
+            Pressed::Passed => self.keyed(time_ns, code, pressed),
+            // Pressed twice, the reader key is itself: for a program
+            // it goes down and up at once, since the key's own release
+            // is the reader's.
+            Pressed::Itself => {
+                self.keyed(time_ns, code, true);
+                self.keyed(time_ns, code, false);
+            }
+            // A key that changes what other keys mean is the
+            // keyboard's still, so that Shift held with a command is
+            // known to be: no command is such a key alone.
+            Pressed::Command(code) if keys::modifier(code) => self.keyed(time_ns, code, true),
+            Pressed::Command(code) => {
+                self.shell.reader.key(code, keyboard.modifier_state().shift);
+                self.settle();
+            }
+            Pressed::Taken => {}
+        }
+    }
+
+    /// A braille display typed `typed` at `time_ns` (consoled(8)): it
+    /// is typed as from a keyboard, after windowd's own chords, with
+    /// the modifiers it names held. A character is typed by the key of
+    /// the keyboard's layout that has it, and one that no key has is
+    /// not typed (docs/deferred.md).
+    pub fn typed(&mut self, time_ns: u64, typed: BrailleKey) {
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        let caps = keyboard.modifier_state().caps_lock;
+        let key = match typed.key {
+            Named::Character(c) => keys::key_typing(&self.typing, c, caps),
+            named => named.code().map(|code| (code, false, false)),
+        };
+        let Some((code, shift, altgr)) = key else { return };
+        let held = [
+            (typed.shift || shift, KEY_LEFTSHIFT),
+            (typed.ctrl, KEY_LEFTCTRL),
+            (typed.alt, KEY_LEFTALT),
+            (altgr, KEY_RIGHTALT),
+        ];
+        let held = held.into_iter().filter(|(held, _)| *held).map(|(_, code)| code);
+        let down: Vec<u16> = held.chain([code]).collect();
+        for &code in &down {
+            self.keyed(time_ns, code, true);
+        }
+        for &code in down.iter().rev() {
+            self.keyed(time_ns, code, false);
+        }
+    }
+
+    /// A key that is not the screen reader's went down or up at
+    /// `time_ns`: a chord of windowd's, a key of the window manager's,
+    /// or the key of the program that has the keyboard.
+    fn keyed(&mut self, time_ns: u64, code: u16, pressed: bool) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         if pressed {
             self.manager.hush(&mut self.shell);
@@ -604,6 +718,16 @@ where
             FilterResult::Intercept(what) => what,
             // The key is the program's that has the keyboard.
             FilterResult::Forward => {
+                // Of which a screen reader hears no more than what the
+                // key may have done.
+                if pressed && let Some(went) = reading::Typed::of(code) {
+                    self.shell.reader.typed(match went {
+                        reading::Typed::Stop => reader::Went::Stop,
+                        reading::Typed::Character => reader::Went::Character,
+                        reading::Typed::Line => reader::Went::Line,
+                        reading::Typed::Other => reader::Went::Other,
+                    });
+                }
                 self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
                 let (shell, time) = (&mut self.shell, ms(time_ns));
                 keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
@@ -897,11 +1021,13 @@ where
             turn,
             own: &self.pictures,
         };
+        let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
         let scene = Scene {
             windows: &self.shell.windows,
             over: self.manager.over(),
             preview: self.manager.preview(),
             banners: &self.banners,
+            mark: marked.map(|area| Mark { area, parts: &self.mark }),
         };
         let drawn = glazed.map_err(Failed::from).and_then(|_| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)

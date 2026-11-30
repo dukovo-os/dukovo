@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_accessibility_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="a program says what its windows hold">
+    A person who does not see the screen, or sees a part of it enlarged,
+    works with what a program says its window holds: its buttons, its
+    lists and its text, by name. With this protocol a program says so
+    to Dukovo's window server, which hands it to the desktop's screen
+    reader and has the magnifier follow the keyboard.
+
+    A program describes a window as a tree of nodes and sends the tree
+    as updates it pushes: nothing asks it questions and waits for an
+    answer. It builds nothing until the window server says something
+    listens, with the wanted event.
+
+    An update is a file of UTF-8 JSON, which dukovo-accessibility(7)
+    describes. The window server does not read it. It passes the file
+    to the screen reader, which is a program of the desktop's own and
+    no other program's.
+  </description>
+
+  <interface name="dukovo_accessibility_manager_v1" version="1">
+    <description summary="gives windows an accessible object">
+      The global a program binds to describe its windows.
+    </description>
+
+    <enum name="error">
+      <entry name="already" value="0"
+             summary="the toplevel has an accessible object already"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        The accessible objects made with the manager stay as they are.
+      </description>
+    </request>
+
+    <request name="get_accessible">
+      <description summary="make the accessible object of a toplevel">
+        Makes the accessible object of a toplevel, through which the
+        program describes the toplevel's window with all that shows in
+        it, its popups too. A toplevel has one at the most: asking for a
+        second while the first is alive is the already error.
+
+        The window server answers with a wanted event.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_accessible_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_accessible_v1" version="1">
+    <description summary="what a toplevel's window holds">
+      While a toplevel has an accessible object, its program says
+      through it what the window holds, as far as the wanted event asks.
+
+      When the toplevel is destroyed, the object does nothing more.
+    </description>
+
+    <enum name="error">
+      <entry name="too_large" value="0"
+             summary="an update is larger than the protocol allows"/>
+    </enum>
+
+    <enum name="wanted" bitfield="true">
+      <description summary="what something listens for">
+        What the program is asked to send. A bit this version does not
+        name is one of a later version, which a program leaves alone.
+      </description>
+      <entry name="tree" value="1"
+             summary="updates of the window's tree, for a screen reader"/>
+      <entry name="spot" value="2"
+             summary="where the focus and the text cursor are"/>
+    </enum>
+
+    <enum name="spot_kind">
+      <entry name="focus" value="0" summary="what has the keyboard"/>
+      <entry name="caret" value="1" summary="the text cursor"/>
+    </enum>
+
+    <enum name="action">
+      <description summary="what the screen reader asks of a node">
+        An action this version does not name is one of a later version,
+        which a program ignores.
+      </description>
+      <entry name="focus" value="0" summary="give the node the keyboard"/>
+      <entry name="press" value="1"
+             summary="do what a click on the node does"/>
+      <entry name="show" value="2" summary="scroll the node into sight"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop describing the window">
+        The window is one that says nothing of itself again.
+      </description>
+    </request>
+
+    <request name="spot">
+      <description summary="say where the focus or the text cursor is">
+        The rectangle of what has the keyboard in the window, or of the
+        text cursor, in the coordinates of the toplevel's window
+        geometry. A rectangle whose width or height is not more than 0
+        says there is none of that kind.
+
+        The window server uses it only while the wanted event asks for
+        the spot.
+      </description>
+      <arg name="kind" type="uint" enum="spot_kind"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="update">
+      <description summary="send an update of the window's tree">
+        An update of the tree: the first size bytes of the file, which
+        the program has finished writing and does not change again. The
+        window server closes its copy of the file when the update has
+        been read or dropped.
+
+        An update of more than 262144 bytes is the too_large error. An
+        update sent while the wanted event does not ask for the tree is
+        dropped.
+
+        The first update after a wanted event that begins to ask for
+        the tree holds the whole tree. Each later one holds the nodes
+        that changed.
+      </description>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <event name="wanted">
+      <description summary="what something listens for now">
+        Sent once after the object is made and again whenever the value
+        changes. With 0 nothing listens, and the program builds and
+        sends nothing.
+
+        A program that sends updates faster than they are read is told
+        to stop, with a value that lacks the tree, and to start again,
+        with one that has it, once they are read. It then starts over
+        with the whole tree.
+      </description>
+      <arg name="what" type="uint" enum="wanted"/>
+    </event>
+
+    <event name="act">
+      <description summary="the screen reader asks something of a node">
+        The person asked the screen reader to do something with the
+        node of this number of the window's tree. The serial is one of
+        the seat's, as a key's press has, for a program that opens a
+        popup in answer. A program may ignore any of these.
+      </description>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint" enum="action"/>
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+</protocol>

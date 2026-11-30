@@ -15,6 +15,9 @@
 //!   a time; what a key moved the cursor onto when the program wrote
 //!   nothing; and the lines, words and characters around the review
 //!   cursor, which the reader's keys move.
+//! - [`tree`] is what a window holds as its program says it, in the
+//!   updates it pushes (dukovo-accessibility(7)), and [`says`] what is
+//!   said of one thing in it.
 //!
 //! When the reader says too much, too little or the wrong thing, start
 //! with the kernel flag `reader-log`, which has readerd log each thing
@@ -25,6 +28,8 @@
 
 pub mod key;
 pub mod rules;
+pub mod says;
+pub mod tree;
 
 pub use key::{Pressed, ReaderKey};
-pub use rules::{Page, Reading, SETTLE, Voice, sayable};
+pub use rules::{Page, Reading, SETTLE, Typed, Voice, sayable};

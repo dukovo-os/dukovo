@@ -39,8 +39,9 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use display::loan::reader::Speech;
 use radix_abi::input::*;
-use reading::{Page, Pressed, ReaderKey, Reading, Voice, sayable};
+use reading::{Page, Pressed, ReaderKey, Reading, Typed, Voice, sayable};
 
 use crate::notices::connect_now;
 use crate::term::Terminal;
@@ -77,7 +78,7 @@ impl Page for Terminal {
 }
 
 /// The connection to readerd, and the lines that wait for it.
-struct Speech {
+struct Readerd {
     /// The connection, while readerd runs.
     stream: Option<UnixStream>,
     /// When to try readerd again.
@@ -86,7 +87,7 @@ struct Speech {
     waiting: Vec<u8>,
 }
 
-impl Speech {
+impl Readerd {
     /// Notes that readerd has gone: consoled tries it again after
     /// [`RETRY`].
     fn gone(&mut self, now: Instant) {
@@ -140,7 +141,7 @@ impl Speech {
     }
 }
 
-impl Voice for Speech {
+impl Voice for Readerd {
     fn say(&mut self, text: &str) {
         if let Some(text) = sayable(text) {
             self.send("say", text);
@@ -169,7 +170,7 @@ impl Voice for Speech {
 /// The screen reader's side of consoled.
 pub struct Reader {
     /// The way to readerd.
-    speech: Speech,
+    speech: Readerd,
     /// What is said of the shown console's text.
     reading: Reading,
     /// The reader key, and whether it is held.
@@ -196,7 +197,7 @@ pub enum Key {
 impl Reader {
     pub fn new(now: Instant) -> Reader {
         Reader {
-            speech: Speech { stream: None, retry_at: now, waiting: Vec::new() },
+            speech: Readerd { stream: None, retry_at: now, waiting: Vec::new() },
             reading: Reading::default(),
             reader_key: ReaderKey::default(),
             said_prompt: None,
@@ -273,6 +274,30 @@ impl Reader {
     /// moved: for another console, or a key consoled itself took.
     pub fn forget(&mut self) {
         self.reading.forget();
+    }
+
+    /// Has readerd do what a program that has the screens asked for
+    /// (ADR 0882): its words are said as any program's, never as
+    /// consoled's own.
+    pub fn relay(&mut self, speech: &Speech) {
+        match speech {
+            Speech::Say(text) => self.speech.say(text),
+            Speech::Now(text) => self.speech.now(text),
+            Speech::Stop => self.speech.stop(),
+            Speech::Faster => self.speech.faster(),
+            Speech::Slower => self.speech.slower(),
+        }
+    }
+
+    /// The screens are another program's, which speaks for itself:
+    /// nothing of the console under it is said, and what consoled shows
+    /// when it has the screens again is said anew.
+    pub fn away(&mut self, term: &mut Terminal) {
+        term.take_spoken();
+        term.take_named();
+        self.reading.forget();
+        self.reader_key = ReaderKey::default();
+        (self.said_prompt, self.said_bar, self.said_notice) = (None, None, None);
     }
 
     /// Says what was written to the shown console, `term`, since the last
@@ -375,8 +400,10 @@ impl Reader {
             Pressed::Taken => Key::Taken,
             Pressed::Itself => Key::Itself,
             Pressed::Passed => {
-                if value == PRESSED {
-                    self.reading.typed(code, now, &mut self.speech);
+                if value == PRESSED
+                    && let Some(typed) = Typed::of(code)
+                {
+                    self.reading.typed(typed, now, &mut self.speech);
                 }
                 Key::Passed
             }
@@ -590,6 +617,35 @@ mod tests {
         reader.prompt(Some((7, "Elevate. Type it.".to_string())));
         reader.prompt(Some((7, "Elevate. Type it.".to_string())));
         assert_eq!(heard(&mut theirs), "trusted Elevate. Type it.\n");
+    }
+
+    #[test]
+    fn a_borrower_s_words_are_said_as_any_program_s() {
+        let (mut reader, mut theirs) = listening();
+        reader.relay(&Speech::Now("Terminal".to_owned()));
+        reader.relay(&Speech::Say("Elevate. Password for ada".to_owned()));
+        for speech in [Speech::Stop, Speech::Faster, Speech::Slower] {
+            reader.relay(&speech);
+        }
+        assert_eq!(
+            heard(&mut theirs),
+            "now Terminal\nsay Elevate. Password for ada\nstop\nfaster\nslower\n"
+        );
+    }
+
+    #[test]
+    fn nothing_of_a_console_under_a_borrower_is_said_and_its_prompt_is_said_anew() {
+        let (mut reader, mut theirs) = listening();
+        let mut term = Terminal::new(40, 5);
+        term.set_speaking(true);
+        reader.prompt(Some((7, "Elevate.".to_string())));
+        assert_eq!(heard(&mut theirs), "trusted Elevate.\n");
+        term.feed(b"desktop: started\r\n");
+        reader.away(&mut term);
+        reader.written(&mut term, Instant::now() + SETTLE);
+        assert_eq!(heard(&mut theirs), "");
+        reader.prompt(Some((7, "Elevate.".to_string())));
+        assert_eq!(heard(&mut theirs), "trusted Elevate.\n");
     }
 
     #[test]

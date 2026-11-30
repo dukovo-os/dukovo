@@ -1,0 +1,631 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop's screen reader as windowd serves it (ADRs 0880, 0881
+//! and 0883): who is offered its protocol, what it is told of the
+//! windows and of the keys, how a program's tree reaches it, and what
+//! becomes of what it has said, shown and marked.
+//!
+//! The reader here is the test program, taken in as windowd takes in
+//! the reader it started; a program that describes its window is the
+//! test program too.
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+
+use display::loan::reader::{Named, Speech, Typed as BrailleKey};
+use display_pattern::pattern;
+use input::abi::{
+    KEY_A, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_INSERT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
+    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+};
+use reading::says;
+use reading::tree::{Node, Role, Tree, Update};
+use window_protocols::accessibility::UPDATE_MOST;
+use window_protocols::client::{NotSent, Reader};
+use window_protocols::reader::{Kind as Whose, Typed};
+use window_test::{Action, Heard, ReaderTold};
+
+use super::notices::{notice, notify};
+use super::who::app;
+use super::{Program, World, middle};
+use crate::access::UNREAD_MOST;
+use crate::clients::Kind;
+use crate::settings::{Looks, Settings};
+
+/// The size of the windows' own pixels.
+const SIZE: (u32, u32) = (320, 200);
+
+/// The name the test program's application goes by.
+const TEST: &str = "org.dukovo.window-test";
+
+/// The color of the reading mark's line in the built-in theme.
+const MARK: [u8; 3] = [0xff, 0xd1, 0x66];
+
+/// One thing the reader was told, with an update read from its file.
+#[derive(Debug, PartialEq)]
+enum Told {
+    /// A window's number, its title and its program's name, and whose
+    /// it is.
+    Window(u32, String, String, Whose),
+    Gone(u32),
+    Keyboard(u32),
+    /// A window's number, the update's serial, and the update.
+    Tree(u32, u32, Update),
+    /// A key's code, and whether Shift is held.
+    Key(u16, bool),
+    Typed(Typed),
+    Front(bool),
+}
+
+impl Told {
+    fn of(told: ReaderTold) -> Told {
+        match told {
+            ReaderTold::Window { id, title, program, kind } => {
+                Told::Window(id, title, program, kind)
+            }
+            ReaderTold::WindowGone(id) => Told::Gone(id),
+            ReaderTold::Keyboard(id) => Told::Keyboard(id),
+            ReaderTold::Tree { window, file, size, serial } => {
+                let mut bytes = vec![0; size as usize];
+                File::from(file).read_exact_at(&mut bytes, 0).unwrap();
+                let update = Update::read(&bytes).expect("what was passed is no update");
+                Told::Tree(window, serial, update)
+            }
+            ReaderTold::Key { code, shift } => Told::Key(code, shift),
+            ReaderTold::Typed(typed) => Told::Typed(typed),
+            ReaderTold::Front(front) => Told::Front(front),
+        }
+    }
+
+    /// The window of the test program with the number `id`, as the
+    /// reader is told of one of the person's own.
+    fn window(id: u32) -> Told {
+        Told::Window(id, "window-test".to_owned(), TEST.to_owned(), Whose::Own)
+    }
+}
+
+/// What the reader says of the desktop's own things after `told`, which
+/// it applies to `tree`: the words of each update, and after them what
+/// it says of the thing that has the keys, if one has.
+fn says_of_own(tree: &mut Tree, told: Vec<Told>) -> Vec<String> {
+    let mut said = Vec::new();
+    for told in told {
+        let Told::Tree(0, _, update) = told else { continue };
+        let changed = tree.apply(update);
+        said.extend(changed.say.into_iter().map(|say| say.text));
+        if changed.focus
+            && let Some(focus) = tree.focus()
+        {
+            said.push(says::of(tree, focus.id));
+        }
+    }
+    said
+}
+
+/// An update of a tree of one button, which is named `name` and has the
+/// keyboard.
+fn button(name: &str) -> Update {
+    let window = Node { id: 1, role: Role::Window, children: vec![2], ..Node::default() };
+    let button = Node { id: 2, role: Role::Button, name: name.to_owned(), ..Node::default() };
+    Update { root: Some(1), focus: Some(2), nodes: vec![window, button], say: Vec::new() }
+}
+
+/// `update` as a program writes it.
+fn written(update: &Update) -> String {
+    String::from_utf8(update.written()).unwrap()
+}
+
+impl World {
+    /// Starts the screen reader, which binds its object, and waits for
+    /// the desktop to have told it everything.
+    fn reads(&mut self) -> Program {
+        let reader = self.reader();
+        self.ask(&reader, |client| client.read_desktop().unwrap());
+        self.settle();
+        reader
+    }
+
+    /// What the reader was told since this was last asked, once the
+    /// desktop has done what follows from everything it was told.
+    fn reader_told(&mut self, reader: &Program) -> Vec<Told> {
+        self.settle();
+        let told = self.ask(reader, |client| client.reader_told().unwrap());
+        told.into_iter().map(Told::of).collect()
+    }
+
+    /// Has the reader ask the desktop with `ask`, and waits until the
+    /// desktop has done it.
+    fn reader_asks(
+        &mut self,
+        reader: &Program,
+        ask: impl FnOnce(&Reader) -> Result<(), NotSent> + Send + 'static,
+    ) {
+        self.ask(reader, move |client| {
+            ask(client.reader().unwrap()).unwrap();
+            client.caught_up().unwrap();
+        });
+        self.settle();
+    }
+
+    /// Starts a program of the person's own that shows a window with
+    /// the pattern of `seed` and describes it.
+    fn describing(&mut self, seed: u32) -> Program {
+        let program = self.program();
+        self.show(&program, SIZE, seed);
+        self.ask(&program, |client| client.describe().unwrap());
+        program
+    }
+
+    /// Whether `program` is told that updates of its tree are wanted.
+    fn wants_tree(&mut self, program: &Program) -> bool {
+        self.settle();
+        self.ask(program, |client| client.wants_tree().unwrap())
+    }
+
+    /// Has `program` send `update`.
+    fn updates(&mut self, program: &Program, update: &Update) {
+        let update = written(update);
+        self.ask(program, move |client| client.update(&update, None).unwrap());
+    }
+
+    /// The keys `program` was told went down, in their order, since a
+    /// test last asked what it was told.
+    fn keys_down(&mut self, program: &Program) -> Vec<u16> {
+        let down = |heard: Heard| match heard {
+            Heard::Key { code, pressed: true } => u16::try_from(code).ok(),
+            _ => None,
+        };
+        self.told(program).into_iter().filter_map(down).collect()
+    }
+}
+
+#[test]
+fn the_reader_s_protocol_is_offered_to_the_reader_windowd_started_and_to_no_other_program() {
+    let mut world = World::one_screen();
+    let reader = world.reader();
+    let (offered, global) = world.ask(&reader, |client| (client.offered(), client.reader_global()));
+    assert!(offered.iter().any(|name| name == "dukovo_reader_v1"), "{offered:?}");
+    let global = global.expect("the reader is not offered its protocol");
+    // Whoever another program is, it is not offered the protocol, and
+    // one that binds the global by its number all the same is ended.
+    for kind in [Kind::Own, Kind::Elevated, app("org.example.notes")] {
+        let program = world.program_as(kind.clone());
+        let offered = world.ask(&program, |client| client.offered());
+        assert!(!offered.iter().any(|name| name == "dukovo_reader_v1"), "{kind:?}");
+        let bound = world.ask(&program, move |client| {
+            client.read_desktop_unasked(global).and_then(|()| client.caught_up())
+        });
+        assert!(bound.is_err(), "{kind:?}");
+    }
+    // None of them was heard as a reader: a program that describes its
+    // window is asked for nothing.
+    let program = world.describing(7);
+    assert!(!world.wants_tree(&program));
+}
+
+#[test]
+fn a_program_is_asked_for_its_tree_only_while_a_reader_listens() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    assert!(!world.wants_tree(&program));
+    // An update it sends all the same is dropped.
+    world.updates(&program, &button("Early"));
+    let reader = world.reads();
+    let desktop = Node { id: 1, role: Role::Pane, name: "Desktop".to_owned(), ..Node::default() };
+    // Nothing of the desktop's own has the keys.
+    let own = Update { root: Some(1), focus: Some(0), nodes: vec![desktop], say: Vec::new() };
+    assert_eq!(
+        world.reader_told(&reader),
+        [Told::Front(true), Told::window(1), Told::Keyboard(1), Told::Tree(0, 1, own)]
+    );
+    assert!(world.wants_tree(&program));
+    // What it sends now reaches the reader as it was sent.
+    world.updates(&program, &button("OK"));
+    assert_eq!(world.reader_told(&reader), [Told::Tree(1, 1, button("OK"))]);
+    world.updates(&program, &button("Cancel"));
+    assert_eq!(world.reader_told(&reader), [Told::Tree(1, 2, button("Cancel"))]);
+    // The reader is done: nothing is wanted any more, and a reader that
+    // comes later is told of everything anew.
+    world.ask(&reader, |client| client.read_no_more().unwrap());
+    assert!(!world.wants_tree(&program));
+    world.ask(&reader, |client| client.read_desktop().unwrap());
+    assert!(world.wants_tree(&program));
+    let told = world.reader_told(&reader);
+    assert_eq!(told[..3], [Told::Front(true), Told::window(2), Told::Keyboard(2)]);
+}
+
+#[test]
+fn a_window_that_comes_while_the_reader_listens_is_asked_for_its_tree_once_described() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    assert_eq!(world.reader_told(&reader)[..2], [Told::Front(true), Told::Keyboard(0)]);
+    let program = world.describing(7);
+    assert!(world.wants_tree(&program));
+    assert_eq!(world.reader_told(&reader), [Told::window(1), Told::Keyboard(1)]);
+    // The reader's connection ends, as when the reader fails: the
+    // program is told to build nothing.
+    drop(reader);
+    for _ in 0..500 {
+        if !world.wants_tree(&program) {
+            return;
+        }
+    }
+    panic!("the program is asked for its tree with no reader there");
+}
+
+#[test]
+fn a_program_that_outruns_the_reader_is_stopped_until_the_reader_has_read() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    let update = written(&button("OK"));
+    world.ask(&program, move |client| {
+        for _ in 0..UNREAD_MOST {
+            client.update(&update, None).unwrap();
+        }
+    });
+    assert!(!world.wants_tree(&program));
+    // One more is dropped: the reader was passed as many as may wait.
+    world.updates(&program, &button("Late"));
+    let serials: Vec<u32> = world
+        .reader_told(&reader)
+        .into_iter()
+        .map(|told| match told {
+            Told::Tree(1, serial, update) if update == button("OK") => serial,
+            other => panic!("the reader was told {other:?}"),
+        })
+        .collect();
+    assert_eq!(serials, (1..=UNREAD_MOST).collect::<Vec<u32>>());
+    // With one unread the program stays stopped; with none it is told
+    // to start again.
+    world.reader_asks(&reader, |reader| reader.read(1, UNREAD_MOST - 1));
+    assert!(!world.wants_tree(&program));
+    world.reader_asks(&reader, |reader| reader.read(1, UNREAD_MOST));
+    assert!(world.wants_tree(&program));
+    world.updates(&program, &button("Again"));
+    assert_eq!(world.reader_told(&reader), [Told::Tree(1, UNREAD_MOST + 1, button("Again"))]);
+}
+
+#[test]
+fn a_program_that_breaks_the_rules_of_describing_is_ended() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    // An update said to be larger than any may be.
+    let large = world.describing(7);
+    let sent = world.ask(&large, |client| {
+        client.update("{}", Some(UPDATE_MOST + 1)).and_then(|()| client.caught_up())
+    });
+    assert!(sent.is_err());
+    // A second accessible object for one window.
+    let twice = world.describing(8);
+    let made = world.ask(&twice, |client| client.describe().and_then(|()| client.caught_up()));
+    assert!(made.is_err());
+    // The reader hears of their windows going, and nothing else of it.
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Gone(1)) && told.contains(&Told::Gone(2)), "{told:?}");
+}
+
+#[test]
+fn the_reader_is_told_of_the_windows_and_of_which_has_the_keyboard() {
+    let mut world = World::one_screen();
+    let first = world.program();
+    world.show(&first, SIZE, 7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    // An administrator's window comes, and has the keyboard.
+    let root = world.program_as(Kind::Elevated);
+    world.show(&root, SIZE, 8);
+    let elevated = Told::Window(2, "window-test".to_owned(), TEST.to_owned(), Whose::Elevated);
+    assert_eq!(world.reader_told(&reader), [elevated, Told::Keyboard(2)]);
+    // A window that changes its title is told of again by its number.
+    world.ask(&first, |client| client.title("Notes").unwrap());
+    let renamed = Told::Window(1, "Notes".to_owned(), TEST.to_owned(), Whose::Own);
+    assert_eq!(world.reader_told(&reader), [renamed]);
+    // The window with the keyboard goes: the other has it.
+    world.ask(&root, window_test::Client::close_window).unwrap();
+    assert_eq!(world.reader_told(&reader), [Told::Gone(2), Told::Keyboard(1)]);
+    // A bundle's window is told of as one, by its bundle's name and
+    // with a number that was not used before.
+    let notes = world.program_as(app("org.example.notes"));
+    world.show(&notes, SIZE, 9);
+    let bundle = "org.example.notes".to_owned();
+    let bundled = Told::Window(3, "window-test".to_owned(), bundle, Whose::App);
+    assert_eq!(world.reader_told(&reader), [bundled, Told::Keyboard(3)]);
+}
+
+#[test]
+fn a_program_that_describes_its_window_no_more_has_it_told_of_anew() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let reader = world.reads();
+    world.updates(&program, &button("OK"));
+    world.reader_told(&reader);
+    // The reader keeps nothing of what the window held: for it the
+    // window is gone, and another came.
+    world.ask(&program, |client| client.describe_no_more().unwrap());
+    assert_eq!(world.reader_told(&reader), [Told::Gone(1), Told::window(2), Told::Keyboard(2)]);
+    // Described again, it is asked for its tree at once.
+    world.ask(&program, |client| client.describe().unwrap());
+    assert!(world.wants_tree(&program));
+    world.updates(&program, &button("OK"));
+    assert_eq!(world.reader_told(&reader), [Told::Tree(2, 1, button("OK"))]);
+}
+
+#[test]
+fn of_a_key_typed_into_a_program_the_reader_hears_what_it_may_have_done_and_no_more() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    world.told(&program);
+    let typed = [KEY_A, KEY_LEFT, KEY_UP, KEY_LEFTSHIFT, KEY_LEFTCTRL];
+    for code in typed {
+        world.tap(code);
+    }
+    // Shift alone is nothing to the reader.
+    let heard = [Typed::Other, Typed::Character, Typed::Line, Typed::Stop].map(Told::Typed);
+    assert_eq!(world.reader_told(&reader), heard);
+    assert_eq!(world.keys_down(&program), typed);
+}
+
+#[test]
+fn a_key_pressed_with_the_reader_key_held_is_the_reader_s_and_no_program_s() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    world.told(&program);
+    for reader_key in [KEY_CAPSLOCK, KEY_INSERT] {
+        world.key(reader_key, true);
+        world.tap(KEY_T);
+        // A key windowd has a chord for is the reader's too.
+        world.tap(KEY_TAB);
+        world.key(reader_key, false);
+        assert_eq!(
+            world.reader_told(&reader),
+            [Told::Key(KEY_T, false), Told::Key(KEY_TAB, false)]
+        );
+        assert_eq!(world.keys_down(&program), Vec::<u16>::new());
+    }
+    // Shift pressed with the reader key held is Shift still, for the
+    // reader's command and for the program, which is never left
+    // holding a key that was let go.
+    world.key(KEY_CAPSLOCK, true);
+    world.key(KEY_LEFTSHIFT, true);
+    world.tap(KEY_UP);
+    world.key(KEY_LEFTSHIFT, false);
+    world.key(KEY_CAPSLOCK, false);
+    assert_eq!(world.reader_told(&reader), [Told::Key(KEY_UP, true)]);
+    assert_eq!(world.keys_down(&program), [KEY_LEFTSHIFT]);
+    // Once it is let go, a key is the program's again.
+    world.tap(KEY_T);
+    assert_eq!(world.reader_told(&reader), [Told::Typed(Typed::Other)]);
+    assert_eq!(world.keys_down(&program), [KEY_T]);
+}
+
+#[test]
+fn the_reader_key_pressed_twice_is_itself_for_the_program() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    world.told(&program);
+    world.tap(KEY_CAPSLOCK);
+    assert_eq!(world.keys_down(&program), Vec::<u16>::new());
+    world.tap(KEY_CAPSLOCK);
+    // It went down and up at once: the keys after it are the program's.
+    world.tap(KEY_A);
+    let heard = world.told(&program);
+    let keys: Vec<(u32, bool)> = heard
+        .into_iter()
+        .filter_map(|heard| match heard {
+            Heard::Key { code, pressed } => Some((code, pressed)),
+            _ => None,
+        })
+        .collect();
+    let (caps, a) = (u32::from(KEY_CAPSLOCK), u32::from(KEY_A));
+    assert_eq!(keys, [(caps, true), (caps, false), (a, true), (a, false)]);
+}
+
+#[test]
+fn with_no_reader_the_reader_key_is_a_key_like_any_other() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.told(&program);
+    world.key(KEY_INSERT, true);
+    world.tap(KEY_T);
+    world.key(KEY_INSERT, false);
+    assert_eq!(world.keys_down(&program), [KEY_INSERT, KEY_T]);
+}
+
+#[test]
+fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
+    let mut world = World::one_screen();
+    let first = world.program();
+    world.show(&first, SIZE, 7);
+    world.ask(&first, |client| client.title("Notes").unwrap());
+    let second = world.program();
+    world.show(&second, SIZE, 8);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), Vec::<String>::new());
+    // Alt+Tab: the list has the keys, on the window used before this
+    // one.
+    world.key(KEY_LEFTALT, true);
+    world.tap(KEY_TAB);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Keyboard(0)), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["Notes, 2 of 2"]);
+    world.tap(KEY_TAB);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["window-test, 1 of 2"]);
+    world.tap(KEY_TAB);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Notes, 2 of 2"]);
+    // Alt let go: the window chosen has the keyboard, and nothing of
+    // the desktop's own has the keys.
+    world.key(KEY_LEFTALT, false);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Keyboard(1)), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), Vec::<String>::new());
+    assert_eq!(own.focus(), None);
+    // Alt+Space: its menu.
+    world.chord(KEY_LEFTALT, KEY_SPACE);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Keyboard(0)), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["Window menu, menu"]);
+    // Down chooses the first line that can be chosen: a window that is
+    // neither maximized nor minimized has nothing to restore.
+    world.tap(KEY_DOWN);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 6"]);
+}
+
+#[test]
+fn what_a_key_does_to_the_window_with_the_keyboard_is_said() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    world.chord(KEY_LEFTMETA, KEY_UP);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["maximized"]);
+    world.chord(KEY_LEFTMETA, KEY_DOWN);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["restored"]);
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["left half"]);
+}
+
+#[test]
+fn a_notification_is_said_once_when_it_comes() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    notify(&mut world, notice("Backup done"));
+    let said = "Notification from backup: Backup done. 214 files copied to /shared/backups in 3 \
+                minutes.";
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), [said]);
+    // It stays among the desktop's own things while it shows, and is
+    // not said again when another thing changes.
+    notify(&mut world, notice("Backup started"));
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Notification from backup: Backup started."), "{said:?}");
+}
+
+#[test]
+fn what_the_reader_asks_of_a_node_is_asked_of_the_window_s_program() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let other = world.describing(8);
+    let reader = world.reads();
+    world.reader_told(&reader);
+    world.reader_asks(&reader, |reader| reader.act(1, 2, Action::Press));
+    world.reader_asks(&reader, |reader| reader.act(1, 5, Action::Focus));
+    // Of a window that is not there, nothing is asked of any program.
+    world.reader_asks(&reader, |reader| reader.act(9, 2, Action::Press));
+    let asked = world.ask(&program, |client| client.asked_of_nodes().unwrap());
+    assert_eq!(asked, [(2, Action::Press), (5, Action::Focus)]);
+    assert_eq!(world.ask(&other, |client| client.asked_of_nodes().unwrap()), Vec::new());
+}
+
+#[test]
+fn what_the_reader_says_and_shows_is_kept_for_consoled_in_its_order() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    world.reader_asks(&reader, |reader| {
+        reader.say("Notes, window", false)?;
+        reader.rate(true)?;
+        reader.say("OK, button", false)?;
+        reader.show(12, &["OK, button".to_owned(), String::new()], (3, 0))
+    });
+    let (said, shown) = world.desktop.read_out();
+    let say = |words: &str| Speech::Say(words.to_owned());
+    assert_eq!(said, [say("Notes, window"), Speech::Faster, say("OK, button")]);
+    let shown = shown.expect("no text screen was kept");
+    assert_eq!(shown.rows, ["OK, button", ""]);
+    assert_eq!(world.desktop.read_out(), (Vec::new(), None));
+    // What is said at once takes the place of what waits, but for the
+    // voice's rate; a stop does the same.
+    world.reader_asks(&reader, |reader| {
+        reader.say("one", false)?;
+        reader.rate(false)?;
+        reader.say("two", true)?;
+        reader.say("three", false)
+    });
+    let now = Speech::Now("two".to_owned());
+    assert_eq!(world.desktop.read_out().0, [Speech::Slower, now, say("three")]);
+    world.reader_asks(&reader, |reader| reader.say("one", false).and_then(|()| reader.stop()));
+    assert_eq!(world.desktop.read_out().0, [Speech::Stop]);
+    // A text screen that cannot be, and the rows after it, are dropped.
+    world.reader_asks(&reader, |reader| reader.show(500, &["wide".to_owned()], (0, 0)));
+    world.reader_asks(&reader, |reader| reader.show(4, &["past".to_owned()], (0, 3)));
+    assert_eq!(world.desktop.read_out(), (Vec::new(), None));
+}
+
+#[test]
+fn a_box_shows_around_what_the_reader_reads_unless_the_person_wants_none() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let (left, top) = middle(SIZE);
+    // A place of the window, from the corner of the window's own
+    // pixels: a line of the theme's color just outside it, a dark line
+    // outside that, and the window's own within.
+    world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
+    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 38, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), [0, 0, 0]);
+    assert_eq!(world.colour(left + 141, top + 51), MARK);
+    assert_eq!(world.colour(left + 142, top + 52), [0, 0, 0]);
+    assert_eq!(world.colour(left + 40, top + 30), pattern::colour(7, 40, 30));
+    assert_eq!(world.colour(left + 36, top + 40), pattern::colour(7, 36, 40));
+    // The person wants no mark (windowd.json(5), `reader.mark`).
+    let usual =
+        || Settings { look: Looks { still: true, ..Looks::default() }, ..Settings::default() };
+    world.desktop.set(&Settings { reader_mark: false, ..usual() }).unwrap();
+    world.settle();
+    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    world.desktop.set(&usual()).unwrap();
+    world.settle();
+    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    // A place of the desktop's own, from the corner of the desktop.
+    world.reader_asks(&reader, |reader| reader.mark(0, Some([10, 10, 50, 20])));
+    assert_eq!(world.colour(9, 20), MARK);
+    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    world.reader_asks(&reader, |reader| reader.mark(0, None));
+    assert_eq!(world.colour(9, 20), crate::screens::BACKGROUND);
+    // The mark goes with the reader.
+    world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
+    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    world.ask(&reader, |client| client.read_no_more().unwrap());
+    world.settle();
+    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+}
+
+#[test]
+fn what_a_braille_display_types_is_typed_as_from_the_keyboard() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.told(&program);
+    let mut types = |key: Named, shift: bool, ctrl: bool| {
+        let now = world.now();
+        world.desktop.typed(now, BrailleKey { key, shift, ctrl, alt: false });
+        world.keys_down(&program)
+    };
+    assert_eq!(types(Named::Character('a'), false, false), [KEY_A]);
+    // A capital is the key with Shift, as the layout has it.
+    assert_eq!(types(Named::Character('A'), false, false), [KEY_LEFTSHIFT, KEY_A]);
+    assert_eq!(types(Named::Enter, false, false), [KEY_ENTER]);
+    assert_eq!(types(Named::Character('t'), false, true), [KEY_LEFTCTRL, KEY_T]);
+    assert_eq!(types(Named::Left, true, false), [KEY_LEFTSHIFT, KEY_LEFT]);
+    // A character no key of the layout types is not typed.
+    assert_eq!(types(Named::Character('\u{4e2d}'), false, false), Vec::<u16>::new());
+}

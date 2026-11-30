@@ -51,6 +51,8 @@ grab = 8
 corner = 20
 top-edge = 4
 drag-strip = 96
+# The box around what the screen reader reads.
+reading-mark-color = "#FFD166"
 
 # The window color and intensity the colors of `active` and
 # `inactive` were designed for, and the least a title stands out from

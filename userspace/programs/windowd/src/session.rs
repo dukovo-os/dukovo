@@ -11,6 +11,11 @@
 //! It goes on without consoled, inputd and notifyd, and asks each
 //! again when it is away (ADRs 0845 and 0849).
 //!
+//! While consoled says that something reads the screens to the person,
+//! it keeps the desktop's screen reader running, and passes what the
+//! reader has said and shown in braille to consoled (ADRs 0881 and
+//! 0882).
+//!
 //! It ends when the person ends the desktop, with Ctrl+Alt+Backspace or
 //! a signal, or when it is asked to be started again, with SIGUSR2:
 //! `desktop`, which started it, then starts another in its place
@@ -26,6 +31,7 @@ use std::time::Duration;
 
 use display::abi::DisplayEvent;
 use display::loan::Told;
+use display::loan::reader::Speech;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
 use sysapi::{process, time};
@@ -37,8 +43,9 @@ use crate::devices::{self, Devices};
 use crate::keys::Chord;
 use crate::link::Card;
 use crate::look::Places;
-use crate::notices::Notices;
+use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
+use crate::reader::child::Child;
 use crate::settings::{self, Settings};
 use crate::socket::Listening;
 
@@ -52,6 +59,14 @@ pub static AGAIN: Caught = Caught::new();
 /// SIGUSR1 came: the settings files changed, and are to be read again
 /// (windowd.json(5)).
 pub static RELOAD: Caught = Caught::new();
+
+/// SIGCHLD came: the screen reader, the one program the window server
+/// starts, may have ended.
+pub static CHILD: Caught = Caught::new();
+
+/// What the person is told when the screen reader had ended and runs
+/// again.
+const READER_AGAIN: &str = "The screen reader started again";
 
 /// How many of the layer's events are read at once.
 const EVENTS: usize = 32;
@@ -101,6 +116,8 @@ pub struct Session {
     pub places: Places,
     /// The connection to notifyd.
     pub notices: Notices,
+    /// The desktop's screen reader.
+    pub reading: Child,
 }
 
 impl Session {
@@ -119,6 +136,7 @@ impl Session {
                 self.devices.light(lights);
             }
             self.keep_choices();
+            self.read_out();
             match self.desktop.asked() {
                 Some(Chord::End) => return Ok(Ended::ByPerson),
                 Some(Chord::Console(console)) => self.leave_for(console)?,
@@ -131,11 +149,15 @@ impl Session {
             }
             self.notices.tick(now);
             self.ask_again(now);
+            if self.look_after_reader(now) {
+                continue;
+            }
             let due = [
                 self.desktop.due(now),
                 self.notices.due(),
                 self.borrowed.due(),
                 self.devices.due(),
+                self.reading.due(),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -189,6 +211,48 @@ impl Session {
         devices.ask_again(now_ns, || devices::named(holder()));
     }
 
+    /// Passes what the screen reader has said, and the text screen it
+    /// shows in braille, to consoled. What it said while the desktop
+    /// is not in front is dropped: another has the screens, and speaks.
+    fn read_out(&mut self) {
+        let (speech, screen) = self.desktop.read_out();
+        if !self.desktop.front() {
+            return;
+        }
+        for speech in speech {
+            self.borrowed.say(speech);
+        }
+        if let Some(screen) = screen {
+            self.borrowed.show(&screen);
+        }
+    }
+
+    /// Looks after the screen reader's process at `now_ns`: one that
+    /// was just started is taken in as the reader. Returns whether one
+    /// was, and the desktop has something to tell it.
+    fn look_after_reader(&mut self, now_ns: u64) -> bool {
+        let Some(started) = self.reading.look_after(now_ns) else { return false };
+        let taken = Who::connected(&started.connection, process::euid(), None)
+            .and_then(|who| self.desktop.take_in_reader(started.connection, who));
+        if let Err(error) = taken {
+            eprintln!("desktop: the screen reader was not taken in: {error}");
+            return false;
+        }
+        if started.again {
+            // For a person who hears it, and for one who reads it.
+            self.borrowed.say(Speech::Say(READER_AGAIN.to_owned()));
+            let notice = Notice {
+                from: "Desktop".to_owned(),
+                title: READER_AGAIN.to_owned(),
+                body: String::new(),
+                critical: false,
+                seconds: None,
+            };
+            self.desktop.notified(now_ns, notice);
+        }
+        true
+    }
+
     /// Gives the screens back so that `console` shows.
     fn leave_for(&mut self, console: u32) -> Result<(), String> {
         let leaves = self.borrowed.leaves_for(console);
@@ -202,10 +266,13 @@ impl Session {
     /// Waits until something windowd waits on speaks, or `until` passes.
     fn wait(&self, until: Option<Duration>) -> io::Result<Woke> {
         let heard = libc::POLLIN;
+        // consoled is waited for to take more while speech or a text
+        // screen waits to be written to it.
+        let consoled = if self.borrowed.writes() { heard | libc::POLLOUT } else { heard };
         let mut fds = vec![
             PollFd::new(self.woken.as_fd(), heard),
             PollFd::new(self.desktop.holder().file().as_fd(), heard),
-            PollFd::optional(self.borrowed.consoled(), heard),
+            PollFd::optional(self.borrowed.consoled(), consoled),
             PollFd::optional(self.devices.inputd(), heard),
             PollFd::new(self.listening.listener.as_fd(), heard),
             PollFd::optional(self.notices.waited_on(), heard),
@@ -257,13 +324,22 @@ impl Session {
         if RELOAD.take() {
             self.lay_settings()?;
         }
+        // A reader that ended is found by the next turn of the loop.
+        CHILD.take();
         if woke.layer {
             self.hear_layer()?;
         }
         if woke.consoled {
             let now = time::monotonic_ns();
-            for Told::Prompt(asked) in self.borrowed.hear(now) {
-                self.desktop.asks(now, asked);
+            self.borrowed.write();
+            for told in self.borrowed.hear(now) {
+                match told {
+                    Told::Prompt(asked) => self.desktop.asks(now, asked),
+                    Told::Reader(readers) => self.reading.want(readers.any()),
+                    Told::Key(typed) => self.desktop.typed(now, typed),
+                    // A braille display's key asked for a console.
+                    Told::Console(console) => self.leave_for(console)?,
+                }
             }
         }
         if woke.inputd {
@@ -333,6 +409,7 @@ impl Session {
     /// them until the next one's first (consoled(8)), with no console
     /// between.
     pub fn end(&mut self, ended: Option<Ended>) {
+        self.reading.end();
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");

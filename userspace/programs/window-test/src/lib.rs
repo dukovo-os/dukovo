@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod clipboard;
+mod described;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -62,6 +63,8 @@ use wayland_protocols::xdg::shell::client::{
 use window_protocols::client;
 
 pub use clipboard::KINDS;
+pub use described::ReaderTold;
+pub use window_protocols::accessibility::Action;
 pub use window_protocols::client::{BarSaid, ToneSaid};
 pub use window_protocols::title_bar::{Mode, Scheme};
 
@@ -248,6 +251,10 @@ struct Told {
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
     title_bars: Option<client::Global>,
+    /// The global through which a program says what its windows hold,
+    /// and the screen reader's, which only the reader is offered.
+    describes: Option<client::Global>,
+    reads: Option<client::Global>,
     /// The number of the global that names windows.
     names: Option<u32>,
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -322,6 +329,9 @@ struct Window {
     /// The window's title bar object, while the program asks for a
     /// part of the bar.
     bar: Option<client::TitleBar>,
+    /// The window's accessible object, while the program says what
+    /// the window holds.
+    accessible: Option<client::Accessible>,
     /// The buffer that shows, and its pixels' file.
     shown: Option<(wl_buffer::WlBuffer, File)>,
     /// The width and height of the buffer that shows.
@@ -382,6 +392,8 @@ pub struct Client {
     holds: Option<Holds>,
     /// The object the program hears the mice's own motion through.
     mouse: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
+    /// The screen reader's object, for a program that is the reader.
+    reader: Option<client::Reader>,
 }
 
 /// The object a window holds the pointer with.
@@ -435,7 +447,7 @@ impl Client {
         let connection = connection.clone();
         let (window, popup, pointer_shown) = (None, None, None);
         let (covers, asks_shown) = (None, false);
-        let (holds, mouse) = (None, None);
+        let (holds, mouse, reader) = (None, None, None);
         Ok(Client {
             connection,
             queue,
@@ -447,6 +459,7 @@ impl Client {
             asks_shown,
             holds,
             mouse,
+            reader,
         })
     }
 
@@ -551,6 +564,7 @@ impl Client {
             toplevel,
             decoration: None,
             bar: None,
+            accessible: None,
             shown: None,
             size: (0, 0),
             spare: None,
@@ -1598,6 +1612,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
+                "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
+                "dukovo_reader_v1" => told.reads = Some((name, version)),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));
                 }

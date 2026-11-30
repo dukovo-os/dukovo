@@ -89,6 +89,47 @@
 //! One program asks at a time, and one that connects and says nothing
 //! is let go when the next does.
 //!
+//! consoled alone speaks to readerd(8) and to a braille display, so it
+//! reads for a borrower too (ADR 0882). It tells the borrower who
+//! reads, when one does and at each change:
+//!
+//! ```text
+//! reader none
+//! reader speech
+//! reader braille
+//! reader both
+//! ```
+//!
+//! and a borrower that was told of one writes what the reader is to
+//! say, and the text screen the display is to show, its shape and then
+//! its rows:
+//!
+//! ```text
+//! say Terminal, 2 of 5
+//! now maximized
+//! stop
+//! faster
+//! slower
+//! braille 80 3 2 1
+//! row Terminal
+//! row # ls
+//! row
+//! ```
+//!
+//! Each goes to readerd as the line of the same word, and the screen to
+//! the display as a console's would, while the borrower has the
+//! screens; what one that does not have them writes is dropped. No
+//! line asks for `trusted`: the sound before consoled's own words is
+//! never a borrower's to make. What the display's keys type consoled
+//! tells the borrower in front, and the console the display asks for,
+//! which the borrower gives the screens back for:
+//!
+//! ```text
+//! key U+0061
+//! key left shift
+//! console 3
+//! ```
+//!
 //! While the screens are lent, and through those five seconds, what is
 //! typed on the keyboard is not typed into a console.
 
@@ -98,7 +139,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use display::loan::{self, Answer, Ask, Asked, LINE_MAX, Stands, Told};
+use display::loan::reader::{Readers, Rows, Screen as TextScreen, Speech};
+use display::loan::{self, ASK_MAX, Answer, Ask, Asked, LINE_MAX, Stands, Told};
 pub use display::loan::{SOCKET, STANDS};
 use sysapi::{Pid, kernel, net};
 
@@ -122,7 +164,63 @@ struct Loan {
     line: Vec<u8>,
     /// What the borrower was last told is asked for on its console.
     prompt: Option<Asked>,
+    /// Who the borrower was last told reads the screens.
+    readers: Readers,
+    /// The rows of the text screen it is writing for the braille
+    /// display.
+    rows: Rows,
+    /// The text screen it last had the braille display show.
+    braille: Option<TextScreen>,
 }
+
+impl Loan {
+    /// The loan of a borrower that has said nothing yet.
+    fn new(stream: UnixStream, holder: Device, console: usize) -> Loan {
+        Loan {
+            stream,
+            holder,
+            console,
+            line: vec![],
+            prompt: None,
+            readers: Readers::default(),
+            rows: Rows::default(),
+            braille: None,
+        }
+    }
+
+    /// Writes the borrower the line that says `told`.
+    fn tell(&self, told: Told) -> Wrote {
+        let line = told.line();
+        match (&self.stream).write(line.as_bytes()) {
+            Ok(written) if written == line.len() => Wrote::Whole,
+            Ok(_) => Wrote::Part,
+            // Full, which it is told again for; or closed, which
+            // `hear` finds.
+            Err(_) => Wrote::Nothing,
+        }
+    }
+}
+
+/// How much of a line a borrower's connection took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrote {
+    /// All of it.
+    Whole,
+    /// None of it: its end is full, or closed.
+    Nothing,
+    /// Some of it: nothing says to the borrower where the next line
+    /// starts, so it is told no more.
+    Part,
+}
+
+/// The most reads of a borrower's connection in one turn of the loop.
+/// What a read leaves wakes the next wait, so a borrower that writes
+/// without end keeps consoled from nothing else.
+const READS_MOST: usize = 8;
+
+/// The most things a borrower had said that wait to be passed on; the
+/// oldest are dropped for more.
+const SPEECH_MOST: usize = 64;
 
 /// What a borrower's connection had to say.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,6 +251,9 @@ pub struct Lender {
     /// where it stands.
     asking: Option<Asking>,
     loan: Option<Loan>,
+    /// What the borrower had the screen reader do, until it is passed
+    /// on ([`Lender::take_speech`]).
+    speech: Vec<Speech>,
 }
 
 /// Listens on `path`, which any program may open.
@@ -175,7 +276,7 @@ impl Lender {
         let stands = listening(stands).map_err(|err| {
             eprintln!("consoled: no program can stand in a console again: {stands}: {err}");
         });
-        Lender { listener: listener.ok(), stands: stands.ok(), asking: None, loan: None }
+        Lender { listener: listener.ok(), stands: stands.ok(), ..Lender::default() }
     }
 
     /// The listening socket, if there is one, to wait on.
@@ -249,13 +350,7 @@ impl Lender {
         match sent {
             Ok(()) => {
                 eprintln!("consoled: the screens are lent to another program");
-                self.loan = Some(Loan {
-                    stream: client,
-                    holder: borrower,
-                    console: shown,
-                    line: vec![],
-                    prompt: None,
-                });
+                self.loan = Some(Loan::new(client, borrower, shown));
             }
             // consoled's copy of the borrower's description closes
             // here: the layer then knows the borrower by its own alone.
@@ -272,24 +367,43 @@ impl Lender {
     pub fn hear(&mut self) -> Heard {
         let Some(loan) = &mut self.loan else { return Heard::default() };
         let mut heard = Heard::default();
-        let mut bytes = [0u8; 4 * LINE_MAX];
-        loop {
+        let mut bytes = [0u8; ASK_MAX];
+        for _ in 0..READS_MOST {
             match (&loan.stream).read(&mut bytes) {
                 Ok(0) => heard.left = true,
-                Ok(read) => match loan::said(&mut loan.line, &bytes[..read], Ask::parse) {
-                    Some(asks) => {
-                        for Ask::Console(console) in asks {
-                            heard.console = Some(console as usize - 1);
+                Ok(read) => {
+                    match loan::said(&mut loan.line, &bytes[..read], ASK_MAX, Ask::parse) {
+                        Some(asks) => {
+                            for ask in asks {
+                                match ask {
+                                    Ask::Console(console) => {
+                                        heard.console = Some(console as usize - 1);
+                                    }
+                                    Ask::Speech(speech) => self.speech.push(speech),
+                                    Ask::Braille(shape) => loan.rows.start(shape),
+                                    Ask::Row(text) => match loan.rows.row(&text) {
+                                        Ok(Some(screen)) => loan.braille = Some(screen),
+                                        Ok(None) => {}
+                                        // No line of a borrower's there.
+                                        Err(_) => heard.left = true,
+                                    },
+                                }
+                            }
+                            if !heard.left {
+                                continue;
+                            }
                         }
-                        continue;
+                        None => heard.left = true,
                     }
-                    None => heard.left = true,
-                },
+                }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {}
                 Err(_) => heard.left = true,
             }
             break;
+        }
+        if self.speech.len() > SPEECH_MOST {
+            self.speech.drain(..self.speech.len() - SPEECH_MOST);
         }
         if heard.left {
             self.loan = None;
@@ -297,32 +411,66 @@ impl Lender {
         heard
     }
 
+    /// What the borrower had the screen reader do since this was last
+    /// asked, in its order.
+    pub fn take_speech(&mut self) -> Vec<Speech> {
+        std::mem::take(&mut self.speech)
+    }
+
+    /// The text screen the borrower that stands in a console last had
+    /// the braille display show, if it had one shown.
+    pub fn braille(&self) -> Option<&TextScreen> {
+        self.loan.as_ref().and_then(|loan| loan.braille.as_ref())
+    }
+
     /// Tells the borrower that stands in a console what is asked for
-    /// there, if that is not what it was last told. `asked` gives what
-    /// the prompt of the console of an index shows, if one waits there.
+    /// there, and who reads the screens, `readers`, each if it is not
+    /// what it was last told. `asked` gives what the prompt of the
+    /// console of an index shows, if one waits there.
     ///
     /// A borrower that does not read its lines is told when it has: the
     /// line is tried again on the next turn. One that took part of a
     /// line cannot be told the rest where a line starts, so it is told
     /// nothing more, as one that closed its connection.
-    pub fn tell(&mut self, asked: impl FnOnce(usize) -> Option<Asked>) {
+    pub fn tell(&mut self, asked: impl FnOnce(usize) -> Option<Asked>, readers: Readers) {
         let Some(loan) = &mut self.loan else { return };
         let asked = asked(loan.console);
-        if asked == loan.prompt {
-            return;
-        }
-        let line = Told::Prompt(asked).line().as_bytes();
-        match (&loan.stream).write(line) {
-            Ok(written) if written == line.len() => loan.prompt = asked,
-            Ok(_) => {
-                eprintln!(
-                    "consoled: the program that has the screens does not read what it is told"
-                );
-                self.loan = None;
+        let mut wrote = Wrote::Whole;
+        if asked != loan.prompt {
+            wrote = loan.tell(Told::Prompt(asked));
+            if wrote == Wrote::Whole {
+                loan.prompt = asked;
             }
-            // Full, which it is told again for; or closed, which
-            // `hear` finds.
-            Err(_) => {}
+        }
+        // In the order they changed, as far as a full socket lets it.
+        if wrote == Wrote::Whole && readers != loan.readers {
+            wrote = loan.tell(Told::Reader(readers));
+            if wrote == Wrote::Whole {
+                loan.readers = readers;
+                // What a display that left showed is not shown the next.
+                if !readers.braille {
+                    loan.braille = None;
+                }
+            }
+        }
+        self.told(wrote);
+    }
+
+    /// Tells the borrower that stands in a console what a braille
+    /// display's key typed, or the console the display asked for. A
+    /// borrower whose connection is full misses it, as it would a key
+    /// typed while it does not read its keyboard.
+    pub fn pass(&mut self, typed: Told) {
+        let Some(loan) = &self.loan else { return };
+        let wrote = loan.tell(typed);
+        self.told(wrote);
+    }
+
+    /// Lets go of a borrower that took part of a line.
+    fn told(&mut self, wrote: Wrote) {
+        if wrote == Wrote::Part {
+            eprintln!("consoled: the program that has the screens does not read what it is told");
+            self.loan = None;
         }
     }
 
@@ -400,13 +548,7 @@ impl Lender {
             return;
         }
         eprintln!("consoled: the program that has the screens stands in tty{} again", console + 1);
-        self.loan = Some(Loan {
-            stream: asking.stream,
-            holder: Device::handed(File::from(holder)),
-            console,
-            line: vec![],
-            prompt: None,
-        });
+        self.loan = Some(Loan::new(asking.stream, Device::handed(File::from(holder)), console));
         if console == shown {
             self.lend_again(screen);
         }
@@ -572,13 +714,7 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         theirs.set_nonblocking(true).unwrap();
-        let loan = Loan {
-            stream: ours,
-            holder: Device::handed(tempfile()),
-            console,
-            line: vec![],
-            prompt: None,
-        };
+        let loan = Loan::new(ours, Device::handed(tempfile()), console);
         (Lender { loan: Some(loan), ..Lender::default() }, theirs)
     }
 
@@ -615,22 +751,93 @@ mod tests {
     fn the_borrower_is_told_what_is_asked_for_on_its_console_when_that_changes() {
         let (mut lender, borrower) = lent(2);
         // Nothing is, which it was not told otherwise.
-        lender.tell(|_| None);
+        let nobody = Readers::default();
+        lender.tell(|_| None, nobody);
         assert_eq!(read(&borrower), "");
         let password = |console| (console == 2).then_some(Asked::Password);
-        lender.tell(password);
-        lender.tell(password);
+        lender.tell(password, nobody);
+        lender.tell(password, nobody);
         assert_eq!(read(&borrower), "prompt password\n");
         // The password is typed, and a question was asked meanwhile.
-        lender.tell(|_| Some(Asked::Question));
-        lender.tell(|_| None);
+        lender.tell(|_| Some(Asked::Question), nobody);
+        lender.tell(|_| None, nobody);
         assert_eq!(read(&borrower), "prompt question\nprompt none\n");
         // A borrower that left is told nothing, and `hear` finds it gone.
         drop(borrower);
-        lender.tell(|_| Some(Asked::Password));
+        lender.tell(|_| Some(Asked::Password), nobody);
         assert!(lender.hear().left);
-        lender.tell(|_| panic!("nobody stands in a console"));
-        Lender::default().tell(|_| panic!("nobody stands in a console"));
+        lender.tell(|_| panic!("nobody stands in a console"), nobody);
+        Lender::default().tell(|_| panic!("nobody stands in a console"), nobody);
+    }
+
+    #[test]
+    fn the_borrower_is_told_who_reads_when_one_does_and_at_each_change() {
+        let (mut lender, borrower) = lent(0);
+        // A borrower that was never told has no reader: nothing says so.
+        lender.tell(|_| None, Readers::default());
+        assert_eq!(read(&borrower), "");
+        let speech = Readers { speech: true, braille: false };
+        lender.tell(|_| None, speech);
+        lender.tell(|_| None, speech);
+        assert_eq!(read(&borrower), "reader speech\n");
+        lender.tell(|_| Some(Asked::Password), Readers { speech: true, braille: true });
+        assert_eq!(read(&borrower), "prompt password\nreader both\n");
+        lender.tell(|_| Some(Asked::Password), Readers::default());
+        assert_eq!(read(&borrower), "reader none\n");
+    }
+
+    #[test]
+    fn what_a_borrower_has_said_and_shown_in_braille_is_kept_to_pass_on() {
+        let (mut lender, mut borrower) = lent(0);
+        borrower.write_all(b"now Terminal\nsay # \nbraille 8 2 2 1\nrow Terminal\n").unwrap();
+        assert_eq!(lender.hear(), Heard::default());
+        assert_eq!(
+            lender.take_speech(),
+            [Speech::Now("Terminal".to_owned()), Speech::Say("# ".to_owned())]
+        );
+        // The screen shows once its last row is there.
+        assert_eq!(lender.braille(), None);
+        borrower.write_all(b"row # \nstop\nfaster\nslower\nconsole 2\n").unwrap();
+        assert_eq!(lender.hear(), Heard { console: Some(1), left: false });
+        assert_eq!(lender.take_speech(), [Speech::Stop, Speech::Faster, Speech::Slower]);
+        let screen = lender.braille().expect("the screen is whole");
+        assert_eq!((screen.shape.x, screen.shape.y), (2, 1));
+        assert_eq!(screen.rows, ["Terminal", "# "]);
+        // A display that left takes what it showed with it.
+        lender.tell(|_| None, Readers { speech: true, braille: true });
+        lender.tell(|_| None, Readers { speech: true, braille: false });
+        assert_eq!(lender.braille(), None);
+        // consoled's own words are never a borrower's to ask for, and a
+        // row belongs to a screen.
+        borrower.write_all(b"trusted Elevate.\n").unwrap();
+        assert!(lender.hear().left);
+        let (mut lender, mut borrower) = lent(0);
+        borrower.write_all(b"row stray\n").unwrap();
+        assert!(lender.hear().left);
+    }
+
+    #[test]
+    fn a_borrower_that_says_more_than_is_passed_on_loses_the_oldest() {
+        let (mut lender, mut borrower) = lent(0);
+        for n in 0..SPEECH_MOST + 6 {
+            borrower.write_all(format!("say line {n}\n").as_bytes()).unwrap();
+        }
+        assert_eq!(lender.hear(), Heard::default());
+        let speech = lender.take_speech();
+        assert_eq!(speech.len(), SPEECH_MOST);
+        assert_eq!(speech[0], Speech::Say("line 6".to_owned()));
+    }
+
+    #[test]
+    fn a_braille_display_s_keys_are_told_the_borrower() {
+        use display::loan::reader::{Named, Typed};
+
+        let (mut lender, borrower) = lent(0);
+        let left = Typed { key: Named::Left, shift: true, ctrl: false, alt: false };
+        lender.pass(Told::Key(left));
+        lender.pass(Told::Console(3));
+        assert_eq!(read(&borrower), "key left shift\nconsole 3\n");
+        Lender::default().pass(Told::Console(3));
     }
 
     #[test]
@@ -673,7 +880,7 @@ mod tests {
         let mut told = 0usize;
         while lender.loan.as_ref().is_some_and(|loan| loan.prompt == asked) {
             asked = if asked.is_none() { Some(Asked::Password) } else { None };
-            lender.tell(|_| asked);
+            lender.tell(|_| asked, Readers::default());
             told += 1;
             assert!(told < 1 << 20, "the socket never filled");
         }
@@ -682,7 +889,7 @@ mod tests {
         let Some(last) = lender.loan.as_ref().map(|loan| loan.prompt) else { return };
         assert_ne!(last, asked);
         while !read(&borrower).is_empty() {}
-        lender.tell(|_| asked);
+        lender.tell(|_| asked, Readers::default());
         assert_eq!(read(&borrower), Told::Prompt(asked).line());
     }
 }

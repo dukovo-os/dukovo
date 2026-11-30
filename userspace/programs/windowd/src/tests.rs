@@ -19,6 +19,7 @@ mod laid;
 mod managed;
 mod notices;
 mod pointers;
+mod reader;
 mod rig;
 mod screens;
 mod shared;
@@ -62,6 +63,21 @@ type Job = Box<dyn FnOnce(&mut Client) + Send>;
 /// A program: a thread with a connection to the desktop.
 struct Program {
     jobs: Sender<Job>,
+}
+
+impl Program {
+    /// A program in a thread of its own, on its end `theirs` of a
+    /// connection the desktop took in.
+    fn on(theirs: UnixStream) -> Program {
+        let (jobs, todo) = mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            let mut client = Client::on(theirs).expect("the program could not start");
+            for job in todo {
+                job(&mut client);
+            }
+        });
+        Program { jobs }
+    }
 }
 
 /// A desktop on a stand-in kernel.
@@ -153,14 +169,17 @@ impl World {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let user = if kind.elevated() { 0 } else { PERSON };
         self.desktop.take_in(ours, Who { user, process: 0, kind }).unwrap();
-        let (jobs, todo) = mpsc::channel::<Job>();
-        std::thread::spawn(move || {
-            let mut client = Client::on(theirs).expect("the program could not start");
-            for job in todo {
-                job(&mut client);
-            }
-        });
-        Program { jobs }
+        Program::on(theirs)
+    }
+
+    /// Starts the desktop's screen reader, as windowd takes in the one
+    /// it started itself (ADR 0881). It is a program like the others,
+    /// which is offered the reader's protocol.
+    fn reader(&mut self) -> Program {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let who = Who { user: PERSON, process: 0, kind: Kind::Own };
+        self.desktop.take_in_reader(ours, who).unwrap();
+        Program::on(theirs)
     }
 
     /// Has `program` do `job`, and runs the desktop until it has.

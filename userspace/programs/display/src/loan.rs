@@ -33,8 +33,21 @@
 //! the answer: the borrower has the screens still, or is lent them when
 //! the person next chooses its console.
 //!
-//! Every line ends with a newline and is no longer than [`LINE_MAX`].
-//! Each end puts the other's lines together with [`said`].
+//! For a person who does not see the screens, consoled tells the
+//! borrower who reads them: readerd, a braille display, both or neither
+//! (ADR 0882). A borrower that was told of one writes, while it is in
+//! front, what the reader is to say and the text screen the display is
+//! to show ([`reader`]), and consoled passes each on as it would its
+//! own console's. What the display's keys type consoled tells the
+//! borrower, and the console the display asks for.
+//!
+//! Every line ends with a newline. consoled's are no longer than
+//! [`LINE_MAX`] and a borrower's no longer than [`ASK_MAX`]. Each end
+//! puts the other's lines together with [`said`].
+
+pub mod reader;
+
+use reader::{Readers, Shape, Speech, TEXT_MAX, Typed};
 
 /// Where consoled listens for a program that asks for the screens.
 pub const SOCKET: &str = "/system/live/consoled/display";
@@ -43,8 +56,12 @@ pub const SOCKET: &str = "/system/live/consoled/display";
 /// console again.
 pub const STANDS: &str = "/system/live/consoled/stands";
 
-/// The bytes of the longest line, with its newline.
+/// The bytes of the longest line consoled writes, with its newline.
 pub const LINE_MAX: usize = 32;
+
+/// The bytes of the longest line a borrower writes, with its newline:
+/// the longest text it has said, after the line's word.
+pub const ASK_MAX: usize = TEXT_MAX + 8;
 
 /// The consoles a line may name: 1 to this.
 pub const CONSOLES_MAX: u32 = 12;
@@ -95,18 +112,31 @@ impl Answer {
 }
 
 /// What a borrower asks of consoled on the connection it kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     /// The console of this number is to show when the borrower gives the
     /// screens back, which it does next.
     Console(u32),
+    /// The screen reader is to do this.
+    Speech(Speech),
+    /// A text screen of this shape for the braille display starts: its
+    /// rows follow, each an [`Ask::Row`].
+    Braille(Shape),
+    /// The next row of the text screen that started.
+    Row(String),
 }
 
 impl Ask {
     /// The line that says it.
-    pub fn line(self) -> String {
+    pub fn line(&self) -> String {
         match self {
             Ask::Console(console) => format!("console {console}\n"),
+            Ask::Speech(speech) => format!("{}\n", speech.line()),
+            Ask::Braille(shape) => format!("braille {}\n", shape.words()),
+            Ask::Row(text) => {
+                let row: String = text.chars().take(reader::COLUMNS_MAX as usize).collect();
+                format!("row {}\n", row.replace(char::is_control, " "))
+            }
         }
     }
 
@@ -114,7 +144,16 @@ impl Ask {
     /// borrower may send.
     pub fn parse(line: &str) -> Option<Ask> {
         let line = line.strip_suffix('\n').unwrap_or(line);
-        line.strip_prefix("console ").and_then(console).map(Ask::Console)
+        if let Some(number) = line.strip_prefix("console ") {
+            return console(number).map(Ask::Console);
+        }
+        if let Some(shape) = line.strip_prefix("braille ") {
+            return Shape::parse(shape).map(Ask::Braille);
+        }
+        if let Some(row) = line.strip_prefix("row ") {
+            return (!row.chars().any(char::is_control)).then(|| Ask::Row(row.to_owned()));
+        }
+        Speech::parse(line).map(Ask::Speech)
     }
 }
 
@@ -155,25 +194,42 @@ pub enum Told {
     /// prompt there: what the prompt shows first when several wait. Or
     /// that nothing is asked for any more.
     Prompt(Option<Asked>),
+    /// Who reads the screens to the person. A borrower that was never
+    /// told has no reader.
+    Reader(Readers),
+    /// What the braille display's keys typed, for the borrower in
+    /// front to type where its keyboard types.
+    Key(Typed),
+    /// The braille display asks for the console of this number: the
+    /// borrower gives the screens back for it as for its own key.
+    Console(u32),
 }
 
 impl Told {
     /// The line that says it.
-    pub fn line(self) -> &'static str {
+    pub fn line(self) -> String {
         match self {
-            Told::Prompt(Some(Asked::Password)) => "prompt password\n",
-            Told::Prompt(Some(Asked::Question)) => "prompt question\n",
-            Told::Prompt(None) => "prompt none\n",
+            Told::Prompt(Some(Asked::Password)) => "prompt password\n".to_owned(),
+            Told::Prompt(Some(Asked::Question)) => "prompt question\n".to_owned(),
+            Told::Prompt(None) => "prompt none\n".to_owned(),
+            Told::Reader(readers) => format!("reader {}\n", readers.word()),
+            Told::Key(typed) => format!("key {}\n", typed.words()),
+            Told::Console(console) => format!("console {console}\n"),
         }
     }
 
     /// What `line` tells, with or without its newline, if it is a line
     /// consoled may send a borrower.
     pub fn parse(line: &str) -> Option<Told> {
-        match line.strip_suffix('\n').unwrap_or(line) {
-            "prompt password" => Some(Told::Prompt(Some(Asked::Password))),
-            "prompt question" => Some(Told::Prompt(Some(Asked::Question))),
-            "prompt none" => Some(Told::Prompt(None)),
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let (word, rest) = line.split_once(' ')?;
+        match (word, rest) {
+            ("prompt", "password") => Some(Told::Prompt(Some(Asked::Password))),
+            ("prompt", "question") => Some(Told::Prompt(Some(Asked::Question))),
+            ("prompt", "none") => Some(Told::Prompt(None)),
+            ("reader", readers) => Readers::parse(readers).map(Told::Reader),
+            ("key", typed) => Typed::parse(typed).map(Told::Key),
+            ("console", number) => console(number).map(Told::Console),
             _ => None,
         }
     }
@@ -182,11 +238,13 @@ impl Told {
 /// Takes `bytes`, which the other end wrote on the connection, after
 /// what `line` holds of a line that was not whole, and returns what its
 /// whole lines say, each as `parse` reads it: `None` if one of them is
-/// no line of that end's, or is longer than a line is. That end is then
-/// heard no more, as nothing says where its next line would start.
+/// no line of that end's, or is longer than `longest`, the bytes of
+/// that end's longest line ([`LINE_MAX`] or [`ASK_MAX`]). That end is
+/// then heard no more, as nothing says where its next line would start.
 pub fn said<T>(
     line: &mut Vec<u8>,
     bytes: &[u8],
+    longest: usize,
     parse: impl Fn(&str) -> Option<T>,
 ) -> Option<Vec<T>> {
     let mut said = Vec::new();
@@ -195,7 +253,7 @@ pub fn said<T>(
         if byte == b'\n' {
             said.push(parse(str::from_utf8(line).ok()?)?);
             line.clear();
-        } else if line.len() >= LINE_MAX {
+        } else if line.len() >= longest {
             return None;
         }
     }
@@ -204,6 +262,7 @@ pub fn said<T>(
 
 #[cfg(test)]
 mod tests {
+    use super::reader::Named;
     use super::*;
 
     #[test]
@@ -235,9 +294,45 @@ mod tests {
         for told in asked.map(Told::Prompt) {
             let line = told.line();
             assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
-            assert_eq!(Told::parse(line), Some(told));
+            assert_eq!(Told::parse(&line), Some(told));
             assert_eq!(Told::parse(line.trim_end()), Some(told));
         }
+    }
+
+    #[test]
+    fn the_reader_s_lines_are_read_as_what_they_were_written_for() {
+        let readers = [(false, false), (true, false), (false, true), (true, true)]
+            .map(|(speech, braille)| Told::Reader(Readers { speech, braille }));
+        let widest = Named::Character(char::MAX);
+        let keys = [Named::Backspace, Named::PageDown, Named::Function(12), widest]
+            .map(|key| Told::Key(Typed { key, shift: true, ctrl: true, alt: true }));
+        let consoles = [1, CONSOLES_MAX].map(Told::Console);
+        for told in readers.into_iter().chain(keys).chain(consoles) {
+            let line = told.line();
+            assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
+            assert_eq!(Told::parse(&line), Some(told));
+        }
+        let asks = [
+            Ask::Speech(Speech::Say("Terminal, 2 of 5".to_owned())),
+            Ask::Speech(Speech::Now("x".repeat(TEXT_MAX))),
+            Ask::Speech(Speech::Stop),
+            Ask::Speech(Speech::Faster),
+            Ask::Speech(Speech::Slower),
+            Ask::Braille(Shape { columns: 400, rows: 100, x: 399, y: 99 }),
+            Ask::Row("  # ls -l ".to_owned()),
+            Ask::Row("é".repeat(400)),
+        ];
+        for ask in asks {
+            let line = ask.line();
+            assert!(line.ends_with('\n') && line.len() <= ASK_MAX, "{} bytes", line.len());
+            assert_eq!(Ask::parse(&line), Some(ask));
+        }
+        // A row is one line, and no wider than a screen is.
+        assert_eq!(Ask::Row("a\nb".to_owned()).line(), "row a b\n");
+        assert_eq!(Ask::Row("x".repeat(500)).line().len(), "row \n".len() + 400);
+        // An empty row has its blank still.
+        assert_eq!(Ask::parse("row \n"), Some(Ask::Row(String::new())));
+        assert_eq!(Ask::parse("row\n"), None);
     }
 
     #[test]
@@ -254,6 +349,13 @@ mod tests {
         for line in ["prompt", "prompt 1", "prompt none ", "prompt  none", "Prompt password"] {
             assert_eq!(Told::parse(line), None, "{line:?}");
         }
+        for line in ["reader", "reader ", "reader all", "key", "key ", "key hyper", "console 13"] {
+            assert_eq!(Told::parse(line), None, "{line:?}");
+        }
+        // consoled's own words are never a borrower's to ask for.
+        for line in ["trusted Elevate.", "say", "braille 80 25 80 0", "screen 1 80 25 0 0"] {
+            assert_eq!(Ask::parse(line), None, "{line:?}");
+        }
         for line in ["stands", "stands 0", "stands 13", "stands 02", "stands 2 3", "lent 2"] {
             assert_eq!(Stands::parse(line), None, "{line:?}");
         }
@@ -262,23 +364,35 @@ mod tests {
     #[test]
     fn lines_are_put_together_however_the_socket_cuts_them() {
         let mut line = Vec::new();
-        assert_eq!(said(&mut line, b"cons", Ask::parse), Some(vec![]));
+        assert_eq!(said(&mut line, b"cons", LINE_MAX, Ask::parse), Some(vec![]));
         assert_eq!(
-            said(&mut line, b"ole 3\nconsole 1\ncon", Ask::parse),
+            said(&mut line, b"ole 3\nconsole 1\ncon", LINE_MAX, Ask::parse),
             Some(vec![Ask::Console(3), Ask::Console(1)])
         );
-        assert_eq!(said(&mut line, b"sole 12\n", Ask::parse), Some(vec![Ask::Console(12)]));
+        assert_eq!(
+            said(&mut line, b"sole 12\n", LINE_MAX, Ask::parse),
+            Some(vec![Ask::Console(12)])
+        );
         assert!(line.is_empty());
         assert_eq!(
-            said(&mut line, b"prompt password\nprompt none\n", Told::parse),
+            said(&mut line, b"prompt password\nprompt none\n", LINE_MAX, Told::parse),
             Some(vec![Told::Prompt(Some(Asked::Password)), Told::Prompt(None)])
         );
         // What is no line of that end's, and a line with no end.
-        assert_eq!(said(&mut Vec::new(), b"console 0\n", Ask::parse), None);
-        assert_eq!(said(&mut Vec::new(), b"lent 2\n", Ask::parse), None);
-        assert_eq!(said(&mut Vec::new(), b"console 2\n", Told::parse), None);
-        assert_eq!(said(&mut Vec::new(), &[0xff, b'\n'], Ask::parse), None);
-        assert_eq!(said(&mut Vec::new(), &[b'c'; LINE_MAX], Ask::parse), None);
-        assert_eq!(said(&mut Vec::new(), &[b'c'; LINE_MAX - 1], Ask::parse), Some(vec![]));
+        assert_eq!(said(&mut Vec::new(), b"console 0\n", LINE_MAX, Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), b"lent 2\n", LINE_MAX, Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), b"stop\n", LINE_MAX, Told::parse), None);
+        assert_eq!(said(&mut Vec::new(), &[0xff, b'\n'], LINE_MAX, Ask::parse), None);
+        assert_eq!(said(&mut Vec::new(), &[b'c'; LINE_MAX], LINE_MAX, Ask::parse), None);
+        assert_eq!(
+            said(&mut Vec::new(), &[b'c'; LINE_MAX - 1], LINE_MAX, Ask::parse),
+            Some(vec![])
+        );
+        // A borrower's line may be as long as what it has said.
+        let long = Ask::Speech(Speech::Say("x".repeat(TEXT_MAX))).line();
+        assert_eq!(said(&mut Vec::new(), long.as_bytes(), LINE_MAX, Ask::parse), None);
+        let heard = said(&mut Vec::new(), long.as_bytes(), ASK_MAX, Ask::parse);
+        assert_eq!(heard.map(|asks| asks.len()), Some(1));
+        assert_eq!(said(&mut Vec::new(), &[b'c'; ASK_MAX], ASK_MAX, Ask::parse), None);
     }
 }

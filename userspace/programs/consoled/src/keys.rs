@@ -20,6 +20,7 @@
 
 use std::time::{Duration, Instant};
 
+use display::loan::reader::Named;
 use keymap::{Dead, Keymap, Sym, compose};
 use radix_abi::input::*;
 
@@ -211,55 +212,24 @@ fn special(code: u16, (shift, ctrl, alt): (bool, bool, bool), modes: Modes) -> O
     })
 }
 
-/// What a braille display's key does (ADR 0326), by the name BRLTTY's
-/// screen driver gives it (`crate::braille`), with the modifiers held:
-/// a character, `U+0061`, is typed as itself, as a control character
-/// with Ctrl and after ESC with Alt, whatever the keyboard's layout; the
-/// other keys are the keyboard's. `None` for a name it does not know.
-pub fn named(name: &str, held: (bool, bool, bool), modes: Modes) -> Option<Action> {
+/// What a braille display's key does (ADR 0326), with the modifiers
+/// held: a character is typed as itself, as a control character with
+/// Ctrl and after ESC with Alt, whatever the keyboard's layout; the
+/// other keys are the keyboard's.
+pub fn named(key: Named, held: (bool, bool, bool), modes: Modes) -> Option<Action> {
     let (_, ctrl, alt) = held;
-    if let Some(hex) = name.strip_prefix("U+") {
-        let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
-        // A control character comes as the key that types it.
-        if c.is_control() {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(8);
-        if alt {
-            bytes.push(0x1b);
-        }
-        match control(c).filter(|_| ctrl) {
-            Some(byte) => bytes.push(byte),
-            None => bytes.extend(utf8(c)),
-        }
-        return Some(Action::Send(bytes));
-    }
-    let code = match name {
-        "enter" => KEY_ENTER,
-        "tab" => KEY_TAB,
-        "backspace" => KEY_BACKSPACE,
-        "escape" => KEY_ESC,
-        "left" => KEY_LEFT,
-        "right" => KEY_RIGHT,
-        "up" => KEY_UP,
-        "down" => KEY_DOWN,
-        "pageup" => KEY_PAGEUP,
-        "pagedown" => KEY_PAGEDOWN,
-        "home" => KEY_HOME,
-        "end" => KEY_END,
-        "insert" => KEY_INSERT,
-        "delete" => KEY_DELETE,
-        _ => {
-            let n: u16 = name.strip_prefix('f')?.parse().ok()?;
-            match n {
-                1..=10 => KEY_F1 + n - 1,
-                11 => KEY_F11,
-                12 => KEY_F12,
-                _ => return None,
-            }
-        }
+    let Named::Character(c) = key else {
+        return special(key.code()?, held, modes);
     };
-    special(code, held, modes)
+    let mut bytes = Vec::with_capacity(8);
+    if alt {
+        bytes.push(0x1b);
+    }
+    match control(c).filter(|_| ctrl) {
+        Some(byte) => bytes.push(byte),
+        None => bytes.extend(utf8(c)),
+    }
+    Some(Action::Send(bytes))
 }
 
 impl Keyboard {
@@ -828,7 +798,7 @@ mod tests {
     #[test]
     fn a_braille_displays_keys_type_as_the_keyboards() {
         let none = (false, false, false);
-        let named = |name: &str, held| named(name, held, PLAIN);
+        let named = |name: &str, held| Named::parse(name).and_then(|key| named(key, held, PLAIN));
         // Characters are themselves, whatever the layout.
         assert_eq!(named("U+0061", none), Some(Action::Send(b"a".to_vec())));
         assert_eq!(named("U+00E9", none), Some(Action::Send("é".as_bytes().to_vec())));
@@ -842,7 +812,7 @@ mod tests {
         assert_eq!(named("delete", (false, true, true)), Some(Action::Attention));
         assert_eq!(named("pageup", (true, false, false)), Some(Action::Page(1)));
         let app = Modes { app_cursor: true, ..PLAIN };
-        assert_eq!(super::named("up", none, app), Some(Action::Send(b"\x1bOA".to_vec())));
+        assert_eq!(super::named(Named::Up, none, app), Some(Action::Send(b"\x1bOA".to_vec())));
         // Nothing for what is not a key.
         for name in ["U+000D", "U+D800", "U+zz", "f13", "f0", "menu", ""] {
             assert_eq!(named(name, none), None, "{name}");

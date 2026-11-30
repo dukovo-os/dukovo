@@ -24,6 +24,9 @@ serde_json = "1.0.140"
 # 0712). No backend of Smithay's is built: windowd's own reach the
 # display layer and inputd.
 smithay = { version = "0.7.0", default-features = false, features = ["desktop", "renderer_pixman", "wayland_frontend"] }
+# What the desktop's screen reader is told windowd shows of its own,
+# as a tree of nodes, and the reader key (ADRs 0883 and 0884).
+reading = { path = "../reading" }
 sysapi = { path = "../sysapi" }
 # The frame around every window: its sizes and colours, where its parts
 # are, and its pixels (ADR 0719).

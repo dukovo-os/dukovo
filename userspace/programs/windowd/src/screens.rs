@@ -388,7 +388,13 @@ where
         // The banners are put on the screens there are now once this is
         // done, and show with the frame after these.
         let banners = Banners::default();
-        let scene = Scene { windows: &shell.windows, over: None, preview: None, banners: &banners };
+        let scene = Scene {
+            windows: &shell.windows,
+            over: None,
+            preview: None,
+            banners: &banners,
+            mark: None,
+        };
         self.first_frames(renderer, &scene)?;
         // The change above stopped showing them.
         for mut gone in before {

@@ -36,6 +36,11 @@
 //! `end`, `insert`, `delete` or `f1` to `f12`. `switch` shows console
 //! NUMBER.
 //!
+//! While a program that draws the screens itself has them, such as a
+//! desktop, the screen sent is the text screen that program wrote for
+//! the display ([`lent`], ADR 0882), under the number of the console
+//! it stands in, and what the display's keys type is told to it.
+//!
 //! One display is read at a time: a new connection takes the place of
 //! the one before, as when BRLTTY starts again. A screen is sent only
 //! when it changed, and while the reader is slow only the newest waits,
@@ -45,6 +50,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+
+use display::loan::reader::Screen as TextScreen;
 
 use crate::term::{Cell, Terminal, WIDE_TAIL};
 
@@ -335,9 +342,39 @@ pub fn screen(
     text
 }
 
+/// The screen as the display is sent it while a program that stands in
+/// console `number` has the screens: the text screen that program
+/// wrote, `screen`, each row filled to its columns, then consoled's own
+/// line, which is blank while it shows nothing.
+pub fn lent(number: usize, screen: &TextScreen) -> Vec<u8> {
+    let shape = screen.shape;
+    let columns = shape.columns as usize;
+    let mut text =
+        format!("screen {number} {columns} {} {} {}\n", shape.rows + 1, shape.x, shape.y);
+    for row in screen.rows.iter().map(String::as_str).chain([""]) {
+        let filled = row.chars().count().min(columns);
+        text.extend(row.chars().take(columns));
+        text.extend(std::iter::repeat_n(' ', columns - filled));
+        text.push('\n');
+    }
+    text.into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
+    use display::loan::reader::Shape;
+
     use super::*;
+
+    #[test]
+    fn a_borrower_s_text_screen_is_sent_with_consoleds_own_line_under_it() {
+        let screen = TextScreen {
+            shape: Shape { columns: 8, rows: 2, x: 2, y: 1 },
+            rows: vec!["Terminal".to_owned(), "# ".to_owned()],
+        };
+        let sent = String::from_utf8(lent(2, &screen)).unwrap();
+        assert_eq!(sent, "screen 2 8 3 2 1\nTerminal\n#       \n        \n");
+    }
 
     /// A display connected to a [`Braille`], and its end.
     fn connected() -> (Braille, UnixStream) {

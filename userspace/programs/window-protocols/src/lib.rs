@@ -19,7 +19,9 @@
 
 use wayland_backend::protocol::Interface;
 
+pub mod accessibility;
 pub mod client;
+pub mod reader;
 pub mod session;
 pub mod title_bar;
 #[cfg(test)]

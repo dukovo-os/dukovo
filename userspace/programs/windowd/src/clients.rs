@@ -131,6 +131,9 @@ pub struct Peer {
     pub who: Who,
     /// Its surfaces' state between its requests.
     pub compositor: CompositorClientState,
+    /// Whether it is the desktop's screen reader, which windowd started
+    /// itself with this connection (ADR 0881).
+    reads: bool,
     /// Whether it is gone: it closed its connection, or broke a
     /// protocol's rule.
     gone: AtomicBool,
@@ -145,6 +148,11 @@ impl Peer {
     /// reaches the display.
     pub fn of(client: &Client) -> &Peer {
         client.get_data::<Peer>().expect("a client windowd did not take in")
+    }
+
+    /// Whether the program is the desktop's screen reader.
+    pub fn reads(&self) -> bool {
+        self.reads
     }
 }
 
@@ -184,6 +192,32 @@ impl Clients {
         stream: UnixStream,
         who: Who,
     ) -> io::Result<()> {
+        self.take(display, stream, who, false)
+    }
+
+    /// Takes in the desktop's screen reader, which windowd started as
+    /// `who` with the other end of `stream`: the one connection that
+    /// is offered the reader's protocol ([`crate::reader`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Clients::take_in`].
+    pub fn take_in_reader(
+        &mut self,
+        display: &Display<Shell>,
+        stream: UnixStream,
+        who: Who,
+    ) -> io::Result<()> {
+        self.take(display, stream, who, true)
+    }
+
+    fn take(
+        &mut self,
+        display: &Display<Shell>,
+        stream: UnixStream,
+        who: Who,
+        reads: bool,
+    ) -> io::Result<()> {
         if self.connections.len() >= CLIENTS_MAX {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
         }
@@ -192,6 +226,7 @@ impl Clients {
         let peer = Arc::new(Peer {
             who,
             compositor: CompositorClientState::default(),
+            reads,
             gone: AtomicBool::new(false),
         });
         let client = display.handle().insert_client(stream, peer.clone())?;

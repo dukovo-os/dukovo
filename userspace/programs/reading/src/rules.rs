@@ -58,12 +58,35 @@ pub trait Voice {
     fn slower(&mut self);
 }
 
-/// What a key may have moved the cursor onto, to be said once the
-/// program has answered the key.
+/// What a key pressed for a program is to the reader: all it needs of
+/// the key, and nothing of what was typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Moved {
+pub enum Typed {
+    /// Ctrl alone: it stops the speech and is still Ctrl.
+    Stop,
+    /// A key that moves the cursor along its line, if the program
+    /// writes nothing in answer: the character it lands on is said.
     Character,
+    /// A key that moves the cursor to another line, or to an end of
+    /// its own: the line is said.
     Line,
+    /// Any other key: what was being said stops, and what the program
+    /// writes in answer is said.
+    Other,
+}
+
+impl Typed {
+    /// What the key `code` is to the reader; nothing for Shift and Alt,
+    /// which change what the next key types and nothing by themselves.
+    pub fn of(code: u16) -> Option<Typed> {
+        Some(match code {
+            KEY_LEFTCTRL | KEY_RIGHTCTRL => Typed::Stop,
+            KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTALT | KEY_RIGHTALT => return None,
+            KEY_LEFT | KEY_RIGHT | KEY_BACKSPACE | KEY_DELETE => Typed::Character,
+            KEY_UP | KEY_DOWN | KEY_HOME | KEY_END => Typed::Line,
+            _ => Typed::Other,
+        })
+    }
 }
 
 /// `line` with the blanks at its ends taken off, or None if nothing is
@@ -117,9 +140,9 @@ fn say_line(voice: &mut dyn Voice, line: &str) {
 pub struct Reading {
     /// The review cursor: a column and a row of the page.
     review: (usize, usize),
-    /// What the last key may have moved the cursor onto, if the program
-    /// writes nothing.
-    pending: Option<Moved>,
+    /// The last key, if it may have moved the cursor: what it moved
+    /// onto is said if the program writes nothing.
+    pending: Option<Typed>,
     /// What was written to the page and not said yet: the end of a line,
     /// or more.
     partial: String,
@@ -201,8 +224,8 @@ impl Reading {
             let (x, y) = self.review;
             let line: Vec<char> = page.row_text(y).chars().collect();
             match moved {
-                Moved::Character => voice.now(&character(line.get(x).copied().unwrap_or(' '))),
-                Moved::Line => say_line(voice, &line.iter().collect::<String>()),
+                Typed::Character => voice.now(&character(line.get(x).copied().unwrap_or(' '))),
+                _ => say_line(voice, &line.iter().collect::<String>()),
             }
         }
         if self.burst > LINES_MAX {
@@ -221,25 +244,18 @@ impl Reading {
         }
     }
 
-    /// Notes the key `code`, pressed at `now` for the program. Ctrl
-    /// alone stops the speech and is still Ctrl; Shift and Alt change
-    /// nothing; any other key stops what was being said, and what the
-    /// program writes in answer is said once it is quiet, or, if it
-    /// writes nothing, what the cursor moved onto.
-    pub fn typed(&mut self, code: u16, now: Instant, voice: &mut dyn Voice) {
-        match code {
-            KEY_LEFTCTRL | KEY_RIGHTCTRL => voice.stop(),
-            KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTALT | KEY_RIGHTALT => {}
-            _ => {
-                voice.stop();
-                self.pending = match code {
-                    KEY_LEFT | KEY_RIGHT | KEY_BACKSPACE | KEY_DELETE => Some(Moved::Character),
-                    KEY_UP | KEY_DOWN | KEY_HOME | KEY_END => Some(Moved::Line),
-                    _ => None,
-                };
-                self.settle_at = Some(now + SETTLE);
-            }
+    /// Notes a key pressed at `now` for the program, which was `typed`
+    /// to the reader. Ctrl alone stops the speech; any other key stops
+    /// what was being said, and what the program writes in answer is
+    /// said once it is quiet, or, if it writes nothing, what the cursor
+    /// moved onto.
+    pub fn typed(&mut self, typed: Typed, now: Instant, voice: &mut dyn Voice) {
+        voice.stop();
+        if typed == Typed::Stop {
+            return;
         }
+        self.pending = matches!(typed, Typed::Character | Typed::Line).then_some(typed);
+        self.settle_at = Some(now + SETTLE);
     }
 
     /// Says the line the cursor of `page` is on, after what is being
@@ -465,28 +481,30 @@ mod tests {
         let page = sheet(&["# Ls"], (3, 0));
         let (mut reading, mut heard) = (Reading::default(), Heard::default());
         let now = Instant::now();
-        reading.typed(KEY_LEFT, now, &mut heard);
+        reading.typed(Typed::Character, now, &mut heard);
         assert_eq!(heard.take(), "stop\n");
         reading.written("", None, &page, now + SETTLE, &mut heard);
         assert_eq!(heard.take(), "now s\n");
-        reading.typed(KEY_HOME, now, &mut heard);
+        reading.typed(Typed::Line, now, &mut heard);
         reading.written("", None, &page, now + SETTLE, &mut heard);
         assert_eq!(heard.take(), "stop\nnow # Ls\n");
         // A key that moves nothing says nothing once the page is quiet.
-        reading.typed(KEY_F1, now, &mut heard);
+        reading.typed(Typed::Other, now, &mut heard);
         reading.written("", None, &page, now + SETTLE, &mut heard);
         assert_eq!(heard.take(), "stop\n");
     }
 
     #[test]
     fn modifiers_do_not_cut_the_speech_but_ctrl_stops_it() {
+        for modifier in [KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTALT, KEY_RIGHTALT] {
+            assert_eq!(Typed::of(modifier), None);
+        }
+        assert_eq!(Typed::of(KEY_RIGHTCTRL), Some(Typed::Stop));
+        assert_eq!(Typed::of(KEY_BACKSPACE), Some(Typed::Character));
+        assert_eq!(Typed::of(KEY_END), Some(Typed::Line));
+        assert_eq!(Typed::of(KEY_A), Some(Typed::Other));
         let (mut reading, mut heard) = (Reading::default(), Heard::default());
-        let now = Instant::now();
-        reading.typed(KEY_LEFTSHIFT, now, &mut heard);
-        reading.typed(KEY_RIGHTALT, now, &mut heard);
-        assert_eq!(heard.take(), "");
-        assert_eq!(reading.settle_at(), None);
-        reading.typed(KEY_LEFTCTRL, now, &mut heard);
+        reading.typed(Typed::Stop, Instant::now(), &mut heard);
         assert_eq!(heard.take(), "stop\n");
         assert_eq!(reading.settle_at(), None);
     }
@@ -501,7 +519,7 @@ mod tests {
         assert_eq!(heard.take(), "now Disk, step 3 of 6\n");
         reading.written("", None, &page, now + SETTLE, &mut heard);
         assert_eq!(heard.take(), "");
-        reading.typed(KEY_RIGHT, now, &mut heard);
+        reading.typed(Typed::Character, now, &mut heard);
         reading.written("", None, &page, now + SETTLE * 3, &mut heard);
         assert_eq!(heard.take(), "stop\n");
     }

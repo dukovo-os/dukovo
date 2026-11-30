@@ -4458,6 +4458,8 @@ name = "reading"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-abi",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6738,6 +6740,7 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-display",
+ "reading",
  "serde_json",
  "smithay",
  "sysapi",

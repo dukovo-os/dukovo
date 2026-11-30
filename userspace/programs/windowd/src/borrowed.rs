@@ -16,6 +16,16 @@
 //! 0846). windowd never reads one: it shows that one waits, and the
 //! person presses the secure key to give it at consoled's own prompt.
 //!
+//! consoled also says whether something reads the screens to the
+//! person: readerd, a braille display, or both (ADR 0882). While
+//! something does, windowd writes on the connection what the desktop's
+//! screen reader has said and the text screen it shows in braille,
+//! which consoled passes on as it does its own. Nothing here waits for
+//! consoled to read: what cannot be written at once is kept
+//! ([`Out`]), and of speech that piles up the plain lines are dropped.
+//! Until consoled has said that something reads, none of those lines
+//! is written, so a consoled that does not know them never reads one.
+//!
 //! When the connection ends, as when consoled is started again, the
 //! desktop keeps the screens, and asks the consoled that is there to
 //! stand in its console again (ADR 0849): on consoled's other socket,
@@ -24,11 +34,13 @@
 //! lets it, that connection is the loan's as the first was. A consoled
 //! that refuses is not asked again.
 
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
+use display::loan::reader::{Readers, Screen, Speech};
 use display::loan::{self, Answer, Ask, LINE_MAX, SOCKET, STANDS, Stands, Told};
 use radix_abi::capability::Rights;
 use sysapi::{kernel, net};
@@ -39,6 +51,65 @@ use crate::retry::Retry;
 /// writes a line when a prompt comes or goes, so one read has them all,
 /// and what a read leaves wakes the next wait.
 const READS_MOST: usize = 4;
+
+/// How many lines of speech wait to be written at most, and how many
+/// changes of the voice's rate. Of more, a plain line and a change are
+/// dropped: the person hears the newest of what stops or replaces the
+/// rest, as readerd(8) has it.
+const SPEECH_MOST: usize = 64;
+
+/// What a thing that waits to be written is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The console the desktop leaves for.
+    Console,
+    /// A line of speech.
+    Speech,
+    /// A change of the voice's rate, which nothing takes the place of.
+    Rate,
+    /// A text screen for a braille display: its first line and its
+    /// rows, which are written together.
+    Screen,
+}
+
+/// What waits to be written to consoled, the next first.
+#[derive(Debug, Default)]
+struct Out {
+    waits: VecDeque<(Kind, Vec<u8>)>,
+    /// How many bytes of the first were written.
+    written: usize,
+}
+
+impl Out {
+    /// Drops what waits of `kind`, but not what is written in part:
+    /// consoled has read the beginning of that.
+    fn drop_all(&mut self, kind: Kind) {
+        let mut place = 0;
+        let written = self.written;
+        self.waits.retain(|(waits, _)| {
+            place += 1;
+            *waits != kind || (place == 1 && written > 0)
+        });
+    }
+
+    /// Writes as much of what waits as `consoled` takes now.
+    fn write(&mut self, mut consoled: &UnixStream) -> io::Result<()> {
+        while let Some((_, bytes)) = self.waits.front() {
+            match consoled.write(&bytes[self.written..]) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(wrote) => self.written += wrote,
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(err) => return Err(err),
+            }
+            if self.written == bytes.len() {
+                self.waits.pop_front();
+                self.written = 0;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A copy of the description `holder` of the desktop's holder of the
 /// screens for consoled to lend the screens to. The display layer lets
@@ -62,6 +133,10 @@ pub struct Borrowed {
     console: u32,
     /// What consoled wrote of a line that is not whole yet.
     line: Vec<u8>,
+    /// What reads the screens to the person, as consoled last said.
+    readers: Readers,
+    /// What waits to be written to consoled.
+    out: Out,
     /// Where consoled is asked to let the desktop stand in its console
     /// again.
     stands: PathBuf,
@@ -112,6 +187,8 @@ impl Borrowed {
             consoled: Some(consoled),
             console,
             line: Vec::new(),
+            readers: Readers::default(),
+            out: Out::default(),
             stands: stands.to_owned(),
             asking: None,
             retry: Retry::none(),
@@ -122,6 +199,63 @@ impl Borrowed {
     /// line, answered, or ended.
     pub fn consoled(&self) -> Option<BorrowedFd<'_>> {
         self.consoled.as_ref().or(self.asking.as_ref()).map(AsFd::as_fd)
+    }
+
+    /// Whether something waits to be written to consoled: the
+    /// connection is then to be waited on until it takes more
+    /// ([`Borrowed::write`]).
+    pub fn writes(&self) -> bool {
+        self.consoled.is_some() && !self.out.waits.is_empty()
+    }
+
+    /// Writes what waits for consoled, as much as it takes now. A
+    /// consoled that cannot be written to is found gone when it is
+    /// next heard.
+    pub fn write(&mut self) {
+        let Some(consoled) = &self.consoled else { return };
+        if self.out.write(consoled).is_err() {
+            self.out = Out::default();
+        }
+    }
+
+    /// Has `speech`, which the desktop's screen reader asked for, said
+    /// to the person, if readerd listens: at once and in the place of
+    /// the speech that waits if it is not plain.
+    pub fn say(&mut self, speech: Speech) {
+        if !self.readers.speech || self.consoled.is_none() {
+            return;
+        }
+        let kind = match speech {
+            Speech::Faster | Speech::Slower => Kind::Rate,
+            Speech::Say(_) => Kind::Speech,
+            // What stops the speech or replaces it leaves at most the
+            // line written in part to wait before it.
+            Speech::Now(_) | Speech::Stop => {
+                self.out.drop_all(Kind::Speech);
+                Kind::Speech
+            }
+        };
+        let waiting = self.out.waits.iter().filter(|(waits, _)| *waits == kind).count();
+        if waiting < SPEECH_MOST {
+            self.out.waits.push_back((kind, Ask::Speech(speech).line().into_bytes()));
+        }
+        self.write();
+    }
+
+    /// Has `screen`, the text screen of the desktop's screen reader,
+    /// show on the braille display, if one is connected, in the place
+    /// of a screen that waits.
+    pub fn show(&mut self, screen: &Screen) {
+        if !self.readers.braille || self.consoled.is_none() {
+            return;
+        }
+        self.out.drop_all(Kind::Screen);
+        let mut lines = Ask::Braille(screen.shape).line().into_bytes();
+        for row in &screen.rows {
+            lines.extend(Ask::Row(row.clone()).line().into_bytes());
+        }
+        self.out.waits.push_back((Kind::Screen, lines));
+        self.write();
     }
 
     /// When consoled is next asked to let the desktop stand in its
@@ -210,7 +344,7 @@ impl Borrowed {
         let Some(consoled) = &self.consoled else { return Vec::new() };
         let mut told = Vec::new();
         let mut ended = false;
-        match loan::said(&mut self.line, &after_answer, Told::parse) {
+        match loan::said(&mut self.line, &after_answer, LINE_MAX, Told::parse) {
             Some(said) => told.extend(said),
             None => ended = true,
         }
@@ -221,7 +355,8 @@ impl Borrowed {
             }
             match (&*consoled).read(&mut bytes) {
                 Ok(0) => ended = true,
-                Ok(read) => match loan::said(&mut self.line, &bytes[..read], Told::parse) {
+                Ok(read) => match loan::said(&mut self.line, &bytes[..read], LINE_MAX, Told::parse)
+                {
                     Some(said) => {
                         told.extend(said);
                         continue;
@@ -242,7 +377,18 @@ impl Borrowed {
             );
             (self.consoled, self.retry) = (None, Retry::away(now_ns));
             self.line.clear();
+            self.out = Out::default();
             told.push(Told::Prompt(None));
+            // What read the screens to the person was that consoled's
+            // to pass things to.
+            if self.readers.any() {
+                told.push(Told::Reader(Readers::default()));
+            }
+        }
+        for said in &told {
+            if let Told::Reader(readers) = said {
+                self.readers = *readers;
+            }
         }
         told
     }
@@ -255,12 +401,18 @@ impl Borrowed {
     ///
     /// # Errors
     ///
-    /// What write(2) fails with.
+    /// What write(2) fails with, but not for a consoled that takes no
+    /// more now: the line is then written when it does.
     pub fn leaves_for(&mut self, console: u32) -> io::Result<bool> {
-        let Some(consoled) = self.consoled.as_mut().filter(|_| console != self.console) else {
+        let Some(consoled) = self.consoled.as_ref().filter(|_| console != self.console) else {
             return Ok(false);
         };
-        consoled.write_all(Ask::Console(console).line().as_bytes())?;
+        // After the line that is written in part, and before the
+        // speech that waits: the desktop is leaving.
+        let line = (Kind::Console, Ask::Console(console).line().into_bytes());
+        let after = usize::from(self.out.written > 0).min(self.out.waits.len());
+        self.out.waits.insert(after, line);
+        self.out.write(consoled)?;
         Ok(true)
     }
 }
@@ -459,5 +611,167 @@ mod tests {
         let mut line = [0u8; LINE_MAX];
         let read = consoled.read(&mut line).unwrap();
         assert_eq!(Ask::parse(str::from_utf8(&line[..read]).unwrap()), Some(Ask::Console(3)));
+    }
+
+    /// What both read the screens to the person.
+    const BOTH: Readers = Readers { speech: true, braille: true };
+
+    /// What consoled has to read now, as the borrower's lines.
+    fn asked(mut consoled: &UnixStream) -> Vec<Ask> {
+        consoled.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        let mut some = [0u8; 4096];
+        loop {
+            match consoled.read(&mut some) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => bytes.extend_from_slice(&some[..read]),
+            }
+        }
+        let lines = str::from_utf8(&bytes).unwrap().lines();
+        lines.map(|line| Ask::parse(line).expect("no line of a borrower's")).collect()
+    }
+
+    /// A text screen of one row, `row`.
+    fn screen(row: &str) -> Screen {
+        Screen::of(&[row.to_owned()], 0, 0)
+    }
+
+    fn say(words: &str) -> Speech {
+        Speech::Say(words.to_owned())
+    }
+
+    #[test]
+    fn nothing_of_the_reader_s_is_written_until_consoled_says_that_something_reads() {
+        let (mut borrowed, mut consoled) = lent();
+        borrowed.say(say("early"));
+        borrowed.show(&screen("early"));
+        assert!(!borrowed.writes());
+        assert_eq!(asked(&consoled), []);
+        // readerd listens, and no braille display is there.
+        let speech = Readers { speech: true, braille: false };
+        consoled.write_all(Told::Reader(speech).line().as_bytes()).unwrap();
+        assert_eq!(borrowed.hear(0), [Told::Reader(speech)]);
+        borrowed.say(say("Notes, window"));
+        borrowed.say(Speech::Faster);
+        borrowed.show(&screen("Notes"));
+        assert_eq!(asked(&consoled), [say("Notes, window"), Speech::Faster].map(Ask::Speech));
+        // A display is connected, and readerd is gone.
+        let braille = Readers { speech: false, braille: true };
+        consoled.write_all(Told::Reader(braille).line().as_bytes()).unwrap();
+        assert_eq!(borrowed.hear(0), [Told::Reader(braille)]);
+        borrowed.say(say("unheard"));
+        borrowed.show(&screen("Notes"));
+        assert_eq!(
+            asked(&consoled),
+            [Ask::Braille(screen("Notes").shape), Ask::Row("Notes".into())]
+        );
+    }
+
+    #[test]
+    fn a_line_written_in_part_is_not_dropped_with_the_others_of_its_kind() {
+        let waits = || {
+            let kinds = [Kind::Speech, Kind::Screen, Kind::Speech, Kind::Rate, Kind::Console];
+            kinds.into_iter().map(|kind| (kind, b"line\n".to_vec())).collect()
+        };
+        let kinds = |out: &Out| out.waits.iter().map(|(kind, _)| *kind).collect::<Vec<Kind>>();
+        // consoled has read the beginning of the first line.
+        let mut out = Out { waits: waits(), written: 2 };
+        out.drop_all(Kind::Speech);
+        assert_eq!(kinds(&out), [Kind::Speech, Kind::Screen, Kind::Rate, Kind::Console]);
+        out.drop_all(Kind::Screen);
+        assert_eq!(kinds(&out), [Kind::Speech, Kind::Rate, Kind::Console]);
+        // It has read nothing of it.
+        let mut out = Out { waits: waits(), written: 0 };
+        out.drop_all(Kind::Speech);
+        assert_eq!(kinds(&out), [Kind::Screen, Kind::Rate, Kind::Console]);
+    }
+
+    /// Has `borrowed` say long lines until consoled, which reads
+    /// nothing, takes no more. Returns the line, and how many of them
+    /// consoled is to read: those written whole, and the last if a part
+    /// of it was written, which waits then; one that waits whole is
+    /// dropped with the speech that waits.
+    fn fill(borrowed: &mut Borrowed) -> (Ask, usize) {
+        let long = "word ".repeat(700);
+        let mut said = 0;
+        while !borrowed.writes() {
+            borrowed.say(say(&long));
+            said += 1;
+            assert!(said < 10_000, "the connection never filled");
+        }
+        let long = Ask::parse(&Ask::Speech(say(&long)).line()).unwrap();
+        (long, said - usize::from(borrowed.out.written == 0))
+    }
+
+    #[test]
+    fn what_consoled_does_not_take_waits_and_the_newest_takes_the_place_of_what_waited() {
+        let (mut borrowed, mut consoled) = lent();
+        consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
+        borrowed.hear(0);
+        let (long, whole) = fill(&mut borrowed);
+        borrowed.say(say("waits"));
+        borrowed.show(&screen("first"));
+        borrowed.say(Speech::Slower);
+        // Words said at once take the place of the speech that waits,
+        // but not of a change of the voice's rate, and a screen that of
+        // the screen that waits.
+        borrowed.say(Speech::Now("newest".to_owned()));
+        borrowed.show(&screen("second"));
+        borrowed.say(say("after"));
+        // The console the desktop leaves for goes before them all.
+        assert!(borrowed.leaves_for(3).unwrap());
+        let mut read = Vec::new();
+        while borrowed.writes() {
+            read.extend(asked(&consoled));
+            borrowed.write();
+        }
+        read.extend(asked(&consoled));
+        assert_eq!(read[..whole], vec![long; whole]);
+        let rest = [
+            Ask::Console(3),
+            Ask::Speech(Speech::Slower),
+            Ask::Speech(Speech::Now("newest".to_owned())),
+            Ask::Braille(screen("second").shape),
+            Ask::Row("second".into()),
+            Ask::Speech(say("after")),
+        ];
+        assert_eq!(read[whole..], rest);
+    }
+
+    #[test]
+    fn of_plain_speech_that_piles_up_no_more_than_may_wait_is_kept() {
+        let (mut borrowed, mut consoled) = lent();
+        consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
+        borrowed.hear(0);
+        fill(&mut borrowed);
+        for _ in 0..2 * SPEECH_MOST {
+            borrowed.say(say("more"));
+            borrowed.say(Speech::Faster);
+        }
+        let waiting = |borrowed: &Borrowed, kind: Kind| {
+            borrowed.out.waits.iter().filter(|(waits, _)| *waits == kind).count()
+        };
+        assert_eq!(waiting(&borrowed, Kind::Speech), SPEECH_MOST);
+        assert_eq!(waiting(&borrowed, Kind::Rate), SPEECH_MOST);
+        // A stop is never dropped, and takes the place of the speech
+        // that waits whole.
+        borrowed.say(Speech::Stop);
+        assert_eq!(waiting(&borrowed, Kind::Speech), 1 + usize::from(borrowed.out.written > 0));
+        assert_eq!(borrowed.out.waits.back(), Some(&(Kind::Speech, b"stop\n".to_vec())));
+        assert_eq!(waiting(&borrowed, Kind::Rate), SPEECH_MOST);
+    }
+
+    #[test]
+    fn when_consoled_ends_nothing_reads_and_what_waited_for_it_is_dropped() {
+        let (mut borrowed, mut consoled) = lent();
+        consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
+        assert_eq!(borrowed.hear(0), [Told::Reader(BOTH)]);
+        fill(&mut borrowed);
+        drop(consoled);
+        assert_eq!(borrowed.hear(0), [NOTHING, Told::Reader(Readers::default())]);
+        assert!(!borrowed.writes());
+        borrowed.say(say("unheard"));
+        borrowed.show(&screen("unseen"));
+        assert!(borrowed.out.waits.is_empty());
     }
 }
