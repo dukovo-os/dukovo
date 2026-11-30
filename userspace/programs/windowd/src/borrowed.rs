@@ -124,6 +124,16 @@ pub fn lendable(holder: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     kernel::narrowed(holder, Rights::READ.union(Rights::COPY)).map_err(kernel::io_error)
 }
 
+/// consoled's answer in `bytes`, which is their first line, and what
+/// it wrote after it. The answer is a few bytes, which come whole: one
+/// with no line end is no answer.
+fn answer_and_rest(bytes: &[u8]) -> (&str, &[u8]) {
+    match bytes.iter().position(|&byte| byte == b'\n') {
+        Some(end) => (str::from_utf8(&bytes[..end]).unwrap_or_default(), &bytes[end + 1..]),
+        None => ("", &[]),
+    }
+}
+
 /// The loan.
 #[derive(Debug)]
 pub struct Borrowed {
@@ -133,6 +143,9 @@ pub struct Borrowed {
     console: u32,
     /// What consoled wrote of a line that is not whole yet.
     line: Vec<u8>,
+    /// What consoled wrote after its answer, in the read that had the
+    /// answer, until it is heard ([`Borrowed::hear`]).
+    early: Vec<u8>,
     /// What reads the screens to the person, as consoled last said.
     readers: Readers,
     /// The text screen the screen reader last had shown, while
@@ -163,12 +176,16 @@ impl Borrowed {
         let mut passed = Vec::new();
         let read = net::receive_with_fds(&consoled, &mut line, &mut passed, 1)
             .map_err(|err| format!("{SOCKET}: {err}"))?;
-        let line = String::from_utf8_lossy(&line[..read]);
-        match (Answer::parse(&line), passed.pop()) {
+        // Its first lines, as who reads the screens, may come with the
+        // answer.
+        let (answer, rest) = answer_and_rest(&line[..read]);
+        match (Answer::parse(answer), passed.pop()) {
             (Some(Answer::Lent(console)), Some(holder)) => {
                 // Its lines from here on are read when they come.
                 consoled.set_nonblocking(true).map_err(|err| format!("{SOCKET}: {err}"))?;
-                Ok((Borrowed::over(consoled, console, Path::new(STANDS)), holder))
+                let mut borrowed = Borrowed::over(consoled, console, Path::new(STANDS));
+                borrowed.early = rest.to_vec();
+                Ok((borrowed, holder))
             }
             (Some(Answer::Busy), _) => {
                 Err("another program has the screens, or no screen shows the consoles".to_owned())
@@ -179,7 +196,7 @@ impl Borrowed {
             (Some(Answer::Failed), _) => {
                 Err("consoled could not lend the screens; its log says why".to_owned())
             }
-            _ => Err(format!("consoled answered `{}`", line.trim_end())),
+            _ => Err(format!("consoled answered `{answer}`")),
         }
     }
 
@@ -191,6 +208,7 @@ impl Borrowed {
             consoled: Some(consoled),
             console,
             line: Vec::new(),
+            early: Vec::new(),
             readers: Readers::default(),
             screen: None,
             out: Out::default(),
@@ -198,6 +216,12 @@ impl Borrowed {
             asking: None,
             retry: Retry::none(),
         }
+    }
+
+    /// Whether consoled told something with its answer that is not
+    /// heard yet: there is no need to wait for it to write.
+    pub fn told_early(&self) -> bool {
+        !self.early.is_empty()
     }
 
     /// The connection, to wait on: it is readable when consoled wrote a
@@ -322,11 +346,7 @@ impl Borrowed {
             Err(_) => 0,
             Ok(read) => read,
         };
-        // The answer is a few bytes, which come whole.
-        let (answer, rest) = match bytes[..read].iter().position(|&byte| byte == b'\n') {
-            Some(end) => (str::from_utf8(&bytes[..end]).unwrap_or_default(), &bytes[end + 1..read]),
-            None => ("", &[][..]),
-        };
+        let (answer, rest) = answer_and_rest(&bytes[..read]);
         if Stands::parse(answer) == Some(Stands(self.console)) {
             eprintln!("desktop: the desktop stands in console {} again", self.console);
             (self.consoled, self.retry) = (Some(asking), Retry::none());
@@ -357,7 +377,8 @@ impl Borrowed {
     /// stand in its console again. The prompts of the consoled that
     /// ended are gone with it, so nothing is asked for.
     pub fn hear(&mut self, now_ns: u64) -> Vec<Told> {
-        let after_answer = self.answered(now_ns);
+        let mut after_answer = std::mem::take(&mut self.early);
+        after_answer.extend(self.answered(now_ns));
         let Some(consoled) = &self.consoled else { return Vec::new() };
         let mut told = Vec::new();
         let mut ended = false;
@@ -692,6 +713,21 @@ mod tests {
         borrowed.say(say("unheard"));
         borrowed.show(&screen("Mail"));
         assert_eq!(asked(&consoled), [Ask::Braille(screen("Mail").shape), Ask::Row("Mail".into())]);
+    }
+
+    #[test]
+    fn what_consoled_tells_with_its_answer_is_heard_without_waiting_for_more() {
+        let speech = Readers { speech: true, braille: false };
+        let came = format!("{}{}", Answer::Lent(1).line(), Told::Reader(speech).line());
+        let (answer, rest) = answer_and_rest(came.as_bytes());
+        assert_eq!(Answer::parse(answer), Some(Answer::Lent(1)));
+        let (mut borrowed, _consoled) = lent();
+        borrowed.early = rest.to_vec();
+        assert!(borrowed.told_early());
+        assert_eq!(borrowed.hear(0), [Told::Reader(speech)]);
+        assert!(!borrowed.told_early());
+        // An answer that did not come whole is none.
+        assert_eq!(answer_and_rest(b"lent"), ("", &[][..]));
     }
 
     #[test]

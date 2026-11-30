@@ -271,6 +271,9 @@ impl Session {
         // consoled is waited for to take more while speech or a text
         // screen waits to be written to it.
         let consoled = if self.borrowed.writes() { heard | libc::POLLOUT } else { heard };
+        // What consoled told with its answer is there to hear already.
+        let told = self.borrowed.told_early();
+        let until = if told { Some(Duration::ZERO) } else { until };
         let mut fds = vec![
             PollFd::new(self.woken.as_fd(), heard),
             PollFd::new(self.desktop.holder().file().as_fd(), heard),
@@ -299,7 +302,7 @@ impl Session {
         Ok(Woke {
             signal: spoke(&fds[0]),
             layer: spoke(&fds[1]),
-            consoled: spoke(&fds[2]),
+            consoled: told || spoke(&fds[2]),
             inputd: spoke(&fds[3]),
             program_came: spoke(&fds[4]),
             notifyd: spoke(&fds[5]),
