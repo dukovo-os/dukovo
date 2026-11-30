@@ -67,7 +67,7 @@ pub const CASE: Case = Case {
 };
 
 /// The Modelfile that makes the model `tiny` from the file beside it.
-const MODELFILE: &str = "FROM ./tiny.gguf\n";
+pub(in crate::test) const MODELFILE: &str = "FROM ./tiny.gguf\n";
 
 /// The steps, a script the test runs from the disk of bundles, one for
 /// each argument: it uses the service as an administrator and as a

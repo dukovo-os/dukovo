@@ -583,6 +583,11 @@ const ZEROS: u8 = 46;
 /// test's script ([`cases::ollama::make_disk`]).
 const OLLAMA_FILES: u8 = 47;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Ollama's and
+/// Hollama's bundles alone, about 39 MiB, with the tiny model and the
+/// `hollama` test's script ([`cases::hollama::make_disk`]).
+const HOLLAMA_FILES: u8 = 48;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1961,6 +1966,7 @@ fn needs_packing(case: &Case) -> bool {
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
+                | HOLLAMA_FILES
                 | OLLAMA_FILES
                 | PHP_FILES
                 | POSTGRESQL_FILES
@@ -5714,6 +5720,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == HOLLAMA_FILES {
+            cases::hollama::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == PHP_FILES {
             cases::php::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6391,16 +6402,17 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 }
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
-/// out/bundles but Go's, those of the programs built with it, and
-/// Ollama's, copied in with mtools. Go's bundle, about 72 MiB, is on the
-/// disks of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the
-/// programs' on the disks of theirs ([`GO_APPS_FILES`]), and Ollama's on
-/// its test's ([`OLLAMA_FILES`]), so that the disks of the others stay
-/// small.
+/// out/bundles but Go's, those of the programs built with it, Ollama's
+/// and Hollama's, copied in with mtools. Go's bundle, about 72 MiB, is on
+/// the disks of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the
+/// programs' on the disks of theirs ([`GO_APPS_FILES`]), and Ollama's and
+/// Hollama's on their tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`]), so that
+/// the disks of the others stay small.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
         !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
             && !name.starts_with(cases::ollama::BUNDLE_PREFIX)
+            && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
             && !is_go_app_bundle(name)
     })
 }

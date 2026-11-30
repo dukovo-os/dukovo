@@ -1107,6 +1107,67 @@ those you no longer use.
 This first version of Ollama for Dukovo runs models on the processor
 only: no GPU, and not the MLX engine.
 
+## A chat page for Ollama: Hollama
+
+Hollama is a chat page for the models Ollama runs on this machine,
+which anyone on the network opens in a browser, behind a password. The
+page runs in the browser and keeps its chats there; the server passes
+its requests on to Ollama, which keeps answering on the machine alone.
+Install it beside Ollama, set its password and turn it on:
+
+```
+$ elevate bundle install --for-everyone io.github.fmaclen.hollama
+$ elevate hollama-server password
+$ elevate service hollama enable
+```
+
+Then open `http://server.local:4173/`, with the machine's name, and
+give the password, under any user name. The settings list this
+machine's Ollama; *Verify* turns it on, and a new session chats with
+any model Ollama has, or pulls one from Ollama's library. It does
+Markdown, code, math, images for the models that read them, system
+prompts and Ollama's parameters.
+
+Chats stay in the browser they were made in: another browser or device
+starts empty, and the settings export chats and import them.
+
+### HTTPS
+
+Without a certificate the page is served over HTTP, and the password
+crosses the network as readable as the chats; the log says so. Name the
+machine's own certificate, `this-machine`, or one you added with `cert
+add`, in its service file and restart it, and it is served over HTTPS
+alone:
+
+```
+$ elevate service edit hollama        # add: certificates = ["this-machine"]
+$ elevate service hollama restart
+```
+
+A renewed certificate reaches it without a restart. Browsers warn of
+`this-machine` until told to trust it; the
+[Certificates](certificates.md) chapter has that.
+
+### Its password
+
+`elevate hollama-server password` sets a new one at once, without a
+restart. The page answers nothing until a password is set, and says
+how to set it. After 10 wrong passwords within a minute, the address
+that gave them waits a minute, and the log names it.
+
+The page's server also passes Ollama's API on with the password: a tool
+that can send one, such as `curl -u any:PASSWORD
+https://server.local:4173/ollama/api/tags`, reaches Ollama this way
+while Ollama stays on `127.0.0.1`.
+
+### Its settings
+
+Its settings are in
+`/shared/services/io.github.fmaclen.hollama/hollama/conf/hollama.conf`:
+the address of Ollama's API, `127.0.0.1:11434` unless changed, and the
+name of the certificate to serve HTTPS with. hollama-server(8) has the
+rest.
+
 ## The database: PostgreSQL
 
 PostgreSQL, the relational database server, runs as a service of its
