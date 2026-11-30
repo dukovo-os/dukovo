@@ -40,10 +40,12 @@ expect = "says-how"
 [[step]]
 run = "sh -c 'printf \"%s\\n%s\\n\" lab-hollama-pass lab-hollama-pass | /applications/io.github.fmaclen.hollama/bin/hollama-server password'"
 root = true
-# Without the password a 401; with it, under any user name, the page.
+# Without the password a 401, once the server has seen the password,
+# which it looks for at most once a second; with it, under any user
+# name, the page.
 [[step]]
-host = "curl -s -o /dev/null -w 'status %{http_code}' http://{machine}:{machine-port:4173}/"
-expect = "status 401"
+host = "sh -c 'for i in $(seq 1 5); do test \"$(curl -s -o /dev/null -w %{http_code} http://{machine}:{machine-port:4173}/)\" = 401 && echo status-401 && exit 0; sleep 1; done; exit 1'"
+expect = "status-401"
 [[step]]
 host = "curl -s -u anyone:lab-hollama-pass http://{machine}:{machine-port:4173}/"
 expect = "<title>Hollama</title>"

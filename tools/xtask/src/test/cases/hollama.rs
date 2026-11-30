@@ -126,6 +126,18 @@ answers() {
 	done
 }
 
+# Whether a request without the password is a 401, within 5 seconds: the
+# server looks at its password file at most once a second, so one just
+# set may be a moment from taking effect.
+asks_for_it() {
+	tries=0
+	until test "$(status "$page/")" = 401; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 5 ] || return 1
+		sleep 1
+	done
+}
+
 set_password() {
 	printf '%s\n%s\n' "$password" "$password" | elevate hollama-server password
 }
@@ -209,7 +221,7 @@ password)
 	check logged_none logged 'no password is set'
 	check set set_password
 	check file test "$(elevate stat -c '%U %a' "$conf/password")" = "hollama 600"
-	check asks test "$(status "$page/")" = 401
+	check asks asks_for_it
 	check served answers 200
 	;;
 page)
