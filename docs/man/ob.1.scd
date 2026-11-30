@@ -2580,7 +2580,11 @@ _target/userspace/_).
 		test named for it (*guide-*_name_, *tutorial-*_name_ or
 		*runbook-*_name_); or when the code gives an error ID of an area
 		listed in _docs/errors/README.md_ that has no page in
-		_docs/errors/_, or a page there is for an ID no code gives.
+		_docs/errors/_, or a page there is for an ID no code gives. Fail
+		too when a bundle of _ports/_ has no guide in the handbook, or
+		more than one: the section that says how to set it up and start
+		using it, marked by a line _<!-- guide: ID -->_ above its heading,
+		whose opening the app's page on dukovo.org shows (ADR 0907).
 
 *docs site* [*--check*] [*--version* _name_]
 	Build the support center, the site dukovo.org/support serves, into
@@ -2783,6 +2787,15 @@ _recipe.toml_
 	license of a module it links whose license files *ob* cannot read,
 	by the module's path, each with a comment above it that says where
 	the license is stated;
+	for a port whose build runs npm, such as a web front end built with
+	Vite, its *[npm]*: the *lock*, an npm lock file in the port's
+	directory, which *ob* puts at the top of the patched source as
+	_package-lock.json_, and the *generators*, packages by name whose
+	code a build tool writes into the output without the output's
+	modules naming them, such as Tailwind's CSS (ADR 0904); and its
+	*[npm-licenses]*: the license of a package the output holds whose
+	_package.json_ names none, by the package's name, each with a
+	comment above it that says where the license is stated;
 	the ports it *depends* on; whether it belongs to the
 	*toolchain*, so that what it installs is only used to build and
 	never reaches an image; the files of the sysroot it puts in the boot
@@ -2830,13 +2843,21 @@ _build.sh_
 	_crates.txt_, the crates it links as *cargo tree -e
 	normal,no-proc-macro --prefix none --format '{p}|{l}'* lists them,
 	and its _Cargo.lock_; for a program in Go, _modules.txt_, what *go
-	version -m* says of each program it installs; and what other builds
+	version -m* says of each program it installs; for a port with
+	*[npm]*, _npm-packages.json_, the packages of its lock whose files
+	its output holds, a JSON list of their folders in the lock (*path*,
+	as _node_modules/a/node_modules/b_), *name* and *version*, which the
+	build must write; and what other builds
 	take from the port:
 	_for-bundles/_, which the ports of bundles build from, and
 	_for-lab/_, what the lab's tests use, which *lab* names in
 	*DUKOVO_LAB_PORTS*), for a bundle's port an empty folder for the
 	bundle (*PORT_BUNDLE*), *SYSROOT*, *TOOLCHAIN*, Cargo for Radix
-	(*CARGO_RADIX*), Go for Radix (*GO_RADIX*), *PREFIX* (_/system_), *JOBS*, *HOST*
+	(*CARGO_RADIX*), Go for Radix (*GO_RADIX*), for a port with
+	*[npm]*, npm's settings, a cache of its own that holds every package
+	of the lock (*NPM_CONFIG_CACHE*), offline, with no install scripts,
+	audit or funding notes, so that *npm ci* installs only what the lock
+	pins, *PREFIX* (_/system_), *JOBS*, *HOST*
 	(*x86_64-radix*), the toolchain's programs as *CC*, *CXX*, *AR*,
 	*RANLIB*, *NM*, *STRIP* and *OBJCOPY*, by their names (such as
 	*x86_64-radix-cc*), which *PATH* finds in the toolchain's _bin/_
@@ -2855,8 +2876,14 @@ Sources are fetched once into _target/ports/_: with git by commit, and
 checked to be that commit; release archives from their *url* or, when
 that cannot be reached, from each of their *mirrors* in turn, the first
 copy whose SHA-256 is the one pinned; crates from crates.io, checked
-against their SHA-256; and Go modules from proxy.golang.org, checked
-against theirs. The modules a program in Go names in its _go.mod_ are
+against their SHA-256; Go modules from proxy.golang.org, checked
+against theirs; and the packages of an npm lock from npm's registry,
+at the address the lock gives, which must be on registry.npmjs.org,
+checked against the SHA-512 the lock pins, into
+_target/ports/sources/npm/_, leaving out those whose *os*, *cpu* or
+*libc* is not the build machine's (Linux, x64 and glibc), such as a
+native tool's builds for other machines. npm runs on the build
+machine's Node, 22.17 or later (*ob doctor*). The modules a program in Go names in its _go.mod_ are
 fetched by Go itself into Go's module cache,
 _target/ports/sources/go-mod_, checked against the program's _go.sum_. An unpacked archive or crate is used again only
 while it holds the files, of the same sizes, that *ob* noted when it
@@ -2889,7 +2916,12 @@ with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;
 a text it cannot read, or one of a license the lists do not allow,
 fails the bundle unless *[go-licenses]* gives the module's license. Go's
-standard library and runtime, in every program, are a component too. It then signs the folder and packs it into
+standard library and runtime, in every program, are a component too.
+For a port with *[npm]*, each package _npm-packages.json_ lists, and
+each of its *generators*, is a component, with the license its
+_package.json_ gives or *[npm-licenses]* states, and the license and
+notice files at the top of its tarball; a package the lock does not
+have, or whose license is not known, fails the bundle. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
 _out/bundles/build.key_, made the first time; Dukovo trusts neither, and

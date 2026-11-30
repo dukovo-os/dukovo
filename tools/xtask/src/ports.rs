@@ -27,8 +27,10 @@
 //!
 //! Sources are fetched once into `target/ports`, with git by commit, as
 //! release archives by checksum (from their home, or from a mirror when
-//! that cannot be reached) and from crates.io by checksum, and checked to
-//! be what the recipe names, so a build uses nothing else. Of a large
+//! that cannot be reached), from crates.io by checksum, and, for a port
+//! whose build runs npm, from npm's registry by the SHA-512 its lock pins
+//! (crate::npm), and checked to be what the recipe names, so a build uses
+//! nothing else. Of a large
 //! repository, such as LLVM's, a recipe can name the directories it
 //! needs, and only their files are fetched. A port is
 //! built again only when something that went into its last build
@@ -118,6 +120,17 @@ pub struct Recipe {
     /// links is an error, so that an entry does not outlive its module.
     #[serde(default, rename = "go-licenses")]
     pub go_licenses: BTreeMap<String, String>,
+    /// For a port whose build runs npm: its lock, whose packages ob
+    /// fetches and gives the build offline (ADR 0904).
+    #[serde(default)]
+    pub npm: Option<crate::npm::Npm>,
+    /// For a port whose build runs npm: the license of a package its
+    /// output holds whose `package.json` names none, as an SPDX expression
+    /// by the package's name. The recipe says in a comment above each line
+    /// where the license is stated. A name the output does not hold is an
+    /// error, so that an entry does not outlive its package.
+    #[serde(default, rename = "npm-licenses")]
+    pub npm_licenses: BTreeMap<String, String>,
     /// Files of the sysroot the boot archive holds, as paths beneath it;
     /// one that ends in `/` is a directory, with everything in it.
     #[serde(default)]
@@ -940,8 +953,8 @@ fn go_release_at_least(version: &str, minimum: &str) -> Option<bool> {
 
 /// The first path `recipe` names that leaves the tree it is taken from:
 /// an extra source's place in the source, the source's paths, the
-/// sysroot's files for the image (a directory ends in `/`), and the
-/// notices in the source or in the port's directory.
+/// sysroot's files for the image (a directory ends in `/`), the notices
+/// in the source or in the port's directory, and its npm lock.
 fn outside_path(recipe: &Recipe) -> Option<&str> {
     let image = recipe.image.iter().map(|p| p.strip_suffix('/').unwrap_or(p));
     let bundled = recipe.bundled.iter().flat_map(|b| b.notices.iter().map(String::as_str));
@@ -953,6 +966,7 @@ fn outside_path(recipe: &Recipe) -> Option<&str> {
         .chain(image)
         .chain(recipe.notices.iter().map(String::as_str))
         .chain(bundled)
+        .chain(recipe.npm.iter().map(|npm| npm.lock.as_str()))
         .find(|path| !inside(path))
 }
 
@@ -1871,6 +1885,12 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         for module in &recipe.modules {
             modules.push(fetch_go_module(ctx, module)?);
         }
+        // Fetched whether or not the port is built, as the licenses of the
+        // packages its bundle holds are read from them.
+        if let Some(npm) = &recipe.npm {
+            let packages = crate::npm::read_lock(&dir.join(&npm.lock))?;
+            crate::npm::fetch(ctx, &recipe.name, &packages)?;
+        }
         let port = Port { recipe, dir, source, extras, crates, modules };
         let recipe = &port.recipe;
         let stamp = inputs_hash(ctx, &port.dir, &toolchain, recipe, &stamps)?;
@@ -2629,6 +2649,20 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         copy_tree(ctx, source, &src.join(module.dir()))?;
     }
     apply_patches(ctx, dir, &src)?;
+    // The lock, at the top of the patched source, and an npm cache that
+    // holds every package of it, for an `npm ci` without the network.
+    let mut npm_env = Vec::new();
+    if let Some(npm) = &recipe.npm {
+        crate::npm::check_node(&recipe.name)?;
+        let lock = dir.join(&npm.lock);
+        std::fs::copy(&lock, src.join(crate::npm::LOCK_NAME))
+            .context(|| format!("copying {} to the source", lock.display()))?;
+        let packages = crate::npm::read_lock(&lock)?;
+        let tarballs = crate::npm::fetch(ctx, &recipe.name, &packages)?;
+        let cache = work.join("npm-cache");
+        crate::npm::fill_cache(ctx, &cache, &tarballs)?;
+        npm_env = crate::npm::build_env(&cache);
+    }
     if !recipe.modules.is_empty() {
         // Each module's path, version, folder, and whether it takes the
         // place of every version, for build.sh to install them by.
@@ -2704,7 +2738,8 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         // does not record where it was built (ADR 0535): the flags for
         // Rust's compiler, as Cargo's CARGO_ENCODED_RUSTFLAGS has them,
         // separated by the unit separator.
-        .env("REMAP_RUSTFLAGS", crate::repro::rustc_flags(ctx).join("\x1f"));
+        .env("REMAP_RUSTFLAGS", crate::repro::rustc_flags(ctx).join("\x1f"))
+        .envs(npm_env);
     // A port's crates and the crates ports patch for Radix are path
     // dependencies outside its workspace, whose identity Cargo would take
     // from where the checkout is (ADR 0535).
@@ -2720,6 +2755,15 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
                 )));
             }
         }
+    }
+    // The packages of npm's that reach the output are listed, so that
+    // their licenses are known.
+    if recipe.npm.is_some() && !info.join(crate::npm::SHIPPED_LIST).is_file() {
+        return Err(Error::new(format!(
+            "port {}: build.sh wrote no $PORT_INFO/{}, the npm packages its output holds",
+            recipe.name,
+            crate::npm::SHIPPED_LIST
+        )));
     }
     // Nothing a recipe or build.sh says goes in the image may be missing.
     for file in &image_list(ctx, recipe)? {

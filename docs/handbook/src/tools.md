@@ -1,0 +1,182 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Command-line tools from the catalog
+
+The catalog has command-line tools that many people add to a server:
+a pager with syntax highlighting, a disk table, a picker, a git
+interface, an editor, a search tool and SQLite's shell. Each is a
+bundle. Install one for yourself, or, as an administrator, for
+everyone:
+
+```
+$ bundle install io.github.burntsushi.ripgrep
+$ elevate bundle install --for-everyone io.github.burntsushi.ripgrep
+```
+
+Its command is on your `PATH` at once. These tools run with your own
+access, as on Linux, since reading your files is their job, so the
+first time you run one, Dukovo asks, with a warning, whether it may;
+answer `A` to allow it always. `bundle update` brings each to its newest
+version, and `bundle remove ID` removes one (see
+[Bundles](bundles.md)).
+
+<!-- guide: io.github.sharkdp.bat -->
+
+## bat
+
+bat shows a file as `cat` does, with its syntax in color, line numbers,
+and a pager when the file is longer than the screen:
+
+```
+$ bundle install io.github.sharkdp.bat
+$ bat /shared/www/index.html
+$ bat -p notes.txt
+$ bat --list-languages
+```
+
+`-p` shows the text alone, without numbers or a frame, and `-pp` without
+the pager too, as `cat` would. Piped into another command, bat writes
+the text as it is. It pages with `less`, which `q` quits, and takes its
+colors from a theme: `bat --list-themes` shows them, and `--theme NAME`
+or the variable `BAT_THEME` picks one. `bat --config-file` names the file
+of settings it reads, a line for each option it should always have.
+
+It leaves out the marks of lines that git sees changed, and
+`--diagnostic`.
+
+<!-- guide: io.github.muesli.duf -->
+
+## duf
+
+duf shows each mounted filesystem's size, use and free space, in a
+table:
+
+```
+$ bundle install io.github.muesli.duf
+$ duf
+$ duf /shared
+$ duf --all
+```
+
+Without a path it shows the disks; with one, the filesystem that holds
+it. `--all` adds the filesystems that no disk is behind, and `--json`
+prints the table as JSON for a script. A
+network share appears as FUSE's, since Dukovo serves one through FUSE.
+
+<!-- guide: io.github.junegunn.fzf -->
+
+## fzf
+
+fzf reads a list of lines and lets you pick one by typing part of it:
+the list narrows as you type, Enter picks the line and prints it, and
+Esc gives up. With nothing piped into it, it lists the files under the
+folder you are in:
+
+```
+$ bundle install io.github.junegunn.fzf
+$ fzf
+$ rg --files | fzf
+$ micro "$(fzf)"
+$ fzf --preview 'bat --color=always {}'
+```
+
+`-m` lets Tab mark several lines, which Enter prints a line each, and
+`--preview` shows what a command prints of the line under the cursor
+beside the list. fzf's key bindings and completion for bash, zsh and fish,
+and `fzf-tmux`, are left out: Dukovo's shell is Nukesh.
+
+<!-- guide: io.github.jesseduffield.lazygit -->
+
+## lazygit
+
+lazygit is a terminal interface to git: the changes, branches, commits
+and stashes of a repository in panels, with a key for each thing you do
+to them. It runs the system's `git`. Run it in a repository:
+
+```
+$ bundle install io.github.jesseduffield.lazygit
+$ cd ~/projects/site
+$ lazygit
+```
+
+The arrows move between the panels and the lines, Space stages or
+unstages a file, `c` commits what is staged, `P` pushes and `p` pulls,
+`?` lists every key of the panel you are in, and `q` quits. A file
+another program changes while lazygit runs shows when lazygit is next
+focused, or at once with `R`, which refreshes it.
+
+<!-- guide: io.github.zyedidia.micro -->
+
+## micro
+
+micro is a text editor for the terminal whose keys are those of other
+programs: Ctrl-S saves, Ctrl-Q quits, Ctrl-Z undoes, Ctrl-F finds,
+Ctrl-C and Ctrl-V copy and paste, and the mouse selects.
+
+```
+$ bundle install io.github.zyedidia.micro
+$ micro notes.txt
+$ elevate micro /shared/www/index.html
+```
+
+Ctrl-E opens its command bar, where `set tabsize 4` changes a setting
+and `help` shows its help, as Ctrl-G does. Its settings are in
+`~/.config/micro/settings.json`. Its clipboard is its own, since Dukovo
+has no display server for it to share one with. A file another program
+changes while micro has it open is not noticed: open it again with
+`reopen` in the command bar.
+
+<!-- guide: io.github.burntsushi.ripgrep -->
+
+## ripgrep
+
+ripgrep, `rg`, searches the files of a folder, and those of its
+folders, for lines that match a regular expression, and leaves out what
+`.gitignore` files, hidden files and binary files leave out:
+
+```
+$ bundle install io.github.burntsushi.ripgrep
+$ rg TODO
+$ rg -i 'server_name' ~/projects
+$ rg -t py 'import requests'
+$ rg --files | rg config
+```
+
+`-i` ignores case, `-t py` searches Python's files alone (`rg
+--type-list` names the types), `-l` lists the files that match instead
+of the lines, `-w` matches whole words, and `-F` takes the pattern as
+plain text. `-uu` searches the hidden and ignored files too. Searching a
+folder that is not yours, such as a service's, takes `elevate`.
+
+<!-- guide: org.sqlite.sqlite -->
+
+## SQLite
+
+`sqlite3` is SQLite's shell. It opens a database file, made when it is
+not there, runs the SQL you type, and shows the results:
+
+```
+$ bundle install org.sqlite.sqlite
+$ sqlite3 notes.db
+sqlite> CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT);
+sqlite> INSERT INTO notes (text) VALUES ('hello');
+sqlite> .mode table
+sqlite> SELECT * FROM notes;
+sqlite> .quit
+```
+
+Commands that start with a dot look at the database and move data in
+and out of it: `.tables` and `.schema` show what it holds, `.mode` picks
+tables, CSV, JSON or Markdown for the results, `.import --csv FILE TABLE`
+reads a CSV file into a table, `.backup FILE` copies the database
+while it is in use, and `.help` lists the rest. The shell runs the same
+SQLite as Dukovo's own programs.
+
+WAL mode works only in exclusive locking mode, by one connection: run
+`PRAGMA locking_mode=EXCLUSIVE;` before `PRAGMA journal_mode=WAL;`.
+SQLite shares a WAL database's index between connections through a
+shared writable mapping of a file, which Dukovo does not give yet. The
+default rollback journal works between any number of programs.

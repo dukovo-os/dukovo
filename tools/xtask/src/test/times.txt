@@ -104,6 +104,7 @@ go-toolchain 300
 gpio 11
 hardware-check 150
 help-session 160
+hollama 360
 i2c 22
 install-beside 150
 install-bios 115

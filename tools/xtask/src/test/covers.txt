@@ -463,6 +463,11 @@ held-sockets userspace/posix/listenfd.c userspace/posix/connectloop.c userspace/
 held-sockets userspace/spark/tests/services/sockets/ userspace/programs/manifest/
 held-sockets userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
 held-sockets kernel/radix/src/fs/socket.rs kernel/radix/src/fs/socket/
+hollama ports/hollama/ ports/ollama/ ports/go/ tools/xtask/src/npm.rs tools/xtask/src/ports.rs
+hollama tools/xtask/src/licenses.rs tools/xtask/src/bundles.rs tools/xtask/src/test/gguf.rs
+hollama userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
+hollama userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
+hollama userspace/programs/systools/src/certd.rs userspace/spark/
 hyperv kernel/drivers/hyperv/ kernel/radix/src/hyperv.rs kernel/arch/x86_64/src/hyperv.rs
 hyperv kernel/arch/x86_64/src/time.rs kernel/radix/src/fs/disk/storvsc.rs
 hyperv kernel/drivers/mana/ kernel/radix/src/vpci.rs

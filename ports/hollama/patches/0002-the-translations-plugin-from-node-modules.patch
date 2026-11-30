@@ -1,0 +1,27 @@
+SPDX-FileCopyrightText: 2023 Fernando Maclen
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The translations' plugin from node_modules
+
+Paraglide loads the plugin that reads the translations from a CDN when
+it compiles them, which a build without the network cannot. The plugin is
+a package of the lock instead (patch 0001), loaded from node_modules. The
+second plugin, which only matches messages for editors, is left out.
+
+diff --git a/project.inlang/settings.json b/project.inlang/settings.json
+index d7b03cc..86a8337 100644
+--- a/project.inlang/settings.json
++++ b/project.inlang/settings.json
+@@ -2,10 +2,7 @@
+ 	"$schema": "https://inlang.com/schema/project-settings",
+ 	"baseLocale": "en",
+ 	"locales": ["en", "ca", "de", "es", "fr", "it", "ja", "ka", "pt-br", "tr", "vi", "zh-cn"],
+-	"modules": [
+-		"https://cdn.jsdelivr.net/npm/@inlang/plugin-message-format@4.5.0/dist/index.js",
+-		"https://cdn.jsdelivr.net/npm/@inlang/plugin-m-function-matcher@2.3.0/dist/index.js"
+-	],
++	"modules": ["./node_modules/@inlang/plugin-message-format/dist/index.js"],
+ 	"plugin.inlang.messageFormat": {
+ 		"pathPattern": "./messages/{locale}.json"
+ 	}

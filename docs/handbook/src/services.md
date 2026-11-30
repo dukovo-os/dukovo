@@ -553,6 +553,8 @@ ends with status 1: `systemctl mask nginx` says `elevate service nginx
 disable`. systemctl(1), journalctl(1), hostnamectl(1) and sendmail(8)
 list each form that is there and each that is not.
 
+<!-- guide: org.nginx.nginx -->
+
 ## The web server: nginx
 
 nginx serves websites and passes requests on to other servers. Install
@@ -896,6 +898,150 @@ and sendfile, so a very busy site serves fewer requests a second on the
 same machine. It has no HTTP/3. Each worker may have
 65536 files open, and the service may use 512 MiB.
 
+<!-- guide: com.caddyserver.caddy -->
+
+## The web server: Caddy
+
+Caddy serves websites and passes requests on to other servers, with
+settings in a short file, its Caddyfile. Install it, turn its service
+on, and put a site of your own in `/shared/www`, which every account
+reads and only administrators change:
+
+```
+$ elevate bundle install --for-everyone com.caddyserver.caddy
+$ elevate service caddy enable
+$ elevate cp -R mysite/. /shared/www/
+$ curl http://localhost/
+```
+
+It serves the files of `/shared/www` on port 80, `index.html` as a
+folder's page. Files are served as they are; a new file needs no reload.
+Caddy and nginx both serve ports 80 and 443, so turn on one of them,
+not both.
+
+The first time you run `caddy` yourself, Dukovo asks whether it may run
+with your access, as for any command of the catalog's that does; answer
+`A` to allow it always. `caddy` also serves a folder of yours for
+whoever runs it, on a port of the machine alone, such as `caddy
+file-server --listen 127.0.0.1:8080 --root site`.
+
+Caddy's ports are held by Spark (see [Sockets Spark
+holds](#sockets-spark-holds)), so a restart or an update of the bundle
+refuses no request: connections wait for the new Caddy and are served.
+Spark counts it ready once it listens, and a stop lets the requests in
+flight finish, for up to 20 seconds.
+
+### Its settings
+
+Caddy's settings are its Caddyfile,
+`/shared/services/com.caddyserver.caddy/caddy/conf/Caddyfile`. After a
+change, check it, have Caddy read it again, which drops no request, and
+see what it said:
+
+```
+$ conf=/shared/services/com.caddyserver.caddy/caddy/conf
+$ elevate nano $conf/Caddyfile
+$ elevate caddy validate --config $conf/Caddyfile
+$ elevate service caddy reload
+$ elevate log caddy | tail
+```
+
+Settings that do not read leave Caddy running as it was, and its log
+says what is wrong. An update of the bundle leaves a Caddyfile you
+changed as it is and writes its own beside it as `Caddyfile.default`.
+Caddy's documentation, <https://caddyserver.com/docs/caddyfile>, says
+what each setting does.
+
+What differs from Caddy on a Linux distribution:
+
+| On a Linux distribution | On Dukovo |
+| --- | --- |
+| `/etc/caddy/Caddyfile` | `/shared/services/com.caddyserver.caddy/caddy/conf/Caddyfile` |
+| Caddy gets certificates and opens ports 80 and 443 itself | Spark holds its ports and certd keeps its certificates, so its Caddyfile has `auto_https off` and binds a port by number, `bind fd/3` |
+| The admin API on `localhost:2019` | A socket only its account reaches, through which `service caddy reload` works |
+| HTTP/3 | HTTP/1.1 and HTTP/2 |
+| `systemctl reload caddy` | `elevate service caddy reload` |
+| `journalctl -u caddy` | The system's log: `elevate log caddy` |
+| `/var/lib/caddy` | `/shared/services/com.caddyserver.caddy/caddy/data` |
+
+### HTTPS
+
+The Caddyfile has an HTTPS site, turned off, with the machine's own
+certificate, which certd(8) makes and keeps. Spark has to copy the
+certificate for Caddy and hold port 443 for it. Edit Caddy's service
+file, which keeps your change across updates:
+
+```
+$ elevate service edit caddy
+```
+
+and add the first line after its line `secrets = []`, and the rest at
+its end:
+
+```
+certificates = ["this-machine"]
+
+[[sockets]]
+port = 443
+name = "https"
+```
+
+Then remove the `#` signs before the `https://` site at the end of the
+Caddyfile, and restart Caddy:
+
+```
+$ elevate service caddy restart
+```
+
+A renewed certificate reaches Caddy without a restart. Browsers warn of
+`this-machine` until told to trust it; the
+[Certificates](certificates.md) chapter has that, and how to get one
+every browser trusts from Let's Encrypt with `cert get`, or to add one
+you have with `cert add`. Name such a certificate in the service file
+instead of `this-machine`, and in the site's `tls` line. While Caddy
+holds port 80, `cert get` proves the names by DNS, with `--dns` (see
+[Proving the names by DNS](certificates.md#proving-the-names-by-dns)):
+it answers Let's Encrypt's check over HTTP only on a free port 80 or
+through nginx.
+
+### A reverse proxy
+
+Caddy may connect to other servers, so it passes requests on to an
+application that listens on a port of its own:
+
+```
+http:// {
+	bind fd/3
+	handle_path /app/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	root * /shared/www
+	file_server
+}
+```
+
+### Passwords for a site
+
+`basic_auth` asks for a password, checked against a hash that `caddy
+hash-password` makes:
+
+```
+$ caddy hash-password
+Enter password:
+Confirm password:
+$2a$14$...
+```
+
+and in a site:
+
+```
+basic_auth /private/* {
+	alice $2a$14$...
+}
+```
+
+<!-- guide: io.valkey.valkey -->
+
 ## The key-value store: Valkey
 
 Valkey keeps keys and their values in memory, for a cache, sessions,
@@ -1006,6 +1152,8 @@ its programs are static. It has no Unix socket yet. Without a
 `maxmemory` it grows until the machine has no memory left: for a cache,
 set one and `maxmemory-policy allkeys-lru`.
 
+<!-- guide: com.ollama.ollama -->
+
 ## Language models: Ollama
 
 Ollama downloads large language models and runs them on this machine,
@@ -1106,6 +1254,69 @@ those you no longer use.
 
 This first version of Ollama for Dukovo runs models on the processor
 only: no GPU, and not the MLX engine.
+
+<!-- guide: io.github.fmaclen.hollama -->
+
+## A chat page for Ollama: Hollama
+
+Hollama is a chat page for the models Ollama runs on this machine,
+which anyone on the network opens in a browser, behind a password. The
+page runs in the browser and keeps its chats there; the server passes
+its requests on to Ollama, which keeps answering on the machine alone.
+Install it beside Ollama, set its password and turn it on:
+
+```
+$ elevate bundle install --for-everyone io.github.fmaclen.hollama
+$ elevate hollama-server password
+$ elevate service hollama enable
+```
+
+Then open `http://server.local:4173/`, with the machine's name, and
+give the password, under any user name. The settings list this
+machine's Ollama; *Verify* turns it on, and a new session chats with
+any model Ollama has, or pulls one from Ollama's library. It does
+Markdown, code, math, images for the models that read them, system
+prompts and Ollama's parameters.
+
+Chats stay in the browser they were made in: another browser or device
+starts empty, and the settings export chats and import them.
+
+### HTTPS
+
+Without a certificate the page is served over HTTP, and the password
+crosses the network as readable as the chats; the log says so. Name the
+machine's own certificate, `this-machine`, or one you added with `cert
+add`, in its service file and restart it, and it is served over HTTPS
+alone:
+
+```
+$ elevate service edit hollama        # add: certificates = ["this-machine"]
+$ elevate service hollama restart
+```
+
+A renewed certificate reaches it without a restart. Browsers warn of
+`this-machine` until told to trust it; the
+[Certificates](certificates.md) chapter has that.
+
+### Its password
+
+`elevate hollama-server password` sets a new one at once, without a
+restart. The page answers nothing until a password is set, and says
+how to set it. After 10 wrong passwords within a minute, the address
+that gave them waits a minute, and the log names it.
+
+The page's server also passes Ollama's API on with the password: a tool
+that can send one, such as `curl -u any:PASSWORD
+https://server.local:4173/ollama/api/tags`, reaches Ollama this way
+while Ollama stays on `127.0.0.1`.
+
+### Its settings
+
+Its settings are in
+`/shared/services/io.github.fmaclen.hollama/hollama/conf/hollama.conf`:
+the address of Ollama's API, `127.0.0.1:11434` unless changed, and the
+name of the certificate to serve HTTPS with. hollama-server(8) has the
+rest.
 
 ## The database: PostgreSQL
 

@@ -135,6 +135,7 @@ pub fn build(ctx: &Ctx, check: bool) -> Result<()> {
 
     if check {
         problems.extend(check_coverage(ctx)?);
+        problems.extend(check_guides(ctx)?);
         problems.extend(crate::site::check::tree_problems(ctx)?);
         problems.extend(crate::release_notes::problems(ctx)?);
     }
@@ -424,6 +425,82 @@ fn adr_index(adrs: &[(String, String)]) -> (String, Vec<String>) {
     (index, problems)
 }
 
+/// The line that marks a section of the handbook as an app's guide, above
+/// its heading: `<!-- guide: ID -->` (ADR 0907).
+const GUIDE_MARK: (&str, &str) = ("<!-- guide: ", " -->");
+
+/// Every bundle of the catalog's ports has its guide in the handbook, one
+/// section a bundle, marked by the line [`GUIDE_MARK`] above its heading,
+/// and every mark names a bundle of `ports/` (ADR 0907).
+fn check_guides(ctx: &Ctx) -> Result<Vec<String>> {
+    let ids: Vec<String> = crate::ports::recipes(ctx)?
+        .into_iter()
+        .filter_map(|(recipe, _)| recipe.bundle.map(|bundle| bundle.id))
+        .collect();
+    let dir = ctx.root.join("docs/handbook/src");
+    let mut pages = Vec::new();
+    for entry in std::fs::read_dir(&dir).context(|| format!("reading {}", dir.display()))? {
+        let path = entry.context(|| format!("reading {}", dir.display()))?.path();
+        if path.extension().is_some_and(|e| e == "md") {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            pages.push((
+                name,
+                std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?,
+            ));
+        }
+    }
+    pages.sort();
+    Ok(guide_problems(&ids, &pages))
+}
+
+/// What is wrong with the guides of the bundles `ids` in the handbook's
+/// `pages`, each a file name and its text.
+fn guide_problems(ids: &[String], pages: &[(String, String)]) -> Vec<String> {
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    let mut problems = Vec::new();
+    for (name, text) in pages {
+        let lines: Vec<&str> = text.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            let Some(id) = line
+                .trim()
+                .strip_prefix(GUIDE_MARK.0)
+                .and_then(|rest| rest.strip_suffix(GUIDE_MARK.1))
+            else {
+                continue;
+            };
+            let next = lines[n + 1..].iter().find(|line| !line.trim().is_empty());
+            if !next.is_some_and(|line| line.starts_with('#')) {
+                problems.push(format!(
+                    "docs/handbook/src/{name}:{}: the guide of {id} is not above a heading",
+                    n + 1
+                ));
+            }
+            if !ids.iter().any(|known| known == id) {
+                problems.push(format!(
+                    "docs/handbook/src/{name}:{}: {id} is no bundle of ports/",
+                    n + 1
+                ));
+            }
+            if let Some((_, other)) = found.iter().find(|(seen, _)| *seen == id) {
+                problems.push(format!(
+                    "docs/handbook/src/{name}:{}: {id} has a guide in {other} too",
+                    n + 1
+                ));
+            }
+            found.push((id, name));
+        }
+    }
+    for id in ids {
+        if !found.iter().any(|(seen, _)| seen == id) {
+            problems.push(format!(
+                "the bundle {id} has no guide in the handbook: put `{}{id}{}` above the heading of its section",
+                GUIDE_MARK.0, GUIDE_MARK.1
+            ));
+        }
+    }
+    problems
+}
+
 /// The names that do not appear in bold (`*name*`) in `page`.
 fn undocumented<'a>(page: &str, names: &[&'a str]) -> Vec<&'a str> {
     names.iter().copied().filter(|name| !page.contains(&format!("*{name}*"))).collect()
@@ -437,6 +514,38 @@ fn read(ctx: &Ctx, relative: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_bundle_has_one_guide_above_a_heading() {
+        let ids = ["org.example.a".to_string(), "org.example.b".to_string()];
+        let page = |text: &str| ("x.md".to_string(), text.to_string());
+        let good =
+            page("<!-- guide: org.example.a -->\n\n## A\n\n<!-- guide: org.example.b -->\n# B\n");
+        assert_eq!(guide_problems(&ids, &[good]), Vec::<String>::new());
+        let bad = page(
+            "<!-- guide: org.example.a -->\ntext\n<!-- guide: org.example.a -->\n## A\n<!-- guide: org.example.c -->\n## C\n",
+        );
+        let problems = guide_problems(&ids, &[bad]);
+        assert!(problems[0].ends_with("org.example.a is not above a heading"), "{problems:?}");
+        assert!(problems[1].ends_with("org.example.a has a guide in x.md too"), "{problems:?}");
+        assert!(problems[2].ends_with("org.example.c is no bundle of ports/"), "{problems:?}");
+        assert!(problems[3].starts_with("the bundle org.example.b has no guide"), "{problems:?}");
+        assert_eq!(problems.len(), 4);
+    }
+
+    /// The repository's bundles each have their guide (ADR 0907).
+    #[test]
+    fn the_repositorys_bundles_have_their_guides() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ctx = Ctx {
+            out: root.join("out"),
+            target: root.join("target"),
+            root,
+            config: config::Config::default(),
+            verbose: false,
+        };
+        assert_eq!(check_guides(&ctx).unwrap(), Vec::<String>::new());
+    }
 
     #[test]
     fn splits_page_names() {
