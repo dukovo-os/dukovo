@@ -162,9 +162,9 @@ fn a_window_carried_to_a_screen_of_another_zoom_has_its_frame_drawn_anew_for_it(
     let twice = zoom(2.0);
     let carried = (corner.0 * 400 / 1024, corner.1 * 300 / 768);
     shows_frame(&mut world, 1, twice, pixels(twice, carried));
+    // Carried back, it is where it was, to the point.
     carry(&mut world, KEY_LEFT);
-    let back = (carried.0 * 1024 / 400, carried.1 * 768 / 300);
-    shows_frame(&mut world, 0, Zoom::ONE, back);
+    shows_frame(&mut world, 0, Zoom::ONE, corner);
 }
 
 #[test]

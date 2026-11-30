@@ -54,6 +54,13 @@ largest, and change them with Ctrl+Alt+Plus and Ctrl+Alt+Minus (ADR
 - **Programs are told as for any change of scale,** and the screens
   are arranged anew before the next frame: a screen at a larger scale
   is fewer points across, and its neighbors keep their sides to it.
+- **A window comes back to its place.** A window on a screen whose
+  area changes is put as far across and down it as it was (ADR 0725),
+  to a whole point, and a second change reckoned from that point
+  would leave it a point off where it began. The window server keeps,
+  for a window it carried and the person has not moved since, where
+  it was before, and reckons each further change from there: a step
+  up and a step down end where they started.
 - **What the keys did is said** to a screen reader, as "Scale 125
   percent", also when the scale was at its end and stayed.
 

@@ -171,6 +171,21 @@ struct Home {
     desk: usize,
 }
 
+/// Where a window that fills nothing was before its screen's area
+/// changed, and where the change put it. While the window is still
+/// there, the next change is reckoned from where it was: a screen made
+/// larger and as it was again has the window where it was, to the
+/// point, however the places between were rounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Came {
+    /// The screen's area before the first change.
+    area: Rectangle<i32, Logical>,
+    /// The corner of the frame's box then.
+    at: Point<i32, Logical>,
+    /// The corner the last change put it at.
+    put: Point<i32, Logical>,
+}
+
 /// What changes of a screen's desktops (ADR 0726).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desk {
@@ -308,6 +323,9 @@ pub struct Framed {
     resize: Option<Resize>,
     /// Where it goes back to when a screen that went is there again.
     home: Option<Home>,
+    /// Where it was before its screen's area changed, while it is
+    /// where the change put it.
+    came: Option<Came>,
     /// What the renderer knows the colour under the window's own
     /// pixels by: the black around a full-screen window whose program
     /// drew it smaller than its screen, or the line's colour under
@@ -1034,7 +1052,9 @@ impl Windows {
 
     /// Carries the window at `index` from the screen whose area is or
     /// was `from` to the one whose area is `to`: as far across and
-    /// down it, and filling it if it filled the other.
+    /// down it, and filling it if it filled the other. A window that
+    /// fills nothing and has not been moved since it was last carried
+    /// is as far across and down as it was before that ([`Came`]).
     fn carry(&mut self, index: usize, from: Rectangle<i32, Logical>, to: Rectangle<i32, Logical>) {
         if from == to {
             return;
@@ -1043,9 +1063,15 @@ impl Windows {
         let zone = self.framed[index].zone.map(|zone| self.zone_area(index, to, zone));
         let framed = &mut self.framed[index];
         if framed.fills() == Fills::Nothing {
-            let at = layout::across(from, to, framed.at);
+            // From where it was before the changes that put it here,
+            // unless it has been moved since.
+            let here = Came { area: from, at: framed.at, put: framed.at };
+            let came = framed.came.filter(|came| came.put == framed.at).unwrap_or(here);
+            let at = layout::across(came.area, to, came.at);
             let at = self.reachable_on(to, at, self.framed[index].layout.frame.w);
             self.place(index, Some(at));
+            let framed = &mut self.framed[index];
+            framed.came = (to != came.area).then_some(Came { put: framed.at, ..came });
         } else {
             framed.restore.at = framed.restore.at.map(|at| layout::across(from, to, at));
             if let Some(back) = &mut framed.back {
@@ -1488,6 +1514,7 @@ impl Windows {
             back: None,
             resize: None,
             home: None,
+            came: None,
             ground: Id::new(),
             zoom: Zoom::ONE,
             drawn: layout,

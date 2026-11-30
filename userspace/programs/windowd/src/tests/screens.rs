@@ -261,8 +261,9 @@ fn settings_that_are_as_built_again_show_the_screens_as_built() {
     let (left, top) = (corner.0 / 2 + within.0, corner.1 / 2 + within.1);
     // Turned by a half, a point's four pixels end at the far corner.
     assert_eq!(pixel(&mut world, 0, (1023 - left * 2, 767 - top * 2)), pattern::colour(5, 0, 0));
+    // As built again, the window is where it was, to the point.
     set(&mut world, "{}");
-    let (left, top) = (corner.0 / 2 * 2 + within.0, corner.1 / 2 * 2 + within.1);
+    let (left, top) = (corner.0 + within.0, corner.1 + within.1);
     assert_eq!(pixel(&mut world, 0, (left, top)), pattern::colour(5, 0, 0));
     let screen = &told(&mut world, &program)[0];
     assert_eq!((screen.scale, screen.turned), (1, 0));
@@ -346,13 +347,14 @@ fn super_with_shift_and_an_arrow_carries_the_window_to_the_next_screen() {
     };
     chord(&mut world, KEY_RIGHT);
     assert_eq!(pixel(&mut world, 1, carried), pattern::colour(5, 0, 0));
-    // After the last screen comes the first; a place is carried to
-    // the whole point at or before it each time.
+    // After the last screen comes the first, where the window is where
+    // it was, to the point: carried again, it is where it was carried
+    // to before.
     chord(&mut world, KEY_RIGHT);
     assert_eq!(pixel(&mut world, 1, carried), BACKGROUND);
+    let first = (corner.0 + within.0, corner.1 + within.1);
+    assert_eq!(pixel(&mut world, 0, first), pattern::colour(5, 0, 0));
     chord(&mut world, KEY_LEFT);
-    let back = (corner.0 * 800 / 1024 * 1024 / 800, corner.1 * 600 / 768 * 768 / 600);
-    let carried = (back.0 * 800 / 1024 + within.0, back.1 * 600 / 768 + within.1);
     assert_eq!(pixel(&mut world, 1, carried), pattern::colour(5, 0, 0));
     // A maximized window fills the screen it is carried to.
     world.ask(&program, |client| client.maximize(true).unwrap());

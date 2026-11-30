@@ -297,8 +297,11 @@ a console's text, make everything on the screen the pointer is on
 larger or smaller, the programs' windows too: the screen's scale goes
 a quarter up or down, from 1 to 3. A window is as far across and down
 the screen as it was and takes more of it, a window that filled the
-screen fills it still, and a program is told the scale to draw for. The scale is kept in the person's settings for that monitor,
-at whatever plug it is. With the screen reader on, the scale is said.
+screen fills it still, and a program is told the scale to draw for.
+A window that was not moved meanwhile is where it was, to the point,
+when the screen has the scale it had.
+The scale is kept in the person's settings for that monitor, at
+whatever plug it is. With the screen reader on, the scale is said.
 
 # COLOR FILTERS
 

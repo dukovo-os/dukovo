@@ -22,8 +22,8 @@ use super::notices::{banner_of, notice, notify};
 use super::screens::placed;
 use super::zoomed::{SHADE, SIZE, pixels, shows_frame, zoom};
 use super::{Program, World, look, middle};
-use crate::filter::{Filter, Kind};
 use crate::settings::{Choice, Looks, Settings};
+use window_frame::filter::{Filter, Kind};
 
 /// Has the desktop be as the settings file of `text` says, with
 /// nothing fading as on every desktop of the tests.
@@ -681,6 +681,31 @@ fn ctrl_alt_plus_and_minus_make_everything_on_the_pointer_s_screen_larger_or_sma
     assert_eq!(chose[5..], scale(3.0));
     ctrl_alt(&mut world, KEY_MINUS);
     assert_eq!(world.desktop.chose(), scale(2.75));
+}
+
+#[test]
+fn a_screen_made_larger_and_as_it_was_again_has_its_window_where_it_was() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| client.show_plain(SIZE, SHADE).unwrap());
+    world.settle();
+    // The first of the window's own pixels, with the frame's above
+    // and left of it.
+    let (x, y) = middle(SIZE);
+    let own = world.colour(x, y);
+    let there = |world: &mut World| {
+        world.colour(x, y) == own && world.colour(x - 1, y) != own && world.colour(x, y - 1) != own
+    };
+    assert!(there(&mut world));
+    // Two steps up and two down: the places between are rounded to
+    // whole points of a screen of fewer, and the way back is reckoned
+    // from where the window was.
+    for code in [KEY_EQUAL, KEY_EQUAL, KEY_MINUS, KEY_MINUS] {
+        ctrl_alt(&mut world, code);
+    }
+    world.ask(&program, |client| client.caught_up().unwrap());
+    world.settle();
+    assert!(there(&mut world), "the window is not where it was");
 }
 
 #[test]
