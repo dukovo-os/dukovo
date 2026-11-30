@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Hollama from the catalog, Ollama's chat page (ADRs 0905 and 0906), on
+# the machine's own network card: installed for everyone beside Ollama,
+# with its password set by hollama-server, enabled, it serves the lab PC
+# the page and Ollama's API under /ollama/ with the password and nothing
+# without it, through no firewall rule, while Ollama answers on the
+# machine alone. The boot test `hollama` chats with a model; this one
+# needs no model, so it downloads nothing.
+about = "Hollama from the catalog serves the lab PC its chat page and Ollama's API behind the password hollama-server sets, while Ollama answers on the machine alone (ADRs 0905, 0906)"
+time = "5m"
+host_needs = ["curl", "scp"]
+
+[[step]]
+host = "sh {here}/copy-bundle.sh com.ollama.ollama {machine} {machine-port:22}"
+expect = "copied: com.ollama.ollama"
+[[step]]
+host = "sh {here}/copy-bundle.sh io.github.fmaclen.hollama {machine} {machine-port:22}"
+expect = "copied: io.github.fmaclen.hollama"
+# From nothing: a run before may have left them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.fmaclen.hollama > /dev/null 2>&1; bundle remove --for-everyone --purge com.ollama.ollama > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.ollama.ollama.dkv | tail -1'"
+root = true
+expect = "installed com.ollama.ollama"
+[[step]]
+run = "sh -c 'bundle install --for-everyone --yes /users/lab/io.github.fmaclen.hollama.dkv | tail -1'"
+root = true
+expect = "installed io.github.fmaclen.hollama"
+[[step]]
+run = "service ollama enable"
+root = true
+[[step]]
+run = "service hollama enable"
+root = true
+# Until a password is set, every request is a 503 that says how.
+[[step]]
+host = "sh -c 'for i in $(seq 1 30); do curl -s http://{machine}:{machine-port:4173}/ | grep -q \"hollama-server password\" && echo says-how && exit 0; sleep 1; done; exit 1'"
+expect = "says-how"
+[[step]]
+run = "sh -c 'printf \"%s\\n%s\\n\" lab-hollama-pass lab-hollama-pass | /applications/io.github.fmaclen.hollama/bin/hollama-server password'"
+root = true
+# Without the password a 401; with it, under any user name, the page.
+[[step]]
+host = "curl -s -o /dev/null -w 'status %{http_code}' http://{machine}:{machine-port:4173}/"
+expect = "status 401"
+[[step]]
+host = "curl -s -u anyone:lab-hollama-pass http://{machine}:{machine-port:4173}/"
+expect = "<title>Hollama</title>"
+[[step]]
+host = "curl -s -u anyone:lab-hollama-pass http://{machine}:{machine-port:4173}/ollama/api/version"
+expect = "0.40.19"
+# Ollama itself answers on the machine alone.
+[[step]]
+host = "sh -c 'curl -s -m 5 http://{machine}:{machine-port:11434}/api/version || echo unreached'"
+expect = "unreached"
+[[step]]
+run = '''sh -c 'log hollama | grep -q "no password is set" && echo logged' '''
+root = true
+expect = "logged"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.github.fmaclen.hollama && bundle remove --for-everyone --purge com.ollama.ollama'"
+root = true
+expect = "removed com.ollama.ollama"
