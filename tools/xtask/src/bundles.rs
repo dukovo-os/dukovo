@@ -178,9 +178,18 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
 }
 
 /// Refuses `port`'s bundle, copied into `folder`, if ld.so would not
-/// find a library one of its files needs (ADR 0900).
+/// find a library one of its files needs (ADR 0900), or if a folder its
+/// recipe names as test data is not one of the bundle's.
 fn check_libraries(ports: &Ports, port: &Port, folder: &Path) -> Result<()> {
-    let missing = libraries::missing_in(folder, &libraries::system_libraries(ports))?;
+    let spec = port.recipe.bundle.as_ref().expect("a bundle's port");
+    if let Some(data) = libraries::stray_test_data(folder, &spec.test_data) {
+        return Err(Error::new(format!(
+            "port {}: its test-data names {data:?}, which is no folder of its bundle",
+            port.recipe.name
+        )));
+    }
+    let system = libraries::system_libraries(ports);
+    let missing = libraries::missing_in(folder, &spec.test_data, &system)?;
     if missing.is_empty() {
         return Ok(());
     }

@@ -68,6 +68,15 @@ installed on, when the program starts or when it loads a plug-in.
   climbs out is refused, as is a needed name with a slash. ob reads the
   dynamic section itself (`elf.rs`), and the error names each file and
   what it lacks.
+- **It checks the files ld.so loads, programs and shared libraries for
+  x86-64** (ELF64, little-endian, `ET_EXEC` or `ET_DYN`, `EM_X86_64`).
+  Another processor's ELF file, or an object file to link, is data to
+  ld.so and is passed over. A recipe's `[bundle]` names its folders of
+  test data in `test-data`, whose files are passed over too: Go's
+  bundle carries the standard library's tests, of which those of
+  `debug/dwarf` and `debug/elf` read programs and a library made for
+  Linux, which need glibc's `libc.so.6`. Each folder must be one of the
+  bundle's, so a name that goes stale fails the bundle.
 
 ## Consequences
 

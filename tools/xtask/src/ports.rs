@@ -205,6 +205,11 @@ pub struct BundleRecipe {
     /// Which of its folders it keeps (manifest.json(5)'s `data`).
     #[serde(default)]
     pub data: Option<toml::Table>,
+    /// Its folders of test data, whose ELF files its tests read and never
+    /// run, such as the programs for Linux in Go's: packing checks the
+    /// libraries of the bundle's other files (ADR 0900).
+    #[serde(default, rename = "test-data")]
+    pub test_data: Vec<String>,
 }
 
 /// Where a source comes from: a git repository and a commit in it, a

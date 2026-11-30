@@ -119,12 +119,13 @@ _target/userspace/_).
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
-	(see *PORTS*, ADR 0370), once ld.so would find every library each
-	ELF file of it needs, in a folder of the file's run path that starts
-	with _$ORIGIN_ or among the shared libraries the image carries in
-	_/system/libraries_; a bundle that lacks one, or whose run path names
-	a folder outside it, is refused, with the file and the library (ADR
-	0900).
+	(see *PORTS*, ADR 0370), once ld.so would find every library that
+	each program and shared library for x86-64 in it needs, but those in
+	the folders its recipe names as *test-data*, in a folder of the
+	file's run path that starts with _$ORIGIN_ or among the shared
+	libraries the image carries in _/system/libraries_; a bundle that
+	lacks one, or whose run path names a folder outside it, is refused,
+	with the file and the library (ADR 0900).
 
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
@@ -2737,9 +2738,11 @@ _recipe.toml_
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as
-	*manifest.json*(5) has them, written in TOML; and its *aliases*,
+	*manifest.json*(5) has them, written in TOML; its *aliases*,
 	commands that run another of its programs by their own name, as
-	_valkey-check-rdb = "valkey-server"_ (ADR 0492).
+	_valkey-check-rdb = "valkey-server"_ (ADR 0492); and its
+	*test-data*, the bundle's folders of files its tests read and never
+	run, which packing does not check for their libraries (ADR 0900).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each
