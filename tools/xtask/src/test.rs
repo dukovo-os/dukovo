@@ -578,6 +578,11 @@ const CADDY_FILES: u8 = 45;
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
 const ZEROS: u8 = 46;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Ollama's bundle
+/// alone, about 30 MiB, with the tiny model the `ollama` test runs and the
+/// test's script ([`cases::ollama::make_disk`]).
+const OLLAMA_FILES: u8 = 47;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1850,6 +1855,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 mod affected;
 mod console_client;
 mod fuzz;
+mod gguf;
 mod go_suite;
 mod matrix;
 mod phase11;
@@ -1955,6 +1961,7 @@ fn needs_packing(case: &Case) -> bool {
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
+                | OLLAMA_FILES
                 | PHP_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
@@ -5702,6 +5709,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == OLLAMA_FILES {
+            cases::ollama::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == PHP_FILES {
             cases::php::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6379,14 +6391,17 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 }
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
-/// out/bundles but Go's and those of the programs built with it, copied in
-/// with mtools. Go's bundle, about 72 MiB, is on the disks of the two runs
-/// that install it ([`GO_TOOLCHAIN_FILES`]), and the programs' on the disks
-/// of theirs ([`GO_APPS_FILES`]), so that the disks of the others stay
+/// out/bundles but Go's, those of the programs built with it, and
+/// Ollama's, copied in with mtools. Go's bundle, about 72 MiB, is on the
+/// disks of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the
+/// programs' on the disks of theirs ([`GO_APPS_FILES`]), and Ollama's on
+/// its test's ([`OLLAMA_FILES`]), so that the disks of the others stay
 /// small.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
-        !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX) && !is_go_app_bundle(name)
+        !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
+            && !name.starts_with(cases::ollama::BUNDLE_PREFIX)
+            && !is_go_app_bundle(name)
     })
 }
 
@@ -6437,9 +6452,9 @@ fn make_bundle_files_with(
     add_disk_files(path, files)
 }
 
-/// Adds `files`, each a name and its text, to the FAT32 disk image at
+/// Adds `files`, each a name and its contents, to the FAT32 disk image at
 /// `path`, with mtools.
-fn add_disk_files(path: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+fn add_disk_files<T: AsRef<[u8]>>(path: &Path, files: &[(&str, T)]) -> Result<(), String> {
     let image = path.display().to_string();
     for (name, text) in files {
         let source = path.with_extension(name);

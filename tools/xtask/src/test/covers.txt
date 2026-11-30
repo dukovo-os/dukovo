@@ -709,6 +709,12 @@ offered-sockets userspace/posix/listenfd.c userspace/spark/ userspace/programs/m
 offered-sockets userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
 offered-sockets userspace/programs/systools/src/authd.rs tools/xtask/src/bundles.rs
 offered-sockets kernel/radix/src/fs/socket.rs kernel/radix/src/fs/socket/
+ollama ports/ollama/ ports/llvm-runtimes/ ports/go/ ports/go-modules/ tools/xtask/src/ports.rs
+ollama tools/xtask/src/bundles.rs tools/xtask/src/bundles/ tools/xtask/src/elf.rs
+ollama tools/xtask/src/golang.rs tools/xtask/src/licenses.rs tools/xtask/src/test/gguf.rs
+ollama userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
+ollama userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
+ollama ports/mlibc/
 oom kernel/mm/
 optical kernel/drivers/ahci/ kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/xhci/
 optical kernel/radix/src/fs/disk/handed.rs kernel/radix/src/fs/disk/optical.rs kernel/radix/src/fs/disk/usb.rs
