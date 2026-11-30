@@ -25,7 +25,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use window_frame::theme::{Chosen, Scheme};
+use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
 
 use crate::filter::Kind;
@@ -175,6 +175,8 @@ pub struct Looks {
     /// Whether the frames are of glass: what lies beneath one shows
     /// through it, blurred (ADR 0879).
     pub glass: bool,
+    /// How large the bars, the menus and the words are (ADR 0888).
+    pub size: theme::Size,
 }
 
 impl Default for Looks {
@@ -186,6 +188,7 @@ impl Default for Looks {
             intensity: None,
             still: false,
             glass: false,
+            size: theme::Size::Normal,
         }
     }
 }
@@ -688,6 +691,11 @@ impl Settings {
                         _ => reading
                             .complain(&key, format_args!("is {value}, not \"basic\" or \"glass\"")),
                     },
+                    "look.size" => {
+                        if let Some(size) = reading.word(&key, value, &theme::Size::WORDS) {
+                            self.look.size = size;
+                        }
+                    }
                     "look.motion" => match value.as_str() {
                         Some("full") => self.look.still = false,
                         Some("reduced") => self.look.still = true,
@@ -790,10 +798,28 @@ pub fn keep_app(file: &Path, app: &str, lets: bool) -> Result<(), String> {
 pub struct Choice {
     /// The group of settings the setting is in, as `colors`.
     pub group: &'static str,
-    /// Its key in the group, as `on`.
+    /// The entry of the group it is in, where a group is of entries:
+    /// a screen's name in `screens`.
+    pub entry: Option<String>,
+    /// Its key in the group or in the entry, as `on`.
     pub key: &'static str,
     /// What it is now.
     pub value: Value,
+}
+
+impl Choice {
+    /// The setting `key` of `group` is `value` now.
+    pub fn of(group: &'static str, key: &'static str, value: impl Into<Value>) -> Choice {
+        Choice { group, entry: None, key, value: value.into() }
+    }
+
+    /// The setting's name, as a mistake in it is named.
+    pub fn name(&self) -> String {
+        match &self.entry {
+            None => format!("{}.{}", self.group, self.key),
+            Some(entry) => format!("{}.{entry}.{}", self.group, self.key),
+        }
+    }
 }
 
 /// The text of a settings file that had `text`, or was not there, once
@@ -811,12 +837,15 @@ pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String
         }
         None => Value::Object(Map::new()),
     };
-    let root = root.as_object_mut().ok_or("not a JSON object")?;
-    let group = root.entry(choice.group).or_insert_with(|| Value::Object(Map::new()));
-    let group =
-        group.as_object_mut().ok_or_else(|| format!("`{}` is not an object", choice.group))?;
-    group.insert(choice.key.to_owned(), choice.value.clone());
-    let mut text = serde_json::to_string_pretty(root).map_err(|err| err.to_string())?;
+    let mut within = root.as_object_mut().ok_or("not a JSON object")?;
+    let mut named = String::new();
+    for part in core::iter::once(choice.group).chain(choice.entry.as_deref()) {
+        named = if named.is_empty() { part.to_owned() } else { format!("{named}.{part}") };
+        let inner = within.entry(part).or_insert_with(|| Value::Object(Map::new()));
+        within = inner.as_object_mut().ok_or_else(|| format!("`{named}` is not an object"))?;
+    }
+    within.insert(choice.key.to_owned(), choice.value.clone());
+    let mut text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
     text.push('\n');
     Ok(text)
 }
@@ -1082,7 +1111,7 @@ mod tests {
 
     #[test]
     fn a_choice_made_by_a_key_is_kept_with_everything_else_as_it_was() {
-        let choice = Choice { group: "colors", key: "on", value: Value::Bool(false) };
+        let choice = Choice::of("colors", "on", false);
         let before = r#"{ "colors": { "filter": "inverted" }, "pointer": { "speed": 0.5 } }"#;
         let after = with_choice(Some(before), &choice).unwrap();
         let mut settings = Settings::default();
@@ -1096,6 +1125,24 @@ mod tests {
         assert_eq!(with_choice(Some("[]"), &choice).unwrap_err(), "not a JSON object");
         let wrong = with_choice(Some(r#"{ "colors": 3 }"#), &choice);
         assert_eq!(wrong.unwrap_err(), "`colors` is not an object");
+        // A screen's scale goes into the screen's entry, beside what
+        // else the entry has.
+        let scale =
+            Choice { entry: Some("DEL U2720Q".into()), ..Choice::of("screens", "scale", 1.5) };
+        assert_eq!(scale.name(), "screens.DEL U2720Q.scale");
+        let before = r#"{ "screens": { "DEL U2720Q": { "turn": 90, "scale": 1 } } }"#;
+        let after = with_choice(Some(before), &scale).unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        let set = settings.screens.of("virtio0/0", "DEL U2720Q");
+        assert_eq!((set.zoom, set.turn), (screens::Zoom::of(1.5), Some(screens::Turn::Quarter)));
+        let new = with_choice(None, &scale).unwrap();
+        assert_eq!(
+            new,
+            "{\n  \"screens\": {\n    \"DEL U2720Q\": {\n      \"scale\": 1.5\n    }\n  }\n}\n"
+        );
+        let wrong = with_choice(Some(r#"{ "screens": { "DEL U2720Q": [] } }"#), &scale);
+        assert_eq!(wrong.unwrap_err(), "`screens.DEL U2720Q` is not an object");
     }
 
     #[test]
@@ -1144,7 +1191,7 @@ mod tests {
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "color": "duke", "intensity": 60}}"#,
             r##"{"look": {"theme": "high-contrast", "color": "#7A3FD0", "motion": "reduced",
-                "frame": "glass"}}"##,
+                "frame": "glass", "size": "largest"}}"##,
         ]);
         assert_eq!(wrong, Vec::<String>::new());
         let set = Looks {
@@ -1154,6 +1201,7 @@ mod tests {
             intensity: Some(60),
             still: true,
             glass: true,
+            size: theme::Size::Largest,
         };
         assert_eq!(settings.look, set);
         let (settings, wrong) =
@@ -1163,7 +1211,7 @@ mod tests {
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "intensity": 60, "motion": "reduced"}}"#,
             r#"{"look": {"name": "../plum", "theme": "dusk", "color": 7, "intensity": 90,
-                "motion": "none", "frame": "wood"}}"#,
+                "motion": "none", "frame": "wood", "size": "huge"}}"#,
         ]);
         assert_eq!(
             wrong,
@@ -1174,6 +1222,7 @@ mod tests {
                 "personal: `look.motion` is \"none\", not \"full\" or \"reduced\"",
                 "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \
                  and hyphens",
+                "personal: `look.size` is \"huge\", not \"normal\", \"larger\" or \"largest\"",
                 "personal: `look.theme` is \"dusk\", not \"dark\", \"light\" or \"high-contrast\"",
             ]
         );

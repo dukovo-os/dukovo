@@ -564,6 +564,27 @@ fn what_the_magnifier_s_keys_did_is_said() {
 }
 
 #[test]
+fn what_the_scale_s_keys_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut ctrl_alt = |world: &mut World, code: u16| {
+        world.key(KEY_LEFTCTRL, true);
+        world.chord(KEY_LEFTALT, code);
+        world.key(KEY_LEFTCTRL, false);
+        world.settle();
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // At its least the scale is said too: the key was heard.
+    assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 100 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 125 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 150 percent"]);
+    assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 125 percent"]);
+}
+
+#[test]
 fn a_notification_is_said_once_when_it_comes() {
     let mut world = World::one_screen();
     let reader = world.reads();

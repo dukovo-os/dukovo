@@ -117,6 +117,12 @@ pub enum Aid {
     /// The magnifier is to be a lens, or the whole screen if it is a
     /// lens.
     Lens,
+    /// Everything on the screen the pointer is on is to be a step
+    /// larger; or smaller for `down`.
+    Scale {
+        /// Whether smaller.
+        down: bool,
+    },
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
@@ -125,7 +131,11 @@ pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
     let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
     // Plus is typed with Shift in many layouts.
     let super_only = held.logo && !held.ctrl && !held.alt;
+    // The consoles' keys for their text's size (consoled(8)).
+    let ctrl_alt = held.ctrl && held.alt && !held.logo;
     match code {
+        KEY_EQUAL | KEY_KPPLUS if ctrl_alt => Some(Aid::Scale { down: false }),
+        KEY_MINUS | KEY_KPMINUS if ctrl_alt && !held.shift => Some(Aid::Scale { down: true }),
         KEY_C if super_ctrl => Some(Aid::Colors),
         KEY_M if super_ctrl => Some(Aid::Lens),
         KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
@@ -346,6 +356,23 @@ mod tests {
         for code in [KEY_EQUAL, KEY_MINUS, KEY_ESC] {
             assert_eq!(aid(&held(false, false, false), code), None);
             assert_eq!(aid(&held(true, false, true), code), None);
+        }
+    }
+
+    #[test]
+    fn the_scale_s_keys_are_the_consoles_ctrl_and_alt_with_plus_and_minus() {
+        let held = |ctrl, alt, shift| ModifiersState { ctrl, alt, shift, ..Default::default() };
+        let (up, down) = (Some(Aid::Scale { down: false }), Some(Aid::Scale { down: true }));
+        assert_eq!(aid(&held(true, true, false), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, true), KEY_EQUAL), up);
+        assert_eq!(aid(&held(true, true, false), KEY_KPPLUS), up);
+        assert_eq!(aid(&held(true, true, false), KEY_MINUS), down);
+        assert_eq!(aid(&held(true, true, false), KEY_KPMINUS), down);
+        for code in [KEY_EQUAL, KEY_MINUS] {
+            assert_eq!(aid(&held(true, false, false), code), None);
+            assert_eq!(aid(&held(false, true, false), code), None);
+            let with_super = ModifiersState { logo: true, ..held(true, true, false) };
+            assert_eq!(aid(&with_super, code), None);
         }
     }
 

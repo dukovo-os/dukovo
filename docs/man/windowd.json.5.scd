@@ -43,6 +43,8 @@ command (*AT SIGN-IN*):
     "theme": "dark",
     "color": "twilight",
     "intensity": 42,
+    "frame": "basic",
+    "size": "normal",
     "motion": "full"
   },
   "pointer": {
@@ -108,7 +110,11 @@ by key (ADR 0725).
 	high. 1 as built. The frames, the lists, the notices and the
 	pointer are drawn for the scale, with lines of whole pixels at
 	every one (*windowd*(1), *SCREENS AND FRAMES*); a program that
-	draws for the scale it is told is as sharp.
+	draws for the scale it is told is as sharp. *Ctrl+Alt+Plus* and
+	*Ctrl+Alt+Minus* change the scale of the screen the pointer is on
+	and write this key (*desktop*(1), *LARGER*): into the entry by the
+	monitor, or into the one by the screen's name if that sets a scale
+	already or the monitor says no maker and model.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands
@@ -210,6 +216,15 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	the desktop and the windows behind show blurred (*windowd*(1),
 	*LOOKS*). The menus, the lists, the notifications and the tips are
 	solid in both. *"basic"* as built.
+
+*look.size*
+	How large the desktop draws what is its own: *"normal"*,
+	*"larger"*, a third larger, or *"largest"*, two thirds larger (ADR
+	0888). Every length and every text of the theme grows by as much,
+	to a whole point: a title bar of 36 points is 48 or 60 high, and
+	its title of 15 is 20 or 25. What a program draws in its window
+	stays as large; a screen's scale makes that larger too
+	(*screens.*_key_*.scale*). *"normal"* as built.
 
 *look.motion*
 	*"full"*, a button's fill fades in and out under the pointer, or

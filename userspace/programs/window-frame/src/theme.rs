@@ -24,7 +24,7 @@ use toml::{Table, Value};
 use crate::canvas::{Colour, Rect};
 use crate::colour::{Designed, Turn, close_in_hue};
 use crate::letters::Face;
-use crate::zoom::Zoom;
+use crate::zoom::{By, Zoom};
 
 /// A fill that changes from the top of a box to its bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -56,11 +56,11 @@ impl Fill {
 }
 
 impl Fill {
-    /// The fill with its knee at the row it is at in the pixels of a
-    /// screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Fill {
+    /// The fill with its knee at the row it is at when every length
+    /// is made larger by `by`.
+    const fn scaled(self, by: By) -> Fill {
         match self.knee {
-            Some((knee, colour)) => Fill { knee: Some((zoom.pixels(knee), colour)), ..self },
+            Some((knee, colour)) => Fill { knee: Some((by.of(knee), colour)), ..self },
             None => self,
         }
     }
@@ -458,9 +458,9 @@ pub struct Soft {
 }
 
 impl Soft {
-    /// The shadow in the pixels of a screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Soft {
-        Soft { down: zoom.pixels(self.down), blur: zoom.pixels(self.blur), ..self }
+    /// The shadow with its lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Soft {
+        Soft { down: by.of(self.down), blur: by.of(self.blur), ..self }
     }
 
     /// How far it reaches past the box at the left, the top, the right
@@ -535,19 +535,19 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// The pane's sizes in the pixels of a screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Pane {
+    /// The pane with its lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Pane {
         Pane {
-            blur: zoom.pixels(self.blur),
-            sheen_rows: zoom.pixels(self.sheen_rows),
-            sheen: self.sheen.zoomed(zoom),
-            glow: zoom.pixels(self.glow),
-            warm_ring: zoom.pixels(self.warm_ring),
-            warm_halo: zoom.pixels(self.warm_halo),
-            shadow: [self.shadow[0].zoomed(zoom), self.shadow[1].zoomed(zoom)],
-            button_glow: zoom.pixels(self.button_glow),
-            title_halo: zoom.pixels(self.title_halo),
-            boxes: self.boxes.zoomed(zoom),
+            blur: by.of(self.blur),
+            sheen_rows: by.of(self.sheen_rows),
+            sheen: self.sheen.scaled(by),
+            glow: by.of(self.glow),
+            warm_ring: by.of(self.warm_ring),
+            warm_halo: by.of(self.warm_halo),
+            shadow: [self.shadow[0].scaled(by), self.shadow[1].scaled(by)],
+            button_glow: by.of(self.button_glow),
+            title_halo: by.of(self.title_halo),
+            boxes: self.boxes.scaled(by),
             ..self
         }
     }
@@ -699,6 +699,25 @@ impl Scheme {
     pub fn named(name: &str) -> Option<Scheme> {
         Scheme::ALL.into_iter().find(|scheme| scheme.name() == name)
     }
+}
+
+/// How large the bars, the menus and the words of a theme are, in the
+/// words the consoles have for their text's size (ADR 0325).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Size {
+    /// As the theme has them.
+    #[default]
+    Normal,
+    /// A third larger.
+    Larger,
+    /// Two thirds larger.
+    Largest,
+}
+
+impl Size {
+    /// The word for each of the three.
+    pub const WORDS: [(&str, Size); 3] =
+        [("normal", Size::Normal), ("larger", Size::Larger), ("largest", Size::Largest)];
 }
 
 /// What a person chose of a theme.
@@ -1068,14 +1087,14 @@ impl Glass {
 }
 
 impl Tone {
-    /// The tone with its sizes in the pixels of a screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Tone {
+    /// The tone with its lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Tone {
         Tone {
-            fill: self.fill.zoomed(zoom),
-            line_width: zoom.pixels(self.line_width),
-            line_inset: zoom.pixels(self.line_inset),
-            edge: zoom.pixels(self.edge),
-            shadow_rows: zoom.pixels(self.shadow_rows),
+            fill: self.fill.scaled(by),
+            line_width: by.of(self.line_width),
+            line_inset: by.of(self.line_inset),
+            edge: by.of(self.edge),
+            shadow_rows: by.of(self.shadow_rows),
             ..self
         }
     }
@@ -1099,51 +1118,51 @@ impl Tone {
 }
 
 impl Panel {
-    /// The panel's sizes in the pixels of a screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Panel {
+    /// The panel with its lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Panel {
         Panel {
-            fill: self.fill.zoomed(zoom),
-            menu_width: zoom.pixels(self.menu_width),
-            list_width: zoom.pixels(self.list_width),
-            radius: zoom.pixels(self.radius),
-            padding: zoom.pixels(self.padding),
-            row: zoom.pixels(self.row),
-            row_radius: zoom.pixels(self.row_radius),
-            gap: zoom.pixels(self.gap),
-            gap_inset: zoom.pixels(self.gap_inset),
-            indent: zoom.pixels(self.indent),
-            margin: zoom.pixels(self.margin),
-            picture: zoom.size(self.picture),
-            picture_gap: zoom.pixels(self.picture_gap),
-            picture_room: zoom.pixels(self.picture_room),
-            caption_room: zoom.pixels(self.caption_room),
-            shadow_rows: zoom.pixels(self.shadow_rows),
+            fill: self.fill.scaled(by),
+            menu_width: by.of(self.menu_width),
+            list_width: by.of(self.list_width),
+            radius: by.of(self.radius),
+            padding: by.of(self.padding),
+            row: by.of(self.row),
+            row_radius: by.of(self.row_radius),
+            gap: by.of(self.gap),
+            gap_inset: by.of(self.gap_inset),
+            indent: by.of(self.indent),
+            margin: by.of(self.margin),
+            picture: by.size(self.picture),
+            picture_gap: by.of(self.picture_gap),
+            picture_room: by.of(self.picture_room),
+            caption_room: by.of(self.caption_room),
+            shadow_rows: by.of(self.shadow_rows),
             ..self
         }
     }
 }
 
 impl Banner {
-    /// The banners' sizes in the pixels of a screen at `zoom`.
-    const fn zoomed(self, zoom: Zoom) -> Banner {
+    /// The banners with their lengths made larger by `by`.
+    const fn scaled(self, by: By) -> Banner {
         let (sides, above, below) = self.padding;
         Banner {
-            margin: zoom.pixels(self.margin),
-            width: zoom.pixels(self.width),
-            gap: zoom.pixels(self.gap),
-            radius: zoom.pixels(self.radius),
-            padding: (zoom.pixels(sides), zoom.pixels(above), zoom.pixels(below)),
-            icon_side: zoom.pixels(self.icon_side),
-            icon_down: zoom.pixels(self.icon_down),
-            icon_gap: zoom.pixels(self.icon_gap),
-            line_gap: zoom.pixels(self.line_gap),
-            body_gap: zoom.pixels(self.body_gap),
-            shadow_rows: zoom.pixels(self.shadow_rows),
-            fill: self.fill.zoomed(zoom),
-            ring: zoom.pixels(self.ring),
-            ask_fill: self.ask_fill.zoomed(zoom),
-            key_radius: zoom.pixels(self.key_radius),
-            key_room: zoom.size(self.key_room),
+            margin: by.of(self.margin),
+            width: by.of(self.width),
+            gap: by.of(self.gap),
+            radius: by.of(self.radius),
+            padding: (by.of(sides), by.of(above), by.of(below)),
+            icon_side: by.of(self.icon_side),
+            icon_down: by.of(self.icon_down),
+            icon_gap: by.of(self.icon_gap),
+            line_gap: by.of(self.line_gap),
+            body_gap: by.of(self.body_gap),
+            shadow_rows: by.of(self.shadow_rows),
+            fill: self.fill.scaled(by),
+            ring: by.of(self.ring),
+            ask_fill: self.ask_fill.scaled(by),
+            key_radius: by.of(self.key_radius),
+            key_room: by.size(self.key_room),
             ..self
         }
     }
@@ -1167,58 +1186,74 @@ impl Theme {
     /// of one it is the theme itself.
     #[must_use]
     pub fn zoomed(self, zoom: Zoom) -> Theme {
-        if zoom.is_one() {
-            return self;
+        if zoom.is_one() { self } else { self.scaled(zoom.by()) }
+    }
+
+    /// The theme with every length and every text's size as much
+    /// larger as `size` says, each to the nearest point: the bars, the
+    /// buttons, the menus and lists, the notices and the tips, and the
+    /// words in them (ADR 0888). What a program draws in its window is
+    /// the program's.
+    #[must_use]
+    pub fn sized(self, size: Size) -> Theme {
+        match size {
+            Size::Normal => self,
+            Size::Larger => self.scaled(By::new(4, 3)),
+            Size::Largest => self.scaled(By::new(5, 3)),
         }
-        let pixels = |points: i32| zoom.pixels(points);
+    }
+
+    /// The theme with every length made larger by `by`.
+    fn scaled(self, by: By) -> Theme {
+        let larger = |length: i32| by.of(length);
         Theme {
-            border: pixels(self.border),
-            bar: pixels(self.bar),
-            radius: pixels(self.radius),
-            active: self.active.zoomed(zoom),
-            inactive: self.inactive.zoomed(zoom),
+            border: larger(self.border),
+            bar: larger(self.bar),
+            radius: larger(self.radius),
+            active: self.active.scaled(by),
+            inactive: self.inactive.scaled(by),
             elevated: Elevated {
-                active: self.elevated.active.zoomed(zoom),
-                inactive: self.elevated.inactive.zoomed(zoom),
-                word_radius: pixels(self.elevated.word_radius),
-                word_room: zoom.size(self.elevated.word_room),
+                active: self.elevated.active.scaled(by),
+                inactive: self.elevated.inactive.scaled(by),
+                word_radius: larger(self.elevated.word_radius),
+                word_room: by.size(self.elevated.word_room),
                 ..self.elevated
             },
-            icon_at: zoom.size(self.icon_at),
-            icon_side: pixels(self.icon_side),
-            title_gap: pixels(self.title_gap),
-            button_height: pixels(self.button_height),
-            button_widths: self.button_widths.map(pixels),
-            buttons_right: pixels(self.buttons_right),
-            button_radius: pixels(self.button_radius),
-            mark_side: pixels(self.mark_side),
-            mark_stroke_tenths: pixels(self.mark_stroke_tenths),
-            grab: pixels(self.grab),
-            corner: pixels(self.corner),
-            top_edge: pixels(self.top_edge),
-            drag_strip: pixels(self.drag_strip),
-            panel: self.panel.zoomed(zoom),
-            banner: self.banner.zoomed(zoom),
+            icon_at: by.size(self.icon_at),
+            icon_side: larger(self.icon_side),
+            title_gap: larger(self.title_gap),
+            button_height: larger(self.button_height),
+            button_widths: self.button_widths.map(larger),
+            buttons_right: larger(self.buttons_right),
+            button_radius: larger(self.button_radius),
+            mark_side: larger(self.mark_side),
+            mark_stroke_tenths: larger(self.mark_stroke_tenths),
+            grab: larger(self.grab),
+            corner: larger(self.corner),
+            top_edge: larger(self.top_edge),
+            drag_strip: larger(self.drag_strip),
+            panel: self.panel.scaled(by),
+            banner: self.banner.scaled(by),
             tip: Tip {
-                fill: self.tip.fill.zoomed(zoom),
-                radius: pixels(self.tip.radius),
-                room: zoom.size(self.tip.room),
-                below: pixels(self.tip.below),
-                shadow_rows: pixels(self.tip.shadow_rows),
+                fill: self.tip.fill.scaled(by),
+                radius: larger(self.tip.radius),
+                room: by.size(self.tip.room),
+                below: larger(self.tip.below),
+                shadow_rows: larger(self.tip.shadow_rows),
                 ..self.tip
             },
             text: Text {
-                title: pixels(self.text.title),
-                menu: pixels(self.text.menu),
-                from: pixels(self.text.from),
-                notice_title: pixels(self.text.notice_title),
-                body: pixels(self.text.body),
-                tip: pixels(self.text.tip),
-                word: pixels(self.text.word),
+                title: larger(self.text.title),
+                menu: larger(self.text.menu),
+                from: larger(self.text.from),
+                notice_title: larger(self.text.notice_title),
+                body: larger(self.text.body),
+                tip: larger(self.text.tip),
+                word: larger(self.text.word),
                 ..self.text
             },
-            hairline: pixels(self.hairline),
-            pane: self.pane.map(|pane| pane.zoomed(zoom)),
+            hairline: larger(self.hairline),
+            pane: self.pane.map(|pane| pane.scaled(by)),
             ..self
         }
     }

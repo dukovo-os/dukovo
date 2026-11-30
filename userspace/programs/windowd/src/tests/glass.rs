@@ -33,7 +33,7 @@ const AWAY: usize = 18;
 
 /// Has the desktop drawn as `looks` has it, with nothing fading as on
 /// every test's desktop.
-fn dress(world: &mut World, looks: Looks) {
+pub(super) fn dress(world: &mut World, looks: Looks) {
     let places =
         Places { themes: Vec::new(), pointers: Vec::new(), fonts: "/no/fonts/here".into() };
     let looks = Looks { still: true, ..looks };

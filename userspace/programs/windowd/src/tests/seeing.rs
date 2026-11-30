@@ -12,15 +12,16 @@ use input::abi::{
 use serde_json::Value;
 use window_frame::banner::{self, Run};
 use window_frame::letters::Fixed;
-use window_frame::{Canvas, Theme, Zoom};
+use window_frame::{Bar, Canvas, Layout, Shape, Theme, Zoom, theme};
 use window_test::{Heard, Spot};
 
 use super::direct::fills;
 use super::full::asks;
+use super::glass::dress;
 use super::notices::{banner_of, notice, notify};
 use super::screens::placed;
-use super::zoomed::{SHADE, SIZE, shows_frame, zoom};
-use super::{Program, World, middle};
+use super::zoomed::{SHADE, SIZE, pixels, shows_frame, zoom};
+use super::{Program, World, look, middle};
 use crate::filter::{Filter, Kind};
 use crate::settings::{Choice, Looks, Settings};
 
@@ -168,7 +169,7 @@ fn super_ctrl_c_turns_the_chosen_filter_on_and_off_and_reaches_no_program() {
     assert_eq!(world.desktop.chose(), []);
     turn_colors(&mut world);
     assert!(world.shows(0).1 == filtered);
-    let chose = |on: bool| Choice { group: "colors", key: "on", value: Value::Bool(on) };
+    let chose = |on: bool| Choice::of("colors", "on", on);
     assert_eq!(world.desktop.chose(), [chose(true)]);
     turn_colors(&mut world);
     assert!(world.shows(0).1 == plain);
@@ -338,6 +339,20 @@ fn a_magnified_screen_shows_no_program_s_buffer_from_where_it_is() {
     assert!(world.desktop.straight(0).0.is_some());
 }
 
+/// Fails unless the first screen shows the notice "Backup finished"
+/// as it is drawn for a screen at `zoom`, with the corner of its box
+/// at the screen's pixel `corner`.
+fn shows_notice(world: &mut World, zoom: Zoom, corner: (i32, i32)) {
+    let notice = notice("Backup finished");
+    let body = [Run::Words(notice.body.as_str())];
+    let banner = banner_of(&notice, &body);
+    let (theme, letters) = (Theme::basic().zoomed(zoom), Fixed::new());
+    let bounds = banner::place(&theme, &letters, &banner).bounds;
+    let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+    banner::draw(&theme, &letters, &banner, &mut Canvas::over(bounds, &mut drawn));
+    world.shows_drawn((bounds, &drawn), corner, &[], true);
+}
+
 #[test]
 fn what_is_windowd_s_own_on_a_magnified_screen_is_drawn_for_the_pixels_that_show() {
     let mut world = World::one_screen();
@@ -363,22 +378,12 @@ fn what_is_windowd_s_own_on_a_magnified_screen_is_drawn_for_the_pixels_that_show
     // screen: the view is the screen's top right quarter.
     set(&mut world, r#"{"magnifier": {"on": true}}"#);
     point_to(&mut world, 1023.0, 0.0);
-    let notice = notice("Backup finished");
-    let body = [Run::Words(notice.body.as_str())];
-    let banner = banner_of(&notice, &body);
-    let shows = |world: &mut World, zoom: Zoom, corner: (i32, i32)| {
-        let (theme, letters) = (Theme::basic().zoomed(zoom), Fixed::new());
-        let bounds = banner::place(&theme, &letters, &banner).bounds;
-        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
-        banner::draw(&theme, &letters, &banner, &mut Canvas::over(bounds, &mut drawn));
-        world.shows_drawn((bounds, &drawn), corner, &[], true);
-    };
     let sizes = Theme::basic().banner;
     let corner = (1024 - sizes.margin - sizes.width, sizes.margin);
-    shows(&mut world, zoom(2.0), (corner.0 * 2 - 1024, corner.1 * 2));
+    shows_notice(&mut world, zoom(2.0), (corner.0 * 2 - 1024, corner.1 * 2));
     // Off, each is as it was.
     set(&mut world, "{}");
-    shows(&mut world, Zoom::ONE, corner);
+    shows_notice(&mut world, Zoom::ONE, corner);
     let (corner, _) = placed((1024, 768), SIZE);
     shows_frame(&mut world, 0, Zoom::ONE, corner);
 }
@@ -518,7 +523,7 @@ fn the_magnifier_s_keys_and_the_wheel_turn_it_on_and_off_and_step_it() {
     let (mut world, _program, corner) = with_window();
     point_to(&mut world, 600.0, 400.0);
     set(&mut world, r#"{"magnifier": {"smooth": false, "step": 50}}"#);
-    let chose = |key: &'static str, value: Value| Choice { group: "magnifier", key, value };
+    let chose = |key: &'static str, value: Value| Choice::of("magnifier", key, value);
     // Minus turns nothing on.
     super_with(&mut world, false, KEY_MINUS);
     assert_eq!(world.desktop.chose(), []);
@@ -599,4 +604,105 @@ fn the_view_goes_to_the_menu_that_takes_the_keys_and_to_where_a_program_says_its
     // With the magnifier off, or as a lens, no program is asked.
     set(&mut world, r#"{"magnifier": {"on": true, "shape": "lens"}}"#);
     assert!(!world.ask(&program, |client| client.wants_spot().unwrap()));
+}
+
+#[test]
+fn larger_bars_and_words_are_the_theme_s_a_third_and_two_thirds_larger() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| client.show_plain(SIZE, SHADE).unwrap());
+    world.settle();
+    // The frame's corner stays where it is, and the frame is laid out
+    // and drawn from the theme at that size.
+    let (corner, _) = placed((1024, 768), SIZE);
+    for size in [theme::Size::Larger, theme::Size::Largest, theme::Size::Normal] {
+        dress(&mut world, Looks { size, ..Looks::default() });
+        let theme = Theme::basic().sized(size);
+        let surface = (SIZE.0 as i32, SIZE.1 as i32);
+        let layout = Layout::of(&theme, surface, Shape::Normal, Bar::Full, None);
+        let bounds = layout.bounds();
+        let mut drawn = vec![0; Canvas::bytes_of(&bounds)];
+        let canvas = &mut Canvas::over(bounds, &mut drawn);
+        window_frame::draw::frame(&theme, &Fixed::new(), &layout, &look(true), canvas);
+        world.shows_drawn((bounds, &drawn), corner, &[layout.content], true);
+        let own = (corner.0 + layout.content.x, corner.1 + layout.content.y);
+        assert_eq!(world.colour(own.0 as u32, own.1 as u32), [SHADE; 3], "{size:?}");
+    }
+}
+
+/// Presses the key of `code` with Ctrl and Alt held.
+fn ctrl_alt(world: &mut World, code: u16) {
+    world.key(KEY_LEFTCTRL, true);
+    world.chord(KEY_LEFTALT, code);
+    world.key(KEY_LEFTCTRL, false);
+    world.settle();
+}
+
+#[test]
+fn ctrl_alt_plus_and_minus_make_everything_on_the_pointer_s_screen_larger_or_smaller() {
+    let mut world = World::one_screen();
+    notify(&mut world, notice("Backup finished"));
+    let program = world.program();
+    world.ask(&program, |client| client.show_plain(SIZE, SHADE).unwrap());
+    world.settle();
+    let scale = |number: f64| {
+        let entry = Some("virtio0/0".to_owned());
+        vec![Choice { entry, ..Choice::of("screens", "scale", number) }]
+    };
+    // The notice is a margin from the top and the right of the
+    // screen's points, of which a screen of 1024 pixels has so many.
+    let shows = |world: &mut World, number: f64, across: i32| {
+        let (sizes, zoom) = (Theme::basic().banner, zoom(number));
+        let corner = (across - sizes.margin - sizes.width, sizes.margin);
+        shows_notice(world, zoom, pixels(zoom, corner));
+    };
+    // No screen is smaller than its pixels.
+    ctrl_alt(&mut world, KEY_MINUS);
+    assert_eq!(world.desktop.chose(), []);
+    shows(&mut world, 1.0, 1024);
+    // A quarter at a time, and the program is told as of any scale.
+    ctrl_alt(&mut world, KEY_EQUAL);
+    assert_eq!(world.desktop.chose(), scale(1.25));
+    shows(&mut world, 1.25, 820);
+    let told = world.ask(&program, |client| {
+        client.caught_up().unwrap();
+        client.screens()
+    });
+    assert_eq!(told[0].scale, 2);
+    ctrl_alt(&mut world, KEY_EQUAL);
+    assert_eq!(world.desktop.chose(), scale(1.5));
+    shows(&mut world, 1.5, 683);
+    // Up to three times, and no further.
+    for _ in 0..8 {
+        ctrl_alt(&mut world, KEY_EQUAL);
+    }
+    let chose = world.desktop.chose();
+    assert_eq!(chose.len(), 6, "{chose:?}");
+    assert_eq!(chose[5..], scale(3.0));
+    ctrl_alt(&mut world, KEY_MINUS);
+    assert_eq!(world.desktop.chose(), scale(2.75));
+}
+
+#[test]
+fn the_scale_s_keys_change_a_screen_the_magnifier_shows_a_part_of() {
+    let mut world = World::one_screen();
+    notify(&mut world, notice("Backup finished"));
+    set(&mut world, r#"{"magnifier": {"on": true}}"#);
+    point_to(&mut world, 1023.0, 0.0);
+    // At a scale of two the screen is 512 points across, and its top
+    // right quarter shows at four pixels a point.
+    for _ in 0..4 {
+        ctrl_alt(&mut world, KEY_EQUAL);
+    }
+    point_to(&mut world, 1023.0, 0.0);
+    let sizes = Theme::basic().banner;
+    let corner = (512 - sizes.margin - sizes.width, sizes.margin);
+    shows_notice(&mut world, zoom(4.0), (corner.0 * 4 - 1024, corner.1 * 4));
+    // Back at one, it is the quarter it was.
+    for _ in 0..4 {
+        ctrl_alt(&mut world, KEY_MINUS);
+    }
+    point_to(&mut world, 1023.0, 0.0);
+    let corner = (1024 - sizes.margin - sizes.width, sizes.margin);
+    shows_notice(&mut world, zoom(2.0), (corner.0 * 2 - 1024, corner.1 * 2));
 }

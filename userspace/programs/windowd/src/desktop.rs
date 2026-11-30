@@ -39,6 +39,7 @@ use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
+use window_frame::Zoom;
 use window_protocols::accessibility::Spot;
 
 use crate::access::Accessible;
@@ -72,6 +73,13 @@ const NOTCH: f64 = 15.0;
 /// program is gone before the next is drawn; frames that go on failing
 /// fail for a reason that letting a program go does not mend.
 const SPOILED_MOST: u8 = 3;
+
+/// By how many pixels to a point a key of the desktop's makes a screen
+/// larger or smaller, and the most it makes one: a zoom is set as far
+/// as four in a file (windowd.json(5)), which one press too many
+/// should not reach.
+const SCALE_STEP: f64 = 0.25;
+const SCALE_MOST: f64 = 3.0;
 
 /// What a key that reaches no program is windowd's for.
 #[derive(Clone, Copy, Debug)]
@@ -180,6 +188,9 @@ where
     /// What a key of the desktop's changed of the settings, until
     /// `main` keeps it in the person's file.
     chose: Vec<Choice>,
+    /// Whether a key of the desktop's changed a screen's zoom: the
+    /// screens are arranged anew before the next frame is drawn.
+    rescaled: bool,
 }
 
 /// What the pointer shows when windowd's own choice of a shape is
@@ -256,6 +267,7 @@ where
             magnifying: Magnifying::default(),
             looked: Looked::default(),
             chose: Vec::new(),
+            rescaled: false,
         };
         desktop.centre();
         Ok(desktop)
@@ -451,7 +463,7 @@ where
     /// Notes that a key of the desktop's made the setting `key` of
     /// `group` be `value`, for the person's file.
     fn keep(&mut self, group: &'static str, key: &'static str, value: impl Into<Value>) {
-        self.chose.push(Choice { group, key, value: value.into() });
+        self.chose.push(Choice::of(group, key, value));
     }
 
     /// Has the screens magnify as the magnifier is set now, and the
@@ -525,7 +537,40 @@ where
             Aid::Magnify { out } => self.enlarge(out),
             Aid::MagnifyOff => self.magnifier_off(),
             Aid::Lens => self.turn_lens(),
+            Aid::Scale { down } => self.rescale(down),
         }
+    }
+
+    /// Makes everything on the screen the pointer is on a quarter of a
+    /// pixel to a point larger, up to three, or smaller for `down`,
+    /// down to one (ADR 0888): the screen's `scale`, which programs are
+    /// told as any change of it, and which is kept in the person's
+    /// file. What the scale is now is said, at its ends too.
+    fn rescale(&mut self, down: bool) {
+        let Some((name, monitor, zoom)) = self.screens.named_at(self.shell.pointer_at()) else {
+            return;
+        };
+        let now = if down {
+            Zoom::nearest(zoom.number() - SCALE_STEP)
+        } else {
+            Zoom::nearest((zoom.number() + SCALE_STEP).min(SCALE_MOST.max(zoom.number())))
+        };
+        let percent = (now.number() * 100.0).round() as u32;
+        self.shell.reader.did(&format!("Scale {percent} percent"));
+        if now == zoom {
+            return;
+        }
+        // The entry of the monitor, which goes with it to any socket,
+        // unless the one of the screen's name says the scale now: that
+        // one is read over the monitor's.
+        let by_name = self.screens_set.screens.get(name).is_some_and(|set| set.zoom.is_some());
+        let entry = if by_name || monitor.is_empty() { name } else { monitor }.to_owned();
+        self.screens_set.screens.entry(entry.clone()).or_default().zoom = Some(now);
+        // A frame is due, before which the screens are arranged.
+        self.rescaled = true;
+        self.screens.stale();
+        self.chose
+            .push(Choice { entry: Some(entry), ..Choice::of("screens", "scale", now.number()) });
     }
 
     /// Brings into the magnifier's view what the person works with by
@@ -1213,6 +1258,10 @@ where
     /// What the layer's requests fail with, and what the renderer does
     /// [`SPOILED_MOST`] frames in a row.
     pub fn draw(&mut self, now_ns: u64) -> Result<(), Failed> {
+        if core::mem::take(&mut self.rescaled) {
+            self.arrange()?;
+            self.settle();
+        }
         if self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }

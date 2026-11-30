@@ -914,6 +914,13 @@ where
         Ok(())
     }
 
+    /// The screen the place `at` of the desktop is on: its name, its
+    /// monitor's maker and model, which may be nothing, and its zoom.
+    pub fn named_at(&self, at: Point<f64, Logical>) -> Option<(&str, &str, Zoom)> {
+        let named = &self.shown[self.on(at)?].named;
+        Some((named.name.as_str(), named.monitor.as_str(), named.zoom))
+    }
+
     /// Which screen the place `at` of the desktop is on.
     fn on(&self, at: Point<f64, Logical>) -> Option<usize> {
         self.shown.iter().position(|screen| screen.area().to_f64().contains(at))

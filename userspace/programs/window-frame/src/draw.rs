@@ -757,6 +757,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_larger_theme_has_every_length_and_text_a_third_or_two_thirds_larger() {
+        use crate::theme::Size;
+        let basic = Theme::basic();
+        assert_eq!(basic.sized(Size::Normal), basic);
+        let (larger, largest) = (basic.sized(Size::Larger), basic.sized(Size::Largest));
+        // A bar of 36, 48 or 60 points, and a title of 15, 20 or 25.
+        assert_eq!((basic.bar, larger.bar, largest.bar), (36, 48, 60));
+        assert_eq!((basic.text.title, larger.text.title, largest.text.title), (150, 200, 250));
+        assert_eq!((larger.text.menu, largest.text.menu), (187, 233));
+        // Each to the nearest point, and a line never to none.
+        assert_eq!((basic.border, larger.border, largest.border), (5, 7, 8));
+        assert_eq!((larger.hairline, largest.hairline), (1, 2));
+        assert_eq!(largest.panel.row, (basic.panel.row * 5 + 1) / 3);
+        assert_eq!(largest.banner.width, (basic.banner.width * 5 + 1) / 3);
+        assert_eq!(larger.button_widths, basic.button_widths.map(|width| (width * 4 + 1) / 3));
+        // The colours are the theme's own.
+        assert_eq!(
+            (largest.active.fill.top, largest.ground),
+            (basic.active.fill.top, basic.ground)
+        );
+        // A frame is laid out and drawn from it as from any theme, in
+        // whole points, and on a screen that zooms in whole pixels.
+        for theme in [larger, largest, largest.zoomed(Zoom::of(1.5).unwrap())] {
+            let layout = Layout::of(&theme, (320, 240), Shape::Normal, Bar::Full, None);
+            assert_eq!(layout.bar_rows(), theme.bar);
+            assert_eq!(layout.buttons[0].h, theme.button_height);
+            let bounds = layout.bounds();
+            let mut pixels = vec![0xaa; Canvas::bytes_of(&bounds)];
+            frame(&theme, &Fixed::new(), &layout, &PLAIN, &mut Canvas::over(bounds, &mut pixels));
+            // The middle of the bar's last row is the bar's.
+            let in_bar = at(&pixels, bounds, layout.frame.w / 2, layout.content.y - theme.border);
+            assert_ne!(in_bar, [0xaa; 4]);
+        }
+        assert_eq!(largest.zoomed(Zoom::of(1.5).unwrap()).bar, 90);
+    }
+
+    #[test]
     fn a_frame_for_a_larger_screen_is_laid_out_in_that_screen_s_pixels() {
         let basic = Theme::basic();
         assert_eq!(basic.zoomed(Zoom::ONE), basic);

@@ -32,7 +32,7 @@ pub(super) fn zoom(number: f64) -> Zoom {
 
 /// The pixel of a screen at `zoom` that the point (`x`, `y`) of its
 /// area is at.
-fn pixels(zoom: Zoom, (x, y): (i32, i32)) -> (i32, i32) {
+pub(super) fn pixels(zoom: Zoom, (x, y): (i32, i32)) -> (i32, i32) {
     let pixel = |points: i32| (f64::from(points) * zoom.number()).round() as i32;
     (pixel(x), pixel(y))
 }

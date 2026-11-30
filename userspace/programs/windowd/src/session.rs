@@ -46,7 +46,7 @@ use crate::look::Places;
 use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::settings::{self, Choice, Settings};
+use crate::settings::{self, Settings};
 use crate::socket::Listening;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
@@ -205,8 +205,7 @@ impl Session {
                 None => Err("HOME is not set".to_owned()),
             };
             if let Err(why) = kept {
-                let Choice { group, key, .. } = choice;
-                eprintln!("desktop: `{group}.{key}` is not kept: {why}");
+                eprintln!("desktop: `{}` is not kept: {why}", choice.name());
             }
         }
     }

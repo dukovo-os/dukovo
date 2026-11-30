@@ -279,6 +279,25 @@ A program's window is read by what the program says it holds
 (*dukovo-accessibility*(7)). Of a window whose program says nothing,
 its title is said.
 
+# LARGER
+
+Two things make what the desktop shows larger, and stay (ADR 0888).
+The magnifier, below, shows a part of a screen larger for a while.
+
+*look.size* in the person's settings (*windowd.json*(5), *LOOK*)
+makes larger what the desktop draws itself: the title bars with their
+buttons, the menus, the lists, the notifications and the tips, and the
+words in them, by a third or by two thirds. What a program shows in
+its window stays as large.
+
+*Ctrl+Alt+Plus* and *Ctrl+Alt+Minus*, the keys that change the size of
+a console's text, make everything on the screen the pointer is on
+larger or smaller, the programs' windows too: the screen's scale goes
+a quarter up or down, from 1 to 3. A window is as far across and down
+the screen as it was and takes more of it, a window that filled the
+screen fills it still, and a program is told the scale to draw for. The scale is kept in the person's settings for that monitor,
+at whatever plug it is. With the screen reader on, the scale is said.
+
 # COLOR FILTERS
 
 A color filter changes the colors of everything the desktop shows, on
@@ -491,6 +510,10 @@ These keys are the desktop's own and reach no program:
 *Super+Ctrl+C*
 	Turns the chosen color filter on, or off if it is on (*COLOR
 	FILTERS*).
+
+*Ctrl+Alt+Plus*, *Ctrl+Alt+Minus*
+	Makes everything on the screen the pointer is on larger; smaller
+	(*LARGER*). The plus and the minus of the number pad do the same.
 
 *Super+Plus*, *Super+Minus*
 	Turns the magnifier on, or makes it larger if it is on; makes it

@@ -267,6 +267,12 @@ its usual ones (ADR 0875); in the list of windows and in the list
 after a snap such a window has the shield in its icon's place and the
 word ADMINISTRATOR at its row's end.
 
+A person may have all of it larger (*look.size*, ADR 0888): windowd
+takes every length of the theme and the size of every text in it a
+third or two thirds larger, each to a whole point, and draws from that
+theme as from any other. A window's content keeps its size, and its
+frame takes more room around it.
+
 A person may have the frames of glass (*look.frame*, ADR 0879). The
 frame of an ordinary window is then a tint in the window color over
 what lies beneath it on its screen, the desktop and the windows
