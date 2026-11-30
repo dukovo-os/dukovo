@@ -127,9 +127,21 @@ engine_reads() {
 	elevate pgrep -f '[l]lama-server .*--load-mode none'
 }
 
-# The TCP ports listening, one a line.
+# The TCP ports listening, one a line: ss -l lists the sockets bound and
+# closed too, as UNCONN.
 ports() {
-	ss -t -l -n -H | awk '{ print $4 }' | sort
+	ss -t -l -n -H | awk '$1 == "LISTEN" { print $4 }' | sort
+}
+
+# Whether the ports listening are those before the model loaded. A
+# function, as a shell that check starts would not know ports.
+same_ports() {
+	ports | cmp -s - /tmp/ports-before
+}
+
+# Whether Ollama's API listens on its port.
+api_listens() {
+	ports | grep -q ':11434$'
 }
 
 # Whether the model's engine has a socket in the service's folder of
@@ -164,8 +176,8 @@ model)
 	;;
 engine)
 	check socket engine_socket
-	check no_port sh -c 'ports | cmp -s - /tmp/ports-before'
-	check api sh -c 'ports | grep -q ":11434$"'
+	check no_port same_ports
+	check api api_listens
 	check stop ollama stop tiny
 	check socket_gone no_engine_socket
 	check removed ollama rm tiny
