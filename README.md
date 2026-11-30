@@ -42,8 +42,9 @@ The window manager (`windowd`) and the desktop follow from release 1.1
 ([ADR 0078](docs/adr/0078-server-first-release.md)).
 
 > [!NOTE]
-> Dukovo is under active development and has no public release yet. The
-> first public release will be 1.0.0-alpha.1, for testers.
+> Dukovo is under active development. Its first public release,
+> [1.0.0-alpha.1](https://github.com/dukovo-os/dukovo/releases/tag/v1.0.0-alpha.1),
+> is out for testers.
 
 ## Highlights
 
