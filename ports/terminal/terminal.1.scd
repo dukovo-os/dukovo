@@ -169,6 +169,32 @@ pasted.
 The clipboard is the desktop's one (*desktop*(1), *CLIPBOARD*). A
 program in a tab may put text on it (OSC 52) and never reads it.
 
+# SCREEN READER
+
+terminal says what its windows hold to the desktop's screen reader
+(*desktop-reader*(8), *dukovo-accessibility*(7), ADR 0885): the row of
+tabs, each tab by its name and its place, and the screen of the tab in
+front, with its rows and its cursor. It builds none of it while no
+reader listens.
+
+What a program writes in the tab in front is read as on a console
+(*consoled*(8), *SCREEN READER*): each line as it ends, a typed
+character as the shell echoes it, and what a key moved the cursor onto
+when nothing was written. What was written is told from what the
+screen shows, so a line that a shell draws again for each key is not
+said again. The reader's review keys walk the screen's rows
+(*reader*(1), *KEYS*), and a braille display shows them.
+
+A program that draws a whole screen may name what has its focus
+itself, as on a console: *ESC ] 7700 ;* _text_ *ST*, or ended by
+*BEL*, has the reader say _text_ at once. From then on what the
+program draws is not read by its changes, until it leaves the
+alternate screen or the terminal is reset.
+
+The tabs behind the one in front are not read. A tab that the reader
+asks for, with its *Enter* on the tab's place in the row, comes to the
+front.
+
 # THE WINDOW SERVER
 
 When the desktop's window server is started again (*desktop*(1), *THE
@@ -238,4 +264,5 @@ terminal top
 
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *windowd.json*(5), *bundle*(1), *nukesh*(1)
+*desktop*(1), *windowd*(1), *windowd.json*(5), *bundle*(1), *nukesh*(1),
+*reader*(1), *desktop-reader*(8), *dukovo-accessibility*(7)

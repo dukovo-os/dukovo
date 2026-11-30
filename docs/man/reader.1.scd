@@ -55,6 +55,74 @@ what it says and forgets what was to come.
 Only root changes the settings, starts and stops the service, and talks
 to readerd.
 
+# IN THE DESKTOP
+
+In a desktop (*desktop*(1)) the reader says what the windows hold, as
+their programs name it: the window that takes the keyboard, the button
+or the field the keyboard is on, what a terminal's program writes, the
+window server's own lists and menus, and each notification. It is
+*desktop-reader*(8), which the window server starts while the screen
+reader is on or a braille display is plugged in. Its words are said by
+the same readerd, through consoled, in the voice, rate and pitch set
+here, and a braille display shows what it reads.
+
+Around the thing the reader is on, the desktop draws a mark, for a
+person who sees some of the screen. *reader.mark* in *windowd.json*(5)
+turns it off.
+
+# KEYS
+
+The reader key is *Caps Lock* or *Insert*. The keys pressed while it
+is held are the reader's, which no program receives:
+
+[[ *Key*
+:[ *At a console*
+:[ *In the desktop*
+|  *Up*, *Down*
+:  The line above or below the review cursor.
+:  The same, of what the window holds.
+|  *Left*, *Right*
+:  The word before or after it.
+:  The same.
+|  *Comma*, *Period*
+:  The character before or after it.
+:  The same.
+|  *L*
+:  Its line again.
+:  The same.
+|  *A*
+:  Every line from it down.
+:  The same.
+|  *T*
+:  Which console is shown.
+:  Which window has the keyboard.
+|  *Tab*, *Shift+Tab*
+:  Not a reader's key.
+:  The next thing in the window, or the one before, without moving the
+   keyboard.
+|  *Enter*
+:  Not a reader's key.
+:  Presses the thing the reader is on.
+|  *F*
+:  Not a reader's key.
+:  What has the keyboard, and the reader goes back to it.
+|  *N*
+:  Not a reader's key.
+:  The notifications that show.
+|  *M*
+:  Not a reader's key.
+:  Turns the mark on or off, until the reader next starts.
+|  *Page Up*, *Page Down*
+:  Faster, slower, by 25 words a minute.
+:  The same.
+|  *H*
+:  These keys.
+:  These keys.
+
+*Ctrl* alone stops what is being said, and so does any key typed for a
+program. The reader key pressed twice within 0.4 seconds is the key
+itself, for the program.
+
 # EXIT STATUS
 
 0 when it did as asked; 1 for a value out of range, a readerd that is
@@ -81,5 +149,5 @@ Speak German:
 
 # SEE ALSO
 
-*readerd*(8), *reader.toml*(5), *consoled*(8), *espeak-ng*(1), *audio*(1),
-*systools*(1)
+*readerd*(8), *reader.toml*(5), *consoled*(8), *desktop-reader*(8),
+*braille*(1), *espeak-ng*(1), *audio*(1), *systools*(1)

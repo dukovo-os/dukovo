@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0843. An elevated program's windows are kept apart, as far as a desktop that runs as the person can
 
-- Status: Accepted
+- Status: Accepted; what windows hold is passed to the desktop's own reader alone since [0881](0881-the-desktop-s-screen-reader-is-a-program-of-its-own-on-a-connection-no-other-program-has.md)
 - Date: 2026-11-28
 
 ## Context

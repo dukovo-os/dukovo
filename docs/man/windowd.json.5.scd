@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of seven groups, and in the person's own file a
+Each is one JSON object of eight groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -60,11 +60,14 @@ command (*AT SIGN-IN*):
     "position": "top-right",
     "timeout_seconds": 5,
     "do_not_disturb": false
+  },
+  "reader": {
+    "mark": true
   }
 }
 ```
 
-The example names every key of the last five groups with the value
+The example names every key of the last six groups with the value
 it has as built, but for the one application in *full*. As built no
 screen has an entry and there is no layout.
 
@@ -276,6 +279,17 @@ How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
 	*true* shows only critical notifications. The others are not shown
 	later either; *notifications*(1) lists them. *false* as built.
 
+# SCREEN READER
+
+*reader.mark*
+	Whether the desktop draws a mark around the thing its screen
+	reader is on, for a person who sees some of the screen
+	(*desktop-reader*(8)): *true* or *false*. *true* as built. The
+	mark's color is the theme's (*windowd-theme*(5)).
+
+Whether the screen reader runs is not set here: it reads the desktop
+while *reader*(1) is on or a braille display is plugged in.
+
 # AT SIGN-IN
 
 *at_sign_in*
@@ -347,5 +361,5 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 # SEE ALSO
 
 *desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
-*notify-send*(1),
-*notifyd*(8)
+*notify-send*(1), *reader*(1),
+*notifyd*(8), *desktop-reader*(8)

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0713. The desktop is started by the person at a console and stands in that console
 
-- Status: Accepted
+- Status: Accepted; the loan's connection carries the screen reader's lines since [0882](0882-the-desktop-speaks-and-shows-braille-through-consoled-and-never-as-the-system-s-own-word.md)
 - Date: 2026-11-27
 
 ## Context

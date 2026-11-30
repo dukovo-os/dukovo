@@ -68,6 +68,13 @@ driver lists them, and BRLTTY's help command shows them on the display.
 The screen reader, if it is on, speaks as usual alongside
 ([The screen reader](screen-reader.md)).
 
+In the desktop ([The desktop](desktop.md)) the display shows what the
+window with the keyboard holds: a terminal's rows with its cursor, or
+the thing the keyboard is on and the things in it. What you type on
+the display goes to that window, and the display's key for a console
+shows that console. Plugging a display in is all it takes, whether or
+not the screen reader speaks.
+
 ## The text table
 
 Characters are shown in North American Braille Computer Code, eight dots

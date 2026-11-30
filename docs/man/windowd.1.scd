@@ -90,8 +90,11 @@ windowd offers these Wayland globals:
    (*CLIPBOARD*).
 |  *ext_data_control_manager_v1*
 :  The clipboard at any time, for a program that may watch it
-   (*CLIPBOARD*). It is the one global that not every program is
-   offered.
+   (*CLIPBOARD*). It is the one global of these that not every
+   program is offered.
+|  *dukovo_accessibility_manager_v1*
+:  What a window holds, said for the screen reader (*SCREEN READER*,
+   *dukovo-accessibility*(7)).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -492,6 +495,45 @@ keyboard as a key for a program: the kernel keeps it for consoled, and
 where a keyboard's events reached windowd all the same, the press is
 given to no window.
 
+# SCREEN READER
+
+consoled tells windowd, on the connection of the loan, whether
+something reads the screens to the person: the screen reader's voice,
+a braille display, or both (*consoled*(8), *LENDING THE SCREENS*, ADR
+0882). While something does, windowd runs the desktop's screen reader,
+*desktop-reader*(8), and ends it when nothing does, and with the
+desktop (ADR 0881).
+
+The reader is started with one end of a pair of sockets. On that
+connection alone windowd offers *dukovo_reader_v1*, through which the
+reader is told of each window, which has the keyboard, what the
+windows' programs say they hold (*dukovo-accessibility*(7)), and the
+keys pressed with the reader key held, *Caps Lock* or *Insert*
+(*reader*(1), *KEYS*). No program on the desktop's socket is offered
+that global, and one that asks for it by a guessed number is
+disconnected. windowd reads none of what a program says its window
+holds: it counts the updates and passes them on, at most 64 that the
+reader has not read for each window, after which the program is told
+to stop until they are read.
+
+What the reader has said, and the text screen it writes for a braille
+display, windowd passes to consoled, which alone speaks to
+*readerd*(8) and to the display. What a braille display's keys type,
+consoled tells windowd, which gives each key to the window with the
+keyboard as if the keyboard had typed it; a character that no key of
+the layout types is dropped.
+
+windowd's own lists, the window menu and the notifications are read
+as a window's, and what it does to the window with the keyboard is
+said in a word. Around the thing the reader is on windowd draws the
+mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless
+*reader.mark* is *false* (*windowd.json*(5)).
+
+A reader that ends by itself is started again, three times in a
+minute at the most. windowd logs *the screen reader ended*, and says
+*The screen reader started again* in words and as a notification. One that cannot be started is
+logged as *the screen reader could not be started*, with why.
+
 # THE WINDOW SERVER'S START
 
 *desktop*(1) starts the window server as
@@ -577,6 +619,10 @@ _/system/live/inputd/devices_
 _/system/live/notify/socket_
 	Where windowd follows the notifications (*notifyd*(8)).
 
+_/system/commands/desktop-reader_
+	The desktop's screen reader, which windowd starts (*SCREEN
+	READER*).
+
 _/system/settings/keyboard_
 	The layout of the keyboard.
 
@@ -608,6 +654,6 @@ _/system/resources/xkb_
 # SEE ALSO
 
 *desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
-*bundle*(1), *elevate*(8),
-*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1),
+*bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
+*consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

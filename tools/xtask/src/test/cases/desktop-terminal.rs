@@ -51,7 +51,7 @@ pub(in crate::test) const BUNDLE_PREFIX: &str = "org.dukovo.terminal-";
 const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
-const DISKS: &[Disk] = &[
+pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
     Disk { fat: TERMINAL_FILES, ..bundle_files_disk(16 * 1024, LABEL) },
 ];
@@ -249,7 +249,10 @@ fn terminal_of(vm: &mut Vm, mark: &str) -> Result<String, String> {
     Ok(said)
 }
 
-fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
+/// Alice signs in at the console as the owner, installs the terminal's
+/// bundle from the second of [`DISKS`], and answers its first run's
+/// question once: from here on `terminal` is a command of hers.
+pub(super) fn alice_installs_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
@@ -265,7 +268,11 @@ fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.dukovo.terminal runs-with-your-access")?;
-    vm.expect_screen(&["terminal 1.0.0", "version 0"])?;
+    vm.expect_screen(&["terminal 1.0.0", "version 0"])
+}
+
+fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    alice_installs_terminal(vm, case)?;
 
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     // The pointer starts in the screen's middle, over the text: it
