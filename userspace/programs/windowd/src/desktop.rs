@@ -50,7 +50,6 @@ use crate::banners::Banners;
 use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
-use crate::filter::{self, Filter};
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
@@ -69,6 +68,7 @@ use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
 use crate::shell::Shell;
 use crate::windows::Under;
+use window_frame::filter::{self, Filter};
 
 /// How far one notch of a wheel scrolls, as the programs reckon it.
 const NOTCH: f64 = 15.0;

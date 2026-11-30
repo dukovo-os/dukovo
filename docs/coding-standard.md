@@ -124,7 +124,11 @@ program, which a function can check and a block in a program cannot:
   with no name and no descriptor given out, which is mapped once and
   keeps its length from then on: the one `SharedMapping` lends its pages
   as slices. The program names the file's slot only in a kernel request
-  that reads the pages, as the display layer reads a picture's.
+  that reads the pages, as the display layer reads a picture's. A file
+  whose descriptor goes to a library that draws in its pages, as a
+  picture's goes to the renderer, has no `SharedMapping`: the program's
+  mapping of it is a `SharedCells`, which lends the pages as cells, and
+  the library draws on the thread that holds it.
 
 A program that needs a call sysapi lacks adds it to sysapi, with a test,
 and calls that.

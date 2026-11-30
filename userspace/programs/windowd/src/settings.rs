@@ -30,9 +30,9 @@ use serde_json::{Map, Value};
 use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
 
-use crate::filter::Kind;
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
+use window_frame::filter::Kind;
 
 pub mod at_sign_in;
 pub mod screens;

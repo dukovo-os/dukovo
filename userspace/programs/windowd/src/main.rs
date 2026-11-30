@@ -33,7 +33,6 @@ mod constraints;
 mod curve;
 mod desktop;
 mod devices;
-mod filter;
 mod keeper;
 mod key_aids;
 mod keys;
@@ -200,8 +199,8 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
 
 /// Has the signals that end the window server, the one that has it
 /// read its settings again, the one that has it ask to be started
-/// again, and the one that says its screen reader ended wake the wait. Returns the read end of the pipe they wake it
-/// through.
+/// again, and the one that says its screen reader ended wake the wait.
+/// Returns the read end of the pipe they wake it through.
 fn catch_signals() -> io::Result<File> {
     let (woken, wakes) = fd::pipe()?;
     fd::set_nonblocking(&woken, true)?;

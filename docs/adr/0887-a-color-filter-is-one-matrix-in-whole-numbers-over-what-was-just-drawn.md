@@ -38,6 +38,14 @@ on today.
   screen's own buffer, and the pointer's picture when that changes. A
   still screen costs nothing, and a filter that changes nothing, as a
   correction at strength 0, is no filter at all.
+- **The window server reaches the screen's buffer by a mapping of
+  its own.** The renderer maps the buffer's memory file and draws in
+  it, and the window server maps the same pages once more for the
+  filter. Pages with two ways to them are lent as cells
+  (`sysapi::memory::SharedCells`), which hold whatever the renderer
+  drew since they were last read, and not as the slices that the one
+  mapping of a file gives. The filter takes each row out, changes it,
+  and puts it back.
 - **A pixel with alpha is filtered as it lies,** premultiplied: the
   offset is scaled by the pixel's alpha, so that a pointer's soft edge
   inverts to a soft edge.
@@ -74,6 +82,9 @@ on today.
   and the ground are the window server's own pixels and would need a
   second path; one pass over the finished rectangles covers all of
   them.
+- **Copying the frame out through the renderer and drawing it back.**
+  It needs no second mapping, and costs three more passes over the
+  rectangles than the filter itself.
 - **Floating point.** The results would differ by a bit between
   processors, and the pass is the hot one.
 - **Simulating a kind of sight,** for those who design for it. That is
@@ -84,6 +95,9 @@ on today.
 
 - The filter's cost grows with what changed, at about the cost of one
   more copy of those rectangles.
+  The row `desktop_filter_frame` of `ob bench --desktop` reports what a
+  frame of a window drawn anew takes through a filter, beside the same
+  frame without one; nothing gates it.
 - A screen with a filter on gives up the direct path for a full-screen
   window, and with it the saved copy. `windowd(1)` says so.
 - When a filter goes on or off every screen is drawn whole once, and

@@ -36,6 +36,7 @@ mod feedback;
 pub mod layout;
 pub mod pace;
 
+use std::cell::Cell;
 use std::io;
 
 use display::abi::{
@@ -61,7 +62,6 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 use sysapi::time::monotonic_ns;
 
 use crate::banners::Banners;
-use crate::filter::{Filter, Part};
 use crate::link::Link;
 use crate::magnify::{self, View};
 use crate::near::Near;
@@ -70,6 +70,7 @@ use crate::scene::{Onto, Piece, Scene};
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use window_frame::Colour;
+use window_frame::filter::{Filter, Part};
 
 use crate::tearing;
 use direct::{Direct, Fit};
@@ -1247,7 +1248,7 @@ where
             // What was just drawn, and no pixel of it twice.
             let parts = parts(&changed);
             let (_, pixels) = self.pictures.target();
-            let filtered = &mut |bytes: &mut [u8], row_bytes| {
+            let filtered = &mut |bytes: &[Cell<u8>], row_bytes| {
                 filter.apply(bytes, row_bytes, &parts, false);
             };
             L::change(pixels, renderer, filtered)?;
@@ -1385,7 +1386,7 @@ where
         }
         if let Some(filter) = filter {
             let whole = [(0, 0, plane.side as usize, plane.side as usize)];
-            let filtered = &mut |bytes: &mut [u8], row_bytes| {
+            let filtered = &mut |bytes: &[Cell<u8>], row_bytes| {
                 filter.apply(bytes, row_bytes, &whole, true);
             };
             L::change(pixels, renderer, filtered)?;

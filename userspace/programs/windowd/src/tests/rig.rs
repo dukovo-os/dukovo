@@ -455,7 +455,7 @@ impl Link for Wire {
     fn change(
         pixels: &mut Image<'static, 'static>,
         renderer: &mut PixmanRenderer,
-        change: &mut dyn FnMut(&mut [u8], usize),
+        change: &mut dyn FnMut(&[Cell<u8>], usize),
     ) -> Result<(), PixmanError> {
         let size = Size::from((pixels.width() as i32, pixels.height() as i32));
         let format = match pixels.format() {
@@ -467,7 +467,7 @@ impl Link for Wire {
             let copy = renderer.copy_framebuffer(&target, Rectangle::from_size(size), format)?;
             renderer.map_texture(&copy)?.to_vec()
         };
-        change(&mut bytes, size.w as usize * 4);
+        change(Cell::from_mut(&mut bytes[..]).as_slice_of_cells(), size.w as usize * 4);
         let changed = renderer.import_memory(&bytes, format, size, false)?;
         let all = Rectangle::from_size(Size::from((size.w, size.h)));
         let mut target = renderer.bind(pixels)?;

@@ -38,6 +38,8 @@
 //! correction leaves no such pair closer and tells most of them apart
 //! about as well as the pair differed to begin with.
 
+use core::cell::Cell;
+
 /// The bits after the point of a filter's numbers.
 const FRACTION: u32 = 12;
 
@@ -87,13 +89,23 @@ const WORDS: [(Kind, &str); 7] = [
 ];
 
 impl Kind {
+    /// Every kind, in the order the settings' page has them.
+    pub const ALL: [Kind; 7] = [
+        Kind::None,
+        Kind::Inverted,
+        Kind::Grayscale,
+        Kind::InvertedGrayscale,
+        Kind::RedGreen,
+        Kind::RedGreenWeakRed,
+        Kind::BlueYellow,
+    ];
+
     /// The kind `word` names in the settings, if it names one.
     pub fn parse(word: &str) -> Option<Kind> {
         WORDS.iter().find(|(_, its)| *its == word).map(|(kind, _)| *kind)
     }
 
     /// The kind's word in the settings.
-    #[cfg(test)]
     pub fn word(self) -> &'static str {
         WORDS.iter().find(|(kind, _)| *kind == self).map_or("none", |(_, word)| word)
     }
@@ -212,19 +224,33 @@ impl Filter {
     /// shows ([`Filter::row_with_alpha`]). What of a part lies outside
     /// the picture is left out.
     ///
+    /// The picture is lent as cells, as the memory of a picture a
+    /// renderer draws in is: each row is filtered in memory of the
+    /// filter's own and put back.
+    ///
     /// No two of `parts` may share a pixel: it would be filtered twice.
-    pub fn apply(&self, bytes: &mut [u8], row_bytes: usize, parts: &[Part], alpha: bool) {
+    pub fn apply(&self, bytes: &[Cell<u8>], row_bytes: usize, parts: &[Part], alpha: bool) {
         if row_bytes == 0 {
             return;
         }
         let (width, height) = (row_bytes / 4, bytes.len() / row_bytes);
+        let mut pixels = Vec::new();
         for &(left, top, wide, high) in parts {
             let (left, top) = (left.min(width), top.min(height));
             let (wide, high) = (wide.min(width - left), high.min(height - top));
             for row in top..top + high {
                 let start = row * row_bytes + left * 4;
-                let pixels = &mut bytes[start..start + wide * 4];
-                if alpha { self.row_with_alpha(pixels) } else { self.row(pixels) }
+                let lent = &bytes[start..start + wide * 4];
+                pixels.clear();
+                pixels.extend(lent.iter().map(Cell::get));
+                if alpha {
+                    self.row_with_alpha(&mut pixels);
+                } else {
+                    self.row(&mut pixels);
+                }
+                for (cell, byte) in lent.iter().zip(&pixels) {
+                    cell.set(*byte);
+                }
             }
         }
     }
@@ -264,15 +290,7 @@ fn correction(into: [i32; 3], signal: (usize, usize), strength: i32) -> Filter {
 mod tests {
     use super::*;
 
-    const KINDS: [Kind; 7] = [
-        Kind::None,
-        Kind::Inverted,
-        Kind::Grayscale,
-        Kind::InvertedGrayscale,
-        Kind::RedGreen,
-        Kind::RedGreenWeakRed,
-        Kind::BlueYellow,
-    ];
+    const KINDS: [Kind; 7] = Kind::ALL;
 
     fn filter(kind: Kind) -> Filter {
         Filter::of(kind, 100).unwrap()
@@ -548,6 +566,11 @@ mod tests {
         assert!(gain(Kind::RedGreen) > 2.0 * gain(Kind::BlueYellow));
     }
 
+    /// `bytes` as a picture's memory is lent.
+    fn cells(bytes: &mut [u8]) -> &[Cell<u8>] {
+        Cell::from_mut(bytes).as_slice_of_cells()
+    }
+
     #[test]
     fn a_part_of_a_picture_is_filtered_and_the_rest_is_left() {
         let inverted = Filter::of(Kind::Inverted, 100).unwrap();
@@ -555,7 +578,7 @@ mod tests {
         // row that are no pixel's.
         let row_bytes = 4 * 4 + 2;
         let mut bytes = vec![10u8; row_bytes * 3];
-        inverted.apply(&mut bytes, row_bytes, &[(1, 1, 2, 1), (3, 2, 9, 9)], false);
+        inverted.apply(cells(&mut bytes), row_bytes, &[(1, 1, 2, 1), (3, 2, 9, 9)], false);
         let pixel = |bytes: &[u8], x: usize, y: usize| bytes[y * row_bytes + x * 4];
         for (x, y) in [(1, 1), (2, 1), (3, 2)] {
             assert_eq!(pixel(&bytes, x, y), 245, "the pixel at {x}, {y}");
@@ -569,11 +592,11 @@ mod tests {
         assert_eq!(bytes[row_bytes * 2 - 1], 10);
         // A part that begins outside the picture is nothing.
         let before = bytes.clone();
-        inverted.apply(&mut bytes, row_bytes, &[(4, 0, 1, 1), (0, 3, 1, 1)], false);
+        inverted.apply(cells(&mut bytes), row_bytes, &[(4, 0, 1, 1), (0, 3, 1, 1)], false);
         assert_eq!(bytes, before);
         // A picture with alpha: a pixel that shows nothing stays so.
         let mut clear = vec![0u8; 4];
-        inverted.apply(&mut clear, 4, &[(0, 0, 1, 1)], true);
+        inverted.apply(cells(&mut clear), 4, &[(0, 0, 1, 1)], true);
         assert_eq!(clear, [0, 0, 0, 0]);
     }
 }

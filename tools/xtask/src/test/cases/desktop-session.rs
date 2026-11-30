@@ -28,15 +28,22 @@
 //! 0891). With the note of a desktop that did not come up among her
 //! files, as `desktop` leaves it, and a desktop set to start again, her
 //! next sign-in starts none and says why. She starts one by hand, whose
-//! first frame takes the note away. The second boot is the start menu's
-//! Troubleshooting entry, a start with the kernel's `no-desktop`: her
-//! sign-in starts no desktop, says so, and she has her prompt.
+//! first frame takes the note away. Dukovo's root is on a Btrfs disk,
+//! which the second boot starts from again, with her account and her
+//! desktop set to start. That boot is the start menu's Troubleshooting
+//! entry, a start with the kernel's `no-desktop`: her sign-in starts no
+//! desktop, says so, and she has her prompt.
 //!
 //! The program says its lines in the system's log, as her console's
 //! terminal is not the host's to read while the desktop shows.
 
 use super::super::*;
 use super::desktop_windows::{CARD_AND_TABLET, REST, click, point};
+
+/// Dukovo's root on a copy of the test image, which keeps alice's
+/// account and what she set for the second boot.
+const DISKS: &[Disk] =
+    &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) }];
 
 /// The test.
 pub const CASE: Case = Case {
@@ -54,7 +61,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: CARD_AND_TABLET,
     script: desktop_session,
-    disks: &[],
+    disks: DISKS,
     second: Some(SecondBoot {
         cmdline: "lockdep no-desktop",
         before: nothing_between,
@@ -147,9 +154,11 @@ fn did_not_come_up(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&[STARTS])?;
     signs_in_again(vm)?;
     vm.expect_screen(&[NOT_STARTED])?;
-    // By hand the desktop starts, shows, and ends as its command does.
+    // By hand the desktop starts and shows, which takes the note away.
+    // Its command waits for that, and the desktop ends as it does.
     let by_hand = format!(
-        "clear; desktop {BRIEFLY}; echo \"desktop $?\"; test -e ~/{NOTE}; echo \"note $?\""
+        "clear; desktop sh -c 'while test -e ~/{NOTE}; do sleep 1; done'; echo \"desktop $?\"; \
+         test -e ~/{NOTE}; echo \"note $?\""
     );
     answer_prompt(vm, "$", &by_hand)?;
     vm.expect_screen(&["desktop 0", "note 1"])
