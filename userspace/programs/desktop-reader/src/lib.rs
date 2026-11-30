@@ -79,11 +79,19 @@ impl Dispatch<WlRegistry, ()> for Offered {
 /// The update in the first `size` bytes of `file`, or nothing for one
 /// that is not there whole: read, and never mapped, so that a file a
 /// program cut short is a short read and no fault.
+///
+/// Only a file that holds the bytes by its own account is read. A
+/// pipe or a terminal, which a read could wait on for as long as its
+/// program liked, has no length, and the reader waits on no program.
 fn update_in(file: &File, size: u32) -> Vec<u8> {
-    let mut bytes = vec![0; size.min(UPDATE_MOST) as usize];
+    let holds = file.metadata().is_ok_and(|about| about.len() >= u64::from(size));
+    if size > UPDATE_MOST || !holds {
+        return Vec::new();
+    }
+    let mut bytes = vec![0; size as usize];
     match file.read_exact_at(&mut bytes, 0) {
-        Ok(()) if size <= UPDATE_MOST => bytes,
-        _ => Vec::new(),
+        Ok(()) => bytes,
+        Err(_) => Vec::new(),
     }
 }
 

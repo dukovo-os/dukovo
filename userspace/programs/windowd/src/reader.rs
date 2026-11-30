@@ -309,7 +309,9 @@ impl Reader {
                 if let Some(known) = window
                     && Accessible::of(&known.window).read(serial)
                 {
-                    Accessible::of(&known.window).want(&self.display, wanted::TREE);
+                    // All of it is read: its program may go on.
+                    let listens = self.listens_to(&known.window);
+                    Accessible::of(&known.window).want(&self.display, listens);
                 }
             }
             (request::SAY, [Argument::Str(Some(said)), Argument::Uint(how)]) => {

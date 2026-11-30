@@ -154,7 +154,6 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use super::*;
@@ -169,8 +168,18 @@ mod tests {
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
             let program = folder.join("reader");
-            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // A shell writes the script, not the test: a descriptor of
+            // the test's own that is open for writing is held for a
+            // moment by whatever another test starts just then, and a
+            // file that is open for writing does not run (ETXTBSY).
+            let written = Command::new("/bin/sh")
+                .arg("-c")
+                .arg("printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"")
+                .arg(&program)
+                .arg(script)
+                .status()
+                .unwrap();
+            assert!(written.success());
             Script(folder)
         }
 

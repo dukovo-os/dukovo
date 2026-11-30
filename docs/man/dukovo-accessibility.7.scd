@@ -49,7 +49,9 @@ _dukovo-accessibility-v1.xml_ of the window protocols. In short:
   the thing with the keyboard is, and where the text cursor is.
 
 An update of more than 262144 bytes is a protocol error. One sent while
-the tree is not wanted is dropped. A program that sends updates faster
+the tree is not wanted is dropped, and so is one whose file does not
+hold that many bytes by its own length, as a pipe does not: the reader
+waits on no program. A program that sends updates faster
 than the reader reads them is told to stop when 64 wait, by a *wanted*
 without the tree, and to start again once they are read; it then starts
 over with the whole tree.

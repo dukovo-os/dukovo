@@ -573,3 +573,12 @@ fn an_update_that_is_not_there_whole_is_read_as_nothing() {
     assert_eq!(update_in(&file, UPDATE_MOST + 1), b"");
     assert_eq!(update_in(&file, 0), b"");
 }
+
+#[test]
+fn a_file_with_no_length_is_not_waited_on() {
+    // A socket nothing is written to: a read of it would wait for as
+    // long as its program liked.
+    let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let file = File::from(std::os::fd::OwnedFd::from(ours));
+    assert_eq!(update_in(&file, 10), b"");
+}

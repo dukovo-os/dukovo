@@ -131,7 +131,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
         An update of more than 262144 bytes is the too_large error. An
         update sent while the wanted event does not ask for the tree is
-        dropped.
+        dropped, and so is one whose file is not at least size bytes
+        long by its own length, as a pipe is not.
 
         The first update after a wanted event that begins to ask for
         the tree holds the whole tree. Each later one holds the nodes
