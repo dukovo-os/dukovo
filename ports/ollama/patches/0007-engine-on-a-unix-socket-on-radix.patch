@@ -1,0 +1,234 @@
+SPDX-FileCopyrightText: Ollama
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The engine on a Unix socket on Radix
+
+Ollama runs each model in an engine of its own, llama-server, which it
+starts listening on a TCP port of the loopback address, one it asks the
+system to pick. On Radix a service may listen only on the ports its
+manifest names, and Ollama's names only its API's, 11434, so the engine
+could not listen. On Radix the engine listens on a Unix socket instead,
+engine-N.sock in a folder only Ollama's account may open: engine in the
+service's folder for its sockets (RUNTIME_DIRECTORY) when Ollama runs as
+a service, a new folder in the temporary one when a person runs ollama
+serve. Ollama's requests to it keep their URLs, and its HTTP client
+dials the socket whatever they name. A socket left by an engine that
+crashed is removed before the next one binds, and each engine's socket
+when it exits.
+
+diff --git a/llm/llama_server.go b/llm/llama_server.go
+index d4a6dd6..93c322f 100644
+--- a/llm/llama_server.go
++++ b/llm/llama_server.go
+@@ -399,35 +399,46 @@ func FindLlamaServer() (string, error) {
+ }
+ 
+ // startLlamaServer spawns the upstream llama-server process with appropriate CLI flags.
+-func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.Cmd, port int, err error) {
++// On Radix it listens on the Unix socket at socket, and port is 0.
++func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.Cmd, port int, socket string, err error) {
+ 	exe, err := FindLlamaServer()
+ 	if err != nil {
+-		return nil, 0, err
++		return nil, 0, "", err
+ 	}
+ 
+-	// Allocate a port
+-	port = 0
+-	if a, err := net.ResolveTCPAddr("tcp", "localhost:0"); err == nil {
+-		var l *net.TCPListener
+-		if l, err = net.ListenTCP("tcp", a); err == nil {
+-			port = l.Addr().(*net.TCPAddr).Port
+-			l.Close()
++	var listen []string
++	if runtime.GOOS == "radix" {
++		// llama-server takes a host whose name ends in .sock as a Unix
++		// socket's path (llama_server_socket.go).
++		if socket, err = newLlamaServerSocket(); err != nil {
++			return nil, 0, "", err
+ 		}
+-	}
+-	if port == 0 {
+-		slog.Debug("ResolveTCPAddr failed, using random port")
+-		port = rand.Intn(65535-49152) + 49152
++		listen = []string{"--host", socket}
++	} else {
++		// Allocate a port
++		port = 0
++		if a, err := net.ResolveTCPAddr("tcp", "localhost:0"); err == nil {
++			var l *net.TCPListener
++			if l, err = net.ListenTCP("tcp", a); err == nil {
++				port = l.Addr().(*net.TCPAddr).Port
++				l.Close()
++			}
++		}
++		if port == 0 {
++			slog.Debug("ResolveTCPAddr failed, using random port")
++			port = rand.Intn(65535-49152) + 49152
++		}
++		listen = []string{"--port", strconv.Itoa(port), "--host", "127.0.0.1"}
+ 	}
+ 
+ 	// Build CLI flags — minimal set, let llama-server auto-detect the rest
+ 	params := []string{
+ 		"--model", launch.modelPath,
+-		"--port", strconv.Itoa(port),
+-		"--host", "127.0.0.1",
+ 		"--no-webui",
+ 		"--offline",
+ 		"-c", strconv.Itoa(launch.opts.NumCtx * launch.numParallel),
+ 	}
++	params = append(params, listen...)
+ 	// The questions of a decision request share their prompt only while they
+ 	// run in parallel slots. Their prompts rarely repeat across requests, and
+ 	// at trace verbosity llama-server logs its whole prompt cache after each one.
+@@ -495,15 +506,16 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
+ 	slog.Debug("subprocess", "", filteredEnv(cmd.Env))
+ 
+ 	if err = cmd.Start(); err != nil {
+-		return nil, 0, err
++		return nil, 0, "", err
+ 	}
+ 
+ 	if err = AddRunnerToJob(cmd.Process.Pid); err != nil {
+ 		_ = cmd.Process.Kill()
+ 		_ = cmd.Wait()
+-		return nil, 0, fmt.Errorf("assign llama-server to runner job: %w", err)
++		removeLlamaServerSocket(socket)
++		return nil, 0, "", fmt.Errorf("assign llama-server to runner job: %w", err)
+ 	}
+-	return cmd, port, nil
++	return cmd, port, socket, nil
+ }
+ 
+ // SetupLlamaServerCommandEnv configures the environment for a llama-server
+@@ -1102,13 +1114,17 @@ func legacyEmbeddingsWereRaw(kv *gguf.Metadata) bool {
+ }
+ 
+ func (s *llamaServerRunner) startProcess() error {
+-	cmd, port, err := startLlamaServer(s.launch, s.output)
++	cmd, port, socket, err := startLlamaServer(s.launch, s.output)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+ 	s.cmd = cmd
+ 	s.port = port
++	if socket != "" {
++		// The requests' URLs still name 127.0.0.1 and the port, which is 0.
++		s.client = newLlamaServerSocketHTTPClient(socket)
++	}
+ 	s.done = make(chan struct{})
+ 	s.doneErr = nil
+ 	s.loadStart = time.Now()
+@@ -1117,6 +1133,7 @@ func (s *llamaServerRunner) startProcess() error {
+ 	// Reap subprocess when it exits.
+ 	go func(cmd *exec.Cmd, done chan struct{}) {
+ 		err := cmd.Wait()
++		removeLlamaServerSocket(socket)
+ 		s.doneErr = err
+ 		if msg := s.lastErrMsg(); err != nil && msg != "" {
+ 			slog.Error("llama-server terminated", "error", err, "exit", ExitStatusFromError(err))
+diff --git a/llm/llama_server_socket.go b/llm/llama_server_socket.go
+new file mode 100644
+index 0000000..84954d2
+--- /dev/null
++++ b/llm/llama_server_socket.go
+@@ -0,0 +1,96 @@
++package llm
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"log/slog"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strconv"
++	"sync"
++	"sync/atomic"
++)
++
++// On Radix a service may listen only on the ports its manifest names, so
++// llama-server cannot listen on a port the system picks for it. There
++// Ollama runs each llama-server on a Unix socket of its own, in a folder
++// only Ollama's account may open, and talks HTTP to it over the socket.
++
++// maxSocketPath is the longest path a Unix socket's address holds
++// (sun_path, less its closing NUL).
++const maxSocketPath = 107
++
++var (
++	llamaServerSocketDirOnce sync.Once
++	llamaServerSocketDir     string
++	llamaServerSocketDirErr  error
++	llamaServerSocketCount   atomic.Uint64
++)
++
++// newLlamaServerSocket returns the path of a new llama-server's socket,
++// with no file at it.
++func newLlamaServerSocket() (string, error) {
++	llamaServerSocketDirOnce.Do(func() {
++		llamaServerSocketDir, llamaServerSocketDirErr = makeLlamaServerSocketDir()
++	})
++	if llamaServerSocketDirErr != nil {
++		return "", fmt.Errorf("llama-server socket folder: %w", llamaServerSocketDirErr)
++	}
++	n := llamaServerSocketCount.Add(1)
++	path := filepath.Join(llamaServerSocketDir, "engine-"+strconv.FormatUint(n, 10)+".sock")
++	if len(path) > maxSocketPath {
++		return "", fmt.Errorf("llama-server socket %s is longer than the %d bytes a socket's path may be", path, maxSocketPath)
++	}
++	// llama-server binds without removing a file left at the path, as one
++	// is after a crash.
++	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
++		return "", err
++	}
++	return path, nil
++}
++
++// makeLlamaServerSocketDir makes the folder of the llama-servers'
++// sockets: engine in the service's own folder for its sockets
++// (RUNTIME_DIRECTORY) when Ollama runs as a service, a new folder in the
++// temporary one when it does not.
++func makeLlamaServerSocketDir() (string, error) {
++	runtimeDir := os.Getenv("RUNTIME_DIRECTORY")
++	if runtimeDir == "" {
++		return os.MkdirTemp("", "ollama-engine-")
++	}
++	dir := filepath.Join(runtimeDir, "engine")
++	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
++		return "", err
++	}
++	// One left by an earlier run may have other permissions.
++	if err := os.Chmod(dir, 0o700); err != nil {
++		return "", err
++	}
++	return dir, nil
++}
++
++// newLlamaServerSocketHTTPClient returns a client as
++// newLlamaServerHTTPClient's that reaches the llama-server at socket,
++// whatever host and port a request names.
++func newLlamaServerSocketHTTPClient(socket string) *http.Client {
++	client := newLlamaServerHTTPClient()
++	var dialer net.Dialer
++	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
++		return dialer.DialContext(ctx, "unix", socket)
++	}
++	return client
++}
++
++// removeLlamaServerSocket removes the socket of a llama-server that has
++// exited, if it listened on one.
++func removeLlamaServerSocket(socket string) {
++	if socket == "" {
++		return
++	}
++	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
++		slog.Debug("removing llama-server socket", "socket", socket, "error", err)
++	}
++}

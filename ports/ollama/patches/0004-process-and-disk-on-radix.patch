@@ -1,0 +1,58 @@
+SPDX-FileCopyrightText: Ollama
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The engine's process and the disk's free room on Radix
+
+Ollama starts its engine, llama-server, with process attributes it
+declares for each system it builds for; Radix takes the defaults, as
+Linux does. Before it converts a model it has stored in an older format,
+it checks the disk has room with Linux's statfs, which Radix does not
+have: on Radix it asks statvfs, whose free blocks are counted in
+fragments.
+
+diff --git a/compatmigrate/disk_radix.go b/compatmigrate/disk_radix.go
+new file mode 100644
+index 0000000..2690d61
+--- /dev/null
++++ b/compatmigrate/disk_radix.go
+@@ -0,0 +1,16 @@
++//go:build radix
++
++package compatmigrate
++
++import "golang.org/x/sys/unix"
++
++// Radix has statvfs, not Linux's statfs. Its free blocks are counted in
++// fragments (f_frsize), the unit Linux's statfs gives as f_bsize.
++func availableSpace(path string) (uint64, error) {
++	var st unix.Statvfs_t
++	if err := unix.Statvfs(path, &st); err != nil {
++		return 0, err
++	}
++
++	return st.Bavail * st.Frsize, nil
++}
+diff --git a/compatmigrate/disk_unix.go b/compatmigrate/disk_unix.go
+index 592f46c..41dd526 100644
+--- a/compatmigrate/disk_unix.go
++++ b/compatmigrate/disk_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !radix
+ 
+ package compatmigrate
+ 
+diff --git a/llm/llm_radix.go b/llm/llm_radix.go
+new file mode 100644
+index 0000000..60837ed
+--- /dev/null
++++ b/llm/llm_radix.go
+@@ -0,0 +1,7 @@
++package llm
++
++import (
++	"syscall"
++)
++
++var LlamaServerSysProcAttr = &syscall.SysProcAttr{}

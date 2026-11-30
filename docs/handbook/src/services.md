@@ -1006,6 +1006,102 @@ its programs are static. It has no Unix socket yet. Without a
 `maxmemory` it grows until the machine has no memory left: for a cache,
 set one and `maxmemory-policy allkeys-lru`.
 
+## Language models: Ollama
+
+Ollama downloads large language models and runs them on this machine,
+answering its API on port 11434, which editors, chat front ends and
+scripts talk to. Models run on the processor, with code for the best
+vector instructions it has, such as AVX2 or AVX-512; not on a GPU.
+Install it, turn its service on, then pull a model and ask it something:
+
+```
+$ elevate bundle install --for-everyone com.ollama.ollama
+$ elevate service ollama enable
+$ ollama pull llama3.2
+$ ollama run llama3.2 "Why is the sky blue?"
+```
+
+The first time you run `ollama`, Dukovo asks whether it may run with
+your access, as for any command of the catalog's that does; answer `A`
+to allow it always. `ollama run llama3.2` with no prompt starts a
+conversation, which `/bye` ends. `ollama list` shows the models the
+server has, `ollama ps` those loaded now and the memory each takes, and
+`ollama rm` removes one. Programs on the machine reach the API at
+`http://127.0.0.1:11434`:
+
+```
+$ curl http://127.0.0.1:11434/api/generate -d '{"model": "llama3.2", "prompt": "Hello", "stream": false}'
+```
+
+A model takes about its download's size in memory while it is loaded,
+and more for a long context: a model of 3 billion parameters about
+2 GiB, one of 8 billion about 5 GiB, at the 4-bit quantization most of
+Ollama's library uses. It stays loaded for five minutes after its last
+request. How fast it answers depends most on the memory's bandwidth,
+so a server with many memory channels runs a large model faster.
+
+### Its settings
+
+Ollama's settings are in
+`/shared/services/com.ollama.ollama/ollama/conf/ollama.conf`, a line
+each of `NAME=value`, Ollama's own settings, which `ollama serve
+--help` lists, with the most used ones there with a comment. Edit it,
+then restart Ollama:
+
+```
+$ elevate nano /shared/services/com.ollama.ollama/ollama/conf/ollama.conf
+$ elevate service ollama restart
+$ elevate log ollama | tail -n 3
+```
+
+Ollama answers only on the machine itself until told otherwise. To
+answer other machines, such as the editors and coding tools of the
+people on the network, set the address to listen on to every address
+of the machine, restart Ollama as above, and let the port through the
+firewall:
+
+```
+OLLAMA_HOST=0.0.0.0:11434
+```
+
+```
+$ elevate firewall allow tcp 11434
+```
+
+A tool then takes the machine's name and the port as its Ollama
+server, such as `http://server.local:11434`, and one that speaks
+OpenAI's API takes `http://server.local:11434/v1`.
+
+Ollama's API has no password: anyone who reaches the port can run,
+pull and remove models. Open it only on a network you trust, or keep it
+on `127.0.0.1` and put nginx in front of it with a password ([Passwords
+for a site](#passwords-for-a-site)), as a reverse proxy to
+`http://127.0.0.1:11434`. The port is always 11434, the one the service
+may listen on; another stops the start, and its log says why.
+
+What differs from a Linux distribution:
+
+| On a Linux distribution | On Dukovo |
+| --- | --- |
+| `Environment=` lines in `systemctl edit ollama` | `/shared/services/com.ollama.ollama/ollama/conf/ollama.conf` |
+| `/usr/share/ollama/.ollama/models` | `/shared/services/com.ollama.ollama/ollama/models` |
+| `journalctl -u ollama` | The system's log: `elevate log ollama` |
+| `systemctl restart ollama` | `elevate service ollama restart` |
+| Runs as `ollama` | Runs as the account `ollama` |
+
+### Its models
+
+The models are in the service's data folder, so backups carry them,
+and an update of the bundle copies the folder before it starts the new
+version, as for every service: allow for the room. Models are
+downloaded again with `ollama pull`, so to keep backups small, remove
+those you no longer use.
+
+### Limits
+
+This first version of Ollama for Dukovo runs models on the processor
+only: no GPU, and not the MLX engine.
+
 ## The database: PostgreSQL
 
 PostgreSQL, the relational database server, runs as a service of its

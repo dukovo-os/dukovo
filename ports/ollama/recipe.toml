@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Ollama, which runs large language models on the machine itself: a
+# service bundle of the Dukovo catalog, not of the image (ADRs 0370, 0385
+# and 0902). Its program in Go answers Ollama's API and starts an engine
+# for each model it loads, llama.cpp's llama-server, a program of the
+# bundle built with its libraries as shared libraries, one of ggml's CPU
+# backends for each level of the x86-64 instruction set, of which ggml
+# loads the best the processor has, and LLVM's C++ library, which the
+# llvm-runtimes port keeps for bundles (ADR 0900). On the CPU only: the
+# GPU backends and MLX are not built. Its service runs as the account
+# ollama once an administrator enables it, answering on the machine
+# itself; its settings and models are in its data folder, and its log in
+# the system's.
+name = "ollama"
+version = "0.40.19"
+summary = "runs large language models on this machine"
+# Ollama's own code, with the declarations of MLX's C interface by Apple
+# that its MLX glue includes, is under the MIT license.
+license = "MIT"
+homepage = "https://ollama.com"
+depends = ["mlibc", "llvm-runtimes", "go", "go-modules"]
+# The notices are Ollama's LICENSE and the llama.cpp source's own; what
+# llama.cpp vendors (cpp-httplib, nlohmann/json, llamafile's sgemm, the
+# hashes) has its notices in lib/ollama/LLAMA_CPP_VENDORS_LICENSE, which
+# Ollama's CMake (llama/server) writes and the bundle carries beside the
+# engine.
+
+[source]
+git = "https://github.com/ollama/ollama.git"
+commit = "8ae8acb81afba9c3c67adf08190964eb7d1207ef"
+tag = "v0.40.19"
+
+# llama.cpp b12734, the release Ollama 0.40.19 builds its engine from
+# (LLAMA_CPP_VERSION in llama/server/CMakeLists.txt), which its CMake
+# patches for Ollama's older models as it configures (llama/compat). ggml
+# and llama.cpp are MIT, as are what they build in: cpp-httplib,
+# nlohmann/json, rotate-bits and llamafile's matrix code; xxHash is
+# BSD-2-Clause; SHA-1 and SHA-256 are in the public domain; sheredom's
+# subprocess.h is under the Unlicense; and stb_image, under the MIT
+# license or the Unlicense, and miniaudio, under MIT-0 or the Unlicense,
+# are in libmtmd, which reads images and sounds.
+[[extra]]
+path = "llama.cpp"
+git = "https://github.com/ggml-org/llama.cpp.git"
+commit = "52f6e0247a5a7b0aecaa8e70ac128f6942899c4c"
+license = "MIT AND BSD-2-Clause AND LicenseRef-llama-cpp-hash-public-domain AND Unlicense AND (MIT OR Unlicense) AND (MIT-0 OR Unlicense)"
+
+[bundle]
+id = "com.ollama.ollama"
+name = "Ollama"
+description = "Ollama's server and its command, which download and run models on the processor, with ggml's code for each level of the x86-64 instruction set it may have. Models do not run on a GPU."
+commands = ["ollama"]
+programs = ["ollama-service"]
+# llama-server and its libraries link libc++.so.1, which the bundle
+# carries beside them, and every program the C library.
+links = ["mlibc", "llvm-runtimes"]
+
+# ollama-service sets the data folder up and runs ollama serve in the
+# foreground, as Spark's service (ADR 0902).
+# - It is ready once it listens on 11434, Ollama's API, which it does
+#   before it has found what the machine can run models on.
+# - Its health check asks the API what models are loaded, with ollama ps,
+#   which fails when nothing answers. Without a socket, the check is
+#   what an update is checked by.
+# - Its engines are its own children: on SIGTERM it stops them and
+#   finishes, which takes a few seconds with a model loaded, so it has 30.
+# - It listens on 11434 and nothing else: each engine is on a Unix socket
+#   in its own folder of the service's RUNTIME_DIRECTORY (patch 0007,
+#   ADR 0903).
+[[bundle.services]]
+name = "ollama"
+program = "ollama-service"
+account = "ollama"
+restart = "on-failure"
+start = "when-enabled"
+ready = { when = "listening", port = 11434, timeout = 60 }
+health = { command = { program = "ollama-service", arguments = ["health"] } }
+stop = { timeout = 30 }
+
+[bundle.permissions."network.listen"]
+ports = [11434]
+need = "required"
+why = "Answers Ollama's API on port 11434"
+
+[bundle.permissions."network.outbound"]
+need = "required"
+why = "Downloads models from ollama.com"
+
+[bundle.data]
+settings = true
+data = true
+
+# The licenses of linked modules that their files do not state in words ob
+# reads (ob(1), PORTS), each with where it is stated.
+[go-licenses]
+# go-sqlite3 is MIT, and with cgo it compiles SQLite's amalgamation
+# (sqlite3-binding.c) into the program, whose files carry SQLite's blessing
+# in place of a license.
+"github.com/mattn/go-sqlite3" = "MIT AND blessing"
