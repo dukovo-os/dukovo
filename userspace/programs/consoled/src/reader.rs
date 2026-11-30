@@ -28,6 +28,11 @@
 //! what was being said. Pressed twice quickly, Caps Lock or Insert is
 //! itself, for the program. While readerd is not running, consoled tries
 //! again every [`RETRY`], and the keys are the programs' as always.
+//!
+//! What is said of a console's text, and the reader key, are the
+//! `reading` library's, which the desktop's reader follows too (ADR
+//! 0884); the prompts, the bottom line, the notifications and the
+//! connection to readerd are here.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -35,6 +40,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use radix_abi::input::*;
+use reading::{Page, Pressed, ReaderKey, Reading, Voice, sayable};
 
 use crate::notices::connect_now;
 use crate::term::Terminal;
@@ -45,192 +51,47 @@ pub const SOCKET: &str = "/system/live/readerd/socket";
 /// How long consoled waits to try readerd again.
 const RETRY: Duration = Duration::from_secs(2);
 
-/// How soon a second press of the reader key passes it to the program.
-const DOUBLE: Duration = Duration::from_millis(400);
-
-/// How long the shown console must be quiet before what was written
-/// last, a line not yet ended, is said: a program's answer to a key, or
-/// its output, comes in pieces.
-const SETTLE: Duration = Duration::from_millis(80);
-
-/// The most lines of output said at once: more are summed up, so that a
-/// long listing does not keep the reader talking for minutes.
-const LINES_MAX: usize = 40;
-
 /// The most bytes waiting to go to readerd; more are dropped.
 const WAITING_MAX: usize = 64 * 1024;
 
-/// What a key moved onto, to be said once the program has answered it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moved {
-    Character,
-    Line,
+impl Page for Terminal {
+    fn cols(&self) -> usize {
+        Terminal::cols(self)
+    }
+
+    fn rows(&self) -> usize {
+        Terminal::rows(self)
+    }
+
+    fn position(&self) -> (usize, usize) {
+        Terminal::position(self)
+    }
+
+    fn row_text(&self, y: usize) -> String {
+        Terminal::row_text(self, y)
+    }
+
+    fn names_itself(&self) -> bool {
+        Terminal::names_itself(self)
+    }
 }
 
-/// The screen reader's side of consoled.
-pub struct Reader {
-    /// The connection to readerd, while it runs.
+/// The connection to readerd, and the lines that wait for it.
+struct Speech {
+    /// The connection, while readerd runs.
     stream: Option<UnixStream>,
     /// When to try readerd again.
     retry_at: Instant,
     /// Lines written while the socket was full.
     waiting: Vec<u8>,
-    /// The review cursor: a column and a row of the shown console.
-    review: (usize, usize),
-    /// The reader key is held.
-    held: bool,
-    /// When the reader key was last pressed alone, for a double press.
-    last_alone: Option<Instant>,
-    /// What the last key may move onto, if the program writes nothing.
-    pending: Option<Moved>,
-    /// What was written to the shown console and not said yet: the end
-    /// of a line, or more.
-    partial: String,
-    /// The lines said since the console was last quiet.
-    burst: usize,
-    /// When the console has been quiet long enough: what is not said yet
-    /// is said then.
-    settle_at: Option<Instant>,
-    /// The prompt last said, so that each is said once.
-    said_prompt: Option<(u64, String)>,
-    /// The bottom line consoled last said: its menu or a note.
-    said_bar: Option<String>,
-    /// The notification last said.
-    said_notice: Option<String>,
 }
 
-/// What [`Reader::key`] did with a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    /// It was the reader's: nothing else sees it.
-    Taken,
-    /// It goes on to the console, as usual.
-    Passed,
-    /// The reader key pressed twice: it goes on as itself.
-    Itself,
-}
-
-/// `line` with the blanks at its ends taken off, or None if nothing is
-/// left to say.
-fn sayable(line: &str) -> Option<&str> {
-    let line = line.trim();
-    (!line.is_empty() && line.chars().any(|c| !c.is_whitespace())).then_some(line)
-}
-
-/// The word of `line` at character `x`, and where it starts: the run of
-/// non-blanks around it, or None on a blank.
-fn word_at(line: &[char], x: usize) -> Option<(usize, String)> {
-    if line.get(x).is_none_or(|c| c.is_whitespace()) {
-        return None;
-    }
-    let start = (0..=x).rev().take_while(|&i| !line[i].is_whitespace()).last().unwrap_or(x);
-    let end = (x..line.len()).take_while(|&i| !line[i].is_whitespace()).last().unwrap_or(x);
-    Some((start, line[start..=end].iter().collect()))
-}
-
-/// How a character is said on its own: its name, for those eSpeak NG
-/// would say nothing for.
-fn character(c: char) -> String {
-    match c {
-        ' ' => "space".to_string(),
-        '.' => "dot".to_string(),
-        ',' => "comma".to_string(),
-        '-' => "dash".to_string(),
-        '/' => "slash".to_string(),
-        '\\' => "backslash".to_string(),
-        '|' => "bar".to_string(),
-        '_' => "underscore".to_string(),
-        '*' => "star".to_string(),
-        '#' => "hash".to_string(),
-        '~' => "tilde".to_string(),
-        '$' => "dollar".to_string(),
-        '"' => "quote".to_string(),
-        '\'' => "apostrophe".to_string(),
-        c if c.is_uppercase() => format!("capital {c}"),
-        c => c.to_string(),
-    }
-}
-
-impl Reader {
-    pub fn new(now: Instant) -> Reader {
-        Reader {
-            stream: None,
-            retry_at: now,
-            waiting: Vec::new(),
-            review: (0, 0),
-            held: false,
-            last_alone: None,
-            pending: None,
-            partial: String::new(),
-            burst: 0,
-            settle_at: None,
-            said_prompt: None,
-            said_bar: None,
-            said_notice: None,
-        }
-    }
-
-    /// Whether readerd is listening.
-    pub fn connected(&self) -> bool {
-        self.stream.is_some()
-    }
-
-    /// The socket, to poll for readerd going away.
-    pub fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.stream.as_ref().map(AsFd::as_fd)
-    }
-
-    /// When consoled should try readerd again, or say what was written
-    /// last.
-    pub fn deadline(&self) -> Option<Instant> {
-        match self.stream {
-            None => Some(self.retry_at),
-            Some(_) => self.settle_at,
-        }
-    }
-
-    /// Tries readerd, if it is time: true if it is now connected anew.
-    pub fn connect(&mut self, now: Instant) -> bool {
-        if self.stream.is_some() || now < self.retry_at {
-            return false;
-        }
-        self.retry_at = now + RETRY;
-        match connect_now(SOCKET) {
-            Ok(stream) => {
-                self.stream = Some(stream);
-                self.waiting.clear();
-                self.forget();
-                self.said_prompt = None;
-                self.said_bar = None;
-                self.said_notice = None;
-                eprintln!("consoled: the screen reader is listening");
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// Reads what readerd wrote, which is nothing: at its end, it has
-    /// gone.
-    pub fn read(&mut self, now: Instant) {
-        let Some(stream) = self.stream.as_mut() else { return };
-        let mut buffer = [0u8; 256];
-        match stream.read(&mut buffer) {
-            Ok(0) => {}
-            Ok(_) => return,
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                return;
-            }
-            Err(_) => {}
-        }
-        self.gone(now);
-    }
-
+impl Speech {
+    /// Notes that readerd has gone: consoled tries it again after
+    /// [`RETRY`].
     fn gone(&mut self, now: Instant) {
         self.stream = None;
         self.waiting.clear();
-        self.held = false;
-        self.forget();
         self.retry_at = now + RETRY;
         eprintln!("consoled: the screen reader went away");
     }
@@ -252,7 +113,7 @@ impl Reader {
     }
 
     /// Writes what waits, as much as the socket takes.
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         let Some(stream) = self.stream.as_mut() else { return };
         while !self.waiting.is_empty() {
             match stream.write(&self.waiting) {
@@ -270,133 +131,170 @@ impl Reader {
         }
     }
 
-    pub fn say(&mut self, text: &str) {
+    /// Says `text` as consoled's own words, after the sound nothing
+    /// else makes.
+    fn trusted(&mut self, text: &str) {
+        if let Some(text) = sayable(text) {
+            self.send("trusted", text);
+        }
+    }
+}
+
+impl Voice for Speech {
+    fn say(&mut self, text: &str) {
         if let Some(text) = sayable(text) {
             self.send("say", text);
         }
     }
 
-    pub fn now(&mut self, text: &str) {
+    fn now(&mut self, text: &str) {
         if let Some(text) = sayable(text) {
             self.send("now", text);
         }
     }
 
-    pub fn trusted(&mut self, text: &str) {
-        if let Some(text) = sayable(text) {
-            self.send("trusted", text);
+    fn stop(&mut self) {
+        self.send("stop", "");
+    }
+
+    fn faster(&mut self) {
+        self.send("faster", "");
+    }
+
+    fn slower(&mut self) {
+        self.send("slower", "");
+    }
+}
+
+/// The screen reader's side of consoled.
+pub struct Reader {
+    /// The way to readerd.
+    speech: Speech,
+    /// What is said of the shown console's text.
+    reading: Reading,
+    /// The reader key, and whether it is held.
+    reader_key: ReaderKey,
+    /// The prompt last said, so that each is said once.
+    said_prompt: Option<(u64, String)>,
+    /// The bottom line consoled last said: its menu or a note.
+    said_bar: Option<String>,
+    /// The notification last said.
+    said_notice: Option<String>,
+}
+
+/// What [`Reader::key`] did with a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// It was the reader's: nothing else sees it.
+    Taken,
+    /// It goes on to the console, as usual.
+    Passed,
+    /// The reader key pressed twice: it goes on as itself.
+    Itself,
+}
+
+impl Reader {
+    pub fn new(now: Instant) -> Reader {
+        Reader {
+            speech: Speech { stream: None, retry_at: now, waiting: Vec::new() },
+            reading: Reading::default(),
+            reader_key: ReaderKey::default(),
+            said_prompt: None,
+            said_bar: None,
+            said_notice: None,
         }
     }
 
-    pub fn stop(&mut self) {
-        self.send("stop", "");
+    /// Whether readerd is listening.
+    pub fn connected(&self) -> bool {
+        self.speech.stream.is_some()
+    }
+
+    /// The socket, to poll for readerd going away.
+    pub fn fd(&self) -> Option<BorrowedFd<'_>> {
+        self.speech.stream.as_ref().map(AsFd::as_fd)
+    }
+
+    /// When consoled should try readerd again, or say what was written
+    /// last.
+    pub fn deadline(&self) -> Option<Instant> {
+        match self.speech.stream {
+            None => Some(self.speech.retry_at),
+            Some(_) => self.reading.settle_at(),
+        }
+    }
+
+    /// Tries readerd, if it is time: true if it is now connected anew.
+    /// A reader that went away left a key held or a line half said,
+    /// which the new one starts without.
+    pub fn connect(&mut self, now: Instant) -> bool {
+        if self.speech.stream.is_some() || now < self.speech.retry_at {
+            return false;
+        }
+        self.speech.retry_at = now + RETRY;
+        match connect_now(SOCKET) {
+            Ok(stream) => {
+                self.speech.stream = Some(stream);
+                self.speech.waiting.clear();
+                self.reading.forget();
+                self.reader_key = ReaderKey::default();
+                self.said_prompt = None;
+                self.said_bar = None;
+                self.said_notice = None;
+                eprintln!("consoled: the screen reader is listening");
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Reads what readerd wrote, which is nothing: at its end, it has
+    /// gone.
+    pub fn read(&mut self, now: Instant) {
+        let Some(stream) = self.speech.stream.as_mut() else { return };
+        let mut buffer = [0u8; 256];
+        match stream.read(&mut buffer) {
+            Ok(0) => {}
+            Ok(_) => return,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                return;
+            }
+            Err(_) => {}
+        }
+        self.speech.gone(now);
+    }
+
+    /// Says `text` at once, over what was being said.
+    pub fn now(&mut self, text: &str) {
+        self.speech.now(text);
     }
 
     /// Forgets what was written and not said, and what the last key
     /// moved: for another console, or a key consoled itself took.
     pub fn forget(&mut self) {
-        self.partial.clear();
-        self.pending = None;
-        self.burst = 0;
-        self.settle_at = None;
+        self.reading.forget();
     }
 
     /// Says what was written to the shown console, `term`, since the last
     /// time: each line as it ends, and the rest once the console has been
-    /// quiet for [`SETTLE`]; or, if nothing was written, what the last key
-    /// moved the cursor onto.
+    /// quiet; or, if nothing was written, what the last key moved the
+    /// cursor onto.
     pub fn written(&mut self, term: &mut Terminal, now: Instant) {
         let text = term.take_spoken();
         let named = term.take_named();
         if !self.connected() {
             return;
         }
-        // What the program named has the focus now (ADR 0325): it is said
-        // at once, over what was being said, and the review cursor starts
-        // at the terminal's cursor again. What it drew with it is its
-        // own, and not read.
-        if let Some(named) = named {
-            self.forget();
-            self.review = term.position();
-            self.now(&named);
-            return;
-        }
-        if !text.is_empty() {
-            // The review cursor starts at the cursor again.
-            self.review = term.position();
-            self.partial.push_str(&text);
-            self.settle_at = Some(now + SETTLE);
-            while let Some(end) = self.partial.find('\n') {
-                let line: String = self.partial.drain(..=end).collect();
-                self.line(&line);
-            }
-        }
-        if self.settle_at.is_none_or(|at| at > now) {
-            return;
-        }
-        self.settle_at = None;
-        let rest = std::mem::take(&mut self.partial);
-        let moved = self.pending.take();
-        if sayable(&rest).is_some() {
-            self.line(&rest);
-        } else if let Some(moved) = moved
-            && self.burst == 0
-            // A program that names what it shows says where a key moved
-            // to itself, after whatever the key has it do first.
-            && !term.names_itself()
-        {
-            self.review = term.position();
-            self.moved(term, moved);
-        }
-        if self.burst > LINES_MAX {
-            self.say(&format!("and {} more lines", self.burst - LINES_MAX));
-        }
-        self.burst = 0;
-    }
-
-    /// Says a line written to the console, unless too many were said
-    /// since it was last quiet.
-    fn line(&mut self, line: &str) {
-        let Some(line) = sayable(line) else { return };
-        self.burst += 1;
-        if self.burst <= LINES_MAX {
-            let line = line.to_string();
-            self.say(&line);
-        }
-    }
-
-    /// Says what the cursor of `term` is on: the character, word or line.
-    fn moved(&mut self, term: &Terminal, moved: Moved) {
-        let (x, y) = term.position();
-        let line: Vec<char> = term.row_text(y).chars().collect();
-        match moved {
-            Moved::Character => {
-                let c = line.get(x).copied().unwrap_or(' ');
-                self.now(&character(c));
-            }
-            Moved::Line => self.say_line(&line.iter().collect::<String>()),
-        }
-    }
-
-    /// Says a line, or "blank".
-    fn say_line(&mut self, line: &str) {
-        match sayable(line) {
-            Some(line) => self.now(line),
-            None => self.now("blank"),
-        }
+        self.reading.written(&text, named.as_deref(), term, now, &mut self.speech);
     }
 
     /// Says which console is shown, and its cursor's line.
     pub fn switched(&mut self, number: usize, term: &mut Terminal) {
         // What was written while it was hidden is not said.
         term.take_spoken();
-        self.forget();
-        self.review = term.position();
-        self.now(&format!("Console {number}"));
-        let line = term.row_text(term.position().1);
-        if let Some(line) = sayable(&line) {
-            self.say(line);
-        }
+        self.reading.start(term);
+        self.speech.now(&format!("Console {number}"));
+        Reading::cursor_line(term, &mut self.speech);
     }
 
     /// Says the whole shown screen: when readerd has just started
@@ -404,25 +302,19 @@ impl Reader {
     pub fn screen(&mut self, number: usize, term: &mut Terminal) {
         term.take_spoken();
         let named = term.take_named();
-        self.forget();
-        self.review = term.position();
-        self.now(&format!("Console {number}"));
+        self.reading.start(term);
+        self.speech.now(&format!("Console {number}"));
         // A program that names what it shows (ADR 0325) is heard by what
         // it named last, if anything since the reader last listened: the
         // installer's page, when its Screen reader box starts the reader.
         // Its drawing is not read.
         if term.names_itself() {
             if let Some(named) = named {
-                self.say(&named);
+                self.speech.say(&named);
             }
             return;
         }
-        for y in 0..term.rows() {
-            let line = term.row_text(y);
-            if let Some(line) = sayable(&line) {
-                self.say(line);
-            }
-        }
+        Reading::rows_from(term, 0, &mut self.speech);
     }
 
     /// Says the prompt of consoled's on the shown console once, as
@@ -433,7 +325,7 @@ impl Reader {
     pub fn prompt(&mut self, prompt: Option<(u64, String)>) {
         if self.said_prompt != prompt {
             if let Some((_, text)) = &prompt {
-                self.trusted(text);
+                self.speech.trusted(text);
             }
             self.said_prompt = prompt;
         }
@@ -453,7 +345,7 @@ impl Reader {
         });
         if self.said_bar != text {
             if let Some(text) = &text {
-                self.trusted(text);
+                self.speech.trusted(text);
             }
             self.said_bar = text;
         }
@@ -465,7 +357,7 @@ impl Reader {
         let text = text.map(str::to_string);
         if self.said_notice != text {
             if let Some(text) = &text {
-                self.say(text);
+                self.speech.say(text);
             }
             self.said_notice = text;
         }
@@ -479,132 +371,37 @@ impl Reader {
             return Key::Passed;
         }
         let now = Instant::now();
-        let pressed = value == PRESSED;
-        if matches!(code, KEY_CAPSLOCK | KEY_INSERT) {
-            if value == RELEASED {
-                self.held = false;
-                return Key::Taken;
-            }
-            if !pressed {
-                return Key::Taken;
-            }
-            if self.last_alone.is_some_and(|at| now.duration_since(at) < DOUBLE) {
-                self.last_alone = None;
-                self.held = false;
-                return Key::Itself;
-            }
-            self.held = true;
-            self.last_alone = Some(now);
-            return Key::Taken;
-        }
-        if !self.held {
-            if pressed {
-                self.last_alone = None;
-                match code {
-                    // Ctrl alone stops the speech; it is still Ctrl.
-                    KEY_LEFTCTRL | KEY_RIGHTCTRL => self.stop(),
-                    KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTALT | KEY_RIGHTALT => {}
-                    _ => {
-                        self.stop();
-                        // What the program writes in answer is said once
-                        // it is quiet; if it writes nothing, what the
-                        // cursor moved onto.
-                        self.pending = match code {
-                            KEY_LEFT | KEY_RIGHT | KEY_BACKSPACE | KEY_DELETE => {
-                                Some(Moved::Character)
-                            }
-                            KEY_UP | KEY_DOWN | KEY_HOME | KEY_END => Some(Moved::Line),
-                            _ => None,
-                        };
-                        self.settle_at = Some(now + SETTLE);
-                    }
+        match self.reader_key.key(code, value, now) {
+            Pressed::Taken => Key::Taken,
+            Pressed::Itself => Key::Itself,
+            Pressed::Passed => {
+                if value == PRESSED {
+                    self.reading.typed(code, now, &mut self.speech);
                 }
+                Key::Passed
             }
-            return Key::Passed;
+            Pressed::Command(code) => {
+                self.command(code, number, term);
+                Key::Taken
+            }
         }
-        if pressed || value == REPEATED {
-            self.last_alone = None;
-            self.command(code, number, term);
-        }
-        Key::Taken
     }
 
-    /// Does what the key `code`, pressed with the reader key, asks.
+    /// Does what the key `code`, pressed with the reader key, asks: the
+    /// keys that review the console are the library's, and which console
+    /// this is and the list of keys are consoled's to word.
     fn command(&mut self, code: u16, number: usize, term: &Terminal) {
-        let (cols, rows) = (term.cols(), term.rows());
-        let (x, y) = self.review;
-        let line: Vec<char> = term.row_text(y.min(rows - 1)).chars().collect();
+        if self.reading.command(code, term, &mut self.speech) {
+            return;
+        }
         match code {
-            KEY_UP | KEY_DOWN => {
-                let y = if code == KEY_UP {
-                    if y == 0 {
-                        self.now("top");
-                        return;
-                    }
-                    y - 1
-                } else {
-                    if y + 1 >= rows {
-                        self.now("bottom");
-                        return;
-                    }
-                    y + 1
-                };
-                self.review = (0, y);
-                self.say_line(&term.row_text(y));
-            }
-            KEY_LEFT | KEY_RIGHT => {
-                // The next or the last word's start on the line.
-                let starts: Vec<usize> = (0..line.len())
-                    .filter(|&i| {
-                        !line[i].is_whitespace() && (i == 0 || line[i - 1].is_whitespace())
-                    })
-                    .collect();
-                let found = if code == KEY_LEFT {
-                    starts.iter().rev().find(|&&s| s < x).copied()
-                } else {
-                    starts.iter().find(|&&s| s > x).copied()
-                };
-                match found.and_then(|s| word_at(&line, s)) {
-                    Some((start, word)) => {
-                        self.review = (start, y);
-                        self.now(&word);
-                    }
-                    None => {
-                        self.now(if code == KEY_LEFT { "start of line" } else { "end of line" });
-                    }
-                }
-            }
-            KEY_COMMA | KEY_DOT => {
-                let x = if code == KEY_COMMA { x.checked_sub(1) } else { Some(x + 1) };
-                match x.filter(|&x| x < cols) {
-                    Some(x) => {
-                        self.review = (x, y);
-                        self.now(&character(line.get(x).copied().unwrap_or(' ')));
-                    }
-                    None => {
-                        self.now(if code == KEY_COMMA { "start of line" } else { "end of line" });
-                    }
-                }
-            }
-            KEY_L => self.say_line(&line.iter().collect::<String>()),
-            KEY_A => {
-                self.stop();
-                for row in y..rows {
-                    let text = term.row_text(row);
-                    if let Some(text) = sayable(&text) {
-                        self.say(text);
-                    }
-                }
-            }
-            KEY_T => self.now(&format!("Console {number}")),
-            KEY_H => self.now(
+            KEY_T => self.speech.now(&format!("Console {number}")),
+            KEY_H => self.speech.now(
                 "Reader keys, with Caps Lock or Insert held: Up and Down, lines. Left and Right, \
                  words. Comma and Period, characters. L, the line again. A, read on from it. T, \
                  which console. Page Up and Page Down, faster and slower. Ctrl stops the speech. \
                  Caps Lock twice is Caps Lock.",
             ),
-            KEY_PAGEUP => self.send("faster", ""),
-            KEY_PAGEDOWN => self.send("slower", ""),
             _ => {}
         }
     }
@@ -612,38 +409,16 @@ impl Reader {
     /// Whether the reader key is held now.
     #[cfg(test)]
     fn holding(&self) -> bool {
-        self.held
+        self.reader_key.held()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use reading::SETTLE;
+    use reading::rules::LINES_MAX;
+
     use super::*;
-
-    #[test]
-    fn words_are_found_around_a_column() {
-        let line: Vec<char> = "ls -l /system".chars().collect();
-        assert_eq!(word_at(&line, 0), Some((0, "ls".to_string())));
-        assert_eq!(word_at(&line, 1), Some((0, "ls".to_string())));
-        assert_eq!(word_at(&line, 4), Some((3, "-l".to_string())));
-        assert_eq!(word_at(&line, 12), Some((6, "/system".to_string())));
-        assert_eq!(word_at(&line, 2), None);
-        assert_eq!(word_at(&line, 40), None);
-    }
-
-    #[test]
-    fn characters_are_named_where_speech_would_skip_them() {
-        assert_eq!(character(' '), "space");
-        assert_eq!(character('A'), "capital A");
-        assert_eq!(character('a'), "a");
-        assert_eq!(character('/'), "slash");
-    }
-
-    #[test]
-    fn nothing_is_said_of_blanks() {
-        assert_eq!(sayable("   "), None);
-        assert_eq!(sayable("  # ls "), Some("# ls"));
-    }
 
     /// A reader connected to one end of a socket pair, and the other end,
     /// where readerd would be.
@@ -652,7 +427,7 @@ mod tests {
         ours.set_nonblocking(true).unwrap();
         theirs.set_nonblocking(true).unwrap();
         let mut reader = Reader::new(Instant::now());
-        reader.stream = Some(ours);
+        reader.speech.stream = Some(ours);
         (reader, theirs)
     }
 

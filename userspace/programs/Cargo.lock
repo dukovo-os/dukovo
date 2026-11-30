@@ -907,6 +907,7 @@ dependencies = [
  "radix-abi",
  "radix-display",
  "radix-fbcon",
+ "reading",
  "serde",
  "serde_json",
  "sysapi",
@@ -4413,6 +4414,13 @@ dependencies = [
  "bytemuck",
  "font-types 0.12.7",
  "once_cell",
+]
+
+[[package]]
+name = "reading"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
 ]
 
 [[package]]

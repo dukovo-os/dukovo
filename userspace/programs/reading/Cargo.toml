@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "reading"
+description = "The screen reader's rules, which the consoles and the desktop share: the reader key, what is said of text as it is written, and the keys that review a page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The keys' codes (input(2)).
+radix-abi = { path = "../../../kernel/abi" }
+
+[lints]
+workspace = true
