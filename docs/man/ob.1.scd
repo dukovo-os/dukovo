@@ -1754,14 +1754,23 @@ _target/userspace/_).
 	*sysupdate channel beta* and *sysupdate canary enrol* _name_. It then
 	puts *role = "canary"* in the machine's file and removes its *pool*
 	and *spare*, sets up the lab network as plain *ob lab* does, with
-	a route out for canaries that takes *sudo* once, and has *dukovo-lab
-	run --canary* write the disk to the machine and wait until it has
-	reported to the update server as the canary. Everything it says goes
-	to the standard error but the last line, on the standard output,
-	which is the one to run for the update server's list: *./ob release
-	canary add* _name_ _key_. Making a canary again enrolls it with a new
-	key, so *./ob release canary remove* _name_ comes first. The serial
-	logs of the two QEMU runs are in _out/lab-canary/NAME_.
+	a route out for canaries that takes *sudo* once, puts the canary on
+	the update server's list with its key as *release canary add* does,
+	which asks for the server's password, and has
+	*dukovo-lab run --canary* write the disk to the machine and wait
+	until its sign-in shows on the serial console. It then asks the
+	update server until it has the canary's first report, about ten
+	minutes after the system starts, and stops if the canary is not
+	green. It
+	updates dukovo-lab first, as plain *ob lab* does, and stops if the
+	update fails, and it loads the CPU's KVM module with *sudo* when
+	there is no _/dev/kvm_, as after a restart on a PC that blocks the
+	module from loading by itself.
+	Everything it says goes to the standard error but one line, on the
+	standard output, that says the canary has reported. Making a canary
+	again enrolls it with a new key, which replaces the one the server
+	lists. The serial logs of the two QEMU runs are in
+	_out/lab-canary/NAME_.
 
 	For *run* and *ui*, also build the ports and pack the catalog's
 	bundles, for the service bundles' tests, and name their folders to

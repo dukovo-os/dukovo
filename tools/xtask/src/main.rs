@@ -620,11 +620,13 @@ lab/actions.toml names a test (host, boot or lab) that is not in the tree.
 40 minutes, in a terminal on the lab PC (KVM, QEMU, OVMF, gh and dukovo-lab).
 The machine's file needs a driver that boots it from the lab network (amt,
 plug or redfish) and its MAC address. It installs the release beta serves in
-QEMU from its signed install stick, enrols it with sysupdate canary enrol,
-sets role = \"canary\" in the machine's file, has the lab write the disk to
-the machine and wait for its updater to check in with beta, and prints
-./ob release canary add <name> <key> last. sudo is asked once, for the lab
-network's route out for canaries.
+QEMU from its signed install stick, enrolls it with sysupdate canary enrol,
+sets role = \"canary\" in the machine's file, puts it on the update server's
+list with its key, has the lab write the disk to the machine, and waits
+until the update server has the canary's first report. It updates
+dukovo-lab first, and loads the KVM module when /dev/kvm is missing.
+sudo is asked once for the lab network's route out for canaries, and the
+update server asks for its own password.
 
   --no-build         Test the lab image already in out/
   --image <file>     Test this image instead of building one

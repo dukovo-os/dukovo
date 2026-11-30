@@ -51,6 +51,71 @@ pub fn kvm_available() -> bool {
     std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
 }
 
+/// What makes /dev/kvm usable here, when [`kvm_available`] says it is not.
+pub fn kvm_fix() -> String {
+    kvm_fix_for(Path::new("/dev/kvm").exists(), &cpuinfo())
+}
+
+/// Loads the CPU's KVM module with sudo when there is no /dev/kvm, as
+/// after a restart on a PC whose distribution blocks the module from
+/// loading by itself (a blocked module still loads by name), and waits
+/// for udev to give the device its group. Says whether /dev/kvm opens.
+pub fn load_kvm(ctx: &Ctx) -> Result<bool> {
+    if kvm_available() {
+        return Ok(true);
+    }
+    let Some(module) = kvm_module(&cpuinfo()).filter(|_| !Path::new("/dev/kvm").exists()) else {
+        return Ok(false);
+    };
+    step(&format!("Loading {module}, the KVM module, which this PC does not load by itself"));
+    process::run(ctx, Command::new("sudo").args(["modprobe", module]))?;
+    for _ in 0..50 {
+        if kvm_available() {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
+fn cpuinfo() -> String {
+    std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default()
+}
+
+/// The module that gives the CPU /proc/cpuinfo describes its /dev/kvm, or
+/// none when it shows no virtualization, which the firmware turns off.
+fn kvm_module(cpuinfo: &str) -> Option<&'static str> {
+    let flags = cpuinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("flags")?.trim_start().strip_prefix(':'))
+        .unwrap_or_default();
+    let has = |flag: &str| flags.split_whitespace().any(|word| word == flag);
+    if has("svm") {
+        Some("kvm_amd")
+    } else if has("vmx") {
+        Some("kvm_intel")
+    } else {
+        None
+    }
+}
+
+/// What makes /dev/kvm usable, from whether it `exists` and the CPU as
+/// /proc/cpuinfo describes it.
+fn kvm_fix_for(exists: bool, cpuinfo: &str) -> String {
+    if exists {
+        return "this user may not open /dev/kvm: `sudo adduser $USER kvm`, then sign in again"
+            .into();
+    }
+    match kvm_module(cpuinfo) {
+        Some(module) => format!(
+            "the KVM module is not loaded: `sudo modprobe {module}`, which lasts until a restart"
+        ),
+        None => "the CPU shows no virtualization: turn on SVM (AMD) or VT-x (Intel) in the \
+                 firmware's settings"
+            .into(),
+    }
+}
+
 /// Where the guest's first serial port goes.
 pub enum Serial {
     /// This terminal, multiplexed with the QEMU monitor (Ctrl-A C).
@@ -402,6 +467,18 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_dev_kvm_names_the_module_of_the_cpu_and_one_present_names_the_group() {
+        let amd = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu vme svm sse2\n";
+        let intel = "processor\t: 0\nflags\t\t: fpu vmx sse2\n";
+        let neither = "processor\t: 0\nflags\t\t: fpu svm_lock sse2\n";
+        assert!(super::kvm_fix_for(false, amd).contains("`sudo modprobe kvm_amd`"));
+        assert!(super::kvm_fix_for(false, intel).contains("`sudo modprobe kvm_intel`"));
+        assert!(super::kvm_fix_for(false, neither).contains("firmware"));
+        assert!(super::kvm_fix_for(false, "").contains("firmware"));
+        assert!(super::kvm_fix_for(true, amd).contains("`sudo adduser $USER kvm`"));
+    }
+
     #[test]
     fn run_nic_forwards_the_ssh_port() {
         assert!(RUN_NIC[1].contains(&format!(":{RUN_SSH_PORT}-:22")));

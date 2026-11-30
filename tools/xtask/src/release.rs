@@ -32,7 +32,7 @@ use crate::config::Profile;
 use crate::deploy::{self, Server};
 use crate::identity::hex;
 use crate::process::{self, step};
-use crate::{Context, Ctx, Result, VERSION, bail, image, kernel, userspace};
+use crate::{Context, Ctx, Error, Result, VERSION, bail, image, kernel, userspace};
 
 /// Where this machine's release keys are kept.
 pub const KEYS_DIR: &str = ".cache/release-keys";
@@ -363,7 +363,7 @@ fn canary_words_are_valid(words: &[&str]) -> bool {
 
 /// `ob release canary ...`: on the update server, as root (through sudo,
 /// or through elevate on a Dukovo server), a canary enrolled with the key
-/// `sysupdate canary enrol` printed, taken off the list, or its colour set
+/// `sysupdate canary enrol` printed, taken off the list, or its color set
 /// by hand, which wins over its reports until `auto` (ADR 0533). The jobs
 /// that hold the waves see the change at once, or within five minutes on a
 /// Dukovo server.
@@ -374,22 +374,83 @@ fn canary(ctx: &Ctx, words: &[&str]) -> Result<()> {
              | <name> green <reason> | <name> auto"
         );
     }
+    // A terminal, for sudo or elevate to ask for the password.
+    process::run(ctx, &mut Server::from_environment().ssh_terminal(&canary_script(words)))
+}
+
+/// The shell line that runs the server's canaries script with `words`, as
+/// root: through sudo on an Ubuntu server, through elevate on a Dukovo one.
+fn canary_script(words: &[&str]) -> String {
     let words: Vec<String> = words.iter().map(|word| deploy::quote(word)).collect();
     let [ubuntu, dukovo] = CANARY_SCRIPTS;
     let words = words.join(" ");
-    let script = format!(
-        "if [ -x {ubuntu} ]; then sudo {ubuntu} {words}; else elevate sh {dukovo} {words}; fi"
-    );
+    format!("if [ -x {ubuntu} ]; then sudo {ubuntu} {words}; else elevate sh {dukovo} {words}; fi")
+}
+
+/// Puts canary `name` on the update server's list with `key`, for `ob lab
+/// canary`, which installs and enrolls it: before its first report, which
+/// the server refuses from a key that is not on the list. A canary that is
+/// listed already was installed before, with another key, so its entry is
+/// replaced, in one terminal for one password. Says whether it replaced one.
+pub(crate) fn list_canary(ctx: &Ctx, name: &str, key: &str) -> Result<bool> {
+    let shown = shown_canaries(ctx, true)?;
+    let listed = listed_names(&shown)?.iter().any(|listed| listed == name);
+    let script = list_script(name, key, listed);
     // A terminal, for sudo or elevate to ask for the password.
-    process::run(ctx, &mut Server::from_environment().ssh_terminal(&script))
+    process::run(ctx, &mut Server::from_environment().ssh_terminal(&script))?;
+    Ok(listed)
+}
+
+/// The shell line that puts `name` on the list with `key`, taking off the
+/// entry it has first when it is `listed`.
+fn list_script(name: &str, key: &str, listed: bool) -> String {
+    let add = canary_script(&["add", name, key]);
+    if listed { format!("{} && {add}", canary_script(&["remove", name])) } else { add }
+}
+
+/// Canary `name`'s standing on the update server, as `canaries show
+/// --json` gives each canary's (its color, reasons, and when it was
+/// added and last reported), or none when it is not listed.
+pub(crate) fn canary_standing(ctx: &Ctx, name: &str) -> Result<Option<serde_json::Value>> {
+    let shown = shown_canaries(ctx, true)?;
+    Ok(listed(&shown)?.iter().find(|canary| canary["name"] == name).cloned())
+}
+
+/// The canaries in what `canaries show --json` printed.
+fn listed(shown: &[u8]) -> Result<Vec<serde_json::Value>> {
+    let shown: serde_json::Value = serde_json::from_slice(shown)
+        .map_err(|err| Error::new(format!("the update server's list of canaries: {err}")))?;
+    shown["canaries"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| Error::new("the update server's list of canaries has no `canaries` array"))
+}
+
+/// The names of the canaries in what `canaries show --json` printed.
+fn listed_names(shown: &[u8]) -> Result<Vec<String>> {
+    listed(shown)?
+        .iter()
+        .map(|canary| {
+            canary["name"]
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| Error::new("a canary on the update server's list has no name"))
+        })
+        .collect()
 }
 
 /// `ob release canaries [--json]`: what the canaries make of the waves,
 /// read on the update server with no terminal and no password: each
-/// canary's colour and why, when it last reported and what it runs. On an
+/// canary's color and why, when it last reported and what it runs. On an
 /// Ubuntu server it runs through a sudo rule that setup.sh writes for
 /// this one command (ADR 0533).
 fn canaries(ctx: &Ctx, json: bool) -> Result<()> {
+    print!("{}", String::from_utf8_lossy(&shown_canaries(ctx, json)?));
+    Ok(())
+}
+
+/// What the server's `canaries show` prints, with `--json` when `json`.
+fn shown_canaries(ctx: &Ctx, json: bool) -> Result<Vec<u8>> {
     let [ubuntu, dukovo] = CANARY_SCRIPTS;
     let flag = if json { " --json" } else { "" };
     let script = format!(
@@ -399,8 +460,7 @@ fn canaries(ctx: &Ctx, json: bool) -> Result<()> {
         process::output(ctx, &mut Server::from_environment().ssh(&script)).map_err(|err| {
             err.hint("a server set up before the canaries needs ./ob release server setup again")
         })?;
-    print!("{}", String::from_utf8_lossy(&output.stdout));
-    Ok(())
+    Ok(output.stdout)
 }
 
 /// The production first root, which every repository deployed must start
@@ -931,5 +991,33 @@ mod tests {
         assert!(!valid(&["add", "ref-box"]));
         assert!(!valid(&["remove"]));
         assert!(!valid(&["ref-box", "blue", "why"]));
+    }
+
+    #[test]
+    fn a_canary_not_listed_yet_is_added_and_one_listed_has_its_entry_replaced() {
+        let ubuntu = "/usr/local/lib/dukovo-system/canaries.sh";
+        let dukovo = "/var/lib/dukovo-update-server/canaries";
+        let add = format!(
+            "if [ -x {ubuntu} ]; then sudo {ubuntu} 'add' 'ref-box' 'ab12'; \
+             else elevate sh {dukovo} 'add' 'ref-box' 'ab12'; fi"
+        );
+        let remove = format!(
+            "if [ -x {ubuntu} ]; then sudo {ubuntu} 'remove' 'ref-box'; \
+             else elevate sh {dukovo} 'remove' 'ref-box'; fi"
+        );
+        assert_eq!(list_script("ref-box", "ab12", false), add);
+        assert_eq!(list_script("ref-box", "ab12", true), format!("{remove} && {add}"));
+    }
+
+    #[test]
+    fn the_names_listed_are_read_from_what_canaries_show_prints() {
+        let shown = br#"{"canaries":[{"name":"ref-box","green":true,"reasons":[],"added":1},
+            {"name":"optiplex-4","green":false,"reasons":["no report since it was added"],
+            "added":2}],"red":["optiplex-4"]}"#;
+        assert_eq!(listed_names(shown).unwrap(), ["ref-box", "optiplex-4"]);
+        assert_eq!(listed_names(br#"{"canaries":[],"red":[]}"#).unwrap(), Vec::<String>::new());
+        assert!(listed_names(b"system-release: no canary is listed").is_err());
+        assert!(listed_names(br#"{"red":[]}"#).is_err());
+        assert!(listed_names(br#"{"canaries":[{"green":true}]}"#).is_err());
     }
 }
