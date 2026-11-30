@@ -28,6 +28,16 @@
 //! carries this PC's default route, which would be the home network. It
 //! serves no DNS, offers no gateway, and gives addresses only to the
 //! machines in the machine files, by their MAC addresses.
+//!
+//! A canary (`role = "canary"`, ADR 0784) takes its updates from
+//! updates.dukovo.org as any computer online does, so it alone gets a way
+//! out: dnsmasq names this PC its router and Quad9 its DNS server, and
+//! the service `dukovo-lab-canaries` loads an nftables table
+//! ([`canaries_nft`]) that forwards and masquerades its DNS, time and
+//! HTTPS to the internet, and drops everything else that would be
+//! forwarded into or out of the lab card. With no canary left, `ob lab`
+//! takes all of it away again. `sudo nft list table inet
+//! dukovo_lab_canaries` shows what is loaded.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -114,6 +124,31 @@ const SERVICE_FILE: &str = "/etc/systemd/system/dukovo-lab-dnsmasq.service";
 /// dnsmasq, as Debian's, Ubuntu's and Mint's dnsmasq-base install it:
 /// NetworkManager needs it, so it is there already as a rule.
 const DNSMASQ: &str = "/usr/sbin/dnsmasq";
+
+/// The canaries' way out: the nftables table, the script that loads it
+/// and takes it away, and the service that runs the script at each boot.
+const CANARIES_TABLE: &str = "dukovo_lab_canaries";
+const CANARIES_NFT: &str = "/etc/dukovo-lab/canaries.nft";
+const CANARIES_SCRIPT: &str = "/etc/dukovo-lab/canaries.sh";
+const CANARIES_SERVICE: &str = "dukovo-lab-canaries.service";
+const CANARIES_SERVICE_FILE: &str = "/etc/systemd/system/dukovo-lab-canaries.service";
+
+/// nft, as Debian's, Ubuntu's and Mint's nftables install it.
+const NFT: &str = "/usr/sbin/nft";
+
+/// The DNS servers dnsmasq names to the canaries: Quad9's, which keep no
+/// addresses of those who ask.
+const CANARY_DNS: [&str; 2] = ["9.9.9.9", "149.112.112.112"];
+
+/// What a canary reaches: DNS on UDP and TCP, time (NTP, and NTS's key
+/// exchange) and HTTPS.
+const CANARY_UDP_PORTS: &str = "53, 123";
+const CANARY_TCP_PORTS: &str = "53, 443, 4460";
+
+/// The addresses a canary never reaches, though they are not the lab
+/// network's: the private and shared ranges, the home network among them.
+const NOT_THE_INTERNET: &str =
+    "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16";
 
 /// Builds the writer as a static program, which runs on any x86-64 Linux,
 /// and returns it.
@@ -210,20 +245,23 @@ pub fn net_grub(ctx: &Ctx) -> Result<PathBuf> {
 /// A real machine, from dukovo-lab's machine files, as the lab network
 /// knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Host {
+pub(crate) struct Host {
     name: String,
     mac: String,
     address: String,
     lab_address: String,
     tftp: PathBuf,
     writer: PathBuf,
+    /// Whether its machine file says `role = "canary"`.
+    canary: bool,
 }
 
 /// The real machines in `dukovo-lab machines --json`'s answer: those whose
 /// driver is `amt`, `plug` or `redfish`, each with its settings under its
-/// driver's name. All three boot from the lab network, so dnsmasq gives
-/// each its address.
-fn real_machines(json: &str) -> Result<Vec<Host>> {
+/// driver's name, and its role, which is there for a canary alone. All
+/// three drivers boot from the lab network, so dnsmasq gives each machine
+/// its address.
+pub(crate) fn real_machines(json: &str) -> Result<Vec<Host>> {
     let value: Value = serde_json::from_str(json)
         .map_err(|err| Error::new(format!("dukovo-lab's list of machines is not JSON: {err}")))?;
     let mut hosts = Vec::new();
@@ -246,11 +284,7 @@ fn real_machines(json: &str) -> Result<Vec<Host>> {
                 .ok_or_else(|| Error::new(format!("the machine {name} has no {driver}.{key}")))
         };
         let mac = text("mac")?.to_ascii_lowercase();
-        let valid = mac.split(':').count() == 6
-            && mac
-                .split(':')
-                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !valid || mac == "00:00:00:00:00:00" {
+        if !is_mac(&mac) {
             bail!(
                 "the machine {name}'s {driver}.mac is {mac}: put in its network card's MAC address"
             );
@@ -261,11 +295,21 @@ fn real_machines(json: &str) -> Result<Vec<Host>> {
             lab_address: text("lab_address")?,
             tftp: PathBuf::from(text("tftp")?),
             writer: PathBuf::from(text("writer")?),
+            canary: machine.get("role").and_then(Value::as_str) == Some("canary"),
             name,
         });
     }
     hosts.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(hosts)
+}
+
+/// Whether `mac` is a network card's address as the machine files write
+/// it: six pairs of hexadecimal digits, not the placeholder's zeros.
+fn is_mac(mac: &str) -> bool {
+    let pairs: Vec<&str> = mac.split(':').collect();
+    pairs.len() == 6
+        && pairs.iter().all(|pair| pair.len() == 2 && pair.bytes().all(|b| b.is_ascii_hexdigit()))
+        && pairs.iter().any(|pair| *pair != "00")
 }
 
 /// A network card of this PC's with an IPv4 address on it.
@@ -367,12 +411,22 @@ fn dnsmasq_conf(card: &str, lab_address: &str, tftp: &Path, hosts: &[Host]) -> S
          dhcp-range={network},static,255.255.255.0,1h\n"
     );
     for host in hosts {
-        conf.push_str(&format!("dhcp-host={},{},{}\n", host.mac, host.address, host.name));
+        let tag = if host.canary { "set:canary," } else { "" };
+        conf.push_str(&format!("dhcp-host={},{tag}{},{}\n", host.mac, host.address, host.name));
+    }
+    conf.push_str("dhcp-option=3\ndhcp-option=6\n");
+    if hosts.iter().any(|host| host.canary) {
+        // After the lines that send none: dnsmasq takes the tagged option.
+        conf.push_str(&format!(
+            "# A canary takes its updates from the internet: this PC is its router,\n\
+             # which lets its DNS, time and HTTPS out (canaries.nft).\n\
+             dhcp-option=tag:canary,option:router,{lab_address}\n\
+             dhcp-option=tag:canary,option:dns-server,{}\n",
+            CANARY_DNS.join(",")
+        ));
     }
     conf.push_str(&format!(
-        "dhcp-option=3\n\
-         dhcp-option=6\n\
-         # x86-64 UEFI firmware boots the network GRUB.\n\
+        "# x86-64 UEFI firmware boots the network GRUB.\n\
          dhcp-match=set:efi-x86_64,option:client-arch,7\n\
          dhcp-match=set:efi-x86_64,option:client-arch,9\n\
          dhcp-boot=tag:efi-x86_64,{GRUB_FILE}\n\
@@ -397,6 +451,111 @@ fn service_file() -> String {
          --pid-file=/run/dukovo-lab-dnsmasq.pid\n\
          Restart=on-failure\n\
          RestartSec=5s\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+/// The nftables table that lets the canaries at `canaries` on the lab
+/// card `card` out to the internet, for DNS, time and HTTPS, masqueraded
+/// as this PC, and drops everything else this PC would forward into or
+/// out of the lab card. Loading it replaces the one loaded before.
+fn canaries_nft(card: &str, canaries: &[&str]) -> String {
+    format!(
+        "# The Dukovo Lab's canaries (ADR 0784), written by `ob lab` from\n\
+         # dukovo-lab's machine files; a change by hand is lost the next time.\n\
+         table inet {CANARIES_TABLE}\n\
+         delete table inet {CANARIES_TABLE}\n\
+         table inet {CANARIES_TABLE} {{\n\
+         \tset canaries {{\n\
+         \t\ttype ipv4_addr\n\
+         \t\telements = {{ {} }}\n\
+         \t}}\n\
+         \tset not_the_internet {{\n\
+         \t\ttype ipv4_addr\n\
+         \t\tflags interval\n\
+         \t\telements = {{ {NOT_THE_INTERNET} }}\n\
+         \t}}\n\
+         \tchain forward {{\n\
+         \t\ttype filter hook forward priority filter; policy accept;\n\
+         \t\tiifname \"{card}\" ip saddr @canaries ip daddr != @not_the_internet udp dport {{ {CANARY_UDP_PORTS} }} accept\n\
+         \t\tiifname \"{card}\" ip saddr @canaries ip daddr != @not_the_internet tcp dport {{ {CANARY_TCP_PORTS} }} accept\n\
+         \t\toifname \"{card}\" ip daddr @canaries ct state established,related accept\n\
+         \t\tiifname \"{card}\" drop\n\
+         \t\toifname \"{card}\" drop\n\
+         \t}}\n\
+         \tchain postrouting {{\n\
+         \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
+         \t\tip saddr @canaries oifname != \"{card}\" masquerade\n\
+         \t}}\n\
+         }}\n",
+        canaries.join(", ")
+    )
+}
+
+/// The script that lets the canaries out (`start`) and takes that away
+/// (`stop`). Forwarding is on for this PC as a whole, as Docker turns it
+/// on too: [`canaries_nft`] drops every forward into or out of the lab
+/// card but the canaries'. A packet passes only if every firewall's
+/// forward hook accepts it, so where a firewall's forward policy drops, as
+/// Docker's does, it gets a rule that accepts the lab card's packets,
+/// which canaries.nft has filtered.
+fn canaries_script(card: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         # The Dukovo Lab's canaries (ADR 0784), written by `ob lab`; a change by\n\
+         # hand is lost the next time. {CANARIES_SERVICE} runs it.\n\
+         set -eu\n\
+         lab='{card}'\n\
+         case \"${{1:-start}}\" in\n\
+         start)\n    \
+             sysctl -q -w net.ipv4.ip_forward=1\n    \
+             nft -f {CANARIES_NFT}\n    \
+             if command -v iptables >/dev/null 2>&1; then\n        \
+                 if iptables -S DOCKER-USER >/dev/null 2>&1; then\n            \
+                     chain=DOCKER-USER\n        \
+                 elif iptables -S FORWARD | grep -qx -- '-P FORWARD DROP'; then\n            \
+                     chain=FORWARD\n        \
+                 else\n            \
+                     chain=\n        \
+                 fi\n        \
+                 for way in -i -o; do\n            \
+                     if [ -n \"$chain\" ] && ! iptables -C \"$chain\" \"$way\" \"$lab\" -j ACCEPT 2>/dev/null; then\n                \
+                         iptables -I \"$chain\" 1 \"$way\" \"$lab\" -j ACCEPT\n            \
+                     fi\n        \
+                 done\n    \
+             fi\n    \
+             ;;\n\
+         stop)\n    \
+             if command -v iptables >/dev/null 2>&1; then\n        \
+                 for chain in DOCKER-USER FORWARD; do\n            \
+                     for way in -i -o; do\n                \
+                         while iptables -D \"$chain\" \"$way\" \"$lab\" -j ACCEPT 2>/dev/null; do :; done\n            \
+                     done\n        \
+                 done\n    \
+             fi\n    \
+             nft delete table inet {CANARIES_TABLE} 2>/dev/null || true\n    \
+             ;;\n\
+         esac\n"
+    )
+}
+
+/// The service that runs [`canaries_script`] at each boot, after Docker's
+/// firewall is there, and takes it away when it is stopped.
+fn canaries_service() -> String {
+    format!(
+        "# The Dukovo Lab's canaries (ADR 0784), written by `ob lab`.\n\
+         [Unit]\n\
+         Description=A way out of the Dukovo Lab's network for its canaries\n\
+         After=network-online.target docker.service\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         RemainAfterExit=yes\n\
+         ExecStart=/bin/sh {CANARIES_SCRIPT} start\n\
+         ExecStop=/bin/sh {CANARIES_SCRIPT} stop\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n"
@@ -451,6 +610,17 @@ pub fn set_up(ctx: &Ctx, tool: &Path, config: &Path) -> Result<()> {
         &first.lab_address,
     )?;
 
+    let canaries: Vec<&str> =
+        hosts.iter().filter(|host| host.canary).map(|host| host.address.as_str()).collect();
+    if !canaries.is_empty() && !Path::new(NFT).is_file() {
+        return Err(Error::new(format!("the lab's canaries need nftables, at {NFT}"))
+            .hint("`sudo apt install nftables`, then ./ob lab again"));
+    }
+    // The card's name goes into a script root runs.
+    if !card.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+        bail!("the lab card's name {card:?} is not one ob writes into a script");
+    }
+
     let kit = writer_kit(ctx)?;
     let grub = net_grub(ctx)?;
     let staged = ctx.out.join("lab-net");
@@ -467,6 +637,18 @@ pub fn set_up(ctx: &Ctx, tool: &Path, config: &Path) -> Result<()> {
     ];
     for name in [KIT_FILE, "vmlinuz", WRITER_INITRD] {
         files.push(Install { from: kit.join(name), to: first.writer.join(name) });
+    }
+    let canary_files = [
+        (canaries_nft(&card, &canaries), CANARIES_NFT),
+        (canaries_script(&card), CANARIES_SCRIPT),
+        (canaries_service(), CANARIES_SERVICE_FILE),
+    ];
+    if !canaries.is_empty() {
+        for (text, to) in &canary_files {
+            let from = staged.join(Path::new(to).file_name().unwrap_or_default());
+            std::fs::write(&from, text).context(|| format!("writing {}", from.display()))?;
+            files.push(Install { from, to: to.into() });
+        }
     }
     let changed: Vec<&Install> = files.iter().filter(|file| !same(&file.from, &file.to)).collect();
     let scripts = first.tftp.join(BOOT_SCRIPTS);
@@ -507,12 +689,68 @@ pub fn set_up(ctx: &Ctx, tool: &Path, config: &Path) -> Result<()> {
             process::run(ctx, Command::new("sudo").args(["systemctl", "start", SERVICE]))?;
         }
     }
+    let canaries_changed = changed
+        .iter()
+        .any(|file| canary_files.iter().any(|(_, to)| file.to.as_path() == Path::new(to)));
+    if canaries.is_empty() {
+        take_canaries_out(ctx)?;
+    } else if canaries_changed {
+        step("Letting the lab's canaries out through this PC, which takes sudo");
+        for args in [
+            &["systemctl", "daemon-reload"][..],
+            &["systemctl", "enable", CANARIES_SERVICE],
+            &["systemctl", "restart", CANARIES_SERVICE],
+        ] {
+            process::run(ctx, Command::new("sudo").args(args))?;
+        }
+    } else {
+        let mut active = Command::new("systemctl");
+        active.args(["is-active", "--quiet", CANARIES_SERVICE]);
+        if !process::status(ctx, &mut active)?.success() {
+            step("Letting the lab's canaries out through this PC, which takes sudo");
+            process::run(ctx, Command::new("sudo").args(["systemctl", "start", CANARIES_SERVICE]))?;
+        }
+    }
     eprintln!(
         "    note: dnsmasq answers on {card} alone, for {}; `dukovo-lab machines check` checks \
          the rest",
         names.join(", ")
     );
+    let canary_names: Vec<&str> =
+        hosts.iter().filter(|host| host.canary).map(|host| host.name.as_str()).collect();
+    if !canary_names.is_empty() {
+        eprintln!(
+            "    note: {} reach DNS, time and HTTPS on the internet through this PC, and \
+             nothing else leaves the lab network",
+            canary_names.join(", ")
+        );
+    }
     Ok(())
+}
+
+/// Takes the canaries' way out away, once no machine file names a
+/// canary: the service's stop takes the table and the firewall's rules
+/// away, and its files go.
+fn take_canaries_out(ctx: &Ctx) -> Result<()> {
+    if !Path::new(CANARIES_SERVICE_FILE).exists() {
+        return Ok(());
+    }
+    step("Closing the lab network's way out, as no canary is left, which takes sudo");
+    process::run(
+        ctx,
+        Command::new("sudo").args(["systemctl", "disable", "--now", CANARIES_SERVICE]),
+    )?;
+    process::run(
+        ctx,
+        Command::new("sudo").args([
+            "rm",
+            "-f",
+            CANARIES_SERVICE_FILE,
+            CANARIES_SCRIPT,
+            CANARIES_NFT,
+        ]),
+    )?;
+    process::run(ctx, Command::new("sudo").args(["systemctl", "daemon-reload"]))
 }
 
 /// Whether `to` holds what `from` does.
@@ -547,6 +785,7 @@ mod tests {
             lab_address: "10.77.0.1".into(),
             tftp: DEFAULT_TFTP.into(),
             writer: "/srv/dukovo-lab/writer".into(),
+            canary: false,
         }
     }
 
@@ -639,6 +878,81 @@ mod tests {
             assert!(conf.contains(line), "no {line:?} in:\n{conf}");
         }
         assert!(service_file().contains(&format!("--conf-file={DNSMASQ_CONF}")));
+    }
+
+    #[test]
+    fn a_canary_alone_is_told_this_pc_is_its_router_and_given_a_dns_server() {
+        let json = r#"{"machines": [
+            {"name": "optiplex-4", "driver": "plug", "role": "canary", "plug": {
+                "shelly": "192.168.1.6", "mac": "18:66:DA:1F:E0:6F", "machine_address": "10.77.0.6",
+                "lab_address": "10.77.0.1", "tftp": "/srv/dukovo-lab/tftp",
+                "writer": "/srv/dukovo-lab/writer"}},
+            {"name": "optiplex-2", "driver": "plug", "plug": {
+                "shelly": "192.168.1.4", "mac": "18:66:da:00:00:02", "machine_address": "10.77.0.4",
+                "lab_address": "10.77.0.1", "tftp": "/srv/dukovo-lab/tftp",
+                "writer": "/srv/dukovo-lab/writer"}}]}"#;
+        let hosts = real_machines(json).unwrap();
+        assert_eq!(hosts.iter().map(|host| host.canary).collect::<Vec<_>>(), [false, true]);
+        let conf = dnsmasq_conf("enp3s0", "10.77.0.1", Path::new(DEFAULT_TFTP), &hosts);
+        assert!(conf.contains("dhcp-host=18:66:da:00:00:02,10.77.0.4,optiplex-2\n"), "{conf}");
+        assert!(conf.contains("dhcp-host=18:66:da:1f:e0:6f,set:canary,10.77.0.6,optiplex-4\n"));
+        // The tagged options come after the ones that send none.
+        let none = conf.find("dhcp-option=3\n").unwrap();
+        let router = conf.find("dhcp-option=tag:canary,option:router,10.77.0.1\n").unwrap();
+        assert!(none < router, "{conf}");
+        assert!(
+            conf.contains("dhcp-option=tag:canary,option:dns-server,9.9.9.9,149.112.112.112\n")
+        );
+        let tests_only = dnsmasq_conf("enp3s0", "10.77.0.1", Path::new(DEFAULT_TFTP), &hosts[..1]);
+        assert!(!tests_only.contains("tag:canary"), "{tests_only}");
+    }
+
+    #[test]
+    fn the_canaries_table_lets_them_alone_out_and_drops_the_rest_of_the_lab_cards_forwards() {
+        let table = canaries_nft("enp3s0", &["10.77.0.6", "10.77.0.8"]);
+        // Loading it again replaces it.
+        assert!(table.starts_with(
+            "# The Dukovo Lab's canaries (ADR 0784), written by `ob lab` from\n\
+             # dukovo-lab's machine files; a change by hand is lost the next time.\n\
+             table inet dukovo_lab_canaries\n\
+             delete table inet dukovo_lab_canaries\n\
+             table inet dukovo_lab_canaries {\n"
+        ));
+        for line in [
+            "\t\telements = { 10.77.0.6, 10.77.0.8 }\n",
+            "\t\tiifname \"enp3s0\" ip saddr @canaries ip daddr != @not_the_internet udp dport { 53, 123 } accept\n",
+            "\t\tiifname \"enp3s0\" ip saddr @canaries ip daddr != @not_the_internet tcp dport { 53, 443, 4460 } accept\n",
+            "\t\toifname \"enp3s0\" ip daddr @canaries ct state established,related accept\n",
+            "\t\tip saddr @canaries oifname != \"enp3s0\" masquerade\n",
+        ] {
+            assert!(table.contains(line), "no {line:?} in:\n{table}");
+        }
+        // The drops come after every accept.
+        let last_accept = table.rfind(" accept\n").unwrap();
+        assert!(table.find("\t\tiifname \"enp3s0\" drop\n").unwrap() > last_accept);
+        assert!(table.find("\t\toifname \"enp3s0\" drop\n").unwrap() > last_accept);
+        assert!(table.contains("192.168.0.0/16"), "the home network is not the internet");
+    }
+
+    #[test]
+    fn the_canaries_service_starts_after_dockers_firewall_and_stops_by_the_script() {
+        let script = canaries_script("enp3s0");
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("lab='enp3s0'\n"));
+        assert!(script.contains("nft -f /etc/dukovo-lab/canaries.nft\n"));
+        assert!(script.contains("iptables -S DOCKER-USER"));
+        assert!(script.contains("nft delete table inet dukovo_lab_canaries"));
+        // Stopping takes the firewall's accepts away before the table.
+        let stop = script.find("stop)").unwrap();
+        assert!(
+            script[stop..].find("iptables -D").unwrap()
+                < script[stop..].find("nft delete").unwrap()
+        );
+        let service = canaries_service();
+        assert!(service.contains("After=network-online.target docker.service\n"));
+        assert!(service.contains("ExecStart=/bin/sh /etc/dukovo-lab/canaries.sh start\n"));
+        assert!(service.contains("ExecStop=/bin/sh /etc/dukovo-lab/canaries.sh stop\n"));
+        assert!(service.contains("RemainAfterExit=yes\n"));
     }
 
     #[test]

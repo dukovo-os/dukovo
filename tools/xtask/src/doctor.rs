@@ -506,16 +506,17 @@ fn requirements() -> Vec<Requirement> {
         },
         Requirement {
             name: "LLD",
-            purpose: "links the C library and the ports",
-            found: |_| ports::find_llvm("ld.lld").map(|path| path.display().to_string()),
+            purpose: "links the C library and the ports (Clang's own version, as CI's builds are linked)",
+            found: |_| ports::find_clangs_tool("ld.lld").map(|path| path.display().to_string()),
             packages: Packages { apt: Some("lld-20"), dnf: Some("lld"), pacman: Some("lld") },
             fallback: None,
         },
         Requirement {
             name: "LLVM tools",
-            purpose: "llvm-ar, which archives the kernel's AML interpreter, llvm-nm and the other tools the ports' toolchain wraps",
+            purpose: "llvm-ar, which archives the kernel's AML interpreter, llvm-nm and the other tools the ports' toolchain wraps (Clang's own version)",
             found: |_| {
-                let mut found = ports::TOOLS.iter().map(|(_, program)| ports::find_llvm(program));
+                let mut found =
+                    ports::TOOLS.iter().map(|(_, program)| ports::find_clangs_tool(program));
                 let first = found.next()??;
                 found.all(|path| path.is_some()).then(|| first.display().to_string())
             },

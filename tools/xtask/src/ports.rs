@@ -972,6 +972,9 @@ pub struct Toolchain {
     resource: PathBuf,
     builtins: PathBuf,
     tools: BTreeMap<&'static str, PathBuf>,
+    /// The line of each LLVM tool's `--version` that names its version,
+    /// by the tool's name in [`TOOLS`].
+    tool_versions: BTreeMap<&'static str, String>,
 }
 
 /// The LLVM tools the toolchain wraps, by the name the wrapper gets.
@@ -985,27 +988,93 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("ld", "ld.lld"),
 ];
 
-/// The first of `name-N` for N from the newest down to [`CLANG_MIN`], or
-/// `name`, that is on `PATH`.
-pub fn find_llvm(name: &str) -> Option<PathBuf> {
+/// The first of `clang-N` for N from the newest down to [`CLANG_MIN`], or
+/// `clang`, that is on `PATH`.
+fn find_newest_clang() -> Option<PathBuf> {
     (CLANG_MIN..CLANG_MIN + 10)
         .rev()
-        .find_map(|major| process::find_program(format!("{name}-{major}")))
-        .or_else(|| process::find_program(name))
+        .find_map(|major| process::find_program(format!("clang-{major}")))
+        .or_else(|| process::find_program("clang"))
 }
 
-/// Clang's major version from the first line of `clang --version`.
-fn clang_major(line: &str) -> Option<u32> {
-    let after = line.split("clang version ").nth(1)?;
-    after.split('.').next()?.parse().ok()
+/// The major version in a line of a tool's `--version`: the first word
+/// that starts with a digit and holds a dot, as 20 in `Ubuntu clang
+/// version 20.1.2 (0ubuntu1)`, `Ubuntu LLD 20.1.2 (compatible with GNU
+/// linkers)` and `LLVM version 20.1.2`.
+fn major_in(line: &str) -> Option<u32> {
+    let word = line
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.'))?;
+    word.split('.').next()?.parse().ok()
+}
+
+/// The first line of `program --version` that names a version, with that
+/// version's major number. LLVM's tools print a line of their own before
+/// it in some builds (`LLVM (http://llvm.org/):`).
+fn tool_version(program: &Path) -> Option<(String, u32)> {
+    let out = Command::new(program).arg("--version").output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| Some((line.trim().to_string(), major_in(line)?)))
 }
 
 /// Clang, [`CLANG_MIN`] or later, and the first line of its `--version`.
 pub fn find_clang() -> Option<(PathBuf, String)> {
-    let clang = find_llvm("clang")?;
+    let clang = find_newest_clang()?;
     let out = Command::new(&clang).arg("--version").output().ok()?;
     let version = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
-    (clang_major(&version)? >= CLANG_MIN).then_some((clang, version))
+    let clangs = version.contains("clang version");
+    (clangs && major_in(&version)? >= CLANG_MIN).then_some((clang, version))
+}
+
+/// The LLVM tool `name` of LLVM `major`, Clang's, and its version line:
+/// `name-MAJOR` on `PATH`, or else `name` when it is that version. A tool
+/// of another LLVM gives other files than CI's from the same sources (LLD
+/// 18 writes an 8-byte build ID where LLD 20 writes 20 bytes), so it is
+/// never taken.
+///
+/// # Errors
+///
+/// Says which tool is missing, or which version `name` is and where.
+pub fn find_llvm_tool(name: &str, major: u32) -> std::result::Result<(PathBuf, String), String> {
+    llvm_tool_among(name, major, |program| process::find_program(program))
+}
+
+/// [`find_llvm_tool`], with `find` for the search of `PATH`.
+fn llvm_tool_among(
+    name: &str,
+    major: u32,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) -> std::result::Result<(PathBuf, String), String> {
+    let candidates = [find(&format!("{name}-{major}")), find(name)];
+    let mut other = None;
+    for path in candidates.into_iter().flatten() {
+        match tool_version(&path) {
+            Some((line, found)) if found == major => return Ok((path, line)),
+            Some((_, found)) => other = other.or(Some((path, found))),
+            None => {}
+        }
+    }
+    Err(match other {
+        Some((path, found)) => {
+            format!("{name} is LLVM {found}'s ({}), not Clang's LLVM {major}", path.display())
+        }
+        None => format!("there is no {name}-{major} or {name} of LLVM {major} on PATH"),
+    })
+}
+
+/// The LLVM tool `name` of the newest Clang's own LLVM, for the builds
+/// that need a tool and not the whole toolchain (the kernel's AML
+/// interpreter's archive).
+pub fn find_clangs_tool(name: &str) -> Option<PathBuf> {
+    let (_, version) = find_clang()?;
+    find_llvm_tool(name, major_in(&version)?).ok().map(|(path, _)| path)
+}
+
+/// The apt line that installs LLD and the LLVM tools of LLVM `major`,
+/// the packages CI installs.
+pub fn llvm_packages(major: u32) -> String {
+    format!("sudo apt install lld-{major} llvm-{major}")
 }
 
 /// `clang`'s resource directory, and compiler-rt's x86-64 builtins in it.
@@ -1025,7 +1094,12 @@ pub fn find_builtins(clang: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((resource, builtins))
 }
 
-/// Finds Clang, LLD and the LLVM tools, and compiler-rt's builtins.
+/// Finds Clang, LLD and the LLVM tools of Clang's own LLVM, and
+/// compiler-rt's builtins.
+///
+/// # Errors
+///
+/// If one is missing, or LLD or a tool is another LLVM's than Clang's.
 pub fn find_toolchain(ctx: &Ctx) -> Result<Toolchain> {
     let missing = || {
         Error::new(format!(
@@ -1035,12 +1109,26 @@ pub fn find_toolchain(ctx: &Ctx) -> Result<Toolchain> {
     };
     let (clang, version) = find_clang().ok_or_else(missing)?;
     let (resource, builtins) = find_builtins(&clang).ok_or_else(missing)?;
+    let major = major_in(&version).ok_or_else(missing)?;
     let mut tools = BTreeMap::new();
+    let mut tool_versions = BTreeMap::new();
     for (name, program) in TOOLS {
-        let path = find_llvm(program).ok_or_else(missing)?;
+        let (path, line) = find_llvm_tool(program, major).map_err(|why| {
+            Error::new(format!("LLD and LLVM's tools must be Clang's LLVM {major}: {why}"))
+                .hint(llvm_packages(major))
+        })?;
         tools.insert(*name, path);
+        tool_versions.insert(*name, line);
     }
-    Ok(Toolchain { dir: ctx.out.join("toolchain"), version, clang, resource, builtins, tools })
+    Ok(Toolchain {
+        dir: ctx.out.join("toolchain"),
+        version,
+        clang,
+        resource,
+        builtins,
+        tools,
+        tool_versions,
+    })
 }
 
 impl Toolchain {
@@ -1055,7 +1143,21 @@ impl Toolchain {
             resource: PathBuf::new(),
             builtins: PathBuf::new(),
             tools: BTreeMap::new(),
+            tool_versions: BTreeMap::new(),
         }
+    }
+
+    /// What the toolchain is, a line for Clang and one for each LLVM tool
+    /// by the program's name: what `toolchain.txt` beside a release
+    /// build holds after rustc's line, and what a port's stamp counts.
+    pub fn version_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("clang: {}", self.version)];
+        for (name, program) in TOOLS {
+            if let Some(line) = self.tool_versions.get(name) {
+                lines.push(format!("{program}: {line}"));
+            }
+        }
+        lines
     }
 
     pub fn bin(&self) -> PathBuf {
@@ -1701,9 +1803,24 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
 fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
+    let recipes = recipes(ctx)?;
+    let again = with_dependents(&recipes, rebuild)?;
+    if !rebuild.is_empty() {
+        let brought: Vec<&str> = again
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !rebuild.iter().any(|r| r == name))
+            .collect();
+        let named = rebuild.join(", ");
+        step(&if brought.is_empty() {
+            format!("Building {named} again; no other port needs it")
+        } else {
+            format!("Building {named} again, with the ports that need it: {}", brought.join(", "))
+        });
+    }
     let mut stamps: BTreeMap<String, u64> = BTreeMap::new();
     let mut ports = Vec::new();
-    for (recipe, dir) in recipes(ctx)? {
+    for (recipe, dir) in recipes {
         let source = &recipe.source;
         let source = if source.rust_src {
             Some(rust_src(ctx)?.0)
@@ -1742,7 +1859,7 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
             || (crate::bundles::staging(ctx, &recipe.name).is_dir()
                 && crate::licenses::crates_fetched(ctx, &recipe.name)
                 && crate::licenses::go_modules_fetched(ctx, &recipe.name));
-        if built && staged && !rebuild.contains(&recipe.name) {
+        if built && staged && !again.contains(&recipe.name) {
             step(&format!("Port {} {} is up to date", recipe.name, recipe.version));
         } else {
             build(ctx, &toolchain, &port)?;
@@ -1757,17 +1874,37 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         stamps.insert(recipe.name.clone(), stamp);
         ports.push(port);
     }
-    for name in rebuild {
-        if !stamps.contains_key(name) {
-            return Err(Error::new(format!("no port is named {name}"))
-                .hint("the ports are the directories of ports/"));
-        }
-    }
     let ports = Ports { toolchain, ports };
     if pack {
         crate::bundles::pack_all(ctx, &ports)?;
     }
     Ok(ports)
+}
+
+/// The ports `rebuild` names and every port that needs one of them,
+/// directly or through others, from `recipes` in the order they build. A
+/// port built again with the same inputs keeps its stamp, which is all the
+/// ports that need it count of it, so they are built again with it: built
+/// again alone, Rust's standard library left every Rust port linked with
+/// the one before.
+///
+/// # Errors
+///
+/// If `rebuild` names something that is not a port.
+fn with_dependents(recipes: &[(Recipe, PathBuf)], rebuild: &[String]) -> Result<BTreeSet<String>> {
+    for name in rebuild {
+        if !recipes.iter().any(|(recipe, _)| &recipe.name == name) {
+            return Err(Error::new(format!("no port is named {name}"))
+                .hint("the ports are the directories of ports/"));
+        }
+    }
+    let mut again: BTreeSet<String> = rebuild.iter().cloned().collect();
+    for (recipe, _) in recipes {
+        if recipe.depends.iter().any(|dep| again.contains(dep)) {
+            again.insert(recipe.name.clone());
+        }
+    }
+    Ok(again)
 }
 
 /// The environment variables that name the toolchain's programs for a
@@ -1820,7 +1957,7 @@ fn inputs_hash(
         // comment in abi/ does not rebuild every port.
         hash_folder(dir, dir == headers, &mut hasher)?;
     }
-    toolchain.version.hash(&mut hasher);
+    toolchain.version_lines().hash(&mut hasher);
     toolchain.builtins.hash(&mut hasher);
     BUILD_TOOLS.hash(&mut hasher);
     crate::rustc_wrapper::FORMAT.hash(&mut hasher);
@@ -2718,10 +2855,87 @@ mod tests {
     }
 
     #[test]
-    fn reads_clang_versions() {
-        assert_eq!(clang_major("Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"), Some(20));
-        assert_eq!(clang_major("clang version 21.0.0git"), Some(21));
-        assert_eq!(clang_major("gcc (GCC) 14.2.1"), None);
+    fn reads_the_major_version_of_clang_lld_and_llvms_tools() {
+        assert_eq!(major_in("Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"), Some(20));
+        assert_eq!(major_in("clang version 21.0.0git"), Some(21));
+        assert_eq!(major_in("Ubuntu LLD 18.1.3 (compatible with GNU linkers)"), Some(18));
+        assert_eq!(major_in("  Ubuntu LLVM version 20.1.2"), Some(20));
+        assert_eq!(major_in("LLVM (http://llvm.org/):"), None);
+    }
+
+    /// Stand-ins for LLVM tools in `dir`, each printing `version` as its
+    /// `--version` does, and a search of `dir` alone for them.
+    fn fake_tools(dir: &Path, tools: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, version) in tools {
+            let script = format!("#!/bin/sh\necho 'LLVM (http://llvm.org/):'\necho '{version}'\n");
+            write_script(&dir.join(name), &script).unwrap();
+        }
+        let dir = dir.to_path_buf();
+        move |name| Some(dir.join(name)).filter(|path| path.is_file())
+    }
+
+    #[test]
+    fn an_lld_of_another_llvm_than_clangs_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ob-llvm-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let find = fake_tools(
+            &dir,
+            &[
+                ("ld.lld-18", "Ubuntu LLD 18.1.3 (compatible with GNU linkers)"),
+                ("ld.lld", "Ubuntu LLD 18.1.3 (compatible with GNU linkers)"),
+                ("llvm-ar", "  Ubuntu LLVM version 20.1.2"),
+                ("llvm-nm-20", "  Ubuntu LLVM version 20.1.2"),
+                ("llvm-nm", "  Ubuntu LLVM version 18.1.3"),
+            ],
+        );
+        let lld = llvm_tool_among("ld.lld", 20, &find);
+        let ar = llvm_tool_among("llvm-ar", 20, &find);
+        let nm = llvm_tool_among("llvm-nm", 20, &find);
+        let strip = llvm_tool_among("llvm-strip", 20, &find);
+        let _ = std::fs::remove_dir_all(&dir);
+        let refused = lld.unwrap_err();
+        assert!(refused.starts_with("ld.lld is LLVM 18's ("), "{refused}");
+        assert!(refused.ends_with("), not Clang's LLVM 20"), "{refused}");
+        assert_eq!(ar.unwrap(), (dir.join("llvm-ar"), "Ubuntu LLVM version 20.1.2".into()));
+        assert_eq!(nm.unwrap().0, dir.join("llvm-nm-20"));
+        assert_eq!(
+            strip.unwrap_err(),
+            "there is no llvm-strip-20 or llvm-strip of LLVM 20 on PATH"
+        );
+        assert_eq!(llvm_packages(20), "sudo apt install lld-20 llvm-20");
+    }
+
+    #[test]
+    fn a_port_built_again_builds_again_every_port_that_needs_it() {
+        let recipe = |name: &str, depends: &str| {
+            let text = format!(
+                "name = \"{name}\"\nversion = \"1\"\nsummary = \"s\"\nlicense = \"MIT\"\n\
+                 homepage = \"https://example.org\"\ndepends = [{depends}]\n[source]\n"
+            );
+            (toml::from_str::<Recipe>(&text).unwrap(), PathBuf::new())
+        };
+        let recipes = [
+            recipe("mlibc", ""),
+            recipe("rust-std", "\"mlibc\""),
+            recipe("rust-crates", "\"rust-std\""),
+            recipe("zlib", "\"mlibc\""),
+            recipe("rustls-ffi", "\"rust-crates\""),
+            recipe("curl", "\"mlibc\", \"rustls-ffi\", \"zlib\""),
+            recipe("git", "\"mlibc\", \"zlib\", \"curl\""),
+            recipe("uutils-coreutils", "\"rust-crates\""),
+            recipe("lua", "\"mlibc\""),
+        ];
+        let again = with_dependents(&recipes, &["rust-std".into()]).unwrap();
+        let again: Vec<&str> = again.iter().map(String::as_str).collect();
+        assert_eq!(
+            again,
+            ["curl", "git", "rust-crates", "rust-std", "rustls-ffi", "uutils-coreutils"]
+        );
+        assert_eq!(with_dependents(&recipes, &["lua".into()]).unwrap().len(), 1);
+        assert!(with_dependents(&recipes, &[]).unwrap().is_empty());
+        let refused = with_dependents(&recipes, &["kernel".into()]).unwrap_err();
+        assert!(refused.to_string().contains("no port is named kernel"), "{refused}");
     }
 
     #[test]

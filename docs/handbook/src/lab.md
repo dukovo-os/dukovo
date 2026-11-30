@@ -43,7 +43,18 @@ The same from a terminal, a command at a time:
 ./ob lab send --all                 # new findings and their runs, to lab-results
 ./ob lab schedule                   # the schedules: when each runs next, how it went last
 ./ob lab schedule save nightly --preset quick --at 01:00   # every night at 1:00 AM, Mountain Time
+./ob lab canary NAME                # make a real lab machine a canary of the beta channel
 ```
+
+`./ob lab canary NAME` takes 20 to 40 minutes and prints `./ob release
+canary add NAME KEY` last, the line that puts the canary on the update
+server's list. It installs the release that the beta channel serves in
+QEMU from its signed install stick, enrolls the system as a canary, sets
+`role = "canary"` in the machine's file, and has the lab write the disk
+to the machine and wait until it has reported to the update server as
+the canary (`updates/canary-start`, which only this command runs). The
+machine's file needs a driver that boots it from the lab network and its
+MAC address.
 
 `./ob lab run` and `./ob lab ui` build the lab image,
 `out/dukovo-1.0.0-alpha.1-x86_64-lab.img`, first; `--no-build` tests the one

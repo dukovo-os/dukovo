@@ -86,7 +86,7 @@ pub fn cargo(ctx: &Ctx, subcommand: &str) -> Result<std::process::Command> {
     if let Some((clang, _)) = ports::find_clang() {
         cmd.env("RADIX_CLANG", clang);
     }
-    if let Some(ar) = ports::find_llvm("llvm-ar") {
+    if let Some(ar) = ports::find_clangs_tool("llvm-ar") {
         cmd.env("RADIX_AR", ar);
     }
     Ok(cmd)
