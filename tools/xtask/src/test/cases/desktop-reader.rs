@@ -219,8 +219,10 @@ fn desktop_reader(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "A password is asked for. Press Control Alt Delete to type it at the system's own prompt.",
     )?;
     vm.press(&["ctrl-alt-delete"])?;
-    vm.expect("readerd: says (trusted): ")?;
-    answer_prompt(vm, "in this pane:", PASSWORD)?;
+    vm.expect(&format!(
+        "readerd: says (trusted): Elevate. Password for alice, to run {TEST_WINDOW}."
+    ))?;
+    answer_prompt(vm, &format!("to run {TEST_WINDOW}:"), PASSWORD)?;
     let window = said(vm, "Reader test, ")?;
     if !window.ends_with(", window, Administrator") {
         return Err(format!("the elevated test window is said as `{window}`"));
@@ -233,7 +235,7 @@ fn desktop_reader(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // consoled's own menu over the desktop, after the secure key: said
     // by consoled itself, as trusted.
     vm.press(&["ctrl-alt-delete"])?;
-    vm.expect("readerd: says (trusted): Ctrl+Alt+Delete. R: restart. P: power off. Esc: back")?;
+    vm.expect("readerd: says (trusted): Ctrl+Alt+Delete. Enter: sign in. R: restart. P: power off. Esc: back")?;
     vm.press(&["esc"])?;
 
     // Her shell's end closes the terminal, and the desktop with it.
