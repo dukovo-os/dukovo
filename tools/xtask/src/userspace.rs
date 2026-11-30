@@ -139,6 +139,7 @@ pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n")
 /// each one's path in it, and its package in userspace/programs.
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/consoled", "consoled"),
+    ("system/commands/desktop-reader", "desktop-reader"),
     ("system/commands/dukovo-install", "dukovo-install"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/nfs", "nfs"),
@@ -566,6 +567,7 @@ pub const HOST_TESTED: &[&str] = &[
     "audio",
     "catalog-repo",
     "consoled",
+    "desktop-reader",
     "disk",
     "display",
     "display-pattern",
@@ -582,6 +584,7 @@ pub const HOST_TESTED: &[&str] = &[
     "nfs",
     "nfsd",
     "nukesh",
+    "reading",
     "slots",
     "smb",
     "smbd",

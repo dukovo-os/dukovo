@@ -12,6 +12,8 @@
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
@@ -28,9 +30,9 @@ use window_test::{Action, Heard, ReaderTold};
 
 use super::notices::{notice, notify};
 use super::who::app;
-use super::{Program, World, middle};
+use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::access::UNREAD_MOST;
-use crate::clients::Kind;
+use crate::clients::{Kind, Who};
 use crate::settings::{Looks, Settings};
 
 /// The size of the windows' own pixels.
@@ -323,9 +325,12 @@ fn the_reader_is_told_of_the_windows_and_of_which_has_the_keyboard() {
     world.ask(&first, |client| client.title("Notes").unwrap());
     let renamed = Told::Window(1, "Notes".to_owned(), TEST.to_owned(), Whose::Own);
     assert_eq!(world.reader_told(&reader), [renamed]);
-    // The window with the keyboard goes: the other has it.
+    // The window with the keyboard goes, which is said, and the other
+    // has it.
     world.ask(&root, window_test::Client::close_window).unwrap();
-    assert_eq!(world.reader_told(&reader), [Told::Gone(2), Told::Keyboard(1)]);
+    let told = world.reader_told(&reader);
+    assert_eq!(told[..2], [Told::Gone(2), Told::Keyboard(1)]);
+    assert_eq!(says_of_own(&mut Tree::default(), told), ["closed"]);
     // A bundle's window is told of as one, by its bundle's name and
     // with a number that was not used before.
     let notes = world.program_as(app("org.example.notes"));
@@ -628,4 +633,68 @@ fn what_a_braille_display_types_is_typed_as_from_the_keyboard() {
     assert_eq!(types(Named::Left, true, false), [KEY_LEFTSHIFT, KEY_LEFT]);
     // A character no key of the layout types is not typed.
     assert_eq!(types(Named::Character('\u{4e2d}'), false, false), Vec::<u16>::new());
+}
+
+/// Turns the desktop until its reader has had `count` things said, and
+/// returns them, with the rows of the text screen it showed last, if it
+/// showed one.
+fn said(world: &mut World, count: usize) -> (Vec<Speech>, Option<Vec<String>>) {
+    let (mut said, mut shown) = (Vec::new(), None);
+    for _ in 0..5000 {
+        if said.len() >= count {
+            break;
+        }
+        world.turn();
+        let (speech, screen) = world.desktop.read_out();
+        said.extend(speech);
+        shown = screen.map(|screen| screen.rows).or(shown);
+    }
+    (said, shown)
+}
+
+#[test]
+fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    // desktop-reader(8) itself, on a connection the desktop took in as
+    // windowd takes in the one it started.
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let who = Who { user: PERSON, process: 0, kind: Kind::Own };
+    world.desktop.take_in_reader(ours, who).unwrap();
+    let (ended, end) = mpsc::channel();
+    std::thread::spawn(move || ended.send(desktop_reader::read_desktop(theirs)));
+    // It names the window that has the keyboard, and the program is
+    // asked for what the window holds.
+    let now = |words: &str| Speech::Now(words.to_owned());
+    let (named, shown) = said(&mut world, 1);
+    assert_eq!(named, [now("window-test, window")]);
+    assert_eq!(shown, Some(vec!["window-test, window".to_owned()]));
+    assert!(world.wants_tree(&program));
+    let (left, top) = middle(SIZE);
+    let mut update = button("OK");
+    update.nodes[1].at = Some([40, 30, 100, 20]);
+    world.updates(&program, &update);
+    // The thing with the keyboard is said, is what a braille display
+    // shows, and is marked.
+    let (focus, shown) = said(&mut world, 1);
+    assert_eq!(focus, [Speech::Say("OK, button".to_owned())]);
+    assert_eq!(shown, Some(vec!["OK, button".to_owned()]));
+    world.settle();
+    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    // The reader reads each update: after more than may wait unread,
+    // the program is asked for its tree still.
+    for _ in 0..2 * UNREAD_MOST {
+        world.updates(&program, &update);
+    }
+    assert!(world.wants_tree(&program));
+    // A key of the reader's, and a key of the program's.
+    world.key(KEY_CAPSLOCK, true);
+    world.tap(KEY_T);
+    world.key(KEY_CAPSLOCK, false);
+    assert_eq!(said(&mut world, 1).0, [now("window-test, window")]);
+    world.tap(KEY_A);
+    assert_eq!(said(&mut world, 1).0, [Speech::Stop]);
+    // The desktop ends, and the reader with it.
+    drop(world);
+    assert!(end.recv_timeout(PATIENCE).expect("the reader did not end").is_err());
 }

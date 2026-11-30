@@ -1469,6 +1469,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-reader"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "display",
+ "libc",
+ "radix-abi",
+ "reading",
+ "sysapi",
+ "wayland-client",
+ "window-protocols",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6733,6 +6746,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-reader",
  "display",
  "display-pattern",
  "input",

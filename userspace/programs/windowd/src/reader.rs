@@ -389,11 +389,14 @@ impl Reader {
             .into_iter()
             .partition(|known| all.iter().any(|framed| framed.window == known.window));
         self.known = there;
+        let had = self.keyboard;
         for known in gone {
+            if had == Some(known.number) {
+                say.push(Say { text: "closed".to_owned(), now: false });
+            }
             self.send(event::WINDOW_GONE, [Argument::Uint(known.number)]);
         }
         let screens = windows.screens().len();
-        let had = self.keyboard;
         // The window that has had the keyboard longest ago first, so
         // that the numbers follow the order the windows came in.
         for framed in all.iter().rev() {

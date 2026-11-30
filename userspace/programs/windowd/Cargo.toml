@@ -38,6 +38,9 @@ window-pointers = { path = "../window-pointers" }
 window-protocols = { path = "../window-protocols" }
 
 [dev-dependencies]
+# The desktop's screen reader itself, which a test has read a window
+# through the window server (ADR 0881).
+desktop-reader = { path = "../desktop-reader" }
 # The patterns the test program's window shows, pixel for pixel.
 display-pattern = { path = "../display-pattern" }
 # The display layer itself, which the tests draw through with stand-in
