@@ -10,6 +10,11 @@
 //! It draws nothing and reads nothing from the sockets: all it holds is
 //! what must outlast a window server.
 //!
+//! The window server says two words on a pipe it is handed, a line
+//! each: `up` once it serves the desktop, and `shown` once its first
+//! frame is on a screen. The second is how `desktop` knows that the
+//! desktop came up (`came_up`, ADR 0891).
+//!
 //! When the window server ends, how it ended says what comes next:
 //!
 //! - with status 0, the person ended the desktop, and `desktop` ends
@@ -24,9 +29,11 @@
 //!
 //! More than [`STARTS_MOST`] starts within [`STARTS_WITHIN`] end the
 //! desktop: a window server that cannot stay up is not started for
-//! ever. When the command ends, `desktop` ends the window server and
-//! ends with the command's status. SIGTERM, SIGHUP and SIGINT end the
-//! desktop; SIGUSR1 and SIGUSR2 are passed on to the window server.
+//! ever. Why a window server ended and why the desktop did are kept in
+//! the system's log as well as said (`log`). When the command ends,
+//! `desktop` ends the window server and ends with the command's status.
+//! SIGTERM, SIGHUP and SIGINT end the desktop; SIGUSR1 and SIGUSR2 are
+//! passed on to the window server.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -42,6 +49,8 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
 use sysapi::{Pid, fd, numbered, process};
 
+use crate::came_up::CameUp;
+use crate::log;
 use crate::socket::{Place, Sockets};
 
 /// The window server, as `desktop` starts it.
@@ -49,6 +58,11 @@ const SERVER: &str = "/system/commands/windowd";
 
 /// The exit status of a window server that asks to be started again.
 pub const AGAIN: u8 = 75;
+
+/// What the window server says on its pipe once it serves the desktop,
+/// and once its first frame is on a screen.
+pub const UP: &[u8] = b"up\n";
+pub const SHOWN: &[u8] = b"shown\n";
 
 /// The exit status of a Rust program that panicked.
 const PANICKED: i32 = 101;
@@ -206,10 +220,12 @@ struct Keeper {
     command: Option<Child>,
     /// The window server, while one runs.
     server: Option<Child>,
-    /// The pipe the window server says on that the desktop is up, until
-    /// it has.
+    /// The pipe the window server says on that the desktop is up and
+    /// that it shows, until that end of it is closed.
     up: Option<File>,
     starts: Starts,
+    /// Whether the desktop came up, and what follows if it did not.
+    came_up: CameUp,
     /// The status the desktop ends with once the window server has
     /// ended, when it is ending.
     ending: Option<u8>,
@@ -221,8 +237,9 @@ struct Keeper {
 impl Keeper {
     /// The session of a desktop whose sockets are `sockets`, which
     /// starts `command` once it is up, if that names a program, and
-    /// whose window server is `program`.
-    fn new(sockets: Sockets, command: Vec<OsString>, program: PathBuf) -> Keeper {
+    /// whose window server is `program`. `came_up` is what is known of
+    /// its start.
+    fn new(sockets: Sockets, command: Vec<OsString>, program: PathBuf, came_up: CameUp) -> Keeper {
         let Sockets { listener, runners, place } = sockets;
         Keeper {
             program,
@@ -233,6 +250,7 @@ impl Keeper {
             server: None,
             up: None,
             starts: Starts::default(),
+            came_up,
             ending: None,
             kill_at: None,
         }
@@ -262,22 +280,40 @@ impl Keeper {
         Ok(())
     }
 
-    /// The pipe the window server says on that the desktop is up, to
-    /// wait on, until it has said so or ended.
+    /// The pipe the window server says its words on, to wait on, until
+    /// it has closed its end or ended.
     fn waited_on(&self) -> Option<BorrowedFd<'_>> {
         self.up.as_ref().map(AsFd::as_fd)
     }
 
-    /// The pipe spoke: the desktop is up, and the command is started in
-    /// it, if there is one that was not started yet.
+    /// The pipe spoke. The window server writes each word at once, so a
+    /// read gives whole words.
     fn server_spoke(&mut self) -> Result<(), String> {
         let Some(up) = self.up.as_mut() else { return Ok(()) };
-        let said = match up.read(&mut [0u8; 8]) {
+        let mut said = [0u8; 16];
+        let length = match up.read(&mut said) {
             Err(err) if err.kind() == io::ErrorKind::Interrupted => return Ok(()),
-            said => said.unwrap_or(0),
+            length => length.unwrap_or(0),
         };
-        self.up = None;
-        if said == 0 || self.ending.is_some() {
+        if length == 0 {
+            // It closed its end: it has no more to say.
+            self.up = None;
+            return Ok(());
+        }
+        for word in said[..length].split_inclusive(|&byte| byte == b'\n') {
+            if word == SHOWN {
+                self.came_up.shown();
+            } else if word == UP {
+                self.is_up()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The desktop is up: the command is started in it, if there is one
+    /// that was not started yet and the desktop is not ending.
+    fn is_up(&mut self) -> Result<(), String> {
+        if self.ending.is_some() {
             return Ok(());
         }
         let Some(command) = self.wanted.take() else { return Ok(()) };
@@ -318,7 +354,7 @@ impl Keeper {
     fn tick(&mut self, now: Instant) {
         if self.due().is_some_and(|at| at <= now) {
             self.kill_at = None;
-            eprintln!("desktop: the window server did not end when asked, and is ended");
+            log::say("the window server did not end when asked, and is ended");
             self.tell_server(libc::SIGKILL);
         }
     }
@@ -340,22 +376,25 @@ impl Keeper {
             Next::End(status) => Ok(Some(status)),
             Next::Again if self.starts.may(now) => {
                 match how {
-                    How::Signal(signal) => eprintln!(
-                        "desktop: signal {signal} ended the window server; it is started again"
-                    ),
+                    How::Signal(signal) => log::say(&format!(
+                        "signal {signal} ended the window server; it is started again"
+                    )),
                     How::Status(PANICKED) => {
-                        eprintln!("desktop: the window server went wrong; it is started again");
+                        log::say("the window server went wrong; it is started again");
                     }
                     How::Status(_) => {}
                 }
                 self.start_server(true, now).map(|()| None)
             }
             Next::Again => {
-                eprintln!(
-                    "desktop: the window server was started {STARTS_MOST} times within {} \
-                     seconds and ended again: the desktop ends",
+                log::say(&format!(
+                    "the window server was started {STARTS_MOST} times within {} seconds and \
+                     ended again: the desktop ends",
                     STARTS_WITHIN.as_secs()
-                );
+                ));
+                if let Some(said) = self.came_up.gave_up() {
+                    log::say(&said);
+                }
                 Ok(Some(1))
             }
         }
@@ -447,19 +486,21 @@ fn keep(keeper: &mut Keeper, mut woken: &File) -> Result<u8, String> {
 }
 
 /// Runs a desktop that starts `command` in it, if that names a program,
-/// to its end. Returns the exit status: the command's if the desktop
-/// ended because it did.
+/// to its end; `at_sign_in` if the person's sign-in starts it, and not
+/// the person by hand. Returns the exit status: the command's if the
+/// desktop ended because it did.
 ///
 /// # Errors
 ///
 /// Why the desktop could not start or cannot go on, for the person to
 /// read.
-pub fn run(command: Vec<OsString>) -> Result<ExitCode, String> {
+pub fn run(command: Vec<OsString>, at_sign_in: bool) -> Result<ExitCode, String> {
     let named = std::env::var_os("XDG_RUNTIME_DIR").map(Into::into);
     let sockets = Sockets::start(named, process::euid())
         .map_err(|err| format!("the socket for the programs: {err}"))?;
     let woken = catch_signals().map_err(|err| format!("the signals could not be caught: {err}"))?;
-    let mut keeper = Keeper::new(sockets, command, SERVER.into());
+    let came_up = CameUp::new(crate::came_up::note(), at_sign_in);
+    let mut keeper = Keeper::new(sockets, command, SERVER.into(), came_up);
     let kept = keep(&mut keeper, &woken);
     keeper.over();
     kept.map(ExitCode::from)
@@ -468,7 +509,7 @@ pub fn run(command: Vec<OsString>) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::Path;
 
     use super::*;
@@ -526,6 +567,10 @@ mod tests {
         keeper: Keeper,
     }
 
+    /// The note of a desktop that did not come up, in the folder of a
+    /// test's.
+    const NOTE: &str = "note";
+
     impl Kept {
         /// A desktop whose window server runs `script`, a shell's, with
         /// `$handed` the numbers it was handed, `$up` the last of them,
@@ -533,6 +578,11 @@ mod tests {
         /// folder; and whose command is `command`, a shell's too, if it
         /// is not empty.
         fn new(name: &str, script: &str, command: &str) -> Kept {
+            Kept::started(name, script, command, false)
+        }
+
+        /// The same, of a desktop a sign-in started if `at_sign_in`.
+        fn started(name: &str, script: &str, command: &str, at_sign_in: bool) -> Kept {
             let folder =
                 std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
             fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
@@ -541,14 +591,20 @@ mod tests {
                 "#!/bin/sh\nfolder={}\nhanded=$2\nagain=$3\nup=${{handed##*,}}\n{script}\n",
                 folder.display()
             );
-            fs::write(&program, text).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            // A shell writes the script, and not this process: while a
+            // file of this process's is open for writing, another
+            // test's child gets a copy of it as it starts, and a file
+            // that is open for writing cannot be run.
+            let mut write = Command::new("/bin/sh");
+            write.args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"]);
+            assert!(write.arg(text).arg(&program).status().unwrap().success());
             let sockets = Sockets::start(Some(folder.clone()), process::euid()).unwrap();
             let command = match command {
                 "" => vec![],
                 command => vec!["/bin/sh".into(), "-c".into(), command.into()],
             };
-            Kept { keeper: Keeper::new(sockets, command, program), folder }
+            let came_up = CameUp::new(Some(folder.join(NOTE)), at_sign_in);
+            Kept { keeper: Keeper::new(sockets, command, program, came_up), folder }
         }
 
         /// Keeps the desktop to its end, as [`keep`] does, but for the
@@ -600,10 +656,12 @@ mod tests {
         }
     }
 
-    /// The script line that says the desktop is up, on the pipe handed
-    /// down for it. The shell's own redirections take no number of two
-    /// digits, so the pipe is written by its path.
+    /// The script lines that say the desktop is up, and that it shows,
+    /// on the pipe handed down for it. The shell's own redirections
+    /// take no number of two digits, so the pipe is written by its
+    /// path.
     const UP: &str = "echo up > /proc/self/fd/$up";
+    const SHOWN: &str = "echo shown > /proc/self/fd/$up";
 
     #[test]
     fn the_command_starts_once_the_desktop_is_up_and_its_end_ends_the_desktop_with_its_status() {
@@ -652,6 +710,51 @@ mod tests {
         let mut kept = Kept::new("often", script, "");
         assert_eq!(kept.run(), 1);
         assert_eq!(kept.read("starts"), "start\nstart\nstart\n");
+    }
+
+    #[test]
+    fn a_desktop_of_a_sign_in_whose_window_servers_showed_nothing_leaves_the_note() {
+        // Each says the desktop is up, and ends before a frame.
+        let script = format!("{UP}\nkill -SEGV $$");
+        let mut kept = Kept::started("unshown", &script, "", true);
+        assert_eq!(kept.run(), 1);
+        assert!(kept.has(NOTE));
+        // The same desktop, started by hand, leaves none.
+        let mut kept = Kept::new("by-hand", &script, "");
+        assert_eq!(kept.run(), 1);
+        assert!(!kept.has(NOTE));
+    }
+
+    #[test]
+    fn a_desktop_that_showed_a_frame_came_up_and_takes_the_note_away() {
+        // The first window server shows a frame, with both words in
+        // the pipe at once; it and the two after it end.
+        let script = format!(
+            "count=$(cat $folder/count 2>/dev/null || echo 0)\n\
+             echo $((count + 1)) > $folder/count\n\
+             [ $count = 0 ] && printf 'up\\nshown\\n' > /proc/self/fd/$up\n\
+             [ $count = 0 ] && while [ -e $folder/{NOTE} ]; do sleep 0.01; done\n\
+             exit 75"
+        );
+        let mut kept = Kept::started("shown", &script, "", true);
+        fs::write(kept.folder.join(NOTE), "an earlier sign-in's").unwrap();
+        assert_eq!(kept.run(), 1);
+        assert!(!kept.has(NOTE));
+        assert_eq!(kept.read("count"), "3\n");
+    }
+
+    #[test]
+    fn the_command_starts_at_the_first_word_and_the_second_takes_the_note_away() {
+        // The window server says its words one after the other, as the
+        // real one does.
+        let script =
+            format!("trap 'exit 0' TERM\n{UP}\nsleep 0.1\n{SHOWN}\nwhile :; do sleep 0.05; done");
+        // The command ends once the note is gone.
+        let command = "while [ -e \"$XDG_RUNTIME_DIR/note\" ]; do sleep 0.01; done; exit 5";
+        let mut kept = Kept::new("words", &script, command);
+        fs::write(kept.folder.join(NOTE), "an earlier sign-in's").unwrap();
+        assert_eq!(kept.run(), 5);
+        assert!(!kept.has(NOTE));
     }
 
     #[test]

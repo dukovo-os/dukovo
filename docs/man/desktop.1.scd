@@ -477,6 +477,11 @@ A window server is started at most 3 times within 60 seconds. One that
 ends again within them is not replaced: the desktop ends with status
 1, and desktop says why.
 
+Why a window server ended, and why the desktop did, are kept in the
+system's log as well as said, and a fault of the window server's own
+with them: *log desktop windowd* shows them to the person whose desktop
+it was (*log*(1)).
+
 When _command_ ends, desktop asks the window server to end, ends it
 after 5 seconds if it has not, and ends with the command's status. A
 desktop whose keeper is ended by SIGKILL leaves its window server
@@ -522,6 +527,27 @@ started in the session later, nor in a desktop.
 Whether a desktop starts is each person's own to say: *at_sign_in* in
 the system's settings file sets it for nobody. It is off until a person
 turns it on.
+
+A desktop that starts at sign-in stands between a person and their
+prompt, so it is not started where it would not show (ADR 0891), and
+the person is told in a line, at their prompt:
+
+- On a start without the desktop: the start menu's Troubleshooting
+  entry *Start without the desktop (text consoles only)* starts the
+  computer once with the kernel's word *no-desktop*
+  (*dukovo-boot*(7)).
+- After a sign-in at which the desktop did not come up. The window
+  server tells desktop when its first frame is on a screen. When a
+  desktop that a sign-in started ends because its window server was
+  started 3 times and ended each time (*THE SESSION*), and none had
+  shown a frame, desktop leaves a note,
+  _~/.local/state/windowd/did-not-come-up_, and says so. While the
+  note is there, the person's sign-in starts no desktop.
+
+*desktop*, typed by hand, starts the desktop in both cases. Once a
+desktop shows a frame, however it was started, the note is taken away,
+and the next sign-in starts the desktop again. Removing the file does
+the same.
 
 # KEYS
 
@@ -634,7 +660,10 @@ The keys type in the layout of the consoles (*keymap*(1)).
 	until it ends, as the person's shell does when they sign in at a
 	console. It starts nothing, says nothing and ends with 0 where no
 	command is kept, away from a console's session (_XDG_VTNR_ is not
-	set), and in a desktop (_WAYLAND_DISPLAY_ is set).
+	set), and in a desktop (_WAYLAND_DISPLAY_ is set). On a start
+	without the desktop, and after a sign-in at which the desktop did
+	not come up, it starts nothing, says so in a line and ends with 0
+	(*AT SIGN-IN*).
 
 *--*
 	What follows is _command_, though it start with a dash.
@@ -659,6 +688,16 @@ set:
 	environment names with this variable, if it is the person's own and
 	no one else can open it, and otherwise _/tmp/runtime-N_ for the
 	person of number _N_, which desktop makes.
+
+# FILES
+
+_~/.config/windowd.json_
+	The person's settings, the command at sign-in among them
+	(*windowd.json*(5)).
+
+_~/.local/state/windowd/did-not-come-up_
+	The note of a desktop that a sign-in started and that did not come
+	up. While it is there, a sign-in starts no desktop (*AT SIGN-IN*).
 
 # SIGNALS
 
@@ -726,4 +765,4 @@ desktop terminal
 *desktop-reader*(8), *dukovo-accessibility*(7),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
 *consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
-*radix-display*(2)
+*log*(1), *dukovo-boot*(7), *radix-display*(2)

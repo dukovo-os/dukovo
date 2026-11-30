@@ -26,6 +26,7 @@ mod access;
 mod apps;
 mod banners;
 mod borrowed;
+mod came_up;
 mod clients;
 mod clipboard;
 mod constraints;
@@ -37,6 +38,7 @@ mod keeper;
 mod key_aids;
 mod keys;
 mod link;
+mod log;
 mod look;
 mod magnify;
 mod manager;
@@ -113,8 +115,8 @@ enum Asked {
     Desktop(Vec<OsString>),
     /// To serve a desktop that `desktop` keeps, with the descriptors of
     /// these numbers: its socket, the runners' socket, and the pipe to
-    /// say on that it is up. `again` if it is not the desktop's first
-    /// window server.
+    /// say on that it is up and that it shows. `again` if it is not the
+    /// desktop's first window server.
     Serve { handed: [RawFd; 3], again: bool },
     /// To keep this command as the one the person's desktop starts
     /// with when they sign in at a console, or to keep none if it has
@@ -252,11 +254,13 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
         places: Places::installed(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
+        says_shown: None,
     };
     // The desktop is up: `desktop` starts the person's command in it.
-    // A `desktop` that is gone is not there to be told.
-    let _ = fd::write(&says_up, b"up\n");
-    drop(says_up);
+    // A `desktop` that is gone is not there to be told. The pipe is
+    // kept for the word that the first frame shows.
+    let _ = fd::write(&says_up, keeper::UP);
+    session.says_shown = Some(says_up);
     let ended = session.run();
     session.end(ended.as_ref().ok().copied());
     ended.map(|ended| match ended {
@@ -300,6 +304,10 @@ fn at_a_console(console: Option<&str>) -> bool {
 /// keeps it to its end. Away from a console's session, in a desktop,
 /// and for a person who set no command, nothing is started and nothing
 /// said: every sign-in shell on a console runs this.
+///
+/// A person who set a command is told in a line when it is not
+/// started, and has their prompt: on a start without the desktop, and
+/// after a sign-in at which the desktop did not come up (ADR 0891).
 fn signed_in() -> Result<ExitCode, String> {
     let console = std::env::var(CONSOLE).ok();
     let in_a_desktop = std::env::var_os("WAYLAND_DISPLAY").is_some();
@@ -311,13 +319,26 @@ fn signed_in() -> Result<ExitCode, String> {
     if command.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    keeper::run(command.into_iter().map(OsString::from).collect())
+    let not_started = if came_up::without_desktop() {
+        Some(came_up::WITHOUT)
+    } else if came_up::note().is_some_and(|note| note.exists()) {
+        Some(came_up::NOT_STARTED)
+    } else {
+        None
+    };
+    if let Some(why) = not_started {
+        println!("{why}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    keeper::run(command.into_iter().map(OsString::from).collect(), true)
 }
 
 fn main() -> ExitCode {
+    log::keep_faults();
     let ran = asked(std::env::args_os().skip(1)).and_then(|asked| match asked {
-        Asked::Desktop(command) => keeper::run(command),
-        Asked::Serve { handed, again } => serve(handed, again),
+        Asked::Desktop(command) => keeper::run(command, false),
+        // Why a window server cannot go on is kept, as why one ended is.
+        Asked::Serve { handed, again } => serve(handed, again).inspect_err(|why| log::keep(why)),
         Asked::AtSignIn(command) => at_sign_in(command),
         Asked::SignedIn => signed_in(),
         Asked::Say(text) => {

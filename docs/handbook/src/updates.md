@@ -452,6 +452,10 @@ setting:
   screen, to see where a start stops.
 - **Start only the essentials**: only Dukovo's own services start, none
   an app or you added. `elevate service NAME start` starts one by hand.
+- **Start without the desktop (text consoles only)**: a desktop you set
+  to start when you sign in is not started, and you are at your
+  console's prompt. `desktop` starts it by hand. See
+  [The desktop](desktop.md).
 - **Start with the previous firmware**, when the version before this one
   names another firmware set: its CPU microcode in place of the new.
 - **Start the previous version**.

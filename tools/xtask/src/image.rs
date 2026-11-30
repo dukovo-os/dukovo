@@ -1981,10 +1981,18 @@ mod tests {
              dukovo_start \"${trial_slot}\" \"trial=${trial_number}\" \"${trial_options}\" \"\" \
              given\n    fi\n    slot_started\n"
         ));
-        // The two entries above, the four of Troubleshooting (ADR 0501),
-        // each chosen once, and a try.
-        assert_eq!(menu.matches("        slot_chose ").count(), 7);
-        assert!(menu.contains("submenu \"Troubleshooting\" --id troubleshooting {"), "{menu}");
+        // The two entries above, the five of Troubleshooting (ADRs 0501
+        // and 0891), each chosen once, and a try.
+        assert_eq!(menu.matches("        slot_chose ").count(), 8);
+        let troubleshooting = "submenu \"Troubleshooting\" --id troubleshooting {";
+        let troubleshooting = menu.find(troubleshooting).unwrap();
+        // The start without the desktop is the default slot's, with its
+        // flag first, as desktop(1) reads it.
+        assert!(menu[troubleshooting..].contains(
+            "    menuentry \"Start without the desktop (text consoles only)\" --id no-desktop \
+             {\n        slot_chose \"${slot_default}\"\n        dukovo_start \"${slot_default}\" \
+             no-desktop quiet\n    }\n"
+        ));
         // Windows after the Dukovo entries, remembered as Dukovo is (ADR
         // 0314), and startup trouble last, with its flag first and the
         // kernel's log.

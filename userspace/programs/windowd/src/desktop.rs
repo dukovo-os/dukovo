@@ -141,6 +141,8 @@ where
     /// What of the settings could not be followed, a line for each
     /// thing, until `main` says it.
     said: Vec<String>,
+    /// Whether a frame of this desktop's has shown on a screen.
+    showed: bool,
     manager: Manager,
     /// What is under the pointer.
     under: Under,
@@ -281,6 +283,7 @@ where
             screens,
             screens_set,
             said: Vec::new(),
+            showed: false,
             manager: Manager::default(),
             under: Under::Nothing,
             pictures: Pointers::default(),
@@ -432,6 +435,12 @@ where
     /// thing.
     pub fn said(&mut self) -> Vec<String> {
         core::mem::take(&mut self.said)
+    }
+
+    /// Whether a frame of this desktop's has shown on a screen: the
+    /// display layer said so of one.
+    pub fn showed(&self) -> bool {
+        self.showed
     }
 
     /// Shows on the screens there are now, as the person has set them.
@@ -958,6 +967,7 @@ where
         match self.screens.told(event) {
             Told::Nothing => {}
             Told::Shown(screen, time_ns) => {
+                self.showed = true;
                 self.shell.frame_shown(&screen, Duration::from_nanos(time_ns));
             }
             Told::Front => self.put_pointer(),

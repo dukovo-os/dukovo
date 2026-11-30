@@ -57,6 +57,16 @@ first prompt. When the desktop ends you are at that prompt, and `exit`
 signs you out. `desktop --at-sign-in` alone says what is set, and
 `desktop --at-sign-in off` turns it off again.
 
+A desktop that does not show cannot keep you from your prompt. If it
+is started three times at a sign-in and ends each time before it shows
+anything, you are back at the console, with a line that says so, and
+your next sign-in starts no desktop. Type `desktop` to start it by
+hand: once it shows, it starts at sign-in again. `log desktop windowd`
+shows what went wrong. And if the screen stays dark with the desktop,
+the start menu's **Troubleshooting** has **Start without the desktop
+(text consoles only)**, which starts the computer once with no desktop
+at any sign-in; see [Updates](updates.md#troubleshooting-at-start).
+
 The setting is yours alone, kept in your `~/.config/windowd.json`, and
 it is off until you turn it on: nobody else, and no setting of the
 system's, starts a desktop for you. It holds for the consoles of the
