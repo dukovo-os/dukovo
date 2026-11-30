@@ -1057,15 +1057,20 @@ $ elevate log ollama | tail -n 3
 Ollama answers only on the machine itself until told otherwise. To
 answer other machines, such as the editors and coding tools of the
 people on the network, set the address to listen on to every address
-of the machine, restart Ollama as above, and let the port through the
-firewall:
+of the machine and restart Ollama as above:
 
 ```
 OLLAMA_HOST=0.0.0.0:11434
 ```
 
+The firewall lets other machines reach a port a service listens on
+while it runs, so no rule is needed ([The
+firewall](networking.md#the-firewall)). Rules come first, so two keep
+the port to your own network:
+
 ```
-$ elevate firewall allow tcp 11434
+$ elevate firewall allow tcp 11434 from 192.168.1.0/24
+$ elevate firewall deny tcp 11434
 ```
 
 A tool then takes the machine's name and the port as its Ollama
