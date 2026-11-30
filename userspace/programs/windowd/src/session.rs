@@ -214,13 +214,15 @@ impl Session {
     /// Passes what the screen reader has said, and the text screen it
     /// shows in braille, to consoled. What it said while the desktop
     /// is not in front is dropped: another has the screens, and speaks.
+    /// Its text screen is passed on all the same, since the reader
+    /// sends it once and consoled shows it only while the desktop has
+    /// the screens.
     fn read_out(&mut self) {
         let (speech, screen) = self.desktop.read_out();
-        if !self.desktop.front() {
-            return;
-        }
-        for speech in speech {
-            self.borrowed.say(speech);
+        if self.desktop.front() {
+            for speech in speech {
+                self.borrowed.say(speech);
+            }
         }
         if let Some(screen) = screen {
             self.borrowed.show(&screen);

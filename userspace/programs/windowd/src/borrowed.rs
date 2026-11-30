@@ -135,6 +135,10 @@ pub struct Borrowed {
     line: Vec<u8>,
     /// What reads the screens to the person, as consoled last said.
     readers: Readers,
+    /// The text screen the screen reader last had shown, while
+    /// something reads. The reader sends a screen once, so a braille
+    /// display that is connected later is shown this one.
+    screen: Option<Screen>,
     /// What waits to be written to consoled.
     out: Out,
     /// Where consoled is asked to let the desktop stand in its console
@@ -188,6 +192,7 @@ impl Borrowed {
             console,
             line: Vec::new(),
             readers: Readers::default(),
+            screen: None,
             out: Out::default(),
             stands: stands.to_owned(),
             asking: None,
@@ -243,17 +248,29 @@ impl Borrowed {
     }
 
     /// Has `screen`, the text screen of the desktop's screen reader,
-    /// show on the braille display, if one is connected, in the place
-    /// of a screen that waits.
+    /// show on the braille display, in the place of a screen that
+    /// waits. With no display connected it is kept for one that is
+    /// connected later.
     pub fn show(&mut self, screen: &Screen) {
+        if !self.readers.any() {
+            return;
+        }
+        self.screen = Some(screen.clone());
+        self.show_kept();
+    }
+
+    /// Has the text screen that is kept show on the braille display, if
+    /// one is connected.
+    fn show_kept(&mut self) {
+        let Some(screen) = &self.screen else { return };
         if !self.readers.braille || self.consoled.is_none() {
             return;
         }
-        self.out.drop_all(Kind::Screen);
         let mut lines = Ask::Braille(screen.shape).line().into_bytes();
         for row in &screen.rows {
             lines.extend(Ask::Row(row.clone()).line().into_bytes());
         }
+        self.out.drop_all(Kind::Screen);
         self.out.waits.push_back((Kind::Screen, lines));
         self.write();
     }
@@ -387,7 +404,16 @@ impl Borrowed {
         }
         for said in &told {
             if let Told::Reader(readers) = said {
+                let connected = readers.braille && !self.readers.braille;
                 self.readers = *readers;
+                if !readers.any() {
+                    // The reader ends with what read, and the next one
+                    // sends a screen of its own.
+                    self.screen = None;
+                }
+                if connected {
+                    self.show_kept();
+                }
             }
         }
         told
@@ -655,16 +681,40 @@ mod tests {
         borrowed.say(Speech::Faster);
         borrowed.show(&screen("Notes"));
         assert_eq!(asked(&consoled), [say("Notes, window"), Speech::Faster].map(Ask::Speech));
-        // A display is connected, and readerd is gone.
+        // A display is connected, and readerd is gone: the display is
+        // shown the screen the reader sent before it was there, which
+        // the reader does not send again.
         let braille = Readers { speech: false, braille: true };
         consoled.write_all(Told::Reader(braille).line().as_bytes()).unwrap();
         assert_eq!(borrowed.hear(0), [Told::Reader(braille)]);
+        let notes = [Ask::Braille(screen("Notes").shape), Ask::Row("Notes".into())];
+        assert_eq!(asked(&consoled), notes);
         borrowed.say(say("unheard"));
+        borrowed.show(&screen("Mail"));
+        assert_eq!(asked(&consoled), [Ask::Braille(screen("Mail").shape), Ask::Row("Mail".into())]);
+    }
+
+    #[test]
+    fn a_screen_is_not_kept_past_what_read_it() {
+        let (mut borrowed, mut consoled) = lent();
+        let speech = Readers { speech: true, braille: false };
+        consoled.write_all(Told::Reader(speech).line().as_bytes()).unwrap();
+        borrowed.hear(0);
         borrowed.show(&screen("Notes"));
-        assert_eq!(
-            asked(&consoled),
-            [Ask::Braille(screen("Notes").shape), Ask::Row("Notes".into())]
-        );
+        // Nothing reads: the reader is ended, and its screen is no
+        // longer what the desktop shows.
+        consoled.write_all(Told::Reader(Readers::default()).line().as_bytes()).unwrap();
+        borrowed.hear(0);
+        consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
+        assert_eq!(borrowed.hear(0), [Told::Reader(BOTH)]);
+        assert_eq!(asked(&consoled), []);
+        // The same display, told of again, is not sent the screen twice.
+        borrowed.show(&screen("Mail"));
+        let mail = [Ask::Braille(screen("Mail").shape), Ask::Row("Mail".into())];
+        assert_eq!(asked(&consoled), mail);
+        consoled.write_all(Told::Reader(BOTH).line().as_bytes()).unwrap();
+        borrowed.hear(0);
+        assert_eq!(asked(&consoled), []);
     }
 
     #[test]

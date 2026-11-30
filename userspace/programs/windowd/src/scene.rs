@@ -332,7 +332,7 @@ fn sides(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>;
 
 impl Mark<'_> {
     /// Adds the mark's parts to `pieces`, for the screen `onto`: a line
-    /// of the theme's colour just outside the area, and a dark line
+    /// of the theme's color just outside the area, and a dark line
     /// outside that.
     pub fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
         let outer = Rectangle::new(
@@ -341,12 +341,12 @@ impl Mark<'_> {
         );
         let line = sides(self.area, MARK_LINE).map(|side| (side, theme.reading_mark_color));
         let edge = sides(outer, MARK_EDGE).map(|side| (side, Colour::BLACK));
-        for (id, (rect, colour)) in self.parts.parts.iter().zip(line.into_iter().chain(edge)) {
+        for (id, (rect, color)) in self.parts.parts.iter().zip(line.into_iter().chain(edge)) {
             pieces.push(Piece::Solid(SolidColorRenderElement::new(
                 id.clone(),
                 onto.rect(rect),
                 CommitCounter::default(),
-                solid(colour),
+                solid(color),
                 Kind::Unspecified,
             )));
         }

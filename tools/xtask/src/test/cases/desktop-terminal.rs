@@ -261,14 +261,14 @@ pub(super) fn alice_installs_terminal(vm: &mut Vm, case: &Case) -> Result<(), St
         "$",
         &format!("clear; bundle install --yes {VOLUME}/{BUNDLE_PREFIX}1.0.0.dkv | grep installed"),
     )?;
-    vm.expect_screen(&["installed org.dukovo.terminal 1.0.0, for you"])?;
+    vm.expect_screen(&["installed org.dukovo.terminal 1.1.0, for you"])?;
     // Its command runs with her access: its first run asks, with a
     // warning, in the pane it is typed in.
     answer_prompt(vm, "$", "clear; terminal --version; echo \"version $?\"")?;
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.dukovo.terminal runs-with-your-access")?;
-    vm.expect_screen(&["terminal 1.0.0", "version 0"])
+    vm.expect_screen(&["terminal 1.1.0", "version 0"])
 }
 
 fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {

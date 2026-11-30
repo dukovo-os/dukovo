@@ -12,7 +12,7 @@
 # The version is the bundle's own, and the crate's (a unit test of ob
 # holds the two together).
 name = "terminal"
-version = "1.0.0"
+version = "1.1.0"
 summary = "a terminal with tabs in its window's title bar"
 license = "Apache-2.0 OR MIT"
 homepage = "https://github.com/dukovo-os/dukovo"
@@ -28,6 +28,7 @@ tree = [
 	"userspace/programs/Cargo.lock",
 	"userspace/programs/terminal",
 	"userspace/programs/keymap",
+	"userspace/programs/reading",
 	"userspace/programs/sysapi",
 	"userspace/programs/window-frame",
 	"userspace/programs/window-protocols",

@@ -599,7 +599,7 @@ mod tests {
             names.hear(leaves);
             assert!(!names.itself(), "{leaves:?}");
         }
-        // A sequence that is cancelled, or longer than any that
+        // A sequence that is canceled, or longer than any that
         // matters, is passed over.
         names.hear(b"\x1b]7700;Menu\x07\x1b[?1049\x18l");
         assert!(names.itself());
