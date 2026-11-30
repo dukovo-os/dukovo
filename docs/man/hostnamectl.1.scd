@@ -30,10 +30,10 @@ $ hostnamectl
  Operating System: Dukovo Server 1.0.0-alpha.1
            Kernel: Radix 1.0.0-alpha.1
      Architecture: x86-64
-  Hardware Vendor: Dell Inc.
-   Hardware Model: OptiPlex 7040
- Firmware Version: 1.12.2
-    Firmware Date: 07/12/2023
+  Hardware Vendor: Supermicro
+   Hardware Model: X11SCH-F
+ Firmware Version: 2.2
+    Firmware Date: 06/06/2023
 ```
 
 The release and the kernel are the kernel's own (_/kernel/version_),

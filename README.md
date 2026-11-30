@@ -42,8 +42,9 @@ The window manager (`windowd`) and the desktop follow from release 1.1
 ([ADR 0078](docs/adr/0078-server-first-release.md)).
 
 > [!NOTE]
-> Dukovo is under active development and has no public release yet. The
-> first public release will be 1.0.0-alpha.1, for testers.
+> Dukovo is under active development. Its first public release,
+> [1.0.0-alpha.1](https://github.com/dukovo-os/dukovo/releases/tag/v1.0.0-alpha.1),
+> is out for testers.
 
 ## Highlights
 
@@ -77,7 +78,7 @@ tested in QEMU, and on real machines in the project's test lab.
 | 19 | Server hardware: RAID controllers, fast network cards, the BMC, firmware updates: **Release 1.0** | Under way |
 
 Five releases lead to 1.0.0: 1.0.0-alpha.1 (Phases 0 to 17),
-1.0.0-alpha.2 (containers and the reference server's hardware),
+1.0.0-alpha.2 (containers and the first rack-server hardware),
 1.0.0-beta.1 (every 1.0 feature), the release candidates and 1.0.0
 ([Releases to 1.0](docs/roadmap.md#releases-to-10)).
 
