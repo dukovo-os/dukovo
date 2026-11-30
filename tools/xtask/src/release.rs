@@ -1012,9 +1012,9 @@ mod tests {
     #[test]
     fn the_names_listed_are_read_from_what_canaries_show_prints() {
         let shown = br#"{"canaries":[{"name":"ref-box","green":true,"reasons":[],"added":1},
-            {"name":"optiplex-4","green":false,"reasons":["no report since it was added"],
-            "added":2}],"red":["optiplex-4"]}"#;
-        assert_eq!(listed_names(shown).unwrap(), ["ref-box", "optiplex-4"]);
+            {"name":"ref-two","green":false,"reasons":["no report since it was added"],
+            "added":2}],"red":["ref-two"]}"#;
+        assert_eq!(listed_names(shown).unwrap(), ["ref-box", "ref-two"]);
         assert_eq!(listed_names(br#"{"canaries":[],"red":[]}"#).unwrap(), Vec::<String>::new());
         assert!(listed_names(b"system-release: no canary is listed").is_err());
         assert!(listed_names(br#"{"red":[]}"#).is_err());
