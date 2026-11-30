@@ -29,7 +29,7 @@ root = true
 expect = "installed org.dukovo.terminal"
 [[step]]
 run = "/applications/org.dukovo.terminal/bin/terminal --version"
-expect = "terminal 1.0.0"
+expect = "terminal 1.1.0"
 
 [[step]]
 screen = "Name:"

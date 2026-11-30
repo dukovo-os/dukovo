@@ -99,7 +99,7 @@ fn character(cell: u8) -> char {
 }
 
 /// The display, as the test plays it on its line.
-struct Display {
+pub(super) struct Display {
     line: UnixStream,
     /// What came that is not yet a whole packet.
     pending: Vec<u8>,
@@ -109,7 +109,7 @@ struct Display {
 
 impl Display {
     /// Plugs the display in: connects to its line, which QEMU listens on.
-    fn plug_in(path: &Path) -> Result<Display, String> {
+    pub(super) fn plug_in(path: &Path) -> Result<Display, String> {
         let line = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
         line.set_read_timeout(Some(Duration::from_millis(50)))
             .map_err(|e| format!("braille line: {e}"))?;
@@ -130,7 +130,7 @@ impl Display {
 
     /// Reads what BRLTTY sent until the line is quiet, answers what it
     /// asks and keeps what the cells are to show.
-    fn serve(&mut self) -> Result<(), String> {
+    pub(super) fn serve(&mut self) -> Result<(), String> {
         let mut buffer = [0u8; 1024];
         loop {
             match self.line.read(&mut buffer) {
@@ -164,7 +164,7 @@ impl Display {
     }
 
     /// Serves the line until the cells show `needle`; says what they show.
-    fn expect(&mut self, needle: &str) -> Result<String, String> {
+    pub(super) fn expect(&mut self, needle: &str) -> Result<String, String> {
         let until = Instant::now() + SHOW_WAIT;
         loop {
             self.serve()?;
@@ -186,7 +186,7 @@ impl Display {
     }
 
     /// Presses and lets go of the routing key over cell `cell`.
-    fn route(&mut self, cell: usize) -> Result<(), String> {
+    pub(super) fn route(&mut self, cell: usize) -> Result<(), String> {
         let mut keys = [0u8; 1 + CELLS / 8];
         keys[0] = ROUTING_KEYS;
         keys[1 + cell / 8] = 1 << (cell % 8);

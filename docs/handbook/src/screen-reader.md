@@ -5,12 +5,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # The screen reader
 
-The screen reader says what the consoles show, in any of eSpeak NG's
-more than a hundred languages, through the default sound output
-([Sound](sound.md)). It speaks over music or anything else playing, and
-lets the output go a second after it stops. The full references are
-reader(1), readerd(8), reader.toml(5), the *SCREEN READER* section of
-consoled(8), espeak-ng(1) and ADR 0324.
+The screen reader says what the consoles show, and what the windows of
+the desktop hold, in any of eSpeak NG's more than a hundred languages,
+through the default sound output ([Sound](sound.md)). It speaks over
+music or anything else playing, and lets the output go a second after
+it stops. The full references are reader(1), readerd(8),
+desktop-reader(8), reader.toml(5), the *SCREEN READER* section of
+consoled(8), espeak-ng(1) and ADRs 0324 and 0883.
 
 ## Turning it on
 
@@ -68,6 +69,56 @@ Hold Caps Lock, or Insert, and press:
 
 The review starts at the cursor each time a program writes. Press Caps
 Lock twice quickly to turn capitals on or off as usual.
+
+## In the desktop
+
+With the reader on, the desktop is read from the moment it starts
+([The desktop](desktop.md)); there is nothing more to turn on. The
+voice, the rate and the keys above are the same. It says:
+
+- The window that takes the keyboard: its title, its program, and
+  "window". A window of a program run with `elevate` is said with
+  "Administrator" after it.
+- The thing in the window the keyboard is on, by its name, what it is
+  and how it is: "Save, button", "b.txt, 2 of 5", "Wrap lines, check
+  box, checked".
+- What programs write in a terminal, as on a console.
+- The window you would go to while you hold Alt and press Tab, the
+  rows of the window menu, and each notification as it shows.
+- What happened to the window: "maximized", "restored", "minimized",
+  "closed", the name of the part of the screen it was put in.
+- The password prompt and the Ctrl+Alt+Delete menu, after the two
+  tones, as at a console. Nothing in the desktop can have its words
+  said after the tones.
+
+A field for a password is named, as "Passphrase, edit, protected", and
+what it holds is never said or shown on a braille display.
+
+The reader key has more keys in the desktop:
+
+| Key | Says or does |
+| --- | --- |
+| Tab, Shift+Tab | the next thing in the window, or the one before, without moving the keyboard |
+| Enter | presses the thing the reader is on |
+| F | what has the keyboard, and goes back to it |
+| T | which window this is |
+| N | the notifications that show |
+| M | turns the mark on or off |
+
+The mark is a box in amber around the thing the reader is on, for
+those who see some of the screen. To keep it off, put this in
+`~/.config/windowd.json`:
+
+```
+{
+  "reader": { "mark": false }
+}
+```
+
+A program's window is read by what the program says it holds, as the
+terminal does. Of a program that says nothing, the reader says the
+window's title and no more. dukovo-accessibility(7) is for whoever
+writes a program that does.
 
 ## Voice, rate and pitch
 

@@ -18,24 +18,28 @@
 
 mod pointer;
 
-use std::io;
+use std::io::{self, Write};
 use std::ops::Range;
+use std::os::fd::AsFd;
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::{TermDamage, TermMode};
 use sysapi::Pid;
+use sysapi::memory::MemoryFile;
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel};
 use window_frame::Rect;
-use window_protocols::client::{self, BarSaid, TitleBar};
+use window_protocols::accessibility::Action;
+use window_protocols::client::{self, Accessible, BarSaid, TitleBar};
 use window_protocols::title_bar::Mode;
 
 use self::pointer::Pointer;
 pub use self::pointer::Wish;
+use crate::access::{self, Described, Seen};
 use crate::desktop::{Asked, Desktop, Number};
 use crate::paint::{self, Grid, Row, Scale, Shows, Tabs, Tone};
 use crate::pixels::Pixels;
@@ -70,6 +74,10 @@ struct Shown {
     viewport: Option<wp_viewport::WpViewport>,
     fraction: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     bar: Option<TitleBar>,
+    /// Through which a screen reader is told what the window holds,
+    /// and what one was last told.
+    accessible: Option<Accessible>,
+    described: Described,
     /// The configure the next drawing answers.
     serial: Option<u32>,
     /// Whether the window server said what the window is to be: until
@@ -238,6 +246,9 @@ impl Window {
             let name = format!("window-{}", self.number);
             let _ = client::name_window(&backend, registry, global, &toplevel.id(), &name);
         }
+        let accessible = registry.as_ref().zip(told.describes).and_then(|(registry, global)| {
+            Accessible::of(&backend, registry, global, &toplevel.id()).ok()
+        });
         // A commit with no picture asks for the first configure.
         surface.commit();
         self.shown = Some(Shown {
@@ -247,6 +258,8 @@ impl Window {
             viewport,
             fraction,
             bar,
+            accessible,
+            described: Described::default(),
             serial: None,
             configured: false,
             awaited: false,
@@ -273,6 +286,9 @@ impl Window {
         let Some(shown) = self.shown.take() else { return };
         if let Some(bar) = shown.bar {
             let _ = bar.give_back();
+        }
+        if let Some(accessible) = shown.accessible {
+            let _ = accessible.stop();
         }
         if let Some(fraction) = shown.fraction {
             fraction.destroy();
@@ -612,6 +628,69 @@ impl Window {
             self.types(&bytes);
         } else {
             let _ = self.tabs[at].write(&bytes);
+        }
+    }
+
+    /// Tells a screen reader what the window holds, when one listens
+    /// and the window is not as the reader was last told
+    /// (dukovo-accessibility(7)), and does what the reader asked of
+    /// the window's tabs.
+    ///
+    /// The reader is told when the window is drawn, so at most once
+    /// for each picture the window server shows: of a program that
+    /// writes faster, the reader hears what the screen shows then, as
+    /// the person who looks sees it. Nothing is read or built while no
+    /// reader listens.
+    pub fn describe(&mut self) {
+        let Some(accessible) = self.shown.as_ref().and_then(|shown| shown.accessible.as_ref())
+        else {
+            return;
+        };
+        let (asked, wanted) = (accessible.asked(), accessible.wants_tree());
+        for (node, action) in asked {
+            // A tab that is pressed, or given the keyboard, comes to
+            // the front. Its screen has the keyboard then.
+            let at = self.tabs.iter().position(|tab| access::tab_id(tab.number()) == node);
+            if let (Some(at), Action::Focus | Action::Press) = (at, action) {
+                self.bring_front(at);
+            }
+        }
+        let stale = self.stale.all || self.stale.row || self.stale.text;
+        let (title, front) = (self.title(), self.front);
+        let area = [0, self.row.height, self.size.0, self.size.1 - self.row.height];
+        let Some(shown) = &mut self.shown else { return };
+        if !wanted {
+            // Whoever listens next is told of everything.
+            shown.described.forget();
+            return;
+        }
+        // What changes the window makes its picture stale too.
+        if !shown.configured || shown.awaited || (shown.described.told() && !stale) {
+            return;
+        }
+        let names = self.tabs[front].names();
+        let (names, named) = (names.itself(), names.take());
+        let seen = Seen {
+            title: &title,
+            tabs: self.tabs.iter().map(|tab| (tab.number(), tab.name())).collect(),
+            front,
+            rows: access::rows(self.tabs[front].screen()),
+            names,
+            named,
+            area,
+        };
+        let Some(update) = shown.described.update(seen) else { return };
+        let sent = shown.accessible.as_ref().is_some_and(|accessible| {
+            let bytes = access::fitted(update);
+            let file = MemoryFile::new().and_then(MemoryFile::into_fd).map(std::fs::File::from);
+            let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            file.and_then(|mut file| file.write_all(&bytes).map(|()| file))
+                .is_ok_and(|file| accessible.update(file.as_fd(), size).is_ok())
+        });
+        if !sent {
+            // The reader has less than was noted: it is told of
+            // everything the next time.
+            shown.described.forget();
         }
     }
 

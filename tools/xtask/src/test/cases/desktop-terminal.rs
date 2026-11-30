@@ -47,11 +47,14 @@ use crate::screen::Image;
 /// packed it to.
 pub(in crate::test) const BUNDLE_PREFIX: &str = "org.dukovo.terminal-";
 
+/// The version of the terminal's bundle, as its recipe has it.
+const VERSION: &str = "1.1.0";
+
 /// The bundles' disk and where Spark mounts it.
 const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
-const DISKS: &[Disk] = &[
+pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
     Disk { fat: TERMINAL_FILES, ..bundle_files_disk(16 * 1024, LABEL) },
 ];
@@ -249,23 +252,38 @@ fn terminal_of(vm: &mut Vm, mark: &str) -> Result<String, String> {
     Ok(said)
 }
 
-fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
+/// Waits until the terminal's window shows and stays as it is, for a
+/// test that types into it.
+pub(super) fn window_shows(vm: &mut Vm) -> Result<(), String> {
+    settled(vm).map(|_| ())
+}
+
+/// Alice signs in at the console as the owner, installs the terminal's
+/// bundle from the second of [`DISKS`], and answers its first run's
+/// question once: from here on `terminal` is a command of hers.
+pub(super) fn alice_installs_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
     answer_prompt(
         vm,
         "$",
-        &format!("clear; bundle install --yes {VOLUME}/{BUNDLE_PREFIX}1.0.0.dkv | grep installed"),
+        &format!(
+            "clear; bundle install --yes {VOLUME}/{BUNDLE_PREFIX}{VERSION}.dkv | grep installed"
+        ),
     )?;
-    vm.expect_screen(&["installed org.dukovo.terminal 1.0.0, for you"])?;
+    vm.expect_screen(&[&format!("installed org.dukovo.terminal {VERSION}, for you")])?;
     // Its command runs with her access: its first run asks, with a
     // warning, in the pane it is typed in.
     answer_prompt(vm, "$", "clear; terminal --version; echo \"version $?\"")?;
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.dukovo.terminal runs-with-your-access")?;
-    vm.expect_screen(&["terminal 1.0.0", "version 0"])?;
+    vm.expect_screen(&[&format!("terminal {VERSION}"), "version 0"])
+}
+
+fn desktop_terminal(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    alice_installs_terminal(vm, case)?;
 
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     // The pointer starts in the screen's middle, over the text: it

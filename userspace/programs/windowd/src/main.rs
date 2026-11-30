@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod apps;
 mod banners;
 mod borrowed;
@@ -42,6 +43,7 @@ mod picker;
 mod picture;
 mod places;
 mod pointer;
+mod reader;
 mod retry;
 mod scene;
 mod screens;
@@ -75,7 +77,8 @@ use devices::Devices;
 use link::Card;
 use look::Places;
 use notices::Notices;
-use session::{AGAIN, END, Ended, RELOAD, Session};
+use reader::child::Child;
+use session::{AGAIN, CHILD, END, Ended, RELOAD, Session};
 use socket::Listening;
 
 const USAGE: &str = "\
@@ -189,8 +192,8 @@ fn asked(arguments: impl IntoIterator<Item = OsString>) -> Result<Asked, String>
 }
 
 /// Has the signals that end the window server, the one that has it
-/// read its settings again, and the one that has it ask to be started
-/// again wake the wait. Returns the read end of the pipe they wake it
+/// read its settings again, the one that has it ask to be started
+/// again, and the one that says its screen reader ended wake the wait. Returns the read end of the pipe they wake it
 /// through.
 fn catch_signals() -> io::Result<File> {
     let (woken, wakes) = fd::pipe()?;
@@ -198,12 +201,14 @@ fn catch_signals() -> io::Result<File> {
     fd::set_nonblocking(&wakes, true)?;
     END.wake_through(wakes.try_clone()?)?;
     RELOAD.wake_through(wakes.try_clone()?)?;
+    CHILD.wake_through(wakes.try_clone()?)?;
     AGAIN.wake_through(wakes)?;
     for ends in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
         signal::catch(ends, &END, libc::SA_RESTART)?;
     }
     signal::catch(libc::SIGUSR1, &RELOAD, libc::SA_RESTART)?;
     signal::catch(libc::SIGUSR2, &AGAIN, libc::SA_RESTART)?;
+    signal::catch(libc::SIGCHLD, &CHILD, libc::SA_RESTART | libc::SA_NOCLDSTOP)?;
     Ok(File::from(woken))
 }
 
@@ -241,6 +246,7 @@ fn serve(handed: [RawFd; 3], again: bool) -> Result<ExitCode, String> {
         personal: settings::personal(),
         places: Places::installed(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
+        reading: Child::new(reader::child::PROGRAM.into()),
     };
     // The desktop is up: `desktop` starts the person's command in it.
     // A `desktop` that is gone is not there to be told.

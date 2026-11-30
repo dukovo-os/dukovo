@@ -3,7 +3,8 @@
 
 //! What a screen's frame is drawn from.
 //!
-//! From the front: the banners, the box windowd shows over the
+//! From the front: the box around what the screen reader reads, the
+//! banners, the box windowd shows over the
 //! windows, then each window in the windows' order, and of each window its popups, the
 //! strips of its frame and its own surface. Under a window that is
 //! dragged to an edge of the desktop lies the preview of what it will
@@ -290,6 +291,68 @@ impl Preview<'_> {
     }
 }
 
+/// How wide the line of the reading mark is, and the black line
+/// outside it, with which it shows on any ground.
+const MARK_LINE: i32 = 2;
+const MARK_EDGE: i32 = 1;
+
+/// What the renderer knows the parts of the reading mark by: the four
+/// sides of its line, and the four of the dark line outside it.
+#[derive(Debug)]
+pub struct MarkParts {
+    parts: [Id; 8],
+}
+
+impl Default for MarkParts {
+    fn default() -> MarkParts {
+        MarkParts { parts: core::array::from_fn(|_| Id::new()) }
+    }
+}
+
+/// The box around what the screen reader reads (ADR 0883).
+#[derive(Debug, Clone, Copy)]
+pub struct Mark<'a> {
+    /// What it is around, on the desktop.
+    pub area: Rectangle<i32, Logical>,
+    /// What the renderer knows the mark by.
+    pub parts: &'a MarkParts,
+}
+
+/// The four sides of a line `width` wide just outside `area`.
+fn sides(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>; 4] {
+    let (at, size) = (area.loc, area.size);
+    let rect = |x: i32, y: i32, w: i32, h: i32| Rectangle::new((x, y).into(), (w, h).into());
+    [
+        rect(at.x - width, at.y - width, size.w + 2 * width, width),
+        rect(at.x - width, at.y + size.h, size.w + 2 * width, width),
+        rect(at.x - width, at.y, width, size.h),
+        rect(at.x + size.w, at.y, width, size.h),
+    ]
+}
+
+impl Mark<'_> {
+    /// Adds the mark's parts to `pieces`, for the screen `onto`: a line
+    /// of the theme's color just outside the area, and a dark line
+    /// outside that.
+    pub fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
+        let outer = Rectangle::new(
+            self.area.loc - Point::from((MARK_LINE, MARK_LINE)),
+            (self.area.size.w + 2 * MARK_LINE, self.area.size.h + 2 * MARK_LINE).into(),
+        );
+        let line = sides(self.area, MARK_LINE).map(|side| (side, theme.reading_mark_color));
+        let edge = sides(outer, MARK_EDGE).map(|side| (side, Colour::BLACK));
+        for (id, (rect, color)) in self.parts.parts.iter().zip(line.into_iter().chain(edge)) {
+            pieces.push(Piece::Solid(SolidColorRenderElement::new(
+                id.clone(),
+                onto.rect(rect),
+                CommitCounter::default(),
+                solid(color),
+                Kind::Unspecified,
+            )));
+        }
+    }
+}
+
 /// `colour` as the renderer takes one: each of red, green and blue
 /// already times how much the colour covers.
 fn solid(colour: Colour) -> Color32F {
@@ -317,8 +380,10 @@ pub struct Scene<'a> {
     pub over: Option<Over<'a>>,
     /// The preview under one of them.
     pub preview: Option<Preview<'a>>,
-    /// The banners, which are over everything.
+    /// The banners, which are over everything but the reading mark.
     pub banners: &'a Banners,
+    /// The box around what the screen reader reads, in front of all.
+    pub mark: Option<Mark<'a>>,
 }
 
 /// A screen as a frame is drawn for it: where the top left corner of
@@ -371,10 +436,13 @@ impl Scene<'_> {
     ) -> Result<Vec<Piece>, PixmanError> {
         let onto = Onto::new(screen, zoom);
         let mut pieces = Vec::new();
+        let theme = self.windows.theme();
+        if let Some(mark) = self.mark {
+            mark.pieces(theme, onto, &mut pieces);
+        }
         for over in self.banners.overs().chain(self.over) {
             pieces.push(onto.own(renderer, over)?);
         }
-        let theme = self.windows.theme();
         for framed in self.windows.stacked() {
             of_window(renderer, theme, framed, (screen, onto), &mut pieces)?;
             if let Some(preview) = self.preview.filter(|preview| *preview.window == framed.window) {

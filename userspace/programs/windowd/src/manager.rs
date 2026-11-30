@@ -156,6 +156,18 @@ enum Hold {
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
 }
 
+/// What windowd shows that has the keys, for the screen reader to be
+/// told of ([`crate::reader::own`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Showing<'a> {
+    /// The window menu.
+    Menu(&'a Panel),
+    /// The list of windows, with the window of each row.
+    List(&'a Panel, &'a [Window]),
+    /// The windows offered for a zone, with the window of each row.
+    Offer(&'a Panel, &'a [Window], Zone),
+}
+
 /// A press on a title bar, which a second makes a double click.
 #[derive(Debug)]
 struct Click {
@@ -231,6 +243,16 @@ impl Manager {
     /// offer goes for it.
     pub fn offers(&self) -> bool {
         matches!(self.hold, Hold::Offer { .. })
+    }
+
+    /// The panel that shows with the keys in it, if one does.
+    pub fn showing(&self) -> Option<Showing<'_>> {
+        match &self.hold {
+            Hold::Menu { panel, .. } => Some(Showing::Menu(panel)),
+            Hold::List { panel, listed, .. } => Some(Showing::List(panel, listed)),
+            Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
+            _ => None,
+        }
     }
 
     /// The box that shows over the windows: a panel, the picker or a

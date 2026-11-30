@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_reader_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the desktop's screen reader and the window server">
+    The desktop's screen reader is a program of its own,
+    desktop-reader(8). Dukovo's window server starts it and gives it
+    one end of a pair of sockets as its connection. This protocol's
+    global shows on that connection and on no other: no program that
+    connects to the desktop's socket is offered it.
+
+    Through it the reader is told of the windows, is passed what their
+    programs say they hold (dukovo_accessibility_v1), and is told the
+    keys pressed with the reader key held. It has the window server
+    have its words said and its text shown on a braille display, both
+    of which reach the person through consoled(8), and never as the
+    system's own words.
+
+    The reader is never told what a person types into a program.
+  </description>
+
+  <interface name="dukovo_reader_v1" version="1">
+    <description summary="the screen reader's side of the desktop">
+      The reader binds the global once. A window is named by a number
+      the window server gives it, which is not used again while the
+      reader runs; 0 names the window server's own things: its lists,
+      its menus and its notices.
+    </description>
+
+    <enum name="kind">
+      <description summary="whose a window is">
+        A kind this version does not name is one of a later version,
+        which the reader reads as the person's own.
+      </description>
+      <entry name="own" value="0" summary="a program of the person's own"/>
+      <entry name="app" value="1" summary="a bundle's program in its sandbox"/>
+      <entry name="elevated" value="2"
+             summary="an administrator's program in a person's desktop"/>
+    </enum>
+
+    <enum name="how">
+      <entry name="after" value="0"
+             summary="after what is still to be said"/>
+      <entry name="now" value="1"
+             summary="at once, over what was being said"/>
+    </enum>
+
+    <enum name="typed">
+      <description summary="what a key for a program may have done">
+        All the reader learns of a key that went to a program: enough
+        to stop speaking and to say what the text cursor moved onto,
+        and nothing of what was typed.
+      </description>
+      <entry name="stop" value="0" summary="Ctrl alone: stop speaking"/>
+      <entry name="other" value="1" summary="any other key"/>
+      <entry name="character" value="2"
+             summary="a key that moves the cursor along its line"/>
+      <entry name="line" value="3"
+             summary="a key that moves the cursor to another line"/>
+    </enum>
+
+    <enum name="held" bitfield="true">
+      <entry name="shift" value="1" summary="Shift is held"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="the reader is done">
+        The reader hears nothing more.
+      </description>
+    </request>
+
+    <request name="read">
+      <description summary="an update was read">
+        The reader has read the update of this serial of the window's
+        tree and closed its file. The window server counts by it how
+        many updates of a window wait.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="say">
+      <description summary="have words said">
+        The words are said to the person as any program's are. They are
+        at most 4000 bytes, on one line; more is left off.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="how" type="uint" enum="how"/>
+    </request>
+
+    <request name="stop">
+      <description summary="stop speaking"/>
+    </request>
+
+    <request name="rate">
+      <description summary="speak faster or slower">
+        From now on the voice is a step faster, for an up that is not
+        0, or a step slower.
+      </description>
+      <arg name="up" type="uint"/>
+    </request>
+
+    <request name="screen">
+      <description summary="begin a text screen for a braille display">
+        A text screen of this many columns and rows, with its cursor at
+        column x of row y, both from 0. Its rows follow, each with a
+        row request. The display shows the screen once the last row is
+        there. A screen of more than 400 columns or 100 rows, or with
+        its cursor outside it, is dropped with its rows.
+      </description>
+      <arg name="columns" type="uint"/>
+      <arg name="rows" type="uint"/>
+      <arg name="x" type="uint"/>
+      <arg name="y" type="uint"/>
+    </request>
+
+    <request name="row">
+      <description summary="the next row of the text screen">
+        A row of no screen is dropped.
+      </description>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="act">
+      <description summary="ask something of a node of a window">
+        Passed to the window's program as the act event of its
+        accessible object. The action is one of
+        dukovo_accessible_v1's.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+    </request>
+
+    <request name="mark">
+      <description summary="show where the reader reads">
+        The window server draws a box around this rectangle, which is
+        in the coordinates of the window's geometry, or of the desktop
+        for window 0. It stays until the next mark or no_mark request,
+        or until the window is gone.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="no_mark">
+      <description summary="show no mark"/>
+    </request>
+
+    <event name="window">
+      <description summary="a window is there, or changed its title">
+        Sent for each window when the reader binds the global, for each
+        that comes, and again when a window's title or program changes.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="title" type="string"/>
+      <arg name="program" type="string"/>
+      <arg name="kind" type="uint" enum="kind"/>
+    </event>
+
+    <event name="window_gone">
+      <description summary="a window is gone"/>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="keyboard">
+      <description summary="which window has the keyboard">
+        The window the person works in, or 0 while none has the
+        keyboard or the window server's own list or menu has it.
+      </description>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="tree">
+      <description summary="an update of a window's tree">
+        What the window's program sent, as it sent it: the first size
+        bytes of the file hold the update. The reader answers with the
+        read request once it has read the file and closed it. For
+        window 0 the update is the window server's own, of its lists,
+        its menus and its notices.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="fd" type="fd"/>
+      <arg name="size" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="key">
+      <description summary="a key pressed with the reader key held">
+        The key of this code (radix-input(2)) was pressed while Caps
+        Lock or Insert is held. No program receives it. It is sent once
+        for each press: a key that is held does not repeat.
+      </description>
+      <arg name="code" type="uint"/>
+      <arg name="held" type="uint" enum="held"/>
+    </event>
+
+    <event name="typed">
+      <description summary="a key went to a program">
+        A key was pressed for the program that has the keyboard. Shift
+        and Alt alone send nothing.
+      </description>
+      <arg name="what" type="uint" enum="typed"/>
+    </event>
+
+    <event name="front">
+      <description summary="the desktop came to the front or left it">
+        While the desktop is not in front, as while a console shows,
+        what the reader has said is dropped.
+      </description>
+      <arg name="yes" type="uint"/>
+    </event>
+  </interface>
+</protocol>

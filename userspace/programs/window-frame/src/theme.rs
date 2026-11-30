@@ -640,6 +640,8 @@ pub struct Theme {
     /// The width of the title bar a program's region always leaves, to
     /// move the window by.
     pub drag_strip: i32,
+    /// The box around what the screen reader reads (ADR 0883).
+    pub reading_mark_color: Colour,
     /// The menu and the list.
     pub panel: Panel,
     /// The banners.

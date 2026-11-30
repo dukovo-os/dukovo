@@ -239,6 +239,9 @@ pub struct Settings {
     pub look: Looks,
     /// What is set of how the pointer looks.
     pub pointer: PointerLooks,
+    /// Whether a box shows around what the screen reader reads
+    /// (ADR 0883).
+    pub reader_mark: bool,
 }
 
 impl Default for Settings {
@@ -253,6 +256,7 @@ impl Default for Settings {
             notifications: Notifications::default(),
             look: Looks::default(),
             pointer: PointerLooks::default(),
+            reader_mark: true,
         }
     }
 }
@@ -409,6 +413,10 @@ impl Settings {
                     "keyboard.repeat_rate" => {
                         let rate = reading.whole(&key, value, &REPEAT_RATE);
                         self.repeat_rate = rate.unwrap_or(self.repeat_rate);
+                    }
+                    "reader.mark" => {
+                        let shows = reading.flag(&key, value);
+                        self.reader_mark = shows.unwrap_or(self.reader_mark);
                     }
                     "notifications.position" => match value.as_str().and_then(Corner::named) {
                         Some(corner) => self.notifications.position = corner,
@@ -715,6 +723,23 @@ mod tests {
         assert_eq!((settings.double_click_ms, settings.repeat_delay_ms), (500, 250));
         assert!(settings.title_bars.shared.contains("a.b"));
         assert!(!settings.title_bars.all_full);
+    }
+
+    #[test]
+    fn the_reading_mark_shows_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        assert!(settings.reader_mark && wrong.is_empty());
+        let (settings, wrong) = laid(&[r#"{ "reader": { "mark": false } }"#]);
+        assert!(!settings.reader_mark && wrong.is_empty());
+        let (settings, wrong) = laid(&[r#"{ "reader": { "mark": 0, "voice": "low" } }"#]);
+        assert!(settings.reader_mark);
+        assert_eq!(
+            wrong,
+            [
+                "system: `reader.mark` is 0, not true or false",
+                "system: `reader.voice` is not a setting windowd knows",
+            ]
+        );
     }
 
     #[test]

@@ -161,6 +161,10 @@ Outside any table:
 	bar's top rows resize, and how much of a shared bar's width always
 	moves the window.
 
+*reading-mark-color*
+	The box around what the screen reader reads (*desktop-reader*(8)).
+	A dark line is drawn outside it, so that it shows on any ground.
+
 The tables *[active]*, the frame of the window a person works in, and
 *[inactive]*, the frames of the others:
 

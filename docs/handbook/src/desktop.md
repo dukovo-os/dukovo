@@ -569,6 +569,15 @@ Where and for how long they show is yours to set:
 With `do_not_disturb` set to `true`, only critical notifications
 show.
 
+## The screen reader and braille
+
+With the screen reader on, or a braille display plugged in, the
+desktop is read to you: the window that has the keyboard, the thing in
+it the keyboard is on, what a terminal's programs write, and each
+notification. Nothing is set in the desktop for it; `reader on` is
+enough ([The screen reader](screen-reader.md),
+[Braille displays](braille-displays.md)).
+
 ## Copy and paste
 
 Programs copy and paste between their windows with the keys their

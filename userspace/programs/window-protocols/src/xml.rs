@@ -107,6 +107,7 @@ fn messages(messages: &[MessageDesc]) -> Vec<Message> {
                 ("object".to_owned(), named.next().map(str::to_owned))
             }
             ArgumentType::Str(AllowNull::No) => ("string".to_owned(), None),
+            ArgumentType::Fd => ("fd".to_owned(), None),
             other => panic!("the tests do not read {other:?} yet"),
         };
         Message {

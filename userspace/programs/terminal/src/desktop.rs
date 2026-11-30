@@ -146,6 +146,9 @@ pub struct Told {
     pub title_bars: Option<Global>,
     /// See [`Told::title_bars`].
     pub names: Option<u32>,
+    /// The global through which a program says what its windows hold,
+    /// for a screen reader.
+    pub describes: Option<Global>,
     /// What was heard and is not yet acted on.
     pub heard: VecDeque<Heard>,
     /// What a window was asked to be since its last configure.
@@ -383,6 +386,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
             "dukovo_session_manager_v1" => told.names = Some(name),
+            "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
             _ => {}
         }
     }

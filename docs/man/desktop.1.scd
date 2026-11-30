@@ -262,6 +262,23 @@ whose sender the kernel says acted for the person's account or for
 root's. Another person's program puts no words on this person's
 screens. Those sent before the desktop started do not show.
 
+# SCREEN READER
+
+While the screen reader is on (*reader*(1)) or a braille display is
+plugged in (*braille*(1)), the desktop is read to the person: the
+window that takes the keyboard, the thing in it the keyboard is on,
+what programs write in a terminal, the desktop's own lists and menus,
+and each notification (ADR 0883). The desktop starts its reader,
+*desktop-reader*(8), by itself and ends it when nothing reads.
+
+The reader key, *Caps Lock* or *Insert*, makes the keys pressed while
+it is held the reader's, which no program receives (*reader*(1),
+*KEYS*). Pressed twice, it is the key itself.
+
+A program's window is read by what the program says it holds
+(*dukovo-accessibility*(7)). Of a window whose program says nothing,
+its title is said.
+
 # PASSWORDS AND QUESTIONS
 
 No password is typed into a window, and no question about an app's
@@ -543,7 +560,8 @@ desktop terminal
 # SEE ALSO
 
 *windowd*(1), *windowd.json*(5), *windowd-theme*(5), *terminal*(1),
-*bundle*(1), *manifest.json*(5),
+*bundle*(1), *manifest.json*(5), *reader*(1), *braille*(1),
+*desktop-reader*(8), *dukovo-accessibility*(7),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),
 *consoled*(8), *prompt.toml*(5), *inputd*(8), *notifyd*(8), *keymap*(1),
 *radix-display*(2)

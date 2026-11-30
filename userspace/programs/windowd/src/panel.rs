@@ -160,6 +160,18 @@ impl Panel {
         self.chosen
     }
 
+    /// Every row, each with where it lies on the desktop if it shows:
+    /// what the screen reader is told the panel holds.
+    pub fn rows(&self) -> impl Iterator<Item = (&Row, Option<Rectangle<i32, Logical>>)> {
+        self.rows.iter().enumerate().map(|(at, row)| {
+            let shown = at.checked_sub(self.first).and_then(|at| self.placed.entries.get(at));
+            let area = shown.map(|rect| {
+                Rectangle::new(self.at + Point::from((rect.x, rect.y)), (rect.w, rect.h).into())
+            });
+            (row, area)
+        })
+    }
+
     fn can_choose(&self, row: usize) -> bool {
         self.rows.get(row).is_some_and(|row| row.entry().can_be_chosen())
     }

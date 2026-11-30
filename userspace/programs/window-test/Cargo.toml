@@ -19,6 +19,9 @@ display-pattern = { path = "../display-pattern" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070).
 libc = "0.2.191"
+# What a window holds, as a program says it for a screen reader
+# (dukovo-accessibility(7)).
+reading = { path = "../reading" }
 # A window's pixels, in a memory file the window server maps (ADR 0730).
 sysapi = { path = "../sysapi" }
 # The Wayland protocols, as a program speaks them.

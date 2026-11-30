@@ -77,6 +77,8 @@ use std::time::Instant;
 
 use access::{Access, Size};
 use braille::Braille;
+use display::loan::Told;
+use display::loan::reader::{Named, Readers, Typed as BrailleKey};
 use keymap::Keymap;
 use keys::{Action, Keyboard, SlowKeys};
 use lend::Lender;
@@ -352,6 +354,9 @@ struct Consoled {
     reader: Reader,
     /// The console whose text is kept for the reader, while it listens.
     speaking: Option<usize>,
+    /// Whether the reader last found the screens another program's: the
+    /// console is named when it shows again.
+    spoke_away: bool,
     /// The text size, sticky keys and slow keys (accessibility.toml(5),
     /// ADR 0325).
     access: Access,
@@ -410,11 +415,25 @@ impl Consoled {
     fn borrower_asks(&mut self) {
         let own = self.lender.stands_in();
         let heard = self.lender.hear();
+        // What it has the screen reader say is said while it has the
+        // screens, and dropped otherwise (ADR 0882).
+        let speech = self.lender.take_speech();
+        if self.screen.away() && !heard.left {
+            for speech in &speech {
+                self.reader.relay(speech);
+            }
+        }
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left
         {
             self.switch(console);
         }
+    }
+
+    /// Who reads the screens to the person, for a program that has the
+    /// screens to know.
+    fn readers(&self) -> Readers {
+        Readers { speech: self.reader.connected(), braille: self.braille.connected() }
     }
 
     fn start(&mut self, index: usize) {
@@ -534,17 +553,27 @@ impl Consoled {
     /// What a braille display's keys ask for (ADR 0326): a key, as if
     /// typed on the keyboard, or another console.
     fn braille_input(&mut self, input: braille::Input) {
+        // A desktop that has the screens types the display's keys
+        // itself, and leaves for the console the display asks for.
+        let lent = self.screen.away() && self.lender.stands_in().is_some();
         match input {
             braille::Input::Key { name, shift, ctrl, alt } => {
                 let modes = self.consoles[self.active].term.modes();
-                match keys::named(&name, (shift, ctrl, alt), modes) {
-                    Some(action) => {
-                        self.notices.key();
-                        self.act(action);
-                    }
-                    None => {
-                        eprintln!("consoled: the braille display sent {name}, which no key types");
-                    }
+                let Some(key) = Named::parse(&name) else {
+                    eprintln!("consoled: the braille display sent {name}, which no key types");
+                    return;
+                };
+                if lent {
+                    self.lender.pass(Told::Key(BrailleKey { key, shift, ctrl, alt }));
+                } else if let Some(action) = keys::named(key, (shift, ctrl, alt), modes) {
+                    self.notices.key();
+                    self.act(action);
+                }
+            }
+            braille::Input::Switch(number) if lent => {
+                let console = u32::try_from(number).ok().filter(|_| number <= self.consoles.len());
+                if let Some(console) = console {
+                    self.lender.pass(Told::Console(console));
                 }
             }
             braille::Input::Switch(number) => self.switch(number - 1),
@@ -567,6 +596,13 @@ impl Consoled {
             None
         };
         let console = &self.consoles[self.active];
+        // A desktop that has the screens writes the display's screen.
+        if self.screen.away()
+            && let Some(screen) = self.lender.braille()
+        {
+            self.braille.show(braille::lent(console.number, screen));
+            return;
+        }
         self.braille.show(braille::screen(console.number, &console.term, bottom, asking));
     }
 
@@ -803,9 +839,20 @@ impl Consoled {
             return;
         }
         let console = &mut self.consoles[self.active];
+        // A program that has the screens speaks for itself, through
+        // consoled (ADR 0882): the console under it is not read, and
+        // is named when it shows again.
+        if self.screen.away() {
+            self.reader.away(&mut console.term);
+            self.spoke_away = true;
+            return;
+        }
         if connected {
             self.reader.screen(console.number, &mut console.term);
+        } else if self.spoke_away {
+            self.reader.switched(console.number, &mut console.term);
         }
+        self.spoke_away = false;
         self.reader.written(&mut console.term, now);
         // consoled's own line, as it shows: its prompt, menu or note,
         // after the trusted sound; then a notification, as any other text.
@@ -1042,7 +1089,8 @@ impl Consoled {
             // Before the screens go back to a desktop whose prompt was
             // answered, so that its first frame shows no notice of it.
             let prompts = self.prompts.as_ref();
-            self.lender.tell(|console| prompts?.shown(console).map(prompts::Ask::asked));
+            let readers = self.readers();
+            self.lender.tell(|console| prompts?.shown(console).map(prompts::Ask::asked), readers);
             self.settle_key();
             self.speak(now);
             // Only the cells that changed are drawn.
@@ -1165,6 +1213,7 @@ fn main() -> ExitCode {
         prompts,
         bar: None,
         reader: Reader::new(Instant::now()),
+        spoke_away: false,
         speaking: None,
         access,
         slow,

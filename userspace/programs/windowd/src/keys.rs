@@ -32,6 +32,7 @@ use input::abi::{
     KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB, KEY_UP,
 };
+use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
 
 use crate::windows::zones::Arrow;
@@ -42,6 +43,30 @@ pub fn xkb_names(name: &str) -> (&str, &str) {
         return (keymap::DEFAULT, "");
     }
     name.split_once('-').unwrap_or((name, ""))
+}
+
+/// The typing layout of the consoles' layout `name`, as
+/// [`xkb_names`] has the keyboard laid out: a layout the person made
+/// themselves types as the default does in the desktop.
+pub fn typing(name: &str) -> Keymap {
+    Keymap::builtin(name).unwrap_or_else(|| Keymap::builtin(keymap::DEFAULT).unwrap_or_default())
+}
+
+/// The key of `layout` that types `c`, and whether with Shift and with
+/// AltGr: for a character that comes from no keyboard, as from a
+/// braille display, typed into a program that hears keys. With Caps
+/// Lock on (`caps`), a letter takes Shift the other way round. `None`
+/// for a character no key of the layout types.
+pub fn key_typing(layout: &Keymap, c: char, caps: bool) -> Option<(u16, bool, bool)> {
+    let levels = [(false, false), (true, false), (false, true), (true, true)];
+    let levels = levels.into_iter().filter(|(_, altgr)| layout.altgr || !altgr);
+    let (code, shift, altgr) = levels
+        .flat_map(|(shift, altgr)| keymap::KEYS.iter().map(move |(_, code)| (*code, shift, altgr)))
+        .find(|&(code, shift, altgr)| layout.sym(code, shift, altgr, false) == Sym::Char(c))?;
+    // Caps Lock turns the levels of a letter round, and of nothing
+    // else.
+    let turned = caps && layout.sym(code, shift, altgr, true) != Sym::Char(c);
+    Some((code, shift != turned, altgr))
 }
 
 /// What a chord asks of windowd.
@@ -207,6 +232,28 @@ mod tests {
         assert_eq!(xkb_names("latam"), ("latam", ""));
         // A person's own layout.
         assert_eq!(xkb_names("mine"), ("us", ""));
+    }
+
+    #[test]
+    fn a_character_is_typed_by_the_key_and_the_level_that_has_it() {
+        use input::abi::{KEY_1, KEY_A, KEY_E, KEY_Q};
+        let us = typing("us");
+        assert_eq!(key_typing(&us, 'a', false), Some((KEY_A, false, false)));
+        assert_eq!(key_typing(&us, 'A', false), Some((KEY_A, true, false)));
+        assert_eq!(key_typing(&us, '!', false), Some((KEY_1, true, false)));
+        assert_eq!(key_typing(&us, ' ', false), Some((KEY_SPACE, false, false)));
+        // With Caps Lock on a letter takes Shift the other way round.
+        assert_eq!(key_typing(&us, 'a', true), Some((KEY_A, true, false)));
+        assert_eq!(key_typing(&us, 'A', true), Some((KEY_A, false, false)));
+        assert_eq!(key_typing(&us, '1', true), Some((KEY_1, false, false)));
+        // A character the layout has on no key is typed by none.
+        assert_eq!(key_typing(&us, 'é', false), None);
+        // Another layout has it elsewhere, and a third level by AltGr.
+        let french = typing("fr");
+        assert_eq!(key_typing(&french, 'a', false), Some((KEY_Q, false, false)));
+        assert_eq!(key_typing(&french, '€', false), Some((KEY_E, false, true)));
+        // A layout of the person's own types as the default.
+        assert_eq!(typing("mine"), us);
     }
 
     #[test]

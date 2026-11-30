@@ -125,6 +125,18 @@ pub struct Banners {
 }
 
 impl Banners {
+    /// What is asked for at the console's prompt, while the notice of
+    /// it shows, with the notice's box on the desktop.
+    pub fn asked(&self) -> Option<(Asked, Rectangle<i32, Logical>)> {
+        self.ask.as_ref().map(|(asked, shown)| (*asked, shown.area))
+    }
+
+    /// The notifications that show, the newest first, each with its
+    /// box on the desktop.
+    pub fn notices(&self) -> impl Iterator<Item = (&Notice, Rectangle<i32, Logical>)> {
+        self.shown.iter().filter_map(|shown| Some((shown.notice.as_ref()?, shown.area)))
+    }
+
     /// Whether no banner shows.
     pub fn is_empty(&self) -> bool {
         self.ask.is_none() && self.shown.is_empty()

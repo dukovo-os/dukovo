@@ -89,11 +89,13 @@ use smithay::{
 use sysapi::time::monotonic_ns;
 use window_frame::{Bar, Edge};
 
+use crate::access;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::constraints::{self, Held};
 use crate::manager::Asked;
 use crate::places::{self, Key, Places};
+use crate::reader::{self, Reader};
 use crate::settings::TitleBars;
 use crate::shm::Files;
 use crate::stamps::Stamps;
@@ -140,6 +142,10 @@ pub struct Shell {
     /// and name their windows.
     _title_bars: GlobalId,
     _session: GlobalId,
+    /// Kept for as long as programs may say what their windows hold,
+    /// and the desktop's screen reader may hear it.
+    _accessibility: GlobalId,
+    _reader: GlobalId,
     /// Where events of windowd's own protocols are sent from.
     display: DisplayHandle,
     popups: PopupManager,
@@ -175,6 +181,8 @@ pub struct Shell {
     pub places: Places,
     /// What a program copied, for another to paste.
     pub clipboard: Clipboard,
+    /// What the desktop's screen reader is told, and asks for.
+    pub reader: Reader,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -211,6 +219,9 @@ impl Shell {
             _constraints: constraints::offer(display),
             _title_bars: titlebar::offer(display),
             _session: places::offer(display),
+            _accessibility: access::offer(display),
+            _reader: reader::offer(display),
+            reader: Reader::new(display),
             stamps: Stamps::offer(display),
             files: Files::default(),
             held: None,

@@ -909,6 +909,7 @@ dependencies = [
  "radix-abi",
  "radix-display",
  "radix-fbcon",
+ "reading",
  "serde",
  "serde_json",
  "sysapi",
@@ -1465,6 +1466,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
 dependencies = [
  "cipher 0.5.2",
+]
+
+[[package]]
+name = "desktop-reader"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "display",
+ "libc",
+ "radix-abi",
+ "reading",
+ "sysapi",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]
@@ -4453,6 +4467,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reading"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5920,12 +5943,13 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "cosmic-text",
  "keymap",
  "libc",
+ "reading",
  "sysapi",
  "wayland-client",
  "wayland-protocols",
@@ -6712,6 +6736,7 @@ dependencies = [
  "display",
  "display-pattern",
  "libc",
+ "reading",
  "sysapi",
  "wayland-client",
  "wayland-protocols",
@@ -6723,6 +6748,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-reader",
  "display",
  "display-pattern",
  "input",
@@ -6730,6 +6756,7 @@ dependencies = [
  "libc",
  "radix-abi",
  "radix-display",
+ "reading",
  "serde_json",
  "smithay",
  "sysapi",

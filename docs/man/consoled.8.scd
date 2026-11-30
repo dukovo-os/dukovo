@@ -316,6 +316,12 @@ kept: when readerd starts, or the console is shown again, the reader
 says the console's number and that text, in place of the screen.
 Other terminals ignore the sequence.
 
+While a program that borrowed the screens has them, such as a desktop,
+the console under it is not read, and the reader's keys are that
+program's to take. What it has the reader say goes through consoled
+(*LENDING THE SCREENS*, ADR 0882), and the console is named again when
+it shows.
+
 # TEXT SIZE AND KEYS
 
 For those who need bigger text, or cannot hold two keys at once or
@@ -404,6 +410,53 @@ line as on any console. The line is written before the screens go back
 to the borrower, so that its first frame shows no notice of a prompt
 that was answered.
 
+consoled alone speaks to *readerd*(8) and to a braille display, so a
+borrower reads to the person through it, on the same connection (ADR
+0882). consoled says who reads the screens, once one does and at each
+change:
+
+```
+reader none
+reader speech
+reader braille
+reader both
+```
+
+A borrower that was told of a reader may write these lines, and one
+that was not writes none:
+
+*say* _text_, *now* _text_
+	Say _text_ after what is being said, or at once, over it.
+
+*stop*, *faster*, *slower*
+	As readerd's lines of those words (*readerd*(8)).
+
+*braille* _columns_ _rows_ _x_ _y_
+	A text screen for the braille display, with its cursor at column
+	_x_ of row _y_, both from 0. It is followed by _rows_ lines of
+	*row* _text_, one for each row, and shows once the last is
+	there.
+
+consoled passes them on while the borrower has the screens: the words
+to readerd as any program's, never after the trusted sound, and the
+text screen to the display in place of the console's, with consoled's
+own line under it (*BRAILLE DISPLAYS*). What a borrower writes while a
+console or consoled's menu is in front is dropped. A _text_ is at most
+4000 bytes, and a text screen at most 400 columns by 100 rows. A line
+that is none of a borrower's, or longer than that, ends what consoled
+reads of the borrower: nothing says where its next line would start.
+
+To the borrower in front consoled writes what a braille display's keys
+type, as the display's own line says it (*BRAILLE DISPLAYS*), and the
+console the display asks for, which the borrower gives the screens
+back for with its own *console* _N_:
+
+```
+key U+0061
+key left shift
+console 3
+```
+
 The borrower gives the screens back with RETURN, and the consoles show
 again within a frame. A borrower that ends without giving them back, as
 one that crashes or is started again does, leaves its last picture on
@@ -414,8 +467,9 @@ picture and its new one. After the five seconds the consoles show.
 
 While the screens are lent, and through those five seconds, what is
 typed on the keyboard is not typed into a console, and no key waits to
-be typed when the consoles show again. A braille display reads and
-types on the consoles throughout.
+be typed when the consoles show again. A braille display shows the
+console under a borrower until the borrower writes it a text screen,
+and what its keys type is told to the borrower in front.
 
 Ctrl+Alt+Delete puts the consoles in front of a borrower without asking
 it (*KEYS*, ADR 0708). The borrower is told that it was passed over and
@@ -479,6 +533,13 @@ consoled takes each as from its keyboard, so its prompts and menu take
 them first: a person answers elevate's password and reaches the menu
 from the display. A key no keyboard has, or a control character, is
 refused, and a line that is not one of these is dropped.
+
+While a program that borrowed the screens has them, such as a desktop,
+what the display's keys type is told to that program (*LENDING THE
+SCREENS*), which types it into the window that has the keyboard. Once
+the program has written a text screen for the display, the display
+shows that screen under the number of the console the program stands
+in, with consoled's line under it.
 
 # KEYS
 

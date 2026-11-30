@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0324. The screen reader speaks with eSpeak NG through consoled
 
-- Status: Accepted
+- Status: Accepted; its rules are a library the desktop's reader shares since [0884](0884-the-consoles-and-the-desktop-read-by-one-set-of-rules.md), and a desktop speaks through consoled since [0882](0882-the-desktop-speaks-and-shows-braille-through-consoled-and-never-as-the-system-s-own-word.md)
 - Date: 2026-11-09
 
 ## Context
