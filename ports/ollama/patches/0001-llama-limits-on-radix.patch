@@ -1,0 +1,24 @@
+SPDX-FileCopyrightText: The ggml authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+PATH_MAX from <limits.h> on Radix
+
+llama.cpp's downloader takes PATH_MAX from <linux/limits.h> on Linux and
+from <sys/syslimits.h> on the BSDs and Apple's systems. Radix's C library
+has neither; PATH_MAX is in <limits.h>, where POSIX puts it. Meant for
+upstream.
+
+diff --git a/llama.cpp/common/download.cpp b/llama.cpp/common/download.cpp
+index 4dabaed..5395a67 100644
+--- a/llama.cpp/common/download.cpp
++++ b/llama.cpp/common/download.cpp
+@@ -25,6 +25,8 @@
+ #ifndef __EMSCRIPTEN__
+ #ifdef __linux__
+ #include <linux/limits.h>
++#elif defined(__radix__)
++#include <limits.h>
+ #elif defined(_WIN32)
+ #   if !defined(PATH_MAX)
+ #   define PATH_MAX MAX_PATH

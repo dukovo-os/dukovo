@@ -119,7 +119,13 @@ _target/userspace/_).
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no
 	image: each is packed into a signed _out/bundles/ID-VERSION.dkv_
-	(see *PORTS*, ADR 0370).
+	(see *PORTS*, ADR 0370), once ld.so would find every library that
+	each program and shared library for x86-64 in it needs, but those in
+	the folders its recipe names as *test-data*, in a folder of the
+	file's run path that starts with _$ORIGIN_ or among the shared
+	libraries the image carries in _/system/libraries_; a bundle that
+	lacks one, or whose run path names a folder outside it, is refused,
+	with the file and the library (ADR 0900).
 
 	*--rebuild* _name_
 		Build this port even if nothing changed; repeat the option for
@@ -2799,9 +2805,11 @@ _recipe.toml_
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as
-	*manifest.json*(5) has them, written in TOML; and its *aliases*,
+	*manifest.json*(5) has them, written in TOML; its *aliases*,
 	commands that run another of its programs by their own name, as
-	_valkey-check-rdb = "valkey-server"_ (ADR 0492).
+	_valkey-check-rdb = "valkey-server"_ (ADR 0492); and its
+	*test-data*, the bundle's folders of files its tests read and never
+	run, which packing does not check for their libraries (ADR 0900).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each
@@ -2874,7 +2882,8 @@ _sbom.spdx_, listing every component the port builds in as the image's
 manifest does, and _licenses/_ with their texts and notices, after
 checking them against the ports' allow-list, MPL-2.0, PCRE2's license
 with its exception, the Boost license, those of PHP and what it
-bundles, and the Unlicense. For a program in Go, each module
+bundles, the Unlicense, and the public domain notices of llama.cpp's
+hashes. For a program in Go, each module
 _modules.txt_ names is a component: one the *go-modules* port patched,
 with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;
@@ -2910,7 +2919,12 @@ for C++, on LLVM's libc++, libc++abi and libunwind, which the
 *llvm-runtimes* port builds (ADR 0090): it puts libc++'s headers before
 the C library's, unless given *-nostdinc++*, and links the three
 libraries before the C library, unless given *-nostdlib++* or
-*-nodefaultlibs*.
+*-nodefaultlibs*. The sysroot has them as static libraries only. The
+port keeps them as one shared library too, _libc++.so.1_ with libc++abi
+and libunwind in it, in its _for-bundles/libraries_, for a bundle whose
+C++ code is in shared libraries of its own: given *-L* that folder,
+*-dynamic* and *-shared* links take _libc++.so.1_, which the bundle then
+carries beside them (ADR 0900).
 
 _cmake/radix.cmake_ is the toolchain file for ports that build with
 CMake (3.28 or later): it names the wrappers and the sysroot, in which
@@ -2967,7 +2981,13 @@ patched module needs, it raises the *go* line in _.radix-go.mod_ and
 adds a *godebug* line, so that the program keeps the defaults of the Go
 it names. A program whose _go.mod_ replaces a module the port patches is
 refused. With *--host* first, it builds for the build machine instead,
-as a program's generator of its own sources needs.
+as a program's generator of its own sources needs. With *--cgo* first,
+it builds the program's C code too, with cgo on and *CC* and *CXX* the
+toolchain's *x86_64-radix-cc* and *x86_64-radix-c++* in their
+*-dynamic* mode, as *ob* builds Go's own cgo tests (ADRs 0357 and
+0901): the program then needs, as every Go program on Radix does,
+_/system/libraries/ld.so_ and _libc.so_. *--cgo* and *--host* together
+are refused.
 
 After building Rust's standard library, *ob* checks its *libc* crate
 against the C library: the size and alignment of every structure and

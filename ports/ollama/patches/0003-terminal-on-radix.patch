@@ -1,0 +1,70 @@
+SPDX-FileCopyrightText: Ollama
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The terminal's settings on Radix
+
+ollama run reads a prompt with its own line editor, which puts the
+terminal in raw mode by reading and setting its termios. On Linux it does
+that with the TCGETS and TCSETS system calls by number, which Radix does
+not have: a Radix program reaches the kernel through the C library. This
+builds the editor's terminal code on Radix and reads and sets the
+settings through x/sys/unix's ioctl functions, which Go for Radix gives
+through the C library.
+
+diff --git a/readline/term.go b/readline/term.go
+index 5584cd2..0aba793 100644
+--- a/readline/term.go
++++ b/readline/term.go
+@@ -1,4 +1,4 @@
+-//go:build aix || darwin || dragonfly || freebsd || (linux && !appengine) || netbsd || openbsd || os400 || solaris
++//go:build aix || darwin || dragonfly || freebsd || (linux && !appengine) || netbsd || openbsd || os400 || solaris || radix
+ 
+ package readline
+ 
+diff --git a/readline/term_radix.go b/readline/term_radix.go
+new file mode 100644
+index 0000000..06b365d
+--- /dev/null
++++ b/readline/term_radix.go
+@@ -0,0 +1,40 @@
++//go:build radix
++
++package readline
++
++import "golang.org/x/sys/unix"
++
++// Radix's programs reach the kernel through the C library, not by system
++// call numbers, so the terminal's settings are read and set through
++// x/sys/unix. Its Termios has syscall's fields, with the two speeds under
++// other names.
++
++func getTermios(fd uintptr) (*Termios, error) {
++	t, err := unix.IoctlGetTermios(int(fd), unix.TCGETS)
++	if err != nil {
++		return nil, err
++	}
++	return &Termios{
++		Iflag: t.Iflag,
++		Oflag: t.Oflag,
++		Cflag: t.Cflag,
++		Lflag: t.Lflag,
++		Line:  t.Line,
++		Cc:    t.Cc,
++		Ibaud: t.Ispeed,
++		Obaud: t.Ospeed,
++	}, nil
++}
++
++func setTermios(fd uintptr, termios *Termios) error {
++	return unix.IoctlSetTermios(int(fd), unix.TCSETS, &unix.Termios{
++		Iflag:  termios.Iflag,
++		Oflag:  termios.Oflag,
++		Cflag:  termios.Cflag,
++		Lflag:  termios.Lflag,
++		Line:   termios.Line,
++		Cc:     termios.Cc,
++		Ispeed: termios.Ibaud,
++		Ospeed: termios.Obaud,
++	})
++}

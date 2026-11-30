@@ -156,6 +156,7 @@ nfsd 17
 ntfs 16
 ntfs-power-cut 36
 ntfs-write 35
+ollama 300
 oom 12
 optical 115
 optical-ide 105
