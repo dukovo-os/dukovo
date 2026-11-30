@@ -105,6 +105,9 @@ pub struct Reader {
     own_serial: u32,
     /// The notices the reader has been told show.
     notices: Vec<String>,
+    /// What a key of the desktop's did, to be said when the desktop
+    /// next settles.
+    did: Vec<String>,
     /// What it asked to have said, until the session takes it.
     speech: Vec<Speech>,
     /// The text screen it is sending, and the last one that came
@@ -187,6 +190,7 @@ impl Reader {
             own: Vec::new(),
             own_serial: 0,
             notices: Vec::new(),
+            did: Vec::new(),
             speech: Vec::new(),
             rows: Rows::default(),
             screen: None,
@@ -253,6 +257,14 @@ impl Reader {
     /// the reader hears of it.
     pub fn typed(&self, what: Went) {
         self.send(event::TYPED, [Argument::Uint(what as u32)]);
+    }
+
+    /// A key of the desktop's did what `words` say: a reader that
+    /// listens says them when the desktop next settles.
+    pub fn did(&mut self, words: &str) {
+        if self.listens() {
+            self.did.push(words.to_owned());
+        }
     }
 
     /// What the reader asked to have said, and the text screen it last
@@ -511,7 +523,8 @@ pub fn settle(shell: &mut Shell, front: bool, own: &Own) {
         reader.front = Some(front);
         reader.send(event::FRONT, [Argument::Uint(front.into())]);
     }
-    let say = reader.windows(windows, active.as_ref(), own.has_keys());
+    let mut say = reader.windows(windows, active.as_ref(), own.has_keys());
+    say.extend(reader.did.drain(..).map(|text| Say { text, now: false }));
     reader.own(own, say);
 }
 

@@ -13,7 +13,8 @@
 //! windowd writes one thing itself: the person's choice, from a
 //! window's menu, of whether an application may draw a part of its
 //! title bars (ADR 0720). It goes into the person's file, where
-//! everything else stays as it was. So does what `desktop
+//! everything else stays as it was. So does what a key of the
+//! desktop's turned on or off ([`Choice`]), and what `desktop
 //! --at-sign-in` keeps ([`at_sign_in`]).
 
 use std::collections::BTreeSet;
@@ -26,6 +27,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 use window_frame::theme::{Chosen, Scheme};
 use window_pointers::Colour;
+
+use crate::filter::Kind;
 
 pub mod at_sign_in;
 pub mod screens;
@@ -207,6 +210,27 @@ impl Default for PointerLooks {
     }
 }
 
+/// How strong a color filter may be set to be, in hundredths.
+const STRENGTHS: RangeInclusive<u32> = 0..=100;
+
+/// What the person has set of the color filter (ADR 0887).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colors {
+    /// The filter that is chosen.
+    pub filter: Kind,
+    /// How strong it is, from 0 to 100, for a filter that has a
+    /// strength.
+    pub strength: u8,
+    /// Whether the chosen filter is on.
+    pub on: bool,
+}
+
+impl Default for Colors {
+    fn default() -> Colors {
+        Colors { filter: Kind::None, strength: 100, on: true }
+    }
+}
+
 /// Whether `name` can be a theme's or a set of pointers': the name of
 /// a file, of small letters, digits and hyphens.
 fn names_a_theme(name: &str) -> bool {
@@ -242,6 +266,8 @@ pub struct Settings {
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
+    /// What is set of the color filter.
+    pub colors: Colors,
 }
 
 impl Default for Settings {
@@ -257,6 +283,7 @@ impl Default for Settings {
             look: Looks::default(),
             pointer: PointerLooks::default(),
             reader_mark: true,
+            colors: Colors::default(),
         }
     }
 }
@@ -418,6 +445,26 @@ impl Settings {
                         let shows = reading.flag(&key, value);
                         self.reader_mark = shows.unwrap_or(self.reader_mark);
                     }
+                    "colors.filter" => match value.as_str().and_then(Kind::parse) {
+                        Some(filter) => self.colors.filter = filter,
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not \"none\", \"inverted\", \"grayscale\", \
+                                 \"inverted-grayscale\", \"red-green\", \
+                                 \"red-green-weak-red\" or \"blue-yellow\""
+                            ),
+                        ),
+                    },
+                    "colors.strength" => {
+                        if let Some(strength) = reading.whole(&key, value, &STRENGTHS) {
+                            self.colors.strength = u8::try_from(strength).unwrap_or(100);
+                        }
+                    }
+                    "colors.on" => {
+                        let on = reading.flag(&key, value);
+                        self.colors.on = on.unwrap_or(self.colors.on);
+                    }
                     "notifications.position" => match value.as_str().and_then(Corner::named) {
                         Some(corner) => self.notifications.position = corner,
                         None => reading.complain(
@@ -572,6 +619,53 @@ pub fn with_app(text: Option<&str>, app: &str, lets: bool) -> Result<String, Str
 /// Why the file was not written, for the person to read.
 pub fn keep_app(file: &Path, app: &str, lets: bool) -> Result<(), String> {
     rewrite(file, |before| with_app(before, app, lets).map(Some))
+}
+
+/// A setting a key of the desktop's changed, which windowd keeps in
+/// the person's file for the next start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// The group of settings the setting is in, as `colors`.
+    pub group: &'static str,
+    /// Its key in the group, as `on`.
+    pub key: &'static str,
+    /// What it is now.
+    pub value: Value,
+}
+
+/// The text of a settings file that had `text`, or was not there, once
+/// it has `choice`. Everything else in the file stays; its keys are
+/// written in the alphabet's order.
+///
+/// # Errors
+///
+/// Why the setting cannot be put into the text: the text is not what a
+/// settings file is, and is not to be written over.
+pub fn with_choice(text: Option<&str>, choice: &Choice) -> Result<String, String> {
+    let mut root = match text {
+        Some(text) => {
+            serde_json::from_str::<Value>(text).map_err(|err| format!("not JSON: {err}"))?
+        }
+        None => Value::Object(Map::new()),
+    };
+    let root = root.as_object_mut().ok_or("not a JSON object")?;
+    let group = root.entry(choice.group).or_insert_with(|| Value::Object(Map::new()));
+    let group =
+        group.as_object_mut().ok_or_else(|| format!("`{}` is not an object", choice.group))?;
+    group.insert(choice.key.to_owned(), choice.value.clone());
+    let mut text = serde_json::to_string_pretty(root).map_err(|err| err.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Keeps `choice` in the settings file `file`, as [`with_choice`] has
+/// it, and as [`rewrite`] writes a file.
+///
+/// # Errors
+///
+/// Why the file was not written, for the person to read.
+pub fn keep_choice(file: &Path, choice: &Choice) -> Result<(), String> {
+    rewrite(file, |before| with_choice(before, choice).map(Some))
 }
 
 /// Writes the settings file `file` as `change` makes it of its text,
@@ -740,6 +834,51 @@ mod tests {
                 "system: `reader.voice` is not a setting windowd knows",
             ]
         );
+    }
+
+    #[test]
+    fn a_color_filter_is_chosen_by_its_word_and_is_on_unless_it_is_said_not_to_be() {
+        let (settings, wrong) = laid(&[]);
+        assert!(wrong.is_empty());
+        assert_eq!(settings.colors, Colors { filter: Kind::None, strength: 100, on: true });
+        let system = r#"{ "colors": { "filter": "red-green", "strength": 60 } }"#;
+        let personal = r#"{ "colors": { "on": false } }"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        assert_eq!(settings.colors, Colors { filter: Kind::RedGreen, strength: 60, on: false });
+        let (settings, wrong) = laid(&[
+            system,
+            r#"{ "colors": { "filter": "greyscale", "strength": 101, "on": "yes" } }"#,
+        ]);
+        assert_eq!(settings.colors, Colors { filter: Kind::RedGreen, strength: 60, on: true });
+        assert_eq!(
+            wrong,
+            [
+                "personal: `colors.filter` is \"greyscale\", not \"none\", \"inverted\", \
+                 \"grayscale\", \"inverted-grayscale\", \"red-green\", \
+                 \"red-green-weak-red\" or \"blue-yellow\"",
+                "personal: `colors.on` is \"yes\", not true or false",
+                "personal: `colors.strength` is 101, not a whole number from 0 to 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_choice_made_by_a_key_is_kept_with_everything_else_as_it_was() {
+        let choice = Choice { group: "colors", key: "on", value: Value::Bool(false) };
+        let before = r#"{ "colors": { "filter": "inverted" }, "pointer": { "speed": 0.5 } }"#;
+        let after = with_choice(Some(before), &choice).unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(settings.lay("personal", &after), [] as [&str; 0]);
+        assert_eq!(settings.colors, Colors { filter: Kind::Inverted, strength: 100, on: false });
+        assert_eq!(settings.pointer_speed, 0.5);
+        // A file that is not there is made, and a group that is not.
+        let new = with_choice(None, &choice).unwrap();
+        assert_eq!(new, "{\n  \"colors\": {\n    \"on\": false\n  }\n}\n");
+        // What is no settings file is not written over.
+        assert_eq!(with_choice(Some("[]"), &choice).unwrap_err(), "not a JSON object");
+        let wrong = with_choice(Some(r#"{ "colors": 3 }"#), &choice);
+        assert_eq!(wrong.unwrap_err(), "`colors` is not an object");
     }
 
     #[test]

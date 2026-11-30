@@ -46,7 +46,7 @@ use crate::look::Places;
 use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Choice, Settings};
 use crate::socket::Listening;
 
 /// SIGTERM, SIGHUP or SIGINT came: the desktop is to end.
@@ -186,9 +186,9 @@ impl Session {
         self.desktop.set(&settings).map_err(|err| err.to_string())
     }
 
-    /// Keeps what the person chose from a window's menu in their
-    /// settings file. A choice that cannot be kept holds until the
-    /// settings are next read.
+    /// Keeps what the person chose, from a window's menu or by a key
+    /// of the desktop's, in their settings file. A choice that cannot
+    /// be kept holds until the settings are next read.
     fn keep_choices(&mut self) {
         for (app, lets) in self.desktop.chosen() {
             let kept = match &self.personal {
@@ -197,6 +197,16 @@ impl Session {
             };
             if let Err(why) = kept {
                 eprintln!("desktop: the choice for {app} is not kept: {why}");
+            }
+        }
+        for choice in self.desktop.chose() {
+            let kept = match &self.personal {
+                Some(file) => settings::keep_choice(file, &choice),
+                None => Err("HOME is not set".to_owned()),
+            };
+            if let Err(why) = kept {
+                let Choice { group, key, .. } = choice;
+                eprintln!("desktop: `{group}.{key}` is not kept: {why}");
             }
         }
     }

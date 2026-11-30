@@ -279,6 +279,19 @@ A program's window is read by what the program says it holds
 (*dukovo-accessibility*(7)). Of a window whose program says nothing,
 its title is said.
 
+# COLOR FILTERS
+
+A color filter changes the colors of everything the desktop shows, on
+every screen, and of the pointer (ADR 0887). The person chooses one in
+their settings (*windowd.json*(5), *COLORS*): inverted, grayscale, both
+together, or one of three that move apart the colors a person with
+weak green, weak red or weak blue tells apart poorly. *Super+Ctrl+C*
+turns the chosen filter on and off, and the choice is kept for the next
+start. With the screen reader on, what the key did is said. With no
+filter chosen the key changes nothing, and a notice says so.
+
+The consoles are not filtered.
+
 # PASSWORDS AND QUESTIONS
 
 No password is typed into a window, and no question about an app's
@@ -441,6 +454,10 @@ These keys are the desktop's own and reach no program:
 *Super+Ctrl+F4*
 	Closes the desktop that shows: its windows go to the one before it,
 	or to the one after for the first.
+
+*Super+Ctrl+C*
+	Turns the chosen color filter on, or off if it is on (*COLOR
+	FILTERS*).
 
 *Ctrl+Alt+F1* to *Ctrl+Alt+F12*
 	Shows the console of that number, as Alt and the key do at a console

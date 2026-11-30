@@ -21,7 +21,7 @@ person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
 neither has is as built. Neither file has to be there.
 
-Each is one JSON object of eight groups, and in the person's own file a
+Each is one JSON object of nine groups, and in the person's own file a
 command (*AT SIGN-IN*):
 
 ```
@@ -63,11 +63,16 @@ command (*AT SIGN-IN*):
   },
   "reader": {
     "mark": true
+  },
+  "colors": {
+    "filter": "none",
+    "strength": 100,
+    "on": true
   }
 }
 ```
 
-The example names every key of the last six groups with the value
+The example names every key of the last seven groups with the value
 it has as built, but for the one application in *full*. As built no
 screen has an entry and there is no layout.
 
@@ -290,6 +295,30 @@ How the desktop shows the notifications of *notifyd*(8) (*desktop*(1),
 Whether the screen reader runs is not set here: it reads the desktop
 while *reader*(1) is on or a braille display is plugged in.
 
+# COLORS
+
+A color filter changes the colors of everything the desktop shows, the
+pointer too, for a person who sees them better so (*desktop*(1),
+*COLOR FILTERS*, ADR 0887):
+
+*colors.filter*
+	The filter: *"none"*, *"inverted"*, *"grayscale"*,
+	*"inverted-grayscale"*, or one that moves apart the colors a person
+	tells apart poorly: *"red-green"* for weak green (deuteranomaly),
+	*"red-green-weak-red"* for weak red (protanomaly), *"blue-yellow"*
+	for weak blue (tritanomaly). *"none"* as built.
+
+*colors.strength*
+	How much of the filter shows, from 0 to 100: for grayscale how much
+	of the color goes, and for the last three how far the colors are
+	moved apart. *"inverted"* has no strength. 100 as built.
+
+*colors.on*
+	Whether the chosen filter is on: *true* or *false*. *true* as
+	built. *Super+Ctrl+C* turns the filter on and off, and the desktop
+	writes this key into the person's own file when it does, leaving
+	every other as it was.
+
 # AT SIGN-IN
 
 *at_sign_in*
@@ -337,9 +366,10 @@ said when the screens are laid out, and the screen shows in the mode
 its monitor prefers, or the screens side by side.
 
 A file that is not JSON is said so and is as if it were not there. The
-desktop does not write a choice from a window's menu into such a file:
-it says that the choice is not kept, and the choice holds until the
-desktop ends or reads its settings again.
+desktop does not write a choice from a window's menu, or what a key of
+its own turned on or off, into such a file: it says that the choice is
+not kept, and the choice holds until the desktop ends or reads its
+settings again.
 
 # FILES
 
@@ -348,7 +378,8 @@ _/system/settings/windowd.json_
 
 _~/.config/windowd.json_
 	The person's own. The desktop makes it, and the folder, when the
-	person first chooses from a window's menu or keeps a command with
+	person first chooses from a window's menu, turns something on or
+	off with a key of the desktop's, or keeps a command with
 	*desktop --at-sign-in*.
 
 _~/.config/windowd/themes/_, _/system/resources/themes/_

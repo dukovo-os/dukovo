@@ -32,6 +32,7 @@ mod constraints;
 mod curve;
 mod desktop;
 mod devices;
+mod filter;
 mod keeper;
 mod keys;
 mod link;

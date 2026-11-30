@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_INSERT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
-    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_INSERT, KEY_LEFT, KEY_LEFTALT,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -503,6 +503,34 @@ fn what_a_key_does_to_the_window_with_the_keyboard_is_said() {
     assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["restored"]);
     world.chord(KEY_LEFTMETA, KEY_LEFT);
     assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["left half"]);
+}
+
+#[test]
+fn what_the_color_filter_s_key_did_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let settings = |text: &str| {
+        let look = Looks { still: true, ..Looks::default() };
+        let mut settings = Settings { look, ..Settings::default() };
+        assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+        settings
+    };
+    let mut turn_colors = |world: &mut World| {
+        world.key(KEY_LEFTMETA, true);
+        world.chord(KEY_LEFTCTRL, KEY_C);
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // With no filter chosen the notice that says so is read.
+    let said = turn_colors(&mut world);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("No color filter is chosen"), "{said:?}");
+    world.desktop.set(&settings(r#"{"colors": {"filter": "red-green", "on": false}}"#)).unwrap();
+    assert_eq!(turn_colors(&mut world), ["Colors for weak green"]);
+    assert_eq!(turn_colors(&mut world), ["Color filter off"]);
 }
 
 #[test]

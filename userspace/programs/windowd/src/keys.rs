@@ -25,10 +25,13 @@
 //! right arrow to carry it to the next screen; with Ctrl and D, F4 or
 //! an arrow for the screen's desktops. Super pressed and let go alone
 //! shows the list.
+//!
+//! The desktop's aids have keys too, which work whatever else shows:
+//! Super+Ctrl+C turns the chosen color filter on and off.
 
 use input::abi::{
-    KEY_BACKSPACE, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10, KEY_F11,
-    KEY_F12, KEY_KPDOT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
+    KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_F1, KEY_F4, KEY_F10,
+    KEY_F11, KEY_F12, KEY_KPDOT, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
     KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB, KEY_UP,
 };
@@ -89,6 +92,23 @@ pub fn chord(held: &ModifiersState, code: u16) -> Option<Chord> {
         KEY_F11 => Some(Chord::Console(11)),
         KEY_F12 => Some(Chord::Console(12)),
         KEY_BACKSPACE => Some(Chord::End),
+        _ => None,
+    }
+}
+
+/// What a key asks of the desktop's aids for seeing and for typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aid {
+    /// The chosen color filter is to go on, or off if it is on.
+    Colors,
+}
+
+/// What pressing the key of Linux code `code` asks of the desktop's
+/// aids while the modifiers are `held`, if anything.
+pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
+    let super_ctrl = held.logo && held.ctrl && !held.alt && !held.shift;
+    match code {
+        KEY_C if super_ctrl => Some(Aid::Colors),
         _ => None,
     }
 }
@@ -269,6 +289,24 @@ mod tests {
         assert_eq!(chord(&held(true, false, false), KEY_F1), None);
         assert_eq!(chord(&held(false, true, false), KEY_F1), None);
         assert_eq!(chord(&held(true, true, true), KEY_F1), None);
+    }
+
+    #[test]
+    fn the_aids_keys_are_super_with_ctrl() {
+        let held = |logo, ctrl, more| ModifiersState {
+            logo,
+            ctrl,
+            alt: more,
+            shift: more,
+            ..ModifiersState::default()
+        };
+        assert_eq!(aid(&held(true, true, false), KEY_C), Some(Aid::Colors));
+        assert_eq!(aid(&held(true, false, false), KEY_C), None);
+        assert_eq!(aid(&held(false, true, false), KEY_C), None);
+        assert_eq!(aid(&held(true, true, true), KEY_C), None);
+        assert_eq!(aid(&held(true, true, false), KEY_D), None);
+        // It is none of the window manager's.
+        assert_eq!(ask(&held(true, true, false), KEY_C), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod pointers;
 mod reader;
 mod rig;
 mod screens;
+mod seeing;
 mod shared;
 mod snap;
 mod who;

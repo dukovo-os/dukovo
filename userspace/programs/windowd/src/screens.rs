@@ -52,6 +52,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 use sysapi::time::monotonic_ns;
 
 use crate::banners::Banners;
+use crate::filter::{Filter, Part};
 use crate::link::Link;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::Scene;
@@ -199,6 +200,16 @@ struct Screen<L: Link> {
     waiting: Waiting,
 }
 
+/// What a screen's frame is drawn of.
+#[derive(Clone, Copy)]
+struct Drawn<'a, 'scene> {
+    scene: &'a Scene<'scene>,
+    /// The pointer, if it is on the screen.
+    pointing: Option<&'a Pointing<'a>>,
+    /// The color filter, if one is on.
+    filter: Option<&'a Filter>,
+}
+
 /// Where the pointer is and what it shows, for the screens' frames.
 #[derive(Debug)]
 pub struct Pointing<'a> {
@@ -298,6 +309,9 @@ pub struct Screens<L: Link> {
     cookie: u64,
     /// Which screen the pointer was last put on.
     pointed: Option<usize>,
+    /// The color filter every screen shows through, if one is on (ADR
+    /// 0887).
+    filter: Option<Filter>,
 }
 
 impl<L: Link> Screens<L>
@@ -314,7 +328,27 @@ where
             front: true,
             cookie: 0,
             pointed: None,
+            filter: None,
         }
+    }
+
+    /// The screens show through `filter` from the next frame on, or as
+    /// they are drawn for `None`. Returns whether that is a change:
+    /// each screen and its pointer are then drawn anew, whole.
+    pub fn filter(&mut self, filter: Option<Filter>) -> bool {
+        if filter == self.filter {
+            return false;
+        }
+        self.filter = filter;
+        for screen in &mut self.shown {
+            screen.pictures.forget();
+            screen.pace.stale();
+            if let Some(pointer) = &mut screen.pointer {
+                // No pointer shows that was drawn through this filter.
+                pointer.asked = None;
+            }
+        }
+        true
     }
 
     /// The holder.
@@ -535,9 +569,10 @@ where
         scene: &Scene<'_>,
     ) -> Result<(), Failed> {
         let mut made = Vec::new();
+        let filter = self.filter.as_ref();
         for screen in &mut self.shown {
             screen.pictures.forget();
-            let (picture, _) = screen.draw(renderer, scene)?;
+            let (picture, _) = screen.draw(renderer, scene, filter)?;
             screen.pictures.drew();
             made.push((picture, screen.mode_value));
         }
@@ -654,7 +689,8 @@ where
             let pointer = (on == Some(at)).then_some(pointing);
             self.cookie += 1;
             let screen = &mut self.shown[at];
-            let made = screen.frame(&self.holder, renderer, shell, scene, pointer, self.cookie);
+            let drawn = Drawn { scene, pointing: pointer, filter: self.filter.as_ref() };
+            let made = screen.frame(&self.holder, renderer, shell, &drawn, self.cookie);
             match made {
                 // The place the pointer was put at was reckoned from
                 // the hot spot its picture had before.
@@ -742,6 +778,17 @@ where
         let last = (pictures.next + pictures.made.len() - 1) % pictures.made.len();
         ((screen.on.mode.width, screen.on.mode.height), &mut pictures.made[last].1)
     }
+
+    /// The side of the pointer's picture on the screen at place `at`,
+    /// and the pixels of the one it last showed, if the screen has a
+    /// plane for the pointer.
+    #[cfg(test)]
+    pub fn pointer_pixels(&mut self, at: usize) -> Option<(u32, &mut L::Pixels)> {
+        let plane = self.shown[at].pointer.as_mut()?;
+        let pictures = &mut plane.pictures;
+        let last = (pictures.next + pictures.made.len() - 1) % pictures.made.len();
+        Some((plane.side, &mut pictures.made[last].1))
+    }
 }
 
 impl<L: Link> Screen<L>
@@ -791,13 +838,15 @@ where
         &mut self,
         holder: &Holder<L>,
         shell: &Shell,
-        scene: &Scene<'_>,
+        drawn: &Drawn<'_, '_>,
     ) -> Option<(u32, Fit)> {
         // No card of release 1.1 turns a picture: windowd does, as it
-        // draws.
-        if self.named.turn != Turn::None {
+        // draws. Nor does one change a picture's colors: what a filter
+        // shows is not what the program drew.
+        if self.named.turn != Turn::None || drawn.filter.is_some() {
             return None;
         }
+        let scene = drawn.scene;
         let area = self.area();
         let surface = scene.alone(area)?;
         let mode = (self.on.mode.width, self.on.mode.height);
@@ -817,20 +866,23 @@ where
         }
     }
 
-    /// Draws what the screen shows into the picture that is next.
-    /// Returns the picture and the rectangles of it that changed.
+    /// Draws what the screen shows into the picture that is next,
+    /// through `filter` if one is on. Returns the picture and the
+    /// rectangles of it that changed.
     fn draw(
         &mut self,
         renderer: &mut PixmanRenderer,
         scene: &Scene<'_>,
+        filter: Option<&Filter>,
     ) -> Result<(u32, Vec<Rectangle<i32, Physical>>), Failed> {
         let age = self.pictures.age();
         let zoom = self.named.zoom;
         let pieces = scene.pieces(renderer, self.area(), zoom.number())?;
         // What is drawn larger than it is has its pixels as they are
         // at a whole zoom, and smoothed between them otherwise.
-        let filter = if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
-        renderer.upscale_filter(filter)?;
+        let smoothing =
+            if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
+        renderer.upscale_filter(smoothing)?;
         let (picture, pixels) = self.pictures.target();
         let ground = ground_of(scene.windows.theme().ground);
         let changed = {
@@ -838,7 +890,19 @@ where
             let drawn = self.tracker.render_output(renderer, &mut target, age, &pieces, ground)?;
             drawn.damage.cloned().unwrap_or_default()
         };
-        Ok((picture, changed.into_iter().map(|rect| self.turned(rect)).collect()))
+        let changed: Vec<_> = changed.into_iter().map(|rect| self.turned(rect)).collect();
+        if let Some(filter) = filter
+            && !changed.is_empty()
+        {
+            // What was just drawn, and no pixel of it twice.
+            let parts = parts(&changed);
+            let (_, pixels) = self.pictures.target();
+            let filtered = &mut |bytes: &mut [u8], row_bytes| {
+                filter.apply(bytes, row_bytes, &parts, false);
+            };
+            L::change(pixels, renderer, filtered)?;
+        }
+        Ok((picture, changed))
     }
 
     /// Draws the screen a frame, with the pointer's picture if the
@@ -855,12 +919,12 @@ where
         holder: &Holder<L>,
         renderer: &mut PixmanRenderer,
         shell: &Shell,
-        scene: &Scene<'_>,
-        pointing: Option<&Pointing<'_>>,
+        drawn: &Drawn<'_, '_>,
         cookie: u64,
     ) -> Result<bool, Failed> {
         let started = monotonic_ns();
-        let mut straight = self.straight(holder, shell, scene);
+        let Drawn { scene, pointing, filter } = *drawn;
+        let mut straight = self.straight(holder, shell, drawn);
         let lone = straight.as_ref().map(|(_, fit)| fit.surface.clone());
         let at_once = lone.as_ref().is_some_and(tearing::at_once);
         // A frame that still waits for its beat is one the screen was
@@ -883,7 +947,7 @@ where
                     // What its own pictures hold is long out of date.
                     self.pictures.forget();
                 }
-                let (picture, changed) = self.draw(renderer, scene)?;
+                let (picture, changed) = self.draw(renderer, scene, filter)?;
                 drew = !changed.is_empty();
                 if back || (drew && self.pictures.made.len() > 1) {
                     change.set(self.on.plane, PLANE_PICTURE, u64::from(picture));
@@ -892,7 +956,7 @@ where
             }
         }
         let main = !change.is_empty();
-        let pointer = self.point(renderer, pointing, &mut change)?;
+        let pointer = self.point(renderer, pointing, filter, &mut change)?;
         // A beat that is only asked for comes when it comes.
         let at_once = at_once && !change.is_empty();
         if change.is_empty() {
@@ -930,12 +994,14 @@ where
 
     /// Adds to `change` what makes the pointer plane show the pointer
     /// `pointing` describes, or no pointer for `None`, if it does not
-    /// show that already, drawing the pointer's picture if need be.
-    /// Returns what the plane is then asked to show, if that is new.
+    /// show that already, drawing the pointer's picture if need be,
+    /// through `filter` if one is on. Returns what the plane is then
+    /// asked to show, if that is new.
     fn point(
         &mut self,
         renderer: &mut PixmanRenderer,
         pointing: Option<&Pointing<'_>>,
+        filter: Option<&Filter>,
         change: &mut ChangeBytes,
     ) -> Result<Option<Option<u64>>, Failed> {
         let turn = transform(self.named.turn).invert();
@@ -956,13 +1022,23 @@ where
             return Ok(Some(None));
         };
         let (picture, pixels) = plane.pictures.target();
-        let mut target = renderer.bind(pixels)?;
         let all = Rectangle::from_size(Size::from((side, side)));
-        let mut frame = renderer.render(&mut target, all.size, turn)?;
-        frame.clear(Color32F::TRANSPARENT, &[all])?;
-        draw_render_elements(&mut frame, zoom, &drawn, &[all])?;
-        // pixman has drawn by the time it returns: nothing to wait for.
-        let _ = frame.finish()?;
+        {
+            let mut target = renderer.bind(pixels)?;
+            let mut frame = renderer.render(&mut target, all.size, turn)?;
+            frame.clear(Color32F::TRANSPARENT, &[all])?;
+            draw_render_elements(&mut frame, zoom, &drawn, &[all])?;
+            // pixman has drawn by the time it returns: nothing to wait
+            // for.
+            let _ = frame.finish()?;
+        }
+        if let Some(filter) = filter {
+            let whole = [(0, 0, plane.side as usize, plane.side as usize)];
+            let filtered = &mut |bytes: &mut [u8], row_bytes| {
+                filter.apply(bytes, row_bytes, &whole, true);
+            };
+            L::change(pixels, renderer, filtered)?;
+        }
         // The pixel of the picture, as it is turned, that shows the
         // spot.
         let spot = Point::<i32, Physical>::from((spot.0 as i32, spot.1 as i32));
@@ -974,6 +1050,26 @@ where
         change.set(plane.plane, PLANE_HOT_SPOT, spot.0 | spot.1 << 16);
         Ok(Some(wanted))
     }
+}
+
+/// `rects` as parts of a picture for a filter: what of each lies in no
+/// rectangle before it, since the rectangles a frame changed may
+/// overlap.
+fn parts(rects: &[Rectangle<i32, Physical>]) -> Vec<Part> {
+    let mut apart: Vec<Rectangle<i32, Physical>> = Vec::with_capacity(rects.len());
+    for rect in rects {
+        let new = rect.subtract_rects(apart.iter().copied());
+        apart.extend(new);
+    }
+    let part = |rect: Rectangle<i32, Physical>| {
+        // A rectangle that begins left of or above the picture is cut
+        // there.
+        let (left, top) = (rect.loc.x.max(0), rect.loc.y.max(0));
+        let (right, bottom) = (rect.loc.x + rect.size.w, rect.loc.y + rect.size.h);
+        let (wide, high) = ((right - left).max(0), (bottom - top).max(0));
+        (left as usize, top as usize, wide as usize, high as usize)
+    };
+    apart.into_iter().map(part).collect()
 }
 
 /// `rects`, or the one rectangle around them when they are more than a

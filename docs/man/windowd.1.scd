@@ -534,6 +534,28 @@ minute at the most. windowd logs *the screen reader ended*, and says
 *The screen reader started again* in words and as a notification. One that cannot be started is
 logged as *the screen reader could not be started*, with why.
 
+# COLOR FILTERS
+
+A color filter (*windowd.json*(5), *COLORS*) is one matrix of three
+rows and an offset, in whole numbers with 12 bits after the point (ADR
+0887). windowd draws a frame as it does without one, and then puts
+each pixel of the rectangles it just drew through the matrix, where
+the frame's picture lies in memory: nine multiplications a pixel, for
+the pixels that changed and no others. The pointer's picture is
+filtered when it is drawn; what is added to a pixel of it is added by
+as much as the pixel shows, so that the picture's clear part stays
+clear.
+
+A filtered screen shows no program's buffer from where it is (*FULL
+SCREEN*): a program's pixels are its own, and windowd changes none of
+them. When a filter goes on or off every screen is drawn whole once.
+
+The three corrections add, to channels the person sees well, the
+difference of two channels they tell apart poorly: how much greener
+than red a color is for the two red-green kinds, and how much greener
+than blue for the blue-yellow kind. A gray, whose channels are equal,
+stays the gray it was under each of them.
+
 # THE WINDOW SERVER'S START
 
 *desktop*(1) starts the window server as

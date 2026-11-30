@@ -42,7 +42,8 @@ use crate::banners::Banners;
 use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
-use crate::keys::{self, Ask, Chord};
+use crate::filter::{self, Filter};
+use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
 use crate::look::Dress;
 use crate::manager::Manager;
@@ -53,8 +54,8 @@ use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
 use crate::scene::{Mark, MarkParts, Scene};
 use crate::screens::{Failed, Pointing, Screens, Told};
-use crate::settings::Settings;
 use crate::settings::screens::ScreensSet;
+use crate::settings::{Choice, Colors, Settings};
 use crate::shell::Shell;
 use crate::windows::Under;
 
@@ -74,6 +75,8 @@ enum Kept {
     Chord(Chord),
     /// A key of the window manager's.
     Ask(Ask),
+    /// A key of the desktop's aids.
+    Aid(Aid),
     /// A key while the window manager has the keys, with Ctrl and Shift
     /// held or not.
     Key { ctrl: bool, shift: bool },
@@ -145,6 +148,12 @@ where
     /// what the renderer knows the box by.
     marks: bool,
     mark: MarkParts,
+    /// What the person has set of the color filter, and turned on or
+    /// off since.
+    colors: Colors,
+    /// What a key of the desktop's changed of the settings, until
+    /// `main` keeps it in the person's file.
+    chose: Vec<Choice>,
 }
 
 /// What the pointer shows when windowd's own choice of a shape is
@@ -217,6 +226,8 @@ where
             typing,
             marks: true,
             mark: MarkParts::default(),
+            colors: Colors::default(),
+            chose: Vec::new(),
         };
         desktop.centre();
         Ok(desktop)
@@ -242,6 +253,10 @@ where
         self.shell.windows.still = settings.look.still;
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
+        if self.colors != settings.colors {
+            self.colors = settings.colors;
+            self.color();
+        }
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
             self.arrange()?;
@@ -371,6 +386,40 @@ where
             self.shell.changed.windows = true;
             self.settle();
         }
+    }
+
+    /// Has every screen show its colors as the filter is set now.
+    fn color(&mut self) {
+        let Colors { filter, strength, on } = self.colors;
+        let filter = if on { Filter::of(filter, strength) } else { None };
+        self.screens.filter(filter);
+    }
+
+    /// Turns the chosen color filter on, or off if it is on, at
+    /// `now_ns`. With none chosen a notice says so, which a screen
+    /// reader reads as it does any.
+    fn turn_colors(&mut self, now_ns: u64) {
+        if self.colors.filter == filter::Kind::None {
+            let notice = Notice {
+                from: "Desktop".to_owned(),
+                title: "No color filter is chosen".to_owned(),
+                body: "Choose one with colors.filter in windowd.json.".to_owned(),
+                critical: false,
+                seconds: None,
+            };
+            return self.notified(now_ns, notice);
+        }
+        self.colors.on = !self.colors.on;
+        self.color();
+        let said = if self.colors.on { self.colors.filter.said() } else { "Color filter off" };
+        self.shell.reader.did(said);
+        self.chose.push(Choice { group: "colors", key: "on", value: self.colors.on.into() });
+    }
+
+    /// What the keys of the desktop's changed of the settings since
+    /// this was last asked, for the person's file.
+    pub fn chose(&mut self) -> Vec<Choice> {
+        core::mem::take(&mut self.chose)
     }
 
     /// The applications the person chose, from a window's menu, to
@@ -702,6 +751,8 @@ where
                     Kept::Secure
                 } else if let Some(chord) = keys::chord(held, code) {
                     Kept::Chord(chord)
+                } else if let Some(aid) = keys::aid(held, code) {
+                    Kept::Aid(aid)
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
@@ -742,6 +793,7 @@ where
         match what {
             Some(Kept::Chord(chord)) => self.asked = self.asked.or(Some(chord)),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
+            Some(Kept::Aid(Aid::Colors)) => self.turn_colors(time_ns),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Secure) | None => {}
@@ -1074,6 +1126,20 @@ where
         let all = Rectangle::from_size((width as i32, height as i32).into());
         let copy = self.renderer.copy_framebuffer(&target, all, Fourcc::Xrgb8888).unwrap();
         (width, self.renderer.map_texture(&copy).unwrap().to_vec())
+    }
+
+    /// The pointer's picture the screen at place `at` last showed: its
+    /// side, and its pixels as FORMAT_ARGB8888 rows with nothing
+    /// between them.
+    #[cfg(test)]
+    pub fn points_with(&mut self, at: usize) -> (u32, Vec<u8>) {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::ExportMem;
+        let (side, pixels) = self.screens.pointer_pixels(at).unwrap();
+        let target = self.renderer.bind(pixels).unwrap();
+        let all = Rectangle::from_size((side as i32, side as i32).into());
+        let copy = self.renderer.copy_framebuffer(&target, all, Fourcc::Argb8888).unwrap();
+        (side, self.renderer.map_texture(&copy).unwrap().to_vec())
     }
 
     /// What a chord asked of windowd since this was last asked.
