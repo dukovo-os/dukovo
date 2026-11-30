@@ -41,6 +41,14 @@ every key.
   the last, as a stream with its line ends. A line drawn again as it
   was has nothing new; a cursor that moved wrote nothing; a screen of
   another size was laid out anew, and nothing on it is new.
+- **Blanks and a bare line end are told by the cursor.** A blank a
+  program wrote is a cell like one it never wrote. On the cursor's
+  row, the blanks between where the row ended and the text that is
+  new, and those the cursor stands past the text by, are sent as
+  written, so that a typed line keeps the blanks between its words.
+  A cursor that went down to the start of a row with nothing on it or
+  under it ended a line, as a shell does when Enter is typed and the
+  command has written nothing yet.
 - **A program that names what it shows is left to.** The terminal
   scans what a tab's program writes for `OSC 7700` (ADR 0325), which
   its screen takes no notice of. The text is passed on as words to

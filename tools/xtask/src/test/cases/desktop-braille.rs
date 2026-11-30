@@ -76,9 +76,7 @@ fn serve_for(display: &mut Display, time: Duration) -> Result<(), String> {
 
 fn desktop_braille(vm: &mut Vm, case: &Case) -> Result<(), String> {
     alice_installs_terminal(vm, case)?;
-    vm.expect_anywhere(
-        "brailled: found Baum SuperVario 40 on /devices/ttyUSB0: starting BRLTTY with its bm driver",
-    )?;
+    vm.expect_anywhere("brailled: looking for a braille display")?;
     answer_prompt(vm, "$", "clear; desktop terminal; echo \"desktop $?\"")?;
     vm.expect("consoled: the screens are lent to another program")?;
     point(vm, REST)?;
@@ -90,7 +88,10 @@ fn desktop_braille(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Plugged in under a desktop that had no reader: the line the
     // shell's cursor is on.
     let mut display = Display::plug_in(&braille_line(vm.dir(), case.name))?;
-    vm.expect("consoled: braille display connected")?;
+    vm.expect_anywhere(
+        "brailled: found Baum SuperVario 40 on /devices/ttyUSB0: starting BRLTTY with its bm driver",
+    )?;
+    vm.expect_anywhere("consoled: braille display connected")?;
     vm.type_text("logger dukovo-braille")?;
     let shown = display.expect("% logger dukovo-braille")?;
     // The routing key over the d moves the cursor there: what is
