@@ -355,6 +355,10 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// ports' list allows. Ollama's bundle (ADR 0902) builds in llama.cpp's
 /// SHA-1 and SHA-256, which are in the public domain, a notice SPDX has no
 /// identifier for, and sheredom's subprocess.h, under the Unlicense.
+/// Hollama's bundle (ADR 0905) serves its page's fonts, Inter and
+/// JetBrains Mono, under the SIL Open Font License 1.1, which lets them
+/// be bundled with software as long as their notices and the license go
+/// with them and they are not sold alone.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "MPL-2.0",
     "BSD-3-Clause WITH PCRE2-exception",
@@ -373,6 +377,7 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "LicenseRef-geqo-Whitley",
     "Unlicense",
     "LicenseRef-llama-cpp-hash-public-domain",
+    "OFL-1.1",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the

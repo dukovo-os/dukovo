@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Hollama, a chat page for Ollama: a service bundle of the Dukovo catalog,
+# not of the image (ADRs 0370, 0385 and 0905). The page is a SvelteKit
+# app that runs in the browser and keeps its chats there; it is built
+# once on the build machine with npm, from the lock beside this file
+# (ADR 0904), as a static site. Its service is hollama-server, Dukovo's
+# own (server/, ADR 0906): it serves the page on port 4173, passes the
+# page's requests for Ollama on to Ollama's API on the machine, and asks
+# for a password, over HTTPS once the service is given a certificate.
+name = "hollama"
+version = "0.39.0"
+summary = "a chat page for the language models Ollama runs"
+# Hollama is MIT; hollama-server and the port's other files are Dukovo's,
+# under Apache-2.0 or MIT, of which the bundle takes MIT.
+license = "MIT"
+homepage = "https://hollama.fernando.is"
+depends = ["go"]
+
+[source]
+git = "https://github.com/fmaclen/hollama.git"
+commit = "544c38f18f2fc43003b800187dd80249e2c06374"
+tag = "0.39.0"
+
+# The npm packages the page is built from: package.json as patch 0001
+# leaves it, locked by update-lock.sh. Tailwind writes its CSS, Paraglide
+# compiles the translations with its runtime, and Vite adds its loader of
+# modules, none of which a module of the page names.
+[npm]
+lock = "package-lock.json"
+generators = ["tailwindcss", "@inlang/paraglide-js", "vite"]
+
+# The fonts in Hollama's static/fonts, which its source carries without
+# their notices: Inter 4.000 and JetBrains Mono 2.304, as their name
+# tables say.
+[[bundled]]
+name = "Inter"
+version = "4.000"
+license = "OFL-1.1"
+homepage = "https://rsms.me/inter/"
+notices = ["notices/Inter-COPYRIGHT"]
+
+[[bundled]]
+name = "JetBrains Mono"
+version = "2.304"
+license = "OFL-1.1"
+homepage = "https://www.jetbrains.com/lp/mono/"
+notices = ["notices/JetBrainsMono-COPYRIGHT"]
+
+[bundle]
+id = "io.github.fmaclen.hollama"
+name = "Hollama"
+description = "A chat page for Ollama, served on port 4173 behind a password: chat with the models Ollama runs on this machine from a browser anywhere on the network. Chats are kept in each browser, which can export and import them."
+commands = ["hollama-server"]
+
+# hollama-server serve is the service, in the foreground, its log on its
+# standard error (ADR 0906).
+# - Spark holds port 4173, for IPv6 and IPv4 together, across restarts
+#   and updates, so that no browser is refused (ADR 0477); the server
+#   takes it as descriptor 3.
+# - It is ready once it listens; the page answers 503 until a password is
+#   set, and says how.
+# - SIGHUP reads its certificate again, which Spark sends when the
+#   certificate changes (ADR 0512). TERM finishes the requests in flight,
+#   an answer Ollama is streaming among them, for up to 10 seconds.
+[[bundle.services]]
+name = "hollama"
+program = "hollama-server"
+arguments = ["serve"]
+account = "hollama"
+restart = "on-failure"
+start = "when-enabled"
+ready = { when = "listening", timeout = 30 }
+sockets = [{ port = 4173, name = "page" }]
+stop = { signal = "SIGTERM", timeout = 15 }
+
+[bundle.permissions."network.listen"]
+ports = [4173]
+need = "required"
+why = "Serves the chat page on port 4173"
+
+[bundle.permissions."network.outbound"]
+need = "required"
+why = "Passes the chat page's requests on to Ollama"
+
+[bundle.data]
+settings = true
+data = true
