@@ -113,43 +113,59 @@ fn hear(desk: &mut Desk, told: Told, now: Instant, wire: &mut Wire) {
     }
 }
 
-/// Why the reader ends.
-fn gone(error: impl std::fmt::Display) -> String {
-    format!("the window server is gone: {error}")
-}
+/// The window server ended the connection, or is gone: the reader's
+/// work is done.
+struct Gone;
 
 /// Sends what waits for the window server. Returns whether all of it
 /// went: the rest goes once the connection takes more.
-fn flush(queue: &EventQueue<Offered>) -> Result<bool, String> {
+fn flush(queue: &EventQueue<Offered>) -> Result<bool, Gone> {
     match queue.flush() {
         Ok(()) => Ok(true),
         Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-        Err(error) => Err(gone(error)),
+        Err(_) => Err(Gone),
     }
 }
 
 /// Reads the desktop of the window server at the other end of
-/// `connection`, until the window server ends the connection.
+/// `connection`, until the window server ends the connection or is
+/// gone, which is how a reader's work ends: the window server that is
+/// started in its place starts a reader of its own.
 ///
 /// # Errors
 ///
-/// Why the reader could not start, or that the window server is gone.
+/// Why the reader could not start.
 pub fn read_desktop(connection: UnixStream) -> Result<(), String> {
     let connection = Connection::from_socket(connection).map_err(|error| error.to_string())?;
     let mut queue = connection.new_event_queue();
     let registry = connection.display().get_registry(&queue.handle(), ());
     let mut offered = Offered::default();
-    queue.roundtrip(&mut offered).map_err(gone)?;
+    let unanswered = |error| format!("the window server does not answer: {error}");
+    queue.roundtrip(&mut offered).map_err(unanswered)?;
     let global = offered.reader.ok_or("the window server does not offer the reader's protocol")?;
     let reader = Reader::bind(&connection.backend(), &registry.id(), global)
         .map_err(|_| "the window server is gone".to_owned())?;
     let mut wire = Wire::new(reader);
     let mut desk = Desk::default();
+    // However the connection ends, the reader ends well.
+    let Err(Gone) = read_on(&connection, &mut queue, &mut offered, &mut desk, &mut wire);
+    Ok(())
+}
+
+/// Reads what the window server sends on `connection` and has `desk`
+/// say it through `wire`, for as long as the connection lasts.
+fn read_on(
+    connection: &Connection,
+    queue: &mut EventQueue<Offered>,
+    offered: &mut Offered,
+    desk: &mut Desk,
+    wire: &mut Wire,
+) -> Result<std::convert::Infallible, Gone> {
     loop {
-        let sent = flush(&queue)?;
+        let sent = flush(queue)?;
         // The connection is read under a guard that is taken before
         // the wait, so that nothing that came is left unread.
-        queue.dispatch_pending(&mut offered).map_err(gone)?;
+        queue.dispatch_pending(offered).map_err(|_| Gone)?;
         let guard = queue.prepare_read();
         let now = Instant::now();
         let timeout = desk.due().map(|due| due.saturating_duration_since(now));
@@ -158,7 +174,7 @@ pub fn read_desktop(connection: UnixStream) -> Result<(), String> {
         match poll(&mut fds, timeout) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(gone(error)),
+            Err(_) => return Err(Gone),
         }
         if fds[0].revents() & libc::POLLIN != 0
             && let Some(guard) = guard
@@ -166,17 +182,17 @@ pub fn read_desktop(connection: UnixStream) -> Result<(), String> {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(gone(error)),
+                Err(_) => return Err(Gone),
             }
         }
-        queue.dispatch_pending(&mut offered).map_err(gone)?;
+        queue.dispatch_pending(offered).map_err(|_| Gone)?;
         let now = Instant::now();
         for told in wire.reader().told() {
-            hear(&mut desk, told, now, &mut wire);
+            hear(desk, told, now, wire);
         }
-        desk.settle(now, &mut wire);
+        desk.settle(now, wire);
         if wire.gone() {
-            return Err("the window server is gone".to_owned());
+            return Err(Gone);
         }
     }
 }

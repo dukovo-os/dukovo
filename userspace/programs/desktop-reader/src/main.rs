@@ -47,7 +47,7 @@ fn read(words: &[String]) -> Result<Asked, String> {
 ///
 /// # Errors
 ///
-/// Why the reader could not start, or that the window server is gone.
+/// Why the reader could not start.
 fn run(number: RawFd) -> Result<(), String> {
     let handed = sysapi::fd::handed_down(number)
         .map_err(|error| format!("descriptor {number} is no connection handed down: {error}"))?;

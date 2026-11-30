@@ -244,46 +244,67 @@ pub fn rows(screen: &Term<Heard>) -> Rows {
     Rows { lines, columns: screen.columns(), caret }
 }
 
+/// How many rows the screen moved up between `before`, whose cursor
+/// was on the row `old_row`, and `after`: the least by which every row
+/// above the cursor's that still shows is as it was. With none of
+/// them left to tell by, the cursor's own row tells, which a program
+/// adds to as the screen scrolls and does not take from. Where nothing
+/// tells, the screen was drawn anew where it stood.
+fn scrolled(before: &Rows, after: &Rows, old_row: usize) -> usize {
+    let same = |row: usize, by: usize| after.lines.get(row - by) == before.lines.get(row);
+    let kept = |by: usize| {
+        if by < old_row {
+            return (by..old_row).all(|row| same(row, by));
+        }
+        let old = before.lines.get(old_row).map_or("", String::as_str);
+        !old.is_empty() && after.lines.first().is_some_and(|first| first.starts_with(old))
+    };
+    (0..=old_row).find(|by| kept(*by)).unwrap_or(0)
+}
+
+/// What of the row `new` is not as the row `old` in its place was:
+/// from the first character that differs to the last, or nothing when
+/// that is blank.
+fn new_text(old: &str, new: &str) -> Option<String> {
+    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
+    let first = (0..new.len()).find(differs)?;
+    let last = (first..new.len()).rev().find(differs).unwrap_or(first);
+    let text: String = new[first..=last].iter().collect();
+    Some(text.trim_end().to_owned()).filter(|text| !text.trim().is_empty())
+}
+
 /// What a program wrote to a screen that showed `before` and shows
-/// `after`, as a reader hears it: the text that is new on each row from
-/// the one the cursor was on, a line for each row. The last line has
-/// no end when it is on the cursor's row, where the program may go on
-/// writing.
+/// `after`, as a stream with its line ends, which is how a reader
+/// hears a terminal: the text that is new on each row, from the first
+/// row with any, or from the row the cursor was on if that is higher,
+/// to the last. A row with nothing new is an empty line, so that what
+/// was written on the cursor's row before is a line of its own. The
+/// last line has no end when it is on the cursor's row, where the
+/// program may go on writing.
 ///
-/// Rows that moved up as the screen scrolled are found by what is on
-/// them, and are not new. A screen of another size shows what it held
-/// laid out anew, of which nothing is new.
+/// Rows that moved up as the screen scrolled are not new
+/// ([`scrolled`]). A screen of another size shows what it held laid
+/// out anew, of which nothing is new.
 pub fn wrote(before: &Rows, after: &Rows) -> String {
     if (before.lines.len(), before.columns) != (after.lines.len(), after.columns) {
         return String::new();
     }
-    let old_row = before.caret.0;
-    let same = |row: usize, by: usize| after.lines.get(row - by) == before.lines.get(row);
-    // The least the screen can have scrolled: every row above the one
-    // the cursor was on that still shows is as it was. With nothing
-    // left of them, the cursor's old row is taken to be the first.
-    let scrolled = (0..=old_row).find(|by| (*by..old_row).all(|row| same(row, *by)));
-    let scrolled = scrolled.unwrap_or(old_row);
-    let mut text = String::new();
-    let mut last = None;
-    for (row, new) in after.lines.iter().enumerate().skip(old_row - scrolled) {
-        let old: Vec<char> =
-            before.lines.get(row + scrolled).map_or_default(|l| l.chars().collect());
-        let new: Vec<char> = new.chars().collect();
-        let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
-        let Some(first) = (0..new.len()).find(differs) else { continue };
-        let end = (first..new.len()).rev().find(differs).unwrap_or(first);
-        let new: String = new[first..=end].iter().collect();
-        if new.trim().is_empty() {
-            continue;
-        }
-        if last.is_some() {
-            text.push('\n');
-        }
-        text.push_str(new.trim_end());
-        last = Some(row);
-    }
-    if last.is_some_and(|last| last != after.caret.0) {
+    let old_row = before.caret.0.min(before.lines.len().saturating_sub(1));
+    let by = scrolled(before, after, old_row);
+    let news = after
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(row, new)| new_text(before.lines.get(row + by).map_or("", String::as_str), new));
+    let news: Vec<Option<String>> = news.collect();
+    let Some(first) = news.iter().position(Option::is_some) else { return String::new() };
+    let last = news.iter().rposition(Option::is_some).unwrap_or(first);
+    let from = first.min(old_row - by);
+    let rows: Vec<&str> =
+        news[from..=last].iter().map(|new| new.as_deref().unwrap_or("")).collect();
+    let mut text = rows.join("\n");
+    if last != after.caret.0 {
         text.push('\n');
     }
     text
@@ -440,9 +461,14 @@ mod tests {
         assert_eq!(wrote(&prompt, &typed), "e");
         let command = sheet(&["$ echo hi", "", ""], (0, 9));
         assert_eq!(wrote(&typed, &command), "cho hi");
-        // The line the command wrote has ended; the prompt's has not.
+        // The line that was typed has ended, and so has the one the
+        // command wrote; the prompt's has not.
         let answered = sheet(&["$ echo hi", "hi", "$ "], (2, 2));
-        assert_eq!(wrote(&command, &answered), "hi\n$");
+        assert_eq!(wrote(&command, &answered), "\nhi\n$");
+        // The command's line alone, before the prompt is drawn.
+        let between = sheet(&["$ echo hi", "hi", ""], (2, 0));
+        assert_eq!(wrote(&command, &between), "\nhi\n");
+        assert_eq!(wrote(&between, &answered), "$");
         assert_eq!(wrote(&answered, &answered), "");
     }
 
@@ -464,14 +490,34 @@ mod tests {
     #[test]
     fn rows_that_scrolled_up_are_not_new() {
         let before = sheet(&["one", "two", "$ ls"], (2, 4));
+        // By two rows: the cursor's own row is the first now.
         let after = sheet(&["$ ls", "notes.txt", "$ "], (2, 2));
-        assert_eq!(wrote(&before, &after), "notes.txt\n$");
+        assert_eq!(wrote(&before, &after), "\nnotes.txt\n$");
         // By one row, with the row above the cursor's still there.
         let after = sheet(&["two", "$ ls", "a.txt b.txt"], (2, 11));
-        assert_eq!(wrote(&before, &after), "a.txt b.txt");
-        // More was written than the screen holds: what shows is new.
+        assert_eq!(wrote(&before, &after), "\na.txt b.txt");
+        // More was written than the screen holds: what shows is new,
+        // but for a prompt where one stood.
         let after = sheet(&["x", "y", "$ "], (2, 2));
-        assert_eq!(wrote(&before, &after), "x\ny\n$");
+        assert_eq!(wrote(&before, &after), "x\ny\n");
+        // An empty row under the cursor tells nothing of a scroll.
+        let before = sheet(&["one", "two", ""], (2, 0));
+        assert_eq!(wrote(&before, &sheet(&["one", "two", "x"], (2, 1))), "x");
+        assert_eq!(wrote(&before, &sheet(&["tick", "two", ""], (2, 0))), "tick\n");
+    }
+
+    #[test]
+    fn what_changes_above_the_cursor_is_new_where_it_is() {
+        // A full-screen program's clock in its first row, and a line of
+        // status in its last, with the cursor between them.
+        let before = sheet(&["12:00 notes", "one", "", "saved"], (1, 3));
+        let after = sheet(&["12:01 notes", "one", "", "saved"], (1, 3));
+        assert_eq!(wrote(&before, &after), "1\n");
+        let after = sheet(&["12:00 notes", "one", "", "3 lines"], (1, 3));
+        assert_eq!(wrote(&before, &after), "\n\n3 lines\n");
+        // A cursor that moved down, with nothing written.
+        let after = sheet(&["12:00 notes", "one", "", "saved"], (2, 0));
+        assert_eq!(wrote(&before, &after), "");
     }
 
     #[test]
@@ -487,11 +533,9 @@ mod tests {
     fn a_screen_that_was_cleared_says_what_is_on_it_now() {
         let before = sheet(&["one", "two", "$ clear"], (2, 7));
         let after = sheet(&["$ ", "", ""], (0, 2));
-        // The prompt is where it was written before, two rows up.
-        assert_eq!(wrote(&before, &after), "");
+        assert_eq!(wrote(&before, &after), "$");
         let after = sheet(&["Files", "> a.txt", "  b.txt"], (1, 0));
-        // Each row from the first character on it that is new.
-        assert_eq!(wrote(&before, &after), "Files\n> a.txt\nb.txt\n");
+        assert_eq!(wrote(&before, &after), "Files\n> a.txt\n  b.txt\n");
     }
 
     /// A screen of 3 rows by 12 columns that took in `bytes`.

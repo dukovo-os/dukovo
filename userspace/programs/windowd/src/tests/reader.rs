@@ -696,5 +696,5 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     assert_eq!(said(&mut world, 1).0, [Speech::Stop]);
     // The desktop ends, and the reader with it.
     drop(world);
-    assert!(end.recv_timeout(PATIENCE).expect("the reader did not end").is_err());
+    assert_eq!(end.recv_timeout(PATIENCE).expect("the reader did not end"), Ok(()));
 }
