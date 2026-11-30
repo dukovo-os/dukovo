@@ -88,7 +88,8 @@ fn log_forward(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// Checks that the logforwardtest of machine `who` passed, by its log and
 /// its exit code. What failed comes with what logforwardtest said about
 /// it, such as how a command ended or, for a record the UDP server never
-/// got, what each machine's sockets, cards and processes showed, as the
+/// got, how many datagrams it got, each machine's card counts, what a's
+/// firewall dropped, and each machine's sockets and processes, as the
 /// log's tail may not hold it.
 fn passed(vm: &Vm, who: &str, code: &str) -> Result<(), String> {
     let log = vm.log();
