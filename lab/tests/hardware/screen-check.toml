@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# hardware check screens on a machine in the lab (hardware(8),
+# screen-check(8), ADR 0890): a person signed in at the console starts
+# a desktop whose command is the check, as an administrator.
+# screen-check fills the machine's screen with its first page and its
+# eight pictures, one at each press of the space bar, on this machine's
+# card and monitor, and asks whether every picture was whole. The lab
+# answers Y, as a person does who saw nothing wrong: the check passes
+# the screen at the size it has, the desktop ends with the check, and
+# hardware last shows the result that was kept.
+#
+# The test is for a machine with one screen that shows a picture, which
+# is what a lab machine with a capture stick has: a second screen would
+# wait for its own answer. Whether the pictures are whole on the glass
+# is a person's to say, at the machine; that every pixel of each is the
+# picture's is the boot test's: hardware-screens.
+about = "hardware check screens in a desktop started at the console shows screen-check's pages on the machine's screen, a press of the space bar for each, and passes the screen that is answered Y, at its size; the result is kept for hardware last (ADR 0890)"
+time = "6m"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The password once, at the console's own prompt: the terminal stays
+# unlocked for the check, which then asks for none.
+[[step]]
+type = "elevate true\n"
+[[step]]
+screen = "[elevate] Password for lab"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab elevated on pts/"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "desktop sh -c 'elevate -n hardware check screens > screens.said; echo $? > screens.status'; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The first page shows a moment after the desktop has the screens.
+[[step]]
+wait = "10s"
+# The page that names the screen and the eight pictures, and at the
+# question, Y.
+[[step]]
+keys = ["spc", "spc", "spc", "spc", "spc", "spc", "spc", "spc", "spc"]
+[[step]]
+wait = "2s"
+[[step]]
+keys = ["y"]
+[[step]]
+screen = "desktop ended: 0"
+[[step]]
+type = "echo \"check\"\": $(cat screens.status) $(grep -c -E '^screens +[^ ]+ +passed +every picture was whole and even, at [0-9]+ by [0-9]+$' screens.said)\"; rm screens.said screens.status\n"
+[[step]]
+screen = "check: 0 1"
+[[step]]
+type = "elevate -n hardware last | grep -c -E '^screens +[^ ]+ +passed'\n"
+[[step]]
+screen = "1"
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

@@ -15,6 +15,8 @@
 //! | `desktop_move` | the same for one motion of the mouse that drags the window |
 //! | `desktop_resize` | the same for one size of the window while the mouse resizes it, drawn anew at that size |
 //! | `desktop_glass_move` | the same as `desktop_move` with the window's frame of glass (ADR 0879), in Dukovo's desktop alone |
+//! | `desktop_filter_frame` | the same as `desktop_frame` with the screen shown through a color filter (ADR 0887), in Dukovo's desktop alone |
+//! | `desktop_magnified_move` | the same as `desktop_move` with the screen enlarged to twice its size about the pointer (ADR 0886), in Dukovo's desktop alone |
 //!
 //! The key rows are timed here and printed as `BENCH` lines. The time
 //! a key was stamped with is the one the window server tells
@@ -45,7 +47,11 @@
 //!    <count> sizes`.
 //! 4. In Dukovo's desktop, `cost: frames of glass` once the desktop
 //!    has read the settings that ask for them, and the third step's
-//!    press and `cost: moving` again.
+//!    press and `cost: moving` again; `cost: a color filter` once it
+//!    has read the settings that ask for one and for plain frames, and
+//!    the first step's key and frames again; `cost: magnified` once it
+//!    has read the settings that turn the magnifier on, and the press
+//!    and `cost: moving` a third time.
 //! 5. `cost: done`.
 
 use std::time::Duration;
@@ -307,6 +313,41 @@ fn glass(client: &mut Client) -> Outcome {
     moved(client)
 }
 
+/// The settings that ask for a color filter, and those that turn the
+/// magnifier on at twice the size, each with a repeat of the keys by
+/// which the program knows them read. Each file is all the desktop is
+/// set to: the frames are plain again, and the magnifier's screen has
+/// no filter.
+#[cfg(not(target_os = "linux"))]
+const FILTER: (&str, (i32, i32)) = (
+    "{\"colors\": {\"filter\": \"grayscale\"}, \"keyboard\": {\"repeat_delay_ms\": 400, \"repeat_rate\": 13}}\n",
+    (400, 13),
+);
+#[cfg(not(target_os = "linux"))]
+const MAGNIFIED: (&str, (i32, i32)) = (
+    "{\"magnifier\": {\"on\": true, \"percent\": 200}, \"keyboard\": {\"repeat_delay_ms\": 400, \"repeat_rate\": 14}}\n",
+    (400, 14),
+);
+
+/// The filter row's work: the frame row's frames, each of which the
+/// desktop shows through the color filter.
+#[cfg(not(target_os = "linux"))]
+fn filtered(client: &mut Client) -> Outcome {
+    crate::windows::settle_and_hear(client, FILTER.0, FILTER.1)?;
+    say("a color filter");
+    frames(client)
+}
+
+/// The magnifier row's work: the window is moved as for the move row,
+/// and at each motion the desktop draws the part of the screen about
+/// the pointer at twice its size.
+#[cfg(not(target_os = "linux"))]
+fn magnified(client: &mut Client) -> Outcome {
+    crate::windows::settle_and_hear(client, MAGNIFIED.0, MAGNIFIED.1)?;
+    say("magnified");
+    moved(client)
+}
+
 /// Goes through the rows' work in the desktop the environment names.
 pub fn run() -> Outcome {
     let mut client = Client::of_environment()?;
@@ -325,7 +366,11 @@ pub fn run() -> Outcome {
     moved(&mut client)?;
     resized(&mut client)?;
     #[cfg(not(target_os = "linux"))]
-    glass(&mut client)?;
+    {
+        glass(&mut client)?;
+        filtered(&mut client)?;
+        magnified(&mut client)?;
+    }
     say("done");
     Ok(())
 }

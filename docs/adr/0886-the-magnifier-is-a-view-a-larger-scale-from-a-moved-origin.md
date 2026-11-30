@@ -85,6 +85,10 @@ pixels of the screen they show on (ADR 0878).
 - A move of the view draws anew whatever is not plain ground.
   Following by the edge moves the view less often than keeping the
   pointer centered, which is why it is the default.
+- The row `desktop_magnified_move` of `ob bench --desktop` reports what
+  a window moved by the mouse takes for each motion with the screen at
+  twice its size, beside the same motion with the magnifier off;
+  nothing gates it.
 - A menu that is open while the magnification changes stays as it was
   drawn until it is opened again.
 - A picture shown so large that one pixel of its own is thousands of
