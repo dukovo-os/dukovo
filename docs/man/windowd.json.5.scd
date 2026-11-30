@@ -56,7 +56,10 @@ command (*AT SIGN-IN*):
   },
   "keyboard": {
     "repeat_delay_ms": 250,
-    "repeat_rate": 30
+    "repeat_rate": 30,
+    "mouse_keys": false,
+    "mouse_keys_speed": 600,
+    "mouse_keys_ramp_ms": 1500
   },
   "notifications": {
     "position": "top-right",
@@ -85,8 +88,10 @@ command (*AT SIGN-IN*):
 ```
 
 The example names every key of the last eight groups with the value
-it has as built, but for the one application in *full*. As built no
-screen has an entry and there is no layout.
+it has as built, but for the one application in *full* and for the
+three keys of *keyboard* that follow the consoles' settings unless
+they are written (*KEYBOARD*). As built no screen has an entry and
+there is no layout.
 
 # SCREENS
 
@@ -289,6 +294,48 @@ it, whatever these three say.
 
 The desktop tells every program these two, and each program repeats the
 keys it is given.
+
+For a person who cannot hold two keys at once or press one briefly
+(*desktop*(1), *STICKY AND SLOW KEYS*, ADR 0889):
+
+*keyboard.sticky_keys*
+	*true* or *false*. With sticky keys Shift, Ctrl, Alt and Super
+	pressed and let go alone hold for the next key, and pressed twice
+	hold until pressed again. Shift pressed five times turns them on
+	and off, and the desktop writes this key into the person's own
+	file when it does, leaving every other as it was.
+
+*keyboard.slow_keys*
+	*true* or *false*. With slow keys a key counts only once it has
+	been held for *keyboard.slow_keys_delay_ms*, so that a key brushed
+	on the way to another is none.
+
+*keyboard.slow_keys_delay_ms*
+	How long that is, in milliseconds, from 100 to 2000.
+
+Where neither file has one of these three, it is as the consoles'
+settings have it: *sticky-keys*, *slow-keys* and *slow-keys-delay* of
+*accessibility.toml*(5), which the installer writes from what a person
+chose there. Where that file does not say either, sticky keys and slow
+keys are off and the delay is 300.
+
+For a person who uses no mouse (*desktop*(1), *MOUSE KEYS*, ADR 0893):
+
+*keyboard.mouse_keys*
+	Whether the keys of the number pad move the pointer and press its
+	buttons: *true* or *false*. *false* as built. *Alt+Left Shift+Num
+	Lock* turns mouse keys on and off, and the desktop writes this key
+	into the person's own file when it does.
+
+*keyboard.mouse_keys_speed*
+	The speed the pointer reaches while a key of the pad is held, in
+	points a second, from 100 to 4000. 600 as built.
+
+*keyboard.mouse_keys_ramp_ms*
+	How long the pointer takes to reach that speed from the 20 points
+	a second it starts at, in milliseconds, from 0 to 5000. 1500 as
+	built. It starts once the key has been held for
+	*keyboard.repeat_delay_ms*.
 
 # NOTIFICATIONS
 

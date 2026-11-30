@@ -14,6 +14,9 @@ publish.workspace = true
 
 [dependencies]
 accounts = { path = "../accounts" }
+# Sticky keys, slow keys and accessibility.toml(5), by the rules the
+# desktop shares (ADR 0889).
+aids = { path = "../aids" }
 # The display layer's records and requests (radix-display(2)).
 display = { path = "../display" }
 # The keyboard layouts (ADR 0149).

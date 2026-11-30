@@ -18,9 +18,9 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_LEFT,
-    KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_SPACE, KEY_T,
-    KEY_TAB, KEY_UP,
+    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_KP0,
+    KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -582,6 +582,49 @@ fn what_the_scale_s_keys_did_is_said() {
     assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 125 percent"]);
     assert_eq!(ctrl_alt(&mut world, KEY_EQUAL), ["Scale 150 percent"]);
     assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 125 percent"]);
+}
+
+#[test]
+fn what_sticky_keys_and_mouse_keys_do_is_said() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let mut tap = |world: &mut World, codes: &[u16]| {
+        for &code in codes {
+            world.tap(code);
+        }
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    // That sticky keys went on is a notice, which is read as any.
+    let said = tap(&mut world, &[KEY_LEFTSHIFT; 5]);
+    assert_eq!(
+        said,
+        ["Notification from Desktop: Sticky keys on. Shift, Ctrl, Alt and Super hold for the \
+          next key. Shift five times turns this off."]
+    );
+    // What holds, by the consoles' words, and Super by its own.
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control locked"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTCTRL]), ["control off"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFTMETA]), ["super"]);
+    assert_eq!(tap(&mut world, &[KEY_LEFT]), Vec::<String>::new());
+    let said = tap(&mut world, &[KEY_LEFTSHIFT; 5]);
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said[4].starts_with("Notification from Desktop: Sticky keys off."), "{said:?}");
+    // Mouse keys: on is a notice, and the pad's keys say the button
+    // they choose and whether it is held.
+    world.key(KEY_LEFTALT, true);
+    world.chord(KEY_LEFTSHIFT, KEY_NUMLOCK);
+    world.key(KEY_LEFTALT, false);
+    let said = tap(&mut world, &[]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Notification from Desktop: Mouse keys on."), "{said:?}");
+    assert_eq!(tap(&mut world, &[KEY_KPMINUS]), ["right button"]);
+    assert_eq!(tap(&mut world, &[KEY_KP0]), ["held"]);
+    assert_eq!(tap(&mut world, &[KEY_KPDOT]), ["let go"]);
+    assert_eq!(tap(&mut world, &[KEY_KP6]), Vec::<String>::new());
 }
 
 #[test]

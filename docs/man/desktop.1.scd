@@ -344,6 +344,68 @@ pointer.
 
 The consoles are not magnified.
 
+# STICKY AND SLOW KEYS
+
+Sticky keys are for a person who cannot hold two keys at once (ADR
+0889). Shift, Ctrl, Alt or Super, pressed and let go alone, holds for
+the next key: Ctrl and then C is Ctrl+C, and Super and then the left
+arrow snaps the window to the left. Pressed twice, it holds until it
+is pressed a third time, for several keys in a row. Shift pressed five
+times turns sticky keys on, and off again; a notification says which,
+and the choice is kept for the next start. With the screen reader on,
+what a modifier does is said: "control", "control locked", "control
+off".
+
+With sticky keys on, Super pressed three times shows the list of
+windows, as Super alone does without them: the three presses hold it,
+lock it and let it go.
+
+Slow keys are for a person who brushes keys on the way to the one
+they mean. A key counts only once it has been held for a delay, 300
+milliseconds unless set otherwise, and a key let go before that is
+none, for a program and for the desktop's own keys alike.
+
+Both go by the consoles' rules, and are on in the desktop when they
+are on at the consoles (*accessibility.toml*(5)), unless the person's
+settings say otherwise (*windowd.json*(5), *KEYBOARD*). The screen
+reader's key is not sticky.
+
+# MOUSE KEYS
+
+With mouse keys the number pad moves the pointer and presses its
+buttons, for a person who uses no mouse (ADR 0893). *Alt+Left
+Shift+Num Lock* turns them on and off; a notification says which, and
+the choice is kept for the next start. While they are on the pad's keys
+reach no program, whatever Num Lock says, and numbers are typed on the
+row above the letters.
+
+*1* to *4*, *6* to *9*
+	Move the pointer the way the key lies from the *5*. A tap moves it
+	one point. A key held moves it on, slowly at first and faster the
+	longer it is held; with Shift it stays slow, for fine work. Two
+	keys held together move it along both.
+
+*5*
+	Clicks: presses the chosen button and lets it go.
+
+*Plus*
+	Clicks twice.
+
+*0*
+	Presses the chosen button and holds it, to drag.
+
+*Period*
+	Lets the held button go. So does *5*.
+
+*Slash*, *Star*, *Minus*
+	Choose the left, the middle or the right button. The left is
+	chosen at first.
+
+With the screen reader on, the button chosen is said, and "held" and
+"let go". With Ctrl, Alt or Super held a key of the pad is a key like
+any other, so *Super+Plus* of the pad still enlarges. How fast the
+pointer goes is set in *windowd.json*(5), *KEYBOARD*.
+
 # PASSWORDS AND QUESTIONS
 
 No password is typed into a window, and no question about an app's
@@ -522,6 +584,13 @@ These keys are the desktop's own and reach no program:
 
 *Super+Esc*
 	Turns the magnifier off.
+
+*Shift* five times
+	Turns sticky keys on, or off if they are on (*STICKY AND SLOW
+	KEYS*).
+
+*Alt+Left Shift+Num Lock*
+	Turns mouse keys on, or off if they are on (*MOUSE KEYS*).
 
 *Super+Ctrl+M*
 	Makes the magnifier a lens around the pointer, or the whole screen

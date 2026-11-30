@@ -25,6 +25,7 @@ mod screens;
 mod seeing;
 mod shared;
 mod snap;
+mod typing;
 mod who;
 mod zoomed;
 

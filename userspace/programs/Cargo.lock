@@ -170,6 +170,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aids"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "alacritty_terminal"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -901,6 +909,7 @@ name = "consoled"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "aids",
  "display",
  "keymap",
  "libc",
@@ -6695,6 +6704,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "aids",
  "desktop-reader",
  "display",
  "display-pattern",

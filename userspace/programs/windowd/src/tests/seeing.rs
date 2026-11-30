@@ -27,7 +27,7 @@ use crate::settings::{Choice, Looks, Settings};
 
 /// Has the desktop be as the settings file of `text` says, with
 /// nothing fading as on every desktop of the tests.
-fn set(world: &mut World, text: &str) {
+pub(super) fn set(world: &mut World, text: &str) {
     let look = Looks { still: true, ..Looks::default() };
     let mut settings = Settings { look, ..Settings::default() };
     let wrong = settings.lay("windowd.json", text);
@@ -236,7 +236,7 @@ fn shows_enlarged(world: &mut World, corner: (i32, i32), times: i32, shift: (i32
 /// Moves the pointer to the place (`x`, `y`) of the first screen, in
 /// points. [`World::point`] puts it at the middle of a pixel, from
 /// where a view twice as large begins at the half of one.
-fn point_to(world: &mut World, x: f64, y: f64) {
+pub(super) fn point_to(world: &mut World, x: f64, y: f64) {
     let now = world.now();
     world.desktop.pointed(now, Some(x / 1023.0), Some(y / 767.0));
     world.settle();

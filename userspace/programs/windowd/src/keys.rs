@@ -31,7 +31,10 @@
 //! turns the magnifier on and enlarges more, Super+Minus less, and
 //! Super+Esc turns it off; Super+Ctrl+M makes it a lens or the whole
 //! screen. Plus and Minus are the keys that type them unshifted in the
-//! layout *us*, and those of the number pad.
+//! layout *us*, and those of the number pad. Ctrl+Alt+Plus and
+//! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
+//! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
+//! back.
 
 use input::abi::{
     KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
@@ -123,6 +126,8 @@ pub enum Aid {
         /// Whether smaller.
         down: bool,
     },
+    /// Mouse keys are to go on, or off if they are on.
+    MouseKeys,
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
@@ -143,6 +148,14 @@ pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
         KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
         _ => None,
     }
+}
+
+/// Whether pressing the key of Linux code `code` turns mouse keys on
+/// or off while the modifiers are `held` (ADR 0893): Num Lock with Alt
+/// and the left Shift, the chord other systems have for it.
+/// `left_shift` is whether that key is down.
+pub fn turns_mouse_keys(held: &ModifiersState, code: u16, left_shift: bool) -> bool {
+    code == KEY_NUMLOCK && left_shift && held.alt && held.shift && !held.ctrl && !held.logo
 }
 
 /// Whether pressing the key of Linux code `code` is the secure key
@@ -374,6 +387,20 @@ mod tests {
             let with_super = ModifiersState { logo: true, ..held(true, true, false) };
             assert_eq!(aid(&with_super, code), None);
         }
+    }
+
+    #[test]
+    fn mouse_keys_are_turned_by_num_lock_with_alt_and_the_left_shift() {
+        let held = |alt, shift| ModifiersState { alt, shift, ..Default::default() };
+        assert!(turns_mouse_keys(&held(true, true), KEY_NUMLOCK, true));
+        // The right Shift is another chord's on other systems.
+        assert!(!turns_mouse_keys(&held(true, true), KEY_NUMLOCK, false));
+        assert!(!turns_mouse_keys(&held(false, true), KEY_NUMLOCK, true));
+        assert!(!turns_mouse_keys(&held(true, true), KEY_CAPSLOCK, true));
+        let more = ModifiersState { ctrl: true, ..held(true, true) };
+        assert!(!turns_mouse_keys(&more, KEY_NUMLOCK, true));
+        // Num Lock alone is the keyboard's.
+        assert!(!turns_mouse_keys(&ModifiersState::default(), KEY_NUMLOCK, false));
     }
 
     #[test]

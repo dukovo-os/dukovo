@@ -23,13 +23,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use aids::settings::Access;
 use serde_json::{Map, Value};
 use window_frame::theme::{self, Chosen, Scheme};
 use window_pointers::Colour;
 
 use crate::filter::Kind;
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
+use crate::mouse_keys;
 
 pub mod at_sign_in;
 pub mod screens;
@@ -235,6 +238,82 @@ impl Default for Colors {
     }
 }
 
+/// How long slow keys may be set to wait, in milliseconds: the
+/// consoles' range (accessibility.toml(5)).
+const SLOW_DELAY_MS: RangeInclusive<u32> = 100..=2000;
+
+/// How long they wait where neither a file of the desktop's nor the
+/// consoles' says.
+const SLOW_DELAY_BUILT_MS: u32 = 300;
+
+/// How fast mouse keys may be set to move the pointer at the most, in
+/// points a second.
+const MOUSE_SPEED: RangeInclusive<u32> = mouse_keys::SPEED_LEAST..=mouse_keys::SPEED_MOST;
+
+/// How long mouse keys may be set to take to reach that speed, in
+/// milliseconds.
+const MOUSE_RAMP_MS: RangeInclusive<u32> = 0..=mouse_keys::RAMP_MOST_MS;
+
+/// What the person has set of the keyboard's aids (ADRs 0889 and
+/// 0893). What no file says of sticky keys and slow keys is as the
+/// consoles have it (accessibility.toml(5)), so that what a person
+/// chose when the system was installed holds in the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keys {
+    /// Whether sticky keys are on, if a file says.
+    pub sticky: Option<bool>,
+    /// Whether slow keys are on, if a file says.
+    pub slow: Option<bool>,
+    /// How long a key is held before it counts with slow keys, in
+    /// milliseconds, if a file says.
+    pub slow_delay_ms: Option<u32>,
+    /// Whether the number pad moves the pointer.
+    pub mouse: bool,
+    /// The speed the pointer reaches then, in points a second.
+    pub mouse_speed: u32,
+    /// How long it takes to reach it, in milliseconds.
+    pub mouse_ramp_ms: u32,
+}
+
+impl Default for Keys {
+    fn default() -> Keys {
+        Keys {
+            sticky: None,
+            slow: None,
+            slow_delay_ms: None,
+            mouse: false,
+            mouse_speed: mouse_keys::SPEED_BUILT,
+            mouse_ramp_ms: mouse_keys::RAMP_BUILT_MS,
+        }
+    }
+}
+
+impl Keys {
+    /// These with what they leave open of sticky keys and slow keys as
+    /// the `consoles` have it.
+    #[must_use]
+    pub fn following(self, consoles: &Access) -> Keys {
+        let delay = u32::try_from(consoles.slow_delay.as_millis()).ok();
+        Keys {
+            sticky: self.sticky.or(Some(consoles.sticky)),
+            slow: self.slow.or(Some(consoles.slow.is_some())),
+            slow_delay_ms: self.slow_delay_ms.or(delay),
+            ..self
+        }
+    }
+
+    /// Whether sticky keys are on.
+    pub fn sticky(&self) -> bool {
+        self.sticky.unwrap_or(false)
+    }
+
+    /// How long a key is held before it counts, if slow keys are on.
+    pub fn slow(&self) -> Option<Duration> {
+        let delay = self.slow_delay_ms.unwrap_or(SLOW_DELAY_BUILT_MS);
+        self.slow.unwrap_or(false).then(|| Duration::from_millis(u64::from(delay)))
+    }
+}
+
 /// What the magnifier's view of the whole screen follows
 /// (`magnifier.follow`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +415,8 @@ pub struct Settings {
     pub colors: Colors,
     /// What is set of the magnifier.
     pub magnifier: Magnifying,
+    /// What is set of the keyboard's aids.
+    pub keys: Keys,
 }
 
 impl Default for Settings {
@@ -353,6 +434,7 @@ impl Default for Settings {
             reader_mark: true,
             colors: Colors::default(),
             magnifier: Magnifying::default(),
+            keys: Keys::default(),
         }
     }
 }
@@ -595,6 +677,28 @@ impl Settings {
                         let on = reading.flag(&key, value);
                         self.colors.on = on.unwrap_or(self.colors.on);
                     }
+                    "keyboard.sticky_keys" => {
+                        self.keys.sticky = reading.flag(&key, value).or(self.keys.sticky);
+                    }
+                    "keyboard.slow_keys" => {
+                        self.keys.slow = reading.flag(&key, value).or(self.keys.slow);
+                    }
+                    "keyboard.slow_keys_delay_ms" => {
+                        let ms = reading.whole(&key, value, &SLOW_DELAY_MS);
+                        self.keys.slow_delay_ms = ms.or(self.keys.slow_delay_ms);
+                    }
+                    "keyboard.mouse_keys" => {
+                        let on = reading.flag(&key, value);
+                        self.keys.mouse = on.unwrap_or(self.keys.mouse);
+                    }
+                    "keyboard.mouse_keys_speed" => {
+                        let speed = reading.whole(&key, value, &MOUSE_SPEED);
+                        self.keys.mouse_speed = speed.unwrap_or(self.keys.mouse_speed);
+                    }
+                    "keyboard.mouse_keys_ramp_ms" => {
+                        let ms = reading.whole(&key, value, &MOUSE_RAMP_MS);
+                        self.keys.mouse_ramp_ms = ms.unwrap_or(self.keys.mouse_ramp_ms);
+                    }
                     "magnifier.on" => {
                         let on = reading.flag(&key, value);
                         self.magnifier.on = on.unwrap_or(self.magnifier.on);
@@ -723,7 +827,8 @@ impl Settings {
 
     /// The settings of the files `files`, each laid over those before
     /// it, with what is wrong in them. A file that is not there is not
-    /// wrong.
+    /// wrong. What they leave open of sticky keys and slow keys is as
+    /// the consoles' file has it, whose mistakes consoled(8) says.
     pub fn read<'a>(files: impl IntoIterator<Item = &'a Path>) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
         let mut wrong = Vec::new();
@@ -735,6 +840,7 @@ impl Settings {
                 Err(error) => wrong.push(format!("{name}: {error}")),
             }
         }
+        settings.keys = settings.keys.following(&Access::read().0);
         (settings, wrong)
     }
 }
@@ -1051,6 +1157,56 @@ mod tests {
                  \"red-green-weak-red\" or \"blue-yellow\"",
                 "personal: `colors.on` is \"yes\", not true or false",
                 "personal: `colors.strength` is 101, not a whole number from 0 to 100",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_keyboard_s_aids_follow_the_consoles_where_no_file_says() {
+        let ms = Duration::from_millis;
+        let mut settings = Settings::default();
+        assert_eq!(settings.keys, Keys::default());
+        assert!(!settings.keys.sticky() && settings.keys.slow().is_none());
+        // What the consoles have holds where no file of the desktop's
+        // says.
+        let consoles =
+            Access { sticky: true, slow: Some(ms(400)), slow_delay: ms(400), ..Access::default() };
+        let keys = settings.keys.following(&consoles);
+        assert!(keys.sticky());
+        assert_eq!(keys.slow(), Some(ms(400)));
+        assert!(!keys.mouse);
+        // A file's word wins, key by key: slow keys stay the consoles',
+        // with a delay of the desktop's own.
+        let personal = r#"{ "keyboard": { "sticky_keys": false, "slow_keys_delay_ms": 800,
+            "mouse_keys": true, "mouse_keys_speed": 1200, "mouse_keys_ramp_ms": 0 } }"#;
+        assert_eq!(settings.lay("personal", personal), Vec::<String>::new());
+        let keys = settings.keys.following(&consoles);
+        assert!(!keys.sticky());
+        assert_eq!(keys.slow(), Some(ms(800)));
+        assert_eq!((keys.mouse, keys.mouse_speed, keys.mouse_ramp_ms), (true, 1200, 0));
+        // Slow keys on here and off at the consoles wait as long as
+        // the consoles' file says they would.
+        let mut settings = Settings::default();
+        assert!(settings.lay("personal", r#"{ "keyboard": { "slow_keys": true } }"#).is_empty());
+        let consoles = Access { slow_delay: ms(500), ..Access::default() };
+        assert_eq!(settings.keys.following(&consoles).slow(), Some(ms(500)));
+        assert_eq!(settings.keys.slow(), Some(ms(300)));
+        // What is wrong is said, and the key stays as it was.
+        let wrong = settings.lay(
+            "personal",
+            r#"{ "keyboard": { "sticky_keys": "yes", "slow_keys": 1, "slow_keys_delay_ms": 50,
+                "mouse_keys": 0, "mouse_keys_speed": 5000, "mouse_keys_ramp_ms": 6000 } }"#,
+        );
+        assert_eq!(settings.keys, Keys { slow: Some(true), ..Keys::default() });
+        assert_eq!(
+            wrong,
+            [
+                "personal: `keyboard.mouse_keys` is 0, not true or false",
+                "personal: `keyboard.mouse_keys_ramp_ms` is 6000, not a whole number from 0 to 5000",
+                "personal: `keyboard.mouse_keys_speed` is 5000, not a whole number from 100 to 4000",
+                "personal: `keyboard.slow_keys` is 1, not true or false",
+                "personal: `keyboard.slow_keys_delay_ms` is 50, not a whole number from 100 to 2000",
+                "personal: `keyboard.sticky_keys` is \"yes\", not true or false",
             ]
         );
     }

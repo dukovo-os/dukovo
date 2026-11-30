@@ -11,6 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Sticky keys and slow keys by the consoles' rules, and the consoles'
+# accessibility.toml(5) for what a person has not set here (ADR 0889).
+aids = { path = "../aids" }
 display = { path = "../display" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }

@@ -394,6 +394,27 @@ often and after as long as the settings say (*windowd.json*(5)): 30
 times a second after 250 milliseconds as built. The lock lights of
 every keyboard show what the keymap says is locked.
 
+Two aids stand between the keyboards and everything that reads a key
+(ADR 0889), by the rules the consoles have (*accessibility.toml*(5)).
+With slow keys a key is none until it has been held for the delay,
+for the screen reader's key and windowd's own chords as for a program.
+With sticky keys a modifier pressed alone, Shift, Ctrl, Alt or Super,
+is held down for the programs: windowd keeps its release back until
+the next key has gone down, or until the modifier is pressed alone
+again once it is locked. A program is told of a key that is down and
+cannot tell sticky keys from a hand that holds two keys; windowd's
+chords read the same keyboard. The settings turn both on, and where
+they say nothing the consoles' settings do (*windowd.json*(5),
+*KEYBOARD*).
+
+With mouse keys the number pad's keys are the pointer's and reach no
+program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as
+for a mouse that moved so far, after the speed's curve: a program that
+asked for a mouse's own motion is told it, a constraint holds it, and
+a window dragged by it snaps as by a mouse. While a direction key is
+held windowd moves the pointer every 8 milliseconds; with none held
+nothing wakes it.
+
 The pointer is the display layer's pointer plane, and moves when the
 mouse does without a frame being drawn (ADR 0715). A mouse moved slowly
 moves the pointer a pixel for each count, to point at a pixel; moved

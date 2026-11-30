@@ -20,11 +20,14 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use aids::Did;
 use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
-use input::abi::{KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTALT};
+use input::abi::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTALT,
+};
 use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
 use reading::{Pressed, ReaderKey};
@@ -48,11 +51,13 @@ use crate::clients::{Clients, Who};
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::filter::{self, Filter};
+use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
 use crate::look::Dress;
 use crate::magnify::{self, PERCENT_LEAST};
 use crate::manager::Manager;
+use crate::mouse_keys::{Button, Does, MouseKeys, Pace};
 use crate::notices::Notice;
 use crate::picture::On;
 use crate::places::Places;
@@ -61,7 +66,7 @@ use crate::reader::{self, own::Own};
 use crate::scene::{Mark, MarkParts, Scene};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::settings::screens::ScreensSet;
-use crate::settings::{Choice, Colors, Magnifying, Settings};
+use crate::settings::{Choice, Colors, Keys, Magnifying, Settings};
 use crate::shell::Shell;
 use crate::windows::Under;
 
@@ -191,6 +196,38 @@ where
     /// Whether a key of the desktop's changed a screen's zoom: the
     /// screens are arranged anew before the next frame is drawn.
     rescaled: bool,
+    /// Slow keys and sticky keys (ADR 0889).
+    aids: KeyAids,
+    /// What the person has set of the keyboard's aids, and turned on
+    /// or off with their keys since.
+    keys_set: Keys,
+    /// How long a held key waits before it repeats, which is how long
+    /// mouse keys wait before the pointer moves on by itself.
+    repeat_delay_ms: u32,
+    /// Mouse keys, while they are on (ADR 0893), and the keys of the
+    /// number pad whose press was theirs: the release is too.
+    mouse: Option<MouseKeys>,
+    pad: Vec<u16>,
+}
+
+/// A notice of the desktop's own, with the title `title` over `body`.
+fn own_notice(title: &str, body: &str) -> Notice {
+    Notice {
+        from: "Desktop".to_owned(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+        critical: false,
+        seconds: None,
+    }
+}
+
+/// The code of the pointer's button `button` (input(2)).
+fn button_code(button: Button) -> u16 {
+    match button {
+        Button::Left => BTN_LEFT,
+        Button::Middle => BTN_MIDDLE,
+        Button::Right => BTN_RIGHT,
+    }
 }
 
 /// What the pointer shows when windowd's own choice of a shape is
@@ -268,6 +305,11 @@ where
             looked: Looked::default(),
             chose: Vec::new(),
             rescaled: false,
+            aids: KeyAids::default(),
+            keys_set: Keys::default(),
+            repeat_delay_ms: as_built.repeat_delay_ms,
+            mouse: None,
+            pad: Vec::new(),
         };
         desktop.centre();
         Ok(desktop)
@@ -300,6 +342,10 @@ where
         if self.magnifying != settings.magnifier {
             self.magnifying = settings.magnifier;
             self.magnify();
+        }
+        if (self.keys_set, self.repeat_delay_ms) != (settings.keys, settings.repeat_delay_ms) {
+            (self.keys_set, self.repeat_delay_ms) = (settings.keys, settings.repeat_delay_ms);
+            self.aid_keys(monotonic_ns());
         }
         if self.screens_set != settings.screens {
             self.screens_set = settings.screens.clone();
@@ -444,14 +490,8 @@ where
     /// reader reads as it does any.
     fn turn_colors(&mut self, now_ns: u64) {
         if self.colors.filter == filter::Kind::None {
-            let notice = Notice {
-                from: "Desktop".to_owned(),
-                title: "No color filter is chosen".to_owned(),
-                body: "Choose one with colors.filter in windowd.json.".to_owned(),
-                critical: false,
-                seconds: None,
-            };
-            return self.notified(now_ns, notice);
+            let body = "Choose one with colors.filter in windowd.json.";
+            return self.notified(now_ns, own_notice("No color filter is chosen", body));
         }
         self.colors.on = !self.colors.on;
         self.color();
@@ -538,7 +578,53 @@ where
             Aid::MagnifyOff => self.magnifier_off(),
             Aid::Lens => self.turn_lens(),
             Aid::Scale { down } => self.rescale(down),
+            Aid::MouseKeys => self.turn_mouse_keys(now_ns),
         }
+    }
+
+    /// Has sticky keys, slow keys and mouse keys be as they are set
+    /// now, at `now_ns`: what sticky keys held down goes up when they
+    /// go off, and so does the button mouse keys held.
+    fn aid_keys(&mut self, now_ns: u64) {
+        let keys = self.keys_set;
+        for (code, pressed) in self.aids.set_sticky(keys.sticky()) {
+            self.told(now_ns, code, pressed);
+        }
+        self.aids.set_slow(keys.slow());
+        let pace = Pace {
+            speed: keys.mouse_speed,
+            ramp_ms: keys.mouse_ramp_ms,
+            delay_ms: self.repeat_delay_ms,
+        };
+        match (&mut self.mouse, keys.mouse) {
+            (Some(mouse), true) => mouse.set_pace(pace),
+            (None, true) => self.mouse = Some(MouseKeys::new(pace)),
+            (Some(mouse), false) => {
+                let held = mouse.end();
+                self.mouse = None;
+                if let Some(button) = held {
+                    self.button(now_ns, button_code(button), false);
+                }
+            }
+            (None, false) => {}
+        }
+    }
+
+    /// Turns mouse keys on, or off if they are on, at `now_ns`
+    /// (ADR 0893): a notice says which, and the person's file keeps
+    /// it.
+    fn turn_mouse_keys(&mut self, now_ns: u64) {
+        let on = !self.keys_set.mouse;
+        self.keys_set.mouse = on;
+        self.aid_keys(now_ns);
+        self.keep("keyboard", "mouse_keys", on);
+        let notice = if on {
+            let body = "The number pad moves the pointer. Alt+Left Shift+Num Lock turns this off.";
+            own_notice("Mouse keys on", body)
+        } else {
+            own_notice("Mouse keys off", "The number pad types again.")
+        };
+        self.notified(now_ns, notice);
     }
 
     /// Makes everything on the screen the pointer is on a quarter of a
@@ -872,40 +958,137 @@ where
         self.shell.changed.windows = true;
     }
 
+    /// The time `time_ns` of the monotonic clock, as the time the
+    /// rules that count in [`Instant`]s go by.
+    fn at(&self, time_ns: u64) -> Instant {
+        self.began.checked_add(Duration::from_nanos(time_ns)).unwrap_or(self.began)
+    }
+
     /// A key of a keyboard, of Linux code `code`, went down or up at
-    /// `time_ns`. While a screen reader listens, the reader key and
+    /// `time_ns`. With slow keys it is a key for nothing until it has
+    /// been held for their delay (ADR 0889).
+    pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
+            self.counted(time_ns, code, pressed);
+        }
+    }
+
+    /// A key that counts went down or up at `time_ns`. While a screen
+    /// reader listens, the reader key and
     /// the keys pressed with it held are the reader's, which no program
     /// and no chord of windowd's sees (ADR 0884).
-    pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+    fn counted(&mut self, time_ns: u64, code: u16, pressed: bool) {
         if !self.shell.reader.listens() {
-            return self.keyed(time_ns, code, pressed);
+            return self.struck(time_ns, code, pressed);
         }
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
-        let at = self.began.checked_add(Duration::from_nanos(time_ns)).unwrap_or(self.began);
+        let at = self.at(time_ns);
         let made = self.reader_key.key(code, if pressed { PRESSED } else { RELEASED }, at);
         // A key that went down as a program's goes up as one, whatever
         // was pressed since.
         let down = keyboard.pressed_keys().contains(&(u32::from(code) + 8).into());
         match made {
-            _ if !pressed && down => self.keyed(time_ns, code, false),
-            Pressed::Passed => self.keyed(time_ns, code, pressed),
+            _ if !pressed && (down || self.pad.contains(&code)) => {
+                self.struck(time_ns, code, false);
+            }
+            Pressed::Passed => self.struck(time_ns, code, pressed),
             // Pressed twice, the reader key is itself: for a program
             // it goes down and up at once, since the key's own release
             // is the reader's.
             Pressed::Itself => {
-                self.keyed(time_ns, code, true);
-                self.keyed(time_ns, code, false);
+                self.struck(time_ns, code, true);
+                self.struck(time_ns, code, false);
             }
             // A key that changes what other keys mean is the
             // keyboard's still, so that Shift held with a command is
             // known to be: no command is such a key alone.
-            Pressed::Command(code) if keys::modifier(code) => self.keyed(time_ns, code, true),
+            Pressed::Command(code) if keys::modifier(code) => self.struck(time_ns, code, true),
             Pressed::Command(code) => {
                 self.shell.reader.key(code, keyboard.modifier_state().shift);
                 self.settle();
             }
             Pressed::Taken => {}
         }
+    }
+
+    /// A key that is not the screen reader's went down or up at
+    /// `time_ns`. Sticky keys make of it what the keyboard is told,
+    /// which is the programs' and that of windowd's own chords: a
+    /// modifier they hold stays down (ADR 0889). What they did is
+    /// said, and that they went on or off is a notice and is kept in
+    /// the person's file.
+    fn struck(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        let (keys, did) = self.aids.key((code, pressed));
+        for (code, pressed) in keys {
+            self.told(time_ns, code, pressed);
+        }
+        match did {
+            Did::Nothing => {}
+            Did::Latched { says, .. } => {
+                self.shell.reader.did(says);
+                self.settle();
+            }
+            Did::Turned(on) => {
+                self.keys_set.sticky = Some(on);
+                self.keep("keyboard", "sticky_keys", on);
+                let notice = if on {
+                    let body = "Shift, Ctrl, Alt and Super hold for the next key. \
+                                Shift five times turns this off.";
+                    own_notice("Sticky keys on", body)
+                } else {
+                    own_notice("Sticky keys off", "Shift five times turns them on.")
+                };
+                self.notified(time_ns, notice);
+            }
+        }
+    }
+
+    /// The keyboard is told that a key went down or up at `time_ns`,
+    /// unless the key is of the number pad and mouse keys have it.
+    fn told(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        if !self.pad_key(time_ns, code, pressed) {
+            self.keyed(time_ns, code, pressed);
+        }
+    }
+
+    /// Whether the key is mouse keys' (ADR 0893), which then do what
+    /// it is for: a key of the number pad that goes down while they
+    /// are on and neither Ctrl, Alt nor Super is held, and the same
+    /// key when it goes up. Shift is theirs, for a pointer that stays
+    /// slow.
+    fn pad_key(&mut self, time_ns: u64, code: u16, pressed: bool) -> bool {
+        let does = if pressed {
+            let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+            if held.is_none_or(|held| held.ctrl || held.alt || held.logo) {
+                return false;
+            }
+            let Some(does) = self.mouse.as_mut().and_then(|mouse| mouse.key(code, true, time_ns))
+            else {
+                return false;
+            };
+            if !self.pad.contains(&code) {
+                self.pad.push(code);
+            }
+            does
+        } else {
+            let Some(at) = self.pad.iter().position(|taken| *taken == code) else { return false };
+            self.pad.swap_remove(at);
+            // Mouse keys that went off since have nothing held.
+            let mouse = self.mouse.as_mut();
+            mouse.and_then(|mouse| mouse.key(code, false, time_ns)).unwrap_or_default()
+        };
+        // A key between Super's press and its release: no list.
+        self.super_alone = false;
+        for does in does {
+            match does {
+                Does::Move(x, y) => self.carry(time_ns, (x, y).into(), (x, y)),
+                Does::Down(button) => self.button(time_ns, button_code(button), true),
+                Does::Up(button) => self.button(time_ns, button_code(button), false),
+                Does::Say(said) => self.shell.reader.did(said),
+            }
+        }
+        self.settle();
+        true
     }
 
     /// A braille display typed `typed` at `time_ns` (consoled(8)): it
@@ -930,16 +1113,16 @@ where
         let held = held.into_iter().filter(|(held, _)| *held).map(|(_, code)| code);
         let down: Vec<u16> = held.chain([code]).collect();
         for &code in &down {
-            self.keyed(time_ns, code, true);
+            self.struck(time_ns, code, true);
         }
         for &code in down.iter().rev() {
-            self.keyed(time_ns, code, false);
+            self.struck(time_ns, code, false);
         }
     }
 
-    /// A key that is not the screen reader's went down or up at
-    /// `time_ns`: a chord of windowd's, a key of the window manager's,
-    /// or the key of the program that has the keyboard.
+    /// The keyboard's key went down or up at `time_ns`: a chord of
+    /// windowd's, a key of the window manager's, or the key of the
+    /// program that has the keyboard.
     fn keyed(&mut self, time_ns: u64, code: u16, pressed: bool) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         if pressed {
@@ -953,6 +1136,7 @@ where
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
         let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
+        let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
         let (what, modifiers_changed) =
             keyboard.input_intercept(&mut self.shell, xkb, state, |_, held, _| {
                 if !pressed {
@@ -968,6 +1152,8 @@ where
                     Kept::Chord(chord)
                 } else if let Some(aid) = keys::aid(held, code) {
                     Kept::Aid(aid)
+                } else if keys::turns_mouse_keys(held, code, left_shift) {
+                    Kept::Aid(Aid::MouseKeys)
                 } else if keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if takes && !(offers && keys::ask(held, code).is_some()) {
@@ -1087,16 +1273,20 @@ where
 
     /// A mouse moved (`dx`, `dy`) counts right and down.
     pub fn moved(&mut self, time_ns: u64, dx: i32, dy: i32) {
-        let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let by: Point<f64, Logical> = self.curve.moved(time_ns, dx, dy).into();
+        self.carry(time_ns, by, (f64::from(dx), f64::from(dy)));
+    }
+
+    /// The pointer is to go `by` further at `time_ns`, as for a mouse
+    /// that counted `counts`: a mouse's motion after the speed's
+    /// curve, and what mouse keys move it by (ADR 0893).
+    fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
         // The program with the pointer hears the motion as the mouse
         // made it too, if it asked: how far the pointer goes for it,
         // held or not, and the mouse's own counts.
-        let own = RelativeMotionEvent {
-            delta: by,
-            delta_unaccel: (f64::from(dx), f64::from(dy)).into(),
-            utime: time_ns / 1000,
-        };
+        let own =
+            RelativeMotionEvent { delta: by, delta_unaccel: counts.into(), utime: time_ns / 1000 };
         let focus = self.focus();
         pointer.relative_motion(&mut self.shell, focus, &own);
         if matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. })) {
@@ -1215,6 +1405,14 @@ where
         }
         self.kept.clear();
         self.on_banner.clear();
+        // Nothing waits for slow keys or is held by sticky keys, and
+        // mouse keys hold no key; the button they held goes up with
+        // the others.
+        self.aids.let_go();
+        self.pad.clear();
+        if let Some(mouse) = &mut self.mouse {
+            mouse.end();
+        }
         if let Some(pointer) = self.shell.seat.get_pointer() {
             self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
             for button in self.held.drain(..).map(u32::from) {
@@ -1224,6 +1422,28 @@ where
             pointer.frame(&mut self.shell);
         }
         self.settle();
+    }
+
+    /// The time `at` on the monotonic clock ([`Desktop::at`]).
+    fn ns_of(&self, at: Instant) -> u64 {
+        let since = at.saturating_duration_since(self.began);
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Moves the pointer as far as it went by itself by `now_ns`,
+    /// while a direction key of mouse keys is held and a step is due
+    /// (ADR 0893): slowly while Shift is held.
+    fn mouse_keys_step(&mut self, now_ns: u64) {
+        let Some(mouse) = self.mouse.as_mut() else { return };
+        if mouse.due().is_none_or(|due| due > now_ns) {
+            return;
+        }
+        let keyboard = self.shell.seat.get_keyboard();
+        let fine = keyboard.is_some_and(|keyboard| keyboard.modifier_state().shift);
+        let (x, y) = mouse.moved(now_ns, fine);
+        if (x, y) != (0.0, 0.0) {
+            self.carry(now_ns, (x, y).into(), (x, y));
+        }
     }
 
     /// When the next frame is to be drawn, of a button's fade too, the
@@ -1240,6 +1460,8 @@ where
             self.shell.places.awaited_until(),
             self.banners.due(),
             self.turn_due(now_ns),
+            self.aids.deadline().map(|at| self.ns_of(at)),
+            self.mouse.as_ref().and_then(MouseKeys::due),
         ];
         due.into_iter().flatten().min()
     }
@@ -1258,6 +1480,11 @@ where
     /// What the layer's requests fail with, and what the renderer does
     /// [`SPOILED_MOST`] frames in a row.
     pub fn draw(&mut self, now_ns: u64) -> Result<(), Failed> {
+        // The keys that have been held for slow keys' delay count now.
+        for (code, pressed) in self.aids.waited(self.at(now_ns)) {
+            self.counted(now_ns, code, pressed);
+        }
+        self.mouse_keys_step(now_ns);
         if core::mem::take(&mut self.rescaled) {
             self.arrange()?;
             self.settle();
