@@ -18,7 +18,7 @@ use std::{fs, io};
 
 use window_frame::Theme;
 use window_frame::letters::{Fixed, Fonts, Letters};
-use window_frame::theme::{self, Scheme, Source};
+use window_frame::theme::{self, Chosen, Scheme, Source};
 
 use crate::settings::{BUILT_IN, Looks};
 
@@ -31,11 +31,20 @@ const SYSTEM_THEMES: &str = "/system/resources/themes";
 /// Where a person's own themes are, below their home folder.
 const PERSONAL_THEMES: &str = ".config/windowd/themes";
 
-/// Where themes and fonts are read from.
+/// Where the system's sets of pointers are.
+const SYSTEM_POINTERS: &str = "/system/resources/pointers";
+
+/// Where a person's own sets of pointers are, below their home folder.
+const PERSONAL_POINTERS: &str = ".config/windowd/pointers";
+
+/// Where themes, pointers and fonts are read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Places {
     /// The folders a theme's file is looked for in, in their order.
     pub themes: Vec<PathBuf>,
+    /// The folders a set of pointers' folder is looked for in, in
+    /// their order.
+    pub pointers: Vec<PathBuf>,
     /// The folder of the fonts.
     pub fonts: PathBuf,
 }
@@ -45,9 +54,13 @@ impl Places {
     /// environment says where their home folder is, then the system's.
     pub fn installed() -> Places {
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-        let personal = home.map(|home| Path::new(&home).join(PERSONAL_THEMES));
+        let within = |personal: &str, system: &str| -> Vec<PathBuf> {
+            let personal = home.as_ref().map(|home| Path::new(home).join(personal));
+            personal.into_iter().chain([PathBuf::from(system)]).collect()
+        };
         Places {
-            themes: personal.into_iter().chain([PathBuf::from(SYSTEM_THEMES)]).collect(),
+            themes: within(PERSONAL_THEMES, SYSTEM_THEMES),
+            pointers: within(PERSONAL_POINTERS, SYSTEM_POINTERS),
             fonts: FONTS.into(),
         }
     }
@@ -138,13 +151,14 @@ impl Dress {
         if let Some(name) = looks.colour.as_deref().filter(|name| source.colour(name).is_none()) {
             let names: Vec<String> = source.colours().into_keys().collect();
             wrong.push(format!(
-                "`look.colour` is \"{name}\", which the theme {} does not name ({}) and is not \
+                "`look.color` is \"{name}\", which the theme {} does not name ({}) and is not \
                  \"#RRGGBB\"",
                 looks.name,
                 names.join(", ")
             ));
         }
         let chosen = source.chosen(looks.scheme, looks.colour.as_deref(), looks.intensity);
+        let chosen = Chosen { glass: looks.glass, ..chosen };
         let named = source.fonts();
         let letters = if named == self.named {
             Rc::clone(&self.letters)
@@ -174,8 +188,11 @@ mod tests {
         for folder in ["mine", "system", "fonts"] {
             fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        let places =
-            Places { themes: vec![dir.join("mine"), dir.join("system")], fonts: dir.join("fonts") };
+        let places = Places {
+            themes: vec![dir.join("mine"), dir.join("system")],
+            pointers: Vec::new(),
+            fonts: dir.join("fonts"),
+        };
         (dir, places)
     }
 
@@ -213,7 +230,7 @@ mod tests {
         let mauve = Looks { colour: Some("mauve".into()), ..Looks::default() };
         let (dress, wrong) = set(&mauve);
         assert_eq!(dress.theme, Theme::basic());
-        let said = wrong.iter().find(|line| line.contains("look.colour")).unwrap();
+        let said = wrong.iter().find(|line| line.contains("look.color")).unwrap();
         assert!(said.contains("\"mauve\"") && said.contains("twilight"), "{said}");
         fs::remove_dir_all(dir).unwrap();
     }

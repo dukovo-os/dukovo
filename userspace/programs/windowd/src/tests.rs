@@ -11,17 +11,20 @@ mod desks;
 mod direct;
 mod feedback;
 mod full;
+mod glass;
 mod held;
 mod inputd;
 mod kept;
 mod laid;
 mod managed;
 mod notices;
+mod pointers;
 mod rig;
 mod screens;
 mod shared;
 mod snap;
 mod who;
+mod zoomed;
 
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
@@ -231,20 +234,35 @@ impl World {
         [pixels[at + 2], pixels[at + 1], pixels[at]]
     }
 
-    /// Fails unless the first screen shows `drawn`, the pixels of
-    /// `rect` as [`window_frame`] draws them, with the place (0, 0) of
-    /// `rect`'s plane at `corner`. A pixel in one of `left_out` is not
-    /// looked at. One that covers a part or nothing shows over the
-    /// desktop's own colour if `on_desktop`, and is not looked at
-    /// otherwise.
+    /// Fails unless the first screen shows `drawn`, as
+    /// [`World::shows_drawn_on`] has it.
     fn shows_drawn(
         &mut self,
+        drawn: (Rect, &[u8]),
+        corner: (i32, i32),
+        left_out: &[Rect],
+        on_desktop: bool,
+    ) {
+        self.shows_drawn_on(0, drawn, corner, left_out, on_desktop);
+    }
+
+    /// Fails unless the screen at place `screen` shows `drawn`, the
+    /// pixels of `rect` as [`window_frame`] draws them, with the place
+    /// (0, 0) of `rect`'s plane at the screen's pixel `corner`. A
+    /// pixel in one of `left_out` is not looked at, nor one that is
+    /// off the screen. One that covers a part or nothing shows over
+    /// the desktop's own colour if `on_desktop`, and is not looked at
+    /// otherwise.
+    fn shows_drawn_on(
+        &mut self,
+        screen: usize,
         (rect, drawn): (Rect, &[u8]),
         corner: (i32, i32),
         left_out: &[Rect],
         on_desktop: bool,
     ) {
-        let (width, shows) = self.shows(0);
+        let (width, shows) = self.shows(screen);
+        let (across, down) = (width as i32, (shows.len() / 4) as i32 / width as i32);
         let (pixels, _) = drawn.as_chunks::<4>();
         for (index, [blue, green, red, cover]) in pixels.iter().enumerate() {
             let (x, y) = (rect.x + index as i32 % rect.w, rect.y + index as i32 / rect.w);
@@ -252,7 +270,11 @@ impl World {
             if left_out.iter().any(|left_out| left_out.contains(x, y)) || !(whole || on_desktop) {
                 continue;
             }
-            let at = (((corner.1 + y) as u32 * width + (corner.0 + x) as u32) * 4) as usize;
+            let (column, row) = (corner.0 + x, corner.1 + y);
+            if !(0..across).contains(&column) || !(0..down).contains(&row) {
+                continue;
+            }
+            let at = ((row * across + column) * 4) as usize;
             let shows = [shows[at + 2], shows[at + 1], shows[at]];
             let expected = window_frame::shown_over([*blue, *green, *red, *cover], BACKGROUND);
             assert_eq!(shows, expected, "({x}, {y})");
@@ -715,16 +737,17 @@ fn the_pointer_moves_at_once_and_the_window_under_it_is_told() {
     let showed = world.showed_since(before);
     assert_eq!(showed.len(), 1, "{showed:?}");
     assert!(showed[0].moved && showed[0].damage.is_empty());
-    assert_eq!(showed[0].pointer_at, Some((516, 382)));
+    // The picture's corner, with the arrow's tip 4 across and 2 down.
+    assert_eq!(showed[0].pointer_at, Some((512, 380)));
     let heard = world.heard(&program, |heard| matches!(heard, Heard::Motion(..)));
     assert_eq!(heard.last(), Some(&Heard::Motion(x + 4.0, y - 2.0)));
     // Off the window, and against the screen's edge.
     world.desktop.moved(now + 20_000_000, -4000, -4000);
     let heard = world.heard(&program, |heard| *heard == Heard::Leave);
     assert_eq!(heard.last(), Some(&Heard::Leave));
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((0, 0)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((-4, -2)));
     world.desktop.pointed(now, Some(1.0), Some(1.0));
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((1023, 767)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((1019, 765)));
 }
 
 #[test]

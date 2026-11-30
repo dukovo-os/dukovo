@@ -71,6 +71,9 @@ windowd offers these Wayland globals:
 |  *zwp_pointer_constraints_v1*, *zwp_relative_pointer_manager_v1*
 :  The pointer held to a window, and a mouse's own motion (*KEYBOARD
    AND POINTER*).
+|  *wp_cursor_shape_manager_v1*
+:  A pointer by the name of its shape, drawn by windowd (*KEYBOARD AND
+   POINTER*).
 |  *dukovo_session_manager_v1*
 :  A name for a window, by which it is shown again where it was
    (*WINDOWS' PLACES*).
@@ -189,7 +192,7 @@ the kind of that program (ADR 0844). It speaks *wl_data_device_manager*
 clipboard:
 
 - A *wl_data_device.set_selection* is taken from the program whose
-  window has the keyboard; another program's source is cancelled.
+  window has the keyboard; another program's source is canceled.
 - The data devices of the program with the keyboard are sent the
   selection when it gets the keyboard, and at each change while it has
   it.
@@ -208,7 +211,7 @@ clipboard:
 When the source is destroyed or its program ends, the clipboard is
 empty and the devices are told. Of a source's types the first 128 are
 kept. A drag (*wl_data_device.start_drag*) is not carried out: its
-source is cancelled at once. The primary selection is not served, and
+source is canceled at once. The primary selection is not served, and
 a control device is told that it is empty.
 
 # TITLE BARS
@@ -233,33 +236,47 @@ of the window worked in or not. *terminal*(1) draws its tabs so.
 
 From version 2 of the protocol a program is also told the bar's tone
 (ADR 0876): the scheme of the desktop's look, dark, light or high
-contrast (*LOOKS*), and two colours, the bar's in the middle of its
+contrast (*LOOKS*), and two colors, the bar's in the middle of its
 rows and the title's, of the window the person works in. windowd has
 seen to it that the second reads on the first. The tone comes before
 the first answer about the bar, and again whenever the person chooses
-another scheme, theme or window colour; a program draws its own words
+another scheme, theme or window color; a program draws its own words
 and edges in the bar by it, from its next configure on. A program of
 version 1 hears nothing of it and draws as for the dark scheme.
 
 # LOOKS
 
 What windowd draws itself, the frames, the menus and lists, the
-banners and the tips, it draws from a theme: a file of sizes, colours
+banners and the tips, it draws from a theme: a file of sizes, colors
 and fonts (*windowd-theme*(5), ADR 0870). The theme *dukovo* is built
 in. A person's settings name a theme, one of its three schemes, a
-window colour and an intensity (*windowd.json*(5), *LOOK*); a theme
+window color and an intensity (*windowd.json*(5), *LOOK*); a theme
 file of that name, the person's before the system's, is laid over the
 built-in one key by key.
 
 The schemes are dark, light and high contrast (ADR 0871). The window
-colour turns the colours of every ordinary frame by one rule, which
-keeps the design's highlights and shades in the new colour and the
+color turns the colors of every ordinary frame by one rule, which
+keeps the design's highlights and shades in the new color and the
 title readable on its bar (ADR 0872). The high contrast scheme takes no
-window colour. The frame of an elevated program's window never takes
-it, and has other colours of its own while the window colour is near
+window color. The frame of an elevated program's window never takes
+it, and has other colors of its own while the window color is near
 its usual ones (ADR 0875); in the list of windows and in the list
 after a snap such a window has the shield in its icon's place and the
 word ADMINISTRATOR at its row's end.
+
+A person may have the frames of glass (*look.frame*, ADR 0879). The
+frame of an ordinary window is then a tint in the window color over
+what lies beneath it on its screen, the desktop and the windows
+behind, blurred until nothing of it can be read. The window a person
+works in has a warm ring and a warm light around it, and the deeper
+of two soft shadows; a button under the pointer glows. windowd looks
+at what lies beneath a frame only when something there changed, and
+draws that frame anew: a desktop at rest draws nothing, with glass as
+without. A window that lies over two screens has beneath its frame
+what the screen most of it is on has there. The menus, the lists, the
+banners and the tips stay solid and cast a soft shadow. An elevated
+program's frame lets nothing show through, and the high contrast
+scheme has no glass.
 
 The words are set in the theme's fonts, the files under
 _/system/resources/fonts_: Noto Sans for the built-in theme, with any
@@ -295,15 +312,25 @@ order, unless the person's settings say otherwise: a screen's mode, its
 scale, its turn, whether it is used, and where the screens of a set lie
 (*windowd.json*(5), ADR 0725). When a monitor is plugged in or pulled
 out, or the settings are read again, the screens are laid out anew.
-Where no window is, the desktop is one dark colour.
+Where no window is, the desktop is one dark color.
 
 A screen's area of the desktop is its mode's size, turned, divided by
 its scale. A program is told the scale of the screen its surface is
 mostly on, as a whole number (*wl_surface.preferred_buffer_scale*) and
 exactly (*wp_fractional_scale_v1*), and the turn. One that draws at
-that scale is sharp; what is drawn smaller is magnified by windowd, as
-windowd's own frames and panels are: pixel for pixel at a whole scale,
-smoothed at any other.
+that scale is sharp; what is drawn smaller is magnified by windowd:
+pixel for pixel at a whole scale, smoothed at any other.
+
+windowd's own drawings are made for the pixels of the screen they show
+on (ADR 0878): a frame, the window menu, the list of windows, the
+picker of layouts, a notice and a tip. Every size of the theme is taken
+times the screen's scale to the nearest pixel, so a line is whole
+pixels wide wherever it lies, at 1.25 as at 2, and the words are shaped
+at the size they show at. A window that lies over two screens of
+different scale has its frame drawn for the one most of it is on, and
+shows on the other as much larger or smaller. The letters of the
+consoles, which stand in where the desktop's font is not installed,
+have one size at every scale.
 
 A window is on the screen most of it is on. When its screen goes, it
 is carried to the nearest screen that is left, as far across and down
@@ -364,10 +391,28 @@ moves the pointer a pixel for each count, to point at a pixel; moved
 fast, up to two and a half times as far; the settings make every
 motion longer or shorter. A device that says where it
 points, as a tablet does, points at that place of the first screen. A
-wheel scrolls the window under the pointer. The pointer shows windowd's
-arrow, or the surface the program under it set (*wl_pointer.set_cursor*),
-of which 64 by 64 pixels show. On a card with no pointer plane no
-pointer shows.
+wheel scrolls the window under the pointer. On a card with no pointer
+plane no pointer shows.
+
+The pointer's pictures are a set of drawings (*windowd-pointers*(5),
+ADR 0877): the set *dukovo* is built in, and a set of a person's own
+is laid over it shape by shape. The settings name the set, the
+pointer's size, from 24 to 64, and its color, white, black or yellow
+(*windowd.json*(5), *POINTER*). A picture is drawn for the very size
+it shows at, the size set times the scale of the screen the pointer is
+on, up to what that screen's pointer plane has room for: 128 pixels
+on most cards, 64 on some.
+
+Over windowd's own things the pointer is the arrow, the arrows of the
+edge it would drag, and the four arrows while a window follows it.
+Over a program's surface it is what the program asks for: a shape by
+its name (*wp_cursor_shape_device_v1.set_shape*), which windowd draws
+from the set, or a surface of the program's own
+(*wl_pointer.set_cursor*), of which 64 by 64 pixels show. A program
+that asks for nothing is shown the arrow. The shapes *wait* and
+*progress* turn, once in 1.1 seconds, with only the pointer's plane
+changed and no frame drawn; with *look.motion* reduced they stand
+still.
 
 Every motion of a mouse is also told to a program that asks
 (*zwp_relative_pointer_v1*), to the surface with the pointer: as far
@@ -543,6 +588,11 @@ _~/.config/windowd/themes/_, _/system/resources/themes/_
 	The person's themes and the system's (*windowd-theme*(5)). The
 	built-in theme's file is among the system's, to read.
 
+_~/.config/windowd/pointers/_, _/system/resources/pointers/_
+	The person's sets of pointers and the system's
+	(*windowd-pointers*(5)). The built-in set's folder is among the
+	system's, to look at.
+
 _/system/resources/fonts/_
 	The fonts of the desktop's words.
 
@@ -557,6 +607,7 @@ _/system/resources/xkb_
 
 # SEE ALSO
 
-*desktop*(1), *windowd.json*(5), *windowd-theme*(5), *bundle*(1), *elevate*(8),
+*desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
+*bundle*(1), *elevate*(8),
 *consoled*(8), *inputd*(8), *notifyd*(8), *keymap*(1),
 *radix-display*(2), *radix-input*(2)

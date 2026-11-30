@@ -18,6 +18,7 @@
 use crate::canvas::{Canvas, Line, Rect, all_round};
 use crate::draw::Stroke;
 use crate::letters::{Face, Letters, words};
+use crate::panel::{cast, with_shadow};
 use crate::theme::{self, Theme};
 
 /// What a banner is, which says its colours and its icon.
@@ -333,10 +334,13 @@ pub fn place(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>) -> Place
     };
     let words_end = body.last().map_or(title_end, |(row, _)| row + rows);
     let height = words_end.max(icon.bottom()) + below;
-    let shadow = sizes.shadow_rows.max(1);
+    // The line outside the box is a hairline, and so is the least
+    // room kept under it for a shadow.
+    let line = theme.hairline;
+    let shadow = sizes.shadow_rows.max(line);
     Placed {
         size: (sizes.width, height),
-        bounds: Rect::new(-1, -1, sizes.width + 2, height + 1 + shadow),
+        bounds: with_shadow(theme, Rect::new(0, 0, sizes.width, height).grown(line), shadow - line),
         icon,
         words: (from, room),
         from: above,
@@ -358,8 +362,9 @@ fn strokes(sizes: &theme::Banner, icon: Rect, strokes: &[Stroke]) -> Vec<Line> {
     strokes.iter().map(line).collect()
 }
 
-/// Draws the icon of a banner of `kind` in the box `icon`.
-fn draw_icon(canvas: &mut Canvas<'_>, sizes: &theme::Banner, kind: Kind, icon: Rect) {
+/// Draws the icon of a banner of `kind` in the box `icon`, the edge of
+/// a notification's `line` wide.
+fn draw_icon(canvas: &mut Canvas<'_>, sizes: &theme::Banner, kind: Kind, icon: Rect, line: i32) {
     let scale = sizes.icon_side as f32 / ICON_BOX;
     match kind {
         Kind::Notification => {
@@ -369,7 +374,7 @@ fn draw_icon(canvas: &mut Canvas<'_>, sizes: &theme::Banner, kind: Kind, icon: R
             let around = Rect::new(icon.x + scaled(x), icon.y + scaled(y), scaled(w), scaled(h));
             let radius = scaled(DONE_RADIUS);
             canvas.round(around, all_round(radius), |_| edge);
-            canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| fill);
+            canvas.round(around.grown(-line), all_round((radius - line).max(0)), |_| fill);
             canvas.stroke(&strokes(sizes, icon, &DONE_TICK), DONE_STROKE * scale, tick);
         }
         Kind::Critical => {
@@ -415,19 +420,19 @@ pub fn draw(theme: &Theme, letters: &dyn Letters, banner: &Banner<'_>, canvas: &
     let sizes = &theme.banner;
     let placed = place(theme, letters, banner);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
-    let radius = sizes.radius;
+    let (radius, line) = (sizes.radius, theme.hairline);
     let (fill, edge, width, from) = match banner.kind {
-        Kind::Notification => (sizes.fill, sizes.line, 1, sizes.from),
+        Kind::Notification => (sizes.fill, sizes.line, line, sizes.from),
         Kind::Critical => (sizes.fill, sizes.critical_ring, sizes.ring, sizes.from),
         Kind::Ask => (sizes.ask_fill, sizes.ask_ring, sizes.ring, sizes.ask_from),
     };
     canvas.clear();
-    canvas.round(around.moved(0, sizes.shadow_rows), all_round(radius), |_| sizes.shadow);
-    canvas.round(around.grown(1), all_round(radius + 1), |_| sizes.outline);
+    cast(theme, around, radius, (sizes.shadow_rows, sizes.shadow), canvas);
+    canvas.round(around.grown(line), all_round(radius + line), |_| sizes.outline);
     canvas.round(around, all_round(radius), |_| edge);
     canvas
         .round(around.grown(-width), all_round((radius - width).max(0)), |y| fill.at(y, around.h));
-    draw_icon(canvas, sizes, banner.kind, placed.icon);
+    draw_icon(canvas, sizes, banner.kind, placed.icon, line);
 
     let text = &theme.text;
     let (left, room) = placed.words;

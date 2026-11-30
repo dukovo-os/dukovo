@@ -19,14 +19,24 @@
 //! mark it ([`crate::theme::Elevated`]), with a shield in the icon's
 //! place and the word that says what it is before the title.
 //!
+//! A frame of glass (ADR 0879) is drawn another way, in a theme read
+//! for Glass: from the back, its shadow and the light and the lines
+//! around its box, a blurred picture of what lies beneath the box
+//! ([`Beneath`]), the tint, the line inside the edge, the light inside
+//! it, the sheen and the grain, and then the same content ring, icon,
+//! title and buttons. What it draws outside its box windowd keeps in
+//! pictures of their own ([`halo`]), since they change only with the
+//! frame's size.
+//!
 //! A button's fill under the pointer does not come at once: it fades
 //! in, and out again, over [`FADE_NS`]. [`Lit`] is how far each button
 //! has come, and windowd steps it with the screen's frames.
 
+use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
-use crate::letters::{Letters, middle, words};
-use crate::theme::{Glass, Theme, Tone};
+use crate::letters::{Face, Letters, middle, words};
+use crate::theme::{Glass, Pane, Theme, Tone};
 
 /// How long a button's fill takes to become the one under the pointer,
 /// and to go back, in nanoseconds.
@@ -169,14 +179,16 @@ pub(crate) fn tick(canvas: &mut Canvas<'_>, theme: &Theme, room: Rect, colour: C
 }
 
 /// Draws the icon of a window that has none of its own, its top left
-/// corner at `at`: a small window.
+/// corner at `at`: a small window, its edge a hairline wide and its
+/// title bar two.
 pub(crate) fn icon(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32)) {
     let [fill, edge, bar] = theme.icon;
-    let side = theme.icon_side;
-    let around = Rect::new(at.0, at.1 + 1, side, side - 2);
-    canvas.round(around, all_round(3), |_| edge);
-    canvas.round(around.grown(-1), all_round(2), |_| fill);
-    canvas.fill(Rect::new(around.x + 3, around.y + 3, side - 6, 2), bar);
+    let (side, line) = (theme.icon_side, theme.hairline);
+    let around = Rect::new(at.0, at.1 + line, side, side - 2 * line);
+    canvas.round(around, all_round(3 * line), |_| edge);
+    canvas.round(around.grown(-line), all_round(2 * line), |_| fill);
+    canvas
+        .fill(Rect::new(around.x + 3 * line, around.y + 3 * line, side - 6 * line, 2 * line), bar);
 }
 
 /// Draws the shield of an elevated window, in the icon's place, its
@@ -212,8 +224,9 @@ fn elevated_word(
     let marks = &theme.elevated;
     let (aside, above) = marks.word_room;
     let face = theme.text.word_face();
-    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + 1);
-    let height = letters.rows(face) + 2 * (above + 1);
+    let line = theme.hairline;
+    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + line);
+    let height = letters.rows(face) + 2 * (above + line);
     if width > room.w {
         return room;
     }
@@ -221,8 +234,8 @@ fn elevated_word(
     let which = usize::from(!active);
     let radius = marks.word_radius;
     canvas.round(around, all_round(radius), |_| marks.word_line[which]);
-    canvas.round(around.grown(-1), all_round((radius - 1).max(0)), |_| marks.word_fill);
-    let at = (around.x + aside + 1, around.y + above + 1);
+    canvas.round(around.grown(-line), all_round((radius - line).max(0)), |_| marks.word_fill);
+    let at = (around.x + aside + line, around.y + above + line);
     letters.write(canvas, at, face, ADMINISTRATOR, marks.word_colour[which]);
     let taken = width + theme.title_gap;
     Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
@@ -239,14 +252,14 @@ fn button(
     let around = layout.button(button);
     // The dark line is at the row's two ends, between the buttons and
     // below them; the row's outer bottom corners are round.
-    let radius = theme.button_radius;
+    let (radius, line) = (theme.button_radius, theme.hairline);
     let (left, radii): (i32, Radii) = match button {
-        Button::Minimize => (1, [0, 0, 0, radius]),
+        Button::Minimize => (line, [0, 0, 0, radius]),
         Button::Maximize => (0, [0; 4]),
         Button::Close => (0, [0, 0, radius, 0]),
     };
-    let inside = Rect::new(around.x + left, around.y, around.w - left - 1, around.h - 1);
-    let within = |radii: Radii| radii.map(|radius| (radius - 1).max(0));
+    let inside = Rect::new(around.x + left, around.y, around.w - left - line, around.h - line);
+    let within = |radii: Radii| radii.map(|radius| (radius - line).max(0));
 
     let glass_of = |tone: &Tone| match button {
         Button::Close => tone.close,
@@ -285,7 +298,7 @@ fn button(
 
     canvas.round(around, radii, |_| theme.button_line_of(look.elevated));
     canvas.round(inside, within(radii), |_| glass.ring);
-    canvas.round(inside.grown(-1), within(within(radii)), |y| glass.at(y - inside.y, inside.h));
+    canvas.round(inside.grown(-line), within(within(radii)), |y| glass.at(y - inside.y, inside.h));
 
     let strokes: &[Stroke] = match (button, layout.shape) {
         (Button::Minimize, _) => &MINIMIZE,
@@ -301,43 +314,231 @@ fn button(
     mark(canvas, theme, at, strokes, colour);
 }
 
-/// Draws the frame of `layout` as `look` has it, where it lies in
-/// `canvas`. What the canvas held is gone. A full-screen window has no
-/// frame: nothing is drawn. The title and the word that marks an
-/// elevated window are written in `letters`.
-pub fn frame(
+/// The box of a frame that is not of glass: its shadow, the line
+/// outside it, its inner line and its fill.
+fn plain_box(canvas: &mut Canvas<'_>, theme: &Theme, layout: &Layout, look: &Look<'_>) {
+    let tone = theme.tone(look.active, look.elevated);
+    let around = layout.frame;
+    if layout.shape == Shape::Maximized {
+        canvas.fill_rows(around, |y| tone.fill.at(y, around.h));
+        return;
+    }
+    let radius = theme.radius;
+    let shadow = around.moved(0, tone.shadow_rows);
+    canvas.round(shadow, all_round(radius), |_| tone.shadow);
+    let edge = tone.edge;
+    canvas.round(around.grown(edge), all_round(radius + edge), |_| tone.outline);
+    // The line lies `line_inset` inside the box's edge, with
+    // the fill between the two, and is `line_width` wide.
+    let fill = |y: i32| tone.fill.at(y, around.h);
+    let (inset, within) = (tone.line_inset, tone.line_inset + tone.line_width);
+    if inset > 0 {
+        canvas.round(around, all_round(radius), fill);
+    }
+    let line = around.grown(-inset);
+    canvas.round(line, all_round((radius - inset).max(0)), |_| tone.line);
+    canvas.round(around.grown(-within), all_round((radius - within).max(0)), fill);
+}
+
+/// What a frame of glass that is not maximized draws around its box:
+/// its shadow, and for the window the person works in the warm light,
+/// both in the parts `areas` of the canvas alone, and then the warm
+/// ring and the line at the box's edge.
+fn around_glass(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    pane: &Pane,
+    layout: &Layout,
+    look: &Look<'_>,
+    areas: &[Rect],
+) {
+    let tone = theme.tone(look.active, look.elevated);
+    let (around, radius) = (layout.frame, theme.radius);
+    let soft = pane.shadow[usize::from(!look.active)];
+    for area in areas {
+        canvas.shadow(around.moved(0, soft.down), radius, soft.blur, soft.colour, *area);
+        if look.active {
+            canvas.shadow(around, radius, pane.warm_halo, pane.warm_halo_colour, *area);
+        }
+    }
+    if look.active {
+        let ring = pane.warm_ring;
+        canvas.ring(around.grown(ring), radius + ring, ring, pane.warm_ring_colour);
+    }
+    let edge = tone.edge;
+    canvas.ring(around.grown(edge), radius + edge, edge, tone.outline);
+}
+
+/// The parts of `all` that are not in `inner`: above it, below it and
+/// at its two sides.
+fn outside_of(all: Rect, inner: Rect) -> [Rect; 4] {
+    let inner = inner.shared(&all);
+    if inner.is_empty() {
+        return [all, Rect::default(), Rect::default(), Rect::default()];
+    }
+    [
+        Rect::new(all.x, all.y, all.w, inner.y - all.y),
+        Rect::new(all.x, inner.bottom(), all.w, all.bottom() - inner.bottom()),
+        Rect::new(all.x, inner.y, inner.x - all.x, inner.h),
+        Rect::new(inner.right(), inner.y, all.right() - inner.right(), inner.h),
+    ]
+}
+
+/// The box of a frame of glass: what it draws around the box where
+/// the canvas reaches there, the blurred picture `beneath` of what
+/// lies under the box, the tint over it, the line inside the edge, the
+/// bright line along the top, the light inside the edge of the window
+/// the person works in, the sheen and the grain. A tint that covers
+/// all, as an elevated window's does, has no picture under it.
+fn glass_box(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    pane: &Pane,
+    layout: &Layout,
+    look: &Look<'_>,
+    beneath: Option<&Beneath>,
+) {
+    let tone = theme.tone(look.active, look.elevated);
+    let (around, line) = (layout.frame, theme.hairline);
+    let normal = layout.shape == Shape::Normal;
+    let radius = if normal { theme.radius } else { 0 };
+    if normal {
+        // Only at its round corners is anything of the surroundings
+        // inside the box's own rectangle.
+        let outside = outside_of(canvas.rect(), around.grown(-radius));
+        around_glass(canvas, theme, pane, layout, look, &outside);
+    }
+    let which = usize::from(!look.active);
+    let fill = tone.fill;
+    let colours = [Some(fill.top), fill.knee.map(|(_, colour)| colour), Some(fill.bottom)];
+    if colours.into_iter().flatten().any(|colour| colour.cover < 255) {
+        let plain;
+        let beneath = match beneath {
+            Some(beneath) => beneath,
+            None => {
+                plain = Beneath::plain(theme.ground, pane.saturate[which], pane.brighten[which]);
+                &plain
+            }
+        };
+        canvas.round_each(around, radius, |x, y| beneath.at(x, y));
+    }
+    canvas.round(around, all_round(radius), |y| fill.at(y, around.h));
+    if normal {
+        let inset = tone.line_inset;
+        canvas.ring(around.grown(-inset), (radius - inset).max(0), tone.line_width, tone.line);
+    }
+    let top = Rect::new(around.x + radius, around.y, around.w - 2 * radius, line);
+    canvas.fill(top, pane.highlight[which]);
+    if look.active && normal {
+        canvas.lit_within(around, radius, pane.glow, pane.glow_colour);
+    }
+    let sheen = Rect::new(around.x + line, around.y + line, around.w - 2 * line, pane.sheen_rows);
+    let share = if look.active { 100 } else { pane.sheen_others };
+    let round = (radius - line).max(0);
+    canvas.round(sheen, [round, round, 0, 0], |y| {
+        let colour = pane.sheen.at(y - sheen.y, sheen.h);
+        colour.covering((i32::from(colour.cover) * share / 100) as u8)
+    });
+    canvas.grain(around, pane.grain);
+}
+
+/// How much each pixel of a shadow that spreads `spread` pixels around
+/// letters covers: `covers` is how much the letters cover of each
+/// pixel of `size`, a row after another.
+fn spread_of(covers: &[u8], size: (usize, usize), spread: i32) -> Vec<u8> {
+    let span = (spread.max(1) as usize).div_ceil(2);
+    let count = (2 * span + 1) as u32;
+    let (mut from, mut to) = (covers.to_vec(), vec![0; covers.len()]);
+    for down in [false, true, false, true] {
+        let (lines, along) = if down { size } else { (size.1, size.0) };
+        for line in 0..lines {
+            let at =
+                |place: usize| if down { place * size.0 + line } else { line * size.0 + place };
+            let held = |place: isize| match usize::try_from(place) {
+                Ok(place) if place < along => u32::from(from[at(place)]),
+                _ => 0,
+            };
+            let mut sum: u32 = (-(span as isize)..=span as isize).map(held).sum();
+            for place in 0..along {
+                to[at(place)] = (sum / count) as u8;
+                sum =
+                    sum + held((place + span + 1) as isize) - held(place as isize - span as isize);
+            }
+        }
+        std::mem::swap(&mut from, &mut to);
+    }
+    // Spread that thin the shadow would hardly show: it is three laid
+    // over one another.
+    from.iter().map(|cover| cover.saturating_mul(3)).collect()
+}
+
+/// Draws the shadow that spreads `spread` pixels around a title on a
+/// frame of glass, which sets the title off from whatever shows
+/// through the frame.
+#[allow(clippy::too_many_arguments, reason = "what is written, where, and how its shadow looks")]
+fn title_shadow(
+    canvas: &mut Canvas<'_>,
+    letters: &dyn Letters,
+    at: (i32, i32),
+    room: i32,
+    face: Face,
+    title: &str,
+    colour: Colour,
+    spread: i32,
+) {
+    let around = Rect::new(at.0, at.1, room, letters.rows(face)).grown(2 * spread);
+    let seen = around.shared(&canvas.rect());
+    if seen.is_empty() || room <= 0 {
+        return;
+    }
+    let mut pixels = vec![0; Canvas::bytes_of(&around)];
+    let mut alone = Canvas::over(around, &mut pixels);
+    words(&mut alone, letters, at, room, face, title, Colour::WHITE, None);
+    let size = (around.w as usize, around.h as usize);
+    canvas.mask(around, &spread_of(&alone.covers(around), size, spread), colour);
+}
+
+/// Draws the light around `button` of a frame of glass while it is
+/// under the pointer or pressed, as far as it is lit: beside it and
+/// below it, on the frame.
+fn button_glow(
+    canvas: &mut Canvas<'_>,
+    pane: &Pane,
+    layout: &Layout,
+    look: &Look<'_>,
+    button: Button,
+) {
+    let share = if look.pressed == Some(button) { Lit::FULL } else { look.lit.of(button) };
+    if share == 0 || pane.button_glow == 0 {
+        return;
+    }
+    let glow = pane.button_glow_colours[usize::from(button == Button::Close)];
+    let cover = u32::from(glow.cover) * u32::from(share) / u32::from(Lit::FULL);
+    let (around, reach) = (layout.button(button), pane.button_glow);
+    let beside = [
+        Rect::new(around.x - reach, around.y, reach, around.h),
+        Rect::new(around.right(), around.y, reach, around.h),
+        Rect::new(around.x - reach, around.bottom(), around.w + 2 * reach, reach),
+    ];
+    for area in beside {
+        let area = area.shared(&layout.frame);
+        canvas.shadow(around, 0, reach, glow.covering(cover as u8), area);
+    }
+}
+
+/// What every frame has over its box: the ring and the line around
+/// the content, the icon or the shield, the title, and the buttons.
+fn furnish(
+    canvas: &mut Canvas<'_>,
     theme: &Theme,
     letters: &dyn Letters,
     layout: &Layout,
     look: &Look<'_>,
-    canvas: &mut Canvas<'_>,
 ) {
-    canvas.clear();
     let tone = theme.tone(look.active, look.elevated);
-    let around = layout.frame;
-    match layout.shape {
-        Shape::Full => return,
-        Shape::Normal => {
-            let radius = theme.radius;
-            let shadow = around.moved(0, tone.shadow_rows);
-            canvas.round(shadow, all_round(radius), |_| tone.shadow);
-            let edge = tone.edge;
-            canvas.round(around.grown(edge), all_round(radius + edge), |_| tone.outline);
-            // The line lies `line_inset` inside the box's edge, with
-            // the fill between the two, and is `line_width` wide.
-            let fill = |y: i32| tone.fill.at(y, around.h);
-            let (inset, within) = (tone.line_inset, tone.line_inset + tone.line_width);
-            if inset > 0 {
-                canvas.round(around, all_round(radius), fill);
-            }
-            let line = around.grown(-inset);
-            canvas.round(line, all_round((radius - inset).max(0)), |_| tone.line);
-            canvas.round(around.grown(-within), all_round((radius - within).max(0)), fill);
-        }
-        Shape::Maximized => canvas.fill_rows(around, |y| tone.fill.at(y, around.h)),
-    }
-    canvas.fill(layout.content.grown(2), theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(1), theme.content_line);
+    let line = theme.hairline;
+    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
+    canvas.fill(layout.content.grown(line), theme.content_line);
 
     let icon_at = (layout.icon.x, layout.icon.y);
     if look.elevated {
@@ -353,15 +554,88 @@ pub fn frame(
         };
         let face = theme.text.title_face();
         let at = (room.x, middle(letters, face, room.y, room.h));
-        let under = (tone.title_shadow.cover > 0).then_some(tone.title_shadow);
+        let shadow = tone.title_shadow;
+        // On glass the title's shadow is all around its letters; on
+        // any other frame it is the title again, a line lower.
+        let spread = theme.pane.map_or(0, |pane| pane.title_halo);
+        let under = (shadow.cover > 0 && spread == 0).then_some((line, shadow));
+        if shadow.cover > 0 && spread > 0 {
+            title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
+        }
         words(canvas, letters, at, room.w, face, look.title, tone.title, under);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
     }
+    if let Some(pane) = &theme.pane {
+        for each in Button::ALL {
+            button_glow(canvas, pane, layout, look, each);
+        }
+    }
+}
+
+/// Draws the frame of `layout` as `look` has it, where it lies in
+/// `canvas`. What the canvas held is gone. A full-screen window has no
+/// frame: nothing is drawn. The title and the word that marks an
+/// elevated window are written in `letters`. A frame of glass is drawn
+/// as over the desktop where no window is ([`frame_over`]).
+pub fn frame(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    canvas: &mut Canvas<'_>,
+) {
+    whole(theme, letters, layout, look, None, canvas);
+}
+
+/// As [`frame`], for a frame of glass that lies over `beneath`, the
+/// blurred picture of what is under its box (ADR 0879). Another frame
+/// is drawn as it always is.
+pub fn frame_over(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    beneath: &Beneath,
+    canvas: &mut Canvas<'_>,
+) {
+    whole(theme, letters, layout, look, Some(beneath), canvas);
+}
+
+fn whole(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    beneath: Option<&Beneath>,
+    canvas: &mut Canvas<'_>,
+) {
+    canvas.clear();
+    if layout.shape == Shape::Full {
+        return;
+    }
+    match &theme.pane {
+        Some(pane) => glass_box(canvas, theme, pane, layout, look, beneath),
+        None => plain_box(canvas, theme, layout, look),
+    }
+    furnish(canvas, theme, letters, layout, look);
     canvas.open(layout.content);
     if let Some(region) = layout.region {
         canvas.open(region);
+    }
+}
+
+/// Draws what a frame of glass has around its box, where it lies in
+/// `canvas`: its shadow, and around the window the person works in the
+/// warm light, and the lines at the box's edge. They change with the
+/// frame's size and with whether its window is the one the person
+/// works in, and with nothing else. What the canvas held is gone, and
+/// stays gone for any other frame.
+pub fn halo(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
+    canvas.clear();
+    if let (Some(pane), Shape::Normal) = (&theme.pane, layout.shape) {
+        around_glass(canvas, theme, pane, layout, look, &[canvas.rect()]);
     }
 }
 
@@ -372,21 +646,51 @@ pub fn frame(
 /// it, so what a program leaves see-through between its tabs shows the
 /// bar, in the window's colour, and never what is behind the window
 /// (ADR 0862). What the canvas held is gone, and a layout with no
-/// region leaves it empty.
+/// region leaves it empty. A frame of glass is drawn as over the
+/// desktop where no window is ([`under_region_over`]).
 pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
+    under(theme, layout, look, None, canvas);
+}
+
+/// As [`under_region`], for a frame of glass that lies over `beneath`:
+/// the bar there is the glass, with what lies beneath it blurred.
+pub fn under_region_over(
+    theme: &Theme,
+    layout: &Layout,
+    look: &Look<'_>,
+    beneath: &Beneath,
+    canvas: &mut Canvas<'_>,
+) {
+    under(theme, layout, look, Some(beneath), canvas);
+}
+
+fn under(
+    theme: &Theme,
+    layout: &Layout,
+    look: &Look<'_>,
+    beneath: Option<&Beneath>,
+    canvas: &mut Canvas<'_>,
+) {
     canvas.clear();
     let Some(region) = layout.region else { return };
     let tone = theme.tone(look.active, look.elevated);
-    let height = layout.frame.h;
-    canvas.fill_rows(region, |y| tone.fill.at(y, height));
-    let ring = layout.content.grown(2).shared(&region);
+    match &theme.pane {
+        Some(pane) => glass_box(canvas, theme, pane, layout, look, beneath),
+        None => {
+            let height = layout.frame.h;
+            canvas.fill_rows(region, |y| tone.fill.at(y, height));
+        }
+    }
+    let line = theme.hairline;
+    let ring = layout.content.grown(2 * line).shared(&region);
     canvas.fill(ring, theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(1).shared(&region), theme.content_line);
+    canvas.fill(layout.content.grown(line).shared(&region), theme.content_line);
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::Zoom;
     use crate::canvas::PIXEL;
     use crate::letters::Fixed;
 
@@ -417,6 +721,73 @@ pub(crate) mod tests {
 
     fn normal() -> Layout {
         Layout::of(&Theme::basic(), (320, 240), Shape::Normal, Bar::Full, None)
+    }
+
+    /// How many pixels in a row are of one colour, from the outside
+    /// of a frame's left edge to its content half way down, in a frame
+    /// drawn for a screen at `scale`.
+    fn lines_at(scale: f64) -> Vec<i32> {
+        let zoom = Zoom::of(scale).unwrap();
+        let theme = Theme::basic().zoomed(zoom);
+        let layout = Layout::of(&theme, zoom.size((320, 240)), Shape::Normal, Bar::Full, None);
+        let bounds = layout.bounds();
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&bounds)];
+        let canvas = &mut Canvas::over(bounds, &mut pixels);
+        frame(&theme, &Fixed::new(), &layout, &PLAIN, canvas);
+        let row: Vec<[u8; 4]> = (bounds.x..layout.content.x)
+            .map(|x| at(&pixels, bounds, x, layout.frame.h / 2))
+            .collect();
+        row.chunk_by(|one, next| one == next).map(|run| run.len() as i32).collect()
+    }
+
+    #[test]
+    fn a_frame_for_a_larger_screen_has_whole_lines_as_many_pixels_wide() {
+        // The line outside, the inner line, the fill, the ring and the
+        // line at the content: as the theme has them where a point is
+        // a pixel.
+        assert_eq!(lines_at(1.0), [1, 1, 2, 1, 1]);
+        // At twice the size each is twice as wide, and never between
+        // two widths.
+        assert_eq!(lines_at(2.0), [2, 2, 4, 2, 2]);
+        // A quarter more leaves a line of one a pixel wide, and the
+        // edge takes the pixel: no line is smeared over two.
+        assert_eq!(lines_at(1.25), [1, 1, 3, 1, 1]);
+        assert_eq!(lines_at(1.5), [2, 2, 2, 2, 2]);
+        assert_eq!(lines_at(4.0), [4, 4, 8, 4, 4]);
+    }
+
+    #[test]
+    fn a_frame_for_a_larger_screen_is_laid_out_in_that_screen_s_pixels() {
+        let basic = Theme::basic();
+        assert_eq!(basic.zoomed(Zoom::ONE), basic);
+        let (zoom, half_more) = (Zoom::of(2.0).unwrap(), Zoom::of(1.5).unwrap());
+        let twice = basic.zoomed(zoom);
+        assert_eq!((twice.bar, twice.border, twice.radius), (2 * basic.bar, 10, 2 * basic.radius));
+        assert_eq!((twice.hairline, basic.hairline, basic.zoomed(half_more).hairline), (2, 1, 2));
+        assert_eq!(twice.text.title, 2 * basic.text.title);
+        assert_eq!(twice.button_widths, basic.button_widths.map(|width| 2 * width));
+        assert_eq!(twice.panel.row, 2 * basic.panel.row);
+        assert_eq!(twice.banner.width, 2 * basic.banner.width);
+        assert_eq!(twice.tip.below, 2 * basic.tip.below);
+        // The colours are the theme's own.
+        assert_eq!((twice.active.fill.top, twice.ground), (basic.active.fill.top, basic.ground));
+        // Every part of the layout is where the theme's own has it,
+        // twice as far out and twice as large.
+        let one = normal();
+        let two = Layout::of(&twice, (640, 480), Shape::Normal, Bar::Full, None);
+        assert_eq!(two.frame, zoom.rect(one.frame));
+        assert_eq!(two.content, zoom.rect(one.content));
+        assert_eq!(two.buttons, one.buttons.map(|button| zoom.rect(button)));
+        assert_eq!(
+            two.strips(),
+            one.strips().into_iter().map(|strip| zoom.rect(strip)).collect::<Vec<_>>()
+        );
+        assert_eq!(two.bar_rows(), 2 * one.bar_rows());
+        // A region a program asked for is kept clear of the line at
+        // the bar's top, which is two pixels there.
+        let asked = Some(Rect::new(80, 0, 400, twice.bar));
+        let shared = Layout::of(&twice, (640, 552), Shape::Normal, Bar::Shared, asked);
+        assert_eq!(shared.region.unwrap().y, 2);
     }
 
     #[test]
@@ -830,5 +1201,234 @@ pub(crate) mod tests {
         let white = rgb(0xff_ffff);
         let first = in_title.clone().find(|&(x, y)| at(x, y) == white).unwrap();
         assert!(first.0 < title.x + 8);
+    }
+    /// The built-in theme for frames of glass, dark.
+    fn glass() -> Theme {
+        let source = crate::theme::Source::built_in();
+        source.theme(crate::theme::Chosen { glass: true, ..source.first() })
+    }
+
+    fn of_glass(shape: Shape) -> Layout {
+        Layout::of(&glass(), (320, 240), shape, Bar::Full, None)
+    }
+
+    /// What a frame of glass of `layout` and `look` is over `beneath`
+    /// on a canvas of `rect`.
+    fn glazed(layout: &Layout, look: &Look<'_>, beneath: &Beneath, rect: Rect) -> Vec<u8> {
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&rect)];
+        let canvas = &mut Canvas::over(rect, &mut pixels);
+        frame_over(&glass(), &Fixed::new(), layout, look, beneath, canvas);
+        pixels
+    }
+
+    #[test]
+    fn a_frame_of_glass_shows_what_lies_beneath_it_through_its_tint() {
+        let layout = of_glass(Shape::Normal);
+        let bounds = layout.bounds();
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
+        let over_dark = glazed(&layout, &PLAIN, &dark, bounds);
+        let over_bright = glazed(&layout, &PLAIN, &bright, bounds);
+        // In the border, half way down: every pixel covers all, and is
+        // brighter over the bright than over the dark, and is neither
+        // of them.
+        let (x, y) = (3, layout.frame.h / 2);
+        let (low, high) = (at(&over_dark, bounds, x, y), at(&over_bright, bounds, x, y));
+        assert_eq!((low[3], high[3]), (255, 255));
+        assert!(high[0] > low[0] + 60 && high[1] > low[1] + 60, "{low:?} {high:?}");
+        assert!(high[0] < 0xf0 && low[2] > 0x10, "{low:?} {high:?}");
+        // The content is open, as in any frame.
+        let inside = (layout.content.x + 5, layout.content.y + 5);
+        assert_eq!(at(&over_bright, bounds, inside.0, inside.1), [0; 4]);
+        // A frame drawn with nothing known of what is beneath is over
+        // the desktop's own colour.
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&bounds)];
+        frame(&glass(), &Fixed::new(), &layout, &PLAIN, &mut Canvas::over(bounds, &mut pixels));
+        let pane = glass().pane.unwrap();
+        let ground = Beneath::plain(glass().ground, pane.saturate[0], pane.brighten[0]);
+        assert_eq!(pixels, glazed(&layout, &PLAIN, &ground, bounds));
+    }
+
+    #[test]
+    fn the_shadow_of_a_frame_of_glass_fades_out_around_it() {
+        let layout = of_glass(Shape::Normal);
+        let bounds = layout.bounds();
+        let beneath = Beneath::plain(Colour::rgb(0x20_3040), 100, 100);
+        let pixels = glazed(&layout, &Look { active: false, ..PLAIN }, &beneath, bounds);
+        // Below the box, in the middle: black, less and less of it, to
+        // nothing at the last row.
+        let x = layout.frame.w / 2;
+        let below: Vec<[u8; 4]> =
+            (layout.frame.h + 1..bounds.bottom()).map(|y| at(&pixels, bounds, x, y)).collect();
+        assert!(below[0][3] > 60, "{:?}", below[0]);
+        assert!(below.is_sorted_by(|one, next| one[3] >= next[3]), "{below:?}");
+        assert_eq!(below.last().unwrap()[3], 0);
+        assert!(below.iter().all(|pixel| pixel[..3] == [0; 3]));
+        // It lies lower than the box: there is more of it below than
+        // above.
+        let above = at(&pixels, bounds, x, -3);
+        assert!(above[3] < at(&pixels, bounds, x, layout.frame.h + 2)[3]);
+        // The window the person works in has a warm light around it.
+        let active = glazed(&layout, &PLAIN, &beneath, bounds);
+        let [red, _, blue, cover] = at(&active, bounds, x, -3);
+        assert!(cover > 0 && red > blue, "{:?}", at(&active, bounds, x, -3));
+    }
+
+    #[test]
+    fn the_strips_and_the_halo_of_a_frame_of_glass_are_the_frame_drawn_whole() {
+        let theme = glass();
+        let beneath = Beneath::plain(Colour::rgb(0x40_6080), 100, 100);
+        for look in [PLAIN, Look { active: false, ..PLAIN }] {
+            let layout = of_glass(Shape::Normal);
+            let bounds = layout.bounds();
+            let whole = glazed(&layout, &look, &beneath, bounds);
+            // The strips are the box and nothing around it.
+            for strip in layout.strips() {
+                assert_eq!(strip.shared(&layout.frame), strip);
+                let pixels = glazed(&layout, &look, &beneath, strip);
+                for y in strip.y..strip.bottom() {
+                    for x in strip.x..strip.right() {
+                        assert_eq!(
+                            at(&pixels, strip, x, y),
+                            at(&whole, bounds, x, y),
+                            "({x}, {y})"
+                        );
+                    }
+                }
+            }
+            // What is around the box is the halo's.
+            let around = layout.halo();
+            assert_eq!(around.len(), 4);
+            for part in &around {
+                assert!(part.shared(&layout.frame).is_empty());
+                let mut pixels = vec![0xaa; Canvas::bytes_of(part)];
+                halo(&theme, &layout, &look, &mut Canvas::over(*part, &mut pixels));
+                for y in part.y..part.bottom() {
+                    for x in part.x..part.right() {
+                        assert_eq!(
+                            at(&pixels, *part, x, y),
+                            at(&whole, bounds, x, y),
+                            "({x}, {y})"
+                        );
+                    }
+                }
+            }
+            for y in bounds.y..bounds.bottom() {
+                for x in bounds.x..bounds.right() {
+                    let held =
+                        layout.strips().iter().chain(&around).any(|part| part.contains(x, y));
+                    assert!(held || at(&whole, bounds, x, y) == [0; 4], "({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_frame_of_glass_that_is_not_maximized_has_a_halo() {
+        assert_eq!(normal().halo(), []);
+        assert_eq!(of_glass(Shape::Maximized).halo(), []);
+        assert_eq!(of_glass(Shape::Maximized).bounds(), of_glass(Shape::Maximized).frame);
+        let layout = normal();
+        let part = Rect::new(-20, -20, 360, 20);
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&part)];
+        halo(&Theme::basic(), &layout, &PLAIN, &mut Canvas::over(part, &mut pixels));
+        assert!(pixels.iter().all(|byte| *byte == 0));
+        // A maximized frame of glass is glass to its square corners.
+        let layout = of_glass(Shape::Maximized);
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
+        let over_dark = glazed(&layout, &PLAIN, &dark, layout.frame);
+        let over_bright = glazed(&layout, &PLAIN, &bright, layout.frame);
+        let corner = (at(&over_dark, layout.frame, 0, 0), at(&over_bright, layout.frame, 0, 0));
+        assert_eq!((corner.0[3], corner.1[3]), (255, 255));
+        assert_ne!(corner.0, corner.1);
+    }
+
+    #[test]
+    fn an_elevated_frame_of_glass_shows_nothing_through() {
+        let layout = of_glass(Shape::Normal);
+        let (dark, bright) = (
+            Beneath::plain(Colour::rgb(0x10_1010), 100, 100),
+            Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100),
+        );
+        for strip in layout.strips() {
+            assert_eq!(
+                glazed(&layout, &ELEVATED, &dark, strip),
+                glazed(&layout, &ELEVATED, &bright, strip)
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_on_glass_has_its_shadow_all_around_its_letters() {
+        let layout = of_glass(Shape::Normal);
+        let beneath = Beneath::plain(Colour::rgb(0xf0_f0f0), 100, 100);
+        let bar = Rect::new(0, 0, layout.frame.w, layout.content.y);
+        let with = glazed(&layout, &PLAIN, &beneath, bar);
+        let without = glazed(&layout, &Look { title: "", ..PLAIN }, &beneath, bar);
+        // Left of the first letter and above it the bar is darker than
+        // a bar with no title, and no letter is there.
+        let title = layout.title;
+        let letters = &Fixed::new();
+        let top = middle(letters, glass().text.title_face(), title.y, title.h);
+        let darker = |x: i32, y: i32| {
+            let (one, other) = (at(&with, bar, x, y), at(&without, bar, x, y));
+            one[0] < other[0] && one[1] < other[1] && one[2] < other[2]
+        };
+        assert!(darker(title.x - 2, top + 4), "left of the title");
+        assert!(darker(title.x + 4, top - 2), "above the title");
+        // Far from the title nothing differs.
+        let far = (layout.button(Button::Minimize).x - 4, top + 4);
+        assert_eq!(at(&with, bar, far.0, far.1), at(&without, bar, far.0, far.1));
+    }
+
+    #[test]
+    fn a_button_on_glass_under_the_pointer_glows_onto_the_frame_beside_it() {
+        let layout = of_glass(Shape::Normal);
+        let beneath = Beneath::plain(Colour::rgb(0x20_3040), 100, 100);
+        let bar = Rect::new(0, 0, layout.frame.w, layout.content.y);
+        let cold = glazed(&layout, &PLAIN, &beneath, bar);
+        let lit = Look { lit: Lit::on(Some(Button::Minimize)), ..PLAIN };
+        let warm = glazed(&layout, &lit, &beneath, bar);
+        let button = layout.button(Button::Minimize);
+        let beside = (button.x - 2, button.y + button.h / 2);
+        let (one, other) = (at(&cold, bar, beside.0, beside.1), at(&warm, bar, beside.0, beside.1));
+        assert!(other[2] > one[2] + 8, "{one:?} {other:?}");
+        // Half lit, it glows less; and far from it nothing differs.
+        let half = Lit::NONE.towards(Lit::on(Some(Button::Minimize)), FADE_NS / 2);
+        let half = Look { lit: half, ..PLAIN };
+        let half = at(&glazed(&layout, &half, &beneath, bar), bar, beside.0, beside.1);
+        assert!(one[2] < half[2] && half[2] < other[2], "{one:?} {half:?} {other:?}");
+        let far = (layout.title.x, 2);
+        assert_eq!(at(&cold, bar, far.0, far.1), at(&warm, bar, far.0, far.1));
+        // No light is above the frame's top or in the content.
+        let bounds = layout.bounds();
+        let (cold, warm) =
+            (glazed(&layout, &PLAIN, &beneath, bounds), glazed(&layout, &lit, &beneath, bounds));
+        for x in bounds.x..bounds.right() {
+            assert_eq!(at(&cold, bounds, x, -1), at(&warm, bounds, x, -1), "{x}");
+        }
+        let inside = (button.x, layout.content.y + 1);
+        assert_eq!(at(&warm, bounds, inside.0, inside.1), [0; 4]);
+    }
+
+    #[test]
+    fn under_a_shared_bars_region_on_glass_lies_the_glass() {
+        let theme = glass();
+        let region = Rect::new(60, 4, 120, 26);
+        let layout = Layout::of(&theme, (320, 240), Shape::Normal, Bar::Shared, Some(region));
+        let region = layout.region.unwrap();
+        let beneath = Beneath::plain(Colour::rgb(0xf0_e0d0), 100, 100);
+        let mut pixels = vec![0xaa; Canvas::bytes_of(&region)];
+        let canvas = &mut Canvas::over(region, &mut pixels);
+        under_region_over(&theme, &layout, &PLAIN, &beneath, canvas);
+        // It is the bar as a frame with no region has it there.
+        let whole = Layout::of(&theme, (320, 240), Shape::Normal, Bar::Shared, None);
+        let bar = glazed(&whole, &Look { title: "", ..PLAIN }, &beneath, region);
+        assert_eq!(pixels, bar);
     }
 }

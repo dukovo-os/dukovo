@@ -73,8 +73,8 @@ fn head(theme: &Theme, letters: &dyn Letters) -> i32 {
 pub fn place(theme: &Theme, letters: &dyn Letters) -> Placed {
     let panel = &theme.panel;
     let (width, height) = panel.picture;
-    // The line around the picker is 1.
-    let edge = 1 + panel.padding;
+    // The line around the picker is a hairline.
+    let edge = theme.hairline + panel.padding;
     let top = edge + head(theme, letters);
     // A picture's left half and its upper half, with the room between
     // two divisions left out.
@@ -117,7 +117,8 @@ pub fn draw(
     let placed = place(theme, letters);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
     boxed(theme, around, canvas);
-    let edge = 1 + panel.padding;
+    let hairline = theme.hairline;
+    let edge = hairline + panel.padding;
     let room = around.w - 2 * edge;
     words(canvas, letters, (edge, edge), room, theme.text.tip_face(), name, panel.words, None);
     for (index, target) in placed.targets.iter().enumerate() {
@@ -127,7 +128,8 @@ pub fn draw(
             (panel.target_line, panel.target)
         };
         canvas.round(target.rect, all_round(panel.row_radius), |_| line);
-        canvas.round(target.rect.grown(-1), all_round(panel.row_radius - 1), |_| fill);
+        let inside = all_round(panel.row_radius - hairline);
+        canvas.round(target.rect.grown(-hairline), inside, |_| fill);
     }
 }
 

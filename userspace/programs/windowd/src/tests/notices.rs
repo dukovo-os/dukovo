@@ -31,7 +31,7 @@ const TOP_RIGHT: (i32, i32) = (1024 - 14 - 372, 14);
 const GAP: i32 = 10;
 
 /// A notification of the person's `backup`, titled `title`.
-fn notice(title: &str) -> Notice {
+pub(super) fn notice(title: &str) -> Notice {
     Notice {
         from: "backup".into(),
         title: title.into(),
@@ -42,7 +42,7 @@ fn notice(title: &str) -> Notice {
 }
 
 /// Tells the desktop that `notice` came, and waits for what it shows.
-fn notify(world: &mut World, notice: Notice) {
+pub(super) fn notify(world: &mut World, notice: Notice) {
     let now = world.now();
     world.desktop.notified(now, notice);
     world.settle();
@@ -55,7 +55,7 @@ fn pass(world: &mut World, ns: u64) {
 }
 
 /// The banner of the notification `notice`.
-fn banner_of<'a>(notice: &'a Notice, body: &'a [Run<'a>; 1]) -> Banner<'a> {
+pub(super) fn banner_of<'a>(notice: &'a Notice, body: &'a [Run<'a>; 1]) -> Banner<'a> {
     let kind = if notice.critical { Kind::Critical } else { Kind::Notification };
     Banner { kind, from: &notice.from, title: &notice.title, body }
 }

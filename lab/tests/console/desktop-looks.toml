@@ -7,7 +7,7 @@
 # one look after another, as a person does: it writes the look into
 # their own windowd.json and sends the desktop SIGUSR1. It goes
 # through the light scheme, the high contrast one, the dark one in a
-# named window colour, the light one in a colour of no name, a theme
+# named window color, the light one in a color of no name, a theme
 # whose file it writes among the person's themes, and the look the
 # desktop starts in (ADRs 0870 to 0872). After each change a window
 # that asks for a part of its title bar is told the bar's tone in the
@@ -18,7 +18,7 @@
 # with the image's fonts there is none (ADR 0873). What needs someone
 # to look at the picture and to rest the pointer on a button is the
 # boot test's: desktop-looks.
-about = "desktop, started at the console, takes one look after another from the person's own windowd.json at SIGUSR1: the light and the high contrast schemes, a named window colour, a colour of the person's own, a theme of the person's own and the look it starts in; a window that shares its title bar is told each look's tone, and the desktop's words are set in the image's fonts (ADRs 0870 to 0873, 0876)"
+about = "desktop, started at the console, takes one look after another from the person's own windowd.json at SIGUSR1: the light and the high contrast schemes, a named window color, a color of the person's own, a theme of the person's own and the look it starts in; a window that shares its title bar is told each look's tone, and the desktop's words are set in the image's fonts (ADRs 0870 to 0873, 0876)"
 time = "5m"
 
 [[step]]

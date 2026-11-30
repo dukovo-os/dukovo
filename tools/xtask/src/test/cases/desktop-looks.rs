@@ -18,9 +18,13 @@
 //!   tip is the light scheme's;
 //! - looks on while the program has the desktop take the high contrast
 //!   scheme, the dark one in a named window colour at the most
-//!   intensity, the light one in a colour of the person's own, a theme
-//!   whose file the program wrote, and last the look the desktop
-//!   starts in (ADRs 0870 to 0872).
+//!   intensity, the light one in a colour of the person's own and a
+//!   theme whose file the program wrote (ADRs 0870 to 0872);
+//! - looks on while it takes frames of glass (ADR 0879), rests the
+//!   pointer on the close button, which then glows onto its frame over
+//!   a tip with a soft shadow all around it, and takes it off again
+//!   for glass in the light scheme in another window colour;
+//! - and last looks on while the desktop takes the look it starts in.
 //!
 //! The program changes the look as a person does: it writes
 //! windowd.json and sends the desktop SIGUSR1 (ADR 0722). After each
@@ -40,7 +44,7 @@ const TITLE: &str = "window-test";
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-looks",
-    about: "the desktop's looks on a virtio graphics card (windowd(1), LOOKS), the screen compared at every step, pixel for pixel, with the frame and the tips drawn on the host with the same theme: the pointer rests on the close button and on the minimize button, each named by a tip under it that a key takes away (ADR 0874); the program writes one look after another into windowd.json and sends the desktop SIGUSR1: the light scheme, the high contrast one, the dark one in a named window colour, the light one in a colour of the person's own, a theme whose file it wrote, and the look the desktop starts in (ADRs 0870 to 0872); after each change a window that asks for a part of its title bar is told the bar's new tone (ADR 0876); a click on the close button ends the program, and the desktop with it",
+    about: "the desktop's looks on a virtio graphics card (windowd(1), LOOKS), the screen compared at every step, pixel for pixel, with the frame and the tips drawn on the host with the same theme: the pointer rests on the close button and on the minimize button, each named by a tip under it that a key takes away (ADR 0874); the program writes one look after another into windowd.json and sends the desktop SIGUSR1: the light scheme, the high contrast one, the dark one in a named window colour, the light one in a colour of the person's own, a theme whose file it wrote, frames of glass in the dark scheme and in the light one, with the close button glowing under the pointer over a tip whose shadow is soft (ADR 0879), and the look the desktop starts in (ADRs 0870 to 0872); after each change a window that asks for a part of its title bar is told the bar's new tone (ADR 0876); a click on the close button ends the program, and the desktop with it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep console-sign-in=off -- --services --posix /system/tests/posix/window-test in-desktop looks",
@@ -90,6 +94,17 @@ fn desktop_looks(vm: &mut Vm, case: &Case) -> Result<(), String> {
     point(vm, REST)?;
 
     watch.steps(vm, &["high-contrast", "duke", "own", "plum"])?;
+
+    watch.step(vm, "glass")?;
+    screens::Watch::go_on(vm)?;
+    point(vm, place(&watch, Button::Close)?)?;
+
+    watch.step(vm, "glass-named")?;
+    screens::Watch::go_on(vm)?;
+    point(vm, REST)?;
+
+    watch.step(vm, "glass-light")?;
+    screens::Watch::go_on(vm)?;
 
     watch.step(vm, "designed")?;
     screens::Watch::go_on(vm)?;

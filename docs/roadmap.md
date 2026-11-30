@@ -767,7 +767,7 @@ Every shipped command, service, file format, system call and library interface g
 | 2 | System calls, generated from `.ridl` files | `cap_call(2)`, `ring_setup(2)`, `map(2)` |
 | 3 | Library interfaces | `libradix(3)`, `radix_ring(3)` |
 | 4 | Devices and drivers | `nvme(4)`, `xhci(4)`, `e1000(4)`, `virtio-gpu(4)` |
-| 5 | File formats | `manifest.json(5)`, `spark.service(5)`, `install.json(5)`, `windowd.json(5)`, `windowd-theme(5)`, `network.json(5)`, `grants(5)`, `sshd_config(5)`, `service.toml(5)`, `admind.toml(5)`, `cloud-config(5)` |
+| 5 | File formats | `manifest.json(5)`, `spark.service(5)`, `install.json(5)`, `windowd.json(5)`, `windowd-theme(5)`, `windowd-pointers(5)`, `network.json(5)`, `grants(5)`, `sshd_config(5)`, `service.toml(5)`, `admind.toml(5)`, `cloud-config(5)` |
 | 7 | Overviews and concepts | `radix-capabilities(7)`, `dukovo-hier(7)`, `radix-fs-rights(7)`, `bundles(7)`, `dukovo-boot(7)`, `dukovo-update(7)`, `dukovo-privacy(7)` |
 | 8 | Administration | `rdisk(8)`, `firewall(8)`, `dukovo-install(8)`, `mkfs-btrfs(8)`, `sysupdate(8)`, `spark(8)`, `netd(8)`, `logd(8)`, `user(8)`, `rgrub-setup(8)`, `elevate(8)`, `update(8)`, `updated(8)`, `backup(8)`, `sshd(8)`, `service(8)`, `admind(8)`, `certd(8)`, `metricsd(8)`, `dukovo-check(8)`, `btrfs(8)`, `diskhealth(8)`, `watchdog(8)` |
 

@@ -31,6 +31,10 @@ use wayland_client::protocol::{
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as PointerShape;
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
 };
@@ -254,6 +258,7 @@ struct Told {
     tearing: Option<wp_tearing_control_manager_v1::WpTearingControlManagerV1>,
     constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     mice: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
+    shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     /// The whole zoom each surface was last told to draw at
     /// (`wl_surface.preferred_buffer_scale`).
     zooms: Vec<(wl_surface::WlSurface, i32)>,
@@ -793,6 +798,26 @@ impl Client {
         self.queue.flush().map_err(|err| format!("the window server: {err}"))
     }
 
+    /// Asks the window server to show its own pointer of `shape` while
+    /// the pointer is on the program's window (`wp_cursor_shape_v1`).
+    ///
+    /// # Errors
+    ///
+    /// When the pointer has not come to the window, or the window
+    /// server does not offer `wp_cursor_shape_manager_v1`.
+    pub fn point_as(&mut self, shape: wp_cursor_shape_device_v1::Shape) -> Outcome {
+        let handle = self.queue.handle();
+        let (Some(shapes), Some(pointer), Some(entered)) =
+            (&self.told.shapes, &self.told.pointer, self.told.entered)
+        else {
+            return Err("no pointer on the window, or no wp_cursor_shape_manager_v1".into());
+        };
+        let device = shapes.get_pointer(pointer, &handle, ());
+        device.set_shape(entered, shape);
+        device.destroy();
+        self.queue.flush().map_err(|err| format!("the window server: {err}"))
+    }
+
     /// Asks for a second object to say the same with, which a window
     /// may not have: the window server refuses it, and the program is
     /// disconnected.
@@ -821,8 +846,13 @@ impl Client {
     }
 
     /// Shows the window with `pixels`, `width` by `height` of them, a
-    /// pixel a point.
-    fn show_pixels(&mut self, size: (u32, u32), pixels: &[u8]) -> Outcome {
+    /// pixel a point: each is blue, green, red and, after
+    /// [`Client::cover`], how much it covers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::show`].
+    pub fn show_pixels(&mut self, size: (u32, u32), pixels: &[u8]) -> Outcome {
         self.show_pixels_as(size, pixels, None)
     }
 
@@ -1579,6 +1609,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "zwp_relative_pointer_manager_v1" => {
                     told.mice = Some(registry.bind(name, 1, handle, ()));
                 }
+                "wp_cursor_shape_manager_v1" => {
+                    told.shapes = Some(registry.bind(name, 1, handle, ()));
+                }
                 "wp_tearing_control_manager_v1" => {
                     told.tearing = Some(registry.bind(name, 1, handle, ()));
                 }
@@ -1965,6 +1998,8 @@ delegate_noop!(Told: wp_tearing_control_manager_v1::WpTearingControlManagerV1);
 delegate_noop!(Told: wp_tearing_control_v1::WpTearingControlV1);
 delegate_noop!(Told: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
 delegate_noop!(Told: zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
+delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(Told: xdg_positioner::XdgPositioner);
 delegate_noop!(Told: zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(Told: zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1);

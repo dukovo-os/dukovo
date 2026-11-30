@@ -1134,6 +1134,43 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_is_the_beam_over_text_a_drag_would_select_and_the_arrow_elsewhere() {
+        use crate::desktop::Pointing;
+
+        let (mut window, mut programs) = window(2, None);
+        let lines = lines_of(100);
+        written(&mut window, &mut programs, 0, lines.as_bytes());
+        let (text, tabs) = ((100.0, 200.0), (100.0, 10.0));
+        let bar = (f64::from(window.size.0 - 4), 200.0);
+        window.entered(text, NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Beam);
+        // Over the tabs and the scroll bar, the arrow.
+        window.moved(tabs, NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Arrow);
+        window.moved(bar, NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Arrow);
+        // While text is selected the beam stays, wherever the pointer
+        // is dragged to; a tab that is held is carried with the arrow.
+        window.moved(text, NONE);
+        window.button(LEFT, true, (1, 0), NONE);
+        window.moved(tabs, NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Beam);
+        window.button(LEFT, false, (2, 0), NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Arrow);
+        window.button(LEFT, true, (3, 0), NONE);
+        window.moved(text, NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Arrow);
+        window.button(LEFT, false, (4, 0), NONE);
+        assert_eq!(window.pointing(NONE), Pointing::Beam);
+        // A program that asked for the mouse gets the arrow over its
+        // text, and Shift, which gives the mouse back to the terminal,
+        // the beam.
+        written(&mut window, &mut programs, 0, b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(window.pointing(NONE), Pointing::Arrow);
+        assert_eq!(window.pointing(SHIFT), Pointing::Beam);
+    }
+
+    #[test]
     fn a_paste_goes_to_the_tab_it_was_asked_for() {
         let (mut window, mut programs) = window(2, None);
         written(&mut window, &mut programs, 1, b"\x1b[?2004h");

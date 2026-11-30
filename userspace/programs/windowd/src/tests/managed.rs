@@ -29,7 +29,7 @@ const SIZE: (u32, u32) = (320, 200);
 const FILLS: (u32, u32) = (1024, 732);
 
 /// How wide the window menu and the list of windows are.
-const MENU_WIDTH: i32 = 330;
+pub(super) const MENU_WIDTH: i32 = 330;
 const LIST_WIDTH: i32 = 480;
 
 /// The frame of a window whose own pixels are `size`.
@@ -38,13 +38,13 @@ fn frame_of((width, height): (u32, u32), shape: Shape) -> Layout {
 }
 
 /// The middle of `button` in the frame of `layout`.
-fn on(layout: &Layout, button: Button) -> (i32, i32) {
+pub(super) fn on(layout: &Layout, button: Button) -> (i32, i32) {
     let rect = layout.button(button);
     (rect.x + rect.w / 2, rect.y + rect.h / 2)
 }
 
 /// The window menu's lines for a window that is maximized or not.
-fn menu(maximized: bool) -> [Entry<'static>; 7] {
+pub(super) fn menu(maximized: bool) -> [Entry<'static>; 7] {
     let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
     [
         line("Restore", "", !maximized),
@@ -872,7 +872,11 @@ fn a_look_of_other_sizes_lays_each_frame_out_again_and_a_window_that_fills_is_dr
     let themes = std::env::temp_dir().join(format!("windowd-sizes-{}", std::process::id()));
     std::fs::create_dir_all(&themes).unwrap();
     std::fs::write(themes.join("tall.toml"), "bar = 44\n").unwrap();
-    let places = Places { themes: vec![themes.clone()], fonts: "/no/fonts/here".into() };
+    let places = Places {
+        themes: vec![themes.clone()],
+        pointers: Vec::new(),
+        fonts: "/no/fonts/here".into(),
+    };
     let dress_in = |world: &mut World, looks: &Looks| {
         let (dress, _) = world.desktop.dress().as_set(looks, &places);
         world.desktop.dress_in(dress);

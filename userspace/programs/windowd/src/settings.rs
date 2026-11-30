@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use window_frame::theme::{Chosen, Scheme};
+use window_pointers::Colour;
 
 pub mod at_sign_in;
 pub mod screens;
@@ -167,6 +168,9 @@ pub struct Looks {
     /// Whether what changes on the desktop changes at once, with
     /// nothing fading or moving on the way.
     pub still: bool,
+    /// Whether the frames are of glass: what lies beneath one shows
+    /// through it, blurred (ADR 0879).
+    pub glass: bool,
 }
 
 impl Default for Looks {
@@ -177,12 +181,34 @@ impl Default for Looks {
             colour: None,
             intensity: None,
             still: false,
+            glass: false,
         }
     }
 }
 
-/// Whether `name` can be a theme's: the name of a file, of small
-/// letters, digits and hyphens.
+/// The sizes a pointer may be set to, in points: its picture's width
+/// and height on a screen that is not magnified.
+const POINTER_SIZES: RangeInclusive<u32> = 24..=64;
+
+/// What the person has set of how the pointer looks (ADR 0877).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerLooks {
+    /// The set of pointers, by the name of its folder.
+    pub set: String,
+    /// How wide and high the pointer is, in points.
+    pub size: u32,
+    /// Its colour.
+    pub colour: Colour,
+}
+
+impl Default for PointerLooks {
+    fn default() -> PointerLooks {
+        PointerLooks { set: window_pointers::BUILT_IN.to_owned(), size: 32, colour: Colour::White }
+    }
+}
+
+/// Whether `name` can be a theme's or a set of pointers': the name of
+/// a file, of small letters, digits and hyphens.
 fn names_a_theme(name: &str) -> bool {
     let plain = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
     name.len() <= 64
@@ -211,6 +237,8 @@ pub struct Settings {
     pub notifications: Notifications,
     /// What is set of how the desktop looks.
     pub look: Looks,
+    /// What is set of how the pointer looks.
+    pub pointer: PointerLooks,
 }
 
 impl Default for Settings {
@@ -224,6 +252,7 @@ impl Default for Settings {
             screens: ScreensSet::default(),
             notifications: Notifications::default(),
             look: Looks::default(),
+            pointer: PointerLooks::default(),
         }
     }
 }
@@ -353,6 +382,26 @@ impl Settings {
                         let ms = reading.whole(&key, value, &DOUBLE_CLICK_MS);
                         self.double_click_ms = ms.unwrap_or(self.double_click_ms);
                     }
+                    "pointer.set" => match value.as_str().filter(|name| names_a_theme(name)) {
+                        Some(name) => name.clone_into(&mut self.pointer.set),
+                        None => reading.complain(
+                            &key,
+                            format_args!(
+                                "is {value}, not a set's name: small letters, digits and hyphens"
+                            ),
+                        ),
+                    },
+                    "pointer.size" => {
+                        let size = reading.whole(&key, value, &POINTER_SIZES);
+                        self.pointer.size = size.unwrap_or(self.pointer.size);
+                    }
+                    "pointer.color" => match value.as_str().and_then(Colour::named) {
+                        Some(colour) => self.pointer.colour = colour,
+                        None => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"white\", \"black\" or \"yellow\""),
+                        ),
+                    },
                     "keyboard.repeat_delay_ms" => {
                         let ms = reading.whole(&key, value, &REPEAT_DELAY_MS);
                         self.repeat_delay_ms = ms.unwrap_or(self.repeat_delay_ms);
@@ -401,11 +450,11 @@ impl Settings {
                     },
                     // Whether the theme names the colour is known when
                     // the theme is read (windowd-theme(5)).
-                    "look.colour" => match value.as_str().filter(|name| !name.is_empty()) {
+                    "look.color" => match value.as_str().filter(|name| !name.is_empty()) {
                         Some(colour) => self.look.colour = Some(colour.to_owned()),
                         None => reading.complain(
                             &key,
-                            format_args!("is {value}, not a colour's name or \"#RRGGBB\""),
+                            format_args!("is {value}, not a color's name or \"#RRGGBB\""),
                         ),
                     },
                     "look.intensity" => {
@@ -415,6 +464,12 @@ impl Settings {
                             self.look.intensity = u8::try_from(intensity).ok();
                         }
                     }
+                    "look.frame" => match value.as_str() {
+                        Some("basic") => self.look.glass = false,
+                        Some("glass") => self.look.glass = true,
+                        _ => reading
+                            .complain(&key, format_args!("is {value}, not \"basic\" or \"glass\"")),
+                    },
                     "look.motion" => match value.as_str() {
                         Some("full") => self.look.still = false,
                         Some("reduced") => self.look.still = true,
@@ -632,7 +687,7 @@ mod tests {
         let system = r#"{ "pointer": { "speed": 0.5 }, "keyboard": { "repeat_rate": 25 } }"#;
         let personal = r#"{
             "title_bars": { "apps": "never", "full": "org.example.mail", "shared": ["a.b", 7, ""] },
-            "pointer": { "speed": 3, "double_click_ms": 50, "colour": "red" },
+            "pointer": { "speed": 3, "double_click_ms": 50, "color": "red", "glow": 1 },
             "keyboard": { "repeat_delay_ms": 250.5, "repeat_rate": 0 },
             "sound": true,
             "screens": {}
@@ -643,8 +698,9 @@ mod tests {
             [
                 "personal: `keyboard.repeat_delay_ms` is 250.5, not a whole number from 100 to 2000",
                 "personal: `keyboard.repeat_rate` is 0, not a whole number from 1 to 100",
-                "personal: `pointer.colour` is not a setting windowd knows",
+                "personal: `pointer.color` is \"red\", not \"white\", \"black\" or \"yellow\"",
                 "personal: `pointer.double_click_ms` is 50, not a whole number from 100 to 2000",
+                "personal: `pointer.glow` is not a setting windowd knows",
                 "personal: `pointer.speed` is 3, not a number from -1 to 1",
                 "personal: `sound` is not an object",
                 "personal: `title_bars.apps` is \"never\", not \"decide\" or \"full\"",
@@ -705,8 +761,9 @@ mod tests {
         let (settings, wrong) = laid(&["{}"]);
         assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
         let (settings, wrong) = laid(&[
-            r#"{"look": {"name": "plum", "theme": "light", "colour": "duke", "intensity": 60}}"#,
-            r##"{"look": {"theme": "high-contrast", "colour": "#7A3FD0", "motion": "reduced"}}"##,
+            r#"{"look": {"name": "plum", "theme": "light", "color": "duke", "intensity": 60}}"#,
+            r##"{"look": {"theme": "high-contrast", "color": "#7A3FD0", "motion": "reduced",
+                "frame": "glass"}}"##,
         ]);
         assert_eq!(wrong, Vec::<String>::new());
         let set = Looks {
@@ -715,19 +772,23 @@ mod tests {
             colour: Some("#7A3FD0".into()),
             intensity: Some(60),
             still: true,
+            glass: true,
         };
         assert_eq!(settings.look, set);
+        let (settings, wrong) =
+            laid(&[r#"{"look": {"frame": "glass"}}"#, r#"{"look": {"frame": "basic"}}"#]);
+        assert_eq!((settings.look, wrong), (Looks::default(), vec![]));
         // What is wrong is named, and what was set before it stays.
         let (settings, wrong) = laid(&[
             r#"{"look": {"name": "plum", "theme": "light", "intensity": 60, "motion": "reduced"}}"#,
-            r#"{"look": {"name": "../plum", "theme": "dusk", "colour": 7, "intensity": 90,
+            r#"{"look": {"name": "../plum", "theme": "dusk", "color": 7, "intensity": 90,
                 "motion": "none", "frame": "wood"}}"#,
         ]);
         assert_eq!(
             wrong,
             [
-                "personal: `look.colour` is 7, not a colour's name or \"#RRGGBB\"",
-                "personal: `look.frame` is not a setting windowd knows",
+                "personal: `look.color` is 7, not a color's name or \"#RRGGBB\"",
+                "personal: `look.frame` is \"wood\", not \"basic\" or \"glass\"",
                 "personal: `look.intensity` is 90, not a whole number from 15 to 85",
                 "personal: `look.motion` is \"none\", not \"full\" or \"reduced\"",
                 "personal: `look.name` is \"../plum\", not a theme's name: small letters, digits \
@@ -743,6 +804,36 @@ mod tests {
             ..Looks::default()
         };
         assert_eq!(settings.look, kept);
+    }
+
+    #[test]
+    fn the_pointer_is_the_built_in_set_white_at_32_unless_the_person_says_otherwise() {
+        let (settings, wrong) = laid(&[]);
+        let built = PointerLooks { set: "dukovo".into(), size: 32, colour: Colour::White };
+        assert_eq!((settings.pointer, wrong), (built.clone(), vec![]));
+        let (settings, wrong) = laid(&[
+            r#"{"pointer": {"set": "mine", "size": 48, "color": "yellow"}}"#,
+            r#"{"pointer": {"size": 64}}"#,
+        ]);
+        let set = PointerLooks { set: "mine".into(), size: 64, colour: Colour::Yellow };
+        assert_eq!((settings.pointer, wrong), (set, vec![]));
+        // What is wrong is said, and the pointer stays as it was.
+        let (settings, wrong) = laid(&[
+            r##"{"pointer": {"set": "../mine", "size": 16, "color": "#FFE14D"}}"##,
+            r#"{"pointer": {"size": 65, "color": 3}}"#,
+        ]);
+        assert_eq!(
+            wrong,
+            [
+                "system: `pointer.color` is \"#FFE14D\", not \"white\", \"black\" or \"yellow\"",
+                "system: `pointer.set` is \"../mine\", not a set's name: small letters, digits and \
+                 hyphens",
+                "system: `pointer.size` is 16, not a whole number from 24 to 64",
+                "personal: `pointer.color` is 3, not \"white\", \"black\" or \"yellow\"",
+                "personal: `pointer.size` is 65, not a whole number from 24 to 64",
+            ]
+        );
+        assert_eq!(settings.pointer, built);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
+pub use window_frame::Zoom;
 
 use super::Reading;
 
@@ -46,45 +47,6 @@ impl Turn {
     /// Whether the picture's width is the screen's height.
     pub fn sideways(self) -> bool {
         matches!(self, Turn::Quarter | Turn::ThreeQuarters)
-    }
-}
-
-/// How many of a screen's pixels a point of the desktop is across:
-/// from 1 to 4, in quarters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Zoom(u32);
-
-impl Default for Zoom {
-    fn default() -> Zoom {
-        Zoom::ONE
-    }
-}
-
-impl Zoom {
-    /// A point is a pixel.
-    pub const ONE: Zoom = Zoom(4);
-
-    /// The zoom `number`, if a screen can be set to it.
-    pub fn of(number: f64) -> Option<Zoom> {
-        let quarters = number * 4.0;
-        let fits = (4.0..=16.0).contains(&quarters) && quarters.fract() == 0.0;
-        fits.then_some(Zoom(quarters as u32))
-    }
-
-    /// The zoom, as a number.
-    pub fn number(self) -> f64 {
-        f64::from(self.0) / 4.0
-    }
-
-    /// The whole number at or above it, which a program that draws at
-    /// whole zooms alone draws at.
-    pub fn whole(self) -> i32 {
-        self.0.div_ceil(4) as i32
-    }
-
-    /// Whether it is a whole number.
-    pub fn is_whole(self) -> bool {
-        self.0.is_multiple_of(4)
     }
 }
 
@@ -297,19 +259,6 @@ mod tests {
         assert_eq!(ModeSet::of("1280x800@75"), Some(ModeSet { size: (1280, 800), hz: Some(75) }));
         for wrong in ["", "1920", "1920x", "x1080", "0x600", "800x600@", "800x600@0", "+8x6"] {
             assert_eq!(ModeSet::of(wrong), None, "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_zoom_is_from_one_to_four_in_quarters() {
-        assert_eq!(Zoom::of(1.0), Some(Zoom::ONE));
-        let zoom = Zoom::of(1.25).expect("a quarter over one is a zoom");
-        assert_eq!((zoom.number(), zoom.whole()), (1.25, 2));
-        assert!(!zoom.is_whole());
-        let zoom = Zoom::of(4.0).expect("four is a zoom");
-        assert_eq!((zoom.whole(), zoom.is_whole()), (4, true));
-        for wrong in [0.0, 0.75, 1.1, 4.25, -2.0, f64::NAN] {
-            assert_eq!(Zoom::of(wrong), None, "{wrong}");
         }
     }
 

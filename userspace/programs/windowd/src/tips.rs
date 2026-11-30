@@ -9,14 +9,11 @@
 //! of layouts, which shows under it after the same rest. The tip's
 //! look is [`window_frame::tip`]'s.
 
-use std::convert::Infallible;
-
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
-use window_frame::{Button, Canvas, Rect, Shape, tip};
+use smithay::utils::{Logical, Point, Rectangle};
+use window_frame::{Button, Rect, Shape, tip};
 
 use crate::look::Dress;
+use crate::picture::{On, Picture};
 
 /// What a click on `button` does to a window of `shape`, as a tip
 /// says it.
@@ -49,30 +46,28 @@ pub struct Tip {
     /// The button it names, as it lay when the tip came.
     button: Rectangle<i32, Logical>,
     area: Rectangle<i32, Logical>,
-    pixels: MemoryRenderBuffer,
+    /// Its picture, for the pixels of the screen it shows on.
+    picture: Picture,
 }
 
 impl Tip {
     /// The tip of `name` under `button`, a button's rectangle on the
-    /// desktop, kept whole on `screen`.
+    /// desktop, kept whole on `screen`, the area and the zoom of the
+    /// screen it shows on. Its picture is drawn for that screen's
+    /// pixels, from the theme in them.
     pub fn new(
         dress: &Dress,
         name: &str,
         button: Rectangle<i32, Logical>,
-        screen: Rectangle<i32, Logical>,
+        (screen, zoom): On,
     ) -> Tip {
         let (theme, letters) = (&dress.theme, &*dress.letters);
         let size = tip::size(theme, letters, name);
         let area = Rectangle::new(under(size, button, theme.tip.below, screen), size.into());
-        let mut pixels =
-            MemoryRenderBuffer::new(Fourcc::Argb8888, size, 1, Transform::Normal, None);
-        let drawn = pixels.render().draw(|pixels| {
-            let all = Rect::new(0, 0, size.0, size.1);
-            tip::draw(theme, letters, name, &mut Canvas::over(all, pixels));
-            Ok::<_, Infallible>(vec![Rectangle::from_size(size.into())])
-        });
-        let Ok(()) = drawn;
-        Tip { button, area, pixels }
+        let theme = theme.zoomed(zoom);
+        let all = tip::bounds(&theme, letters, name);
+        let picture = Picture::of(zoom, all, |canvas| tip::draw(&theme, letters, name, canvas));
+        Tip { button, area, picture }
     }
 
     /// Where the button it names lay when it came.
@@ -85,9 +80,9 @@ impl Tip {
         self.area
     }
 
-    /// The tip's pixels.
-    pub fn pixels(&self) -> &MemoryRenderBuffer {
-        &self.pixels
+    /// The tip's picture.
+    pub fn picture(&self) -> &Picture {
+        &self.picture
     }
 }
 
@@ -120,7 +115,7 @@ mod tests {
         assert_eq!(under((66, 31), button(1024, 10), 6, second), Point::from((1024, 38)));
 
         let dress = Dress::default();
-        let tip = Tip::new(&dress, "Close", button(500, 100), screen);
+        let tip = Tip::new(&dress, "Close", button(500, 100), (screen, window_frame::Zoom::ONE));
         assert_eq!(tip.area(), Rectangle::new((490, 128).into(), (66, 31).into()));
         assert_eq!(tip.button(), button(500, 100));
     }

@@ -24,6 +24,9 @@
 //! | `duke` | pressed the key | chosen the dark scheme in the colour `duke`, as strong as it goes |
 //! | `own` | pressed the key | chosen the light scheme in a colour of no name, faint |
 //! | `plum` | pressed the key | written the theme [`THEME`] and chosen it, light, in its own colour |
+//! | `glass` | pressed the key | chosen frames of glass, in the dark scheme |
+//! | `glass-named` | pressed the key, then put the pointer on the close button | |
+//! | `glass-light` | pressed the key, then taken the pointer off the window | chosen frames of glass in the light scheme, in the colour `fern` |
 //! | `designed` | pressed the key | written settings that say nothing of the look |
 //!
 //! The host presses the key a step waits for before it moves the
@@ -47,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use display_pattern::said::{BUILT_IN_THEME, FrameButton, LookSaid, SchemeSaid, THEME};
-use window_frame::theme::{Scheme, Source};
+use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Button, Colour, Theme};
 use window_test::{Client, Heard, Open, Outcome, ToneSaid};
 
@@ -70,19 +73,24 @@ const OWN_THEMES: &str = ".config/windowd/themes";
 const SHARING: ((u32, u32), u32) = ((200, 120), 11);
 
 /// The looks the program has the desktop take, each with its step.
-fn looks() -> [(&'static str, LookSaid); 6] {
+fn looks() -> [(&'static str, LookSaid); 8] {
     let look = |theme: &str, scheme, colour: Option<&str>, intensity| LookSaid {
         theme: theme.to_owned(),
         scheme,
         colour: colour.map(str::to_owned),
         intensity,
+        glass: false,
     };
+    let glass =
+        |scheme, colour| LookSaid { glass: true, ..look(BUILT_IN_THEME, scheme, colour, None) };
     [
         ("light", look(BUILT_IN_THEME, SchemeSaid::Light, None, None)),
         ("high-contrast", look(BUILT_IN_THEME, SchemeSaid::HighContrast, None, None)),
         ("duke", look(BUILT_IN_THEME, SchemeSaid::Dark, Some("duke"), Some(85))),
         ("own", look(BUILT_IN_THEME, SchemeSaid::Light, Some("#7A3FD0"), Some(20))),
         ("plum", look(THEME.0, SchemeSaid::Light, Some(THEME.0), None)),
+        ("glass", glass(SchemeSaid::Dark, None)),
+        ("glass-light", glass(SchemeSaid::Light, Some("fern"))),
         ("designed", LookSaid::default()),
     ]
 }
@@ -97,8 +105,11 @@ fn settings_of(look: &LookSaid) -> String {
         format!("\"name\": \"{}\"", look.theme),
         format!("\"theme\": \"{}\"", look.scheme.word()),
     ];
-    keys.extend(look.colour.iter().map(|colour| format!("\"colour\": \"{colour}\"")));
+    keys.extend(look.colour.iter().map(|colour| format!("\"color\": \"{colour}\"")));
     keys.extend(look.intensity.iter().map(|intensity| format!("\"intensity\": {intensity}")));
+    if look.glass {
+        keys.push("\"frame\": \"glass\"".to_owned());
+    }
     format!("{{\"look\": {{{}}}}}\n", keys.join(", "))
 }
 
@@ -111,7 +122,8 @@ fn theme_of(look: &LookSaid) -> Outcome<(Theme, Scheme)> {
         name => return Err(format!("the program knows no theme named {name}")),
     };
     let scheme = Scheme::named(look.scheme.word()).ok_or("a scheme windowd has no name for")?;
-    Ok((source.theme(source.chosen(scheme, look.colour.as_deref(), look.intensity)), scheme))
+    let chosen = source.chosen(scheme, look.colour.as_deref(), look.intensity);
+    Ok((source.theme(Chosen { glass: look.glass, ..chosen }), scheme))
 }
 
 /// What a program that draws in its title bar is told of bars drawn
@@ -211,11 +223,13 @@ pub fn run() -> Outcome {
     for (step, look) in looks() {
         dress(&mut desk, look, Path::new(SETTINGS))?;
         desk.step(step)?;
-        if step == "light" {
-            // A tip in the light scheme has a shadow under it.
+        if step == "light" || step == "glass" {
+            // A tip in the light scheme has a shadow under it, and on
+            // glass a soft one all around it, where the button under
+            // the pointer glows onto its frame.
             desk.front().hot = Some(FrameButton::Close);
             desk.tip = Some((Button::Close, "Close"));
-            desk.step("light-named")?;
+            desk.step(&format!("{step}-named"))?;
             desk.front().hot = None;
             desk.tip = None;
         }
@@ -256,15 +270,21 @@ mod tests {
 
     #[test]
     fn a_looks_settings_have_what_was_chosen_and_nothing_else() {
-        let [light, _, duke, own, plum, designed] = looks().map(|(_, look)| settings_of(&look));
+        let [light, _, duke, own, plum, glass, fern, designed] =
+            looks().map(|(_, look)| settings_of(&look));
         assert_eq!(light, "{\"look\": {\"name\": \"dukovo\", \"theme\": \"light\"}}\n");
         assert_eq!(
             duke,
-            "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"colour\": \"duke\", \
+            "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"color\": \"duke\", \
              \"intensity\": 85}}\n"
         );
-        assert!(own.contains("\"colour\": \"#7A3FD0\", \"intensity\": 20"), "{own}");
-        assert!(plum.contains("\"name\": \"plum\"") && plum.contains("\"colour\": \"plum\""));
+        assert!(own.contains("\"color\": \"#7A3FD0\", \"intensity\": 20"), "{own}");
+        assert!(plum.contains("\"name\": \"plum\"") && plum.contains("\"color\": \"plum\""));
+        assert_eq!(
+            glass,
+            "{\"look\": {\"name\": \"dukovo\", \"theme\": \"dark\", \"frame\": \"glass\"}}\n"
+        );
+        assert!(fern.contains("\"color\": \"fern\", \"frame\": \"glass\""), "{fern}");
         assert_eq!(designed, "{}\n");
     }
 
@@ -278,7 +298,10 @@ mod tests {
                 assert_ne!(tone_of(theme, *scheme).ground, tone_of(other, *scheme).ground);
             }
         }
-        assert_eq!(themes[5], (Theme::basic(), Scheme::Dark));
+        assert_eq!(themes[7], (Theme::basic(), Scheme::Dark));
+        // The two of glass are read for frames of glass.
+        assert!(themes[5].0.pane.is_some() && themes[6].0.pane.is_some());
+        assert!(themes[..5].iter().all(|(theme, _)| theme.pane.is_none()));
         // The file's own colour and its light desktop are in its theme.
         let (plum, _) = &themes[4];
         assert_eq!(plum.ground, Colour::rgb(0xe6_dce6));

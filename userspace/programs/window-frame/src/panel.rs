@@ -15,9 +15,11 @@
 //! A theme may give its panels a line outside the box and a shadow
 //! under it, as the light scheme does. They lie outside the panel's
 //! box: [`bounds`] is the rectangle that holds them, and a canvas of
-//! the box alone shows the panel without them.
+//! the box alone shows the panel without them. In a theme read for
+//! frames of glass the shadow is a soft one, on every side of the box
+//! (ADR 0879).
 
-use crate::canvas::{Canvas, Rect, all_round};
+use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::colour::reads;
 use crate::draw::{ADMINISTRATOR, icon, shield, tick};
 use crate::letters::{Letters, middle, words};
@@ -87,31 +89,61 @@ impl Placed {
 /// left corner: the box of a panel or of the picker of layouts, with
 /// the line outside it and the rows of its shadow.
 pub fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
-    Rect::new(-1, -1, size.0 + 2, size.1 + 2 + theme.panel.shadow_rows)
+    let outside = Rect::new(0, 0, size.0, size.1).grown(theme.hairline);
+    with_shadow(theme, outside, theme.panel.shadow_rows)
+}
+
+/// The rectangle around `shape`, which is the box of a panel, a notice
+/// or a tip, and the shadow [`cast`] draws for it: the `rows` under
+/// it, or in a theme read for frames of glass the soft shadow its
+/// boxes cast.
+pub(crate) fn with_shadow(theme: &Theme, shape: Rect, rows: i32) -> Rect {
+    match &theme.pane {
+        Some(pane) => pane.boxes.around(shape),
+        None => Rect::new(shape.x, shape.y, shape.w, shape.h + rows),
+    }
+}
+
+/// Draws the shadow of `shape`, the box of a panel, a notice or a tip
+/// whose corners have the radius `radius`: `shape` again in `colour`,
+/// `rows` lower, or in a theme read for frames of glass the soft
+/// shadow its boxes cast.
+pub(crate) fn cast(
+    theme: &Theme,
+    shape: Rect,
+    radius: i32,
+    (rows, colour): (i32, Colour),
+    canvas: &mut Canvas<'_>,
+) {
+    match &theme.pane {
+        Some(pane) => {
+            let (soft, all) = (pane.boxes, canvas.rect());
+            canvas.shadow(shape.moved(0, soft.down), radius, soft.blur, soft.colour, all);
+        }
+        None if rows > 0 => canvas.round(shape.moved(0, rows), all_round(radius), |_| colour),
+        None => {}
+    }
 }
 
 /// Clears `canvas` and draws the box `around` of a panel or of the
 /// picker: its shadow, the line outside it, its own line and its fill.
 pub(crate) fn boxed(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
-    let panel = &theme.panel;
+    let (panel, line) = (&theme.panel, theme.hairline);
     canvas.clear();
-    let outside = around.grown(1);
-    if panel.shadow_rows > 0 {
-        let shadow = outside.moved(0, panel.shadow_rows);
-        canvas.round(shadow, all_round(panel.radius + 1), |_| panel.shadow);
-    }
-    canvas.round(outside, all_round(panel.radius + 1), |_| panel.outline);
+    let outside = around.grown(line);
+    cast(theme, outside, panel.radius + line, (panel.shadow_rows, panel.shadow), canvas);
+    canvas.round(outside, all_round(panel.radius + line), |_| panel.outline);
     canvas.round(around, all_round(panel.radius), |_| panel.line);
-    canvas.round(around.grown(-1), all_round(panel.radius - 1), |y| {
-        panel.fill.at(y - 1, around.h - 2)
+    canvas.round(around.grown(-line), all_round(panel.radius - line), |y| {
+        panel.fill.at(y - line, around.h - 2 * line)
     });
 }
 
 /// Places `entries` in a panel `width` wide.
 pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
     let panel = &theme.panel;
-    // The line around the panel is 1.
-    let edge = 1 + panel.padding;
+    // The line around the panel is a hairline.
+    let edge = theme.hairline + panel.padding;
     let mut top = edge;
     let entries = entries
         .iter()
@@ -140,7 +172,7 @@ pub fn draw(
     chosen: Option<usize>,
     canvas: &mut Canvas<'_>,
 ) {
-    let panel = &theme.panel;
+    let (panel, hairline) = (&theme.panel, theme.hairline);
     let placed = place(theme, width, entries);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
     boxed(theme, around, canvas);
@@ -151,7 +183,7 @@ pub fn draw(
                 rect.x + panel.gap_inset,
                 rect.y + rect.h / 2,
                 rect.w - 2 * panel.gap_inset,
-                1,
+                hairline,
             );
             canvas.fill(line, panel.rule);
             continue;
@@ -159,7 +191,8 @@ pub fn draw(
         let lit = chosen == Some(index) && !off;
         if lit {
             canvas.round(*rect, all_round(panel.row_radius), |_| panel.chosen_line);
-            canvas.round(rect.grown(-1), all_round(panel.row_radius - 1), |_| panel.chosen);
+            let inside = all_round(panel.row_radius - hairline);
+            canvas.round(rect.grown(-hairline), inside, |_| panel.chosen);
         }
         let (colour, key_colour) = match (*off, chosen == Some(index)) {
             (true, _) => (panel.words_off, panel.key),
@@ -179,7 +212,7 @@ pub fn draw(
         // that marks an elevated window, set as the frame sets it.
         let (end, end_face, end_colour) = match mark {
             Mark::Shield => {
-                let under = panel.fill.at(rect.y - 1, around.h - 2);
+                let under = panel.fill.at(rect.y - hairline, around.h - 2 * hairline);
                 let ground = if lit { panel.chosen } else { under };
                 let word = theme.elevated.word_colour[0];
                 let colour = if reads(word, ground, WORD_READS) { word } else { key_colour };
@@ -238,6 +271,32 @@ mod tests {
         assert_eq!(placed.entry_at(5, 6), None);
         assert_eq!(placed.entry_at(100, 70), Some(2));
         assert!(!MENU[0].can_be_chosen() && MENU[1].can_be_chosen() && !MENU[2].can_be_chosen());
+    }
+
+    #[test]
+    fn a_panel_for_a_larger_screen_is_as_much_larger_with_lines_as_much_wider() {
+        let (basic, zoom) = (Theme::basic(), crate::Zoom::of(2.0).unwrap());
+        let twice = basic.zoomed(zoom);
+        let entries = [Entry::Gap, Entry::Gap];
+        let (one, two) = (place(&basic, 200, &entries), place(&twice, 400, &entries));
+        assert_eq!(two.size, zoom.size(one.size));
+        assert_eq!(two.entries[1], zoom.rect(one.entries[1]));
+        assert_eq!(bounds(&twice, two.size), zoom.rect(bounds(&basic, one.size)));
+        // The line across a gap is two pixels high, and the line
+        // around the panel two wide.
+        let all = bounds(&twice, two.size);
+        let mut pixels = vec![0; Canvas::bytes_of(&all)];
+        let letters = &crate::letters::Fixed::new();
+        draw(&twice, letters, 400, &entries, None, &mut Canvas::over(all, &mut pixels));
+        let at = |x, y| at(&pixels, all, x, y);
+        let rule = two.entries[0];
+        let middle = rule.y + rule.h / 2;
+        let ruled = |y: i32| at(200, y) == at(200, middle);
+        assert!(ruled(middle + 1) && !ruled(middle - 1) && !ruled(middle + 2));
+        let beside = two.entries[1].y;
+        assert_eq!((at(0, beside), at(1, beside)), (at(399, beside), at(398, beside)));
+        assert_eq!(at(0, beside), at(1, beside));
+        assert_ne!(at(1, beside), at(2, beside));
     }
 
     #[test]

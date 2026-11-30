@@ -83,7 +83,7 @@ may draw a part of its windows' title bars itself, as a browser does
 for its tabs and *terminal*(1) for its own; the menu of such a window
 also has *Full title bar for this app*, which gives its windows the
 desktop's whole bar from then on (*windowd.json*(5)). Under what such
-a program draws lies the bar itself, in the window's colour, so the
+a program draws lies the bar itself, in the window's color, so the
 bar is one piece around the program's tabs.
 
 A program may show its window full screen: it fills its screen with
@@ -97,7 +97,7 @@ snapped as they were (*windowd*(1), *WINDOWS' PLACES*).
 How the screens are laid out, how the title bars are shared out, how
 fast the pointer moves, what a double click is and how a held key
 repeats are settings (*windowd.json*(5)). So is the desktop's look: a
-dark, a light or a high contrast scheme, the colour of the windows'
+dark, a light or a high contrast scheme, the color of the windows'
 frames and how strong it is, and a theme of the person's own
 (*windowd.json*(5), *LOOK*; *windowd-theme*(5)).
 
@@ -185,9 +185,9 @@ the desktop keeps its windows apart from every other program's
   where the icon is and the word *Administrator* before the title. The
   frame is the desktop's to draw. An elevated window always has the
   desktop's whole title bar, of which its program draws no part, and no
-  other program's window is given that frame. It keeps its colour
-  whatever window colour the person chose, and is violet while that
-  colour is itself near amber (*windowd*(1), *LOOKS*). The list of windows and the
+  other program's window is given that frame. It keeps its color
+  whatever window color the person chose, and is violet while that
+  color is itself near amber (*windowd*(1), *LOOKS*). The list of windows and the
   list after a snap show the shield and the word on its row.
 - What an elevated program copies is offered to elevated programs
   alone (*CLIPBOARD*).
@@ -273,7 +273,7 @@ stands in, which the desktop covers.
 
 consoled tells the desktop that a prompt waits there, and the desktop
 shows a notice of its own, nearest the corner the notifications stack
-from, in colours no notification has:
+from, in colors no notification has:
 
 ```
 A password is asked for

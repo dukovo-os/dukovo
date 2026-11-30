@@ -41,13 +41,16 @@ command (*AT SIGN-IN*):
   "look": {
     "name": "dukovo",
     "theme": "dark",
-    "colour": "twilight",
+    "color": "twilight",
     "intensity": 42,
     "motion": "full"
   },
   "pointer": {
     "speed": 0,
-    "double_click_ms": 500
+    "double_click_ms": 500,
+    "set": "dukovo",
+    "size": 32,
+    "color": "white"
   },
   "keyboard": {
     "repeat_delay_ms": 250,
@@ -84,7 +87,10 @@ by key (ADR 0725).
 *screens.*_key_*.scale*
 	How many of the screen's pixels a point of the desktop is across,
 	from 1 to 4 in quarters: at 2 everything is twice as wide and as
-	high. 1 as built.
+	high. 1 as built. The frames, the lists, the notices and the
+	pointer are drawn for the scale, with lines of whole pixels at
+	every one (*windowd*(1), *SCREENS AND FRAMES*); a program that
+	draws for the scale it is told is as sharp.
 
 *screens.*_key_*.turn*
 	How far the picture is turned, clockwise, for a monitor that stands
@@ -166,31 +172,39 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	and white with one accent, for a person who sees little contrast.
 	*"dark"* as built.
 
-*look.colour*
-	The window colour, which the frames are turned to: one of the
-	theme's names, or any colour as *"#RRGGBB"*. The built-in theme
+*look.color*
+	The window color, which the frames are turned to: one of the
+	theme's names, or any color as *"#RRGGBB"*. The built-in theme
 	names *"sky"*, *"twilight"*, *"steel"*, *"lagoon"*, *"fern"*,
 	*"duke"*, *"orchid"* and *"graphite"*. A name the theme does not
-	have is said with the names it has. Without the key the colour is
+	have is said with the names it has. Without the key the color is
 	the one the theme was designed in, *"twilight"* for the built-in
 	theme.
 
 *look.intensity*
-	How strong the window colour is in a frame, a whole number from 15
+	How strong the window color is in a frame, a whole number from 15
 	to 85. Without the key it is the one the theme was designed at, 42
 	for the built-in theme.
+
+*look.frame*
+	How the frame of an ordinary window is drawn: *"basic"*, a fill
+	that covers what is under it, or *"glass"*, a tint through which
+	the desktop and the windows behind show blurred (*windowd*(1),
+	*LOOKS*). The menus, the lists, the notifications and the tips are
+	solid in both. *"basic"* as built.
 
 *look.motion*
 	*"full"*, a button's fill fades in and out under the pointer, or
 	*"reduced"*, it changes at once. *"full"* as built.
 
-The high contrast scheme takes no window colour: *look.colour* and
-*look.intensity* are kept and not used while it is chosen. Whatever
-the colour, a title is kept readable on its bar: a frame in a very
-light or a very dark colour is drawn a little darker or lighter than
+The high contrast scheme takes no window color and has no glass:
+*look.color*, *look.intensity* and *look.frame* are kept and not used
+while it is chosen. Whatever
+the color, a title is kept readable on its bar: a frame in a very
+light or a very dark color is drawn a little darker or lighter than
 written. The frame of a program that runs as an administrator keeps
-its own colour, and changes to another of its own when the window
-colour is near it.
+its own color, and changes to another of its own when the window
+color is near it. Nothing shows through it, whatever *look.frame* is.
 
 A change of look holds from the next frame for everything that
 shows, the open windows too.
@@ -205,6 +219,30 @@ shows, the open windows too.
 *pointer.double_click_ms*
 	The longest time between two presses that are a double click, in
 	milliseconds, from 100 to 2000. 500 as built.
+
+*pointer.set*
+	The set of pointers, by the name of its folder: small letters,
+	digits and hyphens. The desktop looks for
+	_~/.config/windowd/pointers/NAME_, then
+	_/system/resources/pointers/NAME_, and lays the first it finds
+	over the built-in set shape by shape (*windowd-pointers*(5)).
+	*"dukovo"* as built, the set that is built in.
+
+*pointer.size*
+	How wide and high the pointer is, from 24 to 64. 32 as built. It is
+	as many pixels on a screen at scale 1 and as many times more on a
+	screen that is magnified, and is drawn for that very size, not
+	magnified. A screen whose graphics card has room for a smaller
+	pointer only shows the largest that fits.
+
+*pointer.color*
+	*"white"*, with a black edge; *"black"*, with a white edge; or
+	*"yellow"*, with a black edge, the easiest to find. *"white"* as
+	built. What a set's drawings do not mark as the pointer's body
+	keeps its own colors.
+
+A program's own picture of the pointer is shown as the program gives
+it, whatever these three say.
 
 # KEYBOARD
 
@@ -273,6 +311,7 @@ keeps what it had from before:
 desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number from -1 to 1
 desktop: /users/ada/.config/windowd.json: `screens.virtio0/1.scale` is 1.1, not a number from 1 to 4 in quarters
 desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light" or "high-contrast"
+desktop: /users/ada/.config/windowd.json: `look.frame` is "ice", not "basic" or "glass"
 ```
 
 What is wrong in a theme's file is said the same way, by the file and
@@ -301,7 +340,12 @@ _~/.config/windowd.json_
 _~/.config/windowd/themes/_, _/system/resources/themes/_
 	The person's themes and the system's (*windowd-theme*(5)).
 
+_~/.config/windowd/pointers/_, _/system/resources/pointers/_
+	The person's sets of pointers and the system's
+	(*windowd-pointers*(5)).
+
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *windowd-theme*(5), *notify-send*(1),
+*desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
+*notify-send*(1),
 *notifyd*(8)

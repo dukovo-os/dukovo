@@ -50,14 +50,16 @@ fn the_pointer_moves_as_many_times_as_far_as_the_person_has_it() {
     world.desktop.set(&settings(r#"{"pointer": {"speed": 1}}"#)).unwrap();
     let now = world.now();
     world.desktop.moved(now, 4, -2);
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((520, 380)));
+    // The picture's corner is put where the arrow's tip, 4 across and
+    // 2 down in it, is on the pointer's place.
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((516, 378)));
     world.desktop.set(&settings(r#"{"pointer": {"speed": -1}}"#)).unwrap();
     world.desktop.moved(now + 20_000_000, -4, 2);
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((518, 381)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((514, 379)));
     // Laid again without the key, the speed is as built.
     world.desktop.set(&Settings::default()).unwrap();
     world.desktop.moved(now + 40_000_000, 4, -2);
-    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((522, 379)));
+    assert_eq!(world.showed_since(before).last().unwrap().pointer_at, Some((518, 377)));
 }
 
 #[test]

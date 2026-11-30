@@ -21,9 +21,10 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use toml::{Table, Value};
 
-use crate::canvas::Colour;
+use crate::canvas::{Colour, Rect};
 use crate::colour::{Designed, Turn, close_in_hue};
 use crate::letters::Face;
+use crate::zoom::Zoom;
 
 /// A fill that changes from the top of a box to its bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -50,6 +51,17 @@ impl Fill {
             Some((knee, colour)) if row < knee => between(self.top, colour, row, knee),
             Some((knee, colour)) => between(colour, self.bottom, row - knee, rows - 1 - knee),
             None => between(self.top, self.bottom, row, rows - 1),
+        }
+    }
+}
+
+impl Fill {
+    /// The fill with its knee at the row it is at in the pixels of a
+    /// screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Fill {
+        match self.knee {
+            Some((knee, colour)) => Fill { knee: Some((zoom.pixels(knee), colour)), ..self },
+            None => self,
         }
     }
 }
@@ -190,6 +202,7 @@ pub struct Elevated {
     /// in the others.
     pub word_line: [Colour; 2],
     /// The word's colour, likewise.
+    #[serde(rename = "word-color")]
     pub word_colour: [Colour; 2],
     /// The radius of the box's corners.
     pub word_radius: i32,
@@ -431,6 +444,135 @@ impl Text {
     }
 }
 
+/// A soft shadow: what a box casts on what lies under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Soft {
+    /// How far below the box it lies.
+    pub down: i32,
+    /// How far past the box's edge it fades out.
+    pub blur: i32,
+    /// Its colour where it is darkest.
+    #[serde(rename = "color")]
+    pub colour: Colour,
+}
+
+impl Soft {
+    /// The shadow in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Soft {
+        Soft { down: zoom.pixels(self.down), blur: zoom.pixels(self.blur), ..self }
+    }
+
+    /// How far it reaches past the box at the left, the top, the right
+    /// and the bottom.
+    pub const fn reach(&self) -> [i32; 4] {
+        let above = if self.blur > self.down { self.blur - self.down } else { 0 };
+        [self.blur, above, self.blur, self.blur + self.down]
+    }
+
+    /// The rectangle around `shape` and the shadow it casts.
+    pub const fn around(&self, shape: Rect) -> Rect {
+        let [left, top, right, bottom] = self.reach();
+        Rect::new(shape.x - left, shape.y - top, shape.w + left + right, shape.h + top + bottom)
+    }
+}
+
+/// What a frame of glass has that no other frame has (ADR 0879). Such
+/// a frame is a tint, the fill of its tone, over a blurred picture of
+/// what lies beneath it. Of each pair, the first is the frame of the
+/// window the person works in and the second the others'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Pane {
+    /// How far what lies beneath is blurred: about two thirds of what
+    /// a pixel takes in lie no further from it than this.
+    pub blur: i32,
+    /// How strong the colours beneath are made, in 100ths.
+    pub saturate: [i32; 2],
+    /// How light what lies beneath is made, in 100ths.
+    pub brighten: [i32; 2],
+    /// How many rows at the top of the frame the sheen lies over.
+    pub sheen_rows: i32,
+    /// The sheen's fill, from its first row to its last.
+    pub sheen: Fill,
+    /// How much of the sheen the other windows' frames have, in 100ths.
+    pub sheen_others: i32,
+    /// The bright line along the top of the frame, inside its edge.
+    pub highlight: [Colour; 2],
+    /// How far in from its edge the frame of the window the person
+    /// works in is lit, and with what colour at the edge.
+    pub glow: i32,
+    /// See `glow`.
+    #[serde(rename = "glow-color")]
+    pub glow_colour: Colour,
+    /// How wide the warm ring just outside that frame is, the line at
+    /// its edge among it, and its colour.
+    pub warm_ring: i32,
+    /// See `warm_ring`.
+    #[serde(rename = "warm-ring-color")]
+    pub warm_ring_colour: Colour,
+    /// How far the warm light around that frame fades out, and its
+    /// colour at the frame.
+    pub warm_halo: i32,
+    /// See `warm_halo`.
+    #[serde(rename = "warm-halo-color")]
+    pub warm_halo_colour: Colour,
+    /// The shadows the frames cast.
+    pub shadow: [Soft; 2],
+    /// How far a pixel of the frame may differ from its neighbour by
+    /// the grain, of 255.
+    pub grain: i32,
+    /// How far the light around a button under the pointer fades out.
+    pub button_glow: i32,
+    /// That light's colour: of Minimize and Maximize, and of Close.
+    #[serde(rename = "button-glow-colors")]
+    pub button_glow_colours: [Colour; 2],
+    /// How far the title's shadow spreads around its letters. Its
+    /// colour is the tone's `title-shadow`.
+    pub title_halo: i32,
+    /// The shadow a panel, a banner and a tip cast.
+    pub boxes: Soft,
+}
+
+impl Pane {
+    /// The pane's sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Pane {
+        Pane {
+            blur: zoom.pixels(self.blur),
+            sheen_rows: zoom.pixels(self.sheen_rows),
+            sheen: self.sheen.zoomed(zoom),
+            glow: zoom.pixels(self.glow),
+            warm_ring: zoom.pixels(self.warm_ring),
+            warm_halo: zoom.pixels(self.warm_halo),
+            shadow: [self.shadow[0].zoomed(zoom), self.shadow[1].zoomed(zoom)],
+            button_glow: zoom.pixels(self.button_glow),
+            title_halo: zoom.pixels(self.title_halo),
+            boxes: self.boxes.zoomed(zoom),
+            ..self
+        }
+    }
+
+    /// The pane in a window colour: the light inside the frame's edge
+    /// and around its buttons takes it. The warm light does not.
+    fn turned(self, turn: &Turn) -> Pane {
+        let [ordinary, close] = self.button_glow_colours;
+        Pane {
+            glow_colour: turn.of(self.glow_colour),
+            button_glow_colours: [turn.of(ordinary), close],
+            ..self
+        }
+    }
+
+    /// How far a frame of glass draws past its box at the left, the
+    /// top, the right and the bottom: its shadow or the warm light,
+    /// whichever reaches further, of either kind of window.
+    pub fn reach(&self) -> [i32; 4] {
+        let warm = self.warm_halo.max(self.warm_ring);
+        let (first, second) = (self.shadow[0].reach(), self.shadow[1].reach());
+        std::array::from_fn(|side| first[side].max(second[side]).max(warm))
+    }
+}
+
 /// Every size and colour of a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -506,6 +648,20 @@ pub struct Theme {
     pub tip: Tip,
     /// The sizes of letters.
     pub text: Text,
+    /// How wide the thinnest line is: one in a theme as its file has
+    /// it, and as many pixels as a point is across in a theme made
+    /// for a screen ([`Theme::zoomed`]). No file sets it.
+    #[serde(skip, default = "one")]
+    pub hairline: i32,
+    /// What the frames have as frames of glass, in a theme read for
+    /// Glass (ADR 0879). A theme file has it in its `glass` table.
+    #[serde(default)]
+    pub pane: Option<Pane>,
+}
+
+/// The width of the thinnest line of a theme as its file has it.
+const fn one() -> i32 {
+    1
 }
 
 /// One of a theme's schemes (ADR 0871).
@@ -550,6 +706,9 @@ pub struct Chosen {
     pub colour: Colour,
     /// How strong the window colour is in a frame, of 100.
     pub intensity: u8,
+    /// Whether the frames are of glass (ADR 0879). The high-contrast
+    /// scheme has none.
+    pub glass: bool,
 }
 
 impl Chosen {
@@ -562,6 +721,7 @@ impl Chosen {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Design {
     /// The window colour: one of the theme's names, or a colour.
+    #[serde(rename = "color")]
     colour: String,
     /// The intensity.
     intensity: u8,
@@ -592,7 +752,7 @@ pub struct Refusal {
 
 /// The keys of a theme file that are tables of their own kind and no
 /// part of a scheme's sizes and colours.
-const APART: [&str; 3] = ["designed", "colours", "fonts"];
+const APART: [&str; 3] = ["designed", "colors", "fonts"];
 
 /// How high the frame is whose bar a program is told the colour of
 /// ([`Theme::bar_tone`]).
@@ -601,6 +761,11 @@ pub const ORDINARY_ROWS: i32 = 480;
 /// The table laid over a scheme's `elevated` when the window colour is
 /// near its own.
 const ALTERNATE: &str = "elevated-alternate";
+
+/// The table laid over a scheme for frames of glass, and the key of
+/// it that holds what only such frames have.
+const GLASS: &str = "glass";
+const PANE: &str = "pane";
 
 /// The theme that is built in.
 const BUILT_IN: &str = include_str!("../themes/dukovo.toml");
@@ -714,7 +879,7 @@ impl Source {
     fn checked(&self) -> Result<(), String> {
         let design = self.design()?;
         if self.colour(&design.colour).is_none() {
-            return Err(format!("`{}` is no colour of the theme's", design.colour));
+            return Err(format!("`{}` is no color of the theme's", design.colour));
         }
         if !(1..=100).contains(&design.intensity) || !(10..=210).contains(&design.contrast) {
             return Err("an intensity is 1 to 100 and a contrast 10 to 210".into());
@@ -722,8 +887,8 @@ impl Source {
         self.fonts_read()?;
         self.colours_read()?;
         for scheme in Scheme::ALL {
-            for alternate in [false, true] {
-                self.read(scheme, alternate)?.sound()?;
+            for (alternate, glass) in [(false, false), (true, false), (false, true), (true, true)] {
+                self.read(scheme, alternate, glass)?.sound()?;
             }
         }
         Ok(())
@@ -744,7 +909,7 @@ impl Source {
     }
 
     fn colours_read(&self) -> Result<BTreeMap<String, Colour>, String> {
-        self.apart("colours")
+        self.apart("colors")
     }
 
     /// The fonts of the theme's words.
@@ -776,27 +941,32 @@ impl Source {
             scheme: Scheme::Dark,
             colour: colour.unwrap_or(Colour::BLACK),
             intensity: design.map_or(Chosen::INTENSITIES.0, |design| design.intensity),
+            glass: false,
         }
     }
 
     /// What a person chose of the theme, as their settings say it: a
     /// scheme, a window colour as [`Source::colour`] reads it, and an
     /// intensity. What they left out is as the theme was designed, and
-    /// so is a colour the theme does not know.
+    /// so is a colour the theme does not know. The frames are not of
+    /// glass.
     pub fn chosen(&self, scheme: Scheme, colour: Option<&str>, intensity: Option<u8>) -> Chosen {
         let first = self.first();
         Chosen {
             scheme,
             colour: colour.and_then(|name| self.colour(name)).unwrap_or(first.colour),
             intensity: intensity.unwrap_or(first.intensity),
+            glass: false,
         }
     }
 
     /// A scheme as the file has it, before any window colour: the keys
     /// outside the schemes' tables with the scheme's own laid over
     /// them, and with the alternate colours of an elevated window in
-    /// the place of its usual ones if `alternate`.
-    fn read(&self, scheme: Scheme, alternate: bool) -> Result<Theme, String> {
+    /// the place of its usual ones if `alternate`. For frames of
+    /// `glass`, the scheme's `glass` table is laid over all of that;
+    /// the high-contrast scheme has no such frames.
+    fn read(&self, scheme: Scheme, alternate: bool, glass: bool) -> Result<Theme, String> {
         let mut table = self.table.clone();
         for name in APART {
             table.remove(name);
@@ -810,6 +980,15 @@ impl Source {
             .collect();
         for over in &over {
             lay(&mut table, over);
+        }
+        if table.contains_key(PANE) {
+            return Err(format!("`{PANE}` is a key of the `{GLASS}` table alone"));
+        }
+        match table.remove(GLASS) {
+            Some(Value::Table(over)) if glass && scheme != Scheme::HighContrast => {
+                lay(&mut table, &over);
+            }
+            _ => {}
         }
         let other = table.remove(ALTERNATE);
         if alternate
@@ -832,7 +1011,7 @@ impl Source {
     /// If the source is one that [`Source::laid_over`] did not make,
     /// which cannot be.
     pub fn theme(&self, chosen: Chosen) -> Theme {
-        let read = |alternate| match self.read(chosen.scheme, alternate) {
+        let read = |alternate| match self.read(chosen.scheme, alternate, chosen.glass) {
             Ok(theme) => theme,
             Err(why) => panic!("a theme that was checked cannot be read: {why}"),
         };
@@ -885,6 +1064,18 @@ impl Glass {
 }
 
 impl Tone {
+    /// The tone with its sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Tone {
+        Tone {
+            fill: self.fill.zoomed(zoom),
+            line_width: zoom.pixels(self.line_width),
+            line_inset: zoom.pixels(self.line_inset),
+            edge: zoom.pixels(self.edge),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            ..self
+        }
+    }
+
     /// The tone in a window colour: its fill, its line, its buttons
     /// and what they are under the pointer and pressed. Its close
     /// button stays red, and its title and shadow stay.
@@ -903,6 +1094,57 @@ impl Tone {
     }
 }
 
+impl Panel {
+    /// The panel's sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Panel {
+        Panel {
+            fill: self.fill.zoomed(zoom),
+            menu_width: zoom.pixels(self.menu_width),
+            list_width: zoom.pixels(self.list_width),
+            radius: zoom.pixels(self.radius),
+            padding: zoom.pixels(self.padding),
+            row: zoom.pixels(self.row),
+            row_radius: zoom.pixels(self.row_radius),
+            gap: zoom.pixels(self.gap),
+            gap_inset: zoom.pixels(self.gap_inset),
+            indent: zoom.pixels(self.indent),
+            margin: zoom.pixels(self.margin),
+            picture: zoom.size(self.picture),
+            picture_gap: zoom.pixels(self.picture_gap),
+            picture_room: zoom.pixels(self.picture_room),
+            caption_room: zoom.pixels(self.caption_room),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            ..self
+        }
+    }
+}
+
+impl Banner {
+    /// The banners' sizes in the pixels of a screen at `zoom`.
+    const fn zoomed(self, zoom: Zoom) -> Banner {
+        let (sides, above, below) = self.padding;
+        Banner {
+            margin: zoom.pixels(self.margin),
+            width: zoom.pixels(self.width),
+            gap: zoom.pixels(self.gap),
+            radius: zoom.pixels(self.radius),
+            padding: (zoom.pixels(sides), zoom.pixels(above), zoom.pixels(below)),
+            icon_side: zoom.pixels(self.icon_side),
+            icon_down: zoom.pixels(self.icon_down),
+            icon_gap: zoom.pixels(self.icon_gap),
+            line_gap: zoom.pixels(self.line_gap),
+            body_gap: zoom.pixels(self.body_gap),
+            shadow_rows: zoom.pixels(self.shadow_rows),
+            fill: self.fill.zoomed(zoom),
+            ring: zoom.pixels(self.ring),
+            ask_fill: self.ask_fill.zoomed(zoom),
+            key_radius: zoom.pixels(self.key_radius),
+            key_room: zoom.size(self.key_room),
+            ..self
+        }
+    }
+}
+
 impl Theme {
     /// The built-in theme as it is before a person chooses anything:
     /// the dark scheme, in Twilight.
@@ -912,6 +1154,69 @@ impl Theme {
             let source = Source::built_in();
             source.theme(source.first())
         })
+    }
+
+    /// The theme with every size in the pixels of a screen at `zoom`,
+    /// each to the nearest pixel: what is drawn from it is drawn for
+    /// that screen's own pixels, its lines whole pixels wide and its
+    /// letters shaped for the size they show at (ADR 0878). At a zoom
+    /// of one it is the theme itself.
+    #[must_use]
+    pub fn zoomed(self, zoom: Zoom) -> Theme {
+        if zoom.is_one() {
+            return self;
+        }
+        let pixels = |points: i32| zoom.pixels(points);
+        Theme {
+            border: pixels(self.border),
+            bar: pixels(self.bar),
+            radius: pixels(self.radius),
+            active: self.active.zoomed(zoom),
+            inactive: self.inactive.zoomed(zoom),
+            elevated: Elevated {
+                active: self.elevated.active.zoomed(zoom),
+                inactive: self.elevated.inactive.zoomed(zoom),
+                word_radius: pixels(self.elevated.word_radius),
+                word_room: zoom.size(self.elevated.word_room),
+                ..self.elevated
+            },
+            icon_at: zoom.size(self.icon_at),
+            icon_side: pixels(self.icon_side),
+            title_gap: pixels(self.title_gap),
+            button_height: pixels(self.button_height),
+            button_widths: self.button_widths.map(pixels),
+            buttons_right: pixels(self.buttons_right),
+            button_radius: pixels(self.button_radius),
+            mark_side: pixels(self.mark_side),
+            mark_stroke_tenths: pixels(self.mark_stroke_tenths),
+            grab: pixels(self.grab),
+            corner: pixels(self.corner),
+            top_edge: pixels(self.top_edge),
+            drag_strip: pixels(self.drag_strip),
+            panel: self.panel.zoomed(zoom),
+            banner: self.banner.zoomed(zoom),
+            tip: Tip {
+                fill: self.tip.fill.zoomed(zoom),
+                radius: pixels(self.tip.radius),
+                room: zoom.size(self.tip.room),
+                below: pixels(self.tip.below),
+                shadow_rows: pixels(self.tip.shadow_rows),
+                ..self.tip
+            },
+            text: Text {
+                title: pixels(self.text.title),
+                menu: pixels(self.text.menu),
+                from: pixels(self.text.from),
+                notice_title: pixels(self.text.notice_title),
+                body: pixels(self.text.body),
+                tip: pixels(self.text.tip),
+                word: pixels(self.text.word),
+                ..self.text
+            },
+            hairline: pixels(self.hairline),
+            pane: self.pane.map(|pane| pane.zoomed(zoom)),
+            ..self
+        }
     }
 
     /// The theme with its frames in a window colour.
@@ -932,6 +1237,7 @@ impl Theme {
             content_ring: turn.of(self.content_ring),
             content_line: edge(self.content_line),
             button_line: edge(self.button_line),
+            pane: self.pane.map(|pane| pane.turned(turn)),
             ..self
         }
     }
@@ -977,6 +1283,27 @@ impl Theme {
         for width in self.button_widths {
             sizes.push(("button-widths", width, 8, 256));
         }
+        if let Some(pane) = &self.pane {
+            sizes.extend([
+                ("pane.blur", pane.blur, 0, 64),
+                ("pane.sheen-rows", pane.sheen_rows, 0, self.bar),
+                ("pane.sheen-others", pane.sheen_others, 0, 100),
+                ("pane.glow", pane.glow, 0, 64),
+                ("pane.warm-ring", pane.warm_ring, 0, 8),
+                ("pane.warm-halo", pane.warm_halo, 0, 64),
+                ("pane.grain", pane.grain, 0, 32),
+                ("pane.button-glow", pane.button_glow, 0, 32),
+                ("pane.title-halo", pane.title_halo, 0, 16),
+            ]);
+            for each in [0, 1] {
+                sizes.push(("pane.saturate", pane.saturate[each], 0, 300));
+                sizes.push(("pane.brighten", pane.brighten[each], 50, 200));
+            }
+            for soft in [pane.shadow[0], pane.shadow[1], pane.boxes] {
+                sizes.push(("a shadow's `down`", soft.down, 0, 64));
+                sizes.push(("a shadow's `blur`", soft.blur, 0, 96));
+            }
+        }
         for tone in tones {
             sizes.push(("edge", tone.edge, 1, 8));
             sizes.push(("line-width", tone.line_width, 0, self.border));
@@ -1014,10 +1341,13 @@ impl Theme {
     /// rows. A frame's fill runs over all its rows, so a bar's colours
     /// may differ a little with its window's height: they are taken of
     /// a frame [`ORDINARY_ROWS`] high. The built-in theme's do not
-    /// differ.
+    /// differ. Of a frame of glass the colour is its tint over the
+    /// desktop's own colour: what lies beneath a frame is not a
+    /// program's to know (ADR 0879).
     pub fn bar_tone(&self) -> (Colour, Colour) {
         let front = self.tone(true, false);
-        (front.fill.at(self.bar / 2, ORDINARY_ROWS), front.title)
+        let fill = front.fill.at(self.bar / 2, ORDINARY_ROWS);
+        (self.ground.towards(fill.covering(255), fill.cover), front.title)
     }
 
     /// The ring just outside the content of a window, elevated or not.
@@ -1145,7 +1475,7 @@ mod tests {
     }
 
     fn chosen(scheme: Scheme, colour: &str, intensity: u8) -> Chosen {
-        Chosen { scheme, colour: named(colour), intensity }
+        Chosen { scheme, colour: named(colour), intensity, glass: false }
     }
 
     /// Whether two colours are a step of a channel apart at most: the
@@ -1235,7 +1565,7 @@ mod tests {
         let source = Source::built_in();
         for scheme in Scheme::ALL {
             let shown = source.theme(chosen(scheme, "twilight", 42));
-            assert_eq!(shown, source.read(scheme, false).expect("a scheme"), "{scheme:?}");
+            assert_eq!(shown, source.read(scheme, false, false).expect("a scheme"), "{scheme:?}");
         }
     }
 
@@ -1291,7 +1621,8 @@ mod tests {
     #[test]
     fn a_frame_too_light_for_its_title_is_darkened_as_a_whole() {
         let source = Source::built_in();
-        let lemon = Chosen { scheme: Scheme::Dark, colour: Colour::rgb(0xff_e14d), intensity: 42 };
+        let colour = Colour::rgb(0xff_e14d);
+        let lemon = Chosen { scheme: Scheme::Dark, colour, intensity: 42, glass: false };
         let theme = source.theme(lemon);
         assert!(crate::colour::reads(theme.active.title, theme.active.fill.top, 45));
         assert!(near(theme.active.fill.top, 0x89_7537), "{:?}", theme.active.fill.top);
@@ -1320,14 +1651,15 @@ mod tests {
         let light = source.theme(chosen(Scheme::Light, "duke", 42)).elevated;
         assert_eq!(light.active.fill.top, Colour::rgb(0xe6_dcfa));
         // So is a yellow of a person's own.
-        let own = Chosen { scheme: Scheme::Dark, colour: Colour::rgb(0xff_e14d), intensity: 42 };
+        let colour = Colour::rgb(0xff_e14d);
+        let own = Chosen { scheme: Scheme::Dark, colour, intensity: 42, glass: false };
         assert_eq!(source.theme(own).elevated, duke);
     }
 
     #[test]
     fn a_file_laid_over_changes_its_keys_and_no_other() {
         let file = "bar = 40\n[active]\ntitle = \"#FFEEDD\"\n[light.active]\ntitle = \"#001122\"\n\
-                    [colours]\nplum = \"#7A3FD0\"\n[fonts]\nfamily = \"Inter\"\n";
+                    [colors]\nplum = \"#7A3FD0\"\n[fonts]\nfamily = \"Inter\"\n";
         let (source, refused) = Source::built_in().laid_over(file);
         assert_eq!(refused, []);
         let (theme, basic) = (source.theme(source.first()), Theme::basic());
@@ -1353,7 +1685,7 @@ mod tests {
     #[test]
     fn a_key_that_cannot_be_taken_is_refused_by_name_and_the_rest_is_taken() {
         let file = "bar = 400\nradius = 6\nsparkle = true\n[active]\ntitle = \"white\"\nedge = 0\n\
-                    [panel]\nrow = \"tall\"\n[designed]\ncolour = \"mauve\"\n[light]\nlightness = 101\n";
+                    [panel]\nrow = \"tall\"\n[designed]\ncolor = \"mauve\"\n[light]\nlightness = 101\n";
         let (source, refused) = Source::built_in().laid_over(file);
         let keys: Vec<&str> = refused.iter().map(|refusal| refusal.key.as_str()).collect();
         assert_eq!(
@@ -1362,7 +1694,7 @@ mod tests {
                 "active.edge",
                 "active.title",
                 "bar",
-                "designed.colour",
+                "designed.color",
                 "light.lightness",
                 "panel.row",
                 "sparkle"
@@ -1378,5 +1710,63 @@ mod tests {
         assert_eq!(same, source);
         assert_eq!(refused.len(), 1);
         assert!(refused[0].key.is_empty());
+    }
+    #[test]
+    fn the_glass_tables_are_laid_over_a_scheme_for_frames_of_glass_alone() {
+        let source = Source::built_in();
+        let glass = |scheme| source.theme(Chosen { glass: true, ..chosen(scheme, "twilight", 42) });
+        let plain = |scheme| source.theme(chosen(scheme, "twilight", 42));
+        // A theme read for any other frame knows nothing of glass.
+        assert_eq!(plain(Scheme::Dark), Theme::basic());
+        assert_eq!((plain(Scheme::Dark).pane, plain(Scheme::Light).pane), (None, None));
+        // Read for glass, the frames' fills let what is beneath show,
+        // and every size of the frame is as it was.
+        let (dark, light) = (glass(Scheme::Dark), glass(Scheme::Light));
+        let pane = dark.pane.unwrap();
+        assert_eq!((pane.blur, pane.grain, pane.warm_ring), (22, 5, 2));
+        assert!(dark.active.fill.top.cover < 255 && dark.inactive.fill.bottom.cover < 255);
+        let basic = Theme::basic();
+        assert_eq!((dark.border, dark.bar, dark.radius), (basic.border, basic.bar, basic.radius));
+        assert_eq!(dark.panel, basic.panel);
+        // An elevated window's frame stays what it is: nothing shows
+        // through the frame of a program that runs as the administrator.
+        assert_eq!(dark.elevated, basic.elevated);
+        // The light scheme has its own glass.
+        assert_ne!(light.pane, dark.pane);
+        assert_ne!(light.active.fill, dark.active.fill);
+        assert!(light.active.fill.top.cover < 255);
+        // High contrast has none, whatever is asked.
+        assert_eq!(glass(Scheme::HighContrast), plain(Scheme::HighContrast));
+        // The window colour a person chose tints the glass, and what
+        // shows through it is as much.
+        let fern = source.theme(Chosen { glass: true, ..chosen(Scheme::Dark, "fern", 42) });
+        assert_ne!(fern.active.fill, dark.active.fill);
+        assert_eq!(fern.active.fill.top.cover, dark.active.fill.top.cover);
+        assert_ne!(fern.pane.unwrap().glow_colour, pane.glow_colour);
+        assert_eq!(fern.pane.unwrap().warm_ring_colour, pane.warm_ring_colour);
+    }
+
+    #[test]
+    fn a_file_changes_the_glass_and_what_it_cannot_take_there_is_refused() {
+        let file = "[glass.pane]\nblur = 12\n[light.glass.active]\nline = \"#FFFFFF40\"\n";
+        let (source, refused) = Source::built_in().laid_over(file);
+        assert_eq!(refused, []);
+        let glass = |scheme| source.theme(Chosen { glass: true, ..chosen(scheme, "twilight", 42) });
+        assert_eq!(glass(Scheme::Dark).pane.unwrap().blur, 12);
+        assert_eq!(glass(Scheme::Light).active.line, Colour { cover: 0x40, ..Colour::WHITE });
+        assert_eq!(source.theme(chosen(Scheme::Dark, "twilight", 42)), Theme::basic());
+        // A blur wider than is allowed, and the keys of glass where no
+        // glass is.
+        for (file, key) in [
+            ("[glass.pane]\nblur = 900\n", "glass.pane.blur"),
+            ("[glass.pane]\nsparkle = 1\n", "glass.pane.sparkle"),
+            ("[pane]\nblur = 12\n", "pane.blur"),
+            ("[high-contrast.pane]\nblur = 12\n", "high-contrast.pane.blur"),
+        ] {
+            let (same, refused) = Source::built_in().laid_over(file);
+            let keys: Vec<&str> = refused.iter().map(|refusal| refusal.key.as_str()).collect();
+            assert_eq!(keys, [key], "{file}: {refused:?}");
+            assert_eq!(&same, Source::built_in(), "{file}");
+        }
     }
 }

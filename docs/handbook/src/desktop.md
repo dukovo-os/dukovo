@@ -11,11 +11,12 @@ move, resize, maximize, minimize and close it with the mouse or the
 keys; the console is back when the desktop's program ends. You snap
 windows side by side, sort them into several desktops, say where your
 monitors stand, and choose how it all looks. The full references are
-desktop(1), windowd(1), windowd.json(5), windowd-theme(5), consoled(8),
+desktop(1), windowd(1), windowd.json(5), windowd-theme(5),
+windowd-pointers(5), consoled(8),
 inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
 windows and the clipboard ADRs 0840 to 0844, for notifications,
 passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
-for looks ADRs 0870 to 0876.
+for looks, pointers and scale ADRs 0870 to 0879.
 
 ## Starting it
 
@@ -198,45 +199,55 @@ windowd.json(5) lists every key.
 
 ## Looks
 
-The desktop has three schemes, and you choose the colour of your
+The desktop has three schemes, and you choose the color of your
 windows. Both are settings of the same file:
 
 ```
 {
-  "look": { "theme": "light", "colour": "fern", "intensity": 60 }
+  "look": { "theme": "light", "color": "fern", "intensity": 60 }
 }
 ```
 
 | Key | What it chooses | As built |
 | --- | --- | --- |
 | `theme` | The scheme: `"dark"`, `"light"` or `"high-contrast"` | `"dark"` |
-| `colour` | The colour of the windows' frames: a name, or any colour as `"#RRGGBB"` | `"twilight"` |
-| `intensity` | How strong that colour is, from 15 to 85 | 42 |
+| `color` | The color of the windows' frames: a name, or any color as `"#RRGGBB"` | `"twilight"` |
+| `intensity` | How strong that color is, from 15 to 85 | 42 |
+| `frame` | `"glass"` lets the desktop and the windows behind show through a window's frame, blurred | `"basic"` |
 | `motion` | `"reduced"` has a button change at once under the pointer where it otherwise fades | `"full"` |
 | `name` | A theme of your own or of someone else's making, by its name | `"dukovo"` |
 
-The colours with names are `sky`, `twilight`, `steel`, `lagoon`,
-`fern`, `duke`, `orchid` and `graphite`. Whatever colour you write,
+The colors with names are `sky`, `twilight`, `steel`, `lagoon`,
+`fern`, `duke`, `orchid` and `graphite`. Whatever color you write,
 the desktop keeps a window's title readable on its bar: a frame in a
-very pale or a very dark colour comes out a little darker or lighter
+very pale or a very dark color comes out a little darker or lighter
 than you wrote it.
 
+With `"frame": "glass"` the frames are of glass, in the dark scheme
+and the light one: each is a tint in your window color over a blurred
+view of whatever is behind it, the window you work in has a warm
+light around it, and a button glows under the pointer. Menus,
+notifications and tips stay solid, so that their words are as easy to
+read as before. Glass asks more of the processor than Basic while
+things move behind a frame, and nothing while the desktop is still.
+
 The high contrast scheme is black and white with one yellow accent,
-for when low contrast is hard to read. It takes no window colour; your
-colour is kept for when you go back.
+for when low contrast is hard to read. It takes no window color and
+has no glass; your color and your frames are kept for when you go
+back.
 
 The desktop's own words, the titles, the menus and the notifications,
 are set in Noto Sans. Programs choose their own fonts.
 
-A theme is a text file of sizes and colours, and you can make one.
+A theme is a text file of sizes and colors, and you can make one.
 The built-in theme is there to read, with a line about every key:
 `/system/resources/themes/dukovo.toml`. A theme of your own holds only
 what it changes. This one, saved as
-`~/.config/windowd/themes/plum.toml`, adds a window colour and
+`~/.config/windowd/themes/plum.toml`, adds a window color and
 changes the desktop behind the windows of the light scheme:
 
 ```
-[colours]
+[colors]
 plum = "#8E4585"
 
 [light]
@@ -245,7 +256,7 @@ ground = "#E6DCE6"
 
 ```
 {
-  "look": { "name": "plum", "theme": "light", "colour": "plum" }
+  "look": { "name": "plum", "theme": "light", "color": "plum" }
 }
 ```
 
@@ -253,6 +264,50 @@ Tell the desktop to read the files again (`pkill -USR1 desktop`) and
 every window is drawn the new way at once. A mistake in a theme is
 said by the file and the key, and that key stays as the built-in theme
 has it. windowd-theme(5) lists every key.
+
+## The pointer
+
+The pointer can be larger, and another color. Its size is from 24 to
+64, 32 as built, and its color white, black or yellow, each with an
+edge that shows on any ground. Yellow at 48 is hard to lose:
+
+```
+{
+  "pointer": { "size": 48, "color": "yellow" }
+}
+```
+
+The pointer is drawn for the size you ask for, so a large one is as
+sharp as a small one, and on a screen that shows everything larger
+(`scale`, under [Screens](#screens)) it is larger by as much.
+
+The pointer's shape says what a click would do: the arrow, a beam over
+text you can select, a hand over what can be followed, arrows over an
+edge that can be dragged, a ring that turns while a program is busy.
+With `"motion": "reduced"` the ring stands still.
+
+The shapes are a set of drawings, and you can change any of them. The
+built-in set is there to copy from: `/system/resources/pointers/dukovo`
+holds an SVG file for each shape and a table, `pointers.toml`, that
+names them. A set of your own is a folder with the drawings it changes
+and a table for those, here
+`~/.config/windowd/pointers/mine/pointers.toml` beside `arrow.svg`:
+
+```
+[default]
+file = "arrow.svg"
+hot = [3, 3]
+```
+
+```
+{
+  "pointer": { "set": "mine" }
+}
+```
+
+Every other shape stays the built-in set's. `hot` is the point of the
+drawing that points. windowd-pointers(5) says how a drawing takes the
+pointer's color and lists every shape.
 
 ## Screens
 
@@ -286,7 +341,10 @@ A screen is named by its plug, as programs are told it, or by its
 monitor's maker and model, which follows the monitor to any plug. Each
 may have a `mode`, a `scale` from 1 to 4 in quarters, a `turn` of 90,
 180 or 270 degrees for a monitor on its side or hung upside down, and
-`"use": false` to leave it dark. A layout gives each screen of one set
+`"use": false` to leave it dark. At any scale the frames, the lists,
+the notices and the pointer are drawn for the screen's own pixels:
+lines stay crisp and words sharp at 1.25 and 1.5 as at 2. A layout
+gives each screen of one set
 its corner on the desktop, and is used when exactly those screens are
 in use: your desk and a meeting room each keep their own. The screens
 of a layout must touch and must not overlap. The desktop takes the
@@ -380,7 +438,7 @@ or with *Full title bar for this app* in the terminal's window menu,
 the tabs lie in a row of the window's own beneath the bar. In the bar
 the tabs go with the look you chose ([Looks](#looks)): pale with dark
 names on the light scheme's bar, black with white lines in high
-contrast. The tab in front is always the colour of the page it belongs
+contrast. The tab in front is always the color of the page it belongs
 to.
 
 If the window server is started again, the terminal keeps every tab
@@ -420,8 +478,8 @@ window that paints an amber bar of its own has it inside an ordinary
 frame. The list of windows (Alt+Tab) shows the shield and the word on
 such a window's row.
 
-The amber is the desktop's own and does not follow the window colour
-you chose ([Looks](#looks)). If you choose a window colour that is
+The amber is the desktop's own and does not follow the window color
+you chose ([Looks](#looks)). If you choose a window color that is
 itself near amber, these frames are violet instead, so that the two
 can never be taken for one another.
 
@@ -449,7 +507,7 @@ draw or read a key.
 
 When `elevate` needs your password, or an app's permission is asked
 about, the desktop shows a notice in the corner where notifications
-show, in colours no notification has:
+show, in colors no notification has:
 
 > **A password is asked for**
 > Press Ctrl Alt Delete to type it at the system's own prompt.
