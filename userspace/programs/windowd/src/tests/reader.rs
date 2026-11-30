@@ -20,7 +20,7 @@ use display_pattern::pattern;
 use input::abi::{
     KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_KP0,
     KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -625,6 +625,32 @@ fn what_sticky_keys_and_mouse_keys_do_is_said() {
     assert_eq!(tap(&mut world, &[KEY_KP0]), ["held"]);
     assert_eq!(tap(&mut world, &[KEY_KPDOT]), ["let go"]);
     assert_eq!(tap(&mut world, &[KEY_KP6]), Vec::<String>::new());
+}
+
+#[test]
+fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    notify(&mut world, notice("Backup done"));
+    notify(&mut world, notice("Backup started"));
+    world.reader_told(&reader);
+    // The reader's own key for them, as if its key were held.
+    world.chord(KEY_LEFTMETA, KEY_N);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Key(KEY_N, false)), "{told:?}");
+    let mut close = |world: &mut World| {
+        world.key(KEY_LEFTMETA, true);
+        world.chord(KEY_LEFTSHIFT, KEY_N);
+        world.key(KEY_LEFTMETA, false);
+        let told = world.reader_told(&reader);
+        says_of_own(&mut own, told)
+    };
+    assert_eq!(close(&mut world), ["2 notifications closed"]);
+    assert_eq!(close(&mut world), ["No notifications"]);
+    notify(&mut world, notice("Backup done"));
+    assert_eq!(close(&mut world).last().map(String::as_str), Some("1 notification closed"));
 }
 
 #[test]

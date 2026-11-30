@@ -512,7 +512,10 @@ longer than 64 KiB is not read.
 The banners are windowd's own pixels over the windows, and belong to
 no program. A press of a button on a banner is the banner's, unless
 another button is held already, as during a drag. Where a banner is,
-the pointer is over no window.
+the pointer is over no window. Super+Shift+N takes away every
+notification that shows, as a press on each would, and a screen reader
+is told how many went; Super+N is the reader's own key for the
+notifications (*reader*(1)) without its key held.
 
 consoled tells windowd, on the connection of the loan, when a password
 or a question waits at the prompt of the console the desktop stands in

@@ -125,6 +125,10 @@ is held are the reader's, which no program receives:
 program. The reader key pressed twice within 0.4 seconds is the key
 itself, for the program.
 
+In the desktop *Super+N* says the notifications that show as the
+reader key with *N* does, and *Super+Shift+N* closes them
+(*desktop*(1), *NOTIFICATIONS*).
+
 # EXIT STATUS
 
 0 when it did as asked; 1 for a value out of range, a readerd that is

@@ -34,12 +34,13 @@
 //! layout *us*, and those of the number pad. Ctrl+Alt+Plus and
 //! Ctrl+Alt+Minus make everything on a screen larger and smaller, and
 //! Alt+Left Shift+Num Lock gives the number pad to the pointer, or
-//! back.
+//! back. Super+N has the screen reader say the notifications that
+//! show, and Super+Shift+N closes them.
 
 use input::abi::{
     KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN, KEY_EQUAL, KEY_ESC, KEY_F1,
     KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_KPDOT, KEY_KPMINUS, KEY_KPPLUS, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_NUMLOCK, KEY_RIGHT,
+    KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT,
     KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_SCROLLLOCK, KEY_SPACE, KEY_TAB,
     KEY_UP,
 };
@@ -128,6 +129,12 @@ pub enum Aid {
     },
     /// Mouse keys are to go on, or off if they are on.
     MouseKeys,
+    /// The notifications that show are to be said by the screen
+    /// reader; or to go, for `close`.
+    Notices {
+        /// Whether they are to go.
+        close: bool,
+    },
 }
 
 /// What pressing the key of Linux code `code` asks of the desktop's
@@ -146,6 +153,7 @@ pub fn aid(held: &ModifiersState, code: u16) -> Option<Aid> {
         KEY_EQUAL | KEY_KPPLUS if super_only => Some(Aid::Magnify { out: false }),
         KEY_MINUS | KEY_KPMINUS if super_only && !held.shift => Some(Aid::Magnify { out: true }),
         KEY_ESC if super_only && !held.shift => Some(Aid::MagnifyOff),
+        KEY_N if super_only => Some(Aid::Notices { close: held.shift }),
         _ => None,
     }
 }
@@ -387,6 +395,17 @@ mod tests {
             let with_super = ModifiersState { logo: true, ..held(true, true, false) };
             assert_eq!(aid(&with_super, code), None);
         }
+    }
+
+    #[test]
+    fn super_and_n_is_the_notifications_and_with_shift_closes_them() {
+        let held = |logo, shift| ModifiersState { logo, shift, ..Default::default() };
+        assert_eq!(aid(&held(true, false), KEY_N), Some(Aid::Notices { close: false }));
+        assert_eq!(aid(&held(true, true), KEY_N), Some(Aid::Notices { close: true }));
+        assert_eq!(aid(&held(false, false), KEY_N), None);
+        assert_eq!(aid(&held(false, true), KEY_N), None);
+        let more = ModifiersState { ctrl: true, ..held(true, false) };
+        assert_eq!(aid(&more, KEY_N), None);
     }
 
     #[test]

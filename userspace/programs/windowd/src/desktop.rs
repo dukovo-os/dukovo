@@ -26,7 +26,7 @@ use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
 use input::abi::{
-    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTALT,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N, KEY_RIGHTALT,
 };
 use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
@@ -579,7 +579,26 @@ where
             Aid::Lens => self.turn_lens(),
             Aid::Scale { down } => self.rescale(down),
             Aid::MouseKeys => self.turn_mouse_keys(now_ns),
+            // The screen reader's own key for them, without its key
+            // held: a reader that listens says them.
+            Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
+            Aid::Notices { close: true } => self.close_notices(now_ns),
         }
+    }
+
+    /// Takes away the notifications that show, at `now_ns`, as a
+    /// press on each does: the way to be rid of one from the keyboard.
+    /// How many went is said.
+    fn close_notices(&mut self, now_ns: u64) {
+        let dress = self.shell.windows.dress().clone();
+        let went = self.banners.dismiss(&dress, now_ns);
+        self.shell.changed.windows |= went > 0;
+        let said = match went {
+            0 => "No notifications".to_owned(),
+            1 => "1 notification closed".to_owned(),
+            went => format!("{went} notifications closed"),
+        };
+        self.shell.reader.did(&said);
     }
 
     /// Has sticky keys, slow keys and mouse keys be as they are set

@@ -246,10 +246,12 @@ four notifications show at a time, fewer on a screen too low for four.
 The others wait their turn, a critical one first. Of more than 64 that
 wait, the one that waited longest and is not critical is dropped.
 
-A banner goes when its time is over, or when it is pressed on with the
-pointer. Its time is what its sender asked for, and 5 seconds, or what
-the settings say, for one whose sender asked for none. A critical one,
-and one whose sender asked for 0 seconds, stays until it is pressed on.
+A banner goes when its time is over, when it is pressed on with the
+pointer, or with *Super+Shift+N*, which closes all that show. Its time
+is what its sender asked for, and 5 seconds, or what the settings say,
+for one whose sender asked for none. A critical one, and one whose
+sender asked for 0 seconds, stays until it is closed. With the screen
+reader on, *Super+N* has it say the notifications that show.
 With *notifications.do_not_disturb* set, only critical ones show, and
 the others are not kept for later; *notifications*(1) lists them all.
 
@@ -584,6 +586,12 @@ These keys are the desktop's own and reach no program:
 
 *Super+Esc*
 	Turns the magnifier off.
+
+*Super+N*
+	Has the screen reader say the notifications that show.
+
+*Super+Shift+N*
+	Closes the notifications that show (*NOTIFICATIONS*).
 
 *Shift* five times
 	Turns sticky keys on, or off if they are on (*STICKY AND SLOW

@@ -6,7 +6,7 @@
 
 use display::loan::Asked;
 use display_pattern::pattern;
-use input::abi::{BTN_LEFT, BTN_RIGHT, KEY_A};
+use input::abi::{BTN_LEFT, BTN_RIGHT, KEY_A, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N};
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::letters::Fixed;
 use window_frame::{Canvas, Theme};
@@ -190,6 +190,38 @@ fn the_newest_is_nearest_the_corner_and_no_more_than_four_show() {
     shows_notice(&mut world, &notice("Six"), place(0));
     assert!(bare(&mut world, place(1)));
     pass(&mut world, 5 * SECOND);
+    assert!(bare(&mut world, place(0)));
+}
+
+#[test]
+fn super_shift_and_n_closes_the_notifications_that_show() {
+    let mut world = World::one_screen();
+    let critical = Notice { critical: true, ..notice("The drive is full") };
+    for notice in [notice("One"), critical.clone(), notice("Three"), notice("Four"), notice("Five")]
+    {
+        let now = world.now();
+        world.desktop.notified(now, notice);
+    }
+    world.settle();
+    let step = rows(&banner_of(&notice("One"), &[Run::Words(BODY)])) + GAP;
+    let place = |at: i32| (TOP_RIGHT.0, TOP_RIGHT.1 + at * step);
+    shows_notice(&mut world, &notice("Four"), place(0));
+    shows_notice(&mut world, &critical, place(2));
+    // The four that show go, the critical one too, which no time
+    // takes away, and the one that waited shows.
+    let close = |world: &mut World| {
+        world.key(KEY_LEFTMETA, true);
+        world.chord(KEY_LEFTSHIFT, KEY_N);
+        world.key(KEY_LEFTMETA, false);
+        world.settle();
+    };
+    close(&mut world);
+    shows_notice(&mut world, &notice("Five"), place(0));
+    assert!(bare(&mut world, place(1)));
+    close(&mut world);
+    assert!(bare(&mut world, place(0)));
+    // With none it does nothing.
+    close(&mut world);
     assert!(bare(&mut world, place(0)));
 }
 
