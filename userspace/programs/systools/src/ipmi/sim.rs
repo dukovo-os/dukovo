@@ -58,7 +58,12 @@ pub(crate) struct Sim {
     pub sel_erased: u32,
     sel_reservation: u16,
     pub erase_requests: usize,
+    /// The Reserve SEL requests an erase of the log still refuses, while
+    /// one is under way.
     erase_pending: Option<u8>,
+    /// Erases the log at the start of Clear SEL and says so, as QEMU's
+    /// BMC does, and not over the requests after it.
+    pub erase_at_once: bool,
     /// The FRU device's data, for device 0.
     pub fru: Vec<u8>,
     pub fru_by_words: bool,
@@ -186,6 +191,7 @@ impl Sim {
             sel_reservation: 0,
             erase_requests: 0,
             erase_pending: None,
+            erase_at_once: false,
             fru: Vec::new(),
             fru_by_words: false,
             largest_fru_read: 0,
@@ -396,10 +402,7 @@ impl Sim {
             }
             0x23 => self.get_sdr(data),
             0x40 => self.sel_info(),
-            0x42 => {
-                self.sel_reservation = self.sel_reservation.wrapping_add(1).max(1);
-                ok(&self.sel_reservation.to_le_bytes())
-            }
+            0x42 => self.reserve_sel(),
             0x43 => self.get_sel_entry(data),
             0x47 => self.clear_sel(data),
             0x48 if self.sel_time_refused => vec![0xC9],
@@ -497,24 +500,50 @@ impl Sim {
         match action {
             0xAA => {
                 self.erase_requests += 1;
-                self.erase_pending = Some(1);
+                // The erase cancels the reservation (section 31.4).
+                self.sel_reservation = self.sel_reservation.wrapping_add(1).max(1);
+                if self.erase_at_once {
+                    self.erase_ended();
+                    return ok(&[0x01]);
+                }
+                self.erase_pending = Some(2);
                 ok(&[0x00])
             }
-            0x00 => match self.erase_pending {
-                Some(0) => {
-                    self.sel.clear();
-                    self.sel_erased += 1;
-                    self.erase_pending = None;
-                    ok(&[0x01])
-                }
-                Some(left) => {
-                    self.erase_pending = Some(left - 1);
-                    ok(&[0x00])
-                }
-                None => ok(&[0x01]),
-            },
+            // The reservation is one taken after the erase, which has ended.
+            0x00 => ok(&[0x01]),
             _ => vec![0xCC],
         }
+    }
+
+    /// Reserve SEL, refused with 81h while the log is being erased.
+    fn reserve_sel(&mut self) -> Vec<u8> {
+        if self.erasing() {
+            return vec![0x81];
+        }
+        self.sel_reservation = self.sel_reservation.wrapping_add(1).max(1);
+        ok(&self.sel_reservation.to_le_bytes())
+    }
+
+    /// Whether an erase of the log is still under way, after this request
+    /// took one of its steps; the log is emptied after its last.
+    fn erasing(&mut self) -> bool {
+        match self.erase_pending {
+            Some(0) => {
+                self.erase_ended();
+                false
+            }
+            Some(left) => {
+                self.erase_pending = Some(left - 1);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn erase_ended(&mut self) {
+        self.sel.clear();
+        self.sel_erased += 1;
+        self.erase_pending = None;
     }
 
     fn set_sel_time(&mut self, data: &[u8]) -> Vec<u8> {

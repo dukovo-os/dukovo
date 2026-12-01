@@ -31,6 +31,11 @@ const LAST_ENTRY: u16 = 0xFFFF;
 /// Bytes of a record of the log.
 const ENTRY_LEN: usize = 16;
 
+/// The completion code of a reservation the BMC cancelled (table 5-2).
+const RESERVATION_CANCELLED: u8 = 0xC5;
+/// Reserve SEL's own completion code: the log is being erased.
+const ERASE_IN_PROGRESS: u8 = 0x81;
+
 /// Timestamps up to this are seconds since the BMC started, not since
 /// 1970 (section 31.3: the clock has not been set).
 const SINCE_START_MAX: u32 = 0x2000_0000;
@@ -224,24 +229,45 @@ fn get_entry(link: &mut dyn Transport, reservation: u16, id: u16) -> Result<(u16
 }
 
 /// Erases the log: Clear SEL with its reservation (section 31.9), asked
-/// for progress until the erase ends.
+/// for progress until the erase ends. The erase cancels the reservation
+/// it was started with (section 31.4), so the progress is asked with a
+/// new one, which the BMC may refuse while it is still erasing.
 ///
 /// # Errors
 ///
 /// If the BMC refuses, does not answer, or the erase does not end.
 pub(crate) fn clear_log(link: &mut dyn Transport) -> Result<()> {
-    let reservation = reserve(link)?;
-    let [low, high] = reservation.to_le_bytes();
-    // "CLR" and 0xAA starts the erase; 0x00 asks how far it is.
-    command(link, NETFN_STORAGE, CLEAR_SEL, &[low, high, b'C', b'L', b'R', 0xAA])?;
+    let mut reservation = reserve(link)?;
+    // "CLR" and 0xAA starts the erase; 0x00 asks how far it is. A BMC
+    // that erases at once, as QEMU's does, says so to the first.
+    if erased(link, reservation, 0xAA)? {
+        return Ok(());
+    }
     for _ in 0..ERASE_POLLS {
-        let reply = command(link, NETFN_STORAGE, CLEAR_SEL, &[low, high, b'C', b'L', b'R', 0x00])?;
-        if reply.first().is_some_and(|progress| progress & 0x0F == 0x01) {
-            return Ok(());
+        match erased(link, reservation, 0x00) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(Error::Completion(RESERVATION_CANCELLED)) => match reserve(link) {
+                Ok(new) => {
+                    reservation = new;
+                    continue;
+                }
+                Err(Error::Completion(ERASE_IN_PROGRESS)) => {}
+                Err(error) => return Err(error),
+            },
+            Err(error) => return Err(error),
         }
         thread::sleep(Duration::from_millis(100));
     }
     Err(Error::Refused("the BMC did not finish erasing the event log".into()))
+}
+
+/// One Clear SEL with `action`: whether the BMC says the erase has ended,
+/// bits 3:0 of its answer being 1, and not 0 for still erasing.
+fn erased(link: &mut dyn Transport, reservation: u16, action: u8) -> Result<bool> {
+    let [low, high] = reservation.to_le_bytes();
+    let reply = command(link, NETFN_STORAGE, CLEAR_SEL, &[low, high, b'C', b'L', b'R', action])?;
+    Ok(reply.first().is_some_and(|progress| progress & 0x0F == 0x01))
 }
 
 /// The BMC's clock, which stamps the log's entries (section 31.10): seconds
@@ -323,13 +349,35 @@ mod tests {
     }
 
     #[test]
-    fn clearing_reserves_sends_clr_and_waits_for_the_erase() {
+    fn clearing_reserves_sends_clr_and_waits_for_the_erase_with_a_new_reservation() {
+        // The simulated BMC cancels the reservation the erase was started
+        // with, and refuses a new one twice while it erases.
         let mut bmc = Sim::new();
         bmc.sel = vec![sim::sel_entry(1, 100, 0x01, 4, 0x01, [0x59, 0x5A, 0x55])];
         clear_log(&mut bmc).unwrap();
         assert!(bmc.sel.is_empty());
         assert!(read_log(&mut bmc).unwrap().is_empty());
-        assert_eq!(bmc.erase_requests, 1);
+        assert_eq!((bmc.erase_requests, bmc.sel_erased), (1, 1));
+    }
+
+    #[test]
+    fn a_bmc_that_erases_at_once_says_so_to_the_first_clear() {
+        let mut bmc = Sim::new();
+        bmc.erase_at_once = true;
+        bmc.sel = vec![sim::sel_entry(1, 100, 0x01, 4, 0x01, [0x59, 0x5A, 0x55])];
+        clear_log(&mut bmc).unwrap();
+        assert!(bmc.sel.is_empty());
+        assert_eq!((bmc.erase_requests, bmc.sel_erased), (1, 1));
+    }
+
+    #[test]
+    fn the_erase_cancels_the_reservation_it_was_started_with() {
+        let mut bmc = Sim::new();
+        bmc.erase_at_once = true;
+        let reservation = reserve(&mut bmc).unwrap();
+        assert!(erased(&mut bmc, reservation, 0xAA).unwrap());
+        let asked = erased(&mut bmc, reservation, 0x00);
+        assert!(matches!(asked, Err(Error::Completion(RESERVATION_CANCELLED))), "{asked:?}");
     }
 
     #[test]
