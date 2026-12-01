@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -360,6 +361,71 @@ func TestOllamaGetsTheRequestAsTheServersOwnAndStreamsItsAnswer(t *testing.T) {
 	unasked.Body.Close()
 	if unasked.StatusCode != http.StatusUnauthorized || seen != nil {
 		t.Fatalf("%d, Ollama asked: %v", unasked.StatusCode, seen != nil)
+	}
+}
+
+// Ollama's answer may begin before the proxy has passed on all of the
+// page's request: the request still reaches Ollama whole, and the answer
+// streams to its end. The page server would otherwise read away what is
+// left of the request as it sends the answer's headers, and the request to
+// Ollama would break off, taking the answer with it. (The proxy reads to
+// the end of every request after its last byte, so this could happen to
+// any request, if seldom.)
+func TestAnAnswerBeforeTheWholeRequestStillStreams(t *testing.T) {
+	release := make(chan struct{})
+	var released sync.Once
+	let := func() { released.Do(func() { close(release) }) }
+	got := make(chan string, 1)
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This Ollama answers before it reads, so its own server must
+		// leave the request to it too.
+		http.NewResponseController(w).EnableFullDuplex()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, "{\"message\":\"Hel\"}\n")
+		w.(http.Flusher).Flush()
+		body, _ := io.ReadAll(r.Body)
+		got <- string(body)
+		<-release
+		io.WriteString(w, "{\"message\":\"lo\",\"done\":true}\n")
+	}))
+	defer ollama.Close()
+	// Should the test end early, Ollama's answer still ends, so that its
+	// server can close.
+	defer let()
+	f := newFixture(t, strings.TrimPrefix(ollama.URL, "http://"))
+	page := httptest.NewServer(f.handler)
+	defer page.Close()
+
+	// The request's body comes a moment after its headers.
+	body, sender := io.Pipe()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		io.WriteString(sender, `{"model":"m"}`)
+		sender.Close()
+	}()
+	r, _ := http.NewRequest(http.MethodPost, page.URL+"/ollama/api/chat", body)
+	r.SetBasicAuth("anyone", testPassword)
+	client := &http.Client{Timeout: 10 * time.Second}
+	answer, err := client.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	lines := bufio.NewReader(answer.Body)
+	if first, err := lines.ReadString('\n'); err != nil || first != "{\"message\":\"Hel\"}\n" {
+		t.Fatalf("%q %v", first, err)
+	}
+	select {
+	case request := <-got:
+		if request != `{"model":"m"}` {
+			t.Fatalf("Ollama got the request %q", request)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached Ollama whole")
+	}
+	let()
+	if rest, _ := io.ReadAll(lines); string(rest) != "{\"message\":\"lo\",\"done\":true}\n" {
+		t.Fatalf("%q", rest)
 	}
 }
 
