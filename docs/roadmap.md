@@ -293,7 +293,7 @@ Every phase has the same definition of done: code merged with CI green, tests ad
 
 ### Releases to 1.0
 
-Five releases lead to 1.0.0. Each is tagged from `main`. Phases 18 and 19 are built on branches of their own (`phase/18-containers` and `phase/19-server-hw`), and each merges into `main` only after the release before it is tagged, so the lab round that cleared a release is never undone by work that round did not test. The week-long soak runs once, at the release candidates: Phases 18 and 19 change the kernel, and a soak proves only the kernel it ran on.
+Five releases lead to 1.0.0. Each is tagged from `main`. Phases 18 and 19 were built on branches of their own (`phase/18-containers` and `phase/19-server-hw`) until 1.0.0-alpha.1 was tagged, so that the lab round that cleared it was never undone by work that round did not test; since that tag, they are built on `main`. The week-long soak runs once, at the release candidates: Phases 18 and 19 change the kernel, and a soak proves only the kernel it ran on.
 
 | Release | What it brings | Gate | Status |
 | --- | --- | --- | --- |
@@ -507,7 +507,7 @@ A server subset of the Linux binary compatibility layer, outside the TCB except 
 
 ### Phase 19: Server hardware (XL)
 
-Real servers are not virtual machines: they have two sockets, several PCI root buses, a RAID controller in front of the disks, 10 to 100 Gb/s network cards and a management controller (BMC). This phase makes Dukovo run on them, tested on a two-socket reference server with a Dell PERC RAID controller. The phase lands before the first release candidate: the steps the reference server needs in 1.0.0-alpha.2 and the rest in 1.0.0-beta.1. It is listed below in two parts, each with an exit of its own: the first part is the reference server itself, in steps 1 to 13, the second every other server, whose steps are numbered when it starts. Step 1 went to main by itself, the rest of the first part shares the branch `phase/19-server-hw`, and the second part a branch started from it. The phase also carries the last web console work before 1.0: the console's pages for a server, several servers from one console, and hosting many websites. Needs Phases 10 to 12 and 16.
+Real servers are not virtual machines: they have two sockets, several PCI root buses, a RAID controller in front of the disks, 10 to 100 Gb/s network cards and a management controller (BMC). This phase makes Dukovo run on them, tested on a two-socket reference server with a Dell PERC RAID controller. The phase lands before the first release candidate: the steps the reference server needs in 1.0.0-alpha.2 and the rest in 1.0.0-beta.1. It is listed below in two parts, each with an exit of its own: the first part is the reference server itself, in steps 1 to 13, the second every other server, whose steps are numbered when it starts. Step 1 went to main by itself, steps 2 to 7 were built on the branch `phase/19-server-hw` and merged into main after 1.0.0-alpha.1, and the steps after them are built on main. The phase also carries the last web console work before 1.0: the console's pages for a server, several servers from one console, and hosting many websites. Needs Phases 10 to 12 and 16.
 
 **Part 1: the reference server.** Its own hardware, end to end, on the two-socket reference server, and the web console's pages for it.
 
