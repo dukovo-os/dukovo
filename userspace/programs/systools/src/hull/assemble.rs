@@ -692,7 +692,11 @@ fn build_view(
     o: &Objects,
     processes: u32,
 ) -> Result<u32, String> {
-    let view = sys.make_view(o.base)?;
+    // Made through the map: a walk from the view acts through its root's
+    // name, so every call by path in the container shows owners through
+    // the map and passes the mapped gate (ADR 0632), as a place attached
+    // keeps no capability's map of its own.
+    let view = sys.make_view(o.mapped)?;
     let rootfs = sys.open(o.mapped, input.rootfs, true, !input.plan.root_read_only)?;
     let sources = Sources {
         rootfs: Some(rootfs),

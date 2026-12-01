@@ -228,7 +228,9 @@ echo "hog: $(head -n 1 /proc/meminfo)"
 /// What the alpine container runs.
 const ALPINE: &str = r#"#!/bin/sh
 apk --version
-if apk info > /dev/null 2>&1; then echo "apk info: ok"; fi
+# With no repositories, apk info reads the installed packages alone and
+# never tries the network, which the container does not have.
+if apk --repositories-file /dev/null info > /dev/null 2>&1; then echo "apk info: ok"; fi
 if touch /work/owned && chown 33:33 /work/owned; then echo "chown: ok"; fi
 "#;
 

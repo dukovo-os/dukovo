@@ -63,13 +63,16 @@ In this order, each a kernel call through the systools module
    endpoint, and `serve_fuse` on a `/devices/fuse` connection.
 5. linuxd (`linuxd serve --container`, linuxd(8)), in the domain, with
    the domain's `/processes` in its root.
-6. The view: `make_view`, and `attach` of each place the layout gives:
-   the root filesystem entry by entry, `mounts` in order, the devices,
-   `maskedPaths` and `readonlyPaths`. A view attaches nothing at its root
-   or beneath a place, so a folder with places beneath it is split into
-   its entries and takes no new files. `/dev/tty` and `/dev/ptmx` are
-   links into the person's `/devices` shown with those names alone
-   (`attach_names`), as an open of them makes one anew.
+6. The view: `make_view` of the mapped root, so that a path walked from
+   the view's root passes the mapped gate and shows owners through the
+   map (a place attached keeps no map of its own), and `attach` of each
+   place the layout gives: the root filesystem entry by entry, `mounts`
+   in order, the devices, `maskedPaths` and `readonlyPaths`. A view
+   attaches nothing at its root or beneath a place, so a folder with
+   places beneath it is split into its entries and takes no new files.
+   `/dev/tty` and `/dev/ptmx` are links into the person's `/devices`
+   shown with those names alone (`attach_names`), as an open of them
+   makes one anew.
 7. The keeper, last, as a process can be given capabilities only before
    it runs.
 8. Process 1, which `create` asks the keeper for (below), sending its

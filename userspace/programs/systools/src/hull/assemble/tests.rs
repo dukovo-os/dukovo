@@ -449,6 +449,9 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let rootfs = fake.made(&format!("open {mapped} /home/alice/b/rootfs folder=true write=true"));
     let usr = fake.made(&format!("open {rootfs} usr folder=true write=true"));
     let view = fake.made_nth("make_view", 1);
+    // The view acts through the map, as every path in it is walked from
+    // its root.
+    assert!(fake.has(&format!("make_view {mapped}")));
     assert!(fake.has(&format!("attach {view} usr {usr}")));
     let null = fake.made(&format!("open {mapped} /devices/null folder=false write=true"));
     assert!(fake.has(&format!("attach {view} dev/null {null}")));
