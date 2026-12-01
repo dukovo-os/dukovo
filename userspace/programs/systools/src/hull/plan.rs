@@ -391,6 +391,26 @@ pub struct ProcessPlan {
     pub oom_score_adj: Option<i32>,
 }
 
+impl ProcessPlan {
+    /// The process as `config.json`'s `process` holds it, which
+    /// [`process_from`] reads back: what `exec` sends the keeper.
+    #[must_use]
+    pub fn process(&self) -> Process {
+        Process {
+            terminal: self.terminal,
+            user: self.user.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+            cwd: self.cwd.clone(),
+            capabilities: self.capabilities.clone(),
+            rlimits: self.rlimits.clone(),
+            no_new_privileges: self.no_new_privileges,
+            oom_score_adj: self.oom_score_adj,
+            ..Process::default()
+        }
+    }
+}
+
 /// Everything `hull create` builds a container from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -1149,6 +1169,16 @@ fn absolute_paths(field: &str, paths: &[String]) -> Result<Vec<String>, ConfigEr
 pub fn process_from_json(text: &[u8]) -> Result<ProcessPlan, ConfigError> {
     let process: Process = serde_json::from_slice(text)
         .map_err(|error| ConfigError(format!("the process file is not valid: {error}")))?;
+    process_from(process)
+}
+
+/// A `process` alone, checked as `create` checks it: the keeper's check of
+/// the process `exec` sends it.
+///
+/// # Errors
+///
+/// If a field of it is refused.
+pub fn process_from(process: Process) -> Result<ProcessPlan, ConfigError> {
     process_plan(process, &mut Vec::new())
 }
 

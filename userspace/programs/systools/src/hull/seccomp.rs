@@ -504,6 +504,20 @@ impl Compiled {
     }
 }
 
+/// A container's `linux.seccomp`, compiled as radix-process(2)'s
+/// `exec_filter` takes it, or none: what `create` gives process 1 and the
+/// keeper gives each process `exec` starts.
+///
+/// # Errors
+///
+/// The profile's refusal, as `config.json`'s.
+pub fn program(seccomp: Option<&serde_json::Value>) -> Result<Option<Vec<u8>>, String> {
+    let Some(seccomp) = seccomp else { return Ok(None) };
+    let refused = |error: Error| format!("config.json: 'linux.seccomp': {error}");
+    let profile = Profile::from_json(&seccomp.to_string()).map_err(refused)?;
+    Ok(Some(profile.compile().map_err(refused)?.to_bytes()))
+}
+
 /// A place in the program a jump goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Label(usize);

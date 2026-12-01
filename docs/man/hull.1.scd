@@ -66,11 +66,22 @@ left out gives it your _/devices/shm_.
 	kills it first.
 
 *exec* [*--process* _file_ | _argument_...] [*--detach*] [*--pid-file* _file_] [*--console-socket* _socket_] [*--tty*] [*--cwd* _dir_] [*--env* _name_=_value_]... [*--user* _uid_[:_gid_]] [*--preserve-fds* _n_] _id_
-	Runs another process in a running container: in its view, number
-	space, user map and host name, with its filter. The process is
-	_file_, a _process_ object of _config.json_, or the arguments with
-	the options. Without *--detach*, hull waits for it, passes the
-	signals it gets on to it, and exits with its status.
+	Runs another process in a running container: the keeper starts it
+	in the container's domain, view, number space, user map and host
+	name, with its filter and linuxd, as process 1 was started. The
+	process is _file_, a _process_ object of _config.json_, or the
+	arguments with the options, as runc takes them; hull's standard
+	input, output and error, or with *--tty* a new terminal, and the
+	*--preserve-fds* descriptors from 3 up are its own. Without
+	*--detach*, hull waits for it, passes the signals it gets on to it,
+	copies between its own terminal and the process's with *--tty*, and
+	exits with its status; *--pid-file* gets the process's number. With
+	*--detach*, hull leaves a process that waits in its place, passes
+	signals on and exits with the process's status, and *--pid-file*
+	gets that process's number, as the keeper, not the caller, is the
+	parent of the container's process; a terminal then goes to
+	*--console-socket*. The keeper kills a process whose waiter ends
+	first.
 
 *update* [*--resources* _file_ | *--memory* _n_ *--pids-limit* _n_ *--cpu-share* _n_ *--blkio-weight* _n_] _id_
 	Changes the container's limits, from _file_ (*-* for the standard
@@ -116,8 +127,9 @@ cannot pause or checkpoint a container yet".
 *create* starts a keeper, *hull keeper*, which holds what the container
 is made of for as long as it lives: process 1, its view, its domain and
 spaces, and linuxd. The other commands ask it, on a socket in the state
-folder that only you may use, to start process 1, to give *exec* the
-view, to signal every process, to set new limits and to stop. It starts
+folder that only you may use, to start process 1, to start *exec*'s
+processes and say when they end, to signal every process, to set new
+limits and to stop. It starts
 linuxd again when linuxd ends, at most five times a minute, and when
 process 1 ends it ends the container's other processes, as Linux does
 when a namespace's init ends.

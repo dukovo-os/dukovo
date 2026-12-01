@@ -180,6 +180,9 @@ pub trait System {
     fn give_jit(&mut self, child: u32) -> Result<(), Failed>;
     /// `process info`'s number: the machine's number of the process.
     fn number(&mut self, child: u32) -> Result<u64, Failed>;
+    /// `number_space local`: the number in space `numbers` of the process
+    /// whose machine number is `machine`.
+    fn local_number(&mut self, numbers: u32, machine: u64) -> Result<u64, Failed>;
     /// `process exec` of the open program in `program`.
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
     /// `resource_domain stop`: ends what a failed `create` started.
@@ -744,8 +747,9 @@ fn make_first(
 
 /// Starts the keeper, a process of this one's in the person's domain,
 /// with every object the container needs for its life: it starts process
-/// 1 for `start`, starts linuxd again if it ends, and stops the domain
-/// once process 1 has ended. Its machine number.
+/// 1 for `start` and the processes of `exec`, starts linuxd again if it
+/// ends, and stops the domain once process 1 has ended. Its machine
+/// number.
 fn start_keeper(
     sys: &mut dyn System,
     input: &Input<'_>,
@@ -780,6 +784,11 @@ fn start_keeper(
     for (from, to, rights) in shares {
         sys.share(child, from, to, rights)?;
     }
+    // What it passes on to the processes `exec` starts, as process 1 has.
+    if input.plan.network == Network::Host {
+        sys.give_network(child)?;
+    }
+    sys.give_jit(child)?;
     let args = keeper_args(input.root, input.id, linuxd, &daemon.mounts_file);
     let args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
     let env = ["PATH=/system/commands".to_string()];
@@ -867,25 +876,26 @@ pub fn exec_in_view(
     Err(not_found(name))
 }
 
-/// What `exec` joins of a running container: its view, from the keeper,
-/// and its number space, user map and host name, from `namespace_of`
-/// process 1.
+/// What a process `exec` starts in a running container is put in, as the
+/// keeper holds it: the domain, the view, the number space, user map and
+/// host name, and linuxd's endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct Joined {
+    pub domain: u32,
     pub view: u32,
     pub numbers: u32,
     pub users: u32,
     /// The host name, for a container with a `uts` namespace.
     pub host: Option<u32>,
+    pub endpoint: u32,
 }
 
-/// Starts `process` in a running container, as `exec` does: a process of
-/// this one's, joined, set up as process 1 was, with the view as its root
-/// and `descriptors` as its own: its machine number.
-///
-/// A socket carries no domain, endpoint or process, so it runs in the
-/// domain of whoever runs `exec`, and without linuxd: the calls the kernel
-/// forwards there fail with ENOSYS in it.
+/// Starts `process` in a running container, as the keeper does for
+/// `exec`: a process in the container's domain, joined, set up as process
+/// 1 was, with the view as its root, linuxd's endpoint, and `descriptors`
+/// as its own. It is the caller's child, to be waited for. Its number in
+/// the container's number space, then its machine number. A process that
+/// fails to start goes with its capability.
 ///
 /// # Errors
 ///
@@ -897,8 +907,23 @@ pub fn exec_process(
     filter: Option<&[u8]>,
     descriptors: &[(u32, u32)],
     network: Network,
-) -> Result<u64, String> {
-    let child = sys.create_process()?;
+) -> Result<(u64, u64), String> {
+    let child = sys.create_process_in(joined.domain)?;
+    let started = start_joined(sys, child, joined, process, filter, descriptors, network);
+    sys.close(child);
+    started
+}
+
+/// [`exec_process`]'s steps from the joins to the exec, in `child`.
+fn start_joined(
+    sys: &mut dyn System,
+    child: u32,
+    joined: &Joined,
+    process: &ProcessPlan,
+    filter: Option<&[u8]>,
+    descriptors: &[(u32, u32)],
+    network: Network,
+) -> Result<(u64, u64), String> {
     sys.join(child, joined.numbers)?;
     sys.join(child, joined.users)?;
     if let Some(host) = joined.host {
@@ -909,6 +934,7 @@ pub fn exec_process(
         (joined.view, startup::SLOT_ROOT, Rights::ALL),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
         (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
+        (joined.endpoint, startup::SLOT_LINUX, PROGRAM_ENDPOINT),
     ];
     let fd = |n: u32| startup::SLOT_FD_BASE + n;
     shares.extend(descriptors.iter().map(|&(from, n)| (from, fd(n), Rights::ALL)));
@@ -919,12 +945,17 @@ pub fn exec_process(
         sys.give_network(child)?;
     }
     sys.give_jit(child)?;
-    let program =
-        Program { args: process.args.clone(), env: process.env.clone(), cwd: process.cwd.clone() };
-    exec_in_view(sys, joined.view, child, &program)?;
-    let number = sys.number(child)?;
-    sys.close(child);
-    Ok(number)
+    // Read before the exec, while the process cannot have ended.
+    let machine = sys.number(child)?;
+    let local = sys.local_number(joined.numbers, machine)?;
+    exec_in_view(sys, joined.view, child, &program_of(process))?;
+    Ok((local, machine))
+}
+
+/// What `start` and `exec` run of a process.
+#[must_use]
+pub fn program_of(process: &ProcessPlan) -> Program {
+    Program { args: process.args.clone(), env: process.env.clone(), cwd: process.cwd.clone() }
 }
 
 #[cfg(test)]

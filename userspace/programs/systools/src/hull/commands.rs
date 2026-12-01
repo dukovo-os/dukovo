@@ -8,8 +8,9 @@
 //! `create` plans the container from the bundle, lays out its view,
 //! builds it ([`assemble::build`]) and leaves process 1 made and not run,
 //! with the keeper holding it; `start` asks the keeper to exec the
-//! program in it. `state`, `list`, `kill`, `delete`, `update` and `exec`
-//! read `state.json` and ask the kernel whether a process lives
+//! program in it, and `exec` to start another process in the container
+//! ([`exec`] waits for it). `state`, `list`, `kill`, `delete` and
+//! `update` read `state.json` and ask the kernel whether a process lives
 //! (`process_file`), or ask the keeper. `run` is `create`, `start`, a
 //! wait for process 1 and `delete`, as runc's `run` without `--detach`.
 //!
@@ -36,23 +37,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant, SystemTime};
 
-use radix_abi::process::NamespaceKind;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
-use super::assemble::{self, Held, Input, Joined, Kernel, Program};
+use super::assemble::{self, Held, Input, Kernel};
 use super::cli::{self, Command, Global, ListFormat, LogFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
-use super::keeper::{self, Request};
+use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{features, hooks, seccomp, spec};
+use super::{exec, features, hooks, seccomp, spec};
 use crate::args::Args;
 use crate::sys::slot_of;
 use crate::util::{self, Fail, fail, strip_os_error};
 
 /// The copy of `config.json` in the state folder.
-const CONFIG: &str = "config.json";
+pub(super) const CONFIG: &str = "config.json";
 /// linuxd's list of the container's mounts.
 const MOUNTS: &str = "mounts";
 /// The keeper's standard output and error.
@@ -60,11 +60,11 @@ const KEEPER_LOG: &str = "keeper.log";
 /// The kernel's FUSE connections: each open is a new one.
 const FUSE: &str = "/devices/fuse";
 /// What the keeper's and linuxd's standard input is.
-const NULL: &str = "/devices/null";
+pub(super) const NULL: &str = "/devices/null";
 /// How long `delete` waits for the keeper to end.
 const KEEPER_END: Duration = Duration::from_secs(10);
 /// The signals `run` and `exec` pass on to the process they wait for.
-const PASSED_ON: [i32; 8] = [
+pub(super) const PASSED_ON: [i32; 8] = [
     libc::SIGHUP,
     libc::SIGINT,
     libc::SIGQUIT,
@@ -232,11 +232,18 @@ impl Context {
         let plan = plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))?;
         assemble::check_namespaces(plan.namespaces).map_err(fail)?;
         check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
+        if plan.process.terminal && !detached {
+            return Err(fail(
+                "hull run cannot give process 1 a terminal: create the container with \
+                 --console-socket and start it"
+                    .into(),
+            ));
+        }
         let rootfs = rootfs_path(&plan.root, &bundle);
         let disk = Disk { rootfs: PathBuf::from(&rootfs) };
         let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
         let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
-        let filter = compile_filter(&plan)?;
+        let filter = seccomp::program(plan.seccomp.as_ref()).map_err(fail)?;
         let mut state = State {
             oci_version: plan.oci_version.clone(),
             id: options.id.clone(),
@@ -255,7 +262,7 @@ impl Context {
         let mounts = dir.join(MOUNTS);
         write_file(&mounts, &crate::linux::view::mounts_text(&layout.mounts))?;
         write_file(&dir.join(CONFIG), &String::from_utf8_lossy(&text))?;
-        let program = program_of(&plan.process);
+        let program = assemble::program_of(&plan.process);
         let program_text = serde_json::to_string(&program).map_err(|e| fail(e.to_string()))?;
         write_file(&dir.join(keeper::PROGRAM), &program_text)?;
         // Process 1's descriptors first, before anything opened here can
@@ -310,10 +317,7 @@ impl Context {
         }
         state.status = Status::Created;
         container.write(lock, &state)?;
-        if let Some(path) = &options.pid_file {
-            util::replace_whole(Path::new(path), &built.pid.to_string(), 0o644)
-                .map_err(|error| failed(path, &error))?;
-        }
+        write_pid_file(options.pid_file.as_deref(), built.pid)?;
         if self.systemd_cgroup {
             self.log.warn("--systemd-cgroup is ignored: a resource domain has no systemd slice");
         }
@@ -368,11 +372,9 @@ impl Context {
             Status::Stopped | Status::Creating => Err(fail(NOT_RUNNING.into())),
             // Process 1 has not run, so nothing takes a signal: the
             // container ends, as runc's init would at the signal.
-            Status::Created => {
-                keeper::ask(container.dir(), &Request::Stop).map(drop).map_err(no_keeper)
-            }
+            Status::Created => keeper::ask(container.dir(), &Request::Stop).map_err(no_keeper),
             Status::Running if all => {
-                keeper::ask(container.dir(), &Request::Kill(signal)).map(drop).map_err(no_keeper)
+                keeper::ask(container.dir(), &Request::Kill(signal)).map_err(no_keeper)
             }
             Status::Running => {
                 let pid = libc::pid_t::try_from(state.pid).map_err(|_| fail(NOT_RUNNING.into()))?;
@@ -413,7 +415,10 @@ impl Context {
         container.remove(lock)
     }
 
+    /// `exec`: the keeper starts the process in the container, and this
+    /// waits for it (`exec.rs`) or leaves a stand-in to with `--detach`.
     fn exec(&self, options: &cli::Exec) -> Result<i32, Fail> {
+        let preserved = exec::preserved(options.preserve_fds);
         let container = Container::new(&self.root, &options.id)?;
         let state = container.read()?;
         match state.shown(running(&state)).status {
@@ -424,51 +429,48 @@ impl Context {
         let plan = read_plan(&container)?;
         let process = exec_process_plan(&plan.process, options)?;
         check_console(process.terminal, options.console_socket.as_deref(), options.detach)?;
-        let filter = compile_filter(&plan)?;
         let terminal = if process.terminal {
-            Some(sysapi::terminal::open_pty(None).map_err(|e| failed("a terminal", &e))?)
+            // A terminal this one copies to starts at this one's size; the
+            // console socket's holder sizes a detached one.
+            let size =
+                if options.detach { None } else { sysapi::terminal::window_size(io::stdin()).ok() };
+            Some(sysapi::terminal::open_pty(size).map_err(|e| failed("a terminal", &e))?)
         } else {
             None
         };
-        let descriptors =
-            descriptors(terminal.as_ref().map(|pty| &pty.terminal), options.preserve_fds);
-        let view = keeper::ask(container.dir(), &Request::View)
-            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?
-            .ok_or_else(|| fail("the keeper sent no view".into()))?;
-        let mut kernel = Kernel::new();
-        let pid = u64::from(state.pid);
-        let mut space = |kind| kernel.namespace_of(pid, kind).map_err(fail);
-        let numbers = space(NamespaceKind::Numbers)?;
-        let users = space(NamespaceKind::Users)?;
-        let host = if plan.namespaces.uts { Some(space(NamespaceKind::Host)?) } else { None };
-        let joined = Joined { view: kernel.hold(view), numbers, users, host };
-        if !options.detach {
-            // Blocked before the number is known, so that none is lost
-            // between the start and the wait.
-            sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
-        }
-        let number = assemble::exec_process(
-            &mut kernel,
-            &joined,
-            &process,
-            filter.as_deref(),
-            &descriptors,
-            plan.network,
-        )
-        .map_err(fail)?;
-        drop(kernel);
-        if let (Some(pty), Some(socket)) = (&terminal, &options.console_socket) {
-            send_console(socket, &pty.master, &pty.path)?;
-        }
-        drop(terminal);
-        if let Some(path) = &options.pid_file {
-            util::replace_whole(Path::new(path), &number.to_string(), 0o644)
-                .map_err(|error| failed(path, &error))?;
+        let (fds, numbers) =
+            exec::descriptors(terminal.as_ref().map(|pty| &pty.terminal), &preserved);
+        let request = ExecRequest { process: process.process(), descriptors: numbers };
+        // Blocked before the process starts, so that none is lost before
+        // the wait passes them on.
+        sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
+        let session = keeper::exec(container.dir(), &request, &fds)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        drop(fds);
+        drop(preserved);
+        let leader = terminal.map(|pty| {
+            drop(pty.terminal);
+            (pty.master, pty.path)
+        });
+        if let (Some((master, path)), Some(socket)) = (&leader, &options.console_socket) {
+            send_console(socket, master, path)?;
         }
         if options.detach {
+            drop(leader);
+            let pid = exec::stand_in(&session)?;
+            if let Err(failure) = write_pid_file(options.pid_file.as_deref(), pid) {
+                // No one could find the stand-in, which ends the process
+                // with it.
+                let _ = sysapi::process::kill(pid, libc::SIGKILL);
+                return Err(failure);
+            }
             return Ok(0);
         }
-        wait_passing_on(number)
+        write_pid_file(options.pid_file.as_deref(), session.machine)?;
+        match leader {
+            Some((master, _)) => exec::relay(&session, &master),
+            None => exec::wait_for(&session),
+        }
     }
 
     fn update(&self, options: &cli::Update) -> Result<(), Fail> {
@@ -565,34 +567,21 @@ fn rootfs_path(root: &str, bundle: &str) -> String {
     if root.starts_with('/') { clean(root) } else { clean(&format!("{bundle}/{root}")) }
 }
 
-/// Refuses a terminal and a console socket that do not go together, with
-/// runc's words.
+/// Refuses a terminal and a console socket that do not go together, as
+/// runc's `checkTerminal` does and in its words: a process that is left
+/// running needs a socket to send its terminal to, and only such a one
+/// takes a socket. `create` is always left running.
 fn check_console(terminal: bool, socket: Option<&str>, detached: bool) -> Result<(), Fail> {
     match (terminal, socket) {
         (true, None) if detached => Err(fail(
             "cannot allocate tty if runc will detach without setting console socket".into(),
         )),
-        (true, None) => Err(fail(
-            "Hull gives a container a terminal through --console-socket only; pass one".into(),
-        )),
-        (false, Some(_)) => {
+        (true, Some(_)) if detached => Ok(()),
+        (_, Some(_)) => {
             Err(fail("cannot use console socket if runc will not detach or allocate tty".into()))
         }
-        _ => Ok(()),
+        (_, None) => Ok(()),
     }
-}
-
-/// `linux.seccomp`, compiled for `exec_filter`.
-fn compile_filter(plan: &Plan) -> Result<Option<Vec<u8>>, Fail> {
-    let Some(seccomp) = &plan.seccomp else { return Ok(None) };
-    let refused = |error: seccomp::Error| fail(format!("config.json: 'linux.seccomp': {error}"));
-    let profile = seccomp::Profile::from_json(&seccomp.to_string()).map_err(refused)?;
-    Ok(Some(profile.compile().map_err(refused)?.to_bytes()))
-}
-
-/// What `start` runs of a process.
-fn program_of(process: &ProcessPlan) -> Program {
-    Program { args: process.args.clone(), env: process.env.clone(), cwd: process.cwd.clone() }
 }
 
 /// The plan of the `config.json` the container was made from.
@@ -685,19 +674,20 @@ fn send_console(path: &str, master: &OwnedFd, name: &Path) -> Result<(), Fail> {
 /// that ended it.
 fn wait_passing_on(number: u64) -> Result<i32, Fail> {
     let pid = libc::pid_t::try_from(number).map_err(|_| fail(format!("process {number}")))?;
-    // The thread takes the blocked signals for good; the process ends
-    // with the wait.
-    let _ = std::thread::Builder::new().name("signals".into()).spawn(move || {
-        while let Ok(signal) = sysapi::signal::wait(&PASSED_ON) {
-            let _ = sysapi::process::kill(pid, signal);
-        }
-    });
+    exec::pass_on(pid, None);
     let status = sysapi::process::wait(pid).map_err(|error| failed("waiting", &error))?;
     Ok(exit_code(status))
 }
 
+/// Writes `--pid-file`, if it was given, with `pid`, as runc writes it.
+fn write_pid_file(path: Option<&str>, pid: impl std::fmt::Display) -> Result<(), Fail> {
+    let Some(path) = path else { return Ok(()) };
+    util::replace_whole(Path::new(path), &pid.to_string(), 0o644)
+        .map_err(|error| failed(path, &error))
+}
+
 /// A status as a shell gives it: the code, or 128 and the signal.
-fn exit_code(status: ExitStatus) -> i32 {
+pub(super) fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
@@ -852,17 +842,22 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_needs_a_console_socket_and_a_socket_needs_a_terminal() {
+    fn a_terminal_left_running_needs_a_console_socket_and_a_socket_needs_one() {
         assert!(check_console(false, None, true).is_ok());
+        assert!(check_console(false, None, false).is_ok());
         assert!(check_console(true, Some("/s"), true).is_ok());
+        // A process that is waited for has its terminal copied to.
+        assert!(check_console(true, None, false).is_ok());
         let detached = check_console(true, None, true).unwrap_err().message;
         assert_eq!(
             detached,
             "cannot allocate tty if runc will detach without setting console socket"
         );
-        assert!(check_console(true, None, false).is_err());
-        let socket = check_console(false, Some("/s"), true).unwrap_err().message;
-        assert_eq!(socket, "cannot use console socket if runc will not detach or allocate tty");
+        let socket = "cannot use console socket if runc will not detach or allocate tty";
+        for (terminal, detached) in [(false, true), (true, false), (false, false)] {
+            let refused = check_console(terminal, Some("/s"), detached).unwrap_err().message;
+            assert_eq!(refused, socket, "terminal {terminal}, detached {detached}");
+        }
     }
 
     #[test]

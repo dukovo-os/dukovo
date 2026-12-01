@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, OpenFlags};
-use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
+use radix_abi::process::{self, ExecFilterFlags, LimitKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
-use radix_abi::{Status, startup};
+use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, System};
@@ -57,24 +57,11 @@ impl Kernel {
         Ok(self.hold(fd))
     }
 
-    /// Keeps the capability of a descriptor that came from elsewhere, such
-    /// as the view the keeper sends: its slot.
-    pub fn hold(&mut self, fd: OwnedFd) -> u32 {
+    /// Keeps the capability of a descriptor: its slot.
+    fn hold(&mut self, fd: OwnedFd) -> u32 {
         let slot = slot_of(&fd);
         self.held.insert(slot, fd);
         slot
-    }
-
-    /// `process namespace_of`: the number space, user map or host name
-    /// that process `pid` (a machine number) is in.
-    ///
-    /// # Errors
-    ///
-    /// The kernel's refusal: not_permitted for another person's process.
-    pub fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
-        self.make(&format!("the {kind:?} of process {pid}"), |to| {
-            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, kind, to)
-        })
     }
 
     /// `process process_file` of process `pid`: a descriptor that is
@@ -329,6 +316,12 @@ impl System for Kernel {
 
     fn number(&mut self, child: u32) -> Result<u64, Failed> {
         process::info(&SYS, child).map(|info| info.number).map_err(failed("its number"))
+    }
+
+    fn local_number(&mut self, numbers: u32, machine: u64) -> Result<u64, Failed> {
+        number_space::local(&SYS, numbers, machine)
+            .map(|found| found.number)
+            .map_err(failed("its number in the container"))
     }
 
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed> {

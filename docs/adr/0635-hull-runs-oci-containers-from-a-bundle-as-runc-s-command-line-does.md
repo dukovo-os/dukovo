@@ -90,11 +90,14 @@ state folder; the message names the step's call.
 for the container's life, and answers the other commands on a seqpacket
 socket in the state folder, the person's alone (`socket_state`): `start`
 looks for `process.args[0]` in the view along `PATH`, as Go's
-`LookPath` does, and execs it in process 1; `view` sends the view;
-`kill` signals every process of the domain; `update` sets the domain's
-limits; `stop` stops the domain and ends. It starts linuxd again when it
-ends, five times a minute at most, and when process 1 ends it stops the
-domain, as a Linux namespace's processes end with its init.
+`LookPath` does, and execs it in process 1; `exec` starts a process in
+the container, from the process and the descriptors (SCM_RIGHTS) the
+request carries, and says its numbers and later its wait status on the
+same connection; `kill` signals every process of the domain; `update`
+sets the domain's limits; `stop` stops the domain and ends. It starts
+linuxd again when it ends, five times a minute at most, and when process
+1 ends it stops the domain, as a Linux namespace's processes end with its
+init, and tells each `exec` its process's end.
 
 ### The other commands
 
@@ -104,9 +107,19 @@ domain, as a Linux namespace's processes end with its init.
 - `kill` signals process 1's machine number, `--all` through the keeper,
   and ends a created container. `delete` refuses a running one without
   `--force`, asks the keeper to stop and removes the folder.
-- `exec` takes the view from the keeper and the spaces from
-  `namespace_of` process 1, and makes, joins and sets up its process as
-  process 1's; without `--detach` it waits and passes its signals on.
+- `exec` sends the keeper the process, `--process`'s or `config.json`'s
+  with the command line's changes as runc makes them, and its
+  descriptors: its standard input, output and error, or with `--tty` a
+  new terminal's, and those of `--preserve-fds`. The keeper makes the
+  process as process 1 was made, in the domain with linuxd's endpoint,
+  joined to the number space, user map and host name, with the filter,
+  credentials and limits, and execs it in the view; it answers with the
+  process's numbers in the container and on the machine, and later its
+  wait status. A process whose caller leaves first is killed. Without
+  `--detach`, `exec` waits, passes its signals on, copies between its
+  terminal and the process's with `--tty` and no console socket, and
+  exits with the status, 128 and the signal's number for a signal.
+  The terminal and console socket rules are runc's `checkTerminal`.
 - `run` is `create`, `start`, a wait for process 1 and `delete`.
 - Hooks run as runc runs them: by path, with the state on their standard
   input, killed at their timeout with what they started.
@@ -119,11 +132,18 @@ domain, as a Linux namespace's processes end with its init.
   0634), and the filter must be set before the process runs, so nothing
   of Hull's runs in the container: process 1 waits unrun, and the
   keeper's `start` execs the program in it.
-- **`exec`'s process is the caller's.** A socket carries files and
-  folders, not domains, endpoints or processes, so the keeper can give
-  `exec` the view but not the domain or linuxd's endpoint. The process
-  runs in the domain of whoever runs `exec`, and the calls linuxd would
-  answer fail in it with ENOSYS, as without linuxd.
+- **The keeper makes `exec`'s process.** The design had the keeper give
+  `exec` the domain over its socket, which carries files and folders,
+  not domains, endpoints or processes; the keeper makes the process
+  itself, from what `exec` sends, so the keeper is its parent.
+- **`--detach`'s pid file names a stand-in.** In the design, with
+  `--detach` `exec` "writes `--pid-file` and exits, and the process
+  passes to the subreaper". The keeper's child cannot pass to a
+  subreaper, so `exec` forks a process that waits for the keeper's word,
+  passes signals on and exits with the process's status, and the pid
+  file names it: hull-monitor, conmon's place, waits for it as its own
+  and reads the exec's status from it. Without `--detach`, the pid file
+  has the process's own number, as runc writes it.
 - **linuxd** is started by `create`, and by the keeper only again.
 - **createContainer and startContainer hooks** run in the person's own
   root and numbers, which runc runs in the container's.
@@ -135,9 +155,9 @@ domain, as a Linux namespace's processes end with its init.
   `hull exec`.
 - The host's tests check the command line, every refusal of a
   `config.json`, the layout of a view, the kernel calls of `create` and
-  `exec` in order against a fake system, the keeper's protocol and the
-  hooks. The boot tests `containers-runtime` and `containers-monitor`,
-  and the lab tests `containers/run` and `containers/monitor`, run them
-  on Dukovo.
+  `exec` in order against a fake system, the keeper's protocol, `exec`'s
+  descriptors and the status it is told included, and the hooks. The
+  boot tests `containers-runtime` and `containers-monitor`, and the lab
+  tests `containers/run` and `containers/monitor`, run them on Dukovo.
 - A program cannot make a file at the top of a container's `/` or `/dev`,
   which the view holds itself.

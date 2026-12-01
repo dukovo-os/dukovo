@@ -191,6 +191,10 @@ impl System for Fake {
         self.call(format!("number {child}"))?;
         Ok(u64::from(child) + 5000)
     }
+    fn local_number(&mut self, numbers: u32, machine: u64) -> Result<u64, Failed> {
+        self.call(format!("local_number {numbers} {machine}"))?;
+        Ok(machine - 5000 - 990)
+    }
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed> {
         // The block's strings, NUL-ended after a header of 16 bytes.
         let strings: Vec<String> = block[16..]
@@ -564,9 +568,9 @@ fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
         assert!(fake.has(&format!("exec_filter {first} 16 {flags}")), "{:#?}", fake.calls);
         let mut fake = Fake::new();
         fake.programs.insert("/bin/sh".into());
-        let joined = Joined { view: 90, numbers: 91, users: 92, host: None };
+        let joined = Joined { host: None, ..JOINED };
         exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[], Network::None).unwrap();
-        let child = fake.made("create_process");
+        let child = fake.made("create_process_in");
         assert!(fake.has(&format!("exec_filter {child} 16 {flags}")), "{:#?}", fake.calls);
     }
 }
@@ -611,36 +615,62 @@ fn limits_and_names_map_to_the_kernels() {
     assert_eq!(domain_settings(&limits), (Some(NO_THREAD_LIMIT - 1), None));
 }
 
+/// The keeper's slots, as an exec's process is put in them.
+const JOINED: Joined =
+    Joined { domain: 89, view: 90, numbers: 91, users: 92, host: Some(93), endpoint: 94 };
+
 #[test]
 fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() {
     let mut fake = Fake::new();
     fake.programs.insert("/bin/sh".into());
     let plan = plan();
-    let joined = Joined { view: 90, numbers: 91, users: 92, host: Some(93) };
-    let number = exec_process(
+    let (local, machine) = exec_process(
         &mut fake,
-        &joined,
+        &JOINED,
         &plan.process,
         Some(&[0; 16]),
         &[(64, 0), (65, 1)],
         Network::None,
     )
     .unwrap();
-    let child = fake.made("create_process");
-    assert_eq!(number, u64::from(child) + 5000);
+    let child = fake.made("create_process_in 89");
+    assert_eq!((local, machine), (u64::from(child) - 990, u64::from(child) + 5000));
     let joins = [91, 92, 93].map(|what| fake.at(&format!("join {child} {what}")));
     assert!(joins.is_sorted());
     let filter = fake.at("exec_filter");
     assert!(joins[2] < filter && filter < fake.at("set_credentials"));
     assert!(fake.has(&format!("share {child} 90 {} ", startup::SLOT_ROOT)));
     assert!(fake.has(&format!("share {child} 65 {} ", startup::SLOT_FD_BASE + 1)));
+    let endpoint = format!("share {child} 94 {} {}", startup::SLOT_LINUX, PROGRAM_ENDPOINT.bits());
+    assert!(fake.has(&endpoint), "{:#?}", fake.calls);
     assert!(!fake.has("give_network"));
-    assert!(!fake.has("create_process_in"));
-    assert!(fake.at("exec ") < fake.at("number"));
+    assert!(!fake.has("create_process ->"));
+    // Its numbers are read while it cannot have ended, and the keeper
+    // keeps no capability to it.
+    assert!(fake.at(&format!("local_number 91 {machine}")) < fake.at("exec "));
+    assert!(fake.at("exec ") < fake.at(&format!("close {child}")));
     let mut without_host = Fake::new();
     without_host.programs.insert("/bin/sh".into());
-    let joined = Joined { host: None, ..joined };
+    let joined = Joined { host: None, ..JOINED };
     exec_process(&mut without_host, &joined, &plan.process, None, &[], Network::Host).unwrap();
     assert_eq!(without_host.all("join").len(), 2);
     assert!(without_host.has("give_network"));
+}
+
+#[test]
+fn an_exec_that_fails_leaves_no_process_behind() {
+    let plan = plan();
+    for failing in ["set_credentials", "share", "open_program"] {
+        let mut fake = Fake::new();
+        fake.programs.insert("/bin/sh".into());
+        fake.failing = Some(failing);
+        assert!(exec_process(&mut fake, &JOINED, &plan.process, None, &[], Network::None).is_err());
+        let child = fake.made("create_process_in");
+        assert_eq!(fake.calls.last().unwrap(), &format!("close {child}"), "{failing}");
+    }
+    let mut missing = Fake::new();
+    let refused = exec_process(&mut missing, &JOINED, &plan.process, None, &[], Network::None);
+    assert_eq!(refused.unwrap_err(), not_found("sh"));
+    assert!(!missing.has("exec "));
+    assert!(missing.has(&format!("close {}", missing.made("create_process_in"))));
 }
