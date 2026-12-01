@@ -46,3 +46,7 @@ yet, and a program with C code is built with ob. GOTOOLCHAIN is local, so \
 a module that asks for a newer Go fails instead of downloading one, since \
 no release of Go from go.dev knows Dukovo. The race detector (-race) is \
 not built."""
+# Go's tests of debug/dwarf and debug/elf read programs and a library
+# made for Linux, which need glibc's libc.so.6: packing checks the
+# libraries of the bundle's other files.
+test-data = ["src/debug/dwarf/testdata", "src/debug/elf/testdata"]

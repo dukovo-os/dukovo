@@ -143,8 +143,9 @@ pub struct PosixState {
     /// Its file mode creation mask (`umask`).
     pub file_mask: u32,
     /// Its working directory as the C library last noted it (`exec`,
-    /// `set_directory`): an absolute path, for `/processes`. Shared, so that
-    /// `fork` copies it under the lock without taking memory.
+    /// `set_directory`, radix-directory(2)'s `enter`): an absolute path,
+    /// for `/processes`. Shared, so that `fork` copies it under the lock
+    /// without taking memory.
     pub directory: Option<Directory>,
     /// The program it last ran, as the file `exec` ran (a script, not its
     /// interpreter): what the firewall's rules for programs name (ADR
@@ -177,6 +178,17 @@ pub type Directory = alloc::sync::Arc<Vec<u8, Kmalloc>, Kmalloc>;
 /// it (`exec`, and radix-process(2)'s `set_directory`).
 pub fn set_directory(process: &ProcessObject, path: &[u8]) -> bool {
     exec::copied(path).is_ok_and(|copy| keep_directory(process, copy))
+}
+
+/// Notes `/` and `real`, a directory's path beneath the root as
+/// radix-directory(2)'s `enter` found it (`.` for the root itself), as
+/// `process`'s working directory, if there is memory for it.
+pub(crate) fn enter_directory(process: &ProcessObject, real: &[u8]) -> bool {
+    let real = if real == b"." { &[][..] } else { real };
+    let Ok(mut path) = exec::zeroed(real.len() + 1) else { return false };
+    path[0] = b'/';
+    path[1..].copy_from_slice(real);
+    keep_directory(process, path)
 }
 
 /// [`set_directory`] with the path copied already.
@@ -461,6 +473,19 @@ pub(super) fn children_changed(process: &ProcessObject) {
     }
 }
 
+/// `poll` on `target`, which must be the caller's own process, as for
+/// [`method`]'s others but `exec` and `start_limit`. The capability call
+/// comes here from [`super::process::poll`], past [`method`] (ADR 0804).
+#[inline(always)]
+pub fn poll_method(user: &UserRef, target: &ProcessRef, args: &[u64; 8]) -> Result<Answer> {
+    if !ProcessRef::ptr_eq(target, &user.process) {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let a = process::PollArgs::decode(args)?;
+    let ready = poll::poll(user, a)?;
+    answer(process::POLL, process::PollResults::WORDS, process::PollResults { ready }.encode())
+}
+
 /// The methods of radix-process(2) from `fork` on, called by `user`'s
 /// thread on `target`, whose capability is in its slot `slot`: its own
 /// process, or for `exec` one `create` made.
@@ -651,11 +676,7 @@ pub fn method(
             crate::fs::socket::make_datagram_pair(user, a.first, a.second, a.flags)?;
             answer(label, 0, [0; 8])
         }
-        process::POLL => {
-            let a = process::PollArgs::decode(args)?;
-            let ready = poll::poll(user, a)?;
-            answer(label, process::PollResults::WORDS, process::PollResults { ready }.encode())
-        }
+        process::POLL => poll_method(user, target, args),
         process::CLOCK => {
             let a = process::ClockArgs::decode(args)?;
             let ns = clock(user, a.clock)?;

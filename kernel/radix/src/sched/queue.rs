@@ -162,7 +162,8 @@ impl Rq {
             REAL_TIME if !self.idling() => self.current.queued_prio.load(Ordering::Relaxed),
             _ => 0,
         };
-        CpuLoad { running: self.len() as u32, rt_prio }
+        // The CPU's rank is its own, not its queue's (`balance::rank_cores`).
+        CpuLoad { running: self.len() as u32, rt_prio, rank: 0 }
     }
 
     /// Adds a ready thread.
@@ -224,7 +225,7 @@ impl Rq {
         let delta = now.saturating_sub(self.clock_ns);
         self.clock_ns = now;
         let current = &self.current;
-        current.stats.runtime_ns.fetch_add(delta, Ordering::Relaxed);
+        super::bump(&current.stats.runtime_ns, delta);
         if self.idling() {
             return false;
         }

@@ -42,7 +42,7 @@ use radix_mm::{Flags, HEAP};
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::{
-    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, Who, want,
+    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, SliceMut, Who, want,
 };
 
 use super::account::Account;
@@ -462,7 +462,8 @@ pub fn directory_method(
             if flags.create.is_some() {
                 who = making(user, who);
             }
-            let mut at = vfs()?.open(&who, &dir.at, path.as_str()?, flags).map_err(fs::status)?;
+            let (mut at, mut writer) =
+                vfs()?.open_file(&who, &dir.at, path.as_str()?, flags).map_err(fs::status)?;
             let kind = at.node.kind();
             let description = Description {
                 append: a.flags.contains(OpenFlags::APPEND),
@@ -477,6 +478,11 @@ pub fn directory_method(
             let missing = wanted.difference(found.cap.rights());
             if !missing.is_empty() {
                 return Err(cap_error(CapError::MissingRights(missing)));
+            }
+            // The writer an open to cut took goes now, unless the handle
+            // may write.
+            if !wanted.contains(Rights::WRITE) {
+                writer = None;
             }
             // The node's kind, unless it is replaced below.
             let mut known = Some(kind);
@@ -496,8 +502,9 @@ pub fn directory_method(
             let rights = wanted.union(Rights::COPY).union(Rights::TRANSFER).union(bypass);
             // The bytes the VFS took as a path above.
             let from = Some((&dir.opened, path.bytes()));
-            let object = FileObject::opened_as(at, known, description, from, dir.name.clone())
-                .ok_or(error(Kernel::NoMemory))?;
+            let object =
+                FileObject::opened_as(at, known, description, from, dir.name.clone(), writer)
+                    .ok_or(error(Kernel::NoMemory))?;
             let terminal = object.tty_handle().is_some().then(|| object.at.node.clone());
             install_file(user, to, object_kind, rights, object, close_on_exec)?;
             if let Some(node) = terminal
@@ -870,6 +877,34 @@ pub fn directory_method(
                 vfs()?.real_path(&who, &dir.at, path.as_str()?, &mut out).map_err(fs::status)?;
             let results = directory::RealPathResults { len: len as u64 };
             answer(label, directory::RealPathResults::WORDS, results.encode())
+        }
+        directory::ENTER => {
+            let a = directory::EnterArgs::decode(args)?;
+            let dir = directory_of(found, Rights::READ)?;
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            let (address, len) = user_range(a.buffer)?;
+            let who = who(found.cap.rights(), dir)?;
+            // Made in the kernel's memory, so that the working directory
+            // noted is the one the walk found, whatever the caller's
+            // memory holds by then.
+            let room = len.min(PATH_MAX);
+            let mut real = radix_mm::bytes::zeroed(room, HEAP.with(Flags::MAY_SLEEP))
+                .map_err(|_| error(Kernel::NoMemory))?;
+            let found = vfs()?
+                .enter(&who, &dir.at, path.as_str()?, &mut SliceMut(&mut real))
+                .map_err(fs::status)?;
+            if found > room {
+                return Err(fs::status(radix_vfs::Error::NameTooLong));
+            }
+            if !Arch::copy_to_user(address, &real[..found]) {
+                return Err(error(Kernel::BadAddress));
+            }
+            if !super::posix::enter_directory(&user.process, &real[..found]) {
+                return Err(error(Kernel::NoMemory));
+            }
+            let results = directory::EnterResults { len: found as u64 };
+            answer(label, directory::EnterResults::WORDS, results.encode())
         }
         directory::MOUNT => mount_method(user, found, label, args),
         directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),

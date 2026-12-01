@@ -8,13 +8,18 @@
 //! release` deploys an update repository to the update server and checks
 //! what it serves (ADR 0467).
 //!
-//! Until releases are signed with the project's YubiKeys (the updates
-//! design's section 11), every machine that builds Dukovo signs with keys
-//! of its own, made the first time they are needed in
-//! `.cache/release-keys`: a stick verifies against the root built into
-//! it, and nothing online trusts that root. When a stick's release will not check, run
-//! `system-release check` on the stick's `release` folder with
-//! `--root .cache/release-keys/root.json`.
+//! `ob release sign` signs the releases the update server offers on the
+//! project's YubiKeys ([`crate::release_sign`], ADR 0778), and `ob
+//! release images` makes the project's install stick and ISO of one,
+//! which carry it as the server serves it and trust the release root
+//! ([`crate::release_images`], ADR 0779). Any other image's release is
+//! signed by the machine that builds it, with keys of its own, made the
+//! first time they are needed in `.cache/release-keys`: such a stick
+//! verifies against the root built into it, and nothing online trusts
+//! that root. When a stick's release will not check, run `system-release
+//! check` on the stick's `release` folder with `--root
+//! .cache/release-keys/root.json`, or with `--root
+//! releases/metadata/1.root.json` for the project's.
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -114,10 +119,19 @@ pub fn tool_for(ctx: &Ctx, release: bool) -> Result<PathBuf> {
 /// deploy is ready, which the lab's test of the move shows is never published.
 pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["status", rest @ ..] => crate::release_status::status(ctx, rest),
+        ["start", rest @ ..] => crate::release_status::start(ctx, rest),
+        ["rerun", rest @ ..] => crate::release_status::rerun(ctx, rest),
         ["build", rest @ ..] => build(ctx, rest),
+        ["sign", rest @ ..] => crate::release_sign::sign(ctx, rest),
+        ["record", version] => crate::release_sign::record(ctx, version),
+        ["images", rest @ ..] => crate::release_images::images(ctx, rest),
+        ["publish", rest @ ..] => crate::release_publish::publish(ctx, rest),
+        ["notes", rest @ ..] => crate::release_publish::notes(ctx, rest),
         ["key", "yubikey"] => release_key(ctx, None),
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
-        ["root"] => first_root(ctx),
+        ["root"] => root(ctx, None),
+        ["root", "--repo", repo] => root(ctx, Some(Path::new(repo))),
         ["server", "setup"] => crate::catalog::server_setup(ctx, false),
         ["server", "setup", "--dukovo"] => crate::catalog::server_setup(ctx, true),
         ["channel", repo, "--firmware", set, channel] => {
@@ -139,7 +153,13 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["canaries", "--json"] => canaries(ctx, true),
         ["canary", rest @ ..] if !rest.is_empty() => canary(ctx, rest),
         _ => bail!(
-            "usage: ./ob release build [--out <dir>] | key yubikey [--serial <number>] | root \
+            "usage: ./ob release status [--json] | start <version> | rerun <version> \
+             | build [--out <dir>] \
+             | sign <version> [--channel <channel>] [--serial <number>] [--preview | --expect \
+             <digest>] | record <version> \
+             | images <version> [--serial <number>] [--expect <list SHA-256>] \
+             | publish <version> [--notes-from main] | notes <version> \
+             | key yubikey [--serial <number>] | root [--repo <repository>] \
              | server setup [--dukovo] | channel <repository> (<channel> \
              <version> | --firmware <version>|none <channel>) | advisories <repository> \
              | deploy <repository> | send [--copy-only] <repository> \
@@ -164,9 +184,109 @@ fn release_key(ctx: &Ctx, serial: Option<&str>) -> Result<()> {
     process::run(ctx, &mut cmd)
 }
 
-/// `ob release root`: the key ceremony's first root of the system's
-/// releases, signed on both YubiKeys from the keys in `releases/keys/`,
-/// in `releases/metadata/1.root.json` (ADRs 0457 and 0538).
+/// `ob release root [--repo DIR]`: the key ceremony's first root of the
+/// system's releases, or the next one once that is there.
+fn root(ctx: &Ctx, repo: Option<&Path>) -> Result<()> {
+    let metadata = ctx.root.join(REPO).join("metadata");
+    match repo {
+        _ if metadata.join("1.root.json").exists() => next_root(ctx, &metadata, repo),
+        None => first_root(ctx),
+        Some(_) => bail!("the first root is signed in the key ceremony, with `./ob release root`"),
+    }
+}
+
+/// The version the next root of the source tree's `metadata` will have:
+/// one after the last of `1.root.json`, `2.root.json`, and so on.
+fn next_root_version(metadata: &Path) -> u64 {
+    (1..).find(|version| !metadata.join(format!("{version}.root.json")).exists()).unwrap_or(1)
+}
+
+/// The next root of the system's releases (ADR 0780), from the keys in
+/// `releases/keys/` as they are now, signed on the YubiKeys plugged in
+/// and written to `releases/metadata/N.root.json`. What updates.dukovo.org
+/// serves is fetched into `out/release-root/N` with the source tree's
+/// roots, and the root goes into it with the targets signed again under
+/// it, for `ob release deploy` to serve; when the server serves no
+/// release yet, the first one signed carries the root instead. With
+/// `from`, a repository deployed before, such as `out/release-sign/V`,
+/// the root goes into that one instead, for a server that cannot be read:
+/// a new one, in place of a server that was broken into.
+fn next_root(ctx: &Ctx, metadata: &Path, from: Option<&Path>) -> Result<()> {
+    let version = next_root_version(metadata);
+    let tool = tool(ctx)?;
+    if let Some(from) = from {
+        process::run(ctx, &mut next_root_command(ctx, &tool, metadata, from))?;
+        println!(
+            "Commit {REPO}/metadata/{version}.root.json, then serve it: `./ob release deploy {}`.",
+            from.display()
+        );
+        return Ok(());
+    }
+    let repo = ctx.out.join("release-root").join(version.to_string());
+    if repo.exists() {
+        bail!(
+            "{} is there already: deploy it with `./ob release deploy {}`, or remove it to sign \
+             root {version} again",
+            ctx.display(&repo),
+            ctx.display(&repo)
+        );
+    }
+    if let Some(parent) = repo.parent() {
+        process::create_dir(parent)?;
+    }
+    let signed = (|| {
+        let mut fetch = Command::new(&tool);
+        fetch
+            .arg("fetch")
+            .arg("--root")
+            .arg(metadata.join("1.root.json"))
+            .arg("--roots")
+            .arg(metadata)
+            .arg("--out")
+            .arg(&repo)
+            .arg(URL);
+        process::run(ctx, &mut fetch)?;
+        process::run(ctx, &mut next_root_command(ctx, &tool, metadata, &repo))
+    })();
+    let offers = repo.join("metadata").read_dir().is_ok_and(|entries| {
+        entries.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".targets.json"))
+    });
+    if signed.is_err() || !offers {
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+    signed?;
+    let root = format!("{REPO}/metadata/{version}.root.json");
+    if offers {
+        println!("Commit {root}, then serve it: `./ob release deploy {}`.", ctx.display(&repo));
+    } else {
+        println!(
+            "Commit {root}. {URL} serves no release yet: the first one `./ob release sign` signs \
+             carries it."
+        );
+    }
+    Ok(())
+}
+
+/// system-release's `next-root`, of the source tree's keys and roots,
+/// into the repository `repo`. It runs on the terminal, for the version
+/// to be typed and the YubiKeys' PINs.
+fn next_root_command(ctx: &Ctx, tool: &Path, metadata: &Path, repo: &Path) -> Command {
+    let mut sign = Command::new(tool);
+    sign.arg("next-root")
+        .arg("--yubikey-helper")
+        .arg(ctx.root.join(crate::catalog::YUBIKEY_HELPER))
+        .arg("--out")
+        .arg(metadata)
+        .arg("--repo")
+        .arg(repo)
+        .arg(ctx.root.join(REPO).join("keys"));
+    sign
+}
+
+/// `ob release root`, the first time: the key ceremony's first root of the
+/// system's releases, signed on both YubiKeys from the keys in
+/// `releases/keys/`, in `releases/metadata/1.root.json` (ADRs 0457 and
+/// 0538).
 fn first_root(ctx: &Ctx) -> Result<()> {
     let repo = ctx.root.join(REPO);
     let mut cmd = Command::new(tool(ctx)?);
@@ -285,7 +405,7 @@ fn canaries(ctx: &Ctx, json: bool) -> Result<()> {
 
 /// The production first root, which every repository deployed must start
 /// from.
-fn production_root(ctx: &Ctx) -> Result<Vec<u8>> {
+pub(crate) fn production_root(ctx: &Ctx) -> Result<Vec<u8>> {
     let path = ctx.root.join(REPO).join("metadata/1.root.json");
     std::fs::read(&path).map_err(|_| {
         crate::Error::new(format!(
@@ -431,9 +551,16 @@ fn build_root(ctx: &Ctx) -> PathBuf {
 /// folder: the tree's file list, the release list and its SHA-256.
 pub const BUILD_FILES: [&str; 3] = ["files.txt", "system.json", "system.json.sha256"];
 
+/// The file `./ob release build` writes beside [`BUILD_FILES`]: what
+/// built the release, a line for rustc and one for Clang and each LLVM
+/// tool (ports::Toolchain::version_lines). Two builds are not compared
+/// by it, but when they differ it is read first, since a tool of another
+/// version is the usual cause.
+pub const TOOLCHAIN_FILE: &str = "toolchain.txt";
+
 /// Where `./ob release build` stages the tree, below `out/`, and leaves
 /// it: a file that differs between two builds is read from there.
-const BUILD_TREE: &str = "release-build-tree";
+pub(crate) const BUILD_TREE: &str = "release-build-tree";
 
 /// `./ob release build [--out DIR]`: builds the system as this commit
 /// makes it, stages its slot as an image and a release hold it, and
@@ -454,6 +581,15 @@ fn build(ctx: &Ctx, args: &[&str]) -> Result<()> {
             .map_err(|err| crate::Error::new(format!("--out {dir}: {err}")))?,
         _ => bail!("usage: ./ob release build [--out <dir>]"),
     };
+    let digest = build_release(ctx, &out)?;
+    println!("{digest}");
+    Ok(())
+}
+
+/// [`build`] into `out`, which gives the release list's SHA-256 and
+/// leaves the tree in `out/`[`BUILD_TREE`]; `./ob release sign` builds
+/// the third time with it.
+pub(crate) fn build_release(ctx: &Ctx, out: &Path) -> Result<String> {
     if image::source_date_epoch(ctx).is_none() {
         bail!(
             "a release is built at the time of its commit: run this in a git checkout, or set \
@@ -469,9 +605,7 @@ fn build(ctx: &Ctx, args: &[&str]) -> Result<()> {
     let kernel = kernel::build(ctx, Profile::Release)?;
     let programs = userspace::build(ctx, Profile::Release)?;
     let tree = ctx.out.join(BUILD_TREE);
-    let digest = build_in(ctx, &kernel, &programs, &tree, &out)?;
-    println!("{digest}");
-    Ok(())
+    build_in(ctx, &kernel, &programs, &tree, out)
 }
 
 /// The second half of [`build`]: stages the slot in `tree`, and writes the
@@ -506,7 +640,45 @@ fn build_in(
     let digest = hex(&Sha256::digest(&bytes));
     std::fs::write(&sum, format!("{digest}  system.json\n"))
         .context(|| format!("writing {}", sum.display()))?;
+    let toolchain = out.join(TOOLCHAIN_FILE);
+    let mut lines = toolchain_lines(ctx)?.join("\n");
+    lines.push('\n');
+    std::fs::write(&toolchain, lines).context(|| format!("writing {}", toolchain.display()))?;
     Ok(digest)
+}
+
+/// The lines of [`TOOLCHAIN_FILE`] for this machine: `rustc -V` of the
+/// toolchain rust-toolchain.toml pins, then the ports' toolchain's.
+///
+/// # Errors
+///
+/// If rustc does not run, or the ports' toolchain is not whole or not of
+/// one LLVM (ports::find_toolchain).
+pub(crate) fn toolchain_lines(ctx: &Ctx) -> Result<Vec<String>> {
+    let mut rustc = Command::new("rustc");
+    rustc.arg("-V").current_dir(&ctx.root);
+    let rustc = process::output(ctx, &mut rustc)?;
+    let mut lines = vec![format!("rustc: {}", String::from_utf8_lossy(&rustc.stdout).trim())];
+    lines.extend(crate::ports::find_toolchain(ctx)?.version_lines());
+    Ok(lines)
+}
+
+/// The first line that differs between two [`TOOLCHAIN_FILE`]s, as this
+/// machine's and the other's, or `None` when they are the same.
+pub(crate) fn toolchain_differs(here: &str, other: &str) -> Option<(String, String)> {
+    let (mut here, mut other) = (here.lines(), other.lines());
+    loop {
+        match (here.next(), other.next()) {
+            (None, None) => return None,
+            (a, b) if a == b => {}
+            (a, b) => {
+                return Some((
+                    a.unwrap_or("nothing").to_string(),
+                    b.unwrap_or("nothing").to_string(),
+                ));
+            }
+        }
+    }
 }
 
 /// What a tree holds, as lines of text that two builds of one commit
@@ -676,6 +848,20 @@ fn toolchain(ctx: &Ctx) -> Result<String> {
 mod tests {
     use super::canary_words_are_valid as valid;
     use super::*;
+
+    #[test]
+    fn the_next_root_is_one_version_after_the_last_the_tree_holds() {
+        let dir = std::env::temp_dir().join(format!("ob-next-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(next_root_version(&dir), 1);
+        for version in 1..=2 {
+            std::fs::write(dir.join(format!("{version}.root.json")), b"{}").unwrap();
+        }
+        std::fs::write(dir.join("root.json"), b"{}").unwrap();
+        assert_eq!(next_root_version(&dir), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A tree made in the order `names` gives, whatever order the folder
     /// then lists in.

@@ -395,9 +395,11 @@ static void tracing(void) {
 	STATUS(1, "/bin/rtrace", "-o", "/devices/null", "/bin/false");
 	STATUS(0, "/bin/rtrace", "-c", "-o", DIR "/count", "/bin/true");
 	CHECK(strstr(read_file(DIR "/count", text, sizeof(text)), "% time") != NULL);
+	// The shell's start and each child's are in this trace, which runs
+	// past `text`: grep reads it whole.
 	STATUS(0, "/bin/rtrace", "-f", "-o", DIR "/forks", "/bin/sh", "-c", "/bin/true; /bin/true");
-	read_file(DIR "/forks", text, sizeof(text));
-	CHECK(strstr(text, "--- child ") != NULL && strstr(text, "[pid ") != NULL);
+	STATUS(0, "/bin/grep", "-qF", "-e", "--- child ", DIR "/forks");
+	STATUS(0, "/bin/grep", "-qF", "-e", "[pid ", DIR "/forks");
 
 	// A process already running: it goes on while traced, and its end
 	// ends the trace. Only a descendant may be traced, as Linux's Yama has
@@ -663,8 +665,12 @@ static void hardware(void) {
 	CONTAINS("00:1f.2 \"SATA controller\" \"Intel Corporation\"", "/bin/lspci", "-mm", "-d", "8086:");
 	OUTPUT("", "", "/bin/lspci", "-d", "ffff:");
 	STATUS(1, "/bin/lspci", "-s", "1:2:3:4");
-	CONTAINS("Architecture:             x86_64\n", "/bin/lscpu");
-	CONTAINS("CPU(s):                   4\n  On-line CPU(s) list:    0-3\n", "/bin/lscpu");
+	// The values line up after the longest label, which is the processor
+	// flaw "Vulnerability Indirect target selection:" (ADR 0790).
+	CONTAINS("Architecture:                            x86_64\n", "/bin/lscpu");
+	CONTAINS("CPU(s):                                  4\n"
+	         "  On-line CPU(s) list:                   0-3\n",
+	         "/bin/lscpu");
 	CONTAINS(" sse2 ", "/bin/lscpu");
 	CONTAINS("0x0000000000000000-0x000000003fffffff   1G online   0-7\n", "/bin/lsmem");
 	OUTPUT("", "Memory block size:       128M\nTotal online memory:       1G\n"

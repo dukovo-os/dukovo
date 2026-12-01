@@ -2,7 +2,7 @@
   "signatures": [
     {
       "keyid": "c81a7cbb15da4652dc994461531edbef9ea48c2e21d97df7c8d6fd9fa1b0803e",
-      "sig": "3044022030fe9b25a3d9dc48420cfed9a0d32fd6cda2ef1725ab6bd007645182ecf18a9b0220606aad759eaba37b14cbb9d5c6930f8d01d86d9d5b0ba20fe64b3fa1f0c6fb00"
+      "sig": "304402200f40e4334bf2d8928d1153696a3f3a8692adffc5d30ba963fa05a1c09420edc8022015a936ed189c083fa005036e501086d0ab7ae9c5a7b9cd410ab29b81f3e32d3b"
     }
   ],
   "signed": {
@@ -42,9 +42,33 @@
         }
       ]
     },
-    "expires": "2027-05-22T04:44:20Z",
+    "expires": "2027-05-31T01:43:07Z",
     "spec_version": "1.0.31",
     "targets": {
+      "bundles/com.caddyserver.caddy-2.11.9.dkv": {
+        "custom": {
+          "id": "com.caddyserver.caddy",
+          "name": "Caddy",
+          "owner": "verified",
+          "version": "2.11.9"
+        },
+        "hashes": {
+          "sha256": "08ff47dd3a8839094785ee7b4147dbe03032cd9564b0dae78bedd84358300459"
+        },
+        "length": 21091446
+      },
+      "bundles/dev.go.go-1.27.4.dkv": {
+        "custom": {
+          "id": "dev.go.go",
+          "name": "Go",
+          "owner": "verified",
+          "version": "1.27.4"
+        },
+        "hashes": {
+          "sha256": "4391664609a9e724c1191bc30ffc3c5dce7d1d0d803232326cd3962057900c4f"
+        },
+        "length": 75291929
+      },
       "bundles/io.github.burntsushi.ripgrep-15.2.0.dkv": {
         "custom": {
           "id": "io.github.burntsushi.ripgrep",
@@ -71,6 +95,57 @@
           "sha256": "3192721ca0c081fc67eb9af7ffa05cef862aae86a2389922275d9a992eedbfeb"
         },
         "length": 2167519
+      },
+      "bundles/io.github.burntsushi.ripgrep-15.2.0_3.dkv": {
+        "custom": {
+          "id": "io.github.burntsushi.ripgrep",
+          "name": "ripgrep",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "15.2.0_3"
+        },
+        "hashes": {
+          "sha256": "73ad8a1a46f4246922e06063eaa74d0460e4134cd6022b9646cb3f326210e26e"
+        },
+        "length": 2170710
+      },
+      "bundles/io.github.jesseduffield.lazygit-0.66.3.dkv": {
+        "custom": {
+          "id": "io.github.jesseduffield.lazygit",
+          "name": "lazygit",
+          "owner": "verified",
+          "version": "0.66.3"
+        },
+        "hashes": {
+          "sha256": "f9faaeb23da6e83112ab84491ee732b5b3f2779476aab8b7042818901e046698"
+        },
+        "length": 7906898
+      },
+      "bundles/io.github.junegunn.fzf-0.75.0.dkv": {
+        "custom": {
+          "id": "io.github.junegunn.fzf",
+          "name": "fzf",
+          "owner": "verified",
+          "version": "0.75.0"
+        },
+        "hashes": {
+          "sha256": "4789e191a4967b99f3890c7396fbec48d19646df3cb1441523134694a916d423"
+        },
+        "length": 2350805
+      },
+      "bundles/io.github.muesli.duf-0.9.1.dkv": {
+        "custom": {
+          "id": "io.github.muesli.duf",
+          "name": "duf",
+          "owner": "verified",
+          "version": "0.9.1"
+        },
+        "hashes": {
+          "sha256": "218fd0452c5539e339a2e9d7f69ed195f12e9dc7146538d1b15b3b2b8cde958a"
+        },
+        "length": 1749430
       },
       "bundles/io.github.sharkdp.bat-0.26.1.dkv": {
         "custom": {
@@ -99,6 +174,33 @@
         },
         "length": 3576546
       },
+      "bundles/io.github.sharkdp.bat-0.26.1_3.dkv": {
+        "custom": {
+          "id": "io.github.sharkdp.bat",
+          "name": "bat",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "0.26.1_3"
+        },
+        "hashes": {
+          "sha256": "f5784444a7b32a3317efbd70c5df47e54c1523a2189eaaa141b11a1c7a7c5d39"
+        },
+        "length": 3582201
+      },
+      "bundles/io.github.zyedidia.micro-2.0.15.dkv": {
+        "custom": {
+          "id": "io.github.zyedidia.micro",
+          "name": "micro",
+          "owner": "verified",
+          "version": "2.0.15"
+        },
+        "hashes": {
+          "sha256": "a5510aeddca81288a7f70b0252864c074664590f519e0e10a3c1546620ec5cc1"
+        },
+        "length": 5913006
+      },
       "bundles/io.valkey.valkey-9.1.3.dkv": {
         "custom": {
           "id": "io.valkey.valkey",
@@ -125,6 +227,21 @@
           "sha256": "2828ffb50af674151c81e2a38079863bb97d36a63a4db3d07f60133058ae1ce8"
         },
         "length": 7956146
+      },
+      "bundles/io.valkey.valkey-9.1.3_3.dkv": {
+        "custom": {
+          "id": "io.valkey.valkey",
+          "name": "Valkey",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "9.1.3_3"
+        },
+        "hashes": {
+          "sha256": "4247420ba432148974a739b1a8f00f5312ed5cc4a9eff87cac00b74c91497780"
+        },
+        "length": 7972037
       },
       "bundles/net.php.php-8.5.12.dkv": {
         "custom": {
@@ -153,6 +270,21 @@
         },
         "length": 39105683
       },
+      "bundles/net.php.php-8.5.12_3.dkv": {
+        "custom": {
+          "id": "net.php.php",
+          "name": "PHP",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "8.5.12_3"
+        },
+        "hashes": {
+          "sha256": "d7ac2610be94af28906028df43ab62607612bb84fffeaf0b56ed42e85ea5e727"
+        },
+        "length": 39118859
+      },
       "bundles/org.nginx.nginx-1.30.6.dkv": {
         "custom": {
           "id": "org.nginx.nginx",
@@ -179,6 +311,21 @@
           "sha256": "6db6d72e6c7d22668567005bfcdbbd2327b44c0d19ff1e1924e3cf71b19779c7"
         },
         "length": 3555873
+      },
+      "bundles/org.nginx.nginx-1.30.6_3.dkv": {
+        "custom": {
+          "id": "org.nginx.nginx",
+          "name": "nginx",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "1.30.6_3"
+        },
+        "hashes": {
+          "sha256": "c061f703cec76e62b8f07d2b3e4ad2a407d271eecbb6b70c2fbd643d3c5cd5bf"
+        },
+        "length": 3562969
       },
       "bundles/org.postgresql.postgresql-19.0-rc.2.dkv": {
         "custom": {
@@ -231,6 +378,21 @@
         },
         "length": 30212888
       },
+      "bundles/org.python.python-3.15.2_3.dkv": {
+        "custom": {
+          "id": "org.python.python",
+          "name": "Python",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "3.15.2_3"
+        },
+        "hashes": {
+          "sha256": "0f56e2dcbad46a5245117ef9ce305a1a7ddf66702b759598bfb37e02c01271e1"
+        },
+        "length": 30217562
+      },
       "bundles/org.sqlite.sqlite-3.54.1.dkv": {
         "custom": {
           "id": "org.sqlite.sqlite",
@@ -257,8 +419,23 @@
           "sha256": "2ce6990fde0579114ce8e8c64a5412af9945c57cdb367ad1cc0913b829131c9c"
         },
         "length": 1308196
+      },
+      "bundles/org.sqlite.sqlite-3.54.1_3.dkv": {
+        "custom": {
+          "id": "org.sqlite.sqlite",
+          "name": "SQLite",
+          "owner": "verified",
+          "rebuild": {
+            "reason": "Built for 1.0.0-alpha.1: the C library's faster character classes, number parsing and string functions"
+          },
+          "version": "3.54.1_3"
+        },
+        "hashes": {
+          "sha256": "e91135b029ececc4032ba6303a87ff74d52d78d0f27a0c03f9da536e27841962"
+        },
+        "length": 1312269
       }
     },
-    "version": 6
+    "version": 7
   }
 }

@@ -58,7 +58,9 @@
 //!   `ACPI Tables`...), for each range of the firmware's memory map
 //!   (ADR 0144);
 //! - `/kernel/firmware/microcode`: what became of the CPU microcode the
-//!   boot loader handed over, if it handed any (ADR 0468);
+//!   boot loader handed over, if it handed any (ADRs 0468, 0792): its
+//!   `size`, the `vendor` whose pieces this CPU reads, how many
+//!   `updates` of that vendor it holds, and the `result`;
 //! - `/kernel/fs/btrfs/<uuid>`, for each Btrfs filesystem mounted, by its
 //!   ID as Linux's `/sys/fs/btrfs` names it (ADR 0484): its `label`, and
 //!   how many `disks` it has, how many of them are `missing` (missing at
@@ -141,7 +143,9 @@
 //!   CPUs as Linux's lists (`0-7`), and where the CPUs pick their own
 //!   speed (ADR 0202), each CPU's `cpufreq/policy<n>`, as Linux's
 //!   `intel_pstate` and `amd-pstate-epp` drivers have them, with
-//!   `cpu<n>/cpufreq` a link to it ([`crate::pstate::files`]);
+//!   `cpu<n>/cpufreq` a link to it ([`crate::pstate::files`]), and
+//!   `vulnerabilities/<flaw>`, a line each on how the processor stands
+//!   against a speculative-execution flaw (ADR 0790);
 //! - `/kernel/devices/system/edac/mc/mc0`, while the machine-check banks
 //!   are read (ADR 0169): Linux's EDAC counts of the memory errors they
 //!   reported, `ce_count` and `ue_count`, `ce_noinfo_count` and
@@ -165,7 +169,7 @@
 use core::fmt::{self, Write};
 
 use radix_block::DeviceRef;
-use radix_hal::{Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
+use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
 use radix_sync::Once;
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, Link, ListedDir, Listing, SyntheticFs};
@@ -244,8 +248,6 @@ pub fn make() -> Result<FsRef> {
         firmware.add("microcode", value(|text| Arch::microcode_report(text))?)?;
     }
     let usb_c = ucsi::ports().next().is_some();
-    let power =
-        devices::batteries().next().is_some() || devices::adapters().next().is_some() || usb_c;
     let thermal = thermal::zones().next().is_some();
     let mut monitors = false;
     hwmon::devices(&mut |_| monitors = true);
@@ -273,9 +275,9 @@ pub fn make() -> Result<FsRef> {
     if dmi {
         dmi_class(&class)?;
     }
-    if power {
-        power_supply(&class)?;
-    }
+    // Always there, as a UPS may be plugged in at any time.
+    let supplies: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(PowerSupplies)?;
+    class.add("power_supply", ListedDir::make(next_id(), supplies)?)?;
     if thermal {
         thermal_class(&class)?;
     }
@@ -395,37 +397,125 @@ fn cpus(text: &mut Text) -> fmt::Result {
     writeln!(text, "{}", crate::sched::online().len())
 }
 
-/// `/kernel/class/power_supply`: the firmware's batteries and AC adapters.
-fn power_supply(class: &FixedDir) -> Result<()> {
-    let supplies = class.add_dir("power_supply", next_id())?;
-    for battery in devices::batteries() {
-        let dir = supplies.add_dir(battery.name(), next_id())?;
-        for &(name, file) in devices::battery_files(battery) {
-            dir.add(name, value(move |text| devices::write_battery_file(battery, file, text))?)?;
+/// `/kernel/class/power_supply`: the firmware's batteries, AC adapters
+/// and USB-C ports, and the UPSes plugged in by USB, which come and go.
+struct PowerSupplies;
+
+/// The name of USB-C port `number`'s supply, as Linux's.
+fn ucsi_name(number: u8) -> TextBuf<40> {
+    let mut name = TextBuf::<40>::new();
+    let _ = write!(name, "ucsi-source-psy-USBC000:{number:03}");
+    name
+}
+
+impl Listing for PowerSupplies {
+    fn list(&self, f: &mut dyn FnMut(&str, Kind) -> bool) {
+        let firmware = devices::batteries()
+            .map(devices::Battery::name)
+            .chain(devices::adapters().map(devices::Adapter::name));
+        for name in firmware {
+            if !f(name, Kind::Directory) {
+                return;
+            }
         }
+        for port in ucsi::ports() {
+            if !f(ucsi_name(port.number).as_str(), Kind::Directory) {
+                return;
+            }
+        }
+        crate::ups::names(&mut |name| f(name, Kind::Directory));
     }
-    for adapter in devices::adapters() {
-        let dir = supplies.add_dir(adapter.name(), next_id())?;
-        dir.add("type", value(|text| writeln!(text, "Mains"))?)?;
-        dir.add(
-            "online",
-            value(move |text| writeln!(text, "{}", u8::from(adapter.online().ok_or(fmt::Error)?)))?,
-        )?;
+
+    fn lookup(&self, name: &str) -> Result<NodeRef> {
+        let dir = FixedDir::new(next_id())?;
+        if let Some(battery) = devices::batteries().find(|battery| battery.name() == name) {
+            for &(name, file) in devices::battery_files(battery) {
+                dir.add(
+                    name,
+                    value(move |text| devices::write_battery_file(battery, file, text))?,
+                )?;
+            }
+        } else if let Some(adapter) = devices::adapters().find(|adapter| adapter.name() == name) {
+            dir.add("type", value(|text| writeln!(text, "Mains"))?)?;
+            dir.add(
+                "online",
+                value(move |text| {
+                    writeln!(text, "{}", u8::from(adapter.online().ok_or(fmt::Error)?))
+                })?,
+            )?;
+        } else if let Some(port) =
+            ucsi::ports().find(|port| ucsi_name(port.number).as_str() == name)
+        {
+            dir.add("type", value(|text| writeln!(text, "USB"))?)?;
+            dir.add(
+                "online",
+                value(move |text| writeln!(text, "{}", u8::from(ucsi::supply(port).0)))?,
+            )?;
+            dir.add("voltage_now", value(move |text| writeln!(text, "{}", ucsi::supply(port).1))?)?;
+            dir.add("current_now", value(move |text| writeln!(text, "{}", ucsi::supply(port).2))?)?;
+            dir.add("current_max", value(move |text| writeln!(text, "{}", ucsi::supply(port).3))?)?;
+        } else if crate::ups::find(name).is_some() {
+            let mut ups_name = TextBuf::<8>::new();
+            ups_name.push_str(name);
+            for &(file, write) in UPS_FILES {
+                let ups_name = ups_name.clone();
+                // Read when opened; one unplugged since fails to read.
+                let file_value = value(move |text| {
+                    let ups = crate::ups::find(ups_name.as_str()).ok_or(fmt::Error)?;
+                    write(&ups, text)
+                })?;
+                dir.add(file, file_value)?;
+            }
+        } else {
+            return Err(Error::NotFound);
+        }
+        Ok(dir)
     }
-    for port in ucsi::ports() {
-        let mut name = TextBuf::<40>::new();
-        let _ = write!(name, "ucsi-source-psy-USBC000:{:03}", port.number);
-        let dir = supplies.add_dir(name.as_str(), next_id())?;
-        dir.add("type", value(|text| writeln!(text, "USB"))?)?;
-        dir.add(
-            "online",
-            value(move |text| writeln!(text, "{}", u8::from(ucsi::supply(port).0)))?,
-        )?;
-        dir.add("voltage_now", value(move |text| writeln!(text, "{}", ucsi::supply(port).1))?)?;
-        dir.add("current_now", value(move |text| writeln!(text, "{}", ucsi::supply(port).2))?)?;
-        dir.add("current_max", value(move |text| writeln!(text, "{}", ucsi::supply(port).3))?)?;
-    }
-    Ok(())
+}
+
+/// A UPS's file: writes its value, or fails, as Linux's do, for one the
+/// UPS does not say or has not said yet.
+type UpsFile = fn(&crate::ups::Ups, &mut Text) -> fmt::Result;
+
+/// A UPS's files (ADR 0741), as Linux's power supply class names them,
+/// with `load`, `time_to_empty_alert_min` and `shuts_down` of Dukovo's
+/// own.
+const UPS_FILES: &[(&str, UpsFile)] = &[
+    ("type", |_, text| writeln!(text, "UPS")),
+    ("scope", |_, text| writeln!(text, "System")),
+    ("status", |ups, text| writeln!(text, "{}", read(ups)?.status().as_str())),
+    ("online", |ups, text| writeln!(text, "{}", u8::from(!read(ups)?.on_battery()))),
+    ("capacity", |ups, text| writeln!(text, "{}", read(ups)?.percent().ok_or(fmt::Error)?)),
+    ("capacity_level", |ups, text| {
+        let state = read(ups)?;
+        let percent = state.percent().ok_or(fmt::Error)?;
+        let level = if state.low() {
+            "Critical"
+        } else if percent <= state.low_percent() {
+            "Low"
+        } else if percent >= 100 {
+            "Full"
+        } else {
+            "Normal"
+        };
+        writeln!(text, "{level}")
+    }),
+    ("capacity_alert_min", |ups, text| writeln!(text, "{}", read(ups)?.low_percent())),
+    ("time_to_empty_now", |ups, text| writeln!(text, "{}", read(ups)?.run_time.ok_or(fmt::Error)?)),
+    ("time_to_empty_alert_min", |ups, text| writeln!(text, "{}", read(ups)?.low_seconds())),
+    ("load", |ups, text| writeln!(text, "{}", read(ups)?.load.ok_or(fmt::Error)?)),
+    ("health", |ups, text| {
+        let replace = read(ups)?.need_replacement.ok_or(fmt::Error)?;
+        writeln!(text, "{}", if replace { "Dead" } else { "Good" })
+    }),
+    ("shuts_down", |_, text| writeln!(text, "{}", u8::from(crate::ups::shuts_down()))),
+    ("model_name", |ups, text| writeln!(text, "{}", ups.model)),
+    ("manufacturer", |ups, text| writeln!(text, "{}", ups.maker)),
+];
+
+/// What a UPS said, once its reports were read.
+fn read(ups: &crate::ups::Ups) -> core::result::Result<radix_hid::power::State, fmt::Error> {
+    if ups.read { Ok(ups.state) } else { Err(fmt::Error) }
 }
 
 /// `/kernel/class/typec`: the firmware's USB-C ports.
@@ -565,8 +655,9 @@ fn hwmon_device(dir: &FixedDir, index: usize, device: hwmon::Device) -> Result<(
     result
 }
 
-/// `/kernel/devices/system/cpu`: the CPUs' lists, and each CPU's
-/// frequency's policy where they pick their own speed (ADR 0202).
+/// `/kernel/devices/system/cpu`: the CPUs' lists, each CPU's frequency's
+/// policy where they pick their own speed (ADR 0202), each CPU's idle
+/// states (ADR 0795), and the processor's flaws.
 fn cpu(system: &FixedDir) -> Result<()> {
     let dir = system.add_dir("cpu", next_id())?;
     let present = |text: &mut Text| match Arch::cpu_count() {
@@ -576,6 +667,14 @@ fn cpu(system: &FixedDir) -> Result<()> {
     dir.add("possible", value(present)?)?;
     dir.add("present", value(present)?)?;
     dir.add("online", value(|text| writeln!(text, "{}", crate::sched::online()))?)?;
+    cpu_flaws(&dir)?;
+    let idle = dir.add_dir("cpuidle", next_id())?;
+    // Linux's names: its ACPI driver, or none where C1 is all there is.
+    let firmware = Arch::idle_states(0).len() > 1;
+    idle.add(
+        "current_driver",
+        value(move |text| writeln!(text, "{}", if firmware { "acpi_idle" } else { "none" }))?,
+    )?;
     let driver = pstate::driver();
     let cpufreq = match driver {
         Some(_) => Some(dir.add_dir("cpufreq", next_id())?),
@@ -585,6 +684,7 @@ fn cpu(system: &FixedDir) -> Result<()> {
         let mut name = TextBuf::<16>::new();
         let _ = write!(name, "cpu{cpu}");
         let cpu_dir = dir.add_dir(name.as_str(), next_id())?;
+        cpu_idle(&cpu_dir, cpu)?;
         let (Some(driver), Some(cpufreq)) = (driver, &cpufreq) else { continue };
         if !pstate::cpus().any(|on| on == cpu) {
             continue;
@@ -598,6 +698,48 @@ fn cpu(system: &FixedDir) -> Result<()> {
         let mut target = TextBuf::<32>::new();
         let _ = write!(target, "../cpufreq/policy{cpu}");
         cpu_dir.add("cpufreq", Link::make(next_id(), target.as_str())?)?;
+    }
+    Ok(())
+}
+
+/// `cpu<cpu>/cpuidle`: a directory for each of the CPU's idle states,
+/// shallowest first, with the files Linux's have: the state's name and
+/// description, its exit latency and target residency in microseconds,
+/// how often the CPU entered it and the microseconds it stayed (ADR 0795).
+fn cpu_idle(cpu_dir: &FixedDir, cpu: usize) -> Result<()> {
+    let dir = cpu_dir.add_dir("cpuidle", next_id())?;
+    for (index, &state) in Arch::idle_states(cpu).iter().enumerate() {
+        let mut name = TextBuf::<16>::new();
+        let _ = write!(name, "state{index}");
+        let state_dir = dir.add_dir(name.as_str(), next_id())?;
+        let used = move || crate::sched::idle_state_use(cpu, index);
+        state_dir.add("name", value(move |text| writeln!(text, "{}", state.name))?)?;
+        state_dir.add("desc", value(move |text| writeln!(text, "{}", state.how))?)?;
+        state_dir
+            .add("latency", value(move |text| writeln!(text, "{}", state.exit_ns / 1_000))?)?;
+        state_dir.add(
+            "residency",
+            value(move |text| writeln!(text, "{}", state.residency_ns / 1_000))?,
+        )?;
+        state_dir.add("usage", value(move |text| writeln!(text, "{}", used().0))?)?;
+        state_dir.add("time", value(move |text| writeln!(text, "{}", used().1 / 1_000))?)?;
+        state_dir.add("disable", value(|text| writeln!(text, "0"))?)?;
+    }
+    Ok(())
+}
+
+/// `/kernel/devices/system/cpu/vulnerabilities`: a file for each
+/// speculative-execution flaw the processor can have, named and worded as
+/// Linux's `/sys/devices/system/cpu/vulnerabilities` has them (ADR 0790).
+/// A machine that knows none has no directory.
+fn cpu_flaws(cpu: &FixedDir) -> Result<()> {
+    let names = Arch::cpu_flaws();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let dir = cpu.add_dir("vulnerabilities", next_id())?;
+    for &name in names {
+        dir.add(name, value(move |text| Arch::cpu_flaw(name, text))?)?;
     }
     Ok(())
 }

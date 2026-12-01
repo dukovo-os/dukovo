@@ -68,6 +68,7 @@ catalog-waves 70
 catalog-withdraw 120
 certificates 120
 consoles 38
+copy 15
 crash-dump 140
 crash-log-bios 23
 crash-log-uefi 26
@@ -103,6 +104,7 @@ go-toolchain 300
 gpio 11
 hardware-check 150
 help-session 160
+hollama 360
 i2c 22
 install-beside 150
 install-bios 115
@@ -155,6 +157,7 @@ nfsd 17
 ntfs 16
 ntfs-power-cut 36
 ntfs-write 35
+ollama 300
 oom 12
 optical 115
 optical-ide 105

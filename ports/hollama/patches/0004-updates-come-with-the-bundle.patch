@@ -1,0 +1,35 @@
+SPDX-FileCopyrightText: 2023 Fernando Maclen
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+Updates come with the bundle
+
+Hollama checks for a new version on its server, and then asks GitHub
+for its latest release. Built for Dukovo, the catalog updates the bundle,
+so the page asks its server only: a newer version there is offered as a
+reload, and GitHub is not asked.
+
+diff --git a/src/lib/updates.ts b/src/lib/updates.ts
+index edce719..d30f68e 100644
+--- a/src/lib/updates.ts
++++ b/src/lib/updates.ts
+@@ -2,6 +2,7 @@ import semver from 'semver';
+ import { get, writable } from 'svelte/store';
+ 
+ import { version } from '$app/env';
++import { PUBLIC_ADAPTER } from '$app/env/public';
+ import { settingsStore } from '#lib/localStorage.js';
+ 
+ import type { HollamaMetadata } from '../routes/api/metadata/+server';
+@@ -77,6 +78,11 @@ export async function checkForUpdates(isUserInitiated = false): Promise<void> {
+ 		// The server has been updated, so we let the user know they can refresh to update
+ 		updateStatusStore.set(updateStatus);
+ 		updateStatus.isCheckingForUpdates = false;
++	} else if (PUBLIC_ADAPTER === 'dukovo') {
++		// Dukovo's catalog updates the bundle, so the server's version is
++		// the latest the page can have, and GitHub is not asked.
++		updateStatus.isCheckingForUpdates = false;
++		updateStatusStore.set(updateStatus);
+ 	} else {
+ 		// The server hasn't been updated, so we check if Github has a newer version
+ 		let githubReleases: Response;

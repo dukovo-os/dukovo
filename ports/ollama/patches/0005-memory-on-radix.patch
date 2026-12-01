@@ -1,0 +1,165 @@
+SPDX-FileCopyrightText: Ollama
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The system's memory on Radix
+
+Ollama's scheduler fits a model to the memory the system has free, which
+it reads on Linux from /proc/meminfo and the cgroup's limits. Radix gives
+it in /processes/meminfo, in KiB, and has no cgroups. Free memory is what
+is free and the page cache, which the kernel gives back to programs as
+they need it, as Radix's free(1) counts what is available. ggml's NUMA
+code is for Linux only, so Radix is never taken as NUMA. The parse is in
+a file built on every system, so that its test runs on the machine that
+builds Ollama for Radix.
+
+diff --git a/discover/cpu_radix.go b/discover/cpu_radix.go
+new file mode 100644
+index 0000000..7a338e6
+--- /dev/null
++++ b/discover/cpu_radix.go
+@@ -0,0 +1,28 @@
++package discover
++
++import (
++	"fmt"
++	"os"
++)
++
++// Radix gives the system's memory in /processes/meminfo, not Linux's
++// /proc/meminfo, and has no cgroups to limit it (radix-proc(5)).
++const radixMeminfo = "/processes/meminfo"
++
++func GetCPUMem() (memInfo, error) {
++	f, err := os.Open(radixMeminfo)
++	if err != nil {
++		return memInfo{}, err
++	}
++	defer f.Close()
++	mem, err := parseRadixMeminfo(f)
++	if err != nil {
++		return memInfo{}, fmt.Errorf("%s: %w", radixMeminfo, err)
++	}
++	return mem, nil
++}
++
++func IsNUMA() bool {
++	// numa support in ggml is linux only
++	return false
++}
+diff --git a/discover/meminfo_radix_parse.go b/discover/meminfo_radix_parse.go
+new file mode 100644
+index 0000000..fce2cef
+--- /dev/null
++++ b/discover/meminfo_radix_parse.go
+@@ -0,0 +1,52 @@
++package discover
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"io"
++	"strconv"
++	"strings"
++
++	"github.com/ollama/ollama/format"
++)
++
++// parseRadixMeminfo reads the memory a Radix /processes/meminfo gives,
++// one "key: value KiB" line each: the total, what is free, the page cache,
++// which the kernel gives back to programs as they need it, and the free
++// room of the swap areas. It is apart from cpu_radix.go, and built on
++// every system, so that its test runs on the machine that builds Ollama
++// for Radix.
++func parseRadixMeminfo(r io.Reader) (memInfo, error) {
++	values := make(map[string]uint64)
++	s := bufio.NewScanner(r)
++	for s.Scan() {
++		key, value, ok := strings.Cut(s.Text(), ": ")
++		if !ok {
++			continue
++		}
++		switch key {
++		case "total", "free", "page_cache", "swap_free":
++		default:
++			continue
++		}
++		number, _, _ := strings.Cut(value, " ")
++		n, err := strconv.ParseUint(number, 10, 64)
++		if err != nil {
++			return memInfo{}, fmt.Errorf("%s: %w", key, err)
++		}
++		values[key] = n
++	}
++	if err := s.Err(); err != nil {
++		return memInfo{}, err
++	}
++	total, ok := values["total"]
++	if !ok {
++		return memInfo{}, errors.New("no total")
++	}
++	return memInfo{
++		TotalMemory: total * format.KibiByte,
++		FreeMemory:  (values["free"] + values["page_cache"]) * format.KibiByte,
++		FreeSwap:    values["swap_free"] * format.KibiByte,
++	}, nil
++}
+diff --git a/discover/meminfo_radix_parse_test.go b/discover/meminfo_radix_parse_test.go
+new file mode 100644
+index 0000000..8b7a461
+--- /dev/null
++++ b/discover/meminfo_radix_parse_test.go
+@@ -0,0 +1,52 @@
++package discover
++
++import (
++	"strings"
++	"testing"
++)
++
++// As Radix writes it: the owners' lines, the dirty pages and the corrupted
++// ones are not memory a program can have, and are left out.
++const radixMeminfoSample = `total: 33554432 KiB
++free: 30000000 KiB
++kernel: 120000 KiB
++page_tables: 8000 KiB
++heap_slabs: 30000 KiB
++large_heap_blocks: 10000 KiB
++mapped_areas: 2000 KiB
++per_cpu_caches: 1000 KiB
++memory_objects: 40000 KiB
++page_cache: 2000000 KiB
++anonymous_memory: 1000000 KiB
++dirty: 4096 KiB
++swap_total: 8388608 KiB
++swap_free: 8000000 KiB
++hardware_corrupted: 0 KiB
++`
++
++func TestParseRadixMeminfo(t *testing.T) {
++	mem, err := parseRadixMeminfo(strings.NewReader(radixMeminfoSample))
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := memInfo{
++		TotalMemory: 33554432 * 1024,
++		FreeMemory:  (30000000 + 2000000) * 1024,
++		FreeSwap:    8000000 * 1024,
++	}
++	if mem != want {
++		t.Errorf("got %+v, want %+v", mem, want)
++	}
++}
++
++func TestParseRadixMeminfoWithoutTotal(t *testing.T) {
++	if _, err := parseRadixMeminfo(strings.NewReader("free: 10 KiB\n")); err == nil {
++		t.Error("a meminfo without a total was taken")
++	}
++}
++
++func TestParseRadixMeminfoWithANumberThatIsNot(t *testing.T) {
++	if _, err := parseRadixMeminfo(strings.NewReader("total: lots KiB\n")); err == nil {
++		t.Error("a total that is not a number was taken")
++	}
++}

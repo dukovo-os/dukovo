@@ -70,6 +70,7 @@ pub mod random;
 mod ring;
 mod settings;
 mod syscall;
+mod vdso;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -117,8 +118,6 @@ pub struct UserThread {
     /// Its signal mask, the signals sent to it alone, and the rest of its
     /// signal state (Phase 8).
     pub(crate) signals: SpinLock<ThreadSignals>,
-    /// Set by the `futex_wake` that takes it off a futex's waiters.
-    pub(crate) futex_woken: AtomicBool,
     /// Set by a change to what it polls while it waits in `poll`, which
     /// then looks again; cleared before each look (`posix::poll`).
     pub(crate) poll_changed: AtomicBool,
@@ -201,6 +200,7 @@ fn runs(user: &UserThread) -> bool {
 /// boot. The system call and return handlers the architecture calls by
 /// name ([`radix_syscall`], [`radix_user_return`]).
 pub fn init() {
+    vdso::init();
     Arch::set_user_fault_handler(on_fault);
     Arch::set_user_page_handler(on_user_page);
     Arch::describe_user_mode(&mut |args| info!("{args}"));

@@ -7,6 +7,8 @@
 //! with the pinned toolchain and runs it. Every command is documented in
 //! ob(1); `docs/man/ob.1.scd` is the source of that page.
 
+#![forbid(unsafe_code)]
+
 mod account;
 mod ansible;
 mod baseline;
@@ -32,13 +34,16 @@ mod image;
 mod kernel;
 mod krelocs;
 mod ksyms;
+mod kthunks;
 mod lab;
+mod lab_canary;
 mod lab_net;
 mod libc_check;
 mod licenses;
 mod lint;
 mod manuals;
 mod memtest;
+mod npm;
 mod patched;
 mod pin;
 mod ports;
@@ -46,6 +51,12 @@ mod process;
 mod qemu;
 mod redteam;
 mod release;
+mod release_gates;
+mod release_images;
+mod release_notes;
+mod release_publish;
+mod release_sign;
+mod release_status;
 mod repro;
 mod riscv;
 mod rootfs;
@@ -59,6 +70,7 @@ mod site;
 mod test;
 mod tla;
 mod tuf;
+mod unsafe_code;
 mod updates;
 mod upstream;
 mod userspace;
@@ -244,7 +256,7 @@ DUKOVO_LIVE partition holds the signed release the installer installs
                        which `dukovo-lab key` makes too; without it the
                        account's password is one no one knows; ADR 0408)
   --cmdline <flags>    Kernel flags instead of boot.cmdline (dukovo-boot(7))
-  --microcode <path>   Intel microcode file or directory instead of image.microcode
+  --microcode <path>   Intel or AMD microcode file or directory instead of image.microcode
   --disk-check <serial>
                        Add a boot entry that checks, and erases, the disk with
                        this serial number, and Linux's side of the check in
@@ -280,7 +292,7 @@ press Ctrl-A then X to quit QEMU. KVM is used when /dev/kvm is accessible.
                        on QEMU's user network, with its SSH port on localhost:2222
                        (extra QEMU network arguments after -- replace it too)
   --cmdline <flags>    Kernel flags instead of boot.cmdline, such as \"kdb\"
-  --microcode <path>   Intel microcode file or directory instead of image.microcode
+  --microcode <path>   Intel or AMD microcode file or directory instead of image.microcode
   --user <name>        With --installed, make an administrator's account in the
                        image, with --full-name, --password-file and --test-cost
                        as ./ob image takes them"
@@ -574,6 +586,7 @@ seven days on the lab's PC; CI soaks for five hours each week.
               [--debug | --release]
               [<dukovo-lab command>] [options]
        ./ob lab coverage [--check]
+       ./ob lab canary <name> [--config <dir>] [--store <dir>]
 
 Runs dukovo-lab, the Dukovo Lab's harness (github.com/dukovo-os/lab), on
 this tree's tests in lab/tests (ADR 0401).
@@ -602,6 +615,16 @@ that cover it (lab/coverage.toml). With --check, as CI runs it, it exits
 1 while one has no entry, an entry's tests are missing or never name it,
 or an entry is of something the tree no longer has, or an action in
 lab/actions.toml names a test (host, boot or lab) that is not in the tree.
+
+./ob lab canary makes a lab machine a canary of the beta channel, in 20 to
+40 minutes, in a terminal on the lab PC (KVM, QEMU, OVMF, gh and dukovo-lab).
+The machine's file needs a driver that boots it from the lab network (amt,
+plug or redfish) and its MAC address. It installs the release beta serves in
+QEMU from its signed install stick, enrols it with sysupdate canary enrol,
+sets role = \"canary\" in the machine's file, has the lab write the disk to
+the machine and wait for its updater to check in with beta, and prints
+./ob release canary add <name> <key> last. sudo is asked once, for the lab
+network's route out for canaries.
 
   --no-build         Test the lab image already in out/
   --image <file>     Test this image instead of building one
@@ -705,9 +728,11 @@ and the tutorials, guides, runbooks and error pages, with search.
         "lint" => {
             "Usage: ./ob lint
 
-Checks formatting with rustfmt and runs Clippy on the host tools, the kernel
-(for x86-64, and for AArch64 against the HAL stubs), the kernel libraries
-and the user programs, treating every warning as an error."
+Checks formatting with rustfmt, checks that every crate outside the trusted
+computing base forbids unsafe code in each of its targets (ADR 0730), and
+runs Clippy on the host tools, the kernel (for x86-64, and for AArch64 against
+the HAL stubs), the kernel libraries and the user programs, treating every
+warning as an error."
         }
         "fmt" => {
             "Usage: ./ob fmt
@@ -832,9 +857,18 @@ when it could not run (cargo-audit missing, OSV out of reach, a tag it could not
 resolve)."
         }
         "release" => {
-            "Usage: ./ob release build [--out <dir>]
+            "Usage: ./ob release status [--json]
+       ./ob release start <version>
+       ./ob release rerun <version>
+       ./ob release build [--out <dir>]
+       ./ob release sign <version> [--channel <channel>] [--serial <number>]
+                         [--preview | --expect <digest>]
+       ./ob release record <version>
+       ./ob release images <version> [--serial <number>] [--expect <list SHA-256>]
+       ./ob release publish <version> [--notes-from main]
+       ./ob release notes <version>
        ./ob release key yubikey [--serial <number>]
-       ./ob release root
+       ./ob release root [--repo <repository>]
        ./ob release server setup [--dukovo]
        ./ob release channel <repository> (<channel> <version>
                                           | --firmware <version>|none <channel>)
@@ -846,6 +880,20 @@ resolve)."
        ./ob release canaries [--json]
        ./ob release canary (add <name> <key> | remove <name>
                             | <name> red|green <reason> | <name> auto)
+
+A release is made in Dukovo Ops' release card, which runs these commands in
+order (ADR 0783), or by hand with them. `status` says where the release of the
+version main builds is: the checkout, the three gates on its commit read with
+gh, this PC's build beside CI's, what is signed and made in out/, the version
+updates.dukovo.org serves on beta, and the release's tag and GitHub page. Its
+last line is what moves the release on, and the command that does; with
+--json it prints all of it as one line of JSON, the format Ops reads. It
+writes nothing but CI's lists of the commit, which it downloads once the
+reproducible run passed. `start` pulls main, refuses unless it builds
+<version>, has its notes in releases/notes/<version>.md and this PC can build
+it, starts each gate that has not run on the commit, and waits until GitHub
+shows a run of each. `rerun` runs the failed jobs of each gate that failed
+again.
 
 `build` builds the system as this commit makes it, as the slot of an image
 holds it, and writes what two builds of the commit are compared by (ADR 0535)
@@ -861,13 +909,71 @@ would make the tree differ from every other machine's. The tree stays in
 out/release-build-tree. SOURCE_DATE_EPOCH is the commit's time unless it is
 set, and the build takes as long as `./ob build`.
 
+`sign` signs this commit's release on a YubiKey (ADRs 0457 and 0778), as
+releases/README.md walks through. It refuses unless the checkout has nothing
+changed and builds <version>, and the commit is on main or a release branch
+with CI passed, a full update matrix run and a reproducible run green on it,
+read with gh. It downloads that run's two builds, runs `build`, and refuses
+unless the three are the same. Then it reads what the update server serves
+into out/release-sign/<version>, adds the release and points <channel> (beta
+by default) at it with the security advisories, shows what it will sign, asks
+for the version to be typed, and signs on the YubiKey with its PIN and a
+touch. Last, it sends the signature to Sigstore's Rekor log and keeps the
+answer beside it; `record` sends it again when the log could not be reached,
+and $DUKOVO_REKOR names another log. `deploy` then sends the repository.
+--preview does everything but sign: it writes what would be signed, with the
+release's notes as its page shows them and a digest of what the YubiKey would
+sign, to out/release-sign/plan.json, and prints `Plan: PATH` last. --expect
+<digest> signs that without the version typed, from the build the preview
+made, and signs nothing when what the server serves moved since, so that the
+digest differs.
+
+`images` makes the project's install stick and ISO of <version> once it is
+signed and deployed (ADR 0779), as releases/README.md walks through. It
+refuses unless the checkout has nothing changed and builds <version>. It runs
+`build`, reads the release as updates.dukovo.org serves it, from
+releases/metadata/1.root.json, and refuses unless it is the one just built,
+byte for byte. The stick and the ISO trust that root and carry the release as
+served, so a system installed from one takes its updates from the server.
+Then it writes their SHA256SUMS, shows it, asks for the version to be typed,
+signs it on a YubiKey (SHA256SUMS.yubikey-SERIAL.sig, which `openssl dgst
+-sha256 -verify releases/keys/yubikey-SERIAL.pem` checks), and sends the
+signature to the Rekor log, as `sign` does; `record` sends both. All of it is
+left in out/release-images/<version>. With --expect, the release built must
+be the one whose list has that SHA-256, the one reviewed and signed, and the
+checksums are signed without the version typed.
+
+`publish` puts the release on GitHub: it checks the images as a tester does,
+with openssl and sha256sum, sends a signature the Rekor log has not answered
+yet, pushes the annotated tag v<version> on the commit the release was signed
+from, and makes the GitHub release, a pre-release for a version with a
+pre-release part, with the notes and the four files, or completes the one
+there, uploading only what differs. The notes are releases/notes/<version>.md
+at the tag, with the download section put in place of its line `<!-- dukovo:
+download -->`; with --notes-from main, main's file, for a fix that merged
+after the tag. It prints the release's address last. `notes` prints the notes
+as `publish` puts them.
+
 `key yubikey` and `root` are the key ceremony (ADRs 0457 and 0538), as
 releases/README.md says. `key yubikey` adds releases/keys/yubikey-SERIAL.json,
 the P-256 key in slot 95 of the YubiKey plugged in, or of the one --serial
-names, made with ykman. `root` signs root version 1 on both YubiKeys, a PIN
+names, made with ykman, and the key alone in PEM beside it,
+releases/keys/yubikey-SERIAL.pem. `root` signs root version 1 on both YubiKeys, a PIN
 and a touch for each, from the two YubiKeys' keys and the server's online key
 in releases/keys/, and writes releases/metadata/1.root.json; the last line it
-prints is the root's SHA-256. It signs the first root once.
+prints is the root's SHA-256. Once that is there, `root` signs the next root
+(ADR 0780) from the keys releases/keys/ holds then, which is how a lost or
+stolen YubiKey is dropped, a new one or a new online key named, and the root
+signed again each year: it shows what changes and asks for the version to be
+typed, signs on every YubiKey plugged in that either root names (one of the
+root before's, and every one new to the root), and writes
+releases/metadata/N.root.json. It fetches what the server serves into
+out/release-root/N with the source tree's roots, and signs its targets again
+under the new root, for `./ob release deploy out/release-root/N`; while the
+server serves no release, the first that `sign` signs carries the root. With
+--repo, the root goes into that repository, one deployed before such as
+out/release-sign/VERSION, in place of what the server serves: for a new
+server that replaces one broken into.
 
 Deploys the system's releases to the update server (ADR 0467), reached over
 SSH as `$OB_UPDATE_SSH` (default updates.dukovo.org), as `ob catalog` deploys
@@ -926,6 +1032,10 @@ origin/main) has a Signed-off-by line certifying the Developer Certificate
 of Origin. A person signs off their own commits; a commit written by a tool,
 such as an AI assistant, needs the sign-off of the person submitting it,
 and a tool's own sign-off does not count. Merge commits are skipped.
+A commit that is already on a shared branch without its sign-off is signed
+off afterwards: a later commit that the same person signed off says, on a
+line of its message, \"I, Name <email>, hereby add my Signed-off-by to this
+commit: <the commit's whole hash>\".
 CI runs this on the commits of every pull request."
         }
         "clean" => {
@@ -1244,6 +1354,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 disk_check: args.value("--disk-check")?,
                 account: None,
                 lab: None,
+                release: None,
             };
             let profile = args.profile(&ctx.config)?;
             args.finish()?;

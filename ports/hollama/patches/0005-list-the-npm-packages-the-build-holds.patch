@@ -1,0 +1,37 @@
+SPDX-FileCopyrightText: 2023 Fernando Maclen
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+List the npm packages the build holds
+
+The bundle lists every npm package whose files the page holds, with its
+license (ADR 0904). shipped-packages.js, which build.sh puts beside
+vite.config.ts, is a plugin that writes them to the file
+SHIPPED_PACKAGES names.
+
+diff --git a/vite.config.ts b/vite.config.ts
+index 7a27802..ecbe23d 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -4,6 +4,9 @@ import { sveltekit } from '@sveltejs/kit/vite';
+ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+ import { defineConfig } from 'vite';
+ 
++// The port's plugin, which build.sh puts beside this file.
++import { shippedPackages } from './shipped-packages.js';
++
+ const isNodeAdapter = ['docker-node', 'electron-node'].includes(process.env.PUBLIC_ADAPTER ?? '');
+ 
+ export default defineConfig({
+@@ -22,7 +25,10 @@ export default defineConfig({
+ 			version: { name: process.env.npm_package_version }
+ 		}),
+ 		// Compiler options live in project.inlang/paraglide.config.ts, shared with the CLI
+-		paraglideVitePlugin({ project: './project.inlang' })
++		paraglideVitePlugin({ project: './project.inlang' }),
++		// The npm packages whose files the build holds, for the bundle's
++		// licenses ($PORT_INFO/npm-packages.json).
++		shippedPackages(process.env.SHIPPED_PACKAGES)
+ 	],
+ 	environments: {
+ 		ssr: {

@@ -79,8 +79,8 @@ of one:
 Dukovo problem report
 Version: 0.16.0 (stable, server)
 About: a crash of nginx 1.29.0 (the service web)
-Hardware: Dell Inc. OptiPlex 7040, Intel Core i7-6700, 16 GiB
-Devices: 8086:15b8, 8086:a102, ...
+Hardware: Supermicro X11SCH-F, Intel Xeon E-2236, 32 GiB
+Devices: 8086:1533, 8086:a352, ...
 Language: en_US.UTF-8
 
 == What happened

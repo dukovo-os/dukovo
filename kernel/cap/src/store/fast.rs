@@ -12,6 +12,8 @@
 
 use core::alloc::Allocator;
 
+use radix_sync::nospec;
+
 use super::objects::{Entry, Indexes, Located};
 use super::slots::{Slot, SpaceState, two_slots};
 use super::{Capabilities, Extent, Released, SlotRef, SpaceId};
@@ -35,9 +37,6 @@ pub struct SpaceView<'v, A: Allocator + Clone, K = ()> {
     pub(super) store: &'v Capabilities<A, K>,
     pub(super) id: SpaceId,
     pub(super) state: &'v mut SpaceState<A>,
-    /// A capability a cache may hold left its slot: the store's version
-    /// moves before the lock goes.
-    pub(super) stale: bool,
 }
 
 impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
@@ -71,10 +70,11 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
     }
 
     /// The capability in `at`, as [`SpaceView::get`] gives it, for a cache
-    /// outside the store to keep: from now on the store's version moves
-    /// once it leaves the slot (deleted, revoked, moved, or its space
-    /// destroyed). Nothing else changes a capability in a slot, so until
-    /// then the cached copy is what the slot holds.
+    /// outside the store to keep: from now on the slot's version word
+    /// ([`Capabilities::slot_version`]) moves once it leaves the slot
+    /// (deleted, revoked, moved, or its space destroyed). Nothing else
+    /// changes a capability in a slot, so until then the cached copy is
+    /// what the slot holds.
     pub fn get_to_cache(&mut self, at: SlotRef) -> Result<Capability, CapError> {
         let index = self.index(at)?;
         let slot = &mut self.state.slots[index];
@@ -271,7 +271,9 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
             return Ok(Fast::Linked);
         }
         let taken = self.state.slots[index].take_unlinked();
-        self.stale |= taken.cached;
+        if taken.cached {
+            self.store.cached_left(self.id.index, at.slot);
+        }
         Ok(Fast::Done(taken.cap.as_ref().and_then(Capability::id)))
     }
 
@@ -301,7 +303,12 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
             return Err(CapError::Occupied);
         }
         let (src, dst) = two_slots(&mut self.state.slots, src, dst);
-        Ok(move_unlinked(src, dst, &mut self.stale))
+        let mut stale = false;
+        let done = move_unlinked(src, dst, &mut stale);
+        if stale {
+            self.store.cached_left(self.id.index, from.slot);
+        }
+        Ok(done)
     }
 
     // ---- Internals ----
@@ -311,10 +318,13 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
         if at.space != self.id {
             return Err(CapError::NoSuchSpace);
         }
-        if at.slot as usize >= self.state.slots.len() {
+        let len = self.state.slots.len();
+        if at.slot as usize >= len {
             return Err(CapError::NoSuchSlot);
         }
-        Ok(at.slot as usize)
+        // A slot the processor guesses in range, while the check is still
+        // to be done, is slot 0 meanwhile (Spectre v1, ADR 0790).
+        Ok(nospec::index(at.slot as usize, len))
     }
 
     /// The index of `at`, which must hold a capability.
@@ -338,7 +348,8 @@ impl<A: Allocator + Clone, K: Located> SpaceView<'_, A, K> {
 
 /// Moves the capability in `src` to the empty slot `dst`, if `src` is
 /// not linked: a move that touches no other slot. Moving a capability a
-/// cache may hold marks the store stale.
+/// cache may hold sets `stale`, for the caller to move `src`'s version
+/// word.
 pub(super) fn move_unlinked(src: &mut Slot, dst: &mut Slot, stale: &mut bool) -> Fast<()> {
     if src.marks.linked {
         return Fast::Linked;

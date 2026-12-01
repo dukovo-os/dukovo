@@ -14,7 +14,8 @@
 // beneath directory descriptors, the identity of a named pipe opened by
 // its path, a slash after the name an open makes, a slash or a dot after
 // a file and mkdir of a dot, close_range, the space a removed tmpfs
-// file gives back, and a tmpfs folder of 40,000 entries.
+// file gives back, a tmpfs folder of 40,000 entries, and a file no one
+// may write, which refuses writers while programs share its pages.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -906,6 +907,62 @@ static int in_dir(const char *path) {
 	return getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, path);
 }
 
+// Whether /processes shows `path` as this process's working directory,
+// as the C library has the kernel note it (radix-proc(5)).
+static int shown_dir(const char *path) {
+	char status[64], text[8192], line[PATH_MAX + 16];
+	snprintf(status, sizeof(status), "/processes/%d/status", (int)getpid());
+	int fd = open(status, O_RDONLY | O_CLOEXEC);
+	if(fd < 0)
+		return 0;
+	size_t len = 0;
+	ssize_t got;
+	while(len < sizeof(text) - 1 && (got = read(fd, text + len, sizeof(text) - 1 - len)) > 0)
+		len += (size_t)got;
+	close(fd);
+	text[len] = 0;
+	snprintf(line, sizeof(line), "\ndirectory: %s\n", path);
+	return strstr(text, line) != NULL;
+}
+
+// chdir, one call to the kernel (ADR 0800): into a directory by a link
+// and by paths with `.`, `..` and doubled slashes, relative and absolute,
+// and into the root, which getcwd and /processes then both say; and a
+// file, a link to one, a missing path and the empty one, which fail as on
+// Linux and leave the working directory where it was.
+static void entering(void) {
+	char saved[PATH_MAX];
+	CHECK(getcwd(saved, sizeof(saved)) != NULL);
+	CHECK(mkdir("/tmp/files-enter", 0755) == 0);
+	CHECK(mkdir("/tmp/files-enter/a", 0755) == 0);
+	CHECK(mkdir("/tmp/files-enter/a/b", 0755) == 0);
+	CHECK(symlink("a/b", "/tmp/files-enter/l") == 0);
+	int fd = open("/tmp/files-enter/f", O_WRONLY | O_CREAT, 0644);
+	CHECK(fd >= 0);
+	close(fd);
+	CHECK(symlink("f", "/tmp/files-enter/to-f") == 0);
+	CHECK(chdir("/tmp/files-enter/l") == 0 && in_dir("/tmp/files-enter/a/b"));
+	CHECK(shown_dir("/tmp/files-enter/a/b"));
+	CHECK(chdir("../..//./a/") == 0 && in_dir("/tmp/files-enter/a"));
+	CHECK(shown_dir("/tmp/files-enter/a"));
+	CHECK(chdir("b/../../l") == 0 && in_dir("/tmp/files-enter/a/b"));
+	CHECK(chdir("/") == 0 && in_dir("/") && shown_dir("/"));
+	CHECK(chdir("tmp/files-enter") == 0 && in_dir("/tmp/files-enter"));
+	CHECK_ERROR(chdir("f"), ENOTDIR);
+	CHECK_ERROR(chdir("to-f"), ENOTDIR);
+	CHECK_ERROR(chdir("f/"), ENOTDIR);
+	CHECK_ERROR(chdir("a/nowhere"), ENOENT);
+	CHECK_ERROR(chdir(""), ENOENT);
+	CHECK(in_dir("/tmp/files-enter") && shown_dir("/tmp/files-enter"));
+	CHECK(chdir(saved) == 0 && in_dir(saved) && shown_dir(saved));
+	CHECK(unlink("/tmp/files-enter/to-f") == 0);
+	CHECK(unlink("/tmp/files-enter/f") == 0);
+	CHECK(unlink("/tmp/files-enter/l") == 0);
+	CHECK(rmdir("/tmp/files-enter/a/b") == 0);
+	CHECK(rmdir("/tmp/files-enter/a") == 0);
+	CHECK(rmdir("/tmp/files-enter") == 0);
+}
+
 // `..` beneath a directory descriptor, and fchdir, which go by the path
 // the C library notes for each one (ADR 0089): up from descriptors
 // opened beneath others, with O_PATH as tree walks open them, and from a
@@ -1069,6 +1126,116 @@ static void mapped(void) {
 	CHECK(!munmap(map, SIZE) && !munmap(again, SIZE));
 	CHECK(!munmap(fresh, 2 * SIZE) && !munmap(zeros, SIZE));
 	CHECK(!close(fd) && !unlink("/tmp/mapped"));
+}
+
+// A file no one may write by its mode has its pages kept once for every
+// program that maps it, and while they are, opening it to write or to cut
+// fails with ETXTBSY, as Linux's open of a program that runs does
+// (ADR 0658). A file open to write when it is mapped is mapped as a copy
+// for each program, and writes open as before. Reading, renaming, linking
+// and changing its mode take no writer.
+static void busy_while_shared(void) {
+	enum { SIZE = 2 * 4096 };
+	static char pattern[SIZE];
+	for(int i = 0; i < SIZE; i++)
+		pattern[i] = (char)(i % 241);
+	const char *path = "/tmp/files-busy";
+	int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+	CHECK(fd >= 0 && write(fd, pattern, SIZE) == SIZE);
+	CHECK(fchmod(fd, 0555) == 0);
+	// A handle may write it: each mapping is a copy, and writes open.
+	char *copy = mmap(NULL, SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(copy != MAP_FAILED && !memcmp(copy, pattern, SIZE));
+	int other = open(path, O_WRONLY);
+	CHECK(other >= 0 && close(other) == 0);
+	CHECK(munmap(copy, SIZE) == 0 && close(fd) == 0);
+	// None may: its pages are kept, and writers are refused.
+	fd = open(path, O_RDONLY);
+	char *map = mmap(NULL, SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(map != MAP_FAILED && !memcmp(map, pattern, SIZE));
+	CHECK_ERROR(open(path, O_WRONLY), ETXTBSY);
+	CHECK_ERROR(open(path, O_RDWR), ETXTBSY);
+	CHECK_ERROR(open(path, O_RDONLY | O_TRUNC), ETXTBSY);
+	CHECK_ERROR(truncate(path, 0), ETXTBSY);
+	struct stat st;
+	CHECK(stat(path, &st) == 0 && st.st_size == SIZE);
+	int reader = open(path, O_RDONLY);
+	CHECK(reader >= 0 && close(reader) == 0);
+	CHECK(rename(path, "/tmp/files-busy-2") == 0);
+	CHECK(link("/tmp/files-busy-2", path) == 0);
+	CHECK(chmod(path, 0444) == 0);
+	CHECK_ERROR(open("/tmp/files-busy-2", O_WRONLY), ETXTBSY);
+	// A child keeps the mapping it was forked with, and the file busy.
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		CHECK(!memcmp(map, pattern, SIZE));
+		CHECK_ERROR(open(path, O_WRONLY), ETXTBSY);
+		check_exit_child();
+	}
+	int status = 0;
+	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	// Busy until the last mapping goes.
+	char *second = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 4096);
+	CHECK(second != MAP_FAILED && !memcmp(second, pattern + 4096, 4096));
+	CHECK(munmap(map, SIZE) == 0);
+	CHECK_ERROR(open(path, O_WRONLY), ETXTBSY);
+	CHECK(munmap(second, 4096) == 0);
+	other = open(path, O_WRONLY | O_TRUNC);
+	CHECK(other >= 0);
+	CHECK(fstat(fd, &st) == 0 && st.st_size == 0);
+	CHECK(close(other) == 0 && close(fd) == 0);
+	CHECK(unlink(path) == 0 && unlink("/tmp/files-busy-2") == 0);
+}
+
+// A fault on a file's kept pages maps those around it that are kept
+// already, of the aligned run of 16 that holds it (ADR 0799), as Linux
+// maps a program's pages from its page cache: a second mapping of a file
+// no one may write, read through, takes a fault for each run rather than
+// for each page. The last page, which the file fills only in part, is not
+// kept, and reads as the file's bytes and then zeros; and a page made
+// writable is copied at its first write, leaving the file and the first
+// mapping as they were.
+static void kept_around(void) {
+	enum { PAGE = 4096, PAGES = 64, TAIL = 100, SIZE = PAGES * PAGE + TAIL, LENGTH = (PAGES + 1) * PAGE };
+	static char pattern[SIZE];
+	for(int i = 0; i < SIZE; i++)
+		pattern[i] = (char)(i % 251);
+	const char *path = "/tmp/files-around";
+	int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+	CHECK(fd >= 0 && write(fd, pattern, SIZE) == SIZE);
+	CHECK(fchmod(fd, 0555) == 0 && close(fd) == 0);
+	fd = open(path, O_RDONLY);
+	CHECK(fd >= 0);
+	// The first mapping makes and keeps each whole page.
+	char *first = mmap(NULL, LENGTH, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(first != MAP_FAILED && !memcmp(first, pattern, SIZE));
+	char *second = mmap(NULL, LENGTH, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(second != MAP_FAILED);
+	long before = check_page_faults();
+	int sum = 0, expected = 0;
+	for(int i = 0; i <= PAGES; i++)
+		sum += second[i * PAGE];
+	long faults = check_page_faults() - before;
+	for(int i = 0; i <= PAGES; i++)
+		expected += pattern[i * PAGE];
+	printf("%s: %ld faults for %d pages\n", check_name, faults, PAGES + 1);
+	// Four runs of 16, or five where the mapping starts inside one; the
+	// tail on its own; one more at most for the C library's own memory.
+	CHECK(before >= 0 && faults >= PAGES / 16 && faults <= PAGES / 16 + 3);
+	CHECK(sum == expected && !memcmp(second, pattern, SIZE));
+	int zeros = 1;
+	for(int i = SIZE; i < LENGTH; i++)
+		zeros &= second[i] == 0;
+	CHECK(zeros);
+	CHECK(mprotect(second + 3 * PAGE, PAGE, PROT_READ | PROT_WRITE) == 0);
+	second[3 * PAGE] = (char)~pattern[3 * PAGE];
+	CHECK(first[3 * PAGE] == pattern[3 * PAGE]);
+	char byte = 0;
+	CHECK(pread(fd, &byte, 1, 3 * PAGE) == 1 && byte == pattern[3 * PAGE]);
+	CHECK(!memcmp(second + 4 * PAGE, pattern + 4 * PAGE, PAGE));
+	CHECK(munmap(first, LENGTH) == 0 && munmap(second, LENGTH) == 0);
+	CHECK(close(fd) == 0 && unlink(path) == 0);
 }
 
 // A tmpfs charges a file by the pages it holds, as Linux's does: a byte
@@ -1860,8 +2027,11 @@ int main(void) {
 	RUN(special_files);
 	RUN(named_pipe_identity);
 	RUN(climbing);
+	RUN(entering);
 	RUN(path_forms);
 	RUN(mapped);
+	RUN(busy_while_shared);
+	RUN(kept_around);
 	RUN(tmpfs_space);
 	RUN(large_folder);
 	RUN(folder_names);

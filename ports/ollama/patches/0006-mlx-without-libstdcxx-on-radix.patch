@@ -1,0 +1,26 @@
+SPDX-FileCopyrightText: Ollama
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+No GNU C++ library to link on Radix
+
+Ollama's glue for MLX, C code that cgo builds into the program on every
+system and that loads MLX at run time where it is installed, asks to
+link GNU's C++ library, libstdc++. Radix has LLVM's C++ library and no
+libstdc++, so the program did not link. The glue is C and needs no C++
+library of its own, and MLX is for Apple's GPUs and NVIDIA's, which
+Ollama on Radix does not use: the request is left out on Radix.
+
+diff --git a/mlx/mlx.go b/mlx/mlx.go
+index a4c007c..97647eb 100644
+--- a/mlx/mlx.go
++++ b/mlx/mlx.go
+@@ -9,7 +9,7 @@ package mlx
+ 
+ // #cgo CXXFLAGS: -std=c++17
+ // #cgo CPPFLAGS: -I${SRCDIR}/include
+-// #cgo LDFLAGS: -lstdc++
++// #cgo !radix LDFLAGS: -lstdc++
+ // #cgo darwin LDFLAGS: -framework Foundation -framework Metal -framework Accelerate
+ // #include "generated.h"
+ // #include <string.h>
