@@ -280,24 +280,14 @@ fn linuxd_root() -> Vec<Attach> {
 }
 
 fn held() -> Held {
-    Held {
-        connection: 70,
-        hull: 71,
-        linuxd: 72,
-        descriptors: vec![(64, 0), (65, 1), (66, 2), (67, 3)],
-        daemon_stdio: [80, 81, 81],
-    }
+    Held { connection: 70, hull: 71, linuxd: 72, daemon_stdio: [80, 81, 81] }
 }
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
-/// Builds `plan` with `filter`, failing at `failing`: what came of it,
-/// and the fake's record.
-fn assembled(
-    plan: &Plan,
-    filter: Option<&[u8]>,
-    failing: Option<&'static str>,
-) -> (Result<Built, String>, Fake) {
+/// Builds `plan`, failing at `failing`: what came of it, and the fake's
+/// record.
+fn assembled(plan: &Plan, failing: Option<&'static str>) -> (Result<Built, String>, Fake) {
     let mut fake = Fake::new();
     fake.failing = failing;
     let layout = layout();
@@ -309,7 +299,6 @@ fn assembled(
         layout: &layout,
         linuxd_root: &daemon_root,
         rootfs: "/home/alice/b/rootfs",
-        filter,
         machine_name: "machine",
         root: "/system/state/hull/1000",
         mounts_file: "/system/state/hull/1000/x/mounts",
@@ -319,15 +308,37 @@ fn assembled(
     (result, fake)
 }
 
-/// The slots of linuxd's process and process 1, made in that order.
-fn processes(fake: &Fake) -> (u32, u32) {
-    (fake.made_nth("create_process_in", 0), fake.made_nth("create_process_in", 1))
+/// The slot of linuxd's process, the one process `build` makes in the
+/// domain.
+fn linuxd_of(fake: &Fake) -> u32 {
+    assert_eq!(fake.all("create_process_in").len(), 1, "{:#?}", fake.calls);
+    fake.made("create_process_in")
+}
+
+/// The keeper's slots, as process 1 and an exec's process are put in them.
+const JOINED: Joined =
+    Joined { domain: 89, view: 90, numbers: 91, users: 92, host: Some(93), endpoint: 94 };
+
+/// Process 1's descriptors, as `create` sends them to the keeper.
+const FIRST_FDS: [(u32, u32); 4] = [(64, 0), (65, 1), (66, 2), (67, 3)];
+
+/// Process 1 as the keeper makes it from `plan` with `filter`, failing at
+/// `failing`: what came of it, and the fake's record.
+fn first_of(
+    plan: &Plan,
+    filter: Option<&[u8]>,
+    failing: Option<&'static str>,
+) -> (Result<Made, String>, Fake) {
+    let mut fake = Fake::new();
+    fake.failing = failing;
+    let made = make_process(&mut fake, &JOINED, &plan.process, filter, &FIRST_FDS, plan.network);
+    (made, fake)
 }
 
 #[test]
 fn a_container_without_a_pid_or_mount_namespace_is_refused_before_any_call() {
     for name in ["pid", "mount"] {
-        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without(name), ""), None, None);
+        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without(name), ""), None);
         let refused = result.unwrap_err();
         assert!(refused.contains(&format!("has no {name} namespace")), "{refused}");
         assert!(fake.calls.is_empty());
@@ -341,7 +352,7 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
         r#""resources": {"memory": {"limit": 67108864}, "pids": {"limit": 32},
             "blockIO": {"weight": 500}}, "namespaces""#,
     );
-    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None, None);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
     result.unwrap();
     let domain =
         format!("create_domain {} 0123456789abcdef0123456 100 16384", startup::SLOT_DOMAIN);
@@ -352,8 +363,8 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
 }
 
 #[test]
-fn the_spaces_are_made_from_the_plan_and_process_1_joins_them_before_its_filter_and_credentials() {
-    let (result, fake) = assembled(&plan(), Some(&[0u8; 16]), None);
+fn the_spaces_are_made_from_the_plan() {
+    let (result, fake) = assembled(&plan(), None);
     result.unwrap();
     let numbers = fake.made("make_number_space");
     let users = fake.made("make_user_map");
@@ -364,11 +375,17 @@ fn the_spaces_are_made_from_the_plan_and_process_1_joins_them_before_its_filter_
     }
     assert!(fake.has(&format!("make_user_map {triple:?} {triple:?}")));
     assert!(fake.has(r#"make_host_name "box" """#));
-    let (_, first) = processes(&fake);
+    assert!([numbers, users, host].iter().all(|space| !fake.has(&format!("join {space}"))));
+}
+
+#[test]
+fn process_1_joins_the_spaces_before_its_filter_and_credentials() {
+    let (made, fake) = first_of(&plan(), Some(&[0u8; 16]), None);
+    let first = made.unwrap().slot;
     let order = [
-        format!("join {first} {numbers}"),
-        format!("join {first} {users}"),
-        format!("join {first} {host}"),
+        format!("join {first} 91"),
+        format!("join {first} 92"),
+        format!("join {first} 93"),
         // Root of the map holds CAP_SYS_ADMIN: no flag.
         format!("exec_filter {first} 16 0"),
         format!("set_credentials {first} {}", Credentials::SIZE),
@@ -378,24 +395,23 @@ fn the_spaces_are_made_from_the_plan_and_process_1_joins_them_before_its_filter_
 }
 
 #[test]
-fn without_a_uts_namespace_process_1_keeps_the_machines_name_and_linuxd_is_given_it() {
-    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("uts"), ""), None, None);
+fn without_a_uts_namespace_linuxd_is_given_the_machines_name() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("uts"), ""), None);
     result.unwrap();
     let host = fake.made(r#"make_host_name "machine" """#);
-    let (linuxd, first) = processes(&fake);
-    assert!(!fake.has(&format!("join {first} {host}")));
+    let linuxd = linuxd_of(&fake);
     let shared = format!("share {linuxd} {host} {} {}", startup::SLOT_HOST, Rights::READ.bits());
     assert!(fake.has(&shared));
 }
 
 #[test]
 fn the_ipc_filesystem_is_its_own_with_an_ipc_namespace_and_the_persons_without() {
-    let (result, fake) = assembled(&plan(), None, None);
+    let (result, fake) = assembled(&plan(), None);
     result.unwrap();
     let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
     assert!(fake.has(&format!("memory_filesystem {base}")));
     assert!(!fake.calls.iter().any(|call| call.contains("/devices/shm")));
-    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("ipc"), ""), None, None);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("ipc"), ""), None);
     result.unwrap();
     let mapped = fake.made("map_owners");
     assert!(fake.has(&format!("open {mapped} /devices/shm folder=true write=true")));
@@ -403,9 +419,9 @@ fn the_ipc_filesystem_is_its_own_with_an_ipc_namespace_and_the_persons_without()
 
 #[test]
 fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
-    let (result, fake) = assembled(&plan(), None, None);
+    let (result, fake) = assembled(&plan(), None);
     let built = result.unwrap();
-    let (linuxd, _) = processes(&fake);
+    let linuxd = linuxd_of(&fake);
     let exec = fake.at(&format!("exec {linuxd} 72 linuxd serve --container"));
     assert!(fake.calls[exec].contains("LINUXD_MOUNTS=/system/state/hull/1000/x/mounts"));
     let fs_root = fake.made("serve_fuse 70");
@@ -415,17 +431,19 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let endpoint = fake.made("make_endpoint");
     let receive = Rights::RECEIVE.bits();
     assert!(fake.has(&format!("share {linuxd} {endpoint} {} {receive}", startup::SLOT_LINUX)));
-    // Its root shows the domain's processes as /processes.
+    // Its root shows the domain's processes as /processes, attached as
+    // the domain gives them: with the read right alone, which no copy can
+    // be made of.
     let processes = fake.made("processes 1000");
-    let narrowed = fake.made(&format!("narrow {processes} read"));
+    assert!(!fake.has(&format!("narrow {processes} ")));
     let root = fake.made("make_view");
-    assert!(fake.has(&format!("attach {root} processes {narrowed}")));
+    assert!(fake.has(&format!("attach {root} processes {processes}")));
     assert_eq!(built.linuxd, u64::from(linuxd) + 5000);
 }
 
 #[test]
 fn each_place_is_opened_from_its_source_and_attached() {
-    let (result, fake) = assembled(&plan(), None, None);
+    let (result, fake) = assembled(&plan(), None);
     result.unwrap();
     let mapped = fake.made("map_owners");
     let rootfs = fake.made(&format!("open {mapped} /home/alice/b/rootfs folder=true write=true"));
@@ -446,29 +464,41 @@ fn each_place_is_opened_from_its_source_and_attached() {
 }
 
 #[test]
-fn process_1_is_given_the_view_and_descriptors_and_is_not_started() {
-    let (result, fake) = assembled(&plan(), None, None);
-    let built = result.unwrap();
-    let (_, first) = processes(&fake);
-    assert_eq!(built.pid, u64::from(first) + 5000);
-    assert!(!fake.has(&format!("exec {first} ")));
+fn process_1_is_given_the_view_and_descriptors_and_is_held_unstarted() {
+    let (made, fake) = first_of(&plan(), None, None);
+    let made = made.unwrap();
+    let first = fake.made("create_process_in 89");
+    assert_eq!(
+        made,
+        Made { slot: first, local: u64::from(first) - 990, machine: u64::from(first) + 5000 }
+    );
+    assert!(!fake.has("exec "));
+    assert!(!fake.has(&format!("close {first}")));
     assert!(fake.has(&format!("share {first} 67 {} ", startup::SLOT_FD_BASE + 3)));
-    let view = fake.made(&format!("narrow {} given", fake.made_nth("make_view", 1)));
-    assert!(fake.has(&format!("share {first} {view} {} ", startup::SLOT_ROOT)));
+    assert!(fake.has(&format!("share {first} 90 {} ", startup::SLOT_ROOT)));
     // A network namespace with no path is no network.
     assert!(!fake.has(&format!("give_network {first}")));
-    let (_, fake) = assembled(&plan_of(ROOT_SHELL, &without("network"), ""), None, None);
+    let (_, fake) = first_of(&plan_of(ROOT_SHELL, &without("network"), ""), None, None);
     assert!(fake.has("give_network"));
 }
 
 #[test]
-fn the_keeper_is_started_last_holding_process_1_and_the_view() {
-    let (result, fake) = assembled(&plan(), None, None);
+fn a_process_1_that_cannot_be_made_goes_with_its_capability() {
+    let (made, fake) = first_of(&plan(), None, Some("set_credentials"));
+    assert_eq!(made.unwrap_err(), "set_credentials: refused");
+    let first = fake.made("create_process_in 89");
+    assert_eq!(fake.calls.last().unwrap(), &format!("close {first}"));
+}
+
+#[test]
+fn the_keeper_is_started_last_holding_the_view_and_process_1_is_left_to_it() {
+    let (result, fake) = assembled(&plan(), None);
     let built = result.unwrap();
     let keeper = fake.made("create_process ->");
     assert_eq!(built.keeper, u64::from(keeper) + 5000);
-    let (_, first) = processes(&fake);
-    assert!(fake.has(&format!("share {keeper} {first} {KEEPER_FIRST} ")));
+    // Only linuxd is made in the domain: process 1 would end with this
+    // process, which ends before `start`.
+    linuxd_of(&fake);
     let view = fake.made(&format!("narrow {} given", fake.made_nth("make_view", 1)));
     assert!(fake.has(&format!("share {keeper} {view} {} ", startup::SLOT_FD_BASE + KEEPER_VIEW)));
     let exec = fake.all(&format!("exec {keeper} 71 "))[0];
@@ -484,8 +514,8 @@ fn the_keeper_is_started_last_holding_process_1_and_the_view() {
 
 #[test]
 fn a_failure_part_way_stops_the_domain() {
-    let (result, fake) = assembled(&plan(), None, Some("set_credentials"));
-    assert_eq!(result.unwrap_err(), "set_credentials: refused");
+    let (result, fake) = assembled(&plan(), Some("attach_link"));
+    assert_eq!(result.unwrap_err(), "attach_link: refused");
     assert_eq!(fake.calls.last().unwrap(), "stop 1000");
     assert!(!fake.has("create_process ->"));
 }
@@ -494,9 +524,8 @@ fn a_failure_part_way_stops_the_domain() {
 fn rlimits_become_start_limits() {
     let process = r#"{"cwd": "/", "args": ["sh"],
         "rlimits": [{"type": "RLIMIT_NOFILE", "soft": 1024, "hard": 4096}]}"#;
-    let (result, fake) = assembled(&plan_of(process, ALL, ""), None, None);
-    result.unwrap();
-    let (_, first) = processes(&fake);
+    let (made, fake) = first_of(&plan_of(process, ALL, ""), None, None);
+    let first = made.unwrap().slot;
     assert!(fake.has(&format!("start_limit {first} Files 1024 4096")));
 }
 
@@ -562,9 +591,8 @@ fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
                 "noNewPrivileges": {asked}}}"#
         );
         let plan = plan_of(&process, ALL, "");
-        let (result, fake) = assembled(&plan, Some(&filter), None);
-        result.unwrap();
-        let (_, first) = processes(&fake);
+        let (made, fake) = first_of(&plan, Some(&filter), None);
+        let first = made.unwrap().slot;
         assert!(fake.has(&format!("exec_filter {first} 16 {flags}")), "{:#?}", fake.calls);
         let mut fake = Fake::new();
         fake.programs.insert("/bin/sh".into());
@@ -614,10 +642,6 @@ fn limits_and_names_map_to_the_kernels() {
     let limits = Limits { threads: Some(u64::MAX), ..Limits::default() };
     assert_eq!(domain_settings(&limits), (Some(NO_THREAD_LIMIT - 1), None));
 }
-
-/// The keeper's slots, as an exec's process is put in them.
-const JOINED: Joined =
-    Joined { domain: 89, view: 90, numbers: 91, users: 92, host: Some(93), endpoint: 94 };
 
 #[test]
 fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() {

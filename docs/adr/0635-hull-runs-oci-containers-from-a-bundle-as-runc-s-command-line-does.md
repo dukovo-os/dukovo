@@ -28,7 +28,11 @@ together without root, from a bundle as runc reads it.
 - **`hull`**, a name of systools, takes runc's global options and
   commands, as hull(1) lists them; `pause`, `resume`, `checkpoint`,
   `restore` and `ps` fail with "Hull cannot pause or checkpoint a
-  container yet". `--root` defaults to `/system/state/hull/<uid>`, 0700.
+  container yet". `--root` defaults to `/tmp/hull`, 0700, in the
+  person's own `/tmp`, which no one else's session is given and which goes
+  when the machine stops, as runc's rootless `$XDG_RUNTIME_DIR/runc` does;
+  for root to `/system/state/hull`. Nobody but root may make a folder in
+  `/system/state`.
   The failures Podman matches keep runc's words: "container does not
   exist", "container not running", runc's `start` and `delete` refusals,
   and an exec of a program that is not there as `exec: "x": executable
@@ -66,7 +70,10 @@ In this order, each a kernel call through the systools module
    its entries and takes no new files. `/dev/tty` and `/dev/ptmx` are
    links into the person's `/devices` shown with those names alone
    (`attach_names`), as an open of them makes one anew.
-7. Process 1, `resource_domain create_process`, joined to the number
+7. The keeper, last, as a process can be given capabilities only before
+   it runs.
+8. Process 1, which `create` asks the keeper for (below), sending its
+   descriptors: `resource_domain create_process`, joined to the number
    space, the user map and, with a uts namespace, the host name; then
    `exec_filter` of the compiled `linux.seccomp`, with the flag
    `no_new_privs` when `process.noNewPrivileges` is true and without it
@@ -77,8 +84,6 @@ In this order, each a kernel call through the systools module
    `no_new_privs` nor CAP_SYS_ADMIN to take a filter (ADR 0634), so a
    set-ID program runs as on Linux in a container whose
    `noNewPrivileges` is false, Podman's default.
-8. The keeper, last, as a process can be given capabilities only before
-   it runs.
 
 A failure stops the domain, which ends what was started, and removes the
 state folder; the message names the step's call.
@@ -88,7 +93,10 @@ state folder; the message names the step's call.
 `hull keeper`, started by `create` in the person's domain, holds process
 1, the view, the domain, the spaces and linuxd's endpoint and connection
 for the container's life, and answers the other commands on a seqpacket
-socket in the state folder, the person's alone (`socket_state`): `start`
+socket in the state folder, the person's alone (`socket_state`): `first`
+makes process 1, from the state folder's `config.json` and the
+descriptors the request carries (SCM_RIGHTS), and says its numbers, which
+`create` writes to `state.json` and `--pid-file`; `start`
 looks for `process.args[0]` in the view along `PATH`, as Go's
 `LookPath` does, and execs it in process 1; `exec` starts a process in
 the container, from the process and the descriptors (SCM_RIGHTS) the
@@ -104,9 +112,12 @@ init, and tells each `exec` its process's end.
 - `start` runs the startContainer hooks and asks the keeper; `state` and
   `list` ask the kernel whether process 1 lives (`process_file`), or for
   a created container the keeper.
-- `kill` signals process 1's machine number, `--all` through the keeper,
-  and ends a created container. `delete` refuses a running one without
-  `--force`, asks the keeper to stop and removes the folder.
+- `kill` signals process 1 through the keeper, whose child it is, as the
+  person's session may not signal a process of another session and
+  domain that is not below it, and with `--all` every process of the
+  domain the same way; it ends a created container. `delete` refuses a
+  running one without `--force`, asks the keeper to stop and removes the
+  folder.
 - `exec` sends the keeper the process, `--process`'s or `config.json`'s
   with the command line's changes as runc makes them, and its
   descriptors: its standard input, output and error, or with `--tty` a
@@ -120,7 +131,9 @@ init, and tells each `exec` its process's end.
   terminal and the process's with `--tty` and no console socket, and
   exits with the status, 128 and the signal's number for a signal.
   The terminal and console socket rules are runc's `checkTerminal`.
-- `run` is `create`, `start`, a wait for process 1 and `delete`.
+- `run` is `create`, `start`, a wait for process 1 and `delete`. It is
+  the subreaper of what it starts, so that it adopts process 1 when the
+  keeper ends after it, and waits for it as runc's `run` waits for init.
 - Hooks run as runc runs them: by path, with the state on their standard
   input, killed at their timeout with what they started.
 
@@ -132,6 +145,13 @@ init, and tells each `exec` its process's end.
   0634), and the filter must be set before the process runs, so nothing
   of Hull's runs in the container: process 1 waits unrun, and the
   keeper's `start` execs the program in it.
+- **The keeper makes process 1.** In the design `create` made process 1
+  and gave it to the keeper. A process ends with the process that made
+  it (radix-process(2)), and `create` ends before `start`, so process 1
+  ended unrun. The keeper makes it as it makes `exec`'s processes, with
+  the descriptors `create` sends. The keeper's `start` makes it the
+  keeper's child; the keeper never waits for it and ends after it, so
+  its end passes to the nearest subreaper, as runc's init's does.
 - **The keeper makes `exec`'s process.** The design had the keeper give
   `exec` the domain over its socket, which carries files and folders,
   not domains, endpoints or processes; the keeper makes the process

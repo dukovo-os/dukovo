@@ -283,7 +283,11 @@ pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
             Kind::Other => continue,
             Kind::Folder | Kind::File | Kind::Device => Source::Person(at.clone()),
         };
-        attaches.push(Attach { at, source, write: true, folder });
+        // A file of the root, as `.hidden` is, is the system's, which the
+        // person may read and not change, so it is opened to read: opened
+        // to change, it would be refused. In a folder, its files' own
+        // owners and modes decide.
+        attaches.push(Attach { at, source, write: folder, folder });
     }
     attaches.push(Attach {
         at: "/processes".into(),
@@ -673,6 +677,7 @@ mod tests {
         map.insert(
             "person:".into(),
             vec![
+                entry(".hidden", Kind::File),
                 entry("system", Kind::Folder),
                 entry("processes", Kind::Folder),
                 entry("home", Kind::Folder),
@@ -916,11 +921,15 @@ mod tests {
         assert_eq!(
             names,
             [
+                ("/.hidden", &Source::Person("/.hidden".into())),
                 ("/system", &Source::Person("/system".into())),
                 ("/home", &Source::Person("/home".into())),
                 ("/tmp", &Source::Link("/system/tmp".into())),
                 ("/processes", &Source::Processes),
             ]
         );
+        // The root's file is read alone; its folders take changes.
+        let write: Vec<bool> = attaches.iter().map(|attach| attach.write).collect();
+        assert_eq!(write, [false, true, true, false, false]);
     }
 }

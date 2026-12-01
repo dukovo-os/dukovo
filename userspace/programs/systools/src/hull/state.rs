@@ -44,9 +44,15 @@ pub const NOT_EXIST: &str = "container does not exist";
 /// What a command that needs a running container says of one that is not.
 pub const NOT_RUNNING: &str = "container not running";
 
-/// The first of the folders `--root` defaults to: the state of one
-/// person's containers.
-const ROOT_BASE: &str = "/system/state/hull";
+/// Where `--root` defaults to for root: Hull's state on the system's
+/// disk, which root alone may write in.
+const SYSTEM_ROOT: &str = "/system/state/hull";
+
+/// Where it defaults to for a person: a folder of their own `/tmp`, the
+/// one every session of theirs is given and no one else's is, which goes
+/// when the machine stops, as its containers do; runc's rootless default,
+/// `$XDG_RUNTIME_DIR/runc`, is the like.
+const PERSON_ROOT: &str = "/tmp/hull";
 
 /// The state file's name.
 const STATE_FILE: &str = "state.json";
@@ -163,12 +169,12 @@ impl State {
     }
 }
 
-/// Where `--root` points when it is not given: the person's own folder
-/// below Hull's state, `/system/state/hull/<uid>` (0700 for the person,
-/// which `create` makes).
+/// Where `--root` points when it is not given, for user `uid`:
+/// `/system/state/hull` for root, else `/tmp/hull` (0700, which `create`
+/// makes).
 #[must_use]
 pub fn default_root(uid: u32) -> PathBuf {
-    Path::new(ROOT_BASE).join(uid.to_string())
+    PathBuf::from(if uid == 0 { SYSTEM_ROOT } else { PERSON_ROOT })
 }
 
 /// `--root` as a path that no later `cd` changes, as runc revises it: made
@@ -511,8 +517,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_root_is_the_persons_folder_below_hulls_state() {
-        assert_eq!(default_root(1000), Path::new("/system/state/hull/1000"));
+    fn the_default_root_is_the_persons_own_tmp_and_roots_the_systems_state() {
+        // Nobody but root may make a folder in /system/state.
+        assert_eq!(default_root(1000), Path::new("/tmp/hull"));
+        assert_eq!(default_root(0), Path::new("/system/state/hull"));
     }
 
     #[test]

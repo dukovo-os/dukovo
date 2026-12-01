@@ -48,7 +48,6 @@ use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
 use super::{exec, features, hooks, seccomp, spec};
 use crate::args::Args;
-use crate::sys::slot_of;
 use crate::util::{self, Fail, fail, strip_os_error};
 
 /// The copy of `config.json` in the state folder.
@@ -243,7 +242,9 @@ impl Context {
         let disk = Disk { rootfs: PathBuf::from(&rootfs) };
         let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
         let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
-        let filter = seccomp::program(plan.seccomp.as_ref()).map_err(fail)?;
+        // The keeper compiles it again for process 1; a filter that does
+        // not compile is refused before anything is made.
+        seccomp::program(plan.seccomp.as_ref()).map_err(fail)?;
         let mut state = State {
             oci_version: plan.oci_version.clone(),
             id: options.id.clone(),
@@ -267,19 +268,17 @@ impl Context {
         write_file(&dir.join(keeper::PROGRAM), &program_text)?;
         // Process 1's descriptors first, before anything opened here can
         // take a free number among them.
+        let preserved = exec::preserved(options.preserve_fds);
         let terminal = if plan.process.terminal {
             Some(sysapi::terminal::open_pty(None).map_err(|e| failed("a terminal", &e))?)
         } else {
             None
         };
-        let descriptors =
-            descriptors(terminal.as_ref().map(|pty| &pty.terminal), options.preserve_fds);
         let opened = Opened::open(dir)?;
         let held = Held {
             connection: slot_of_fd(&opened.fuse),
             hull: slot_of_fd(&opened.hull),
             linuxd: slot_of_fd(&opened.linuxd),
-            descriptors,
             daemon_stdio: [
                 slot_of_fd(&opened.null),
                 slot_of_fd(&opened.log),
@@ -294,17 +293,25 @@ impl Context {
             layout: &layout,
             linuxd_root: &linuxd_root,
             rootfs: &rootfs,
-            filter: filter.as_deref(),
             machine_name: &util::hostname(),
             root: &root,
             mounts_file: &mounts_text,
             held: &held,
         };
         let built = assemble::build(&mut Kernel::new(), &input).map_err(fail)?;
+        // The keeper makes process 1, as a process ends with the one that
+        // made it, and this one ends before `start`.
+        let (fds, numbers) =
+            exec::descriptors(terminal.as_ref().map(|pty| &pty.terminal), &preserved);
+        let alive = || Kernel::alive(built.keeper);
+        let pid = keeper::first(dir, &numbers, &fds, &alive)
+            .map_err(|why| fail(format!("making process 1: {why}")))?;
+        drop(fds);
+        drop(preserved);
         if let (Some(pty), Some(socket)) = (&terminal, &options.console_socket) {
             send_console(socket, &pty.master, &pty.path)?;
         }
-        state.pid = u32::try_from(built.pid).map_err(|_| fail("process 1's number".into()))?;
+        state.pid = u32::try_from(pid).map_err(|_| fail("process 1's number".into()))?;
         state.keeper =
             u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
         let shown = state::state_json(&state.shown(true))?;
@@ -317,14 +324,14 @@ impl Context {
         }
         state.status = Status::Created;
         container.write(lock, &state)?;
-        write_pid_file(options.pid_file.as_deref(), built.pid)?;
+        write_pid_file(options.pid_file.as_deref(), pid)?;
         if self.systemd_cgroup {
             self.log.warn("--systemd-cgroup is ignored: a resource domain has no systemd slice");
         }
         for note in plan.notes.iter().chain(&layout.notes) {
             self.log.warn(note);
         }
-        Ok(built.pid)
+        Ok(pid)
     }
 
     fn start(&self, id: &str) -> Result<(), Fail> {
@@ -376,9 +383,10 @@ impl Context {
             Status::Running if all => {
                 keeper::ask(container.dir(), &Request::Kill(signal)).map_err(no_keeper)
             }
+            // Process 1 is the keeper's child, in a session and domain of
+            // its own, which only the keeper may signal.
             Status::Running => {
-                let pid = libc::pid_t::try_from(state.pid).map_err(|_| fail(NOT_RUNNING.into()))?;
-                sysapi::process::kill(pid, signal).map_err(|error| failed("kill", &error))
+                keeper::ask(container.dir(), &Request::Signal(signal)).map_err(no_keeper)
             }
         }
     }
@@ -514,6 +522,7 @@ impl Context {
     /// passed on, and `delete`: process 1's exit status.
     fn run_container(&self, options: &cli::Create) -> Result<i32, Fail> {
         sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
+        sysapi::process::become_subreaper().map_err(|e| failed("adopting process 1", &e))?;
         let pid = self.create(options, false)?;
         if let Err(failure) = self.start(&options.id) {
             let _ = self.delete(&options.id, true);
@@ -596,29 +605,14 @@ fn write_file(path: &Path, text: &str) -> Result<(), Fail> {
     util::replace_whole(path, text, 0o600).map_err(|error| failed(&path.to_string_lossy(), &error))
 }
 
-/// The person's domain, as `/processes/self/status` names it, with the
-/// container's below it: what `state.json` records.
+/// The person's domain, as this process's `/processes/N/status` names it,
+/// with the container's below it: what `state.json` records.
 fn domain_path(id: &str) -> String {
-    let status = fs::read_to_string("/processes/self/status").unwrap_or_default();
+    let path = format!("/processes/{}/status", std::process::id());
+    let status = fs::read_to_string(path).unwrap_or_default();
     let own = status.lines().find_map(|line| line.strip_prefix("domain: "));
     let name = assemble::domain_name(id);
     own.map_or_else(|| name.to_string(), |own| format!("{own}/{name}"))
-}
-
-/// Process 1's descriptors: the terminal as 0, 1 and 2, or this process's
-/// own, then the `preserve` after them; each slot with the number it
-/// takes. A number that is not open is left out.
-fn descriptors(terminal: Option<&OwnedFd>, preserve: u32) -> Vec<(u32, u32)> {
-    let open = |n: u32| {
-        let slot = slot_of(n.cast_signed());
-        radix_abi::capability::info(&crate::sys::SYS, slot).is_ok().then_some((slot, n))
-    };
-    let mut list: Vec<(u32, u32)> = match terminal {
-        Some(terminal) => (0..3).map(|n| (slot_of_fd(terminal), n)).collect(),
-        None => (0..3).filter_map(open).collect(),
-    };
-    list.extend((3..3 + preserve).filter_map(open));
-    list
 }
 
 /// What `create` opens for the keeper and linuxd.
@@ -669,14 +663,22 @@ fn send_console(path: &str, master: &OwnedFd, name: &Path) -> Result<(), Fail> {
         .map_err(|error| failed(path, &error))
 }
 
-/// Waits for child `number`, passing on the signals of [`PASSED_ON`],
-/// which the caller has blocked: its exit status, or 128 and the signal
-/// that ended it.
+/// Waits for process 1, `number`, passing on the signals of
+/// [`PASSED_ON`], which the caller has blocked: its exit status, or 128
+/// and the signal that ended it. Process 1 is the keeper's child, which
+/// the keeper never waits for: this process, the subreaper of what it
+/// starts, adopts it when the keeper ends after it, and reaps the keeper
+/// and linuxd on the way.
 fn wait_passing_on(number: u64) -> Result<i32, Fail> {
     let pid = libc::pid_t::try_from(number).map_err(|_| fail(format!("process {number}")))?;
     exec::pass_on(pid, None);
-    let status = sysapi::process::wait(pid).map_err(|error| failed("waiting", &error))?;
-    Ok(exit_code(status))
+    loop {
+        let (ended, status) =
+            sysapi::process::wait_any().map_err(|error| failed("waiting", &error))?;
+        if ended == pid {
+            return Ok(exit_code(status));
+        }
+    }
 }
 
 /// Writes `--pid-file`, if it was given, with `pid`, as runc writes it.

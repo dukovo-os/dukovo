@@ -3,8 +3,9 @@
 
 //! What `hull create` builds from a [`Plan`] (ADR 0635): the container's
 //! resource domain, number space, user map and host name, linuxd, the
-//! view of its root filesystem, process 1 and the keeper, as kernel calls
-//! in the order [`build`] makes them.
+//! view of its root filesystem and the keeper, as kernel calls in the
+//! order [`build`] makes them, and process 1, which the keeper makes
+//! ([`make_process`]).
 //!
 //! The calls go through [`System`], so that the host's tests check the
 //! plan-to-calls mapping against a recording fake: which object each
@@ -13,13 +14,17 @@
 //! real one, the radix-process(2), radix-directory(2) and
 //! radix-resource-domain(2) calls.
 //!
-//! Process 1 is made, joined and set up by `create` but does not run: the
-//! kernel installs a seccomp filter only at the exec of a Linux program,
-//! and refuses the exec of a Dukovo program while one waits, so nothing
-//! native can wait in it for `start`. The keeper holds it instead, and
-//! its `start` execs the container's program in it (`keeper.rs`). It is
-//! still `create`'s child, so it passes to the nearest subreaper, which
-//! waits for it, as runc's init does.
+//! Process 1 is made, joined and set up but does not run: the kernel
+//! installs a seccomp filter only at the exec of a Linux program, and
+//! refuses the exec of a Dukovo program while one waits, so nothing native
+//! can wait in it for `start`. The keeper makes it, as it makes `exec`'s
+//! processes, because a process ends with the process that made it
+//! (radix-process(2)) and `create` ends before `start`: `create` sends the
+//! keeper process 1's descriptors and reads back its number (`keeper.rs`).
+//! The keeper's `start` execs the container's program in it, which makes
+//! it the keeper's child. The keeper never waits for it and ends after
+//! it, so it passes to the nearest subreaper, which waits for it, as
+//! runc's init does.
 //!
 //! The order matters in three places:
 //!
@@ -28,8 +33,9 @@
 //! - process 1 joins the user map, which makes it the map's root with
 //!   every capability, before `set_credentials` narrows it to
 //!   `process.user` and `process.capabilities`.
-//! - the keeper is started last, as it is given process 1 and the view,
-//!   and a process can be given capabilities only before it runs.
+//! - the keeper is started last, as it is given the view, the domain and
+//!   the spaces, and a process can be given capabilities only before it
+//!   runs.
 //!
 //! When a container is refused at a step, the message names the step's
 //! kernel call.
@@ -72,8 +78,6 @@ const PROGRAM_ENDPOINT: Rights = Rights(
 /// it gives linuxd the receive end each time it starts it. Free in
 /// radix-startup(2)'s table, after SLOT_HOST.
 pub const KEEPER_ENDPOINT: u32 = startup::SLOT_HOST + 1;
-/// The keeper's slot for process 1, which it starts.
-pub const KEEPER_FIRST: u32 = startup::SLOT_HOST + 2;
 /// The keeper's descriptors: the FUSE connection and its filesystem's
 /// root, which it hands linuxd as linuxd's 3 and 4; the container's view;
 /// linuxd's root; and linuxd's program.
@@ -200,10 +204,6 @@ pub struct Held {
     pub hull: u32,
     /// linuxd's program, open.
     pub linuxd: u32,
-    /// Process 1's descriptors: each slot of this process with the
-    /// descriptor number process 1 has it as (0 to 2, and those of
-    /// `--preserve-fds`).
-    pub descriptors: Vec<(u32, u32)>,
     /// The keeper's and linuxd's 0, 1 and 2: nothing, and the keeper's
     /// log twice.
     pub daemon_stdio: [u32; 3],
@@ -219,8 +219,6 @@ pub struct Input<'a> {
     pub linuxd_root: &'a [Attach],
     /// The root filesystem's absolute path in the person's root.
     pub rootfs: &'a str,
-    /// The compiled seccomp filter, if the plan has one.
-    pub filter: Option<&'a [u8]>,
     /// The machine's own host name, which linuxd shows a container with
     /// no `uts` namespace.
     pub machine_name: &'a str,
@@ -234,8 +232,6 @@ pub struct Input<'a> {
 /// What [`build`] made, for `state.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Built {
-    /// Process 1's machine number.
-    pub pid: u64,
     /// The keeper's machine number.
     pub keeper: u64,
     /// linuxd's machine number.
@@ -474,8 +470,9 @@ pub fn prepare(
     Ok(())
 }
 
-/// Builds the container: everything `create` makes, in order. On a
-/// failure the domain is stopped, which ends linuxd and process 1.
+/// Builds the container: everything `create` makes, in order, up to the
+/// keeper, which `create` then asks for process 1. On a failure the
+/// domain is stopped, which ends linuxd.
 ///
 /// # Errors
 ///
@@ -620,9 +617,8 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     };
     let linuxd = start_linuxd(sys, &daemon, false)?;
     let view = build_view(sys, input, &o, processes)?;
-    let (first, pid) = make_first(sys, input, &o, view)?;
-    let keeper = start_keeper(sys, input, &o, &daemon, view, first, linuxd)?;
-    Ok(Built { pid, keeper, linuxd })
+    let keeper = start_keeper(sys, input, &o, &daemon, view, linuxd)?;
+    Ok(Built { keeper, linuxd })
 }
 
 /// Where each kind of [`Source`] is opened from.
@@ -667,7 +663,12 @@ fn attach_all(
                 narrowed?
             }
             Source::Ipc => sys.narrow(from.ipc, rights)?,
-            Source::Processes => sys.narrow(from.processes, READ_ONLY)?,
+            // The domain gives its processes with the read right alone,
+            // which no copy can be made of, and attaching takes no more.
+            Source::Processes => {
+                sys.attach(view, at, from.processes)?;
+                continue;
+            }
             Source::Names { folder, names } => {
                 let opened = sys.open(from.person, folder, true, attach.write)?;
                 let attached = sys.attach_names(view, at, opened, names);
@@ -710,53 +711,17 @@ fn build_view(
     Ok(given)
 }
 
-/// Makes process 1 in the domain, joins it to the container's spaces and
-/// sets it up, without running it: its slot and machine number.
-fn make_first(
-    sys: &mut dyn System,
-    input: &Input<'_>,
-    o: &Objects,
-    view: u32,
-) -> Result<(u32, u64), String> {
-    let plan = input.plan;
-    let child = sys.create_process_in(o.domain)?;
-    sys.join(child, o.numbers)?;
-    sys.join(child, o.users)?;
-    if plan.namespaces.uts {
-        sys.join(child, o.host)?;
-    }
-    prepare(sys, child, &plan.process, input.filter)?;
-    let mut shares = vec![
-        (view, startup::SLOT_ROOT, Rights::ALL),
-        (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
-        (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
-        (o.endpoint, startup::SLOT_LINUX, PROGRAM_ENDPOINT),
-    ];
-    let fd = |n: u32| startup::SLOT_FD_BASE + n;
-    shares.extend(input.held.descriptors.iter().map(|&(from, n)| (from, fd(n), Rights::ALL)));
-    for (from, to, rights) in shares {
-        sys.share(child, from, to, rights)?;
-    }
-    if plan.network == Network::Host {
-        sys.give_network(child)?;
-    }
-    sys.give_jit(child)?;
-    let number = sys.number(child)?;
-    Ok((child, number))
-}
-
 /// Starts the keeper, a process of this one's in the person's domain,
-/// with every object the container needs for its life: it starts process
-/// 1 for `start` and the processes of `exec`, starts linuxd again if it
-/// ends, and stops the domain once process 1 has ended. Its machine
-/// number.
+/// with every object the container needs for its life: it makes process
+/// 1, which `create` asks it for, and starts it for `start`, makes and
+/// starts the processes of `exec`, starts linuxd again if it ends, and
+/// stops the domain once process 1 has ended. Its machine number.
 fn start_keeper(
     sys: &mut dyn System,
     input: &Input<'_>,
     o: &Objects,
     daemon: &Daemon,
     view: u32,
-    first: u32,
     linuxd: u64,
 ) -> Result<u64, String> {
     let child = sys.create_process()?;
@@ -771,7 +736,6 @@ fn start_keeper(
         (o.users, startup::SLOT_USERS, Rights::ALL),
         (o.host, startup::SLOT_HOST, Rights::ALL),
         (o.endpoint, KEEPER_ENDPOINT, Rights::ALL),
-        (first, KEEPER_FIRST, Rights::ALL),
         (held.connection, fd(KEEPER_CONNECTION), Rights::ALL),
         (o.fs_root, fd(KEEPER_FS_ROOT), Rights::ALL),
         (view, fd(KEEPER_VIEW), Rights::ALL),
@@ -876,9 +840,9 @@ pub fn exec_in_view(
     Err(not_found(name))
 }
 
-/// What a process `exec` starts in a running container is put in, as the
-/// keeper holds it: the domain, the view, the number space, user map and
-/// host name, and linuxd's endpoint.
+/// What the keeper puts each process of a container in, process 1 and
+/// those of `exec`, as it holds them: the domain, the view, the number
+/// space, user map and host name, and linuxd's endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct Joined {
     pub domain: u32,
@@ -890,32 +854,45 @@ pub struct Joined {
     pub endpoint: u32,
 }
 
-/// Starts `process` in a running container, as the keeper does for
-/// `exec`: a process in the container's domain, joined, set up as process
-/// 1 was, with the view as its root, linuxd's endpoint, and `descriptors`
-/// as its own. It is the caller's child, to be waited for. Its number in
-/// the container's number space, then its machine number. A process that
-/// fails to start goes with its capability.
+/// A process [`make_process`] made: its slot, which holds it, its number
+/// in the container's number space and its machine number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Made {
+    pub slot: u32,
+    pub local: u64,
+    pub machine: u64,
+}
+
+/// Makes `process` in a container, as the keeper makes process 1 and
+/// each process of `exec`: a process in the container's domain, joined to
+/// its spaces, set up, with the view as its root, linuxd's endpoint, and
+/// `descriptors` as its own, not run. It belongs to the caller and ends
+/// with it (radix-process(2)). A process that cannot be made goes with
+/// its capability.
 ///
 /// # Errors
 ///
-/// The step that failed; [`not_found`]'s words for a missing program.
-pub fn exec_process(
+/// The step that failed.
+pub fn make_process(
     sys: &mut dyn System,
     joined: &Joined,
     process: &ProcessPlan,
     filter: Option<&[u8]>,
     descriptors: &[(u32, u32)],
     network: Network,
-) -> Result<(u64, u64), String> {
-    let child = sys.create_process_in(joined.domain)?;
-    let started = start_joined(sys, child, joined, process, filter, descriptors, network);
-    sys.close(child);
-    started
+) -> Result<Made, String> {
+    let slot = sys.create_process_in(joined.domain)?;
+    match set_up(sys, slot, joined, process, filter, descriptors, network) {
+        Ok((local, machine)) => Ok(Made { slot, local, machine }),
+        Err(why) => {
+            sys.close(slot);
+            Err(why)
+        }
+    }
 }
 
-/// [`exec_process`]'s steps from the joins to the exec, in `child`.
-fn start_joined(
+/// [`make_process`]'s steps from the joins on, in `child`: its numbers.
+fn set_up(
     sys: &mut dyn System,
     child: u32,
     joined: &Joined,
@@ -948,8 +925,31 @@ fn start_joined(
     // Read before the exec, while the process cannot have ended.
     let machine = sys.number(child)?;
     let local = sys.local_number(joined.numbers, machine)?;
-    exec_in_view(sys, joined.view, child, &program_of(process))?;
     Ok((local, machine))
+}
+
+/// Starts `process` in a running container, as the keeper does for
+/// `exec`: [`make_process`]'s process, which runs its program, looked for
+/// in the view. It is the caller's child, to be waited for, and the
+/// caller keeps no capability to it. Its number in the container's number
+/// space, then its machine number. A process that fails to start goes
+/// with its capability.
+///
+/// # Errors
+///
+/// The step that failed; [`not_found`]'s words for a missing program.
+pub fn exec_process(
+    sys: &mut dyn System,
+    joined: &Joined,
+    process: &ProcessPlan,
+    filter: Option<&[u8]>,
+    descriptors: &[(u32, u32)],
+    network: Network,
+) -> Result<(u64, u64), String> {
+    let made = make_process(sys, joined, process, filter, descriptors, network)?;
+    let started = exec_in_view(sys, joined.view, made.slot, &program_of(process));
+    sys.close(made.slot);
+    started.map(|()| (made.local, made.machine))
 }
 
 /// What `start` and `exec` run of a process.

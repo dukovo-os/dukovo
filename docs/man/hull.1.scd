@@ -35,9 +35,10 @@ left out gives it your _/devices/shm_.
 	user map of _uidMappings_ and _gidMappings_, and the host name; the
 	root filesystem shown through the map; *linuxd*; the view, from the
 	root filesystem, _mounts_, the devices, _maskedPaths_ and
-	_readonlyPaths_; and process 1, joined to the spaces, with the
-	compiled _linux.seccomp_ filter, the user and capabilities of
-	_process.user_ and _process.capabilities_, and the rlimits. The
+	_readonlyPaths_; the keeper (below); and process 1, which the keeper
+	makes, joined to the spaces, with the compiled _linux.seccomp_
+	filter, the user and capabilities of _process.user_ and
+	_process.capabilities_, and the rlimits. The
 	prestart, createRuntime and createContainer hooks then run. A
 	failure undoes what was built and says which step failed.
 	*--pid-file* gets process 1's number as the machine sees it. With
@@ -112,7 +113,9 @@ cannot pause or checkpoint a container yet".
 # GLOBAL OPTIONS
 
 *--root* _dir_
-	Where the state folders are, by default _/system/state/hull/<uid>_.
+	Where the state folders are, by default _/tmp/hull_, in the person's
+	own _/tmp_, which goes when the machine stops, and for root
+	_/system/state/hull_.
 
 *--log* _file_, *--log-format* *text*|*json*
 	Where failures and notes are written as well, in lines as runc's
@@ -126,8 +129,10 @@ cannot pause or checkpoint a container yet".
 
 *create* starts a keeper, *hull keeper*, which holds what the container
 is made of for as long as it lives: process 1, its view, its domain and
-spaces, and linuxd. The other commands ask it, on a socket in the state
-folder that only you may use, to start process 1, to start *exec*'s
+spaces, and linuxd. It makes process 1 when *create* asks, as a process
+ends with the one that made it and *create* ends first. The other
+commands ask it, on a socket in the state folder that only you may use,
+to start process 1, to start *exec*'s
 processes and say when they end, to signal every process, to set new
 limits and to stop. It starts
 linuxd again when linuxd ends, at most five times a minute, and when

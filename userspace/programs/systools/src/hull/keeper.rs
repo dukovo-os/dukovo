@@ -6,11 +6,18 @@
 //! other commands ask over the `SOCK_SEQPACKET` socket `keeper` in the
 //! state folder.
 //!
-//! It holds process 1, made and set up but not run, the view, the domain,
-//! the number space, user map and host name, and linuxd's endpoint,
-//! connection and root, in the slots `assemble.rs` names. A command asks
-//! it one request for each connection:
+//! It holds the view, the domain, the number space, user map and host
+//! name, and linuxd's endpoint, connection and root, in the slots
+//! `assemble.rs` names, and process 1, which it makes and sets up but
+//! does not run until `start`. A command asks it one request for each
+//! connection:
 //!
+//! - `first N ...`: it makes process 1, `config.json`'s `process` in the
+//!   state folder, as it makes `exec`'s (below) but without running it,
+//!   with the descriptors that come with the record as numbers N and on,
+//!   and answers `ok LOCAL MACHINE`. `create` asks it, once: a process
+//!   ends with the process that made it (radix-process(2)), and `create`
+//!   ends before `start`;
 //! - `start`: it looks for the program in the view and execs it in
 //!   process 1, from `process.json` in the state folder;
 //! - `exec {"process": P, "descriptors": [N, ...]}`: it starts P, a
@@ -24,6 +31,10 @@
 //!   sends `exited STATUS`, the wait status, when the process ends. A
 //!   process whose caller hangs up first is killed: no one else can wait
 //!   for it, as the keeper is its parent;
+//! - `signal N`: it sends signal N to process 1 (`kill`), which is its
+//!   child, and which the person's session may not signal itself: a
+//!   process may signal its own user's only in its session or domain, or
+//!   below it (radix-posix(7));
 //! - `kill N`: it sends signal N to every process of the domain but
 //!   linuxd (`kill --all`);
 //! - `stop`: it stops the domain, drops process 1 if it never ran, and
@@ -69,11 +80,19 @@ pub const RECORD_MAX: usize = 65_536;
 /// The record that brings more of `exec`'s descriptors.
 const MORE_FDS: &[u8] = b"fds";
 
+/// How often `create` looks for the socket of the keeper it started.
+const LISTEN_LOOK: Duration = Duration::from_millis(10);
+
 /// What a command asks the keeper.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
+    /// Make process 1, with a descriptor for each number.
+    First(Vec<u32>),
     Start,
     Exec(Box<ExecRequest>),
+    /// Signal process 1.
+    Signal(i32),
+    /// Signal every process of the domain but linuxd.
     Kill(i32),
     Stop,
     Update(Limits),
@@ -96,8 +115,12 @@ impl Request {
     /// When `exec`'s process does not go into JSON.
     pub fn line(&self) -> serde_json::Result<String> {
         Ok(match self {
+            Request::First(numbers) => {
+                numbers.iter().fold("first".to_string(), |line, n| format!("{line} {n}"))
+            }
             Request::Start => "start".into(),
             Request::Exec(exec) => format!("exec {}", serde_json::to_string(exec)?),
+            Request::Signal(signal) => format!("signal {signal}"),
             Request::Kill(signal) => format!("kill {signal}"),
             Request::Stop => "stop".into(),
             Request::Update(limits) => format!("update {}", encode_limits(limits)),
@@ -112,11 +135,20 @@ impl Request {
     pub fn parse(line: &str) -> Result<Request, String> {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match (word, rest) {
+            ("first", numbers) => numbers
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map(Request::First)
+                .map_err(|_| format!("no descriptor numbers: {numbers}")),
             ("start", "") => Ok(Request::Start),
             ("exec", exec) => serde_json::from_str(exec)
                 .map(Request::Exec)
                 .map_err(|error| format!("no process to exec: {error}")),
             ("stop", "") => Ok(Request::Stop),
+            ("signal", signal) => {
+                signal.parse().map(Request::Signal).map_err(|_| format!("no signal: {signal}"))
+            }
             ("kill", signal) => {
                 signal.parse().map(Request::Kill).map_err(|_| format!("no signal: {signal}"))
             }
@@ -128,8 +160,10 @@ impl Request {
     /// The request's first word, which the keeper's log names it by.
     fn word(&self) -> &'static str {
         match self {
+            Request::First(_) => "first",
             Request::Start => "start",
             Request::Exec(_) => "exec",
+            Request::Signal(_) => "signal",
             Request::Kill(_) => "kill",
             Request::Stop => "stop",
             Request::Update(_) => "update",
@@ -243,6 +277,48 @@ pub fn ask(dir: &Path, request: &Request) -> Result<(), Option<String>> {
     answer_of(&stream).map(drop)
 }
 
+/// Asks the keeper of the container in `dir`, which `create` has just
+/// started, to make process 1 with `fds`, one for each of `numbers`, the
+/// descriptor numbers process 1 has them as: process 1's machine number.
+/// It waits for the keeper's socket while `alive` says the keeper runs,
+/// [`ANSWER_TIME`] at most.
+///
+/// # Errors
+///
+/// When the keeper did not start or refused, with why.
+pub fn first(
+    dir: &Path,
+    numbers: &[u32],
+    fds: &[BorrowedFd<'_>],
+    alive: &dyn Fn() -> bool,
+) -> Result<u64, String> {
+    let deadline = Instant::now() + ANSWER_TIME;
+    let stream = loop {
+        if let Some(stream) = connect(dir) {
+            break stream;
+        }
+        if !alive() {
+            return Err("the keeper ended as it started".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("the keeper did not start".into());
+        }
+        std::thread::sleep(LISTEN_LOOK);
+    };
+    let line = Request::First(numbers.to_vec()).line().map_err(|error| error.to_string())?;
+    send_request(&stream, &line, fds).map_err(|error| format!("asking the keeper: {error}"))?;
+    let said = answer_of(&stream)
+        .map_err(|why| why.unwrap_or_else(|| "the keeper ended making process 1".into()))?;
+    machine_of(&said).ok_or_else(|| format!("the keeper answered ok {said:?}"))
+}
+
+/// The machine number in the keeper's `LOCAL MACHINE`.
+fn machine_of(said: &str) -> Option<u64> {
+    said.split_once(' ')
+        .filter(|(local, _)| local.parse::<u64>().is_ok())
+        .and_then(|(_, machine)| machine.parse().ok())
+}
+
 /// A process the keeper started for `exec`, and the connection it says
 /// the process's end on.
 #[derive(Debug)]
@@ -271,17 +347,20 @@ pub fn exec(
     send_exec(&stream, request, fds)
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
     let said = answer_of(&stream)?;
-    let machine = said
-        .split_once(' ')
-        .filter(|(local, _)| local.parse::<u64>().is_ok())
-        .and_then(|(_, machine)| machine.parse().ok());
-    let machine = machine.ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
+    let machine =
+        machine_of(&said).ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
     Ok(Session { stream, machine })
 }
 
-/// Sends `exec`'s request and its descriptors, [`FDS_MAX`] to a record.
+/// Sends `exec`'s request and its descriptors.
 fn send_exec(stream: &UnixStream, request: &ExecRequest, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     let line = Request::Exec(Box::new(request.clone())).line()?;
+    send_request(stream, &line, fds)
+}
+
+/// Sends a request's record and its descriptors, [`FDS_MAX`] to a
+/// record.
+fn send_request(stream: &UnixStream, line: &str, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     if line.len() > RECORD_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -367,6 +446,7 @@ fn request_of(stream: &UnixStream) -> Result<(Request, Vec<OwnedFd>), String> {
     let read = receive(stream, &mut record, &mut fds, FDS_MAX)?;
     let request = Request::parse(String::from_utf8_lossy(&record[..read]).trim_end())?;
     let wanted = match &request {
+        Request::First(numbers) => numbers.len(),
         Request::Exec(exec) => exec.descriptors.len(),
         _ => 0,
     };
@@ -375,7 +455,8 @@ fn request_of(stream: &UnixStream) -> Result<(Request, Vec<OwnedFd>), String> {
         let before = fds.len();
         let read = receive(stream, &mut record, &mut fds, wanted)?;
         if &record[..read] != MORE_FDS || fds.len() == before {
-            return Err(format!("the exec named {wanted} descriptors and sent {before}"));
+            let word = request.word();
+            return Err(format!("the {word} named {wanted} descriptors and sent {before}"));
         }
     }
     Ok((request, fds))
@@ -422,7 +503,7 @@ mod running {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use radix_abi::{capability, file, resource_domain, startup};
+    use radix_abi::{file, resource_domain, startup};
     use socket2::Socket;
     use sysapi::poll::{PollFd, poll};
 
@@ -430,8 +511,8 @@ mod running {
         ExecRequest, PROGRAM, Request, Restarts, answer, connection, listen, request_of, socket,
     };
     use crate::hull::assemble::{
-        self, Daemon, Joined, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FIRST, KEEPER_FS_ROOT,
-        KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_VIEW, Kernel, Program, System,
+        self, Daemon, Joined, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT, KEEPER_LINUXD,
+        KEEPER_LINUXD_ROOT, KEEPER_VIEW, Kernel, Made, Program, System,
     };
     use crate::hull::commands::CONFIG;
     use crate::hull::plan::{self, Ids, Limits};
@@ -455,9 +536,9 @@ mod running {
         linuxd: u64,
         linuxd_end: Option<OwnedFd>,
         restarts: Restarts,
-        /// Process 1's number, and once it runs the file that says it
-        /// ended.
-        first: u64,
+        /// Process 1, once `create` has asked for it, and once it runs
+        /// the file that says it ended.
+        first: Option<Made>,
         first_end: Option<OwnedFd>,
         started: bool,
         view: OwnedFd,
@@ -516,8 +597,7 @@ mod running {
             mounts_file: mounts.into(),
         };
         let view = fds.remove(2);
-        let mut kernel = Kernel::new();
-        let first = kernel.number(KEEPER_FIRST).map_err(fail)?;
+        let kernel = Kernel::new();
         let path = socket(dir);
         let listener =
             listen(&path).map_err(|error| fail(format!("{}: {error}", path.display())))?;
@@ -528,7 +608,7 @@ mod running {
             linuxd,
             linuxd_end: Kernel::process_file(linuxd).ok(),
             restarts: Restarts::default(),
-            first,
+            first: None,
             first_end: None,
             started: false,
             view,
@@ -536,7 +616,7 @@ mod running {
             _held: fds,
             done: false,
         };
-        eprintln!("hull keeper: holding the container; process 1 is {first}, linuxd {linuxd}");
+        eprintln!("hull keeper: holding the container; linuxd is {linuxd}");
         while !keeper.done {
             keeper.turn(&listener);
         }
@@ -631,9 +711,12 @@ mod running {
                 Ok(read) => read,
                 Err(why) => return answer(&stream, &Err(why)),
             };
-            let result = match &request {
+            let result = match request {
+                Request::First(ref numbers) => self
+                    .make_first(numbers, fds)
+                    .map(|made| format!("{} {}", made.local, made.machine)),
                 Request::Start => self.start().map(|()| String::new()),
-                Request::Exec(exec) => match self.exec(exec, fds) {
+                Request::Exec(ref exec) => match self.exec(exec, fds) {
                     Ok((local, mut session)) => {
                         answer(&stream, &Ok(format!("{local} {}", session.pid)));
                         session.caller = Some(stream);
@@ -642,12 +725,15 @@ mod running {
                     }
                     Err(why) => Err(why),
                 },
-                Request::Kill(signal) => self.kill_all(*signal).map(|()| String::new()),
+                Request::Signal(signal) => self.signal_first(signal).map(|()| String::new()),
+                Request::Kill(signal) => self.kill_all(signal).map(|()| String::new()),
                 Request::Stop => {
                     self.stop();
                     Ok(String::new())
                 }
-                Request::Update(limits) => update(&mut self.kernel, limits).map(|()| String::new()),
+                Request::Update(ref limits) => {
+                    update(&mut self.kernel, limits).map(|()| String::new())
+                }
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -655,19 +741,66 @@ mod running {
             answer(&stream, &result);
         }
 
+        /// `config.json` in the state folder, as the person's ids read it.
+        fn plan(&self) -> Result<plan::Plan, String> {
+            let path = self.dir.join(CONFIG);
+            let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let own = Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() };
+            plan::from_json(&text, own).map_err(|error| error.to_string())
+        }
+
+        /// What each process of the container is put in, for `plan`.
+        fn joined(&self, plan: &plan::Plan) -> Joined {
+            Joined {
+                domain: startup::SLOT_DOMAIN,
+                view: sysapi::kernel::slot_of(&self.view),
+                numbers: startup::SLOT_NUMBERS,
+                users: startup::SLOT_USERS,
+                host: plan.namespaces.uts.then_some(startup::SLOT_HOST),
+                endpoint: KEEPER_ENDPOINT,
+            }
+        }
+
+        /// Makes process 1, `config.json`'s process, with `fds` as its
+        /// descriptors `numbers`, and holds it without running it.
+        fn make_first(&mut self, numbers: &[u32], fds: Vec<OwnedFd>) -> Result<Made, String> {
+            if self.first.is_some() {
+                return Err("process 1 has been made already".into());
+            }
+            let plan = self.plan()?;
+            let filter = seccomp::program(plan.seccomp.as_ref())?;
+            let descriptors: Vec<(u32, u32)> =
+                fds.iter().map(sysapi::kernel::slot_of).zip(numbers.iter().copied()).collect();
+            let joined = self.joined(&plan);
+            let made = assemble::make_process(
+                &mut self.kernel,
+                &joined,
+                &plan.process,
+                filter.as_deref(),
+                &descriptors,
+                plan.network,
+            )?;
+            // Process 1 holds its own.
+            drop(fds);
+            eprintln!("hull keeper: made process 1 as {} ({})", made.local, made.machine);
+            self.first = Some(made);
+            Ok(made)
+        }
+
         /// Execs the container's program in process 1.
         fn start(&mut self) -> Result<(), String> {
             if self.started {
                 return Err("the container has started already".into());
             }
+            let first = self.first.ok_or("process 1 has not been made")?;
             let path = self.dir.join(PROGRAM);
             let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             let program: Program = serde_json::from_slice(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             let view = sysapi::kernel::slot_of(&self.view);
-            assemble::exec_in_view(&mut self.kernel, view, KEEPER_FIRST, &program)?;
+            assemble::exec_in_view(&mut self.kernel, view, first.slot, &program)?;
             self.started = true;
-            self.first_end = Kernel::process_file(self.first).ok();
+            self.first_end = Kernel::process_file(first.machine).ok();
             eprintln!("hull keeper: started {} in process 1", program.args[0]);
             Ok(())
         }
@@ -683,10 +816,7 @@ mod running {
             if !self.started {
                 return Err(NOT_RUNNING.into());
             }
-            let path = self.dir.join(CONFIG);
-            let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let own = Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() };
-            let plan = plan::from_json(&text, own).map_err(|error| error.to_string())?;
+            let plan = self.plan()?;
             let process =
                 plan::process_from(request.process.clone()).map_err(|error| error.to_string())?;
             let filter = seccomp::program(plan.seccomp.as_ref())?;
@@ -695,14 +825,7 @@ mod running {
                 .map(sysapi::kernel::slot_of)
                 .zip(request.descriptors.iter().copied())
                 .collect();
-            let joined = Joined {
-                domain: startup::SLOT_DOMAIN,
-                view: sysapi::kernel::slot_of(&self.view),
-                numbers: startup::SLOT_NUMBERS,
-                users: startup::SLOT_USERS,
-                host: plan.namespaces.uts.then_some(startup::SLOT_HOST),
-                endpoint: KEEPER_ENDPOINT,
-            };
+            let joined = self.joined(&plan);
             let (local, pid) = assemble::exec_process(
                 &mut self.kernel,
                 &joined,
@@ -717,6 +840,13 @@ mod running {
             let end = Kernel::process_file(pid).ok();
             eprintln!("hull keeper: started {} for exec as {local} ({pid})", process.args[0]);
             Ok((local, Session { caller: None, pid, end }))
+        }
+
+        /// Sends `signal` to process 1, once it runs.
+        fn signal_first(&self, signal: i32) -> Result<(), String> {
+            let first = self.first.filter(|_| self.started).ok_or(NOT_RUNNING)?;
+            let pid = libc::pid_t::try_from(first.machine).map_err(|_| NOT_RUNNING.to_string())?;
+            sysapi::process::kill(pid, signal).map_err(|error| format!("kill: {error}"))
         }
 
         /// Sends `signal` to every process of the domain but linuxd.
@@ -736,8 +866,10 @@ mod running {
         /// Stops the domain, drops process 1 if it never ran, and ends.
         fn stop(&mut self) {
             let _ = resource_domain::stop(&SYS, startup::SLOT_DOMAIN);
-            if !self.started {
-                let _ = capability::delete(&SYS, KEEPER_FIRST);
+            if !self.started
+                && let Some(first) = self.first.take()
+            {
+                self.kernel.close(first.slot);
             }
             self.done = true;
         }
@@ -839,8 +971,11 @@ mod tests {
             io: IoLimits { weight: Some(100), read_bytes: Some(1), ..IoLimits::default() },
         };
         for request in [
+            Request::First(vec![0, 1, 2, 5]),
+            Request::First(Vec::new()),
             Request::Start,
             Request::Exec(Box::new(exec_request(vec![0, 1, 2, 5]))),
+            Request::Signal(15),
             Request::Kill(9),
             Request::Stop,
             Request::Update(limits.clone()),
@@ -849,6 +984,8 @@ mod tests {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
         assert_eq!(Request::Update(limits).line().unwrap(), "update 50 16384 - 100 1 - - -");
+        assert_eq!(Request::First(vec![0, 1, 2]).line().unwrap(), "first 0 1 2");
+        assert!(Request::parse("first 0 one").is_err());
         let exec = Request::Exec(Box::new(exec_request(vec![0]))).line().unwrap();
         assert!(exec.starts_with(r#"exec {"process":{"user":{"uid":0,"gid":0},"args":["sh""#));
         assert!(exec.ends_with(r#""descriptors":[0]}"#), "{exec}");
@@ -946,6 +1083,30 @@ mod tests {
             assert_eq!(byte[0], n);
         }
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_1_is_asked_for_with_its_descriptors_and_its_number_comes_back() {
+        let dir = folder("first");
+        let server = keeper(&dir, 1, |stream| {
+            let (request, fds) = request_of(stream).unwrap();
+            assert_eq!(request, Request::First(vec![0, 1, 2]));
+            assert_eq!(fds.len(), 3);
+            answer(stream, &Ok("1 4001".into()));
+        });
+        let (_read, write) = sysapi::fd::pipe().unwrap();
+        let fds = [write.as_fd(); 3];
+        assert_eq!(first(&dir, &[0, 1, 2], &fds, &|| true), Ok(4001));
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keeper_that_ended_as_it_started_makes_no_process_1() {
+        let dir = folder("first-none");
+        let ended = first(&dir, &[], &[], &|| false).unwrap_err();
+        assert_eq!(ended, "the keeper ended as it started");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
