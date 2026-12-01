@@ -424,6 +424,7 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let linuxd = linuxd_of(&fake);
     let exec = fake.at(&format!("exec {linuxd} 72 linuxd serve --container"));
     assert!(fake.calls[exec].contains("LINUXD_MOUNTS=/system/state/hull/1000/x/mounts"));
+    assert!(fake.calls[exec].contains("LINUXD_OOM_SCORE_ADJ=0"));
     let fs_root = fake.made("serve_fuse 70");
     assert!(fake.at(&format!("open {fs_root} proc")) > exec);
     assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));

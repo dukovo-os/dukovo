@@ -12,7 +12,7 @@
 # validation/: building the disk fails when the list leaves one out or names
 # one that is not there.
 #
-# 5a runs 26 of the 58 and 32 wait. linux_sysctl waits for the network
+# 5a runs 20 of the 58 and 38 wait. linux_sysctl waits for the network
 # spaces of 5b, as the test sets network sysctls; 5b moves it and the four
 # linux_ns tests to the run list. The tests run from alice's shell, not
 # under `linux run`, so the eight that read Linux's control group files
@@ -20,12 +20,16 @@
 # outside `linux run` to have them. Others wait for the root to take new
 # files, for a run as root, or for a fault of their own, each as it says.
 #
-# A line `skip "MESSAGE" REASON` lets a test that runtimetest skips with
-# that message pass, for the reason given: a check the runtime cannot
-# meet in 5a, named here rather than passed quietly.
+# A line `skip "MESSAGE" REASON` lets a test pass whose runtimetest says
+# a skip holding that message, for the reason given: a check runtimetest
+# skips for any runtime, or one the runtime cannot meet in 5a, named here
+# rather than passed quietly.
 
+skip " not set" runtimetest skips the check of a setting the test's configuration leaves out, for any runtime
+skip " unconfigured " runtime-spec's default devices have no mode, owner or group, so runtimetest has none to check, for any runtime
+skip "syscall action " runtimetest checks only a seccomp rule that makes getcwd fail and skips each other rule, for any runtime
+skip " syscall returns errno" runtimetest checks only a seccomp rule that makes getcwd fail and skips each other rule, for any runtime
 skip "root.readonly is false but the root filesystem is still not writable" a container's view takes no new files at the top of its root, whose folder is the view's own (ADR 0635); it waits for views that make new files in the root filesystem
-skip "hostname not set" hostname's first case sets no host name, on purpose, and runtimetest has no host name to check then
 
 run create
 run delete
@@ -42,18 +46,18 @@ run process_oom_score_adj
 run hostname
 run mounts
 run root_readonly_true
-run linux_devices
 run linux_uid_mappings
 run linux_seccomp
-run hooks
-run prestart
 run prestart_fail
-run poststart
 run poststart_fail
-run poststop
 run poststop_fail
-run config_updates_without_affect
 
+wait poststart its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait poststop its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait prestart it holds runtime-spec 1.0.1's prestart hooks, which start calls, where runtime-spec 1.0.2 and later, runc and Hull call them in create; its program also writes a file at the top of the root
+wait hooks it compares what its hooks write with lines they never write ("post-start1" for "post-start1 called"), so no runtime can pass it
+wait linux_devices it asks for device nodes by numbers no machine has (10:666 and 8:666), which only root may make, as rootless runc cannot either, and for a fifo as a device, which Hull, attaching the devices of /devices, refuses
+wait config_updates_without_affect it sets net.ipv4.ip_forward, a sysctl of the network, which comes with the network spaces of 5b
 wait killsig its program's trap makes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
 wait start its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
 wait pidfile it kills its container after the program, `true`, has ended, which runtime-spec asks a runtime to refuse; it passes only when the kill wins the race

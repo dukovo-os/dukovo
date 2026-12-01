@@ -17,7 +17,7 @@ use crate::bootfs::BootFs;
 use crate::cache::{Backing, FileCache};
 use crate::mount::{Location, MountRef, OpenFlags, Vfs};
 use crate::path::{self, Component};
-use crate::synthetic::{FixedDir, Generated, Link, Null, SyntheticFs, Zero};
+use crate::synthetic::{FixedDir, Full, Generated, Link, Null, Random, SyntheticFs, Zero};
 use crate::tmpfs::Tmpfs;
 use crate::{
     APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, Node, NodeRef,
@@ -474,6 +474,19 @@ fn owners_and_modes_are_kept_and_changed_as_linux_has_them() {
     // What a filesystem that keeps none shows, and its refusal.
     assert_eq!(Null(9).access(), Access::default_for(Kind::CharDevice));
     assert_eq!(Null(9).set_access(&chmod(0o600)), Err(Error::NotSupported));
+}
+
+#[test]
+fn the_kernel_s_devices_show_linux_s_numbers_and_full_has_no_room() {
+    let random = Random { id: 4, device: crate::device_number(1, 9), fill: |bytes| bytes.fill(7) };
+    let numbers = [Null(1).stat(), Zero(2).stat(), Full(3).stat(), random.stat()]
+        .map(|stat| (stat.kind, crate::device_parts(stat.device)));
+    let char_device = |minor| (Kind::CharDevice, (1, minor));
+    assert_eq!(numbers, [char_device(3), char_device(5), char_device(7), char_device(9)]);
+    let mut read = [1u8; 4];
+    assert_eq!(Full(3).read(0, &mut SliceMut(&mut read[..])), Ok(4));
+    assert_eq!(read, [0; 4]);
+    assert_eq!(Full(3).write(0, &Slice(b"x")), Err(Error::NoSpace));
 }
 
 #[test]

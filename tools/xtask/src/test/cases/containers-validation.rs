@@ -24,8 +24,8 @@
 //! console and runs the tests one at a time, each under a time limit.
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
-//! tests: 26 that 5a runs, each of which must pass (a test that skips is
-//! not a pass, but for the skips the list names, each with why), and 32
+//! tests: 20 that 5a runs, each of which must pass (a test that skips is
+//! not a pass, but for the skips the list names, each with why), and 38
 //! that wait, each with what Hull or Dukovo lacks or what keeps the test
 //! from passing. The test ends when every test has run, so that one run
 //! shows all that failed, each with the lines of its TAP output that say
@@ -51,16 +51,21 @@ const TEST_SECONDS: u64 = 120;
 
 /// How long the run may take together, in seconds: each test at its limit,
 /// and the script's start.
-const RUN_SECONDS: u64 = TEST_SECONDS * 26 + 60;
+const RUN_SECONDS: u64 = TEST_SECONDS * 20 + 60;
 
 /// The script that runs the tests, `run-validation.sh`, from the folder of
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
 /// in a folder of alice's with her copies of `runtimetest` and the root
 /// file system's tarball, which the tests read, alone and for at most
 /// `@SECONDS@` seconds, with `RUNTIME=hull` and `PATH=/system/commands`.
-/// A test passes when it ends with status 0, says at least one `ok` and no
-/// `not ok`, and skips nothing but the skips of `@KNOWN_SKIPS@`: a TAP skip
-/// is a check the runtime was not held to. Each skip is read to the end of
+/// A test passes when it ends with status 0, says no `not ok`, skips
+/// nothing but the skips of `@KNOWN_SKIPS@` (a TAP skip is a check the
+/// runtime was not held to), and says at least one `ok`; or, as the tests
+/// of failing hooks do, which say no `ok`, plans no checks (`1..0`) and
+/// gives no YAML diagnostic, the error such a test says when it fails; or,
+/// as the tests that hold the runtime to refusing a configuration do, says
+/// no TAP at all, as such a test says only the runtime's refusal when it
+/// came and ends with status 1 when it did not. Each skip is read to the end of
 /// its message, which in runtimetest's output nested in a test's own ends
 /// at an escaped newline. The script says a line for each test that did not
 /// pass, with the first four lines of its output that say why, each cut to
@@ -85,7 +90,15 @@ for name in @TESTS@; do
 	log=/tmp/containers-$name.log
 	timeout -k 5 @SECONDS@ "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
 	status=$?
-	if [ "$status" -eq 0 ] && grep -q '^ok' "$log" \
+	said=fail
+	if grep -q '^ok' "$log"; then
+		said=pass
+	elif grep -q '^1\.\.0$' "$log" && ! grep -q '^ *---' "$log"; then
+		said=pass
+	elif ! grep -q '^TAP version' "$log"; then
+		said=pass
+	fi
+	if [ "$status" -eq 0 ] && [ "$said" = pass ] \
 		&& ! grep -q -i -e '^not ok' "$log" \
 		&& ! grep -o -i -e '# skip[^\\]*' "$log" @KNOWN_SKIPS@ | grep -q .; then
 		echo "containers-validation: $name ok" >> "$summary"
@@ -126,7 +139,7 @@ const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-validation",
-    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 26 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, a read-only root and devices; map users and install a seccomp filter; run the hooks, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass but for the two skips the list names with why; the other 32 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 20 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts and a read-only root; map users and install a seccomp filter; and stop a container, or carry on, as the specification asks when its prestart, poststart or poststop hook fails; each must pass, and a skip is not a pass but for those the list names with why: runtimetest's skips of what it checks for no runtime, and the root that takes no new files; the other 38 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Not lockdep: each test makes several containers, and the limit of a
@@ -217,8 +230,8 @@ mod tests {
         assert!(!script.contains('@'), "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
-        assert_eq!(named.len(), 26);
-        assert!(named.contains(&"hooks") && named.contains(&"linux_uid_mappings"));
+        assert_eq!(named.len(), 20);
+        assert!(named.contains(&"prestart_fail") && named.contains(&"linux_uid_mappings"));
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
         }
@@ -234,6 +247,10 @@ mod tests {
         let script = script(&tests);
         assert!(script.contains("! grep -o -i -e '# skip[^\\\\]*' \"$log\" | grep -v -F -e '"));
         assert!(script.contains("! grep -q -i -e '^not ok'"));
+        // A test that says no `ok` passes on an empty plan and no error,
+        // and one that refuses a configuration on saying no TAP.
+        assert!(script.contains("elif ! grep -q '^TAP version' \"$log\"; then"));
+        assert!(script.contains("elif grep -q '^1\\.\\.0$' \"$log\" && ! grep -q '^ *---' \"$log\"; then"));
         for (message, _) in &tests.skips {
             assert!(script.contains(&format!("-e '{message}'")), "{message}");
         }

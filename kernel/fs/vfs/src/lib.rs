@@ -270,7 +270,9 @@ pub struct Stat {
     /// own (ADR 0135).
     pub links: u32,
     /// The number of the device a device node stands for, as
-    /// [`Node::make_node`] took it; 0 for any other node.
+    /// [`Node::make_node`] took it, or Linux's number for one of the
+    /// kernel's own devices that has one (`/devices/null` is 1:3); 0 for
+    /// any other node.
     pub device: u64,
 }
 

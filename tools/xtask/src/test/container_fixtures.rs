@@ -489,10 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn five_a_runs_twenty_six_of_the_fifty_eight_tests_and_thirty_two_wait() {
+    fn five_a_runs_twenty_of_the_fifty_eight_tests_and_thirty_eight_wait() {
         let tests = Tests::listed().unwrap();
-        assert_eq!((tests.run.len(), tests.wait.len()), (26, 32));
-        assert_eq!(tests.skips.len(), 2);
+        assert_eq!((tests.run.len(), tests.wait.len()), (20, 38));
+        assert_eq!(tests.skips.len(), 5);
         // linux_sysctl waits for 5b's network spaces.
         assert!(tests.wait.iter().any(|(name, why)| name == "linux_sysctl" && why.contains("5b")));
         assert!(!tests.run.iter().any(|name| name == "linux_sysctl"));

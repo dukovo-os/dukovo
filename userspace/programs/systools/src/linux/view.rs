@@ -25,9 +25,10 @@
 
 use super::etc::{DUKOVO_ZONEINFO, ZONEINFO};
 
-/// The devices every program has, with whether it may write them.
+/// The devices every program has, with whether it may write them: a
+/// write to `full` finds no room (ENOSPC), as on Linux.
 pub const DEVICES: &[(&str, bool)] =
-    &[("null", true), ("zero", false), ("full", false), ("random", false), ("urandom", false)];
+    &[("null", true), ("zero", false), ("full", true), ("random", false), ("urandom", false)];
 
 /// The devices each open makes anew or opens for the opener alone: the
 /// terminal of the opener, a new pseudo-terminal, and the terminals made.

@@ -42,6 +42,10 @@ pub const VIEW_FILES: usize = 512;
 /// root.
 pub const TERMINAL_FOLDER: &str = "/devices";
 
+/// The ptmx of the person's pseudo-terminals' folder, which a container's
+/// `/dev/ptmx` leads to through its `/dev/pts`.
+const PTS_PTMX: &str = "/devices/pts/ptmx";
+
 /// What a place of the view leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -428,6 +432,12 @@ impl Planner {
             if look.kind(&source).is_none() {
                 continue;
             }
+            // runtime-spec's /dev/ptmx is a link to pts/ptmx, the ptmx of
+            // the devpts mount, which /devices/pts has too.
+            if name == "ptmx" && look.kind(&Source::Person(PTS_PTMX.into())).is_some() {
+                self.put("/dev/ptmx", Source::Link("pts/ptmx".into()), true, false);
+                continue;
+            }
             if TERMINAL_DEVICES.contains(&name) {
                 terminal.push((format!("/dev/{name}"), name.to_string()));
                 continue;
@@ -797,7 +807,7 @@ mod tests {
     #[test]
     fn the_default_devices_and_links_are_in_dev() {
         let layout = layout(&plan(MOUNTS), "/b", &table()).unwrap();
-        for (name, write) in [("null", true), ("zero", false), ("full", false)] {
+        for (name, write) in [("null", true), ("zero", false), ("full", true)] {
             let device = at(&layout, &format!("/dev/{name}")).unwrap();
             assert_eq!(device.source, Source::Person(format!("/devices/{name}")));
             assert_eq!((device.write, device.folder), (write, false), "{name}");
@@ -817,6 +827,15 @@ mod tests {
             at(&layout, "/dev/stderr").unwrap().source,
             Source::Link("/proc/self/fd/2".into())
         );
+
+        // With a ptmx in /devices/pts, /dev/ptmx is runtime-spec's link.
+        let mut table = table();
+        table.0.insert("person:/devices/pts".into(), vec![entry("ptmx", Kind::Device)]);
+        let layout = super::layout(&plan(MOUNTS), "/b", &table).unwrap();
+        assert_eq!(at(&layout, "/dev/ptmx").unwrap().source, Source::Link("pts/ptmx".into()));
+        let names = vec!["tty".to_string()];
+        let devices = at(&layout, "/devices").unwrap();
+        assert_eq!(devices.source, Source::Names { folder: "/devices".into(), names });
     }
 
     #[test]

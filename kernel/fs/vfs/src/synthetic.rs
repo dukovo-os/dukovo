@@ -10,8 +10,9 @@
 //! - [`FixedDir`] is a directory of entries the kernel adds (sysfs's tree,
 //!   devfs); [`ListedDir`] is one whose entries a [`Listing`] works out
 //!   each time (procfs's one directory per process).
-//! - [`Null`], [`Zero`] and [`Random`] are the character devices of
-//!   `/devices`, and [`BlockNode`] a block device, which `mount` takes.
+//! - [`Null`], [`Zero`], [`Full`] and [`Random`] are the character
+//!   devices of `/devices`, with Linux's device numbers, and [`BlockNode`]
+//!   a block device, which `mount` takes.
 //! - [`Link`] is a symbolic link, as sysfs's from each CPU to its
 //!   frequency's policy.
 //! - [`SyntheticFs`] makes a tree of them a read-only filesystem.
@@ -27,7 +28,7 @@ use radix_sync::Mutex;
 use crate::mem::{self, KArc, KBox, KVec};
 use crate::{
     Access, Error, FileSystem, FsInfo, FsKind, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat,
-    Text,
+    Text, device_number,
 };
 
 /// Writes a generated file's text.
@@ -333,6 +334,12 @@ impl Node for ListedDir {
 }
 
 fn device_stat(id: u64, kind: Kind, size: u64) -> Stat {
+    numbered_stat(id, kind, size, 0)
+}
+
+/// The status of a device numbered `id` that stands for device number
+/// `device` ([`device_number`]).
+fn numbered_stat(id: u64, kind: Kind, size: u64, device: u64) -> Stat {
     Stat {
         kind,
         size,
@@ -343,7 +350,7 @@ fn device_stat(id: u64, kind: Kind, size: u64) -> Stat {
         accessed: 0,
         changed: 0,
         links: 1,
-        device: 0,
+        device,
     }
 }
 
@@ -376,12 +383,13 @@ impl Node for Link {
     }
 }
 
-/// `/devices/null`: reads nothing, swallows writes.
+/// `/devices/null`: reads nothing, swallows writes. Its number is
+/// Linux's, 1:3, as are those of the devices below.
 pub struct Null(pub u64);
 
 impl Node for Null {
     fn stat(&self) -> Stat {
-        device_stat(self.0, Kind::CharDevice, 0)
+        numbered_stat(self.0, Kind::CharDevice, 0, device_number(1, 3))
     }
 
     fn read(&self, _offset: u64, _out: &mut dyn Out) -> Result<usize> {
@@ -406,7 +414,7 @@ pub struct Zero(pub u64);
 
 impl Node for Zero {
     fn stat(&self) -> Stat {
-        device_stat(self.0, Kind::CharDevice, 0)
+        numbered_stat(self.0, Kind::CharDevice, 0, device_number(1, 5))
     }
 
     fn read(&self, _offset: u64, out: &mut dyn Out) -> Result<usize> {
@@ -428,18 +436,49 @@ impl Node for Zero {
     }
 }
 
+/// `/devices/full`: reads zeros, and a write to it finds no room, as
+/// Linux's `/dev/full` does.
+pub struct Full(pub u64);
+
+impl Node for Full {
+    fn stat(&self) -> Stat {
+        numbered_stat(self.0, Kind::CharDevice, 0, device_number(1, 7))
+    }
+
+    fn read(&self, _offset: u64, out: &mut dyn Out) -> Result<usize> {
+        let n = out.len();
+        out.zero(0, n)?;
+        Ok(n)
+    }
+
+    fn write(&self, _offset: u64, _data: &dyn In) -> Result<usize> {
+        Err(Error::NoSpace)
+    }
+
+    fn set_size(&self, _size: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// `/devices/random` and `/devices/urandom`: the kernel's random number
 /// generator, through the function the kernel gives.
 pub struct Random {
     /// Its number.
     pub id: u64,
+    /// The device number it shows: Linux's, 1:8 for `random` and 1:9 for
+    /// `urandom`.
+    pub device: u64,
     /// Fills a buffer with random bytes.
     pub fill: fn(&mut [u8]),
 }
 
 impl Node for Random {
     fn stat(&self) -> Stat {
-        device_stat(self.id, Kind::CharDevice, 0)
+        numbered_stat(self.id, Kind::CharDevice, 0, self.device)
     }
 
     fn read(&self, _offset: u64, out: &mut dyn Out) -> Result<usize> {

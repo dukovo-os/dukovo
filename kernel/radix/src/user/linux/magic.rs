@@ -46,7 +46,7 @@ pub enum Lead {
 pub fn lead(user: &UserRef, path: &[u8]) -> Result<Option<Lead>> {
     let Some(magic) = parse(path, user.process.local_number()) else { return Ok(None) };
     Ok(Some(match magic {
-        Magic::Fd(fd) => Lead::Descriptor(u64::from(fd)),
+        Magic::Fd(fd) | Magic::Standard(fd) => Lead::Descriptor(u64::from(fd)),
         Magic::Namespace(namespace) => Lead::Namespace(namespace),
         Magic::Exe => Lead::Path(program(user)?),
         Magic::Cwd => Lead::Path(directory(user)?),
@@ -55,7 +55,8 @@ pub fn lead(user: &UserRef, path: &[u8]) -> Result<Option<Lead>> {
 }
 
 /// What `readlink` gives for `path`, if it names one of [`Magic`]'s: the
-/// program's path, the working directory, `/`, or for a descriptor the
+/// program's path, the working directory, `/`, `/proc/self/fd/<n>` for
+/// `/dev/stdin`, `/dev/stdout` and `/dev/stderr`, or for a descriptor the
 /// path it was opened by (`/memfd:NAME (deleted)` for a memory file),
 /// `pipe:[n]`, `socket:[n]` or `anon_inode:[kind]`, or for a namespace
 /// `kind:[id]`.
@@ -66,6 +67,13 @@ pub fn target(user: &UserRef, path: &[u8]) -> Result<Option<Vec<u8, Kmalloc>>> {
         Magic::Cwd => directory(user)?,
         Magic::Root => copied(b"/")?,
         Magic::Fd(fd) => descriptor(user, fd)?,
+        // A link to the descriptor's link, which readlink(2) does not
+        // follow, as Linux's `/dev/stdout` is.
+        Magic::Standard(fd) => copied(match fd {
+            0 => b"/proc/self/fd/0",
+            1 => b"/proc/self/fd/1",
+            _ => b"/proc/self/fd/2",
+        })?,
         Magic::Namespace(namespace) => super::namespaces::target(user, namespace)?,
     }))
 }

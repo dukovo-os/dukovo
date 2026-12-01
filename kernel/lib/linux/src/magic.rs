@@ -19,6 +19,10 @@ pub enum Magic {
     Root,
     /// One of its descriptors.
     Fd(u32),
+    /// `/dev/stdin`, `/dev/stdout` or `/dev/stderr`, the descriptor's
+    /// number: a link to `/proc/self/fd/<n>`, as runtime-spec has a
+    /// container's, which a call that follows it takes to the descriptor.
+    Standard(u32),
     /// One of its namespace links.
     Namespace(Namespace),
 }
@@ -206,9 +210,9 @@ pub fn parse(path: &[u8], own: u64) -> Option<Magic> {
         }
         b"dev" => match parts.next()? {
             b"fd" => Magic::Fd(number(parts.next()?)?),
-            b"stdin" => Magic::Fd(0),
-            b"stdout" => Magic::Fd(1),
-            b"stderr" => Magic::Fd(2),
+            b"stdin" => Magic::Standard(0),
+            b"stdout" => Magic::Standard(1),
+            b"stderr" => Magic::Standard(2),
             _ => return None,
         },
         _ => return None,
@@ -252,9 +256,9 @@ mod tests {
         assert_eq!(parse(b"//proc//self//fd//12", 7), Some(Magic::Fd(12)));
         assert_eq!(parse(b"/proc/self/cwd/", 7), Some(Magic::Cwd));
         assert_eq!(parse(b"/dev/fd/63", 7), Some(Magic::Fd(63)));
-        assert_eq!(parse(b"/dev/stdin", 7), Some(Magic::Fd(0)));
-        assert_eq!(parse(b"/dev/stdout", 7), Some(Magic::Fd(1)));
-        assert_eq!(parse(b"/dev/stderr", 7), Some(Magic::Fd(2)));
+        assert_eq!(parse(b"/dev/stdin", 7), Some(Magic::Standard(0)));
+        assert_eq!(parse(b"/dev/stdout", 7), Some(Magic::Standard(1)));
+        assert_eq!(parse(b"/dev/stderr", 7), Some(Magic::Standard(2)));
         assert_eq!(parse(b"/proc/self/fd/0", 7), Some(Magic::Fd(0)));
         assert_eq!(parse(b"/proc/self/ns/pid", 7), Some(Magic::Namespace(Namespace::Pid)));
         assert_eq!(

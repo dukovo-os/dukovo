@@ -161,20 +161,23 @@ fields of `linux.resources` that Hull takes:
 - **Podman itself, and Linux bundles with services.** They come after the
   network spaces.
 - **Some of the OCI runtime-tools' tests.** Hull is checked against the
-  Open Container Initiative's own validation tests of a runtime. 26 of the
-  58 run and must pass. 32 wait, each for a reason in
+  Open Container Initiative's own validation tests of a runtime. 20 of the
+  58 run and must pass. 38 wait, each for a reason in
   `tools/xtask/src/test/containers-validation.txt`: CPU quota and CPU sets
   (two), huge pages (two), device rules and `net_cls`, which Dukovo has no
   counterpart of (four), joining a namespace by its path and the network
-  sysctls (five, for the network spaces), AppArmor and SELinux labels
+  sysctls (six, for the network spaces), AppArmor and SELinux labels
   (two), the root's propagation, which Hull takes and ignores (one),
   Linux's control group files of the machine itself, which the tests read
   in `/proc` and `/sys` and a Linux program outside `linux run` does not
-  have (eight), new files at the top of the root (two), device nodes,
-  which only root may make (two), and tests that cannot pass as they are
-  written (four). The list also names two skips that a test may say and
-  still pass: the root that takes no new files, and the host name a test
-  leaves unset on purpose.
+  have (eight), new files at the top of the root (four), device nodes,
+  which only root may make (three), and tests that cannot pass as they
+  are written or that hold an older version of the runtime specification
+  (six). The list also names the skips that a test may say and still
+  pass: the checks runtimetest skips with any runtime (a setting the
+  configuration leaves out, a default device's mode and owner, and
+  seccomp rules other than the one it checks), and the root that takes
+  no new files.
 
 See radix-containers(7) for how the kernel makes each part, and
 [Linux programs](linux-programs.md) for the layer the container's programs

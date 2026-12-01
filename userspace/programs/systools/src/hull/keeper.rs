@@ -527,6 +527,20 @@ mod running {
     /// end with the domain.
     const EXEC_END: Duration = Duration::from_secs(5);
 
+    /// `config.json` in the state folder `dir`, as the person's ids read it.
+    fn plan_in(dir: &Path) -> Result<plan::Plan, String> {
+        let path = dir.join(CONFIG);
+        let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let own = Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() };
+        plan::from_json(&text, own).map_err(|error| error.to_string())
+    }
+
+    /// The container's `process.oomScoreAdj`, which linuxd shows, from
+    /// `config.json` in the state folder `dir`: 0 without one.
+    fn oom_score_adj(dir: &Path) -> i32 {
+        plan_in(dir).ok().and_then(|plan| plan.process.oom_score_adj).unwrap_or(0)
+    }
+
     /// What the keeper holds and watches.
     struct Keeper {
         kernel: Kernel,
@@ -595,6 +609,7 @@ mod running {
             program: slot(&fds[4]),
             stdio: [slot_of(0), slot_of(1), slot_of(2)],
             mounts_file: mounts.into(),
+            oom_score_adj: oom_score_adj(dir),
         };
         let view = fds.remove(2);
         let kernel = Kernel::new();
@@ -743,10 +758,7 @@ mod running {
 
         /// `config.json` in the state folder, as the person's ids read it.
         fn plan(&self) -> Result<plan::Plan, String> {
-            let path = self.dir.join(CONFIG);
-            let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let own = Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() };
-            plan::from_json(&text, own).map_err(|error| error.to_string())
+            plan_in(&self.dir)
         }
 
         /// What each process of the container is put in, for `plan`.

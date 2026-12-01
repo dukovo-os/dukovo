@@ -74,7 +74,9 @@ impl LinuxFs {
     pub fn new(netlinks: Arc<Netlinks>, container: Option<Box<dyn Container>>) -> LinuxFs {
         let owner = (sysapi::process::uid(), sysapi::process::gid());
         let mounts = std::env::var(mounts::VARIABLE).ok().filter(|path| !path.is_empty());
-        let tree = Tree::new(Machine, Arc::clone(&netlinks), mounts, owner);
+        let score = std::env::var(tree::OOM_SCORE_ADJ).ok().and_then(|score| score.parse().ok());
+        let tree = Tree::new(Machine, Arc::clone(&netlinks), mounts, owner)
+            .with_oom_score_adj(score.unwrap_or(0));
         let tree = match container {
             Some(container) => tree.in_container(container),
             None => tree,

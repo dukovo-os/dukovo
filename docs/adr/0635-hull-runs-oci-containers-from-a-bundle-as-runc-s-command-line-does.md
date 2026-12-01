@@ -66,7 +66,9 @@ In this order, each a kernel call through the systools module
    files the container sees; `memory_filesystem` for its IPC; an
    endpoint, and `serve_fuse` on a `/devices/fuse` connection.
 5. linuxd (`linuxd serve --container`, linuxd(8)), in the domain, with
-   the domain's `/processes` in its root.
+   the domain's `/processes` in its root and `process.oomScoreAdj`,
+   which it shows as each process's `oom_score_adj`: kept and shown, as
+   the kernel's out-of-memory policy is by domain (ADR 0029).
 6. The view: `make_view` of the mapped root, so that a path walked from
    the view's root passes the mapped gate and shows owners through the
    map (a place attached keeps no map of its own), and `attach` of each

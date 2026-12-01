@@ -191,8 +191,10 @@ Opening one opens what it stands for, on a read-only mount too:
   at once and a write open with no reader fails with *no_device*
   (ENXIO). An open to read and write waits for nothing.
 - A device node opens the device in _/devices_ with Linux's number:
-  _null_ 1:3, _zero_ 1:5, _random_ 1:8, _urandom_ 1:9, _kmsg_ 1:11,
-  _tty_ 5:0, _ptmx_ 5:2, _fb0_ 29:0 and _fuse_ 10:229. Any other fails
+  _null_ 1:3, _zero_ 1:5, _full_ 1:7, _random_ 1:8, _urandom_ 1:9,
+  _kmsg_ 1:11, _tty_ 5:0, _ptmx_ 5:2, _fb0_ 29:0 and _fuse_ 10:229.
+  _null_, _zero_, _full_, _random_, _urandom_, _tty_ and _ptmx_ also
+  show that number as their own when read with *stat*. Any other fails
   with *no_device*. On a filesystem a program serves (*fuse*, below)
   every device node fails with *denied* (EACCES), as on a Linux mount
   with *nodev*.
@@ -235,7 +237,8 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	layout (*radix-sysfs*(5)).
 
 *dev*
-	The devices: _null_, _zero_, _random_, _urandom_, _kmsg_ (the kernel
+	The devices: _null_, _zero_, _full_ (reads zeros; a write to it fails
+	with *no_space*, ENOSPC), _random_, _urandom_, _kmsg_ (the kernel
 	log, *radix-kernel-log*(2): root's to read, anyone's to write, mode
 	0622), a block device per disk and partition,
 	the terminals: _ptmx_, _tty_ and _pts/_*N* (*radix-posix*(7)), and

@@ -508,6 +508,10 @@ pub struct Daemon {
     pub stdio: [u32; 3],
     /// The file of the container's mounts.
     pub mounts_file: String,
+    /// `process.oomScoreAdj`, which linuxd shows as each of the
+    /// container's processes' `oom_score_adj`: kept and shown, as the
+    /// kernel's out-of-memory policy is by domain (ADR 0029).
+    pub oom_score_adj: i32,
 }
 
 /// Starts linuxd for a container (`linuxd serve --container`, linuxd(8)),
@@ -542,7 +546,11 @@ pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Resul
     if again {
         args.push(b"--again");
     }
-    let env = [format!("LINUXD_MOUNTS={}", daemon.mounts_file), "PATH=/system/commands".into()];
+    let env = [
+        format!("LINUXD_MOUNTS={}", daemon.mounts_file),
+        format!("LINUXD_OOM_SCORE_ADJ={}", daemon.oom_score_adj),
+        "PATH=/system/commands".into(),
+    ];
     let block = crate::signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, &env);
     sys.exec(child, daemon.program, &block)?;
     let number = sys.number(child)?;
@@ -614,6 +622,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
         program: held.linuxd,
         stdio: held.daemon_stdio,
         mounts_file: input.mounts_file.into(),
+        oom_score_adj: input.plan.process.oom_score_adj.unwrap_or(0),
     };
     let linuxd = start_linuxd(sys, &daemon, false)?;
     let view = build_view(sys, input, &o, processes)?;

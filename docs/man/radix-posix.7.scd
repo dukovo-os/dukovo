@@ -650,7 +650,8 @@ off throws away the errors kept. *IP_TOS* and *IPV6_TCLASS* take only
 
 # TERMINALS
 
-Opening _/devices/ptmx_ makes a pseudo-terminal and gives the opener its
+Opening _/devices/ptmx_, or the same device at _/devices/pts/ptmx_, as
+Linux's devpts has it, makes a pseudo-terminal and gives the opener its
 master side; *grantpt*, *unlockpt* and *ptsname* give the terminal side,
 _/devices/pts/N_, which lasts until the master goes and hangs it up. Between
 the two is POSIX's general terminal interface as Linux's N_TTY line

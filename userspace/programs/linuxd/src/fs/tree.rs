@@ -84,7 +84,16 @@ pub struct Tree<K: Kernel> {
     /// The container linuxd serves, if it serves one: its processes by
     /// their numbers there, its owners, its host name and its limits.
     container: Option<Box<dyn Container>>,
+    /// What each process's `oom_score_adj` shows: a container's
+    /// `process.oomScoreAdj`, which Hull gives in [`OOM_SCORE_ADJ`], kept
+    /// and shown, as the kernel's out-of-memory policy is by domain (ADR
+    /// 0029); 0 otherwise.
+    oom_score_adj: i32,
 }
+
+/// The environment variable in which Hull gives a container's
+/// `process.oomScoreAdj`.
+pub const OOM_SCORE_ADJ: &str = "LINUXD_OOM_SCORE_ADJ";
 
 impl<K: Kernel> Tree<K> {
     /// The tree of a machine, whose sockets are `netlinks`' and whose
@@ -96,7 +105,14 @@ impl<K: Kernel> Tree<K> {
         mounts: Option<String>,
         owner: (u32, u32),
     ) -> Tree<K> {
-        Tree { kernel, netlinks, mounts, owner, container: None }
+        Tree { kernel, netlinks, mounts, owner, container: None, oom_score_adj: 0 }
+    }
+
+    /// The tree with `score` as each process's `oom_score_adj`.
+    #[must_use]
+    pub fn with_oom_score_adj(mut self, score: i32) -> Tree<K> {
+        self.oom_score_adj = score;
+        self
     }
 
     /// The tree of a container: only the processes that have a number in
@@ -565,7 +581,7 @@ impl<K: Kernel> Tree<K> {
             }
             Entry::Cgroup => Ok(b"0::/\n".to_vec()),
             Entry::Limits => Ok(task::limits().into_bytes()),
-            Entry::OomScoreAdj => Ok(b"0\n".to_vec()),
+            Entry::OomScoreAdj => Ok(format!("{}\n", self.oom_score_adj).into_bytes()),
             Entry::Comm | Entry::Status | Entry::Stat | Entry::Statm => {
                 self.task_file(pid, tid, entry).map(String::into_bytes)
             }
@@ -1006,6 +1022,9 @@ mod tests {
         assert_eq!(tree.open(process(Entry::Environ)).unwrap(), b"");
         assert_eq!(text(&tree, process(Entry::Cgroup)), "0::/\n");
         assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "0\n");
+        // A container's is the one Hull gives.
+        let tree = tree.with_oom_score_adj(500);
+        assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "500\n");
         assert_eq!(
             text(&tree, process(Entry::Maps)),
             "00400000-00401000 r-xp 00000000 00:00 0 /bin/sh\n"

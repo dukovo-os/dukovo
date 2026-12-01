@@ -85,6 +85,12 @@ are the ones *linux* put in its view: _/usr_ as *linux-base*, _/proc_ as
 its private folder and gives linuxd its path in *LINUXD_MOUNTS*. Without
 the variable there is one line, for _/_.
 
+A process's _oom_score_adj_ is 0, or in a container the
+_process.oomScoreAdj_ of its _config.json_, which *hull*(1) gives linuxd
+in *LINUXD_OOM_SCORE_ADJ*. It is kept and shown: the kernel's
+out-of-memory policy stops whole domains, by their class and size, and
+reads no score.
+
 # /sys
 
 _devices/system/cpu_ (*online*, *possible*, *present*, *kernel_max*, and
