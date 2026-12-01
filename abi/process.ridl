@@ -1055,4 +1055,15 @@ interface process = 0x000a version 15 {
     /// 0631.)
     method make_number_space = 76 (to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
+    /// Sets whether the caller adopts the orphans of its descendants, as
+    /// Linux's `PR_SET_CHILD_SUBREAPER` does, and answers whether it did
+    /// before. A process whose parent ends goes to the nearest living
+    /// ancestor of that parent that adopts them, in the parent's number
+    /// space, else to the space's process 1, and the ancestor is told of
+    /// its end and waits for it as its parent would have; so a supervisor
+    /// sees the end of a process that a program it started made and left.
+    /// The Linux table's `prctl` sets the same flag. Needs the control
+    /// right on the caller's own process. (Since version 15, ADR 0636.)
+    method adopt_orphans = 77 (adopt: bool) -> (was: bool)
+        raises [no_such_slot, missing_rights, invalid_argument];
 }

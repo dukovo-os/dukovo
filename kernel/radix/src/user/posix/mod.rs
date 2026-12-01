@@ -964,6 +964,12 @@ pub fn method(
             crate::user::host::make_in(user, &a)?;
             answer(label, 0, [0; 8])
         }
+        process::ADOPT_ORPHANS => {
+            let a = process::AdoptOrphansArgs::decode(args)?;
+            let (was, _) = orphan_settings(me, |reaper, _| *reaper = a.adopt)?;
+            let results = process::AdoptOrphansResults { was };
+            answer(label, process::AdoptOrphansResults::WORDS, results.encode())
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }

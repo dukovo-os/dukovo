@@ -33,6 +33,7 @@ use super::args::Options;
 /// The most the monitor reads from a container's stream in one go.
 pub const STDIO_READ_SIZE: usize = 8192;
 /// The longest record on the attach socket: the stream byte and a read.
+#[cfg(test)]
 pub const RECORD_MAX: usize = STDIO_READ_SIZE + 1;
 /// The most the monitor reads from a client in one go.
 pub const CLIENT_READ_SIZE: usize = 32768;
@@ -56,8 +57,10 @@ pub fn record(stream: Stream, data: &[u8]) -> Option<Vec<u8>> {
     Some(record)
 }
 
-/// The stream and the data of a record as the monitor sends it. `None` for
-/// a record that is empty, too long or marked with another byte.
+/// The stream and the data of a record as the monitor sends it, as a
+/// client reads it. `None` for a record that is empty, too long or marked
+/// with another byte.
+#[cfg(test)]
 pub fn split_record(record: &[u8]) -> Option<(Stream, &[u8])> {
     let (&first, data) = record.split_first()?;
     if record.len() > RECORD_MAX {

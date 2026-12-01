@@ -5126,6 +5126,7 @@ dependencies = [
  "manifest",
  "md-5",
  "mdns-sd",
+ "miniz_oxide",
  "netproto",
  "object",
  "qrcodegen",

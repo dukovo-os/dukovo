@@ -86,7 +86,8 @@ impl Stream {
         }
     }
 
-    /// The stream a record's first byte names.
+    /// The stream a record's first byte names, as a client reads it.
+    #[cfg(test)]
     pub const fn from_byte(byte: u8) -> Option<Stream> {
         match byte {
             2 => Some(Stream::Stdout),

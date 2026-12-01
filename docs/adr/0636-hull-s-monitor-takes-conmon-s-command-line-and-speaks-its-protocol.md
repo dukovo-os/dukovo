@@ -64,9 +64,12 @@ JSON, the files and the socket formats.
 
 - **As conmon starts.** Unless `--sync` is given, the monitor forks, the
   parent writes `--conmon-pidfile` and ends, and the child leads a session
-  of its own. The child makes itself the subreaper of its descendants
-  (`PR_SET_CHILD_SUBREAPER`, which the Linux table has), so that the end
-  of the container's process is seen whoever its parent was.
+  of its own. The child makes itself the subreaper of its descendants,
+  so that the end of the container's process is seen whoever its parent
+  was. The monitor is a Dukovo program, which the Linux table's `prctl`
+  does not serve, so the process interface gains `adopt_orphans`
+  (method 77), which sets the flag that `PR_SET_CHILD_SUBREAPER` sets in
+  the kernel's process tree.
 - **The pipes.** Podman gives the monitor seqpacket pairs named in the
   environment: `_OCI_SYNCPIPE`, `_OCI_STARTPIPE` and, for an exec session
   with `--exec-attach`, `_OCI_ATTACHPIPE`. The monitor reads one byte from

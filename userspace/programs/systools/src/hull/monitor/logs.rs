@@ -281,6 +281,7 @@ impl<F: LogFile> K8sLog<F> {
 
     /// The bytes counted against `--log-size-max`: what the current file
     /// holds, by conmon's count.
+    #[cfg(test)]
     pub fn bytes_written(&self) -> i64 {
         self.written
     }
