@@ -17,5 +17,12 @@
     "gateway": "10.1.2.1",
     "mac": "00:11:22:33:44:55",
     "vlan": 291
-  }
+  },
+  "clock": {
+    "bmc": null,
+    "since_start": 256,
+    "machine": "2026-11-06T21:20:00Z",
+    "behind_seconds": null
+  },
+  "watchdog": null
 }
