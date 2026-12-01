@@ -98,6 +98,17 @@ _/processes/_*n*_/status_
 	*user*, *user_group*
 		The user and group it acts for (*radix-names*(2)).
 
+	*linux_users*, *linux_groups*, *linux_other_groups*
+		Only for a process in a user map (*radix-user-map*(2)): its
+		Linux users and groups inside the map, real, effective, saved
+		and file system, and its other groups, as *credentials*(7)
+		has them.
+
+	*linux_inheritable*, *linux_permitted*, *linux_effective*, *linux_bounding*, *linux_ambient*
+		Only for a process in a user map: its capability sets, in
+		hexadecimal, as Linux's *CapInh*, *CapPrm*, *CapEff*, *CapBnd*
+		and *CapAmb* show them (*capabilities*(7)).
+
 	*parent*, *group*, *session*
 		For a POSIX process: the number of its parent, of its process
 		group and of its session (*radix-posix*(7)).

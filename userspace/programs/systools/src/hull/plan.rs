@@ -184,7 +184,7 @@ const PAGE_SIZE: u64 = 4096;
 const PING_GROUP_RANGE: &str = "net.ipv4.ping_group_range";
 
 /// The person's own numbers, which a container with no user namespace
-/// shows as they are.
+/// acts as, under the numbers its `config.json` gives the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ids {
     /// The person's user number.
@@ -262,8 +262,9 @@ pub struct IdMaps {
     pub users: Vec<IdRange>,
     /// The group map.
     pub groups: Vec<IdRange>,
-    /// Whether the file asked for a user namespace. Without one, both
-    /// maps are the person's own number, one entry of size 1.
+    /// Whether the file asked for a user namespace. Without one, the
+    /// process's user and group stand for the person's own and each of
+    /// its other groups for the overflow group, 65534, one entry each.
     pub namespace: bool,
 }
 
@@ -335,6 +336,10 @@ pub struct MountPlan {
     /// The options as the file lists them, for the filesystems that read
     /// their own (`size=64m` of a tmpfs).
     pub options: Vec<String>,
+    /// The source as the file gives it, or its type where it gives none:
+    /// what `/proc/mounts` shows as the mount's device, as Linux shows
+    /// `shm` for runc's `/dev/shm`.
+    pub source: String,
 }
 
 /// The kind of a device node.
@@ -496,7 +501,7 @@ pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
     let linux = config.linux.unwrap_or_default();
     let mut notes = Vec::new();
     let (namespaces, network) = namespaces(&linux)?;
-    let id_maps = id_maps(&linux, namespaces.user, own)?;
+    let id_maps = id_maps(&linux, namespaces.user, &process.user, own)?;
     check_host_names(&config.hostname, &config.domainname, namespaces.uts)?;
     check_linux(&linux, &mut notes)?;
     let ping_group_range = sysctl(&linux)?;
@@ -593,8 +598,22 @@ fn namespaces(linux: &Linux) -> Result<(Namespaces, Network), ConfigError> {
     Ok((namespaces, network))
 }
 
-/// The user and group maps: the file's, checked, or the person's own.
-fn id_maps(linux: &Linux, namespace: bool, own: Ids) -> Result<IdMaps, ConfigError> {
+/// The id a group outside the map shows as, Linux's overflow id: the
+/// group that the container's other groups stand for outside.
+const OVERFLOW_ID: u32 = 65534;
+
+/// The user and group maps: the file's, checked, or, with no user
+/// namespace, the process's own numbers.
+///
+/// A container with no user namespace acts as the person who runs it, as
+/// every container does, so its maps hold the numbers the process runs
+/// under: its user and group stand for the person's own, as Linux's
+/// `unshare --map-root-user` maps root, and so show the person's files
+/// as the process's own; each of its other groups stands for the
+/// overflow group, which no file of the person's is in. A person's
+/// container thus runs as root, or as any user `config.json` names,
+/// without a user namespace, as runtime-tools' tests run it.
+fn id_maps(linux: &Linux, namespace: bool, user: &User, own: Ids) -> Result<IdMaps, ConfigError> {
     if !namespace {
         for (field, mappings) in
             [("linux.uidMappings", &linux.uid_mappings), ("linux.gidMappings", &linux.gid_mappings)]
@@ -606,8 +625,14 @@ fn id_maps(linux: &Linux, namespace: bool, own: Ids) -> Result<IdMaps, ConfigErr
                 );
             }
         }
-        let one = |id| vec![IdRange { inside: id, outside: id, size: 1 }];
-        return Ok(IdMaps { users: one(own.uid), groups: one(own.gid), namespace });
+        let users = vec![IdRange { inside: user.uid, outside: own.uid, size: 1 }];
+        let mut groups = vec![IdRange { inside: user.gid, outside: own.gid, size: 1 }];
+        for &gid in &user.additional_gids {
+            if groups.iter().all(|range| range.inside != gid) {
+                groups.push(IdRange { inside: gid, outside: OVERFLOW_ID, size: 1 });
+            }
+        }
+        return Ok(IdMaps { users, groups, namespace });
     }
     Ok(IdMaps {
         users: ranges("linux.uidMappings", &linux.uid_mappings)?,
@@ -1081,7 +1106,11 @@ fn mount_plan(at: usize, mount: &Mount) -> Result<MountPlan, ConfigError> {
             }
         }
     };
-    Ok(MountPlan { destination, kind, options: mount.options.clone() })
+    let source = match mount.source.as_deref() {
+        Some(source) if !source.is_empty() => source.to_string(),
+        _ => kind_name.to_string(),
+    };
+    Ok(MountPlan { destination, kind, options: mount.options.clone(), source })
 }
 
 fn bind(field: &str, destination: &str, mount: &Mount) -> Result<MountKind, ConfigError> {
@@ -1750,11 +1779,26 @@ mod tests {
     }
 
     #[test]
-    fn without_a_user_namespace_the_maps_are_the_persons_own_ids() {
+    fn without_a_user_namespace_the_process_s_numbers_stand_for_the_person_s_own() {
         let plan = planned(&config("")).unwrap();
         assert!(!plan.id_maps.namespace);
-        assert_eq!(plan.id_maps.users, [IdRange { inside: 1000, outside: 1000, size: 1 }]);
-        assert_eq!(plan.id_maps.groups, [IdRange { inside: 1001, outside: 1001, size: 1 }]);
+        assert_eq!(plan.id_maps.users, [IdRange { inside: 0, outside: 1000, size: 1 }]);
+        assert_eq!(plan.id_maps.groups, [IdRange { inside: 0, outside: 1001, size: 1 }]);
+
+        // runtime-tools' process_user: user 10, group 10, other group 5.
+        let user = r#"{"ociVersion": "1.3.0",
+            "process": {"cwd": "/", "args": ["sh"],
+                        "user": {"uid": 10, "gid": 10, "additionalGids": [5, 10, 5]}},
+            "root": {"path": "rootfs"}}"#;
+        let plan = planned(user).unwrap();
+        assert_eq!(plan.id_maps.users, [IdRange { inside: 10, outside: 1000, size: 1 }]);
+        assert_eq!(
+            plan.id_maps.groups,
+            [
+                IdRange { inside: 10, outside: 1001, size: 1 },
+                IdRange { inside: 5, outside: OVERFLOW_ID, size: 1 },
+            ]
+        );
     }
 
     #[test]

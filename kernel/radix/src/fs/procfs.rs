@@ -49,6 +49,7 @@ use core::fmt::{self, Write};
 use radix_abi::process::{IoClass, ProcessState};
 use radix_cap::{Capability, ObjectKind, Rights, SlotRef};
 use radix_klog::TextBuf;
+use radix_linux::credentials::Credentials as LinuxCredentials;
 use radix_mm::{FRAMES, Kmalloc, Owner, PAGE_SIZE};
 use radix_sync::Once;
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, ListedDir, Listing, SyntheticFs};
@@ -365,6 +366,32 @@ fn policy_name(user: &UserRef) -> (&'static str, u8, i8) {
     (scheduling.policy.name(), scheduling.priority, scheduling.nice)
 }
 
+/// The Linux credentials of a process in a user map, inside the map, as
+/// Linux's `/proc/<n>/status` has them: its users and groups (real,
+/// effective, saved and file system), its other groups and its capability
+/// sets in hexadecimal.
+fn linux_credentials(linux: &LinuxCredentials, text: &mut Text) -> fmt::Result {
+    let users = [linux.user, linux.effective_user, linux.saved_user, linux.fs_user];
+    let groups = [linux.group, linux.effective_group, linux.saved_group, linux.fs_group];
+    writeln!(text, "linux_users: {} {} {} {}", users[0], users[1], users[2], users[3])?;
+    writeln!(text, "linux_groups: {} {} {} {}", groups[0], groups[1], groups[2], groups[3])?;
+    write!(text, "linux_other_groups:")?;
+    for group in linux.groups() {
+        write!(text, " {group}")?;
+    }
+    writeln!(text)?;
+    for (key, set) in [
+        ("linux_inheritable", linux.inheritable),
+        ("linux_permitted", linux.permitted),
+        ("linux_effective", linux.effective),
+        ("linux_bounding", linux.bounding),
+        ("linux_ambient", linux.ambient),
+    ] {
+        writeln!(text, "{key}: {set:016x}")?;
+    }
+    Ok(())
+}
+
 /// `/processes/<number>/status`.
 fn status(process: &ProcessRef, text: &mut Text) -> fmt::Result {
     process.describe(text)?;
@@ -373,6 +400,9 @@ fn status(process: &ProcessRef, text: &mut Text) -> fmt::Result {
     let identity = process.identity();
     writeln!(text, "user: {}", identity.user)?;
     writeln!(text, "user_group: {}", identity.group)?;
+    if let Some(inside) = &process.credentials().inside {
+        linux_credentials(&inside.credentials, text)?;
+    }
     let place = posix::tree_place(number);
     if let Some((parent, group, session, _)) = place {
         writeln!(text, "parent: {parent}")?;

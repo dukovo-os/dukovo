@@ -8,8 +8,10 @@
 //! input, and killed when its `timeout` passes.
 //!
 //! `prestart`, `createRuntime` and `createContainer` run in `create`,
-//! `startContainer` in `start` before the program, `poststart` after it
-//! and `poststop` in `delete`. A failed hook of the first four fails its
+//! with the state `created`, as runtime-spec's lifecycle has it once the
+//! container is made (runc gives them `creating`), `startContainer` in
+//! `start` before the program, `poststart` after it and `poststop` in
+//! `delete`. A failed hook of the first four fails its
 //! command; one of the last two is a warning, as runc has it. Hull runs
 //! every hook in the person's own root and numbers, `createContainer` and
 //! `startContainer` too, which runc runs in the container's.

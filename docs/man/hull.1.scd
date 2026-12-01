@@ -62,9 +62,9 @@ left out gives it your _/devices/shm_.
 	at any signal.
 
 *delete* [*--force*] _id_
-	Ends a created or stopped container and removes its state, after its
-	poststop hooks. A running one is refused without *--force*, which
-	kills it first.
+	Removes a stopped container's state, after its poststop hooks. A
+	created or running one is refused without *--force*, which ends it
+	first.
 
 *exec* [*--process* _file_ | _argument_...] [*--detach*] [*--pid-file* _file_] [*--console-socket* _socket_] [*--tty*] [*--cwd* _dir_] [*--env* _name_=_value_]... [*--user* _uid_[:_gid_]] [*--preserve-fds* _n_] _id_
 	Runs another process in a running container: the keeper starts it

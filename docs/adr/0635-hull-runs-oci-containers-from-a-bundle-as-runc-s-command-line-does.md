@@ -57,7 +57,11 @@ In this order, each a kernel call through the systools module
    ID cut to 23 bytes, with the weight from `cpu.shares`, the memory
    limit, `set_threads` from `pids.limit` and `set_io` from `blockIO`.
 3. `make_number_space`, `make_user_map` of `uidMappings` and
-   `gidMappings`, and `make_host_name`.
+   `gidMappings`, and `make_host_name`. With no user namespace, the map
+   has the process's user and group standing for the person's own, as
+   `unshare --map-root-user` maps root, and each of its other groups
+   standing for the overflow group, 65534: the container acts as the
+   person either way, under the numbers `config.json` gives it.
 4. The person's root without control, and through `map_owners` for the
    files the container sees; `memory_filesystem` for its IPC; an
    endpoint, and `serve_fuse` on a `/devices/fuse` connection.
@@ -119,8 +123,8 @@ init, and tells each `exec` its process's end.
   person's session may not signal a process of another session and
   domain that is not below it, and with `--all` every process of the
   domain the same way; it ends a created container. `delete` refuses a
-  running one without `--force`, asks the keeper to stop and removes the
-  folder.
+  created or running one without `--force`, as runtime-spec asks (runc
+  ends a created one), asks the keeper to stop and removes the folder.
 - `exec` sends the keeper the process, `--process`'s or `config.json`'s
   with the command line's changes as runc makes them, and its
   descriptors: its standard input, output and error, or with `--tty` a

@@ -172,6 +172,62 @@ pub struct Process {
     pub directory: Option<Vec<u8>>,
     /// The path of its program, if the kernel says.
     pub program: Option<Vec<u8>>,
+    /// Its Linux credentials inside its user map, for a process in one.
+    pub linux: Option<Linux>,
+}
+
+/// The Linux credentials of a process in a user map, inside the map, as
+/// the kernel's `linux_` keys give them (radix-proc(5)).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Linux {
+    /// Its users: real, effective, saved and file system.
+    pub users: [u32; 4],
+    /// Its groups, in the same order.
+    pub groups: [u32; 4],
+    /// Its other groups.
+    pub other_groups: Vec<u32>,
+    /// Its capability sets: inheritable, permitted, effective, bounding
+    /// and ambient.
+    pub capabilities: [u64; 5],
+}
+
+impl Linux {
+    /// The keys' names of the capability sets, in the order of
+    /// [`Linux::capabilities`].
+    const SETS: [&'static str; 5] = [
+        "linux_inheritable",
+        "linux_permitted",
+        "linux_effective",
+        "linux_bounding",
+        "linux_ambient",
+    ];
+
+    /// The credentials `status` gives, if it gives them.
+    fn parse(status: &[u8]) -> Option<Linux> {
+        let ids = |key: &str| -> Option<[u32; 4]> {
+            let mut out = [0; 4];
+            let mut words = word(status, key)?.split(' ');
+            for id in &mut out {
+                *id = words.next()?.parse().ok()?;
+            }
+            Some(out)
+        };
+        let mut capabilities = [0; 5];
+        for (set, key) in capabilities.iter_mut().zip(Linux::SETS) {
+            *set = u64::from_str_radix(word(status, key)?, 16).ok()?;
+        }
+        let other_groups = word(status, "linux_other_groups")
+            .unwrap_or_default()
+            .split(' ')
+            .filter_map(|group| group.parse().ok())
+            .collect();
+        Some(Linux {
+            users: ids("linux_users")?,
+            groups: ids("linux_groups")?,
+            other_groups,
+            capabilities,
+        })
+    }
 }
 
 impl Process {
@@ -210,6 +266,7 @@ impl Process {
             involuntary_switches: count("involuntary_switches"),
             directory: value(status, "directory").map(unescape),
             program: value(status, "program").map(unescape),
+            linux: Linux::parse(status),
         }
     }
 }

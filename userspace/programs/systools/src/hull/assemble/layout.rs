@@ -145,6 +145,13 @@ pub trait Look {
 
     /// What `source` is, `None` if there is nothing there.
     fn kind(&self, source: &Source) -> Option<Kind>;
+
+    /// The path of the person's that `path` leads to, its links followed,
+    /// as mount(2) follows a bind source's; `path` itself where nothing
+    /// is there to follow.
+    fn follow(&self, path: &str) -> String {
+        path.to_string()
+    }
 }
 
 /// The whole view: its places in the order to attach them, the lines of
@@ -201,7 +208,12 @@ fn read_only(options: &[String]) -> bool {
 /// view holds.
 pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, String> {
     let mut planner = Planner { places: Vec::new(), notes: Vec::new() };
-    let mut mounts = vec![Mount { at: "/".into(), kind: "rootfs", write: !plan.root_read_only }];
+    let mut mounts = vec![Mount {
+        at: "/".into(),
+        kind: "rootfs",
+        write: !plan.root_read_only,
+        source: "rootfs".into(),
+    }];
     planner.put("/", Source::Rootfs(String::new()), !plan.root_read_only, true);
     for mount in &plan.mounts {
         let at = planner.resolve(&mount.destination, look);
@@ -210,6 +222,9 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             continue;
         }
         let write = !read_only(&mount.options);
+        // A bind's path as the file names it, links unfollowed: the root
+        // that `mountinfo` shows for it.
+        let mut bound = None;
         let (source, kind, write) = match &mount.kind {
             MountKind::Proc => (Source::Linuxd("proc".into()), "proc", write),
             MountKind::Sysfs => (Source::Linuxd("sys".into()), "sysfs", write),
@@ -224,7 +239,8 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
                 } else {
                     clean(&format!("{bundle}/{source}"))
                 };
-                (Source::Person(path), "bind", !read_only)
+                bound = Some(path.clone());
+                (Source::Person(look.follow(&path)), "bind", !read_only)
             }
         };
         let folder = match &source {
@@ -238,7 +254,8 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             },
             _ => true,
         };
-        mounts.push(Mount { at: at.clone(), kind, write });
+        let shown = bound.unwrap_or_else(|| mount.source.clone());
+        mounts.push(Mount { at: at.clone(), kind, write, source: shown });
         planner.put(&at, source, write, folder);
     }
     planner.devices(plan, look)?;
@@ -645,6 +662,13 @@ mod tests {
             let (folder, name) = path.rsplit_once('/')?;
             self.0.get(folder)?.iter().find(|e| e.name == name).map(|e| e.kind.clone())
         }
+
+        fn follow(&self, path: &str) -> String {
+            match self.kind(&Source::Person(path.into())) {
+                Some(Kind::Link(target)) => target,
+                _ => path.into(),
+            }
+        }
     }
 
     /// An alpine-like root filesystem, and the person's root, home and
@@ -851,7 +875,10 @@ mod tests {
         let layout = layout(&plan, "/b", &table()).unwrap();
         assert!(!at(&layout, "/usr").unwrap().write);
         assert!(!at(&layout, "/etc").unwrap().write);
-        assert_eq!(layout.mounts[0], Mount { at: "/".into(), kind: "rootfs", write: false });
+        assert_eq!(
+            layout.mounts[0],
+            Mount { at: "/".into(), kind: "rootfs", write: false, source: "rootfs".into() }
+        );
     }
 
     #[test]
@@ -864,6 +891,20 @@ mod tests {
             (Source::Person("/home/alice/b/data".into()), true)
         );
         assert!(layout.split.contains(&"/srv".to_string()));
+    }
+
+    #[test]
+    fn a_bind_source_follows_its_links_as_mount_does() {
+        // The person's /tmp is a link to /system/tmp, as /etc may be.
+        let mut table = table();
+        table.0.insert("person:/system".into(), vec![entry("tmp", Kind::Folder)]);
+        let binds = r#", "mounts": [{"destination": "/mnt/tmp", "type": "bind", "source": "/tmp", "options": ["bind"]}]"#;
+        let layout = layout(&plan(binds), "/b", &table).unwrap();
+        let place = layout.attaches.iter().find(|a| a.at == "/mnt/tmp").unwrap();
+        assert_eq!(
+            (place.source.clone(), place.folder),
+            (Source::Person("/system/tmp".into()), true)
+        );
     }
 
     #[test]
@@ -882,6 +923,13 @@ mod tests {
             ["rootfs", "proc", "tmpfs", "devpts", "tmpfs", "sysfs", "cgroup2", "bind"]
         );
         assert!(!layout.mounts[5].write);
+        // The device each shows is the file's source, and a bind's the
+        // path it binds, as runtime-tools' runtimetest reads them back.
+        let sources: Vec<&str> = layout.mounts.iter().map(|mount| mount.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            ["rootfs", "proc", "tmpfs", "devpts", "shm", "sysfs", "cgroup", "/home/alice/hosts"]
+        );
     }
 
     #[test]

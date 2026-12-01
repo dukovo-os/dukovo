@@ -314,6 +314,10 @@ impl Context {
         state.pid = u32::try_from(pid).map_err(|_| fail("process 1's number".into()))?;
         state.keeper =
             u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
+        // The hooks of `create` run once the container is made, steps 3
+        // to 5 of runtime-spec's lifecycle, after step 2 has made it
+        // `created`; runc gives them `creating`.
+        state.status = Status::Created;
         let shown = state::state_json(&state.shown(true))?;
         for (kind, list) in [
             ("prestart", &plan.hooks.prestart),
@@ -322,7 +326,6 @@ impl Context {
         ] {
             hooks::run(kind, list, &shown).map_err(fail)?;
         }
-        state.status = Status::Created;
         container.write(lock, &state)?;
         write_pid_file(options.pid_file.as_deref(), pid)?;
         if self.systemd_cgroup {
@@ -403,9 +406,14 @@ impl Context {
             container.remove(lock)?;
             return gone();
         };
-        if state.shown(running(&state)).status == Status::Running && !force {
+        // runtime-spec asks an error of a delete of a container that has
+        // not stopped, a created one too, which runc ends instead.
+        let status = state.shown(running(&state)).status;
+        if matches!(status, Status::Created | Status::Running) && !force {
             let id = container.id();
-            return Err(fail(format!("cannot delete container {id} that is not stopped: running")));
+            return Err(fail(format!(
+                "cannot delete container {id} that is not stopped: {status}"
+            )));
         }
         // The keeper stops the domain, which ends linuxd and what is left,
         // and ends; one that has ended already answers nothing.
@@ -815,6 +823,11 @@ impl Look for Disk {
 
     fn kind(&self, source: &Source) -> Option<Kind> {
         kind_at(&self.path(source)?)
+    }
+
+    fn follow(&self, path: &str) -> String {
+        fs::canonicalize(path)
+            .map_or_else(|_| path.to_string(), |real| real.to_string_lossy().into_owned())
     }
 }
 
