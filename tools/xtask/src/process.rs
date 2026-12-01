@@ -117,6 +117,24 @@ pub fn sha256(ctx: &Ctx, path: &Path) -> Result<String> {
     Ok(text.split_whitespace().next().unwrap_or_default().to_string())
 }
 
+/// The arguments every download with curl starts with: HTTPS alone, an
+/// HTTP error taken as a failure, and five more tries, ten seconds apart,
+/// after any failure. `--retry` alone tries again only after the few
+/// answers curl takes for a passing fault (408, 429, 500, 502, 503 and
+/// 504), not after others a host gives while it recovers, such as the 618
+/// that GitHub's release downloads answered for hours.
+pub const CURL_DOWNLOAD: [&str; 9] = [
+    "--proto",
+    "=https",
+    "--tlsv1.2",
+    "-fsSL",
+    "--retry",
+    "5",
+    "--retry-all-errors",
+    "--retry-delay",
+    "10",
+];
+
 /// Creates `path` and its parents.
 pub fn create_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)

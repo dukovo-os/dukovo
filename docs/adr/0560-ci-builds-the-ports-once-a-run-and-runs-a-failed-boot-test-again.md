@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0560. CI builds the ports once a run, and runs a failed boot test again
 
-- Status: Accepted
+- Status: Accepted; the ports cache is named by the ports' stamps, and a phase branch's pushes keep one, since [0920](0920-ci-names-its-ports-cache-by-the-ports-stamps-and-a-phase-branch-s-pushes-keep-it.md)
 - Date: 2026-11-14
 
 ## Context

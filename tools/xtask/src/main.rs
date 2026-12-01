@@ -190,6 +190,7 @@ out/sysroot/boot/usertests, and writes the boot archive.
             "Usage: ./ob ports [--rebuild <name>]...
        ./ob ports outdated [--tsv]
        ./ob ports audit
+       ./ob ports stamps
 
 Builds the ports in ports/, each after those it needs: the C library
 (mlibc), the C++ headers it is built with, and programs from elsewhere.
@@ -212,6 +213,9 @@ repository, and a port pinned by a release archive in the repository its
 release, limits it to that series (--tsv: name, pin and newer release, for
 CI). `audit`
 checks the Cargo.lock of each bundle's port in Rust with cargo-audit.
+`stamps` prints each port's name and the stamp a build of it would have,
+one port a line, without fetching or building anything: CI names its
+cache of the built ports by them.
 
   --rebuild <name>   Build this port even if nothing changed; repeat for more"
         }
@@ -1307,6 +1311,11 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 Some("audit") => {
                     args.finish()?;
                     return upstream::audit(&ctx);
+                }
+                Some("stamps") => {
+                    args.finish()?;
+                    userspace::install_headers(&ctx)?;
+                    return ports::print_stamps(&ctx);
                 }
                 Some(other) => bail!("`./ob ports` has no `{other}`; see `./ob help ports`"),
                 None => {}
