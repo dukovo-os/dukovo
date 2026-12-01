@@ -155,8 +155,11 @@ struct World {
     /// How long a new address is pinged for.
     check_wait: Duration,
     /// The new password of the account it names.
-    password: Box<dyn FnMut(&str) -> Result<Vec<u8>, ipmi::Error>>,
+    password: Box<AskPassword>,
 }
+
+/// What gives the new password of the account it is told the name of.
+type AskPassword = dyn FnMut(&str) -> Result<Vec<u8>, ipmi::Error>;
 
 impl World {
     /// This machine. The lines said while waiting go to standard output,

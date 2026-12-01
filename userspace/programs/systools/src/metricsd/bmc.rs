@@ -371,11 +371,11 @@ impl Watch {
             };
             views.push(SensorView::new(link, sensor, reading.as_ref())?);
             let mut at = None;
-            if matches!(sensor.kind(), Some(Kind::Temperature | Kind::Fan | Kind::Power)) {
-                if let Some(one) = ipmi::measured_by(sensor, reading.as_ref()) {
-                    at = Some(measured.len());
-                    measured.push(one);
-                }
+            if matches!(sensor.kind(), Some(Kind::Temperature | Kind::Fan | Kind::Power))
+                && let Some(one) = ipmi::measured_by(sensor, reading.as_ref())
+            {
+                at = Some(measured.len());
+                measured.push(one);
             }
             measures.push(at);
         }
