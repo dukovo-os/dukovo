@@ -210,7 +210,7 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     }
     let log = open_log(options)?;
     let attached = !options.log.passthrough && (!options.exec || options.exec_attach);
-    let server = if attached {
+    let mut server = if attached {
         AttachServer::create(options)
             .map_err(|failure| text_failure("Failed to set up the attach socket", failure))?
     } else {
@@ -233,6 +233,15 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     if plan.runtime_waits {
         wait_for_start(&mut pipes.start)?;
         pipes.start = None;
+    }
+    // A client that attached before the runtime runs gets its output from
+    // the first byte, as Podman attaches and only then lets an exec run:
+    // the loop below might see a quick process end before it took the
+    // client, which would then be refused as the socket closed.
+    if let Some(server) = &mut server
+        && let Err(failure) = server.accept_waiting()
+    {
+        warn(&format!("Failed to accept client connection: {failure}"));
     }
     let stdio = RuntimeStdio::new(options)?;
     let argv = super::runtime::command(options, console.as_ref().map(ConsoleSocket::path));
