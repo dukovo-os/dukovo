@@ -1121,6 +1121,11 @@ static void mapped(void) {
 	// New memory reads as zeros, and writes them.
 	char *zeros = mmap(NULL, SIZE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	CHECK(zeros != MAP_FAILED);
+	// A program not given memory.jit has no memory that is writable and
+	// executable at once, mapped so or turned so (ADR 0624).
+	int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+	CHECK(mmap(NULL, SIZE, rwx, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED);
+	CHECK(mprotect(zeros, SIZE, rwx) != 0);
 	CHECK(pwrite(fd, zeros, SIZE, 0) == SIZE);
 	CHECK(pread(fd, fresh, SIZE, 0) == SIZE && !memcmp(fresh, zeros, SIZE));
 	CHECK(!munmap(map, SIZE) && !munmap(again, SIZE));
@@ -1698,6 +1703,14 @@ static void refusals(void) {
 	struct stat st;
 	CHECK(posix_fallocate(fd, 0, 100) == 0 && fstat(fd, &st) == 0 && st.st_size == 100);
 	CHECK(posix_fallocate(fd, 10, 20) == 0 && fstat(fd, &st) == 0 && st.st_size == 100);
+	// truncate cuts a regular file by its name, and nothing else: a
+	// directory is EISDIR and a named pipe EINVAL, as on Linux.
+	CHECK(truncate("/tmp/files-r/f", 1) == 0 && fstat(fd, &st) == 0 && st.st_size == 1);
+	CHECK_ERROR(truncate("/tmp/files-r", 0), EISDIR);
+	CHECK_ERROR(truncate("/tmp/files-r/none", 0), ENOENT);
+	CHECK(mkfifo("/tmp/files-r/fifo", 0644) == 0);
+	CHECK_ERROR(truncate("/tmp/files-r/fifo", 0), EINVAL);
+	CHECK(unlink("/tmp/files-r/fifo") == 0);
 	// More vectors than IOV_MAX, or fewer than none; a sum past
 	// SSIZE_MAX fails rather than overrunning anything.
 	static struct iovec many[IOV_MAX + 1];

@@ -535,6 +535,10 @@ impl UserMode for Arch {
         Ok(())
     }
 
+    fn move_pages(_: &Space, _: u64, _: u64, _: u64) -> Result<(), MapPageError> {
+        Err(MapPageError::NoMemory)
+    }
+
     fn free_page_tables(_: &Space) {}
 
     fn attach_space(_: &Context, _: &Space) -> bool {
@@ -556,6 +560,8 @@ impl UserMode for Arch {
     }
 
     fn set_results((): &mut (), _: &SyscallRegs) {}
+
+    fn set_stack_pointer((): &mut (), _: u64) {}
 
     fn thread_pointer((): &()) -> u64 {
         0
@@ -579,6 +585,14 @@ impl UserMode for Arch {
         false
     }
 
+    fn signal_frame_size() -> u64 {
+        0
+    }
+
+    fn hardware_capabilities() -> u64 {
+        0
+    }
+
     fn pop_signal_frame(_: u64, _: &mut SyscallRegs) -> Option<u64> {
         None
     }
@@ -591,6 +605,10 @@ impl UserMode for Arch {
 
     fn copy_to_user(_: u64, _: &[u8]) -> bool {
         false
+    }
+
+    fn user_compare_exchange(_: u64, _: u32, _: u32) -> Option<u32> {
+        None
     }
 
     fn new_shared(_: usize) -> Option<Shared> {

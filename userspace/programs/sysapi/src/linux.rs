@@ -9,6 +9,7 @@
 //! machine when they are done. The calls the benchmarks time are inlined
 //! into them, so that each costs what the system call costs, as in C.
 
+use std::ffi::CStr;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -168,6 +169,58 @@ pub fn parent_through_system_call() -> i32 {
     i32::try_from(parent).unwrap_or(0)
 }
 
+/// The calling process's persona, asked of personality(2) with
+/// 0xffffffff, which reads it and changes nothing: a call that Dukovo's
+/// Linux table forwards to linuxd, for the benchmark of what forwarding
+/// costs.
+#[must_use]
+#[inline]
+pub fn persona() -> i32 {
+    // SAFETY: personality takes a number, and 0xffffffff only reads.
+    let persona = unsafe { libc::syscall(libc::SYS_personality, 0xffff_ffff_u64) };
+    i32::try_from(persona).unwrap_or(-1)
+}
+
+/// Sets no_new_privs and installs `program`, a classic BPF program of
+/// 8-byte instructions laid out as Linux's `struct sock_filter`, little
+/// endian, as a seccomp filter of the calling thread
+/// (seccomp(2), `SECCOMP_SET_MODE_FILTER`). The filter holds for the
+/// thread's life and passes to the processes it makes.
+///
+/// # Errors
+///
+/// InvalidInput for a program that is empty, not whole instructions or
+/// longer than a filter may be; EINVAL when Linux refuses the program;
+/// EFAULT, ENOMEM or EACCES as seccomp(2) says.
+pub fn install_seccomp_filter(program: &[u8]) -> io::Result<()> {
+    let (whole, rest) = program.as_chunks::<8>();
+    let instructions: Vec<libc::sock_filter> = whole
+        .iter()
+        .map(|bytes| libc::sock_filter {
+            code: u16::from_le_bytes([bytes[0], bytes[1]]),
+            jt: bytes[2],
+            jf: bytes[3],
+            k: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+        })
+        .collect();
+    let len = u16::try_from(instructions.len())
+        .ok()
+        .filter(|&len| len > 0 && rest.is_empty())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let filter = libc::sock_fprog { len, filter: instructions.as_ptr().cast_mut() };
+    // SAFETY: PR_SET_NO_NEW_PRIVS takes a flag and changes nothing else.
+    checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
+    // SAFETY: `filter` points at `len` instructions, which live through the
+    // call; the kernel copies them and keeps no pointer.
+    let result = unsafe {
+        libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &raw const filter)
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The CPUs the calling thread may run on, lowest first
 /// (sched_getaffinity(2)).
 ///
@@ -318,6 +371,88 @@ pub fn bring_up(card: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes a process that runs `program` with `args` (the first its name)
+/// and the same environment, and waits for it, as fork(2), execv(2) and
+/// waitpid(2) do one after the other: the cost of starting a program, as
+/// the benchmarks time it. The child runs only execv, and `_exit(127)`
+/// when the program cannot start, so it is sound whatever the process's
+/// other threads hold. The child's wait status.
+///
+/// # Errors
+///
+/// EAGAIN when the system has no room for another process.
+pub fn fork_exec_wait(program: &CStr, args: &[&CStr]) -> io::Result<libc::c_int> {
+    let argv: Vec<*const libc::c_char> =
+        args.iter().map(|arg| arg.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
+    // SAFETY: the child calls only execv and _exit, which a child of fork
+    // may call; the array ends with a null pointer, and it and the strings
+    // it points at live until the parent's wait returns.
+    let child = checked(unsafe { libc::fork() })?;
+    if child == 0 {
+        // SAFETY: as above.
+        unsafe {
+            libc::execv(program.as_ptr(), argv.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    let mut status = 0;
+    loop {
+        // SAFETY: waitpid writes the child's status into `status`.
+        match checked(unsafe { libc::waitpid(child, &raw mut status, 0) }) {
+            Ok(_) => return Ok(status),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// A new epoll(7) instance, closed on exec.
+///
+/// # Errors
+///
+/// EMFILE when the process can open no more descriptors.
+pub fn epoll() -> io::Result<OwnedFd> {
+    // SAFETY: epoll_create1 takes a number.
+    let fd = checked(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+    // SAFETY: the descriptor is new, and nothing else holds it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Has `epoll` watch `fd` for `events` (EPOLLIN, EPOLLET), each reported
+/// with `fd`'s number as its data (EPOLL_CTL_ADD).
+///
+/// # Errors
+///
+/// EEXIST when it watches `fd` already, EPERM for a file that cannot be
+/// polled.
+pub fn epoll_watch(epoll: impl AsFd, fd: impl AsFd, events: u32) -> io::Result<()> {
+    let number = fd.as_fd().as_raw_fd();
+    let mut watch = libc::epoll_event { events, u64: u64::from(number.unsigned_abs()) };
+    // SAFETY: epoll_ctl reads the event, which lives through the call.
+    checked(unsafe {
+        libc::epoll_ctl(epoll.as_fd().as_raw_fd(), libc::EPOLL_CTL_ADD, number, &raw mut watch)
+    })?;
+    Ok(())
+}
+
+/// The events `epoll` has ready now, at most `ready.len()` of them, put
+/// in `ready`, without waiting (epoll_wait(2) with a timeout of 0): how
+/// many.
+///
+/// # Errors
+///
+/// EINTR when a signal came first.
+#[inline]
+pub fn epoll_ready_now(epoll: impl AsFd, ready: &mut [libc::epoll_event]) -> io::Result<usize> {
+    let most = libc::c_int::try_from(ready.len()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: epoll_wait writes at most `most` events, which `ready` has
+    // room for.
+    let count = checked(unsafe {
+        libc::epoll_wait(epoll.as_fd().as_raw_fd(), ready.as_mut_ptr(), most, 0)
+    })?;
+    Ok(count.unsigned_abs() as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
@@ -346,6 +481,60 @@ mod tests {
     #[test]
     fn the_parent_is_the_one_std_names() {
         assert_eq!(parent_through_system_call(), std::os::unix::process::parent_id() as i32);
+    }
+
+    #[test]
+    fn the_persona_is_read_without_change() {
+        let persona = persona();
+        assert!(persona >= 0, "{persona}");
+        assert_eq!(super::persona(), persona);
+    }
+
+    #[test]
+    fn a_seccomp_filter_is_installed_or_refused_with_why() {
+        // On a thread of its own, as a filter holds for the thread that
+        // installs it: `RET ALLOW` lets every call through.
+        std::thread::spawn(|| {
+            let allow = [0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x7f];
+            install_seccomp_filter(&allow).unwrap();
+            assert_eq!(parent_through_system_call(), std::os::unix::process::parent_id() as i32);
+            let kind = |program: &[u8]| install_seccomp_filter(program).unwrap_err().kind();
+            assert_eq!(kind(&[]), io::ErrorKind::InvalidInput);
+            assert_eq!(kind(&allow[..7]), io::ErrorKind::InvalidInput);
+            // A jump past the program's end.
+            let past = [0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00];
+            assert_eq!(
+                install_seccomp_filter(&past).unwrap_err().raw_os_error(),
+                Some(libc::EINVAL)
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_started_program_is_waited_for_with_its_status() {
+        let status = fork_exec_wait(c"/bin/sh", &[c"sh", c"-c", c"exit 3"]).unwrap();
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 3);
+        let missing = fork_exec_wait(c"/no/such/program", &[c"program"]).unwrap();
+        assert!(libc::WIFEXITED(missing) && libc::WEXITSTATUS(missing) == 127);
+    }
+
+    #[test]
+    fn an_epoll_reports_the_pipe_that_was_written_to() {
+        let epoll = epoll().unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let (idle, _idle_writer) = std::io::pipe().unwrap();
+        epoll_watch(&epoll, &reader, (libc::EPOLLIN | libc::EPOLLET).cast_unsigned()).unwrap();
+        epoll_watch(&epoll, &idle, libc::EPOLLIN.cast_unsigned()).unwrap();
+        let mut ready = [libc::epoll_event { events: 0, u64: 0 }; 4];
+        assert_eq!(epoll_ready_now(&epoll, &mut ready).unwrap(), 0);
+        writer.write_all(b"x").unwrap();
+        assert_eq!(epoll_ready_now(&epoll, &mut ready).unwrap(), 1);
+        let token = ready[0].u64;
+        assert_eq!(token, u64::from(reader.as_raw_fd().unsigned_abs()));
+        let again = epoll_watch(&epoll, &reader, libc::EPOLLIN.cast_unsigned());
+        assert_eq!(again.unwrap_err().raw_os_error(), Some(libc::EEXIST));
     }
 
     #[test]

@@ -34,6 +34,8 @@ radix-block = { path = "../fs/block" }
 # BitLocker volumes unlocked as block devices of their own (ADR 0240).
 radix-bitlocker = { path = "../fs/bitlocker", features = ["device"] }
 radix-bootfs = { path = "../lib/bootfs" }
+# Classic BPF: Linux programs' seccomp filters (ADR 0623).
+radix-bpf = { path = "../lib/bpf" }
 radix-cap = { path = "../cap" }
 radix-crosec = { path = "../drivers/crosec" }
 radix-elf = { path = "../lib/elf" }
@@ -62,6 +64,7 @@ radix-intel-net = { path = "../drivers/intel" }
 radix-ipc = { path = "../ipc" }
 radix-kdb = { path = "../lib/kdb" }
 radix-klog = { path = "../lib/klog" }
+radix-linux = { path = "../lib/linux" }
 radix-lockdep = { path = "../lib/lockdep" }
 radix-ksyms = { path = "../lib/ksyms" }
 radix-mca = { path = "../lib/mca" }

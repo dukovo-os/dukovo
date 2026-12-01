@@ -281,6 +281,20 @@ const fn btrfs(name: &'static str, what: &'static str) -> Row {
     }
 }
 
+/// A row of the static Linux program `linux-bench --only linux`, which is
+/// run unchanged on Linux and, under the Linux personality (ADR 0610), on
+/// Radix: the one program prints both columns' numbers. Reported only until
+/// Radix measures it and reaches parity: a gated row with no Radix number
+/// fails the gate, and Radix has no run of it yet.
+const fn linux_program(name: &'static str, what: &'static str) -> Row {
+    Row {
+        radix: name,
+        what,
+        linux: Some((name, "the same static program, on Linux")),
+        gate: Gate::Yet,
+    }
+}
+
 /// The report's rows, in order.
 const ROWS: &[Row] = &[
     row("syscall_null", "System call, entry and exit only", "getppid", "getppid(2)"),
@@ -530,6 +544,36 @@ const ROWS: &[Row] = &[
         // Reported only until Radix reaches parity (ADR 0294).
         gate: Gate::Yet,
     },
+    linux_program("lx_syscall_null", "Linux program: system call, entry and exit only (`getppid`)"),
+    linux_program(
+        "lx_clone_thread",
+        "Linux program: thread made and joined (`clone`, `exit`, a futex wake)",
+    ),
+    linux_program(
+        "lx_fork_exec_wait",
+        "Linux program: program run and waited for (`fork`, `execve`, `wait4`)",
+    ),
+    linux_program(
+        "lx_epoll_wait",
+        "Linux program: epoll's wait for one ready pipe among 1000 idle ones (`epoll_wait`)",
+    ),
+    linux_program("lx_futex_wake", "Linux program: futex wake with no waiter (`FUTEX_WAKE`)"),
+    linux_program(
+        "lx_clock_gettime",
+        "Linux program: monotonic clock read through the vDSO (`clock_gettime`)",
+    ),
+    linux_program(
+        "lx_forwarded_null",
+        "Linux program: a call Dukovo's linuxd answers (`personality(0xffffffff)`)",
+    ),
+    linux_program(
+        "lx_seccomp_null",
+        "Linux program: system call under Podman's seccomp profile, which it always allows (`getppid`)",
+    ),
+    linux_program(
+        "lx_seccomp_filtered",
+        "Linux program: a call whose argument Podman's seccomp profile checks (`personality`)",
+    ),
 ];
 
 /// `ob bench`.
@@ -2257,8 +2301,12 @@ mod tests {
             include_str!("../../../userspace/usertests/src/pairs.rs"),
             include_str!("../../../userspace/posix/bench.c"),
         ];
+        // The lx_ rows are measured by linux-bench itself, run on Radix too.
+        let linux_bench = [include_str!("../../linux-bench/src/main.rs")];
         for row in ROWS {
-            assert!(prints(&programs, row.radix), "{}", row.radix);
+            let source: &[&str] =
+                if row.radix.starts_with("lx_") { &linux_bench } else { &programs };
+            assert!(prints(source, row.radix), "{}", row.radix);
         }
     }
 

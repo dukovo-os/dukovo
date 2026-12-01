@@ -64,6 +64,20 @@ System programs are static, one file each with nothing to resolve at
 start. Bundles may ship private libraries and load plugins with *dlopen*
 (see *DYNAMIC LINKING*).
 
+Every program these tools link carries Dukovo's ELF note, in a *PT_NOTE*
+segment: a note named "Dukovo" of type 1, whose description is the
+version of the system interface. *exec* reads it to tell which system a
+program is written for. A program with the note, or whose interpreter is
+_/system/libraries/ld.so_, gets Dukovo's system calls; every other
+x86-64 program runs as a Linux program, with Linux's (*radix-linux*(7),
+ADR 0610). The C
+library's start files, _crt1.o_ and _Scrt1.o_, write the note, so
+*x86_64-radix-cc* and the Rust target need nothing more; programs in Go
+name the dynamic linker; and programs on *libradix*, which has no C
+library, get the note from it, which _userspace/link.ld_ keeps.
+*ob build* stops, naming each program of the system image or of a bundle
+it packs that has neither the note nor the dynamic linker.
+
 # STARTING A PROGRAM
 
 A POSIX program starts from radix-process(2)'s *exec*: in its own
@@ -331,7 +345,28 @@ charged for (ADR 0497).
 *poll* and *ppoll* take *struct pollfd* as it is. Pipes, sockets and
 terminals say when they can be read or written, or have hung up; other
 files are always ready. *select* and *pselect* are the C library's, on *poll*.
-There is no *epoll*, *eventfd*, *signalfd* or *timerfd*.
+*POLLRDHUP* says a stream socket's reading side has been shut, by its
+peer or itself.
+
+*epoll_create1*, *epoll_ctl* and *epoll_wait* (_<sys/epoll.h>_) are
+Linux's, on the kernel's event queue: an epoll descriptor is a queue, and
+each registration its *poll* watch of a descriptor (ADR 0612). *EPOLLET*,
+*EPOLLONESHOT* and *EPOLLEXCLUSIVE* work as on Linux; an epoll descriptor
+cannot watch another (EINVAL), nor a file or directory (EPERM).
+
+The kernel's own files are Linux's too, each a descriptor that *read*,
+*poll* and *epoll* take (ADR 0613): *eventfd* (_<sys/eventfd.h>_), a
+counter that 8-byte writes add to and reads take; *timerfd_create*,
+*timerfd_settime* and *timerfd_gettime* (_<sys/timerfd.h>_), a timer on
+*CLOCK_REALTIME*, *CLOCK_MONOTONIC* or *CLOCK_BOOTTIME* whose reads count
+its expiries, with *TFD_TIMER_CANCEL_ON_SET*; *signalfd* (_<sys/signalfd.h>_),
+whose reads take the calling thread's pending signals of its mask as
+*struct signalfd_siginfo*; and *pidfd_open*, *pidfd_send_signal* and
+*waitid*'s *P_PIDFD* (_<sys/pidfd.h>_), a process's file, readable once it
+has exited. *memfd_create* makes a file in memory that no directory holds,
+which *fcntl*'s *F_ADD_SEALS* seals (ADR 0614). *inotify_init1*,
+*inotify_add_watch* and *inotify_rm_watch* (_<sys/inotify.h>_) watch files
+and directories, as on Linux (ADR 0615).
 
 *kqueue* and *kevent* (_<sys/event.h>_, as the BSDs declare them, with
 *struct kevent* and *EV_SET*) watch many descriptors at once on the
@@ -741,8 +776,10 @@ own copy of the file's pages, filled as they are touched; a shared
 writable mapping of a file fails with ENODEV, and a read-only one cannot
 be made writable (EACCES). *mprotect* and *munmap*
 work as on Linux, *msync* has nothing to write back, and
-*posix_madvise* takes advice. Linux's *madvise* and its *MADV_* names
-are not there, as they are not POSIX's. There is no program break:
+*posix_madvise* takes advice. Linux's *madvise* takes Linux's: with
+*MADV_DONTNEED* or *MADV_FREE* the pages go, and a page of private
+anonymous memory reads as zeros when touched again (*radix-address-space*(2)'s
+*forget*); the rest is advice. There is no program break:
 *malloc* maps memory, and *sbrk* fails. Each thread keeps a few freed
 blocks of each size up to 4 KiB for its next *malloc*, as glibc's
 tcache does, and, as glibc, ends the process with SIGABRT on a double
@@ -1019,8 +1056,9 @@ passed*; the boot test fails on any failure.
   reaches only the queues that watch it.
 - No System V message queues, POSIX message queues or POSIX
   asynchronous I/O
-  (Radix's own is its rings, *radix-ring*(2)), and no *epoll*,
-  *eventfd*, *signalfd*, *timerfd* or *inotify*.
+  (Radix's own is its rings, *radix-ring*(2)).
+- The ports are built without *epoll*, *eventfd*, *signalfd*, *timerfd*
+  and *memfd_create* until each has a boot test of its path over them.
 - CPU time is split between user mode and the kernel by the timer's
   samples, 100 a second, as on Linux, so a program that runs for less
   than a tick may show all its time as one or the other.
@@ -1034,5 +1072,5 @@ passed*; the boot test fails on any failure.
 *radix-process*(2), *radix-signal*(2), *radix-terminal*(2),
 *radix-file*(2), *radix-directory*(2), *radix-address-space*(2),
 *radix-startup*(2), *radix-errors*(2), *radix-processes*(7),
-*radix-files*(7), *radix-scheduling*(7), *radix-vdso*(7), *spark*(8),
-*ob*(1)
+*radix-files*(7), *radix-linux*(7), *radix-scheduling*(7),
+*radix-vdso*(7), *spark*(8), *ob*(1)

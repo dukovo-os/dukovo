@@ -2721,6 +2721,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "linuxd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fuser",
+ "libc",
+ "radix-abi",
+ "radix-linux",
+ "sysapi",
+]
+
+[[package]]
 name = "litrs"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2983,6 +2994,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "nu-ansi-term",
+ "radix-elf",
  "reedline",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
@@ -3593,6 +3605,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "radix-elf"
+version = "1.0.0-alpha.1"
+
+[[package]]
 name = "radix-fat"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -3647,6 +3663,13 @@ name = "radix-klog"
 version = "1.0.0-alpha.1"
 dependencies = [
  "radix-sync",
+]
+
+[[package]]
+name = "radix-linux"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
 ]
 
 [[package]]
@@ -5105,6 +5128,7 @@ dependencies = [
  "radix-abi",
  "radix-bitlocker",
  "radix-btrfs",
+ "radix-elf",
  "radix-hw",
  "radix-intel-net",
  "radix-nic",

@@ -38,7 +38,8 @@ pub struct SyscallRegs {
 }
 
 /// What a program may do with a page mapped into its address space.
-/// Nothing is writable and executable at once.
+/// Nothing is writable and executable at once, but the private anonymous
+/// memory of a process given memory.jit (ADR 0624).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserAccess {
     /// Read only.
@@ -47,6 +48,34 @@ pub enum UserAccess {
     ReadWrite,
     /// Read and execute.
     ReadExecute,
+    /// Read, write and execute: only private anonymous memory of a
+    /// process with memory.jit, which a JIT compiler writes its code into.
+    ReadWriteExecute,
+}
+
+impl UserAccess {
+    /// Whether the program may write the page.
+    #[inline]
+    pub fn writes(self) -> bool {
+        matches!(self, UserAccess::ReadWrite | UserAccess::ReadWriteExecute)
+    }
+
+    /// Whether the program may run the page's code.
+    #[inline]
+    pub fn executes(self) -> bool {
+        matches!(self, UserAccess::ReadExecute | UserAccess::ReadWriteExecute)
+    }
+
+    /// The access without the write: what a page gets while a write must
+    /// fault first, to be copied.
+    #[inline]
+    pub fn without_write(self) -> UserAccess {
+        match self {
+            UserAccess::ReadWrite => UserAccess::Read,
+            UserAccess::ReadWriteExecute => UserAccess::ReadExecute,
+            other => other,
+        }
+    }
 }
 
 /// What [`UserMode::edit_pages`] does with a page that holds a frame.
@@ -356,6 +385,16 @@ pub trait UserMode: crate::Threads {
         ) -> (PageEdit, Option<Option<UserAccess>>),
     ) -> Result<(), u64>;
 
+    /// Moves the entries of the `pages` pages from `from` to the same
+    /// place from `to`, as `mremap` moves a mapping (ADR 0629): each
+    /// page's frame and access, or its frame held without access, or its
+    /// swap slot, never copied; the old place is empty afterwards and no
+    /// CPU reaches it. The ranges must be apart and hold no large page
+    /// ([`UserMode::map_pages`]). Nothing moves if a page table for the new
+    /// place cannot be had (NoMemory), or something is mapped there
+    /// (AlreadyMapped).
+    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64) -> Result<(), MapPageError>;
+
     /// Calls `each` with every page from `start` to `end` that maps a
     /// frame of its own (not part of a large page) or is swapped out, in
     /// order, until it returns `false`: one walk with the page tables
@@ -443,6 +482,10 @@ pub trait UserMode: crate::Threads {
     /// call itself returns them.
     fn set_results(regs: &mut Self::UserRegisters, results: &SyscallRegs);
 
+    /// Makes saved registers' stack pointer `sp`: a Linux program's new
+    /// thread (`clone`) starts on the stack it gave.
+    fn set_stack_pointer(regs: &mut Self::UserRegisters, sp: u64);
+
     /// The thread pointer (x86-64: the FS base) saved registers hold, which
     /// [`UserMode::enter_user_registers`] leaves to the context: a forked
     /// thread's context gets it with [`UserMode::set_thread_pointer`].
@@ -469,6 +512,16 @@ pub trait UserMode: crate::Threads {
     /// Returns `false`, changing nothing, if the frame cannot be written.
     fn push_signal_frame(frame: &SignalFrame<'_>) -> bool;
 
+    /// The most stack [`UserMode::push_signal_frame`] takes, alignment
+    /// included: what a Linux program is told is the least a signal stack
+    /// may have (AT_MINSIGSTKSZ), since it grows with the extended state.
+    fn signal_frame_size() -> u64;
+
+    /// The CPU features a Linux program is told of (AT_HWCAP), in the
+    /// form Linux gives them on this architecture (x86-64: CPUID leaf 1's
+    /// EDX).
+    fn hardware_capabilities() -> u64;
+
     /// Restores what a signal frame saved, given the address of its
     /// context: the registers a system call keeps go into the running
     /// thread's saved registers (which it then returns with in full), the
@@ -491,6 +544,16 @@ pub trait UserMode: crate::Threads {
     /// Copies `src` into the running thread's user memory at `dst`, like
     /// [`UserMode::copy_from_user`]; a page must be writable.
     fn copy_to_user(dst: u64, src: &[u8]) -> bool;
+
+    /// Compares the 32-bit word of the running thread's user memory at
+    /// `address` (4-byte aligned) with `expected` and, if they are equal,
+    /// writes `new` there, as one atomic step that other CPUs see whole:
+    /// what a futex's wake-op and a robust list's owner-died mark need.
+    /// Returns the word as it was, which is `expected` if `new` was
+    /// written; `None` if the word is not wholly below
+    /// [`UserMode::USER_TOP`], not aligned, or on a page that cannot be
+    /// made writable.
+    fn user_compare_exchange(address: u64, expected: u32, new: u32) -> Option<u32>;
 
     /// `pages` pages of zeroed kernel memory that can be mapped into
     /// address spaces. `None` when memory runs out.
