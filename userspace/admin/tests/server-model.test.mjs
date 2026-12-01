@@ -22,7 +22,7 @@ import {
   coolingPill, fanLine, fanRows, inletLimit, readings, trendOf,
 } from '../pages/server/cooling-model.js';
 import {
-  eventRows, fullness, heldWords, partOf, recordedRows, saveFile, severityOf, wordsOf,
+  entryOf, eventRows, fullness, heldWords, partOf, recordedRows, saveFile, severityOf, wordsOf,
 } from '../pages/server/events-model.js';
 import {
   checkTag, firmwareRows, serviceTag, factRows as inventoryFacts,
@@ -243,6 +243,14 @@ test('the accounts: what each may do, the factory password named, and a new acco
   assert.deepEqual(checkNew(users(), 'ops2', 'operate'), { name: 'ops2', may: 'operate' });
   assert.equal(checkNew(users(), 'ops', 'operate').field, 'name');
   assert.equal(checkNew(users(), 'new', 'god').field, 'may');
+  // A name starts with a letter or digit, as the action takes it, so that bmc never reads it as an option.
+  for (const name of ['-x', '.hidden', '_x', 'a@b', 'lab ops', 'x'.repeat(17), '']) {
+    assert.equal(checkNew(users(), name, 'look').field, 'name', name);
+  }
+  assert.deepEqual(checkNew(users(), ' 7lab.ops_2-dc ', 'look'), { name: '7lab.ops_2-dc', may: 'look' });
+  // A BMC that does not say whether an account may sign in.
+  const untold = accountRows({ users: [{ id: 2, name: 'root', privilege: 'administer', enabled: null, factory_password: true }] });
+  assert.deepEqual(untold.map((row) => [row.state, row.on, row.factory]), [['Not told', false, false]]);
   assert.equal(passwordProblem(''), 'Type a password.');
   assert.match(passwordProblem('a'.repeat(21)), /at most 20/);
   assert.equal(passwordProblem('longenough1'), null);
@@ -270,4 +278,21 @@ test('the series each card reads: the watts, the energy by day, the temperatures
   assert.equal(supplySeries({ name: 'PSU 9' }), null);
   assert.equal(fanSeries({ name: 'Fan 1' }), 'bmc.fan{Fan 1}');
   assert.equal(fanSeries({ name: 'Fan 1', series: 'Fan1A' }), 'bmc.fan{Fan1A}');
+});
+
+test('a line of the BMC event log finds its entry by number and time, and a cleared log\'s new numbers do not match', () => {
+  const entries = [
+    { id: 420, time: '2026-11-30T16:14:01Z', event: 'failure detected', said: 'A drive failed (Drive 4).' },
+    { id: 421, time: null, since_start: 100, event: 'upper critical going high' },
+    { id: 422, time: null, since_start: 90061, event: 'presence detected' },
+    { id: 423, time: null, since_start: null, event: 'OEM record, type 0xC1' },
+  ];
+  assert.equal(entryOf(entries, 420, '2026-11-30T16:14:01Z'), entries[0]);
+  assert.equal(entryOf(entries, '420', '2026-11-30T16:14:01Z'), entries[0]);
+  assert.equal(entryOf(entries, 420, '2026-11-29T16:14:01Z'), null, 'the log was cleared and 420 came again');
+  assert.equal(entryOf(entries, 421, 'start +00:01:40'), entries[1]);
+  assert.equal(entryOf(entries, 422, 'start +1-01:01:01'), entries[2]);
+  assert.equal(entryOf(entries, 423, 'no time'), entries[3]);
+  assert.equal(entryOf(null, 420, '2026-11-30T16:14:01Z'), null);
+  assert.equal(entryOf(entries, 999, 'no time'), null);
 });

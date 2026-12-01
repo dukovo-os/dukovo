@@ -13,7 +13,7 @@ import { openFormDialog } from '../../lib/form-dialog.js';
 import { makeSecretField } from '../../lib/secret-field.js';
 import { banner, button, makeCard, textField } from './cards.js';
 import {
-  accountRows, checkNew, factoryWarning, LOCKED_NOTE, MAY_CHOICES, NOTE, passwordProblem, SHOWN_UNLOCKED,
+  accountRows, checkNew, factoryWarning, LOCKED_NOTE, MAY_CHOICES, NAME_RULE, NOTE, passwordProblem, SHOWN_UNLOCKED,
 } from './accounts-model.js';
 
 const ADD = 'hardware.bmc-user-add';
@@ -44,7 +44,7 @@ export function makeAccounts(ctx) {
     fill(card.body,
       warning && banner('warn', warning.lead, warning.rest, h('div', { class: 'btns' }, button(`Change ${warning.first}'s password…`, () => openPassword(warning.first), 'small default'))),
       rows.length === 0
-        ? h('p', { class: 'muted' }, 'The BMC has no accounts on its network port.')
+        ? h('p', { class: 'muted' }, 'The BMC has no accounts on its network channel.')
         : h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
           h('caption', { class: 'sr-only' }, 'Accounts on the BMC'),
           h('thead', {}, h('tr', {}, ['Name', 'May', 'State'].map((name) => h('th', { scope: 'col' }, name)), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Actions')))),
@@ -84,7 +84,7 @@ export function makeAccounts(ctx) {
   }
 
   async function openAdd() {
-    const name = textField('Name', { hint: '1 to 16 letters, digits, dots, dashes or underscores.' });
+    const name = textField('Name', { hint: NAME_RULE });
     const levels = MAY_CHOICES.map((choice, at) => h('label', { class: 'sv-choice' }, h('input', { type: 'radio', name: 'bmc-may', value: choice.value, checked: at === 0 }), choice.label, h('span', { class: 'hint' }, ` ${choice.hint}`)));
     const may = () => levels.map((one) => one.querySelector('input')).find((input) => input.checked)?.value ?? MAY_CHOICES[0].value;
     const field = makeSecretField({ label: 'Password', confirm: true, hint: 'The BMC takes 1 to 20 letters, digits and signs.', signal: view.signal });

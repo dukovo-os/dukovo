@@ -3,7 +3,7 @@
 
 // The Event log card: the BMC's log newest first, filtered by severity, how
 // full it is, a file of the entries, and Clear, which asks first and keeps a
-// copy in the journal. The entries are those of the snapshot's `events`; what
+// copy on the machine (`hardware.bmc-events-clear`). The entries are those of the snapshot's `events`; what
 // each says is events-model.js's. An entry's part is a link, and "The entry
 // as recorded" opens what the BMC wrote.
 
@@ -83,7 +83,7 @@ export function makeEvents(ctx) {
       danger: true,
       command: { action: CLEAR, args: {} },
       submit: async (one, slot) => (await ctx.change(CLEAR, {}, {
-        button: one, where: { slot }, words: { unlock: 'clear the BMC\'s event log', running: 'Clearing the event log', busy: 'Clearing…', done: 'The event log is cleared. A copy is in the journal.' },
+        button: one, where: { slot }, words: { unlock: 'clear the BMC\'s event log', running: 'Clearing the event log', busy: 'Clearing…', done: 'The event log is cleared. A copy is kept on this machine.' },
       })).ok,
     });
   }

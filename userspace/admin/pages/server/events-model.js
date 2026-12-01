@@ -47,10 +47,30 @@ export function partOf(entry) {
   return null;
 }
 
+/** A time since the BMC started as `bmc` and metricsd write it: `HH:MM:SS`, after `D-` past a day. */
 const clock = (seconds) => {
   const pad = (value) => String(value).padStart(2, '0');
-  return `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`;
+  const days = Math.floor(seconds / 86400);
+  const rest = seconds % 86400;
+  const time = `${pad(Math.floor(rest / 3600))}:${pad(Math.floor((rest % 3600) / 60))}:${pad(rest % 60)}`;
+  return days > 0 ? `${days}-${time}` : time;
 };
+
+/** When the BMC logged `entry`, as metricsd's log line says it: RFC 3339 in UTC, `start +HH:MM:SS`, or `no time`. */
+function loggedAt(entry) {
+  if (typeof entry.time === 'string') return entry.time;
+  if (Number.isFinite(entry.since_start)) return `start +${clock(entry.since_start)}`;
+  return 'no time';
+}
+
+/**
+ * The entry of `entries` that a line of the BMC's log names: record `id`,
+ * logged at `logged` as the line says it. The time must match too, since
+ * a cleared log numbers its records again; null when no entry does.
+ */
+export function entryOf(entries, id, logged) {
+  return list(entries).find((entry) => Number(entry.id) === Number(id) && loggedAt(entry) === logged) ?? null;
+}
 
 /** When an entry happened, in the person's time; an entry whose clock was not set says how long after the BMC started it came. */
 export function whenWords(entry, time) {
@@ -111,7 +131,7 @@ export function fullness(log) {
   };
 }
 
-export const FULL_NOTE = 'A full log stops recording, so the console warns at 80%. Clear saves a copy to the journal first.';
+export const FULL_NOTE = 'A full log stops recording, so the console warns at 80%. Clearing it keeps a copy on this machine first.';
 
 /** What the card says when the snapshot holds fewer entries than the log has: the page keeps the newest ones. */
 export function heldWords(log, held) {
@@ -129,5 +149,5 @@ export function saveFile(entries, filter, nowIso) {
 /** The question of the dialog that clears the log. */
 export function clearLead(log) {
   const count = Number.isFinite(log?.entries) ? `${log.entries.toLocaleString('en-US')} entries` : 'its entries';
-  return [`This erases the BMC's event log, ${count}.`, 'A copy is kept in the journal first, so the entries can still be read there.'];
+  return [`This erases the BMC's event log, ${count}.`, 'A copy is kept on this machine first, and the lines metricsd wrote of them stay in Logs.'];
 }

@@ -30,8 +30,12 @@ export function accountRows(answer) {
   return list(answer?.users).map((user) => {
     let state = 'On';
     let tone = 'ok';
-    if (user.enabled !== true) {
+    if (user.enabled === false) {
       state = 'Off';
+      tone = 'off';
+    } else if (user.enabled !== true) {
+      // An IPMI 1.5 BMC does not say whether an account may sign in.
+      state = 'Not told';
       tone = 'off';
     } else if (user.factory_password === true) {
       state = 'Factory password';
@@ -58,6 +62,9 @@ export function factoryWarning(answer) {
   };
 }
 
+/** What a new account's name is made of, in words. */
+export const NAME_RULE = 'A name is 1 to 16 letters, digits, dots, dashes or underscores, starting with a letter or digit.';
+
 export const NOTE = 'A password goes to the BMC and is never kept by the console.';
 export const SHOWN_UNLOCKED = 'Shown while unlocked';
 export const LOCKED_NOTE = 'Unlock the console to read and change the BMC\'s accounts.';
@@ -73,10 +80,10 @@ export function passwordProblem(password) {
   return null;
 }
 
-/** Checks the name and the level typed for a new account: `{name, may}` or `{error, field}`. A name is 1 to 16 letters, digits, dots, dashes or underscores, and not one that is there. */
+/** Checks the name and the level typed for a new account: `{name, may}` or `{error, field}`. A name is 1 to 16 letters, digits, dots, dashes or underscores that starts with a letter or digit, as `hardware.bmc-user-add` takes it, and not one that is there. */
 export function checkNew(answer, name, may) {
   const typed = String(name).trim();
-  if (!/^[A-Za-z0-9._-]{1,16}$/.test(typed)) return { error: 'A name is 1 to 16 letters, digits, dots, dashes or underscores.', field: 'name' };
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$/.test(typed)) return { error: NAME_RULE, field: 'name' };
   if (list(answer?.users).some((user) => user.name === typed)) return { error: `The BMC has an account called ${typed}.`, field: 'name' };
   if (!MAY_CHOICES.some((one) => one.value === may)) return { error: 'Choose what the account may do.', field: 'may' };
   return { name: typed, may };

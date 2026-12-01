@@ -13,12 +13,14 @@ import { h, icon } from '../../dom.js';
 import { copyText, COPIED, PRESS_CTRL_C } from '../../lib/copy.js';
 import { makeLogList } from '../../lib/log-list.js';
 import {
-  aroundOf, argsOf, followPath, lineOf, MOST_LINES, needsRead, olderArgs, onlyFrom, PRIORITIES, queryOf, readPath, recordsOf, saveName, secondOf, sourceOf, urlOf, whoWords, zoneId,
+  aroundOf, argsOf, bmcOf, followPath, lineOf, MOST_LINES, needsRead, olderArgs, onlyFrom, PRIORITIES, queryOf, readPath, recordsOf, saveName, secondOf, sourceOf, urlOf, whoWords, zoneId,
 } from '../../lib/log-model.js';
 import { saveText } from '../../lib/save-file.js';
 import { isZone } from '../../lib/time.js';
 import { RANGES, timeOf, wallOf } from '../../lib/when-model.js';
 import { askToUnlock, isUnlocked, onUnlockChange } from '../../unlock.js';
+import { entryOf, recordedRows } from '../server/events-model.js';
+import { hasBmc } from '../server/model.js';
 import { makeFilters } from './filters.js';
 import { makeFollower, openFollow } from './follow.js';
 
@@ -39,6 +41,19 @@ function longer(when) {
   if (at >= 0) return order[at + 1] ?? null;
   return '7d';
 }
+
+/** The words of a filter's button that shows only the lines of the source `record` is of, as `sourceOf` gives it. */
+function onlyWords(source) {
+  if (source.source === 'bmc') return 'Only the BMC event log';
+  if (source.source === 'hardware') return 'Only hardware errors';
+  return source.kernel ? 'Only the machine itself' : 'Only this service';
+}
+
+/** What the foot of the list says of a source that is not a service. */
+const SOURCE_NOTES = {
+  bmc: 'The BMC event log\'s lines are the entries metricsd finds in the BMC\'s own log. The Server page lists that log as the BMC keeps it.',
+  hardware: 'Hardware errors are the kernel\'s lines about machine checks, memory errors that the firmware reports, and PCIe errors. The Hardware page counts them for each part.',
+};
 
 /** The importance after `priority`, as a less strict one: null when everything is shown already. */
 function lessStrict(priority) {
@@ -64,6 +79,8 @@ export async function show(view) {
   let waiting = [];
   let batch = null;
   let leftOut = 0;
+  // `hardware server`'s answer, for the BMC's entries that a line of its log names; null until it is read, or when it cannot be.
+  let server = null;
 
   // ---- who reads what (5.3) ----
 
@@ -99,6 +116,7 @@ export async function show(view) {
       ...(serverZone ? [{ label: 'The server\'s zone', name: serverZone }] : []),
       { label: 'UTC', name: 'UTC' },
     ],
+    extra: (record) => recorded(record),
     actions: (record, { close }) => rowButtons(record, close),
   });
 
@@ -131,7 +149,8 @@ export async function show(view) {
 
   function drawFoot() {
     const zone = shownZone();
-    footNote.textContent = `Times are in ${query.zone === 'utc' ? 'UTC' : zone}. Folded lines show how often they repeated. New lines scroll into view while you are at the bottom of the list; scroll up to stop.`;
+    const note = SOURCE_NOTES[query.source];
+    footNote.textContent = `${note ? `${note} ` : ''}Times are in ${query.zone === 'utc' ? 'UTC' : zone}. Folded lines show how often they repeated. New lines scroll into view while you are at the bottom of the list; scroll up to stop.`;
     saveButton.disabled = list.records().length === 0;
   }
 
@@ -257,7 +276,7 @@ export async function show(view) {
 
   // ---- the query ----
 
-  const followChanged = (before, after) => ['service', 'kernel', 'priority', 'q'].some((name) => before[name] !== after[name]);
+  const followChanged = (before, after) => ['service', 'kernel', 'source', 'priority', 'q'].some((name) => before[name] !== after[name]);
 
   function setQuery(next, reveal = null) {
     const before = query;
@@ -275,14 +294,28 @@ export async function show(view) {
 
   // ---- the buttons under an opened row (5.4) ----
 
+  /** What the BMC recorded of the entry a line of its log names, when the server's answer still holds it. */
+  function recorded(record) {
+    const bmc = bmcOf(record);
+    const entry = bmc && entryOf(server?.events, bmc.record, bmc.logged);
+    if (!entry) return [];
+    const rows = [['The BMC\'s severity', entry.severity ?? 'none'], ...recordedRows(entry)];
+    return [h('details', { class: 'ldet-recorded' },
+      h('summary', {}, 'The entry as recorded'),
+      h('dl', {}, ...rows.flatMap(([name, words]) => [h('dt', {}, name), h('dd', {}, words)])))];
+  }
+
   function rowButtons(record, close) {
     const text = lineOf(record, shownZone());
     const buttons = [
       h('button', { class: 'btn small', type: 'button', onclick: () => { close(); setQuery(aroundOf(query, record), record); } }, 'Show 5 minutes around this'),
     ];
-    if (record.from === 'service') buttons.push(h('a', { class: 'btn small', href: `/services/${encodeURIComponent(record.name)}` }, `Open ${record.name}`));
-    if (sourceOf(record)) {
-      buttons.push(h('button', { class: 'btn small', type: 'button', onclick: () => { close(); setQuery(onlyFrom(query, record)); } }, record.from === 'kernel' ? 'Only the machine itself' : 'Only this service'));
+    if (record.source === 'bmc') buttons.push(h('a', { class: 'btn small', href: '/server#events' }, 'Open on the Server page'));
+    else if (record.source === 'hardware') buttons.push(h('a', { class: 'btn small', href: '/hardware#errors' }, 'Open on the Hardware page'));
+    else if (record.from === 'service') buttons.push(h('a', { class: 'btn small', href: `/services/${encodeURIComponent(record.name)}` }, `Open ${record.name}`));
+    const source = sourceOf(record);
+    if (source) {
+      buttons.push(h('button', { class: 'btn small', type: 'button', onclick: () => { close(); setQuery(onlyFrom(query, record)); } }, onlyWords(source)));
     }
     const shown = h('span', { class: 'sr-only', 'aria-hidden': 'true' }, text);
     buttons.push(h('button', {
@@ -410,6 +443,11 @@ export async function show(view) {
   }, () => {});
   view.api.get('/api/1/services').then((answer) => {
     filters.setServices((Array.isArray(answer?.services) ? answer.services : []).map((one) => one.name).filter((name) => typeof name === 'string').sort());
+  }, () => {});
+  // Whether the machine has a BMC, for From; and its entries, for a line of its log.
+  view.api.get('/api/1/hardware/server').then((answer) => {
+    server = answer;
+    filters.setBmc(hasBmc(answer));
   }, () => {});
   if (query.zone === 'server') await about;
   about.then(() => {
