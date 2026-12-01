@@ -669,9 +669,9 @@ jobs:
 
       # The cache the ports job named holds every port up to date (ADR
       # 0920), and the tests pack the catalog's bundles only for a shard
-      # that installs them. Should another cache restore instead, the
-      # ports build here, in up to an hour that must not count against
-      # the shard's timeout.
+      # that installs them. Should another cache restore instead, or
+      # none, the ports build here, in as long as the Ports job's build
+      # takes, which must not count against the shard's timeout.
       - name: ./ob ports
         if: steps.ports.outputs.cache-hit != 'true'
         timeout-minutes: 75

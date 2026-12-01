@@ -63,6 +63,11 @@ median of an hour to its gate, and 26 of 55 runs built every port, 36 to
   build and the build container's (ADR 0330), so a pull request into
   that branch finds the branch's ports. One run at a time builds for a
   branch, and none is cut off.
+- **A job that restores no ports cache builds every port in time.** Its
+  `./ob ports` step allows 75 minutes, as the Ports job's does: a build
+  of every port took about 70 minutes on 2026-12-01, and a job whose
+  restore fails, or whose run could not save the Ports job's cache, is
+  then slow rather than failed.
 - **The repository's Actions cache holds 100 GB**, set in its Actions
   settings, against GitHub's default of 10 GB. Each GB above 10 costs
   $0.07 a month; caches unused for 7 days are dropped.
@@ -86,6 +91,8 @@ median of an hour to its gate, and 26 of 55 runs built every port, 36 to
   ports, an hour or more of runner time when the ports changed and a few
   minutes when they did not.
 - The cache costs up to $6.30 a month, and fewer runs pay for a build of
-  every port.
+  every port. The organization's budget for Actions cache storage must
+  allow it: once the cache passes 10 GB, a budget it reaches makes the
+  cache read-only, no job saves, and every job builds every port.
 - A download from a host that stays down now fails after about a minute
   of tries rather than at once.
