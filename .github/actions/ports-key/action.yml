@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The name of the cache of the ports built on the runner (ADR 0920):
+# ports-host-<Clang>-<the C library's stamp>-<a hash of every port's
+# stamp>, from `./ob ports stamps`, which works the stamps out without
+# fetching or building anything. A cache of that name holds every port up
+# to date. The middle part makes a cache of the same C library, on which
+# most ports are built as they are, the first to fall back on. ports.yml,
+# which builds and saves the cache, and reproducible.yml, which only reads
+# it, share this, so that each names it as the other does.
+
+name: Name the ports' cache
+description: The key of the cache of the ports at their stamps, and the prefixes to fall back on
+outputs:
+  key:
+    description: The cache's key
+    value: ${{ steps.name.outputs.key }}
+  libc:
+    description: The start of the keys of every cache of the same Clang and C library
+    value: ${{ steps.name.outputs.libc }}
+  prefix:
+    description: The start of the keys of every cache of the same Clang
+    value: ${{ steps.name.outputs.prefix }}
+  std:
+    description: The rust-std port's stamp, which keys the Rust caches of the jobs that build on it
+    value: ${{ steps.name.outputs.std }}
+runs:
+  using: composite
+  steps:
+    - name: ./ob ports stamps
+      shell: bash
+      run: ./ob ports stamps | tee "$RUNNER_TEMP/stamps.txt"
+
+    # The rust-std port's stamp keys the Rust caches of the jobs that
+    # build programs on Rust's standard library: under a key that ignored
+    # it, a restored build against an older std was thrown away and built
+    # afresh in each job, about six minutes (ADR 0560).
+    - name: Name the ports' cache
+      id: name
+      shell: bash
+      run: |
+        stamp() { awk -v port="$1" '$1 == port { print $2 }' "$RUNNER_TEMP/stamps.txt"; }
+        prefix="ports-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
+        libc="$prefix$(stamp mlibc)-"
+        {
+          echo "prefix=$prefix"
+          echo "libc=$libc"
+          echo "key=$libc$(sha256sum "$RUNNER_TEMP/stamps.txt" | cut -c1-16)"
+          echo "std=$(stamp rust-std)"
+        } | tee -a "$GITHUB_OUTPUT"

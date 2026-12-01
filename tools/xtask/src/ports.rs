@@ -2068,13 +2068,18 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         let stamp_file = ctx.out.join("ports").join(format!("{}.stamp", recipe.name));
         let built = std::fs::read_to_string(&stamp_file).ok() == Some(format!("{stamp:016x}\n"));
         // A bundle's port is packed from the folder it installed into, and
-        // its licenses from the sources of the crates it linked, in
-        // Cargo's registry, and of the Go modules, in Go's module cache. A
-        // cache can bring the stamp back without either: CI's prunes the
-        // registry to the workspace's crates.
+        // its licenses from the sources of the crates it linked and of the
+        // Go modules, in Go's module cache. A cache can bring the stamp
+        // back without them: CI's prunes Cargo's registry to the
+        // workspace's crates. The crates are fetched again by themselves,
+        // in seconds where building the port again takes minutes.
+        let installed = crate::bundles::staging(ctx, &recipe.name).is_dir();
+        if built && pack && recipe.bundle.is_some() && installed {
+            crate::licenses::fetch_crates(ctx, &recipe.name)?;
+        }
         let staged = !pack
             || recipe.bundle.is_none()
-            || (crate::bundles::staging(ctx, &recipe.name).is_dir()
+            || (installed
                 && crate::licenses::crates_fetched(ctx, &recipe.name)
                 && crate::licenses::go_modules_fetched(ctx, &recipe.name));
         if built && staged && !again.contains(&recipe.name) {
@@ -2801,14 +2806,20 @@ fn make_programs_executable(tree: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where [`fetch_crate`] unpacks the crate `name` at `version`; a folder
+/// there holds the whole crate.
+pub fn fetched_crate(ctx: &Ctx, name: &str, version: &str) -> PathBuf {
+    ctx.target.join("ports/sources/crates").join(format!("{name}-{version}"))
+}
+
 /// Fetches a crate from crates.io into `target/ports/sources/crates`,
 /// once, checks its SHA-256, and unpacks it there. Returns where it is
 /// unpacked: with a `.cargo-checksum.json` that gives its checksum, as
 /// Cargo wants of a vendored crate.
 pub fn fetch_crate(ctx: &Ctx, krate: &Crate) -> Result<PathBuf> {
-    let crates = ctx.target.join("ports/sources/crates");
+    let dir = fetched_crate(ctx, &krate.name, &krate.version);
+    let crates = dir.parent().expect("a crate's folder is in the crates' folder").to_path_buf();
     let name = format!("{}-{}", krate.name, krate.version);
-    let dir = crates.join(&name);
     let checksum = format!("{{\"files\":{{}},\"package\":\"{}\"}}", krate.sha256);
     let marker = dir.join(".cargo-checksum.json");
     // As with a release archive, the files unpacked are noted beside it.

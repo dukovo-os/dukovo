@@ -56,8 +56,64 @@ jobs:
     if: needs.scope.outputs.code == 'true'
     uses: ./.github/workflows/ports.yml
 
+  # Formatting and Clippy, about ten minutes, in a job of their own, so
+  # that the image, which the Windows file sharing and VirtualBox jobs
+  # boot, is ready that much sooner.
+  lint:
+    name: Lint
+    needs: [scope, ports]
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            qemu-system-x86 ovmf gcc flex gawk musl-tools
+            xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
+            udftools udfclient genisoimage qemu-system-misc qemu-utils
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+
+      # ./ob setup runs ./ob doctor, which asks for mdBook too.
+      - name: Install mdBook
+        run: |
+          # GitHub's release downloads sometimes answer 504 for a while;
+          # build the same pinned version from crates.io when they do.
+          if ! curl --proto '=https' --tlsv1.2 -sSfL --retry 3 --retry-all-errors --retry-delay 10 \
+            "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin mdbook; then
+            cargo install mdbook --version "${MDBOOK_VERSION}" --locked --root "$RUNNER_TEMP/mdbook"
+            sudo install "$RUNNER_TEMP/mdbook/bin/mdbook" /usr/local/bin/mdbook
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: std-${{ needs.ports.outputs.std }}
+
+      # Clippy checks the programs on Rust's standard library against the
+      # rust-std port.
+      - name: Restore the built ports
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/ports/sources
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      - name: ./ob setup
+        run: ./ob setup
+
+      - name: ./ob lint
+        run: ./ob lint
+
   build:
-    name: Lint, build, docs and image
+    name: Build, docs and image
     needs: [scope, ports]
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
@@ -129,9 +185,6 @@ jobs:
 
       - name: ./ob setup
         run: ./ob setup
-
-      - name: ./ob lint
-        run: ./ob lint
 
       - name: ./ob test riscv
         run: ./ob test riscv
@@ -600,6 +653,7 @@ jobs:
 
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
+        id: ports
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -613,12 +667,14 @@ jobs:
       - name: ./ob setup
         run: ./ob setup
 
-      # The ports, on their own: the ports job left them built, so this
-      # packs the catalog's bundles, which the cache does not hold. Should
-      # the cache not restore, the ports build here, in about 30 minutes
-      # that must not count against the shard's timeout.
+      # The cache the ports job named holds every port up to date (ADR
+      # 0920), and the tests pack the catalog's bundles only for a shard
+      # that installs them. Should another cache restore instead, the
+      # ports build here, in up to an hour that must not count against
+      # the shard's timeout.
       - name: ./ob ports
-        timeout-minutes: 45
+        if: steps.ports.outputs.cache-hit != 'true'
+        timeout-minutes: 75
         run: ./ob ports
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
@@ -1206,7 +1262,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [build, docs, unit, chkdsk, smb-windows, virtualbox, boot, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, virtualbox, boot, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped

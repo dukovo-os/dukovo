@@ -4,6 +4,7 @@
 //! Running external programs and reporting progress.
 
 use std::ffi::OsStr;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 
@@ -117,6 +118,35 @@ pub fn sha256(ctx: &Ctx, path: &Path) -> Result<String> {
     Ok(text.split_whitespace().next().unwrap_or_default().to_string())
 }
 
+/// `work` done on each of `items`, as many at once as there are CPUs, and
+/// its results in the order of `items`. For work whose items share
+/// nothing they write.
+pub fn at_once<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(1, NonZero::get).min(items.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(at) else { break };
+                    let result = work(item);
+                    done.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[at] =
+                        Some(result);
+                }
+            });
+        }
+    });
+    done.into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .into_iter()
+        .map(|result| result.expect("every item was worked on"))
+        .collect()
+}
+
 /// The arguments every download with curl starts with: HTTPS alone, an
 /// HTTP error taken as a failure, and five more tries, ten seconds apart,
 /// after any failure. `--retry` alone tries again only after the few
@@ -160,5 +190,19 @@ mod tests {
         let mut cmd = Command::new("qemu-system-x86_64");
         cmd.args(["-m", "1G", "-name", "Dukovo test", "it's"]);
         assert_eq!(render(&cmd), r"qemu-system-x86_64 -m 1G -name 'Dukovo test' 'it'\''s'");
+    }
+
+    #[test]
+    fn work_done_at_once_comes_back_in_order() {
+        let items: Vec<u32> = (0..100).collect();
+        let threads = std::sync::Mutex::new(std::collections::HashSet::new());
+        let done = at_once(&items, |n| {
+            threads.lock().unwrap().insert(std::thread::current().id());
+            n * 2
+        });
+        assert_eq!(done, items.iter().map(|n| n * 2).collect::<Vec<_>>());
+        let cpus = std::thread::available_parallelism().map_or(1, NonZero::get);
+        assert!(threads.lock().unwrap().len() <= cpus);
+        assert!(at_once(&[] as &[u32], |n| *n).is_empty());
     }
 }

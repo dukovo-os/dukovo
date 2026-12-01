@@ -98,28 +98,11 @@ jobs:
             rm -rf target/ports
           fi
 
-      - name: ./ob ports stamps
-        run: ./ob ports stamps | tee "$RUNNER_TEMP/stamps.txt"
-
-      # ports-host-<Clang>-<the C library's stamp>-<all the stamps>: the
-      # middle part makes a cache of the same C library, on which most
-      # ports are built as they are, the first to fall back on. The
-      # rust-std port's stamp keys the Rust caches of the jobs that build
-      # programs on Rust's standard library: under a key that ignored it,
-      # a restored build against an older std was thrown away and built
-      # afresh in each job, about six minutes (ADR 0560).
+      # Leaves the stamps in $RUNNER_TEMP/stamps.txt, which the check
+      # after the build reads.
       - name: Name the ports' cache
         id: name
-        run: |
-          stamp() { awk -v port="$1" '$1 == port { print $2 }' "$RUNNER_TEMP/stamps.txt"; }
-          prefix="ports-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
-          libc="$prefix$(stamp mlibc)-"
-          {
-            echo "prefix=$prefix"
-            echo "libc=$libc"
-            echo "key=$libc$(sha256sum "$RUNNER_TEMP/stamps.txt" | cut -c1-16)"
-            echo "std=$(stamp rust-std)"
-          } | tee -a "$GITHUB_OUTPUT"
+        uses: ./.github/actions/ports-key
 
       - name: Look for a cache of these stamps
         id: cached
