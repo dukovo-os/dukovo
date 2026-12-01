@@ -15,9 +15,10 @@ use crate::admind::actions::{DOCUMENT_MAX, DOCUMENT_PATTERN};
 const LARGE_INPUT: &[&str] = &["certificate.add", "reports.redact", "lab.certificate"];
 
 /// What each secret is replaced with in the rules' run of an example: text
-/// that no command, address or task would make by itself.
+/// that no command, address or task would make by itself, with a space,
+/// and short enough for the BMC's passwords of 20.
 fn marker(name: &str) -> String {
-    format!("mk-{name}-5f1e a secret")
+    format!("mk-{name} 5f1e")
 }
 
 /// The rules every action keeps of secrets and documents: its route is a

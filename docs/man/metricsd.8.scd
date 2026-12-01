@@ -16,7 +16,10 @@ metricsd - keep the machine's history, warn early, and answer Prometheus
 metricsd reads the machine once a step (ADR 0484): the processors,
 load, memory and swap, each disk's reads and writes, each filesystem's
 use, each network card, the temperatures, including those of the disks,
-what each service uses, and each Btrfs volume's missing disks. It keeps each reading in a history of
+what each service uses, each Btrfs volume's missing disks, the hardware
+errors the kernel has heard of, each RAID controller's volumes, disks and
+battery, and on a server its BMC's temperatures, fans and power (see *THE
+BMC*). It keeps each reading in a history of
 two weeks at the step and a year at one record an hour, and writes the
 newest reading as text, so that *metrics*(1) and the web console show
 the machine's past and now with nothing to install. Spark runs *metricsd
@@ -24,8 +27,10 @@ run* as the *metricsd* service, after the network (*spark*(8)).
 
 metricsd also warns before trouble turns into lost data: a filesystem
 nearly full or filling fast, a Btrfs volume with a disk missing, memory
-nearly used up, a sensor close to its limit, a certificate about to end.
-It gives its warnings to *alertd*(8), which tells the owner of each once
+nearly used up, a sensor close to its limit, a certificate about to end,
+a hardware error that was not corrected, a memory device that corrects
+many errors, a RAID volume that lost a disk, and a RAID controller's
+disk, battery or fault. It gives its warnings to *alertd*(8), which tells the owner of each once
 (*alerts*(8)).
 
 When *metrics.toml*(5) names an address, metricsd answers a Prometheus
@@ -79,6 +84,18 @@ at a step, or no value yet, is missing for it.
 |  temp
 :  chip/label, or chip/tempN without a label; zone/type for a thermal zone; disk/name for a disk
 :  degrees Celsius
+|  bmc.temp
+:  the BMC's sensor, by the name the BMC gives it
+:  degrees Celsius
+|  bmc.fan
+:  the BMC's sensor
+:  revolutions a minute
+|  bmc.power
+:  the BMC's sensor
+:  watts, or the unit the sensor has
+|  bmc.watts
+:  none
+:  watts the whole machine draws, from the BMC's DCMI power reading
 |  service.cpu
 :  the service
 :  percent of one processor
@@ -88,6 +105,12 @@ at a step, or no value yet, is missing for it.
 |  btrfs.missing, btrfs.behind
 :  the volume's label, else its UUID
 :  disks
+|  ras.corrected, ras.uncorrected
+:  none
+:  hardware errors the kernel counted in the step, corrected and not
+|  ras.dimm
+:  the memory device's place on the board, else its handle
+:  corrected errors of the device in the step
 
 Rates are over the real time between two readings, on the monotonic
 clock. The first reading after metricsd starts has no rates, and a
@@ -113,7 +136,75 @@ the series has a point for each step that reading is not older than 15
 minutes, and has none for a disk that sleeps, which is not read so as
 not to wake it. *service.cpu* and *service.memory* are those of
 the processes of a service's resource domain (*spark*(8)); the processes
-of sessions and apps count in *cpu* and *memory.used* only.
+of sessions and apps count in *cpu* and *memory.used* only. The
+*ras* series are the differences of the counts in _/kernel/ras/counts_
+(*hardware errors* shows them): the first step after metricsd starts and
+the first after the machine starts again have no value, and a machine
+whose kernel keeps no such record has no *ras* series. A memory device
+is the place its locator names in the firmware's tables, such as
+*DIMM_A1*, and its handle, as *0x1100*, where the tables give none.
+
+# THE BMC
+
+A server's baseboard management controller (*bmc*(8)) is asked through
+_/devices/ipmi0_ at each step, when the machine has one and the service file
+gives it. The sensor data repository is read when metricsd starts, and again
+when the BMC says its repository changed; each step after that sends
+Get Sensor Reading for every sensor. The temperatures, fans and power
+sensors are the series *bmc.temp{name}*, *bmc.fan{name}* and *bmc.power{name}*. A
+sensor's name is as the BMC gives it, with braces and control characters
+made underscores, and two sensors of one kind with one name are told apart
+by their numbers: *bmc.temp{Temp #4}*. A sensor the BMC has no reading for
+at a step, or that another controller owns, has no value for it. Voltages and
+currents are not kept as series, but are in the snapshot. A BMC with DCMI
+power management also gives the series *bmc.watts*, the machine's draw.
+
+metricsd is the one regular reader of the BMC, which is slow and for an
+administrator. Each step it writes what it read to _/system/live/metrics/bmc_,
+which anyone may read (mode 0644): one line of JSON, written beside the file and
+renamed. A machine with no BMC has no such file, and a BMC that stops answering
+leaves the last one, whose _time_ says how old it is. It has _format_ (1),
+_time_ (RFC 3339 in UTC), _bmc_ (_maker_, _firmware_, _ipmi_version_ and
+_lan_address_, asked at the start and every 60th step, or _null_), _identify_
+(*off*, *timed*, *on*, or _null_ when the BMC does not tell), _power_ (_watts_,
+_minimum_, _maximum_, _average_ and _period_seconds_, or _null_ without DCMI or
+when the BMC does not measure), _power_cap_ (_watts_, or _null_ for none, and
+_active_, asked every 10th step, _null_ without DCMI), _sensors_ (every sensor
+as *bmc sensors --json* has it), _series_ (a list beside _sensors_: for each,
+the instance its series is kept under, as *Inlet Temp* of *bmc.temp{Inlet
+Temp}*, or _null_ for one that has none), _log_ (_entries_, _free_bytes_, _capacity_,
+which is the entries and the room for more at 16 bytes each, and _overflow_)
+and _events_ (the newest 200 entries of the log as *bmc events --json* has
+them, oldest first). Their _time_ is RFC 3339 in UTC, as in the log lines.
+
+A blink of the identify light longer than the 255 seconds IPMI counts is kept
+by metricsd: *bmc identify* turns the light on until it is turned off and writes
+when it is due, as RFC 3339 in UTC, to _/system/live/metrics/identify-until_;
+at each step metricsd sends the BMC the seconds that are left, 255 at most, and
+when it is due turns the light off and removes the file. With a step longer than
+255 seconds the light goes out between steps.
+
+Each step also asks the BMC whether its event log changed, and reads it
+only when it did. Each entry that is new since the last look is written to
+the log (*log*(1)) as *BMC event log, record* _id_, _when_*:* _what_. The
+id is decimal. _When_ is the entry's time as RFC 3339 in UTC to the second
+(*2026-12-01T16:14:01Z*), *start +*_HH:MM:SS_ (with _D-_ before it past a
+day) for an entry stamped before the
+BMC's clock was set, or *no time*. _What_ is the plain sentence the entry has,
+else the sensor and the event, *SENSOR: EVENT*. It is said at the priority its
+severity has: informational,
+warning, error for a critical one and critical for a non-recoverable one. An
+entry that is critical or non-recoverable is also told to *alertd*(8), once,
+as an alert about hardware, whose key is *bmc-event:*_id_. The place the log
+was read to is kept in _bmc-events_ of the history's folder, so that a
+restart tells only of what came after it. With no such file, as at the first
+start, the entries that are there are taken as seen: a machine's start does
+not replay its log. A log that was erased and filled again is new from its
+first entry.
+
+A machine with no _/devices/ipmi0_ has no such series and entries. A BMC
+that metricsd may not open, or that does not answer, is said once in the log
+and tried again at each step.
 
 # THE HISTORY
 
@@ -191,10 +282,34 @@ set in *metrics.toml*(5).
 :  a disk is at its warning temperature, the disk's own or the usual for its kind (*diskhealth*(8)), for 5 steps in a row
 :  warning; critical at its critical temperature
 :  it is 3 degrees below the line it was raised at; a critical one is a warning again 3 degrees below its critical temperature
+|  ras:_number_
+:  the kernel recorded an error that was not corrected (recoverable or fatal), or the firmware recorded one from before this start (the BERT); _number_ is the error's number in _/kernel/ras/errors_
+:  critical
+:  metricsd or the machine starts again; the newest 20 are kept
+|  ras-dimm:_locator_
+:  a memory device had *dimm_corrected_per_day* (24) corrected errors or more in the last 24 hours
+:  warning
+:  it is under three quarters of that
 |  certificate:_file_
 :  the first certificate in a *.pem* or *.crt* file of _/system/settings/ssl_ ends within *certificate-days* (14)
 :  warning; critical within 3 days, or once it has ended
 :  it is renewed, or the file is gone
+|  raid-volume:_controller_-_target_
+:  a volume of a RAID controller (*storage raid*, *storage*(8)) is degraded or offline, or partly degraded
+:  critical; a warning when it is partly degraded
+:  the volume is optimal again
+|  raid-disk:_controller_-_id_
+:  a disk behind a RAID controller has failed, or the controller or the disk itself expects it to fail
+:  critical when it failed; a warning when it is expected to
+:  the disk is replaced, or no longer expected to fail
+|  raid-battery:_controller_
+:  the controller's battery has failed or is missing, or is worn, or its last test of its capacity failed
+:  critical when it failed or is gone; a warning when it is worn
+:  the battery is replaced, or its state is good again
+|  raid-controller:_controller_
+:  the controller reports a fault
+:  critical
+:  it no longer does
 
 A filesystem mounted read-only is not checked, since freeing space on it
 is not something its owner can do. A sensor with neither a critical
@@ -204,15 +319,29 @@ that holds only a key is skipped, and the certificates are read at start
 and then once an hour, not at each step. After a restart the line of a
 filesystem's filling starts from the history, not from nothing.
 
+A hardware error is alerted once. metricsd keeps the number of the last
+error it alerted, and the start of the machine it was in, in
+_/system/state/metrics/ras-seen_, so that a restart of metricsd does not
+alert again for it; a machine that starts again numbers its errors from 1,
+which the start time tells. A memory device's count is made from the times
+in the record, or, when the record has dropped its oldest lines, from the
+count since the start scaled to a day, and the title says "about" then.
+A corrected error alone is no alert: it is in the history, and a device
+with many of them is the warning.
+
 Each title names the thing and the number: "/data is 93% full (1.2 TB of
 1.3 TB)", "/data will be full in about 2 days at the last 6 hours' rate",
 "Btrfs volume data is missing 1 of its 2 disks; its data has no second
 copy until it is replaced". Each detail says what to do, and ends with an
 error ID, *MET-101* for a full filesystem, *MET-102* for a filling one,
 *MET-103* and *MET-104* for a missing and a lagging disk, *MET-105* for
-memory, *MET-106* for a sensor, *MET-107* for a certificate and *MET-108*
-for a disk that is too hot, whose title has the disk's model. The
-support center has a page for each.
+memory, *MET-106* for a sensor, *MET-107* for a certificate, *MET-108*
+for a disk that is too hot, whose title has the disk's model, *MET-109*
+for a hardware error and *MET-110* for a memory device with many
+corrected errors. A RAID volume that is degraded or offline is
+*MET-111*, a disk behind a RAID controller that failed or is expected to
+*MET-112*, a controller's battery *MET-113* and a controller in fault
+*MET-114*. The support center has a page for each.
 
 # PROMETHEUS
 
@@ -276,6 +405,13 @@ _/system/state/metrics/minutes/_YYYY-MM-DD_
 _/system/state/metrics/hours/_YYYY-MM
 	A UTC month's hours.
 
+_/system/state/metrics/ras-seen_
+	The number of the last hardware error alerted, and the start of the
+	machine it came in.
+
+_/kernel/ras/errors_, _/kernel/ras/counts_
+	The kernel's record of hardware errors (*radix-sysfs*(5)).
+
 _/system/live/metrics/now_
 	The newest row as text, for *metrics now*.
 
@@ -288,9 +424,22 @@ _/system/live/alerts/socket_
 _/system/live/diskhealth/_
 	What each disk's temperature is read from (*diskhealth*(8)).
 
+_/system/state/metrics/bmc-events_
+	The last entry of the BMC's event log that was looked at: its number
+	and time, or *empty*.
+
+_/system/live/metrics/bmc_
+	The snapshot of the BMC.
+
+_/system/live/metrics/identify-until_
+	When a long blink of the identify light is due.
+
+_/devices/ipmi0_
+	The BMC's interface (*radix-ipmi*(4)).
+
 _/system/settings/spark/services/metricsd.toml_
 	Its service. It holds the history, the newest row and the port 9100
-	to listen on (*service.toml*(5)). It reads each filesystem's space
+	to listen on, and the BMC's interface (*service.toml*(5)). It reads each filesystem's space
 	from the kernel's _/kernel/fs/space_ (*radix-sysfs*(5)), so it needs
 	no view of the mounts themselves.
 
@@ -328,6 +477,6 @@ $ curl http://192.168.1.10:9100/metrics
 # SEE ALSO
 
 *metrics*(1), *metrics.toml*(5), *alertd*(8), *alerts*(8), *diskhealth*(8),
-*hardware*(8), *log*(1),
+*hardware*(8), *bmc*(8), *radix-ipmi*(4), *log*(1),
 *dukovo-privacy*(7), *radix-proc*(5), *radix-sysfs*(5), *service*(8),
 *spark*(8), *systools*(1)

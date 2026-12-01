@@ -9,8 +9,9 @@ import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
 
 import { ApiError } from '../api.js';
+import { setUnlockSeconds } from '../unlock.js';
 import {
-  about, asked, broken, clean, devices, diskHealth, inventory, last, memtest, NOW, power, sensors, show, skipped, startTest, storage, task, ups,
+  about, asked, bmcEvents, bmcOf, bmcSensors, broken, clean, devices, diskHealth, inventory, last, memtest, NOW, power, sensors, show, skipped, startTest, storage, task, ups,
 } from './hardware-fixtures.mjs';
 import {
   buttonOf, openHardware, refusal, settle, useStore,
@@ -37,7 +38,7 @@ test('an administrator sees each card, and a read for each thing the page says',
   assert.equal(world.view.headed.buttons.length, 1);
   assert.equal(world.view.headed.buttons[0].textContent, 'Check the hardware');
   for (const id of ['machine', 'check', 'memory', 'power']) assert.ok(world.card(id), id);
-  assert.deepEqual(world.calls.slice(0, 6).sort(), ['/api/1/console/about', '/api/1/hardware', '/api/1/hardware/check', '/api/1/hardware/history', '/api/1/storage', '/api/1/tasks']);
+  assert.deepEqual(world.calls.slice(0, 7).sort(), ['/api/1/console/about', '/api/1/hardware', '/api/1/hardware/check', '/api/1/hardware/history', '/api/1/storage', '/api/1/storage/raid', '/api/1/tasks']);
   assert.ok(world.calls.includes('/api/1/hardware/inventory'), 'an unlocked administrator reads the modules at once');
   assert.ok(world.calls.includes('/api/1/power'));
 });
@@ -161,7 +162,7 @@ test('Check the hardware asks which areas, and a quick check is all of them', as
   const dialog = world.dialog();
   assert.equal(dialog.querySelector('h2').textContent, 'Check the hardware');
   assert.match(dialog.textContent, /A quick check takes about 3 minutes/);
-  assert.equal(dialog.querySelectorAll('input').filter((one) => one.getAttribute('type') === 'checkbox').length, 7);
+  assert.equal(dialog.querySelectorAll('input').filter((one) => one.getAttribute('type') === 'checkbox').length, 9, 'eight areas and the full check');
   assert.ok(buttonOf(dialog, 'Check now'));
   await world.submit();
   assert.deepEqual(world.ran('hardware.check'), [{}]);
@@ -176,9 +177,9 @@ test('a check of some areas names them, and a full check says so', async (contex
   const boxes = world.dialog().querySelectorAll('input').filter((one) => one.getAttribute('type') === 'checkbox');
   boxes[2].checked = false;
   boxes[4].checked = false;
-  boxes[6].checked = true;
+  boxes[8].checked = true;
   await world.submit();
-  assert.deepEqual(world.ran('hardware.check'), [{ areas: 'memory disks sensors network', full: true }]);
+  assert.deepEqual(world.ran('hardware.check'), [{ areas: 'memory disks sensors network errors raid', full: true }]);
 });
 
 test('a dialog with no area chosen sends nothing and says so', async (context) => {
@@ -602,7 +603,7 @@ test('Temperatures and fans is a table of the processor, the disks and the zones
 test('the cards come in the order of the phone, with the temperatures, the devices and the restart across both columns', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
-  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'temps', 'supplies', 'disks', 'memory', 'devices', 'power']);
+  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'power']);
   assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'power']);
 });
 
@@ -854,6 +855,18 @@ test('a device with no cable has a warning state, and one no driver took is not 
   assert.equal(world.card('devices').querySelectorAll('td').find((cell) => cell.textContent === 'Not told').getAttribute('data-label'), 'Driver');
 });
 
+test('a failed device has a danger badge, and the counts and the owner are under its name', async (context) => {
+  const answer = devices();
+  answer.devices[0].pcie_errors = { owner: 'kernel', corrected: 2, nonfatal: 1, fatal: 1, failed: true };
+  const world = await openHardware(context, { world: { reads: { '/api/1/hardware/devices': answer } } });
+  await world.press(world.card('devices'), 'Show the devices');
+  const failed = world.card('devices').querySelectorAll('.st').find((one) => one.textContent === 'Failed');
+  assert.ok(failed.classes.has('bad'));
+  const row = text(world.card('devices').querySelector('tbody tr'));
+  assert.match(row, /PCIe errors: 2 corrected, 1 non-fatal, 1 fatal/);
+  assert.match(row, /Errors handled by: the kernel/);
+});
+
 test('the card says how to report a device that needs a driver, and moves focus to its heading when it has drawn', async (context) => {
   const world = await openHardware(context);
   await world.press(world.card('devices'), 'Show the devices');
@@ -884,6 +897,74 @@ test('a machine whose list is empty says so', async (context) => {
   await world.press(world.card('devices'), 'Show the devices');
   assert.match(text(world.card('devices')), /The system lists no device\./);
   assert.equal(world.card('devices').querySelectorAll('table').length, 0);
+});
+
+/** A server: its BMC is named by `hardware show` as an administrator gets it, and the sensors and log are the BMC's. */
+const server = (more = {}) => ({
+  reads: {
+    '/api/1/hardware/inventory': { ...inventory(), bmc: bmcOf() },
+    '/api/1/hardware/bmc/sensors': bmcSensors(),
+    '/api/1/hardware/bmc/events': bmcEvents(14),
+    ...more,
+  },
+});
+
+test('a machine with no BMC has no BMC card, and asks for none of its reads', async (context) => {
+  const world = await openHardware(context);
+  assert.equal(world.card('bmc'), null);
+  assert.ok(!world.calls.some((path) => path.includes('/bmc/')), world.calls.join(' '));
+});
+
+test('a server has a BMC card after the temperatures, with the BMC, its address, what is not well, the rest to open and the last ten entries', async (context) => {
+  const world = await openHardware(context, { world: server() });
+  const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section').map((one) => one.id);
+  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'power']);
+  const card = world.card('bmc');
+  assert.match(text(card), /Maker\s*Dell/);
+  assert.match(text(card), /LAN address\s*10\.1\.2\.3/);
+  assert.match(text(card), /Voltages: Voltage 31 · unavailable/);
+  // The rest is under a list that opens, with each kind apart: 3 power, 2 currents and 31 voltages.
+  const all = card.querySelector('details');
+  assert.equal(all.querySelector('summary').textContent, 'Show all 36 sensors');
+  assert.deepEqual(all.querySelectorAll('h3').map((one) => one.textContent), ['Power', 'Currents', 'Voltages']);
+  assert.equal(all.querySelectorAll('li').length, 36);
+  // Ten entries of the 14, the newest first.
+  const entries = card.querySelectorAll('tbody tr');
+  assert.equal(entries.length, 10);
+  assert.match(entries[0].textContent, /^Yesterday 8:30 AM/);
+  // The BMC's temperatures and fans are in the temperatures card, and its voltages are not.
+  const temps = text(world.card('temps'));
+  assert.match(temps, /Inlet Temp/);
+  assert.match(temps, /Fan1A RPM \(BMC\)/);
+  assert.ok(!temps.includes('Voltage 1'), temps);
+  assert.ok(world.calls.includes('/api/1/hardware/bmc/sensors'));
+});
+
+test('the Identify button lights the light and shows the answer in the card', async (context) => {
+  const world = await openHardware(context, { world: server() });
+  const card = world.card('bmc');
+  await world.press(card, 'Identify');
+  assert.deepEqual(world.ran('hardware.identify'), [{}]);
+  assert.equal(world.ranWith('hardware.identify')[0][2].where.slot, card.querySelector('.hw-errors'));
+});
+
+test('a reader and a locked administrator are shown no BMC', async (context) => {
+  for (const options of [{ session: { admin: false } }, { unlocked: false }]) {
+    const world = await openHardware(context, { ...options, world: server() });
+    assert.equal(world.card('bmc'), null);
+    assert.ok(!world.calls.some((path) => path.includes('/bmc/')), world.calls.join(' '));
+  }
+});
+
+test('the BMC card comes in when the console unlocks, and a log that cannot be read is said so', async (context) => {
+  const world = await openHardware(context, { unlocked: false, world: server({ '/api/1/hardware/bmc/events': refusal('ADM-500', 'the BMC does not answer', 500) }) });
+  assert.equal(world.card('bmc'), null);
+  setUnlockSeconds(900);
+  await world.emit('unlock');
+  const card = world.card('bmc');
+  assert.ok(card, 'the card is there');
+  assert.match(text(card), /The event log could not be read\./);
+  assert.match(text(card), /Show all 36 sensors/);
 });
 
 test('Battery and UPS is there only with a UPS or a battery, and says the charge, how long it lasts and when the machine shuts down', async (context) => {

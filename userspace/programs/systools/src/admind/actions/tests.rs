@@ -620,6 +620,8 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "updates.bisect-confirm",
             "hardware.memtest",
             "hardware.memtest-cancel",
+            "hardware.server-rack",
+            "hardware.server-rate",
             "updates.set",
             "updates.channel",
             "updates.check-add",
@@ -1437,6 +1439,18 @@ const CODE_DECIDES: &[(&str, &str)] = &[
     // alone, which a pattern cannot say.
     ("hardware.check", "areas"),
     ("hardware.check", "disk"),
+    // The BMC's address and its gateway are one machine's on one network,
+    // which the parser and the prefix say; a fixed address needs both of
+    // the first two and DHCP none of the three; a BMC's password is
+    // printable ASCII, IPMI's; a rate is 0.001 to 100, and goes with its
+    // currency.
+    ("hardware.bmc-address", "mode"),
+    ("hardware.bmc-address", "address"),
+    ("hardware.bmc-address", "prefix"),
+    ("hardware.bmc-address", "gateway"),
+    ("hardware.bmc-user-add", "password"),
+    ("hardware.bmc-user-password", "password"),
+    ("hardware.server-rate", "per_kwh"),
     // Each name an order or a check is for is read as `cert get` reads it,
     // once, a wildcard only with dns, which a pattern of the letters a name
     // has cannot say; and the terms are agreed to only with true, which a
@@ -1482,6 +1496,14 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    ("hardware.bmc-address", r#"{"check":true,"mode":"static","prefix":24}"#),
+    ("hardware.bmc-address", r#"{"address":"10.0.30.41","check":false,"mode":"dhcp"}"#),
+    (
+        "hardware.bmc-address",
+        r#"{"address":"10.0.30.41","check":true,"gateway":"10.0.31.1","mode":"static","prefix":24}"#,
+    ),
+    ("hardware.server-rate", r#"{"currency":"EUR","per_kwh":"0"}"#),
+    ("hardware.server-rate", r#"{"per_kwh":"0.25"}"#),
     ("lab.unlock", "{}"),
     // A copy goes into a new database or over the database, not both, and
     // force is for over: the code says so, the schema describes each field.
@@ -1528,9 +1550,13 @@ const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     ("logs.read", r#"{"since":1763103600,"until":1763100000}"#),
     ("logs.read", r#"{"grep":"("}"#),
     ("logs.read", r#"{"kernel":true,"service":"diskhealth"}"#),
+    ("logs.read", r#"{"kernel":true,"source":"hardware"}"#),
+    ("logs.read", r#"{"service":"metricsd","source":"bmc"}"#),
     ("logs.read-all", r#"{"since":1763103600,"until":1763100000}"#),
     ("logs.read-all", r#"{"grep":"("}"#),
     ("logs.read-all", r#"{"kernel":true,"service":"diskhealth"}"#),
+    ("logs.read-all", r#"{"kernel":true,"source":"hardware"}"#),
+    ("logs.read-all", r#"{"service":"metricsd","source":"bmc"}"#),
     // A folder within the place, a name that is not a time, a place that is
     // a folder or an address, and no more than a hundred paths: the code's.
     ("snapshots.browse", r#"{"folder":"/shared","place":"/users","snapshot":"lab-before"}"#),

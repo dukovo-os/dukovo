@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The firmware's SMBIOS tables (Phase 11e, ADR 0231): what the machine
-//! is, as its maker named it, its firmware, its memory devices and its
-//! processors.
+//! is, as its maker named it, its firmware, its memory devices, its
+//! processors, and its slots and onboard devices.
 //!
 //! The firmware leaves an entry point where the system finds it: in the
 //! UEFI configuration table, or on a 16-byte boundary of the BIOS area
@@ -18,7 +18,8 @@
 //!
 //! [`Ids`] reads the fields Linux keeps of the table, under the names of
 //! its `/sys/class/dmi/id`; [`memory`] the memory arrays and devices,
-//! and [`processor`] the processors. The architecture finds and copies
+//! [`processor`] the processors, and [`slots`] the system slots and the
+//! onboard devices. The architecture finds and copies
 //! the table; this crate only reads its bytes, so its tests run on the
 //! host.
 
@@ -27,6 +28,7 @@
 
 pub mod memory;
 pub mod processor;
+pub mod slots;
 
 use core::fmt;
 
@@ -50,10 +52,17 @@ pub mod kind {
     pub const CHASSIS: u8 = 3;
     /// Processor information.
     pub const PROCESSOR: u8 = 4;
+    /// System slots: a PCIe slot, an M.2 socket, an OCP NIC bay.
+    pub const SYSTEM_SLOTS: u8 = 9;
     /// Physical memory array.
     pub const MEMORY_ARRAY: u8 = 16;
     /// Memory device: a module, or the chips of soldered memory.
     pub const MEMORY_DEVICE: u8 = 17;
+    /// IPMI device information: where a server's BMC interface is.
+    pub const IPMI_DEVICE: u8 = 38;
+    /// Onboard devices extended information: a device on the board, by
+    /// the name the maker gives it, and its PCI address.
+    pub const ONBOARD_DEVICES: u8 = 41;
     /// End of table.
     pub const END: u8 = 127;
 }

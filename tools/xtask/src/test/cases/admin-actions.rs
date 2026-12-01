@@ -17,7 +17,10 @@
 //! dukovo-check has kept no result, metrics.usage, metrics.around and
 //! service.usage are ADM-123 on a machine whose history metricsd has not
 //! written yet, which it does every 10 minutes, and reliability.start is
-//! ADM-123 on a machine that keeps no record of its starts. This guest has no Btrfs root and no
+//! ADM-123 on a machine that keeps no record of its starts, and
+//! hardware.bmc-events and an administrator's reads of the BMC
+//! (hardware.bmc, bmc-users, bmc-fru, bmc-power, bmc-boot) ADM-123 on a
+//! machine with no BMC. This guest has no Btrfs root and no
 //! backup place, so snapshots.browse is ADM-123 or BAK-105, backups.show
 //! is BAK-101 and move.plan, which finds no backups, ADM-123: admin-backups
 //! and admin-move call them with what they need, and accounts.show, which
@@ -549,6 +552,13 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   begins (startup(8)). The guest did not start from a Dukovo root on a
 ///   disk, so it has no health check and keeps no record: `startup --start
 ///   1` ends with status 1, ADM-123, 422.
+/// - `hardware.bmc-events` reads the BMC's event log, and this guest has no
+///   BMC: bmc ends with its own words, ADM-123, 422. The lab test
+///   web-console/hardware reads the log of a server's BMC.
+/// - `hardware.bmc`, `hardware.bmc-users`, `hardware.bmc-fru`,
+///   `hardware.bmc-power` and `hardware.bmc-boot`, an administrator's
+///   reads of the BMC itself, end the same way on this guest: ADM-123,
+///   422. The boot test `admin-server` reads them from QEMU's BMC.
 /// - `snapshots.browse` and `snapshots.browse-all` browse `lab-before` of
 ///   `/users`. This guest's root is not Btrfs, so `/users` is no place snap
 ///   knows and it ends with its own words: ADM-123, 422; on a Btrfs root
@@ -581,7 +591,13 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "checks.last" | "metrics.usage" | "metrics.around" | "service.usage" | "storage.usage" => {
             &[(422, "ADM-123")]
         }
-        "reliability.start" => &[(422, "ADM-123")],
+        "reliability.start"
+        | "hardware.bmc-events"
+        | "hardware.bmc"
+        | "hardware.bmc-users"
+        | "hardware.bmc-fru"
+        | "hardware.bmc-power"
+        | "hardware.bmc-boot" => &[(422, "ADM-123")],
         "storage.health" => &[(422, "DSK-101")],
         "snapshots.browse" | "snapshots.browse-all" => &[(422, "ADM-123"), (422, "BAK-105")],
         "backups.show" | "backups.key" => &[(422, "BAK-101")],
@@ -647,6 +663,16 @@ fn projection(id: &str, answer: &Value) -> Value {
                 fields.insert("up".into(), json!(up));
             }
             about
+        }
+        // The seconds the machine has been up are not the same a moment
+        // later either.
+        "hardware.server" => {
+            let mut server = answer.clone();
+            if let Some(Value::Object(machine)) = server.get_mut("machine") {
+                let up = machine.get("up_seconds").is_some_and(Value::is_u64);
+                machine.insert("up_seconds".into(), json!(up));
+            }
+            server
         }
         // The values move at each step of metricsd, and a series may be
         // there in one reading and not in the next: what holds is that
@@ -1667,6 +1693,13 @@ mod tests {
             projection("metrics.usage", &usage(json!([[5, 9.0], [6, 1.0]])))
         );
         assert_ne!(projection("metrics.usage", &usage(json!(3))), projection("metrics.usage", &usage(json!([]))));
+        let server = |up: Value| json!({"machine": {"model": "PowerEdge R740", "up_seconds": up}, "bmc": {"state": "ok"}});
+        assert_eq!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(json!(866))));
+        assert_ne!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(Value::Null)));
+        assert_ne!(
+            projection("hardware.server", &server(json!(864))),
+            projection("hardware.server", &json!({"machine": {"model": "other", "up_seconds": 864}, "bmc": {"state": "ok"}}))
+        );
         assert_eq!(projection("console.notices", &json!({"notices": []})), json!({"notices": []}));
     }
 

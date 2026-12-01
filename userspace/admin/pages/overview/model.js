@@ -165,7 +165,9 @@ function signInWords(signIn, time) {
 /**
  * The rows of This server: `[{label, value, more, mono, order}]` from
  * `about` (`GET /api/1/console/about`), sorted by `order` with the rows the
- * parts add (`{label, value, order}`). `more` is a second, quieter line.
+ * parts add (`{label, value, order}`, and optionally `link` (`{text, href}`, an address
+ * that begins `https://` or `/`) after the value, `tone` `ok`, `warn` or `bad`, and `mono`).
+ * `more` is a second, quieter line.
  * `time` is lib/time.js's for the person, `serverTime` for the server's zone
  * or null, and `now` is in Unix seconds. A fact the machine does not say is
  * left out rather than shown as nothing.
@@ -185,7 +187,14 @@ export function serverRows(about, { time, serverTime, now }, extra = []) {
   add('SSH host key', orNothing(about.ssh_host_key), ROW_ORDER.keys, { mono: true });
   for (const row of extra) {
     if (typeof row?.label === 'string' && typeof row.value === 'string') {
-      rows.push({ label: row.label, value: row.value, order: Number.isFinite(row.order) ? row.order : 1000 });
+      rows.push({
+        label: row.label,
+        value: row.value,
+        order: Number.isFinite(row.order) ? row.order : 1000,
+        ...(typeof row.link?.text === 'string' && /^(?:https:\/\/|\/)/.test(row.link.href) ? { link: { text: row.link.text, href: row.link.href } } : {}),
+        ...(['ok', 'warn', 'bad'].includes(row.tone) ? { tone: row.tone } : {}),
+        ...(row.mono === true ? { mono: true } : {}),
+      });
     }
   }
   return rows.sort((a, b) => a.order - b.order);

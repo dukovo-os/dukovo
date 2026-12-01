@@ -71,6 +71,7 @@ mod reliability;
 mod reports;
 pub mod secret;
 mod security;
+mod server;
 mod service;
 pub mod show;
 mod snapshots;
@@ -1172,6 +1173,7 @@ registry![
     alerts::PushRemove,
     alerts::ChannelAboutSet,
     storage::Show,
+    storage::Raid,
     storage::Usage,
     storage::Health,
     storage::Scrub,
@@ -1251,10 +1253,34 @@ registry![
     hardware::Sensors,
     hardware::Highest,
     hardware::Devices,
+    hardware::BmcSensors,
+    hardware::BmcEvents,
+    hardware::Identify,
+    hardware::Errors,
     hardware::Power,
     hardware::Memtest,
     hardware::MemtestCancel,
     hardware::MemtestStatus,
+    server::Server,
+    server::Firmware,
+    server::Bmc,
+    server::BmcUsers,
+    server::BmcFru,
+    server::BmcPower,
+    server::BmcBoot,
+    server::BootNext,
+    server::BmcAddress,
+    server::BmcClock,
+    server::BmcReset,
+    server::BmcUserAdd,
+    server::BmcUserPassword,
+    server::BmcUserOn,
+    server::BmcUserOff,
+    server::PowerCap,
+    server::AssetTag,
+    server::BmcEventsClear,
+    server::ServerRack,
+    server::ServerRate,
     updates::Last,
     updates::Check,
     updates::Slots,

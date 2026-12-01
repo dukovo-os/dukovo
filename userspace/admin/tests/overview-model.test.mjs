@@ -216,6 +216,21 @@ test('a part adds a row where its order puts it, and one with no order goes last
   assert.equal(ROW_ORDER.signIn, 100);
 });
 
+test('a part\'s row may carry a link after its value, a tone and a monospaced value, and a link that leaves the console is dropped', () => {
+  const rows = serverRows(about, context(), [
+    { label: 'BMC', value: 'Dell 3.40', order: 37, link: { text: '10.0.30.41', href: 'https://10.0.30.41/' }, tone: 'warn', mono: true },
+    { label: 'Elsewhere', value: 'x', order: 38, link: { text: 'there', href: 'http://example.org/' }, tone: 'loud' },
+    { label: 'Inside', value: 'y', order: 39, link: { text: 'here', href: '/server' } },
+    { label: 'Script', value: 'z', order: 40, link: { text: 'no', href: 'javascript:alert(1)' } },
+  ]);
+  const by = (label) => rows.find((row) => row.label === label);
+  assert.deepEqual(by('BMC'), { label: 'BMC', value: 'Dell 3.40', order: 37, link: { text: '10.0.30.41', href: 'https://10.0.30.41/' }, tone: 'warn', mono: true });
+  assert.equal(by('Elsewhere').link, undefined, 'a plain http address is not offered');
+  assert.equal(by('Elsewhere').tone, undefined, 'a tone that is not one of three is not kept');
+  assert.deepEqual(by('Inside').link, { text: 'here', href: '/server' });
+  assert.equal(by('Script').link, undefined);
+});
+
 // ---- Using the most memory -------------------------------------------------------------------
 
 test('the five services with the most memory, their CPU and what they are', () => {

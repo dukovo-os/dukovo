@@ -30,7 +30,12 @@
 //! - `/kernel/bus/pci/devices/<address>/vendor`, `device`, `class`,
 //!   `revision`, `subsystem_vendor` and `subsystem_device`, in
 //!   hexadecimal, and `numa_node` in decimal (`-1` when the firmware
-//!   names none), for every PCI function the scan found;
+//!   names none), for every PCI function the scan found, with its PCIe
+//!   error files ([`crate::pcie`], ADR 0663): `error_state`, and Linux's
+//!   `aer_dev_correctable`, `aer_dev_nonfatal`, `aer_dev_fatal`, `aer_owner`
+//!   and a root port's `aer_rootport_total_err_*`, and for an enabled onboard device
+//!   the firmware's SMBIOS tables name, Linux's `label` (`Integrated NIC
+//!   1 Port 1-1`) and `index` ([`crate::dmi`], ADR 0666);
 //! - `/kernel/bus/usb/devices`: each controller's root hub (`usb1`),
 //!   each USB device (`1-3.2`) and each of its interfaces (`1-3.2:1.0`),
 //!   with Linux's files (ADR 0230, [`usb`]);
@@ -46,10 +51,18 @@
 //!   from 1 (ADR 0234), `Synopsys DesignWare I2C adapter` as on Linux,
 //!   and `i2c-<_HID>:<nn>/name` for each device the firmware names on
 //!   one, its ACPI name (`PNP0C50:00`, the `nn`th of its `_HID`);
+//! - `/kernel/raid/<n>`, for each RAID controller the kernel drives
+//!   (ADR 0664, [`raid`]): its `controller`, `volumes`, `disks`,
+//!   `battery` and `events`, as its firmware last told them, and each
+//!   physical disk's `health/<device id>`, asked when opened;
 //! - `/kernel/firmware/memmap/<n>/start`, `end` (its last byte, in
 //!   hexadecimal) and `type` (Linux's names: `System RAM`, `Reserved`,
 //!   `ACPI Tables`...), for each range of the firmware's memory map
 //!   (ADR 0144);
+//! - `/kernel/firmware/slots`, where the firmware has SMBIOS tables (ADR
+//!   0666): a line for each system slot they list, its name, type, width,
+//!   use and the address of the PCI device in it, split by tabs
+//!   ([`slots`]);
 //! - `/kernel/firmware/microcode`: what became of the CPU microcode the
 //!   boot loader handed over, if it handed any (ADRs 0468, 0792): its
 //!   `size`, the `vendor` whose pieces this CPU reads, how many
@@ -142,9 +155,20 @@
 //! - `/kernel/devices/system/edac/mc/mc0`, while the machine-check banks
 //!   are read (ADR 0169): Linux's EDAC counts of the memory errors they
 //!   reported, `ce_count` and `ue_count`, `ce_noinfo_count` and
-//!   `ue_noinfo_count` for those without a channel, and a `dimm<n>` for
-//!   each bank and channel that had one (`dimm_label`, `dimm_location`,
-//!   `dimm_ce_count`, `dimm_ue_count`), in the order they first did.
+//!   `ue_noinfo_count` for those without a channel, and a `dimm<n>`
+//!   (`dimm_label`, `dimm_location`, `dimm_ce_count`, `dimm_ue_count`) for
+//!   each populated memory device the SMBIOS tables list, in their order,
+//!   whose counts are the errors the firmware's reports name it for, and
+//!   then for each bank and channel that had an error, in the order they
+//!   first did.
+//! - `/kernel/ras`: `errors`, a line for each of the last 256 hardware
+//!   errors reported, by the machine-check banks, the firmware or PCIe
+//!   devices (its number, its time in seconds since boot, the source,
+//!   the severity, the kind, how many errors it stands for, the memory
+//!   device if known, the part, and what it was), the oldest first, and
+//!   `counts`, the errors counted since boot, in all, by severity and by
+//!   kind, recorded and dropped, and for each memory device (its SMBIOS
+//!   handle and locator) ([`crate::ras`]).
 //!
 //! Every file ends with a newline. The tree is read-only.
 
@@ -164,7 +188,9 @@ use super::disk::removable::Disc;
 use crate::acpi::{devices, thermal, ucsi};
 
 mod net;
+mod raid;
 mod usb;
+use crate::pcie::{self, Class};
 use crate::{Arch, hwmon, i2c, pstate, serial};
 
 static COMMAND_LINE: Once<&'static str> = Once::new();
@@ -214,6 +240,7 @@ pub fn make() -> Result<FsRef> {
     if i2c::found() {
         i2c_bus(&bus)?;
     }
+    raid::add(&root)?;
     let filesystems = root.add_dir("fs", next_id())?;
     let btrfs: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(BtrfsVolumes)?;
     filesystems.add("btrfs", ListedDir::make(next_id(), btrfs)?)?;
@@ -225,6 +252,9 @@ pub fn make() -> Result<FsRef> {
     // handed any (ADR 0468).
     if Arch::microcode_report(&mut TextBuf::<256>::new()).is_ok() {
         firmware.add("microcode", value(|text| Arch::microcode_report(text))?)?;
+    }
+    if crate::dmi::found() {
+        firmware.add("slots", value(slots)?)?;
     }
     let usb_c = ucsi::ports().next().is_some();
     let thermal = thermal::zones().next().is_some();
@@ -272,11 +302,16 @@ pub fn make() -> Result<FsRef> {
     }
     let system = root.add_dir("devices", next_id())?.add_dir("system", next_id())?;
     cpu(&system)?;
-    if crate::mce::on() {
+    if crate::mce::on() || crate::apei::on() {
         let mc = system.add_dir("edac", next_id())?.add_dir("mc", next_id())?;
         let mc0: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(MemoryController)?;
         mc.add("mc0", ListedDir::make(next_id(), mc0)?)?;
     }
+    // The record is there whether or not anything reports to it, so that
+    // a reader can tell "no errors" from "not read".
+    let ras = root.add_dir("ras", next_id())?;
+    ras.add("errors", value(crate::ras::write_errors)?)?;
+    ras.add("counts", value(crate::ras::write_counts)?)?;
     // Another thread may have made one meanwhile; either will do.
     let root = match ROOT.set(root) {
         Ok(root) => root.clone(),
@@ -1058,8 +1093,82 @@ impl Listing for PciDevices {
                 None => writeln!(text, "-1"),
             })?,
         )?;
+        add_error_files(&dir, function.address)?;
+        if let Some((label, index)) = crate::dmi::onboard_at(function.address) {
+            if let Some(label) = label {
+                dir.add("label", value(move |text| writeln!(text, "{label}"))?)?;
+            }
+            dir.add("index", value(move |text| writeln!(text, "{index}"))?)?;
+        }
         Ok(dir)
     }
+}
+
+/// `/kernel/firmware/slots`: a line for each system slot the SMBIOS
+/// tables list, in their order: its name on the case, its type (as
+/// dmidecode names it), its width (`x16`), its use (`available`,
+/// `in-use`, `unavailable` or `unknown`) and the address of the PCI
+/// device in it, split by tabs, with `-` for what the tables leave out.
+/// A name's tab or other control character is a `?`, so a line keeps
+/// its five fields.
+fn slots(text: &mut Text) -> fmt::Result {
+    use radix_smbios::slots::{slot_type_name, width_name};
+    let mut result = Ok(());
+    crate::dmi::slots(&mut |slot| {
+        if result.is_err() {
+            return;
+        }
+        result = (|| {
+            match slot.designation {
+                Some(name) => write!(text, "{name}\t")?,
+                None => write!(text, "-\t")?,
+            }
+            let kind = slot_type_name(slot.kind).unwrap_or("unknown");
+            let width = width_name(slot.width).unwrap_or("unknown");
+            write!(text, "{kind}\t{width}\t{}\t", slot.usage.name())?;
+            match slot.address {
+                Some(address) => writeln!(text, "{address}"),
+                None => writeln!(text, "-"),
+            }
+        })();
+    });
+    result
+}
+
+/// A PCI function's error files (ADR 0663): `error_state` on every one,
+/// Linux's `aer_dev_*` counts and `aer_owner` on one with an AER
+/// capability, and a root port's `aer_rootport_total_err_*`.
+fn add_error_files(dir: &FixedDir, address: radix_hw::pci::Address) -> Result<()> {
+    dir.add(
+        "error_state",
+        value(move |text| {
+            writeln!(text, "{}", if pcie::failed(address) { "failed" } else { "normal" })
+        })?,
+    )?;
+    let files = pcie::files(address);
+    if files.counts {
+        for (name, class) in [
+            ("aer_dev_correctable", Class::Correctable),
+            ("aer_dev_nonfatal", Class::Nonfatal),
+            ("aer_dev_fatal", Class::Fatal),
+        ] {
+            dir.add(name, value(move |text| pcie::write_counts(address, class, text))?)?;
+        }
+        dir.add("aer_owner", value(move |text| writeln!(text, "{}", pcie::owner(address)))?)?;
+    }
+    if files.root {
+        for (name, class) in [
+            ("aer_rootport_total_err_cor", Class::Correctable),
+            ("aer_rootport_total_err_fatal", Class::Fatal),
+            ("aer_rootport_total_err_nonfatal", Class::Nonfatal),
+        ] {
+            dir.add(
+                name,
+                value(move |text| writeln!(text, "{}", pcie::root_total(address, class)))?,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// `/kernel/devices/system/edac/mc/mc0`: the memory errors the
@@ -1077,6 +1186,34 @@ const MC_FILES: [&str; 6] = [
     "ue_noinfo_count",
 ];
 
+/// A populated memory device's `dimm<n>`: its locator as its label and
+/// location (its handle if the tables give none), and its errors, which the
+/// firmware's reports name it for ([`crate::ras`]).
+fn device_dir(device: crate::dmi::Dimm) -> Result<NodeRef> {
+    let dir = FixedDir::new(next_id())?;
+    let label = move |text: &mut Text| match device.locator {
+        Some(locator) => writeln!(text, "{locator}"),
+        None => writeln!(text, "handle {:#06x}", device.handle),
+    };
+    dir.add("dimm_label", value(label)?)?;
+    dir.add("dimm_location", value(label)?)?;
+    let counter = move |corrected: bool| {
+        value(move |text| {
+            let counts = crate::ras::dimm_counts(device.handle);
+            writeln!(text, "{}", if corrected { counts.corrected } else { counts.uncorrected })
+        })
+    };
+    dir.add("dimm_ce_count", counter(true)?)?;
+    dir.add("dimm_ue_count", counter(false)?)?;
+    Ok(dir)
+}
+
+/// How many memory devices the SMBIOS tables list as populated: the first
+/// `dimm<n>` are theirs, and the rest the banks' channels.
+fn devices() -> usize {
+    crate::dmi::dimms().map_or(0, crate::dmi::Dimms::len)
+}
+
 /// The channel `dimm<n>` names: `n` without leading zeros.
 fn dimm_index(name: &str) -> Option<usize> {
     let digits = name.strip_prefix("dimm")?;
@@ -1093,7 +1230,7 @@ impl Listing for MemoryController {
                 return;
             }
         }
-        for index in 0..crate::mce::memory_errors().channels().len() {
+        for index in 0..devices() + crate::mce::memory_errors().channels().len() {
             let mut name = TextBuf::<16>::new();
             let _ = write!(name, "dimm{index}");
             if !f(name.as_str(), Kind::Directory) {
@@ -1104,20 +1241,49 @@ impl Listing for MemoryController {
 
     fn lookup(&self, name: &str) -> Result<NodeRef> {
         use crate::mce::memory_errors;
-        let count = |pick: fn(&crate::mce::MemoryErrors) -> u64| {
-            value(move |text| writeln!(text, "{}", pick(&memory_errors())))
+        // The banks' counts and the firmware's, added.
+        let count = |banks: fn(&crate::mce::MemoryErrors) -> u64,
+                     firmware: fn(
+            (radix_mca::record::Counts, radix_mca::record::Counts),
+        ) -> u64| {
+            value(move |text| {
+                let total =
+                    banks(&memory_errors()).saturating_add(firmware(crate::ras::memory_errors()));
+                writeln!(text, "{total}")
+            })
         };
         match name {
-            "mc_name" => value(|text| writeln!(text, "Machine check banks")),
+            "mc_name" => value(|text| {
+                let name = match (crate::mce::on(), crate::apei::on()) {
+                    (true, true) => "Machine check banks and firmware reports",
+                    (false, true) => "Firmware reports",
+                    _ => "Machine check banks",
+                };
+                writeln!(text, "{name}")
+            }),
             "seconds_since_reset" => {
                 value(|text| writeln!(text, "{}", crate::sched::now_ns() / 1_000_000_000))
             }
-            "ce_count" => count(|errors| errors.corrected),
-            "ce_noinfo_count" => count(|errors| errors.corrected_unplaced),
-            "ue_count" => count(|errors| errors.uncorrected),
-            "ue_noinfo_count" => count(|errors| errors.uncorrected_unplaced),
+            "ce_count" => count(
+                |errors| errors.corrected,
+                |(placed, unplaced)| placed.corrected + unplaced.corrected,
+            ),
+            "ce_noinfo_count" => {
+                count(|errors| errors.corrected_unplaced, |(_, unplaced)| unplaced.corrected)
+            }
+            "ue_count" => count(
+                |errors| errors.uncorrected,
+                |(placed, unplaced)| placed.uncorrected + unplaced.uncorrected,
+            ),
+            "ue_noinfo_count" => {
+                count(|errors| errors.uncorrected_unplaced, |(_, unplaced)| unplaced.uncorrected)
+            }
             _ => {
                 let index = dimm_index(name).ok_or(Error::NotFound)?;
+                if let Some(device) = crate::dmi::dimms().and_then(|dimms| dimms.nth(index)) {
+                    return device_dir(*device);
+                }
+                let index = index - devices();
                 let place = *memory_errors().channels().get(index).ok_or(Error::NotFound)?;
                 let (bank, channel) = (place.bank, place.channel);
                 let dir = FixedDir::new(next_id())?;

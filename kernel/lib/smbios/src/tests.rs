@@ -3,6 +3,7 @@
 
 use super::memory::{self, MemoryArray, MemoryDevice};
 use super::processor::Processor;
+use super::slots::{self, Address, Onboard, Slot, Usage};
 use super::*;
 
 /// A structure of type `kind`: its formatted area after the header, then
@@ -354,4 +355,115 @@ fn tables_cut_short_or_counted() {
     assert_eq!(s.string(0x07), None);
     let table = Table::new(&odd, None);
     assert_eq!(table.first(kind::SYSTEM).unwrap().string(0x04).unwrap().to_string(), "Caf\u{e9}");
+}
+
+/// A server's slots and onboard devices: a PCIe 3 x16 slot with a card at
+/// 0000:3b:00.0, an empty x8 slot, an M.2 socket the firmware gives no
+/// address, a slot of SMBIOS 2.5 (no address field), an enabled onboard
+/// NIC and a turned-off SATA controller.
+fn server() -> Vec<u8> {
+    let slot = |designation: u8, kind: u8, width: u8, usage: u8, address: [u8; 4]| {
+        let mut fields = vec![designation, kind, width, usage, 0x04, 2, 0, 0x0c, 0x01];
+        fields.extend_from_slice(&address);
+        fields
+    };
+    let mut t = Vec::new();
+    t.extend(structure(
+        kind::SYSTEM_SLOTS,
+        0x900,
+        &slot(1, 0xb6, 0x0d, 0x04, [0x00, 0x00, 0x3b, 0x00]),
+        &["PCIe Slot 2"],
+    ));
+    t.extend(structure(
+        kind::SYSTEM_SLOTS,
+        0x901,
+        &slot(1, 0xb5, 0x0b, 0x03, [0x00, 0x00, 0x5e, 0x00]),
+        &["PCIe Slot 3"],
+    ));
+    t.extend(structure(
+        kind::SYSTEM_SLOTS,
+        0x902,
+        &slot(1, 0x17, 0x0a, 0x02, [0xff, 0xff, 0xff, 0xff]),
+        &["M.2 1"],
+    ));
+    t.extend(structure(
+        kind::SYSTEM_SLOTS,
+        0x903,
+        &[1, 0xa5, 0x0d, 0x04, 0x04, 4, 0, 0x0c, 0x01],
+        &["SLOT4"],
+    ));
+    t.extend(structure(
+        kind::ONBOARD_DEVICES,
+        0x2900,
+        &[1, 0x85, 1, 0x00, 0x00, 0x19, 0x01],
+        &["Integrated NIC 1 Port 2-1"],
+    ));
+    t.extend(structure(
+        kind::ONBOARD_DEVICES,
+        0x2901,
+        &[1, 0x09, 1, 0x00, 0x00, 0x00, 0xb8],
+        &["Embedded SATA 1"],
+    ));
+    t.extend(structure(kind::END, 0x7f00, &[], &[]));
+    t
+}
+
+#[test]
+fn slots_and_onboard_devices() {
+    let bytes = server();
+    let table = Table::new(&bytes, None);
+    let found: Vec<_> = table.of(kind::SYSTEM_SLOTS).filter_map(|s| Slot::parse(&s)).collect();
+    assert_eq!(found.len(), 4);
+    let card = found[0];
+    assert_eq!(card.designation.unwrap().to_string(), "PCIe Slot 2");
+    assert_eq!(slots::slot_type_name(card.kind), Some("PCI Express 3 x16"));
+    assert_eq!(slots::width_name(card.width), Some("x16"));
+    assert_eq!(card.usage, Usage::InUse);
+    let address = card.address.unwrap();
+    assert_eq!(address, Address { segment: 0, bus: 0x3b, devfn: 0 });
+    assert_eq!(address.to_string(), "0000:3b:00.0");
+    assert_eq!(
+        (found[1].usage.name(), slots::width_name(found[1].width)),
+        ("available", Some("x8"))
+    );
+    assert_eq!(found[1].address.unwrap().to_string(), "0000:5e:00.0");
+    assert_eq!(slots::slot_type_name(found[2].kind), Some("M.2 Socket 3"));
+    assert_eq!((found[2].usage, found[2].address), (Usage::Unknown, None));
+    assert_eq!(
+        (slots::slot_type_name(found[3].kind), found[3].address),
+        (Some("PCI Express"), None)
+    );
+
+    let devices: Vec<_> =
+        table.of(kind::ONBOARD_DEVICES).filter_map(|s| Onboard::parse(&s)).collect();
+    assert_eq!(devices.len(), 2);
+    let nic = devices[0];
+    assert_eq!(nic.designation.unwrap().to_string(), "Integrated NIC 1 Port 2-1");
+    assert_eq!((nic.kind, nic.enabled, nic.instance), (5, true, 1));
+    let address = nic.address.unwrap();
+    assert_eq!((address.device(), address.function()), (0, 1));
+    assert_eq!(address.to_string(), "0000:19:00.1");
+    assert_eq!((devices[1].kind, devices[1].enabled), (9, false));
+    assert_eq!(devices[1].address.unwrap().to_string(), "0000:00:17.0");
+    assert!(Slot::parse(&table.first(kind::ONBOARD_DEVICES).unwrap()).is_none());
+    assert!(Onboard::parse(&table.first(kind::SYSTEM_SLOTS).unwrap()).is_none());
+}
+
+#[test]
+fn slot_type_and_width_names() {
+    assert_eq!(slots::slot_type_name(0x01), Some("Other"));
+    assert_eq!(slots::slot_type_name(0x28), Some("OCP NIC Prior to 3.0"));
+    assert_eq!(slots::slot_type_name(0x30), Some("CXL Flexbus 1.0"));
+    assert_eq!(slots::slot_type_name(0xa0), Some("PC-98/C20"));
+    assert_eq!(slots::slot_type_name(0xb6), Some("PCI Express 3 x16"));
+    assert_eq!(slots::slot_type_name(0xb7), None);
+    assert_eq!(slots::slot_type_name(0xb8), Some("PCI Express 4"));
+    assert_eq!(slots::slot_type_name(0xc3), Some("PCI Express 5 x16"));
+    assert_eq!(slots::slot_type_name(0xc6), Some("EDSFF E3"));
+    for unnamed in [0x00, 0x29, 0x2f, 0x31, 0x9f, 0xc7, 0xff] {
+        assert_eq!(slots::slot_type_name(unnamed), None, "{unnamed:#x}");
+    }
+    assert_eq!(slots::width_name(0x01), Some("other"));
+    assert_eq!(slots::width_name(0x0e), Some("x32"));
+    assert_eq!((slots::width_name(0), slots::width_name(0x0f)), (None, None));
 }

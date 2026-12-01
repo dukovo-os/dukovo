@@ -8,7 +8,8 @@
 //
 // The reader knows the few shapes the registry is written in: the action
 // types listed by `registry!`, each with `type Args`, either in its own
-// `impl Action` or as the arguments in a `change!` macro call; the
+// `impl Action`, as the arguments in a `change!` macro call, or none in a
+// `bmc_read!` call; the
 // arguments' `FIELDS`, built with `Field::text`, `one_of`, `number`, `flag`
 // and `secret` (and `.optional()`), possibly through a `const fn` of the file;
 // sums and products of whole numbers; and constants of the same file, or of
@@ -39,6 +40,8 @@ const CRATES = {
   'crate::hostnamectl': 'userspace/programs/systools/src/hostnamectl.rs',
   // wireguard(8)'s readers, which the private access actions check with.
   'crate::private_access': 'userspace/programs/systools/src/private_access.rs',
+  // logd(8)'s sources of records, which the logs' filter offers: `logd::Source::NAMES`.
+  'logd::Source': 'userspace/programs/systools/src/logd.rs',
   // The registry's own limits, as an action file takes them: `use super::DOCUMENT_MAX`.
   super: `${ACTIONS}mod.rs`,
   // What an action takes from another action file: `use super::metrics::WORDS`.
@@ -364,6 +367,12 @@ function actionOf(file, type) {
     if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
     // change! { Type, "verb", "Title", Args, ... }
     return { id: `service.${t[at + 5].value}`, args: t[at + 9].value };
+  }
+  for (let at = file.find('bmc_read'); at !== -1; at = file.find('bmc_read', at + 1)) {
+    const t = file.tokens;
+    if (t[at + 1].value !== '!' || t[at + 3].value !== type) continue;
+    // bmc_read!(Type, "id", "/api/1/...", "Title", words): a read that takes nothing.
+    return { id: t[at + 5].value, args: 'Nothing' };
   }
   throw new Error(`${file.name}: no action ${type}`);
 }

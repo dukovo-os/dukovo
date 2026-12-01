@@ -28,6 +28,12 @@ acpi-power kernel/lib/acpi/ kernel/lib/uacpi/ tools/xtask/src/acpi/
 acpi-power userspace/programs/systools/src/power.rs
 acpi-thermal kernel/lib/acpi/ kernel/lib/sensors/ kernel/lib/uacpi/ tools/xtask/src/acpi/
 acpi-thermal userspace/programs/systools/src/power.rs userspace/programs/systools/src/sensors.rs
+aer kernel/lib/hw/src/pci.rs kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pcie/
+aer kernel/radix/src/pcie/ kernel/radix/src/apei.rs kernel/radix/src/ras.rs kernel/radix/src/acpi/pci.rs
+aer kernel/radix/src/fs/sysfs.rs userspace/programs/systools/src/hardware/devices.rs
+apei kernel/lib/acpi/ kernel/lib/mca/ kernel/lib/smbios/ kernel/radix/src/apei.rs
+apei kernel/radix/src/ras.rs kernel/radix/src/dmi.rs kernel/hal/src/cmdline.rs
+apei kernel/arch/x86_64/src/memory.rs
 admin userspace/programs/systools/src/admin.rs userspace/admin/ userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml
 admin userspace/programs/accounts/ userspace/programs/consoled/ userspace/programs/systools/src/admind.rs
 admin userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
@@ -110,11 +116,20 @@ admin-hardware userspace/programs/systools/src/authd/ userspace/programs/account
 admin-hardware userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/ userspace/programs/systools/src/hwinfo.rs
 admin-hardware userspace/programs/systools/src/lscpu.rs userspace/programs/systools/src/admin_about.rs userspace/programs/systools/src/dukofetch.rs
 admin-hardware userspace/programs/systools/src/sensors.rs userspace/programs/systools/src/nic.rs kernel/lib/smbios/ kernel/lib/sensors/
+admin-hardware userspace/programs/systools/src/ipmi.rs userspace/programs/systools/src/ipmi/
 admin-hardware userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/lspci.rs
 admin-hardware userspace/programs/systools/src/lsusb.rs userspace/programs/systools/src/diskhealth.rs ports/pciids/ ports/usbids/
 admin-hardware kernel/radix/src/fs/sysfs/net.rs userspace/defaults/spark/services/metricsd.toml userspace/defaults/spark/services/diskhealth.toml
 admin-hardware userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml
 admin-hardware tools/xtask/src/test/console_client.rs ports/netcat/
+admin-server userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
+admin-server userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
+admin-server userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/ userspace/programs/systools/src/admin_about.rs
+admin-server userspace/programs/systools/src/bmc.rs userspace/programs/systools/src/bmc/ userspace/programs/systools/src/ipmi.rs userspace/programs/systools/src/ipmi/
+admin-server userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/lspci.rs userspace/programs/systools/src/raid.rs
+admin-server abi/ipmi.ridl kernel/drivers/ipmi/ kernel/lib/smbios/ kernel/radix/src/ipmi.rs kernel/radix/src/fs/ipmi.rs
+admin-server userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml userspace/defaults/spark/services/metricsd.toml
+admin-server tools/xtask/src/test/console_client.rs ports/netcat/
 admin-security userspace/programs/systools/src/private_access.rs userspace/programs/systools/src/private_access/ userspace/programs/systools/src/wireguard.rs
 admin-security userspace/programs/systools/src/firewall.rs userspace/programs/systools/src/firewall/ userspace/programs/systools/src/check.rs
 admin-security userspace/programs/systools/src/check/ userspace/programs/spark-api/ userspace/spark/src/supervisor/ userspace/programs/sshd/
@@ -363,6 +378,8 @@ cpu-thunks-its kernel/arch/x86_64/src/thunks.rs kernel/arch/x86_64/src/speculati
 cpu-thunks-its kernel/lib/thunks/ tools/xtask/src/kthunks.rs
 cpu-thunks-zen2 kernel/arch/x86_64/src/thunks.rs kernel/arch/x86_64/src/speculation.rs kernel/lib/cpuflaws/
 cpu-thunks-zen2 kernel/lib/thunks/ tools/xtask/src/kthunks.rs
+cpu-topology kernel/sched/ kernel/hal/src/topology.rs kernel/arch/x86_64/src/smp.rs kernel/radix/src/sched/
+cpu-topology kernel/radix/src/report.rs kernel/radix/src/schedtest.rs
 crash-dump kernel/lib/klog/ kernel/radix/src/crashlog.rs kernel/radix/src/panic.rs
 crash-dump kernel/radix/src/fs/crashdump.rs kernel/radix/src/fs/devfs.rs
 crash-dump userspace/defaults/spark/services/dumps.toml userspace/programs/accounts/
@@ -544,6 +561,11 @@ install-uefi userspace/programs/systools/src/dig.rs userspace/programs/systools/
 install-uefi userspace/programs/systools/src/feature.rs userspace/programs/systools/src/mkfs.rs
 install-uefi userspace/programs/systools/src/rdisk.rs
 install-uefi image/grub/menu.cfg userspace/programs/slots/ image/grub/rescue.cfg
+ipmi abi/ipmi.ridl kernel/drivers/ipmi/ kernel/lib/smbios/ kernel/radix/src/ipmi.rs
+ipmi kernel/radix/src/fs/ipmi.rs kernel/radix/src/watchdog.rs ports/ipmitool/
+ipmi userspace/programs/systools/src/bmc.rs userspace/programs/systools/src/bmc/
+ipmi userspace/programs/systools/src/ipmi.rs userspace/programs/systools/src/ipmi/
+ipmi-watchdog abi/ipmi.ridl kernel/drivers/ipmi/ kernel/radix/src/ipmi.rs kernel/radix/src/watchdog.rs
 install-web image/grub/installed.cfg.in ports/openssl/ tools/xtask/src/grub.rs
 install-web tools/xtask/src/grub_theme.rs userspace/programs/consoled/ userspace/programs/disk/
 install-web userspace/programs/installer/ userspace/programs/systools/src/efiboot.rs
@@ -633,6 +655,8 @@ machine-restore userspace/programs/systools/src/backup.rs userspace/programs/sys
 machine-restore userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
 machine-restore userspace/programs/systools/src/snap.rs userspace/programs/systools/src/subvolume/
 machine-restore userspace/spark/src/main.rs
+megaraid kernel/drivers/megaraid/ kernel/radix/src/fs/disk/megaraid.rs kernel/radix/src/fs/sysfs/raid.rs
+megaraid userspace/programs/systools/src/raid.rs userspace/programs/systools/src/storage/raid.rs
 memory-test image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg
 memory-test tools/xtask/src/grub.rs tools/xtask/src/image.rs tools/xtask/src/memtest.rs
 memory-test-bios image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg
@@ -781,7 +805,7 @@ postgresql-service userspace/programs/systools/src/bundled.rs
 postgresql-service userspace/programs/systools/src/bundles/ userspace/spark/src/supervisor/
 posix docs/man/ kernel/lib/posix/ ports/7zip/ ports/bc/ ports/bzip2/ ports/curl/ ports/db1/
 posix ports/diffutils/ ports/file/ ports/git/ ports/grep/ ports/gzip/ ports/iperf3/ ports/jq/
-posix ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libpcap/ ports/locales/
+posix ports/ipmitool/ ports/less/ ports/libarchive/ ports/libc-test/ ports/libevent/ ports/libpcap/ ports/locales/
 posix ports/lua/ ports/lz4/ ports/mandoc/ ports/mlibc-tests/ ports/mtr/ ports/nano/ ports/ncurses/
 posix ports/netcat/ ports/nvi/ ports/onetrueawk/ ports/openssh/ ports/openssl/ ports/patch/
 posix ports/pciids/ ports/sed/ ports/tcpdump/ ports/tmux/ ports/tzdata/ ports/usbids/
@@ -983,6 +1007,8 @@ storage-ide kernel/drivers/ide/ kernel/fs/block/ userspace/storage/
 storage-ide kernel/radix/src/fs/disk/ide.rs
 storage-nvme kernel/drivers/nvme/ kernel/fs/block/ userspace/programs/systools/src/nvme.rs
 storage-nvme userspace/storage/
+storage-megaraid kernel/drivers/megaraid/ kernel/drivers/scsi/ kernel/fs/block/ userspace/storage/
+storage-megaraid kernel/radix/src/fs/disk/megaraid.rs
 storage-pvscsi kernel/drivers/pvscsi/ kernel/drivers/scsi/ kernel/fs/block/ userspace/storage/
 storage-pvscsi kernel/radix/src/fs/disk/pvscsi.rs kernel/radix/src/fs/disk/virtio_scsi.rs
 storage-sata kernel/drivers/ahci/ kernel/fs/block/ userspace/storage/

@@ -745,6 +745,104 @@ fn wait_readable(file: &File, wait: Duration) {
     let _ = poll::poll(&mut [PollFd::new(file.as_fd(), libc::POLLIN)], Some(wait));
 }
 
+/// What metricsd's lines of the BMC's event log start with (ADR 0661).
+/// The source `bmc` is these. A line is `BMC event log, record ID, WHEN:
+/// WHAT`: the record's number in the BMC's log, when the BMC logged it
+/// (RFC 3339 in UTC, `start +HH:MM:SS` when its clock was not set, or `no
+/// time`), and what happened. The console reads the three back.
+pub const BMC_LINE: &str = "BMC event log, record ";
+
+/// The starts of the kernel's lines of hardware errors, the source
+/// `hardware` with its PCIe lines ([`is_pcie_error`]): the errors the
+/// firmware reports (`Hardware error: ...` and `Hardware error before
+/// this boot: ...`, ADR 0662), the machine-check banks' errors, the
+/// pages they retire, and the start and end of a storm of corrected
+/// errors (`Machine check: CPU 3 bank 7: ...`).
+const HARDWARE_LINES: [&str; 5] = [
+    "Hardware error",
+    "Machine check: CPU ",
+    "Machine check: the page ",
+    "Machine check: a storm ",
+    "Machine check: the storm ",
+];
+
+/// A source of records that is neither a service nor the kernel as a
+/// whole, which log(1)'s `--source` names (ADR 0667).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The BMC's event log, as metricsd logs each new entry.
+    Bmc,
+    /// The kernel's lines of hardware errors: machine checks, the
+    /// firmware's error records, and PCIe errors.
+    Hardware,
+}
+
+impl Source {
+    /// The sources.
+    pub const ALL: [Source; 2] = [Source::Bmc, Source::Hardware];
+
+    /// Their names, as `--source` takes them, in the same order.
+    pub const NAMES: [&str; 2] = ["bmc", "hardware"];
+
+    /// The source named `name`.
+    pub fn named(name: &str) -> Option<Source> {
+        Source::ALL.into_iter().find(|source| source.name() == name)
+    }
+
+    /// Its name, as `--source` takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Bmc => "bmc",
+            Source::Hardware => "hardware",
+        }
+    }
+
+    /// The source `record` is one of, if any.
+    pub fn of(record: &Record) -> Option<Source> {
+        Source::ALL.into_iter().find(|source| source.has(record))
+    }
+
+    /// Whether `record` is one of the source's.
+    pub fn has(self, record: &Record) -> bool {
+        match self {
+            Source::Bmc => {
+                record.from == "service"
+                    && record.name == "metricsd"
+                    && record.text.starts_with(BMC_LINE)
+            }
+            Source::Hardware => {
+                record.from == "kernel"
+                    && (HARDWARE_LINES.iter().any(|start| record.text.starts_with(start))
+                        || is_pcie_error(&record.text))
+            }
+        }
+    }
+}
+
+/// Whether `text` is one of the kernel's lines of a PCIe error (ADR
+/// 0663): `PCIe: ` and then a function's address (`0000:3b:00.0 (8086:1572)
+/// corrected error: ...`, `0000:3a:00.0 contained an error below it ...`)
+/// or a count of errors left out (`4 more errors of 0000:3b:00.0 ...`),
+/// and not the lines that say how the errors are read.
+fn is_pcie_error(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("PCIe: ") else { return false };
+    let word = rest.split(' ').next().unwrap_or("");
+    let is_address = || {
+        let mut parts = word.split([':', '.']);
+        let mut part = |len: usize| {
+            parts.next().is_some_and(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        part(4) && part(2) && part(2) && part(1) && parts.next().is_none()
+    };
+    let is_left_out = || {
+        !word.is_empty()
+            && word.bytes().all(|b| b.is_ascii_digit())
+            && rest[word.len()..].starts_with(" more errors of ")
+    };
+    is_address() || is_left_out()
+}
+
 /// A request to logd, as log(1) sends it: a line of JSON.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -765,6 +863,10 @@ pub struct Request {
     pub names: Vec<String>,
     /// Only the kernel's own records.
     pub kernel: bool,
+    /// Only the records of one source that is neither a service nor the
+    /// kernel as a whole (ADR 0667).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
     /// Only records of this level or a more urgent one (its number).
     pub level: Option<u8>,
     /// Only records made at or after this time (nanoseconds since the epoch).
@@ -1026,6 +1128,7 @@ impl Choice<'_> {
                     && request.services.iter().any(|name| names_service(&record.text, name))
                 || request.names.contains(&record.name))
             && (!request.kernel || record.from == "kernel")
+            && request.source.is_none_or(|source| source.has(record))
             && request.level.is_none_or(|level| record.level_number() <= level)
             && (request.since.is_none() && request.until.is_none() || {
                 let time = record.time_ns();
@@ -1036,9 +1139,30 @@ impl Choice<'_> {
     }
 }
 
-/// Writes `record` as a line of JSON.
+/// A record as a reader gets it: with the [`Source`] it is one of, so
+/// that a reader that shows it need not know each source's lines. The
+/// kept files do not hold the source, so a record of an older boot is
+/// marked as well.
+#[derive(Serialize)]
+pub struct Sent<'a> {
+    /// The record.
+    #[serde(flatten)]
+    pub record: &'a Record,
+    /// The source it is one of, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+impl<'a> Sent<'a> {
+    /// `record`, with its source.
+    pub fn of(record: &'a Record) -> Sent<'a> {
+        Sent { record, source: Source::of(record) }
+    }
+}
+
+/// Writes `record` as a line of JSON, with its source.
 fn send(out: &mut impl Write, record: &Record) -> Result<(), Answer> {
-    serde_json::to_writer(&mut *out, record).map_err(|_| Answer::Gone)?;
+    serde_json::to_writer(&mut *out, &Sent::of(record)).map_err(|_| Answer::Gone)?;
     out.write_all(b"\n")?;
     Ok(())
 }
@@ -1427,4 +1551,208 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(is_day_file(name) && !is_day_file("2026-10-3x.jsonl"));
     }
+
+    #[test]
+    fn the_bmc_s_source_is_metricsd_s_lines_of_its_event_log() {
+        let request = Request { source: Some(Source::Bmc), ..Request::default() };
+        let choice = Choice { request: &request, reader: 0, boot: None, grep: None };
+        let text = "spark[1]: metricsd: BMC event log, record 420, 2026-12-01T16:14:01Z: Drive 4: \
+                    the drive failed.";
+        let bmc = Record::of(&line_of(text), "b", 0);
+        assert!(choice.wants(&bmc));
+        assert_eq!(Source::of(&bmc), Some(Source::Bmc));
+        for text in [
+            "spark[1]: metricsd: the BMC answers again",
+            "spark[1]: metricsd: BMC event logs are read every minute",
+            "spark[1]: alertd: BMC event log, record 420, no time: fan 1",
+        ] {
+            let record = Record::of(&line_of(text), "b", 0);
+            assert!(!choice.wants(&record), "{text}");
+            assert_eq!(Source::of(&record), None, "{text}");
+        }
+        // A program cannot pass for metricsd, nor the kernel.
+        let program =
+            Record::of(&line("metricsd[9]: metricsd: BMC event log, record 1", Some(9), 3), "b", 0);
+        assert!(!choice.wants(&program));
+        let kernel = Record::of(&line("BMC event log, record 1", None, 3), "b", 0);
+        assert!(!choice.wants(&kernel));
+        assert!(serde_json::to_string(&request).unwrap().contains(r#""source":"bmc""#));
+        let back: Request = serde_json::from_str(r#"{"source":"hardware"}"#).unwrap();
+        assert_eq!(back.source, Some(Source::Hardware));
+        assert!(serde_json::from_str::<Request>(r#"{"source":"disks"}"#).is_err());
+        assert_eq!(Source::named("bmc"), Some(Source::Bmc));
+        assert_eq!(Source::named("BMC"), None);
+        assert_eq!(Source::ALL.map(Source::name), Source::NAMES);
+    }
+
+    #[test]
+    fn a_reader_is_sent_the_source_of_a_record_and_a_kept_file_is_not() {
+        let text = "spark[1]: metricsd: BMC event log, record 7, no time: OEM record, type 0xC1";
+        let bmc = Record::of(&line_of(text), "b", 0);
+        let mut out = Vec::new();
+        assert!(send(&mut out, &bmc).is_ok());
+        let sent: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(sent["source"], "bmc");
+        assert_eq!(sent["text"], "BMC event log, record 7, no time: OEM record, type 0xC1");
+        assert_eq!(serde_json::from_slice::<Record>(&out).unwrap(), bmc);
+        assert!(!serde_json::to_string(&bmc).unwrap().contains("source"));
+        let other = Record::of(&line_of("spark[1]: metricsd: started"), "b", 0);
+        out.clear();
+        assert!(send(&mut out, &other).is_ok());
+        assert!(!String::from_utf8(out).unwrap().contains("source"));
+    }
+
+    /// A line of Spark's, process 1, at level 3.
+    fn line_of(text: &str) -> dmesg::Line {
+        line(text, Some(SPARK), 3)
+    }
+
+    #[test]
+    fn the_hardware_source_is_the_kernel_s_lines_of_hardware_errors() {
+        let request = Request { source: Some(Source::Hardware), ..Request::default() };
+        let choice = Choice { request: &request, reader: 0, boot: None, grep: None };
+        let kernel = |text: &str| Record::of(&line(text, None, 4), "b", 0);
+        for text in [
+            "Hardware error: corrected, from GHES 0, DIMM A1: memory read error",
+            "Hardware error before this boot: fatal, processor 2: internal error",
+            "Hardware error: the page at 0x3f2a1c000 is out of use for good",
+            "Machine check: CPU 12 bank 7: corrected memory error ×3",
+            "Machine check: CPU 3 bank 1: 4 more corrected errors in the last minute were left out",
+            "Machine check: the page at 0x1000 leaves use for good once freed",
+            "Machine check: a storm of corrected errors (more than 64 interrupts in a second)",
+            "Machine check: the storm of corrected errors is over",
+            "PCIe: 0000:3b:00.0 (15b3:1015) corrected error: receiver error; via 0000:3a:00.0",
+            "PCIe: 0000:3a:00.0 contained an error below it (fatal, from 0000:3b:00.0): link down",
+            "PCIe: 12 more errors of 0000:3b:00.0 in the last minute were left out of the log",
+        ] {
+            assert!(choice.wants(&kernel(text)), "{text}");
+        }
+        for text in [
+            "Machine check: 22 banks on each CPU, read at boot and every 300 s",
+            "Machine check: off (the CPU has no machine-check architecture, or `mce=off`)",
+            "PCIe: no memory to watch the root ports; their errors are not read",
+            "PCIe: could not start the thread `pcie-aer`: 12; PCIe errors are not read",
+            "PCIe: 0000:3b:00 no function",
+            "PCIe: 12 errors",
+            "PCI: ACPI host bridge PCI0 keeps AER: PCIe errors come through the firmware",
+            "Hardware errors are counted",
+        ] {
+            let wanted = text.starts_with("Hardware error");
+            assert_eq!(choice.wants(&kernel(text)), wanted, "{text}");
+        }
+        // A service's line that says the same is not the kernel's.
+        let service = Record::of(&line_of("spark[1]: ras: Hardware error: x"), "b", 0);
+        assert!(!choice.wants(&service));
+    }
+
+    /// The format strings of the kernel's log lines in `file` (under
+    /// kernel/radix/src) that start with one of `starts`: each
+    /// `info!`, `warn!` and `error!`'s first string, its escaped line
+    /// breaks joined as Rust joins them.
+    fn kernel_lines(file: &str, starts: &[&str]) -> Vec<String> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kernel/radix/src").join(file);
+        let source = fs::read_to_string(&path).unwrap();
+        let mut found = Vec::new();
+        for (at, _) in source
+            .match_indices('!')
+            .filter(|(at, _)| ["info", "warn", "error"].iter().any(|m| source[..*at].ends_with(m)))
+        {
+            let rest = source[at + 1..].trim_start();
+            let Some(rest) = rest.strip_prefix('(') else { continue };
+            let Some(rest) = rest.trim_start().strip_prefix('"') else { continue };
+            let mut text = String::new();
+            let mut chars = rest.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match chars.next() {
+                        Some('\n') => {
+                            while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                                chars.next();
+                            }
+                        }
+                        Some('n') => text.push('\n'),
+                        Some(other) => text.push(other),
+                        None => break,
+                    },
+                    c => text.push(c),
+                }
+            }
+            if starts.iter().any(|start| text.starts_with(start)) {
+                found.push(text);
+            }
+        }
+        found
+    }
+
+    /// `format` with each `{...}` filled as the kernel fills it: an
+    /// address, a count, a CPU, a bank, a page; any other word.
+    fn filled(format: &str) -> String {
+        let mut out = String::new();
+        let mut rest = format;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let close = rest[open..].find('}').unwrap() + open;
+            let name = rest[open + 1..close].split(':').next().unwrap();
+            out.push_str(match name {
+                "" | "address" | "via" | "source" => "0000:3b:00.0",
+                "left_out" | "cpu" | "bank" | "banks" | "seconds" => "7",
+                "page" => "0x1000",
+                "vendor" | "device" => "8086",
+                _ => "word",
+            });
+            rest = &rest[close + 1..];
+        }
+        out + rest
+    }
+
+    #[test]
+    fn the_hardware_source_takes_each_of_the_kernel_s_lines_of_an_error() {
+        let kernel = |text: &str| Record::of(&line(text, None, 4), "b", 0);
+        let mut seen = 0;
+        for file in KERNEL_ERROR_FILES {
+            for format in kernel_lines(file, &["Hardware error", "Machine check", "PCIe"]) {
+                let error = !QUIET_KERNEL_LINES.contains(&format.as_str());
+                assert_eq!(
+                    Source::Hardware.has(&kernel(&filled(&format))),
+                    error,
+                    "{file}: {format:?} is {}a line of an error",
+                    if error { "" } else { "not " }
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 30, "only {seen} lines found: did the files move?");
+        for format in QUIET_KERNEL_LINES {
+            let found = KERNEL_ERROR_FILES
+                .iter()
+                .any(|file| kernel_lines(file, &[format]).iter().any(|line| line == format));
+            assert!(found, "{format:?} is no longer the kernel's");
+        }
+    }
+
+    /// The kernel's files that log hardware errors, under kernel/radix/src.
+    const KERNEL_ERROR_FILES: [&str; 5] =
+        ["apei.rs", "mce.rs", "pcie/aer.rs", "pcie/dpc.rs", "pcie/mod.rs"];
+
+    /// Their lines that start as a hardware error's do but say how the
+    /// errors are read, not of one. Every other line of theirs that
+    /// starts so is the source `hardware`'s: a new line is one or the
+    /// other, and this test says which.
+    const QUIET_KERNEL_LINES: [&str; 11] = [
+        "Machine check: off (the CPU has no machine-check architecture, or `mce=off`)",
+        "Machine check: `mce-poll` takes 1 to 86400 seconds; using {DEFAULT_SECONDS}",
+        "Machine check: {banks} banks{kind} on each CPU, read at boot and every {seconds} s, and \
+         when {how} says they corrected errors",
+        "Machine check: {banks} banks{kind} on each CPU, read at boot and every {seconds} s",
+        "Machine check: could not start the thread that reads the banks: {err}",
+        "Machine check: the firmware handles the errors of banks {mask:#x} first",
+        "PCIe: no memory to watch the root ports; their errors are not read",
+        "PCIe: the kernel handles PCIe errors, but no root port reports them",
+        "PCIe: could not start the thread `pcie-aer`: {err}; PCIe errors are not read",
+        "PCIe: AER watches {roots} root port{}, {contained} with DPC, and {functions} function{} \
+         below {}",
+        "PCIe: no memory to list the PCIe functions; their errors are not watched",
+    ];
 }

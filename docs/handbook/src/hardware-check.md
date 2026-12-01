@@ -42,7 +42,8 @@ cpu      load                   passed   4 CPUs ran 148,203 rounds in 60 seconds
 cpu      temperature            passed   hottest is Package id 0 at 71.0 °C (high limit 100.0 °C)
 cpu      machine checks         passed   none in the kernel's log since the start
 network  enp1s0                 passed   link up at 1000 Mb/s, full duplex; no receive errors during the check
-9 passed, 0 warnings, 0 FAILED, 2 skipped
+errors   hardware errors        passed   none heard of since the start
+10 passed, 0 warnings, 0 FAILED, 2 skipped
 ```
 
 Each line is one check, and each ends in one of four ways:
@@ -78,6 +79,8 @@ administrator, or because every check was skipped.
 | Sensors | The temperatures and fans of the hardware monitors, at rest, against the limits each monitor gives |
 | Battery | How much each battery holds when full, against what it held new |
 | Network | Each card's link: its speed and duplex, and the receive errors it counted during the check |
+| Errors | The hardware errors the kernel has heard of since the start, from the processors and from the firmware (see "Hardware errors" below) |
+| RAID | Each RAID controller: whether it is in fault, whether each volume is optimal, whether a disk behind it has failed or is expected to, and whether its battery holds. The disks area reads the health of those disks too, as `raid0:bay4` |
 
 To check only some areas, name them: `elevate hardware check memory disks`.
 `--disk sdb` checks one disk, `--time 30` runs the processors for 30
@@ -92,6 +95,46 @@ The check leaves a disk's own test of itself to the disk: it starts the
 test, asks how far it is every five seconds, and reads the result from the
 disk's own log. If the person presses Ctrl-C, the check stops at once and
 aborts the self-tests it started.
+
+## Hardware errors
+
+The kernel records every hardware error it hears of. Some come from the
+processors, which find them in the memory, the caches and the buses, and some
+from the firmware, which reports them in its own words. The kernel keeps the
+last 256 in `/kernel/ras/errors`, and counts all of them in
+`/kernel/ras/counts`. Anyone may read both, and `hardware errors` shows them:
+
+```
+$ hardware errors
+TIME    SOURCE  SEVERITY   KIND    PART    WHAT
+40.002  ghes3   corrected  memory  DIMM 0  memory error: type single-bit ECC, address 0x12345000
+
+Memory devices with errors since this boot:
+  DIMM_A1 (16G): 1 corrected, 0 uncorrected
+```
+
+A machine with none says **No hardware errors since this boot.** `--since 3600`
+shows only the last hour, and `--json` gives the same for another program.
+
+Each error says how bad it was. A **corrected** error was made right by the
+hardware and lost nothing. A **recoverable** error was not corrected, and the
+machine went on. A **fatal** one was not corrected, and the machine could not
+go on. The firmware also keeps a record of the error that ended the last run,
+if one did, and the kernel reads it at the start: it has the source `bert`, and
+the check says it is from before this start.
+
+The errors area of the check passes when none is heard of or only a few are
+corrected. It **fails** when this start has an error that was not corrected, or
+the firmware recorded one from before it
+([HW-161](../../errors/HW-161.md)). It **warns** when one memory device had 24
+corrected errors or more in the last 24 hours
+([HW-162](../../errors/HW-162.md)); the memory line of the check names the
+devices that have errors, too. It also **fails** for each PCIe device the kernel
+stopped after a fatal error, with a line of its own
+([HW-163](../../errors/HW-163.md)); `hardware devices` shows it as failed. The history that `metricsd` keeps has them as
+`ras.corrected`, `ras.uncorrected` and `ras.dimm{NAME}`, and it alerts for each
+error that was not corrected, and for a memory device over the line, which
+`dimm_corrected_per_day` in `/system/settings/metrics.toml` sets.
 
 ## The full check
 
@@ -179,6 +222,53 @@ restarts or shuts the machine down. See [Hardware](web-console.md#hardware),
 [Checking the hardware](web-console.md#checking-the-hardware) and [Testing the
 memory](web-console.md#testing-the-memory) in the chapter on the console.
 
+## Server management
+
+A server has a baseboard management controller (BMC), such as Dell's iDRAC,
+HPE's iLO or Lenovo's XClarity Controller: a small computer on the board that
+watches the fans, power supplies, temperatures and voltages whether the
+system runs or not, and keeps a log of what it saw. Dukovo talks to it through
+the KCS interface that servers have, at `/devices/ipmi0`. The file belongs to
+root, so run these with `elevate`. A machine with no BMC has no such file, and
+none of what follows is there.
+
+- `bmc` says what the BMC is: its maker, firmware, the IPMI version it speaks
+  and the address of its network port. `bmc sensors` lists every sensor it
+  has with what it reads now, `bmc events` its event log, `bmc fru` the
+  inventory of the board, and `bmc lan` its network settings, which `bmc lan
+  set` changes. `bmc identify` lights the machine's identify light, for 15
+  seconds or the number you give, to find it in a rack. Each takes `--json`.
+  See bmc(8).
+- `ipmitool`, the tool server administrators script against, works as it is
+  on `/dev/ipmi0`: `ipmitool sdr list`, `ipmitool sel list`,
+  `ipmitool chassis identify`. Only its in-band `open` interface is there,
+  which is the one that matters on the server itself.
+- The BMC's watchdog is the machine's watchdog when the BMC has one: Spark
+  starts it, and a machine that hangs is restarted by the BMC with the
+  expiry in the BMC's event log, where `bmc events` shows it. See
+  watchdog(8) and radix-ipmi(4).
+- `hardware show` names the BMC, and `hardware sensors`, run with `elevate`,
+  has the BMC's temperatures, fans, voltages, currents and power in a group of
+  their own.
+- metricsd keeps the BMC's temperatures, fans and power as the series
+  `bmc.temp{name}`, `bmc.fan{name}` and `bmc.power{name}` in `metrics show`,
+  writes each new entry of the event log to the log, and raises an alert, about
+  hardware, for an entry that is critical or non-recoverable. It does not
+  replay the log when it starts: the entries there at its first start count as
+  seen. See metricsd(8).
+- The web console's **Hardware** page, for an administrator whose console is
+  unlocked, has the BMC's temperatures and fans among the **Temperatures and
+  fans**, and a **Baseboard management controller** card: the maker, the
+  firmware and the BMC's address, what is not well among its power, current and
+  voltage sensors with the rest under **Show all** sensors, the last ten entries of
+  the event log, and **Identify**, which lights the identify light for 15
+  seconds.
+
+The BMC's sensors that belong to other controllers on the board are listed as
+not reachable; only the BMC's own are read. A BMC that is reached only through
+SSIF, BT or memory-mapped KCS is not found yet; `docs/deferred.md` lists what
+waits.
+
 ## What to do with a result
 
 | ID | What it says | What to do |
@@ -200,6 +290,14 @@ memory](web-console.md#testing-the-memory) in the chapter on the console.
 | HW-142 | A UPS says its battery should be replaced | Replace the UPS's battery |
 | HW-152 | A network link is at half duplex | Check the cable and the switch port |
 | HW-153 | A card counted receive errors during the check | Replace the cable; try another port |
+| HW-161 | An error was not corrected, or the firmware recorded one from before this start | Back up; find the part with `hardware errors`; replace it if it reports again |
+| HW-162 | A memory device corrected many errors in a day | Test the memory; replace the module if it keeps on |
+| HW-163 | A PCIe device stopped after a fatal error | Restart; reseat the card and try another slot if it fails again |
+| HW-171 | A RAID volume is degraded or offline | Replace the failed disk now |
+| HW-172 | A disk behind a RAID controller has failed | Replace it in its bay |
+| HW-173 | A disk behind a RAID controller is predicted to fail | Back up, and replace it before it fails |
+| HW-174 | A RAID controller's battery failed, is gone or is worn | Replace the battery |
+| HW-175 | A RAID controller reports a fault | Back up, restart, and contact its maker if it comes back |
 
 Most of these say the same first thing: **back up what is on the disk, now**.
 A disk that is failing may be readable today and not tomorrow, and a
@@ -216,7 +314,7 @@ check is what to run when that alert comes, or to look before it does.
 | `no check has run yet` from `hardware last` | Run `elevate hardware check` first |
 | A line says `skipped` and why | It is not a fault: the machine has no such part, or the part keeps no record, or a self-test was already running; the line says which |
 | Every check says `skipped` and the status is 3 | Nothing could be checked: the lines say why |
-| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery and network; `--disk` takes a name from `lsblk` |
+| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery, network and raid; `--disk` takes a name from `lsblk` |
 | The check ends at once with `not run: a full check was not confirmed` | A full check asks; answer `y`, or give `--yes` |
 | A disk's self-test line says it was aborted or interrupted | A reset or another program stopped it: run the check again |
 | The disk scan takes long | A disk with bad sectors does, since each failed read is tried again several times; Ctrl-C stops it |

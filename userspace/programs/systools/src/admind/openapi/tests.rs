@@ -211,7 +211,9 @@ fn the_log_s_read_takes_its_filters_in_its_query() {
     let names: HashSet<&str> = query.iter().map(|(name, _)| *name).collect();
     assert_eq!(
         names,
-        HashSet::from(["lines", "service", "kernel", "priority", "since", "until", "grep"])
+        HashSet::from([
+            "lines", "service", "kernel", "source", "priority", "since", "until", "grep"
+        ])
     );
     assert!(query.iter().all(|(_, required)| **required == json!(false)));
 }

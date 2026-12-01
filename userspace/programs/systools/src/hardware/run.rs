@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The run of `hardware check`: the areas that take no time (the sensors
-//! and the battery) first, while the machine is at rest; then each disk
+//! The run of `hardware check`: the areas that take no time (the sensors,
+//! the battery and the RAID controllers) first, while the machine is at rest; then each disk
 //! on a thread of its own, since a disk's self-test takes most of the
 //! time and runs by itself, alongside the memory test and the load; and
 //! last the network, whose counts are read at the start and at the end.
+//! The hardware errors, which take no time either, are read with the
+//! sensors and the battery.
 //!
 //! A check is given as soon as it ends, and the run keeps them in the
 //! order of the areas for what it saves. When the person asks for the
@@ -20,7 +22,8 @@ use std::thread;
 
 use super::check::{Area, Check};
 use super::plan::Plan;
-use super::{battery, cpu, disks, memory, monitors, network};
+use super::{battery, cpu, devices, disks, errors, memory, monitors, network, raid, ras};
+use crate::raid::ROOT as RAID;
 use crate::sensors::HWMON;
 
 /// Where the lines that say how far a run is go.
@@ -105,7 +108,11 @@ fn emit_all(sink: &Sink, checks: Vec<Check>) {
 fn timed_checks(plan: &Plan, cards: usize) -> usize {
     let mut count = 0;
     if plan.has(Area::Disks) {
-        count += if plan.disks.is_empty() { 1 } else { plan.disks.len() * disks::CHECKS };
+        count += if plan.disks.is_empty() {
+            1
+        } else {
+            plan.disks.iter().map(|(disk, _)| disks::checks_of(disk)).sum()
+        };
     }
     if plan.has(Area::Memory) {
         count += memory::CHECKS;
@@ -136,9 +143,23 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
     } else {
         Vec::new()
     };
-    sink.expect(sensors.len() + battery.len() + timed_checks(plan, network_before.len()));
+    let hardware_errors = if plan.has(Area::Errors) {
+        errors::run(Path::new(ras::DIR), &devices::Sources::system())
+    } else {
+        Vec::new()
+    };
+    let raid = if plan.has(Area::Raid) { raid::run(Path::new(RAID)) } else { Vec::new() };
+    sink.expect(
+        sensors.len()
+            + battery.len()
+            + hardware_errors.len()
+            + raid.len()
+            + timed_checks(plan, network_before.len()),
+    );
     emit_all(sink, sensors);
     emit_all(sink, battery);
+    emit_all(sink, hardware_errors);
+    emit_all(sink, raid);
     thread::scope(|scope| {
         if plan.has(Area::Disks) {
             if plan.disks.is_empty() {
@@ -184,17 +205,17 @@ mod tests {
         // A machine that shows none of /kernel's classes, as a build
         // machine does, has nothing for these areas.
         let options = Options {
-            areas: vec![Area::Disks, Area::Sensors, Area::Battery, Area::Network],
+            areas: vec![Area::Disks, Area::Sensors, Area::Battery, Area::Network, Area::Errors],
             ..Options::default()
         };
         let plan = plan::build(&options, 1, 0, Vec::new());
         let sink = Sink::new(false, Steps::Off);
         execute(&plan, &AtomicBool::new(false), &sink);
         // Each area gave the one check the run counted on.
-        assert_eq!(sink.planned.load(Ordering::Relaxed), 4);
+        assert_eq!(sink.planned.load(Ordering::Relaxed), 5);
         let checks = sink.into_checks();
         let areas: Vec<Area> = checks.iter().map(|check| check.area).collect();
-        assert_eq!(areas, [Area::Disks, Area::Sensors, Area::Battery, Area::Network]);
+        assert_eq!(areas, [Area::Disks, Area::Sensors, Area::Battery, Area::Network, Area::Errors]);
         assert!(checks.iter().all(|check| check.outcome == Outcome::Skipped));
         assert_eq!(checks[0].detail, "this machine has no disk to check");
     }

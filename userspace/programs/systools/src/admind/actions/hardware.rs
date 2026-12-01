@@ -23,10 +23,17 @@
 //! takes, and the check of them is the command's own rule: each once, and
 //! with a disk, the disks alone.
 //!
-//! `hardware.sensors`, `hardware.highest`, `hardware.devices` and
-//! `hardware.power` run as the person, as the commands answer anyone; with no history, the highest is
-//! `[]`. `hardware.memtest` asks
-//! the start menu for the memory to be tested at the next start, and
+//! `hardware.bmc-sensors` is `hardware.sensors` run as an administrator, which
+//! adds the BMC's sensors, and `hardware.bmc-events` reads its event log,
+//! also as one: the BMC's interface belongs to root. `hardware.identify`
+//! lights the identify light, for 15 seconds unless the Server page asks
+//! for 1, 5 or 15 minutes or until it is turned off, and is an
+//! administrator's change; `off` is its undo.
+//!
+//! `hardware.sensors`, `hardware.highest`, `hardware.devices`,
+//! `hardware.errors` and `hardware.power` run as the person, as the commands
+//! answer anyone; with no history, the highest is `[]`. `hardware.memtest`
+//! asks the start menu for the memory to be tested at the next start, and
 //! `hardware.memtest-cancel` takes that back; each is the other's undo.
 //! Both write the start menu's block on the EFI system partitions and a
 //! file of `/system/state/hardware`, which admind may not name, so their
@@ -66,16 +73,17 @@ const MEMTEST_TESTS: Tests = Tests {
 };
 
 /// The areas `hardware check` has, in the order it checks them.
-const AREAS: [&str; 6] = ["memory", "disks", "cpu", "sensors", "battery", "network"];
+const AREAS: [&str; 8] =
+    ["memory", "disks", "cpu", "sensors", "battery", "network", "errors", "raid"];
 
 /// What a list of areas is made of: the words of [`AREAS`], with one space
 /// between them. That each is there once is the rule that only `check`
 /// says.
-const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network)\
-                             ( (memory|disks|cpu|sensors|battery|network))*$";
+const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network|errors|raid)\
+                             ( (memory|disks|cpu|sensors|battery|network|errors|raid))*$";
 
-/// The most characters of a list of areas: all six, with their spaces.
-const AREAS_MAX: usize = 40;
+/// The most characters of a list of areas: all eight, with their spaces.
+const AREAS_MAX: usize = 52;
 
 /// What a disk's name is made of: the schema's words, which the rule
 /// [`is_disk_name`] says exactly.
@@ -192,8 +200,8 @@ fn reads() -> Examples<Nothing> {
 #[serde(deny_unknown_fields)]
 pub struct Areas {
     /// The areas, as `hardware check` names them, with a space between:
-    /// memory, disks, cpu, sensors, battery and network. Left out, all of
-    /// them.
+    /// memory, disks, cpu, sensors, battery, network and errors. Left out,
+    /// all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub areas: Option<String>,
     /// One disk's name, to check that disk alone.
@@ -215,7 +223,7 @@ impl Args for Areas {
     const FIELDS: &'static [Field] = &[
         Field::text(
             "areas",
-            "What to check, as words with a space between: memory, disks, cpu, sensors, battery and network. Left out, all of them.",
+            "What to check, as words with a space between: memory, disks, cpu, sensors, battery, network and errors. Left out, all of them.",
             1,
             AREAS_MAX,
             Some(AREAS_PATTERN),
@@ -409,6 +417,163 @@ impl Action for Devices {
     }
 }
 
+/// `hardware sensors --json`, as an administrator: the same document, with
+/// the BMC's sensors by kind, which only an administrator may ask the BMC
+/// for. A machine with no BMC gives the document without them.
+pub struct BmcSensors;
+
+impl Action for BmcSensors {
+    const ID: &'static str = "hardware.bmc-sensors";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/bmc/sensors";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the BMC's sensors";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "sensors", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
+/// `bmc events --json`: the BMC's event log, oldest first. The log is not
+/// changed.
+pub struct BmcEvents;
+
+impl Action for BmcEvents {
+    const ID: &'static str = "hardware.bmc-events";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/bmc/events";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the BMC's event log";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["bmc", "events", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
+/// How long the identify light stays on, as the page asks for it, and the
+/// words `bmc identify` takes for each: 15 seconds, the Hardware page's,
+/// when it is left out; 1, 5 or 15 minutes; until it is turned off; and
+/// off.
+const LENGTHS: [(&str, &str); 6] =
+    [("15s", "15"), ("1m", "60"), ("5m", "300"), ("15m", "900"), ("on", "on"), ("off", "off")];
+
+/// The lengths, as the field takes them.
+const LENGTH_WORDS: [&str; 6] =
+    [LENGTHS[0].0, LENGTHS[1].0, LENGTHS[2].0, LENGTHS[3].0, LENGTHS[4].0, LENGTHS[5].0];
+
+/// How long the identify light stays on: one of [`LENGTHS`], or 15 seconds.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Length {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<String>,
+}
+
+impl Length {
+    /// `bmc identify`'s words for it.
+    fn words(&self) -> Option<&'static str> {
+        let length = self.length.as_deref().unwrap_or(LENGTHS[0].0);
+        LENGTHS.iter().find(|(asked, _)| *asked == length).map(|(_, words)| *words)
+    }
+}
+
+impl Args for Length {
+    const FIELDS: &'static [Field] = &[Field::one_of(
+        "length",
+        "How long it stays lit: 15s, 1m, 5m, 15m, on until turned off, or off; left out, 15s.",
+        &LENGTH_WORDS,
+    )
+    .optional()];
+
+    fn check(&self) -> Result<(), Bad> {
+        match self.words() {
+            Some(_) => Ok(()),
+            None => Err(Bad {
+                field: "length",
+                why: "The light stays lit 15s, 1m, 5m or 15m, or on until it is turned off. \
+                      Nothing was lit."
+                    .into(),
+            }),
+        }
+    }
+}
+
+/// `bmc identify 15|60|300|900|on|off`: turns on the light that finds the
+/// machine in a rack, for as long as asked, or turns it off. A timed light
+/// goes off by itself; asked again, it is lit for the new length. Past
+/// 255 seconds, IPMI's most, metricsd keeps it lit (`bmc(8)`).
+pub struct Identify;
+
+impl Action for Identify {
+    const ID: &'static str = "hardware.identify";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/hardware/bmc/identify";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Light the identify light";
+    type Args = Length;
+
+    fn argv(args: &Length) -> Vec<String> {
+        // `check` has taken the length.
+        let words = args.words().unwrap_or(LENGTHS[0].1);
+        ["bmc", "identify", words].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Length> {
+        Examples {
+            good: vec![Length { length: None }, Length { length: Some("5m".into()) }],
+            bad: vec![
+                json!({ "seconds": 60 }),
+                json!({ "on": true }),
+                json!({ "length": "2m" }),
+                json!({ "length": 60 }),
+            ],
+            undo: Some(Undo { action: "hardware.identify", args: json!({ "length": "off" }) }),
+        }
+    }
+}
+
+/// `hardware errors --json`: the hardware errors the kernel has heard of
+/// since the start, from the machine-check banks and the firmware, and the
+/// counts by severity, kind and memory device. The files it reads are
+/// world-readable, so it runs as the person; on a kernel that keeps no
+/// record it says an empty one.
+pub struct Errors;
+
+impl Action for Errors {
+    const ID: &'static str = "hardware.errors";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/errors";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the hardware errors";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "errors", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
 /// `hardware power --json`: the batteries, adapters and UPSes, with their
 /// charge and when a UPS shuts the machine down (ADR 0741).
 pub struct Power;
@@ -583,7 +748,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 12] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 16] = [
         (
             "hardware.show",
             "/api/1/hardware",
@@ -641,6 +806,34 @@ mod tests {
             &["hardware", "devices", "--json"],
         ),
         (
+            "hardware.bmc-sensors",
+            "/api/1/hardware/bmc/sensors",
+            false,
+            Runs::AsAdministrator,
+            &["hardware", "sensors", "--json"],
+        ),
+        (
+            "hardware.bmc-events",
+            "/api/1/hardware/bmc/events",
+            false,
+            Runs::AsAdministrator,
+            &["bmc", "events", "--json"],
+        ),
+        (
+            "hardware.identify",
+            "/api/1/hardware/bmc/identify",
+            true,
+            Runs::AsAdministrator,
+            &["bmc", "identify", "15"],
+        ),
+        (
+            "hardware.errors",
+            "/api/1/hardware/errors",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "errors", "--json"],
+        ),
+        (
             "hardware.power",
             "/api/1/hardware/power",
             false,
@@ -671,17 +864,23 @@ mod tests {
     ];
 
     /// The reads that take nothing.
-    const READS: [&str; 9] = [
+    const READS: [&str; 12] = [
         "hardware.show",
         "hardware.inventory",
+        "hardware.bmc-sensors",
+        "hardware.bmc-events",
         "hardware.last",
         "hardware.history",
         "hardware.sensors",
         "hardware.highest",
         "hardware.devices",
+        "hardware.errors",
         "hardware.power",
         "hardware.memtest-status",
     ];
+
+    /// The BMC's actions, which only an administrator runs.
+    const BMC: [&str; 3] = ["hardware.bmc-sensors", "hardware.bmc-events", "hardware.identify"];
 
     /// The changes of the memory test at the next start.
     const MEMTEST: [&str; 2] = ["hardware.memtest", "hardware.memtest-cancel"];
@@ -726,7 +925,9 @@ mod tests {
             assert_eq!(action.not_self(), None, "{id}");
             assert_eq!(action.cuts_off_on(), None, "{id}");
         }
-        let ours: Vec<_> = REGISTRY.iter().filter(|a| a.id().starts_with("hardware.")).collect();
+        // The Server page's actions share the area, and are tested by their
+        // own module.
+        let ours: Vec<_> = REGISTRY.iter().filter(|a| a.tests().checks == TESTS.checks).collect();
         assert_eq!(ours.len(), ACTIONS.len());
     }
 
@@ -848,7 +1049,9 @@ mod tests {
     #[test]
     fn an_area_that_is_not_one_or_is_named_twice_is_refused_in_words_the_page_shows() {
         let end = "Nothing was done.";
-        let unknown = format!("The areas are memory, disks, cpu, sensors, battery, network. {end}");
+        let unknown = format!(
+            "The areas are memory, disks, cpu, sensors, battery, network, errors, raid. {end}"
+        );
         for areas in [
             "gpu",
             "",
@@ -991,8 +1194,11 @@ mod tests {
             ("/api/1/hardware/sensors", "hardware.sensors"),
             ("/api/1/hardware/highest", "hardware.highest"),
             ("/api/1/hardware/devices", "hardware.devices"),
+            ("/api/1/hardware/errors", "hardware.errors"),
             ("/api/1/hardware/power", "hardware.power"),
             ("/api/1/hardware/memtest", "hardware.memtest-status"),
+            ("/api/1/hardware/bmc/sensors", "hardware.bmc-sensors"),
+            ("/api/1/hardware/bmc/events", "hardware.bmc-events"),
         ] {
             let found = find(REGISTRY, false, path);
             let Found::Action(action, params) = found else { panic!("{path}: {found:?}") };
@@ -1013,6 +1219,7 @@ mod tests {
         for (path, id) in [
             ("/api/1/hardware/memtest/next-start", "hardware.memtest"),
             ("/api/1/hardware/memtest/cancel", "hardware.memtest-cancel"),
+            ("/api/1/hardware/bmc/identify", "hardware.identify"),
         ] {
             let Found::Action(found, params) = find(REGISTRY, true, path) else { panic!("{path}") };
             assert_eq!((found.id(), params.is_empty()), (id, true), "{path}");
@@ -1032,6 +1239,10 @@ mod tests {
             "/api/1/hardware/sensors/x",
             "/api/1/hardware/highest/x",
             "/api/1/hardware/devices/x",
+            "/api/1/hardware/bmc/",
+            "/api/1/hardware/bmc/sensors/x",
+            "/api/1/hardware/bmc/identify/15",
+            "/api/1/hardware/errors/x",
             "/api/1/hardware/power/x",
         ] {
             assert!(matches!(find(REGISTRY, false, path), Found::None), "{path}");
@@ -1054,12 +1265,16 @@ mod tests {
             ("hardware.sensors", true, true, true),
             ("hardware.highest", true, true, true),
             ("hardware.devices", true, true, true),
+            ("hardware.errors", true, true, true),
             ("hardware.power", true, true, true),
             ("hardware.memtest-status", true, true, true),
             ("hardware.inventory", false, true, false),
             ("hardware.check", false, true, false),
             ("hardware.memtest", false, true, false),
             ("hardware.memtest-cancel", false, true, false),
+            ("hardware.bmc-sensors", false, true, false),
+            ("hardware.bmc-events", false, true, false),
+            ("hardware.identify", false, true, false),
         ] {
             let action = action(id);
             let session = |admin, unlocked| {
@@ -1077,7 +1292,7 @@ mod tests {
         assert_eq!(refused("hardware.check", false, true).kind, Kind::NotAdmin);
         assert_eq!(refused("hardware.inventory", true, false).kind, Kind::Locked);
         assert_eq!(refused("hardware.check", true, false).kind, Kind::Locked);
-        for id in MEMTEST {
+        for id in MEMTEST.into_iter().chain(BMC) {
             assert_eq!(refused(id, false, true).kind, Kind::NotAdmin, "{id}");
             assert_eq!(refused(id, true, false).kind, Kind::Locked, "{id}");
         }
@@ -1096,6 +1311,7 @@ mod tests {
             "hardware.sensors",
             "hardware.highest",
             "hardware.devices",
+            "hardware.errors",
             "hardware.power",
             "hardware.memtest-status",
         ] {
@@ -1106,9 +1322,15 @@ mod tests {
                 assert_eq!(call(list, id).unwrap_err().kind, Kind::OutOfScope, "{id} {list}");
             }
         }
-        for id in
-            ["hardware.inventory", "hardware.check", "hardware.memtest", "hardware.memtest-cancel"]
-        {
+        for id in [
+            "hardware.inventory",
+            "hardware.check",
+            "hardware.memtest",
+            "hardware.memtest-cancel",
+            "hardware.bmc-sensors",
+            "hardware.bmc-events",
+            "hardware.identify",
+        ] {
             for list in ["hardware", "*"] {
                 assert!(call(list, id).is_ok(), "{id} {list}");
             }
@@ -1129,7 +1351,7 @@ mod tests {
         assert_eq!(schema["required"], json!([]));
         assert_eq!(schema["additionalProperties"], false);
         let areas = &schema["properties"]["areas"];
-        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(40)));
+        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(52)));
         assert_eq!(areas["pattern"], AREAS_PATTERN);
         let disk = &schema["properties"]["disk"];
         assert_eq!((&disk["minLength"], &disk["maxLength"]), (&json!(1), &json!(32)));
@@ -1138,6 +1360,9 @@ mod tests {
         for id in READS.into_iter().chain(MEMTEST) {
             assert_eq!(super::super::schema(action(id).fields())["properties"], json!({}), "{id}");
         }
+        let identify = super::super::schema(action("hardware.identify").fields());
+        assert_eq!(identify["required"], json!([]));
+        assert_eq!(identify["properties"]["length"]["enum"], json!(LENGTH_WORDS));
     }
 
     #[test]
@@ -1159,9 +1384,10 @@ mod tests {
             let action = action(id);
             let (good, bad, undo) = action.example_values();
             assert!(!bad.is_empty(), "{id}");
-            // The memory test's changes put each other back; a check leaves
-            // nothing to put back.
-            assert_eq!(undo.is_some(), MEMTEST.contains(&id), "{id}");
+            // The memory test's changes put each other back, and off puts
+            // out the light; a check leaves nothing to put back.
+            let undone = MEMTEST.contains(&id) || id == "hardware.identify";
+            assert_eq!(undo.is_some(), undone, "{id}");
             for args in &good {
                 assert!(action.prepare(args.clone()).is_ok(), "{id}");
             }
@@ -1255,6 +1481,7 @@ mod tests {
         // one call covers every sensor and every disk.
         assert_eq!(argv("hardware.sensors", json!({})), ["hardware", "sensors", "--json"]);
         assert_eq!(argv("hardware.devices", json!({})), ["hardware", "devices", "--json"]);
+        assert_eq!(argv("hardware.errors", json!({})), ["hardware", "errors", "--json"]);
         assert_eq!(argv("hardware.power", json!({})), ["hardware", "power", "--json"]);
         assert_eq!(
             argv("hardware.memtest-status", json!({})),
@@ -1265,6 +1492,7 @@ mod tests {
             "hardware.sensors",
             "hardware.highest",
             "hardware.devices",
+            "hardware.errors",
             "hardware.power",
             "hardware.memtest-status",
         ] {
@@ -1272,5 +1500,61 @@ mod tests {
             assert!(!action(id).changes() && !action(id).long(), "{id}");
             assert_eq!(action(id).answers(), [0], "{id}");
         }
+    }
+
+    #[test]
+    fn the_bmc_is_read_and_lit_by_an_administrator_and_no_one_else() {
+        assert_eq!(argv("hardware.bmc-sensors", json!({})), ["hardware", "sensors", "--json"]);
+        assert_eq!(argv("hardware.bmc-events", json!({})), ["bmc", "events", "--json"]);
+        // The light is 15 seconds unless a length is asked for, which is
+        // one of the page's, said in the seconds `bmc identify` takes.
+        assert_eq!(argv("hardware.identify", json!({})), ["bmc", "identify", "15"]);
+        for (length, words) in [
+            ("15s", "15"),
+            ("1m", "60"),
+            ("5m", "300"),
+            ("15m", "900"),
+            ("on", "on"),
+            ("off", "off"),
+        ] {
+            assert_eq!(
+                argv("hardware.identify", json!({ "length": length })),
+                ["bmc", "identify", words],
+                "{length}"
+            );
+        }
+        assert_eq!(argv("hardware.identify", json!({ "length": null })), ["bmc", "identify", "15"]);
+        for args in [
+            json!({ "seconds": 60 }),
+            json!({ "on": true }),
+            json!({ "off": true }),
+            json!({ "length": 60 }),
+            json!({ "length": ["1m"] }),
+        ] {
+            assert_eq!(
+                action("hardware.identify").prepare(args).unwrap_err().kind,
+                Kind::BadRequest
+            );
+        }
+        let why = "The light stays lit 15s, 1m, 5m or 15m, or on until it is turned off. \
+                   Nothing was lit.";
+        for length in ["2m", "15", "60", "ON", "1m ", "", "1 m", "forever"] {
+            assert_eq!(
+                refused("hardware.identify", json!({ "length": length })),
+                (Kind::BadValue, Some("length"), why.into()),
+                "{length:?}"
+            );
+        }
+        // Off is the undo of any length.
+        let (_, _, undo) = action("hardware.identify").example_values();
+        assert_eq!(undo.unwrap().args, json!({ "length": "off" }));
+        for id in BMC {
+            assert_eq!(action(id).runs(), Runs::AsAdministrator, "{id}");
+            assert!(!action(id).long() && action(id).restarts().is_none(), "{id}");
+            assert_eq!(action(id).answers(), [0], "{id}");
+        }
+        assert!(action("hardware.identify").changes());
+        assert!(!action("hardware.bmc-sensors").changes());
+        assert!(!action("hardware.bmc-events").changes());
     }
 }

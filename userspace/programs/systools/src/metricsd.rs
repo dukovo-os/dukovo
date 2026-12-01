@@ -7,14 +7,18 @@
 //! the machine: the processors, memory, disks, filesystems, network
 //! cards, temperatures (a disk's from what diskhealth(8) last read of it,
 //! never from asking the disk), each service's use of both and each Btrfs
-//! volume's missing disks. It keeps one row of that in the history,
+//! volume's missing disks, and the hardware errors the kernel has heard
+//! of. It keeps one row of that in the history,
 //! two weeks at the step and a year at one record an hour, and writes the
 //! newest row as text for `metrics now`. Nothing leaves the machine
 //! unless the owner names a Prometheus server in metrics.toml(5).
 //!
 //! - [`sample`] reads the machine and makes the row of two readings;
+//! - [`bmc`] adds the baseboard management controller's temperatures, fans
+//!   and power to the row, and tells of the entries its event log gains;
 //! - [`store`] is the history's files, which `metrics` and the console
 //!   read;
+//! - [`ras`] makes the series and the alerts of the hardware errors;
 //! - [`settings`] reads `/system/settings/metrics.toml`.
 //!
 //! metricsd never ends because of what it reads or writes: a source that
@@ -23,8 +27,10 @@
 //! log (`log metricsd`) and again when it is over. SIGTERM writes the rows
 //! waiting and ends, SIGHUP reads metrics.toml again.
 
+pub(crate) mod bmc;
 mod command;
 mod prometheus;
+mod ras;
 pub(crate) mod sample;
 mod settings;
 mod store;
@@ -210,6 +216,8 @@ struct Daemon {
     warnings: Warnings,
     /// How the alerts reach alertd.
     set_alerts: SetAlerts,
+    /// The machine's BMC, which a machine without one leaves idle.
+    bmc: bmc::Bmc,
     said: Said,
 }
 
@@ -227,8 +235,14 @@ type SetAlerts = Box<dyn FnMut(&[Alert]) -> Result<(), String>>;
 impl Daemon {
     fn new(places: Places, sources: Sources, set_alerts: SetAlerts) -> Daemon {
         let mut warnings = Warnings::new(Thresholds::default(), &places.ssl);
+        let bmc = bmc::Bmc::system(
+            &places.state,
+            &places.live,
+            Box::new(|alert| client::event(alert, client::Screen::Tell)),
+        );
         // The line of a filesystem's filling goes on from the history.
         warnings.backfill(&places.state, unix_seconds());
+        warnings.keep_ras_in(&places.state);
         let mut daemon = Daemon {
             places,
             reader: Arc::new(Mutex::new(Reader::new(sources))),
@@ -239,6 +253,7 @@ impl Daemon {
             unwritten: 0,
             warnings,
             set_alerts,
+            bmc,
             said: Said::default(),
         };
         daemon.reload();
@@ -304,7 +319,8 @@ impl Daemon {
     /// writes it as text.
     fn step(&mut self) {
         let snapshot = self.reader.lock().unwrap_or_else(PoisonError::into_inner).read();
-        let row = sample::series(self.previous.as_ref(), &snapshot);
+        let mut row = sample::series(self.previous.as_ref(), &snapshot);
+        row.extend(self.bmc.step());
         self.write_now(&row);
         self.keep(snapshot.at, &row);
         self.warn(&snapshot);

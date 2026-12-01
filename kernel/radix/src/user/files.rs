@@ -2774,6 +2774,26 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                     crate::audio::control(file, a.request, may_write, &mut copy_in, &mut copy_out)?;
                     0
                 }
+                Target::Ipmi => {
+                    // The BMC can restart the machine: a description
+                    // opened to read only may not send to it.
+                    found.cap.check(ObjectKind::File, Rights::WRITE).map_err(cap_error)?;
+                    let size = a.size;
+                    let copy_in = |bytes: &mut [u8]| {
+                        if size < bytes.len() as u64 || !Arch::copy_from_user(bytes, a.buffer) {
+                            return Err(error(Kernel::BadAddress));
+                        }
+                        Ok(())
+                    };
+                    let copy_out = |bytes: &[u8]| {
+                        if size < bytes.len() as u64 || !Arch::copy_to_user(a.buffer, bytes) {
+                            return Err(error(Kernel::BadAddress));
+                        }
+                        Ok(())
+                    };
+                    fs::ipmi::control(file, a.request, a.size, copy_in, copy_out)?;
+                    0
+                }
                 Target::Node if matches!(a.request, file::CLONE | file::CLONE_RANGE) => {
                     clone_file(user, found, file, &a)?;
                     0
@@ -3838,6 +3858,8 @@ enum Target<'a> {
     Audio,
     /// `/devices/crashes` (ADR 0530).
     Crashes,
+    /// `/devices/ipmi0` (ADR 0661).
+    Ipmi,
     /// An event counter (ADR 0613).
     Counter(&'a fs::counter::Counter),
     /// A timer file (ADR 0613).
@@ -3879,6 +3901,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::Audio
     } else if file.is_crashes() {
         Target::Crashes
+    } else if file.is_ipmi() {
+        Target::Ipmi
     } else if let Some(counter) = file.counter() {
         Target::Counter(counter)
     } else if let Some(timer) = file.timer_file() {
@@ -3988,6 +4012,7 @@ fn read_special(
         Target::SignalFile(signals) => signals.read(user, out, non_blocking).map(|n| n as u64),
         Target::ProcessFile => Err(error(Kernel::InvalidArgument)),
         Target::Framebuffer | Target::Audio | Target::Node => Ok(0),
+        Target::Ipmi => Err(error(Kernel::InvalidArgument)),
     }
 }
 
@@ -4148,7 +4173,7 @@ fn write_special(
             Ok(written)
         }
         Target::Framebuffer => fs::framebuffer::write(file, offset, data).map(|n| n as u64),
-        Target::Keyboard | Target::Mouse | Target::Crashes | Target::Watch => {
+        Target::Keyboard | Target::Mouse | Target::Crashes | Target::Watch | Target::Ipmi => {
             Err(error(Kernel::InvalidArgument))
         }
         Target::Counter(counter) => counter.write(data, non_blocking).map(|n| n as u64),

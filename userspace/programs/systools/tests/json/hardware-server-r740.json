@@ -1,0 +1,352 @@
+{
+  "format": 1,
+  "bays": [
+    {
+      "bay": "Bay 0",
+      "interface": "sata",
+      "level": "RAID 1",
+      "media": "ssd",
+      "model": "INTEL SSDSC2KB48",
+      "rebuild": null,
+      "size": 480103981056,
+      "slot": 0,
+      "state": "online",
+      "volume": "boot"
+    },
+    {
+      "bay": "Bay 1",
+      "interface": "sata",
+      "level": "RAID 1",
+      "media": "ssd",
+      "model": "INTEL SSDSC2KB48",
+      "rebuild": null,
+      "size": 480103981056,
+      "slot": 1,
+      "state": "online",
+      "volume": "boot"
+    },
+    {
+      "bay": "Bay 2",
+      "interface": "sas",
+      "level": "RAID 5",
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": null,
+      "size": 1200243695616,
+      "slot": 2,
+      "state": "online",
+      "volume": "data"
+    },
+    {
+      "bay": "Bay 3",
+      "interface": "sas",
+      "level": "RAID 5",
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": null,
+      "size": 1200243695616,
+      "slot": 3,
+      "state": "online",
+      "volume": "data"
+    },
+    {
+      "bay": "Bay 4",
+      "interface": "sas",
+      "level": "RAID 5",
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": null,
+      "size": 1200243695616,
+      "slot": 4,
+      "state": "failed",
+      "volume": "data"
+    },
+    {
+      "bay": "Bay 5",
+      "interface": "sas",
+      "level": "RAID 5",
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": null,
+      "size": 1200243695616,
+      "slot": 5,
+      "state": "online",
+      "volume": "data"
+    },
+    {
+      "bay": "Bay 6",
+      "interface": "sas",
+      "level": "RAID 5",
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": 42,
+      "size": 1200243695616,
+      "slot": 6,
+      "state": "rebuilding",
+      "volume": "data"
+    },
+    {
+      "bay": "Bay 7",
+      "interface": "sas",
+      "level": null,
+      "media": "hdd",
+      "model": "ST1200MM0099",
+      "rebuild": null,
+      "size": 1200243695616,
+      "slot": 7,
+      "state": "unconfigured-good",
+      "volume": null
+    }
+  ],
+  "bmc": {
+    "firmware": "3.40",
+    "ipmi_version": "2.0",
+    "lan_address": "10.0.30.41",
+    "maker": "Dell",
+    "read": "2026-11-30T14:05:00Z"
+  },
+  "cooling": {
+    "exhaust": 38.0,
+    "exhaust_sensor": "Exhaust Temp",
+    "fans": [
+      {
+        "name": "Fan 1",
+        "rpm": 5520.0,
+        "series": "Fan 1",
+        "state": "ok"
+      },
+      {
+        "name": "Fan 2",
+        "rpm": 5480.0,
+        "series": "Fan 2",
+        "state": "ok"
+      },
+      {
+        "name": "Fan 3",
+        "rpm": 5640.0,
+        "series": "Fan 3",
+        "state": "ok"
+      },
+      {
+        "name": "Fan 4",
+        "rpm": 5560.0,
+        "series": "Fan 4",
+        "state": "ok"
+      },
+      {
+        "name": "Fan 5",
+        "rpm": 5400.0,
+        "series": "Fan 5",
+        "state": "ok"
+      },
+      {
+        "name": "Fan 6",
+        "rpm": 5520.0,
+        "series": "Fan 6",
+        "state": "ok"
+      }
+    ],
+    "fans_redundant": "redundant",
+    "inlet": 23.0,
+    "inlet_limit": 42.0,
+    "inlet_sensor": "Inlet Temp"
+  },
+  "events": [
+    {
+      "direction": "asserted",
+      "event": "redundancy lost",
+      "id": 10,
+      "reading": null,
+      "reading_raw": null,
+      "record_type": 2,
+      "sensor": "PS Redundancy",
+      "sensor_number": 22,
+      "sensor_type": "power supply",
+      "severity": "warning",
+      "since_start": null,
+      "threshold": null,
+      "threshold_raw": null,
+      "time": "2026-11-29T22:47:00Z"
+    },
+    {
+      "direction": "asserted",
+      "event": "input lost (AC or DC)",
+      "id": 11,
+      "reading": null,
+      "reading_raw": null,
+      "record_type": 2,
+      "sensor": "PS2 Status",
+      "sensor_number": 22,
+      "sensor_type": "power supply",
+      "severity": "critical",
+      "since_start": null,
+      "threshold": null,
+      "threshold_raw": null,
+      "time": "2026-11-29T22:47:00Z"
+    }
+  ],
+  "identify": "off",
+  "log": {
+    "capacity": 1024,
+    "entries": 348,
+    "overflow": false
+  },
+  "machine": {
+    "maker": "Dell Inc.",
+    "model": "PowerEdge R740",
+    "rack": "Rack B4, U12",
+    "rate": {
+      "currency": "EUR",
+      "per_kwh": 0.25
+    },
+    "up_seconds": 1036800
+  },
+  "onboard": [
+    {
+      "device": "Broadcom BCM5720",
+      "name": "Integrated NIC 1",
+      "ports": [
+        "net0",
+        "net1",
+        "net2",
+        "net3"
+      ]
+    }
+  ],
+  "ports": [
+    {
+      "label": "Integrated NIC 1, port 1",
+      "link": true,
+      "most_mbps": null,
+      "name": "net0",
+      "speed_mbps": 1000
+    },
+    {
+      "label": "Integrated NIC 1, port 2",
+      "link": true,
+      "most_mbps": null,
+      "name": "net1",
+      "speed_mbps": 1000
+    },
+    {
+      "label": "Integrated NIC 1, port 3",
+      "link": false,
+      "most_mbps": null,
+      "name": "net2",
+      "speed_mbps": null
+    },
+    {
+      "label": "Integrated NIC 1, port 4",
+      "link": false,
+      "most_mbps": null,
+      "name": "net3",
+      "speed_mbps": null
+    },
+    {
+      "label": "Slot 2, port 1",
+      "link": true,
+      "most_mbps": null,
+      "name": "net4",
+      "speed_mbps": 1000
+    },
+    {
+      "label": "Slot 2, port 2",
+      "link": false,
+      "most_mbps": null,
+      "name": "net5",
+      "speed_mbps": null
+    },
+    {
+      "label": "Slot 3, port 1",
+      "link": true,
+      "most_mbps": null,
+      "name": "net6",
+      "speed_mbps": 10000
+    },
+    {
+      "label": "Slot 3, port 2",
+      "link": true,
+      "most_mbps": null,
+      "name": "net7",
+      "speed_mbps": 10000
+    }
+  ],
+  "power": {
+    "cap": {
+      "active": false,
+      "watts": null
+    },
+    "from": "dcmi",
+    "watts": 312.0
+  },
+  "slots": [
+    {
+      "address": null,
+      "device": null,
+      "name": "Slot 1",
+      "ports": [],
+      "usage": "available",
+      "width": "x8"
+    },
+    {
+      "address": "0000:3b:00.0",
+      "device": "Mellanox ConnectX-4 Lx",
+      "name": "Slot 2",
+      "ports": [
+        "net4",
+        "net5"
+      ],
+      "usage": "in-use",
+      "width": "x8"
+    },
+    {
+      "address": "0000:5e:00.0",
+      "device": "Intel X710",
+      "name": "Slot 3",
+      "ports": [
+        "net6",
+        "net7"
+      ],
+      "usage": "in-use",
+      "width": "x8"
+    }
+  ],
+  "supplies": [
+    {
+      "name": "PSU 1",
+      "series": "Pwr Consumption 1",
+      "state": "on",
+      "volts_in": 229.0,
+      "watts_in": null,
+      "watts_out": 312.0,
+      "words": "Presence detected"
+    },
+    {
+      "name": "PSU 2",
+      "series": "Pwr Consumption 2",
+      "state": "no-power",
+      "volts_in": 0.0,
+      "watts_in": null,
+      "watts_out": 0.0,
+      "words": "Presence detected, input lost (AC or DC)"
+    }
+  ],
+  "supplies_redundant": "not-redundant",
+  "voltages": [
+    {
+      "name": "PS1 Voltage 1",
+      "state": "ok",
+      "volts": 229.0
+    },
+    {
+      "name": "PS2 Voltage 2",
+      "state": "critical",
+      "volts": 0.0
+    },
+    {
+      "name": "System Board 3.3V",
+      "state": "ok",
+      "volts": 3.31
+    }
+  ]
+}

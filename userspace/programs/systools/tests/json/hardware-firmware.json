@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "firmware": [
+    {
+      "date": "2023-06-12",
+      "from": "firmware-tables",
+      "part": "BIOS",
+      "version": "2.19.1"
+    },
+    {
+      "date": null,
+      "from": "bmc",
+      "part": "BMC, Dell",
+      "version": "3.40"
+    },
+    {
+      "date": null,
+      "from": "controller",
+      "part": "RAID controller, PERC H740P Mini",
+      "version": "51.16.0-5150"
+    },
+    {
+      "date": null,
+      "from": "disk",
+      "part": "Bays 0 and 1, INTEL SSDSC2KB48",
+      "version": "XCV10132"
+    },
+    {
+      "date": null,
+      "from": "disk",
+      "part": "Bays 2 to 7, SEAGATE ST1200MM0099",
+      "version": "ST31"
+    },
+    {
+      "date": null,
+      "from": "kernel",
+      "part": "Processor microcode",
+      "version": "0x2007006"
+    }
+  ]
+}

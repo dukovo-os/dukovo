@@ -105,6 +105,9 @@ pub struct Filter {
     pub service: Option<String>,
     /// The kernel's records (`--kernel`).
     pub kernel: bool,
+    /// The records of a source that is neither a service nor the kernel
+    /// as a whole (`--source`): `bmc` or `hardware`.
+    pub source: Option<String>,
     /// The least urgent level shown (`--priority`).
     pub priority: Option<String>,
     /// What a record's text matches (`--grep`).
@@ -505,6 +508,7 @@ impl Console {
                 let mut fields = words(&[b"follow", session.as_bytes(), whose]);
                 fields.extend([given(&filter.service), kernel.to_vec()]);
                 fields.extend([given(&filter.priority), given(&filter.grep)]);
+                fields.push(given(&filter.source));
                 fields
             }
             Console::TerminalEnded { name, by, title } => {
@@ -635,6 +639,7 @@ impl Console {
                 kernel @ (b"" | b"kernel"),
                 priority,
                 grep,
+                source,
             ] => {
                 let given = |field: &[u8]| -> Option<Option<String>> {
                     if field.is_empty() { Some(None) } else { text(field).map(Some) }
@@ -645,6 +650,7 @@ impl Console {
                     filter: Filter {
                         service: given(service)?,
                         kernel: kernel == b"kernel",
+                        source: given(source)?,
                         priority: given(priority)?,
                         grep: given(grep)?,
                     },
@@ -933,7 +939,13 @@ mod tests {
                     kernel: false,
                     priority: Some("warning".into()),
                     grep: Some("timed out".into()),
+                    source: None,
                 },
+            },
+            Console::Follow {
+                session: "3f9a".into(),
+                all: true,
+                filter: Filter { source: Some("bmc".into()), ..Filter::default() },
             },
             Console::Follow {
                 session: "3f9a".into(),
@@ -996,13 +1008,14 @@ mod tests {
             &[b"terminal", b"s", b"root", b"xterm"],
             &[b"terminal", b"s", b"own"],
             &[b"terminal", b"s", b"own", b"xterm", b"\xff"],
-            // A follow has its seven fields, and says whose and kernel or
+            // A follow has its eight fields, and says whose and kernel or
             // nothing in its own words; a NUL in one of them is one more.
-            &[b"follow", b"s", b"root", b"", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"", b"yes", b"", b""],
-            &[b"follow", b"s", b"own", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"a", b"b", b"", b"", b""],
-            &[b"follow", b"s", b"own", b"\xff", b"", b"", b""],
+            &[b"follow", b"s", b"root", b"", b"", b"", b"", b""],
+            &[b"follow", b"s", b"own", b"", b"yes", b"", b"", b""],
+            &[b"follow", b"s", b"own", b"", b"", b"", b""],
+            &[b"follow", b"s", b"own", b"a", b"b", b"", b"", b"", b""],
+            &[b"follow", b"s", b"own", b"\xff", b"", b"", b"", b""],
+            &[b"follow", b"s", b"own", b"", b"", b"", b"", b"\xff"],
             &[b"follow-end", b"s", b"0"],
             &[b"follow-end", b"s", b"-1"],
             &[b"follow-end", b"s", b"x"],

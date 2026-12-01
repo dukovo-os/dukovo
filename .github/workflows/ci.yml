@@ -96,13 +96,8 @@ jobs:
       # Clippy checks the programs on Rust's standard library against the
       # rust-std port.
       - name: Restore the built ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
@@ -173,13 +168,8 @@ jobs:
 
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
@@ -360,13 +350,8 @@ jobs:
 
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
@@ -654,13 +639,8 @@ jobs:
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
         id: ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
@@ -815,13 +795,8 @@ jobs:
 
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ needs.ports.outputs.key }}
           restore-keys: ${{ needs.ports.outputs.prefix }}
 
@@ -1089,15 +1064,11 @@ jobs:
       # whenever a port was built, on a pull request too, for its next push.
       - name: Restore the built ports
         id: restore
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/container/ports/sources
           key: ${{ steps.ports-key.outputs.key }}
           restore-keys: ${{ steps.ports-key.outputs.prefix }}
+          sources: target/container/ports/sources
 
       - name: Note the ports' stamps
         id: before
