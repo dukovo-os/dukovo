@@ -664,6 +664,16 @@ fn projection(id: &str, answer: &Value) -> Value {
             }
             about
         }
+        // The seconds the machine has been up are not the same a moment
+        // later either.
+        "hardware.server" => {
+            let mut server = answer.clone();
+            if let Some(Value::Object(machine)) = server.get_mut("machine") {
+                let up = machine.get("up_seconds").is_some_and(Value::is_u64);
+                machine.insert("up_seconds".into(), json!(up));
+            }
+            server
+        }
         // The values move at each step of metricsd, and a series may be
         // there in one reading and not in the next: what holds is that
         // every value is a number.
@@ -1683,6 +1693,13 @@ mod tests {
             projection("metrics.usage", &usage(json!([[5, 9.0], [6, 1.0]])))
         );
         assert_ne!(projection("metrics.usage", &usage(json!(3))), projection("metrics.usage", &usage(json!([]))));
+        let server = |up: Value| json!({"machine": {"model": "PowerEdge R740", "up_seconds": up}, "bmc": {"state": "ok"}});
+        assert_eq!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(json!(866))));
+        assert_ne!(projection("hardware.server", &server(json!(864))), projection("hardware.server", &server(Value::Null)));
+        assert_ne!(
+            projection("hardware.server", &server(json!(864))),
+            projection("hardware.server", &json!({"machine": {"model": "other", "up_seconds": 864}, "bmc": {"state": "ok"}}))
+        );
         assert_eq!(projection("console.notices", &json!({"notices": []})), json!({"notices": []}));
     }
 
