@@ -146,6 +146,11 @@ fields of `linux.resources` that Hull takes:
   each other. `linux.resources.cpu.quota`, `cpus` and the like are refused
   by name; so are huge page limits, a limit that turns the out-of-memory
   killer off, RDMA, network classes and priorities, and `linux.resources.unified`.
+- **New files at the top of the root.** A container's `/`, and its `/dev`,
+  are folders of its view, which take no new files: a program that makes
+  `/output` is refused, though one that makes `/tmp/output` is not. A view
+  whose folders make new files in the root filesystem comes in a later
+  step.
 - **A time namespace,** as the machine has one clock for every container,
   and **SELinux and AppArmor labels,** which Dukovo has no counterpart of.
 - **Pause, resume and checkpoint.** `hull pause`, `resume`, `checkpoint`,
@@ -156,16 +161,20 @@ fields of `linux.resources` that Hull takes:
 - **Podman itself, and Linux bundles with services.** They come after the
   network spaces.
 - **Some of the OCI runtime-tools' tests.** Hull is checked against the
-  Open Container Initiative's own validation tests of a runtime. 34 of the
-  58 run and must pass. 24 wait, each for a reason in
+  Open Container Initiative's own validation tests of a runtime. 26 of the
+  58 run and must pass. 32 wait, each for a reason in
   `tools/xtask/src/test/containers-validation.txt`: CPU quota and CPU sets
   (two), huge pages (two), device rules and `net_cls`, which Dukovo has no
   counterpart of (four), joining a namespace by its path and the network
   sysctls (five, for the network spaces), AppArmor and SELinux labels
-  (two), the root's propagation, which Hull takes and ignores (one), and
+  (two), the root's propagation, which Hull takes and ignores (one),
   Linux's control group files of the machine itself, which the tests read
   in `/proc` and `/sys` and a Linux program outside `linux run` does not
-  have (eight).
+  have (eight), new files at the top of the root (two), device nodes,
+  which only root may make (two), and tests that cannot pass as they are
+  written (four). The list also names two skips that a test may say and
+  still pass: the root that takes no new files, and the host name a test
+  leaves unset on purpose.
 
 See radix-containers(7) for how the kernel makes each part, and
 [Linux programs](linux-programs.md) for the layer the container's programs

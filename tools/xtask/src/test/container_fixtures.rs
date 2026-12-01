@@ -225,6 +225,9 @@ pub(super) struct Tests {
     pub run: Vec<String>,
     /// The tests that are not run, each with what Hull or Dukovo lacks.
     pub wait: Vec<(String, String)>,
+    /// The messages of runtimetest's skips that a test may say and pass,
+    /// each with why.
+    pub skips: Vec<(String, String)>,
 }
 
 impl Tests {
@@ -237,19 +240,38 @@ impl Tests {
         Self::parse(TESTS)
     }
 
-    /// Reads `run NAME` and `wait NAME REASON` lines, with `#` comments and
-    /// empty lines between them.
+    /// Reads `run NAME`, `wait NAME REASON` and `skip "MESSAGE" REASON`
+    /// lines, with `#` comments and empty lines between them.
     ///
     /// # Errors
     ///
-    /// If a line is neither, a name is not a test's, a test is listed twice
-    /// or a waiting test has no reason.
+    /// If a line is none of them, a name is not a test's, a test is listed
+    /// twice, a waiting test or a skip has no reason, or a skip's message
+    /// is empty or has a quote, which the script's shell would read.
     pub(super) fn parse(text: &str) -> std::result::Result<Self, String> {
-        let mut tests = Self { run: Vec::new(), wait: Vec::new() };
+        let mut tests = Self { run: Vec::new(), wait: Vec::new(), skips: Vec::new() };
         let mut seen = BTreeSet::new();
         for (index, line) in text.lines().enumerate() {
             let (at, line) = (index + 1, line.trim());
             if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("skip ") {
+                let skip = rest
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(message, reason)| (message, reason.trim()))
+                    .filter(|(message, reason)| {
+                        !message.is_empty() && !message.contains('\'') && !reason.is_empty()
+                    });
+                let Some((message, reason)) = skip else {
+                    return Err(format!(
+                        "line {at}: a skip is `skip \"MESSAGE\" REASON`, with no quote in the \
+                         message"
+                    ));
+                };
+                tests.skips.push((message.to_string(), reason.to_string()));
                 continue;
             }
             let mut words = line.splitn(3, char::is_whitespace);
@@ -467,9 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn five_a_runs_thirty_four_of_the_fifty_eight_tests_and_twenty_four_wait() {
+    fn five_a_runs_twenty_six_of_the_fifty_eight_tests_and_thirty_two_wait() {
         let tests = Tests::listed().unwrap();
-        assert_eq!((tests.run.len(), tests.wait.len()), (34, 24));
+        assert_eq!((tests.run.len(), tests.wait.len()), (26, 32));
+        assert_eq!(tests.skips.len(), 2);
         // linux_sysctl waits for 5b's network spaces.
         assert!(tests.wait.iter().any(|(name, why)| name == "linux_sysctl" && why.contains("5b")));
         assert!(!tests.run.iter().any(|name| name == "linux_sysctl"));
@@ -483,7 +506,20 @@ mod tests {
         assert_eq!(Tests::parse(bare).unwrap_err(), "line 1: kill waits with no reason");
         let odd = "run Kill\n";
         assert!(Tests::parse(odd).unwrap_err().contains("not the name of a test"));
-        assert!(Tests::parse("skip kill\n").unwrap_err().contains("`run NAME`"));
+        assert!(Tests::parse("pass kill\n").unwrap_err().contains("`run NAME`"));
+    }
+
+    #[test]
+    fn a_skip_names_its_message_and_why() {
+        let tests = Tests::parse("skip \"hostname not set\" none is set on purpose\n").unwrap();
+        let skip = ("hostname not set".to_string(), "none is set on purpose".to_string());
+        assert_eq!(tests.skips, [skip]);
+        for wrong in ["skip kill\n", "skip \"x\"\n", "skip \"\" why\n", "skip \"it's\" why\n"] {
+            assert!(
+                Tests::parse(wrong).unwrap_err().contains("skip \"MESSAGE\" REASON"),
+                "{wrong}"
+            );
+        }
     }
 
     #[test]

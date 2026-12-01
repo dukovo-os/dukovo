@@ -24,10 +24,12 @@
 //! console and runs the tests one at a time, each under a time limit.
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
-//! tests: 34 that 5a runs, each of which must pass (a test that skips is
-//! not a pass), and 24 that wait, each with what Hull or Dukovo lacks. The
-//! test ends when every test has run, so that one run shows all that
-//! failed, each with the lines of its TAP output that say why.
+//! tests: 26 that 5a runs, each of which must pass (a test that skips is
+//! not a pass, but for the skips the list names, each with why), and 32
+//! that wait, each with what Hull or Dukovo lacks or what keeps the test
+//! from passing. The test ends when every test has run, so that one run
+//! shows all that failed, each with the lines of its TAP output that say
+//! why.
 
 use super::super::container_fixtures::{self, Tests};
 use super::super::*;
@@ -49,22 +51,30 @@ const TEST_SECONDS: u64 = 120;
 
 /// How long the run may take together, in seconds: each test at its limit,
 /// and the script's start.
-const RUN_SECONDS: u64 = TEST_SECONDS * 34 + 60;
+const RUN_SECONDS: u64 = TEST_SECONDS * 26 + 60;
 
 /// The script that runs the tests, `run-validation.sh`, from the folder of
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
-/// which the tests read `runtimetest` and the root file system's tarball
-/// from, alone and for at most `@SECONDS@` seconds, with `RUNTIME=hull`
-/// and `PATH=/system/commands`.
+/// in a folder of alice's with her copies of `runtimetest` and the root
+/// file system's tarball, which the tests read, alone and for at most
+/// `@SECONDS@` seconds, with `RUNTIME=hull` and `PATH=/system/commands`.
 /// A test passes when it ends with status 0, says at least one `ok` and no
-/// `not ok`, and skips nothing: a TAP skip is a check the runtime was not
-/// held to. The script says a line for each test that did not pass, with the
-/// first four lines of its output that say why, each cut to fit the screen,
-/// and then either that every test passed or how many did not. Each test's
-/// line is also in /tmp/containers-validation.txt.
+/// `not ok`, and skips nothing but the skips of `@KNOWN_SKIPS@`: a TAP skip
+/// is a check the runtime was not held to. Each skip is read to the end of
+/// its message, which in runtimetest's output nested in a test's own ends
+/// at an escaped newline. The script says a line for each test that did not
+/// pass, with the first four lines of its output that say why, each cut to
+/// fit the screen, and then either that every test passed or how many did
+/// not. Each test's line is also in /tmp/containers-validation.txt.
 const SCRIPT: &str = r#"#!/bin/sh
 dir=$(cd "$(dirname "$0")" && pwd)/@RUNTIME_TOOLS@
-cd "$dir" || exit 1
+# The tests copy runtimetest into each bundle and give the copy the
+# owner of the one they read, which a person may do only for their own:
+# so they read alice's copies, not the disk's.
+work=/tmp/runtime-tools
+rm -rf "$work"
+mkdir -p "$work" && cp "$dir/runtimetest" "$dir/rootfs-amd64.tar.gz" "$work/" || exit 1
+cd "$work" || exit 1
 export RUNTIME=hull PATH=/system/commands
 summary=/tmp/containers-validation.txt
 : > "$summary"
@@ -76,12 +86,16 @@ for name in @TESTS@; do
 	timeout -k 5 @SECONDS@ "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
 	status=$?
 	if [ "$status" -eq 0 ] && grep -q '^ok' "$log" \
-		&& ! grep -q -i -e '^not ok' -e '# skip' "$log"; then
+		&& ! grep -q -i -e '^not ok' "$log" \
+		&& ! grep -o -i -e '# skip[^\\]*' "$log" @KNOWN_SKIPS@ | grep -q .; then
 		echo "containers-validation: $name ok" >> "$summary"
 	else
 		failed=$((failed + 1))
 		echo "containers-validation: $name FAILED, status $status" | tee -a "$summary"
-		grep -i -e '^not ok' -e '# skip' -e 'error' "$log" | head -n 4 | cut -c 1-78
+		{
+			grep -i -e '^not ok' -e 'error' "$log"
+			grep -o -i -e '# skip[^\\]*' "$log" @KNOWN_SKIPS@
+		} | head -n 4 | cut -c 1-78
 	fi
 done
 if [ "$failed" -eq 0 ]; then
@@ -91,12 +105,18 @@ else
 fi
 "#;
 
-/// The script with the tests of `tests` and the limit of each.
+/// The script with the tests of `tests`, the limit of each and the skips
+/// they may say: a filter that leaves out each skip's message, or nothing.
 fn script(tests: &Tests) -> String {
+    let known: Vec<String> =
+        tests.skips.iter().map(|(message, _)| format!("-e '{message}'")).collect();
+    let filter =
+        if known.is_empty() { String::new() } else { format!("| grep -v -F {}", known.join(" ")) };
     SCRIPT
         .replace("@RUNTIME_TOOLS@", RUNTIME_TOOLS)
         .replace("@TESTS@", &tests.run.join(" "))
         .replace("@SECONDS@", &TEST_SECONDS.to_string())
+        .replace("@KNOWN_SKIPS@", &filter)
 }
 
 /// A disk for the programs and the images, which take about 200 MiB: a
@@ -106,7 +126,7 @@ const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-validation",
-    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 34 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, read-only roots and paths, masked paths and devices; map users and install a seccomp filter; run the hooks with the state on their standard input, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass; the other 24 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 26 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, a read-only root and devices; map users and install a seccomp filter; run the hooks, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass but for the two skips the list names with why; the other 32 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Not lockdep: each test makes several containers, and the limit of a
@@ -197,8 +217,8 @@ mod tests {
         assert!(!script.contains('@'), "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
-        assert_eq!(named.len(), 34);
-        assert!(named.contains(&"hooks_stdin") && named.contains(&"linux_uid_mappings"));
+        assert_eq!(named.len(), 26);
+        assert!(named.contains(&"hooks") && named.contains(&"linux_uid_mappings"));
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
         }
@@ -206,11 +226,19 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_check_is_not_a_pass() {
+    fn a_skipped_check_is_not_a_pass_unless_the_list_names_it() {
         // The script fails a test that skips, so a test that cannot run
-        // without root waits with its reason instead.
-        assert!(SCRIPT.contains("-e '# skip'"));
-        assert!(SCRIPT.contains("! grep -q -i -e '^not ok'"));
+        // without root waits with its reason instead; the list's skips
+        // alone are left out, by their messages.
+        let tests = Tests::listed().unwrap();
+        let script = script(&tests);
+        assert!(script.contains("! grep -o -i -e '# skip[^\\\\]*' \"$log\" | grep -v -F -e '"));
+        assert!(script.contains("! grep -q -i -e '^not ok'"));
+        for (message, _) in &tests.skips {
+            assert!(script.contains(&format!("-e '{message}'")), "{message}");
+        }
+        let none = Tests { skips: Vec::new(), ..Tests::listed().unwrap() };
+        assert!(super::script(&none).contains("'# skip[^\\\\]*' \"$log\"  | grep -q ."));
     }
 
     #[test]
