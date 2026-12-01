@@ -62,6 +62,7 @@ ioctl_pidfd04 reads the kernel's build options: "linuxd serves no `/proc/config.
 ioctl_pidfd05 reads the kernel's build options: "linuxd serves no `/proc/config.gz`"
 ioctl_pidfd06 reads the kernel's build options: "linuxd serves no `/proc/config.gz`"
 mremap07 reads the kernel's build options: "linuxd serves no `/proc/config.gz`"
+setsockopt10 reads the kernel's build options: "linuxd serves no `/proc/config.gz`"
 
 fcntl40 asks for a later Linux: "`uname` names Linux 6.1"
 fcntl40_64 asks for a later Linux: "`uname` names Linux 6.1"

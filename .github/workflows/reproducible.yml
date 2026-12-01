@@ -88,21 +88,12 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
-      # The keys of ci.yml's ports job, which this job only reads: the
-      # cache is kept by the runs of ci.yml, and a build that finds none
-      # builds the ports itself. Keep in step with that job.
+      # The keys of ci.yml's ports job (ports.yml), which this job only
+      # reads: the cache is kept by the runs of ci.yml, and a build that
+      # finds none builds the ports itself.
       - name: Name the ports' cache
         id: name
-        env:
-          PORTS: ${{ hashFiles('ports/**', 'abi/**', 'rust-toolchain.toml') }}
-          TOOLS: ${{ hashFiles('tools/**') }}
-        run: |
-          prefix="ports-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
-          {
-            echo "prefix=$prefix"
-            echo "ports=$prefix$PORTS-"
-            echo "key=$prefix$PORTS-$TOOLS"
-          } | tee -a "$GITHUB_OUTPUT"
+        uses: ./.github/actions/ports-key
 
       - name: Restore the ports built last
         uses: actions/cache/restore@v4
@@ -114,7 +105,7 @@ jobs:
             target/ports/sources
           key: ${{ steps.name.outputs.key }}
           restore-keys: |
-            ${{ steps.name.outputs.ports }}
+            ${{ steps.name.outputs.libc }}
             ${{ steps.name.outputs.prefix }}
 
       - name: Restore GRUB

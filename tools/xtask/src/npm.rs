@@ -202,9 +202,7 @@ pub fn fetch(ctx: &Ctx, port: &str, packages: &[Locked]) -> Result<Vec<PathBuf>>
         let file = dir.join(package.file_name());
         let partial = dir.join(format!("{}.partial", package.file_name()));
         let mut cmd = Command::new("curl");
-        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-            .arg(&partial)
-            .arg(&package.resolved);
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(&package.resolved);
         process::run(ctx, &mut cmd)?;
         let sum = sha512_base64(&partial)?;
         if sum != package.sha512 {
