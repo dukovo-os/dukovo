@@ -61,7 +61,7 @@ test('the pages a person may see are rows, with their children and sections, and
     'Your account', 'Your account › Display', 'Your account › Time zone', 'Your account › Second step', 'Your account › API tokens',
     'Terminal', 'Terminal › Sessions', 'Terminal › Terminal settings', 'Terminal › Terminal keys',
     'Services', 'Services › Scheduled tasks',
-    'Apps', 'Certificates', 'Security', 'Hardware', 'Updates', 'Report a problem', 'Alerts',
+    'Apps', 'Certificates', 'Security', 'Hardware', 'Server', 'Updates', 'Report a problem', 'Alerts',
     'Add an app', 'Websites', 'Databases',
   ]);
   const terminal = rows.find((one) => one.title === 'Terminal › Terminal keys');

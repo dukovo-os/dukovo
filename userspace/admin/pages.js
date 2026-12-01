@@ -1,17 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// The list of pages and their data, by hand (design 3.2). Loading it loads
-// no page code: `load` and `parts` import a page's modules when they are
-// first needed. It is in the shell's start, so an entry holds data and no
-// comments. A test fails when a folder in pages/ has no entry here, or an
-// entry no folder.
-//
-// The navigation's order is fixed here, ten apart, in the Main board's order,
-// and Report a problem is at the bottom (`nav: {order: 1000, bottom: true}`).
-// `nav: null` is a page reached by a link, `load: null` a folder of parts
-// only, and the Terminal is listed only when the session may open one. A page
-// with `under` marks that entry of the navigation as its own.
+// The pages and their data, by hand (design 3.2). It is in the shell's start,
+// so it loads no page code and holds no comments in an entry. A test fails
+// when a folder in pages/ has no entry here, or an entry no folder.
+// `nav.hidden`: shown when its `badge` part says `show`.
 
 const ENTRIES = [
   {
@@ -154,6 +147,17 @@ const ENTRIES = [
     css: ['pages.css', 'pages/hardware/hardware.css'],
     load: () => import('./pages/hardware/page.js'),
     parts: { overview: () => import('./pages/hardware/overview.js'), palette: () => import('./pages/hardware/palette.js') },
+  },
+  {
+    id: 'server', title: 'Server', path: '/server', icon: 'server', nav: { order: 135, hidden: true },
+    keywords: ['bmc'],
+    css: ['dialogs.css', 'boards.css', 'pages.css', 'pages/server/server.css'],
+    load: () => import('./pages/server/page.js'),
+    parts: {
+      badge: () => import('./pages/server/badge.js'),
+      overview: () => import('./pages/server/overview.js'),
+      palette: () => import('./pages/server/palette.js'),
+    },
   },
   {
     id: 'updates', title: 'Updates', path: '/updates', icon: 'updates', nav: { order: 140 },

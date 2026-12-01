@@ -11,6 +11,7 @@ import { makeChart } from '../../lib/chart.js';
 import {
   CHARTS, modelOf, RANGES, rangeOf, totalMemory,
 } from '../../lib/chart-model.js';
+import { lengthWords, seriesPath } from '../../lib/series-model.js';
 import { makeCard, reader } from './card.js';
 import { noNumbersWords } from './model.js';
 import { usageDue } from './refresh.js';
@@ -46,6 +47,20 @@ function rangeControl(current, pick) {
 }
 
 /**
+ * The charts the pages add through their `overview` part's `usage`, as
+ * `{chart, link, badge, drawn}`: a machine with a BMC adds the Power chart.
+ * The chart's series are read apart, over the range's own span and step.
+ */
+async function extraCharts(view, range, now) {
+  const found = await view.parts('overview', (part, cx) => part.usage?.(cx) ?? null);
+  return Promise.all(found.filter((one) => one.value).map(async ({ value }) => {
+    const names = value.chart.lines.map((line) => line.series);
+    const answer = await view.api.get(seriesPath(names, lengthWords(range.span), lengthWords(range.every))).catch(() => null);
+    return { ...value, answer, now };
+  }));
+}
+
+/**
  * The card. `about()` gives `console.about`'s answer or null, for the memory
  * the machine has. Gives `{element, load, due}`: `due(now)` says whether the
  * range in view is to be read again, which the page asks each minute.
@@ -66,6 +81,8 @@ export function makeUsage(view, { about }) {
     for (const { chart, link } of links) link.href = `/logs/chart/${chart.id}?range=${range}`;
   };
   const grid = h('div', { class: 'usage-grid' }, ...charts.map((one) => one.drawn.element));
+  // The charts that other pages add, by their chart's id.
+  const added = new Map();
   const empty = h('p', { class: 'muted', role: 'status' });
   const foot = h('p', { class: 'muted small usage-foot' },
     'History is kept for two weeks at one-minute steps and a year as hourly averages, with nothing to install.');
@@ -87,9 +104,10 @@ export function makeUsage(view, { about }) {
       ]);
       const services = answer === null || (Array.isArray(answer) && answer.length === 0)
         ? await view.api.get('/api/1/services').catch(() => null) : null;
-      return { answer, facts, services, now, wanted: range };
+      const extra = answer === null || !Array.isArray(answer) ? [] : await extraCharts(view, rangeOf(range), now).catch(() => []);
+      return { answer, facts, services, extra, now, wanted: range };
     },
-    draw({ answer, facts, services, now, wanted }) {
+    draw({ answer, facts, services, extra, now, wanted }) {
       // The person chose another range while this was read: that read draws it.
       if (wanted !== range) return;
       // reader() may have replaced the body with a failure: put the charts back.
@@ -101,6 +119,17 @@ export function makeUsage(view, { about }) {
       if (none) return;
       const total = totalMemory(answer, facts);
       for (const { chart, drawn } of charts) drawn.update(modelOf(chart, answer, { range: rangeOf(range), now, total }), view.time);
+      for (const one of extra) {
+        if (!added.has(one.chart.id)) {
+          const drawn = makeChart(one.chart.id);
+          const link = h('a', { class: 'btn link small', href: one.link.href }, one.link.text);
+          drawn.element.append(link);
+          drawn.element.querySelector('.stat')?.append(h('span', { class: 'pill info usage-new' }, one.badge));
+          grid.append(drawn.element);
+          added.set(one.chart.id, drawn);
+        }
+        added.get(one.chart.id).update(modelOf(one.chart, one.answer, { range: rangeOf(range), now }), view.time);
+      }
     },
   });
 
