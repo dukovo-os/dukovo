@@ -2812,6 +2812,23 @@ pub fn fetched_crate(ctx: &Ctx, name: &str, version: &str) -> PathBuf {
     ctx.target.join("ports/sources/crates").join(format!("{name}-{version}"))
 }
 
+/// Where [`fetch_crate`] notes the files it unpacked for the crate `name`
+/// at `version`, beside its folder.
+fn fetched_crate_files(ctx: &Ctx, name: &str, version: &str) -> PathBuf {
+    ctx.target.join("ports/sources/crates").join(format!("{name}-{version}.files"))
+}
+
+/// The folder of the crate `name` at `version`, if [`fetch_crate`]
+/// unpacked it there and every file it noted is still there as it was. A
+/// cache can bring back part of the folder: CI's Rust cache saves what its
+/// cleanup of `target/` could not delete, and a crate that lost its
+/// license file must be fetched again rather than read.
+pub fn fetched_crate_whole(ctx: &Ctx, name: &str, version: &str) -> Option<PathBuf> {
+    let dir = fetched_crate(ctx, name, version);
+    let noted = std::fs::read_to_string(fetched_crate_files(ctx, name, version)).ok()?;
+    (listing(&dir).ok()? == noted).then_some(dir)
+}
+
 /// Fetches a crate from crates.io into `target/ports/sources/crates`,
 /// once, checks its SHA-256, and unpacks it there. Returns where it is
 /// unpacked: with a `.cargo-checksum.json` that gives its checksum, as
@@ -2823,7 +2840,7 @@ pub fn fetch_crate(ctx: &Ctx, krate: &Crate) -> Result<PathBuf> {
     let checksum = format!("{{\"files\":{{}},\"package\":\"{}\"}}", krate.sha256);
     let marker = dir.join(".cargo-checksum.json");
     // As with a release archive, the files unpacked are noted beside it.
-    let files = crates.join(format!("{name}.files"));
+    let files = fetched_crate_files(ctx, &krate.name, &krate.version);
     if std::fs::read_to_string(&marker).ok().as_deref() == Some(checksum.as_str())
         && std::fs::read_to_string(&files).ok() == Some(listing(&dir)?)
     {

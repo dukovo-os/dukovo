@@ -1036,12 +1036,10 @@ pub fn fetch_crates(ctx: &Ctx, name: &str) -> Result<()> {
 }
 
 /// The unpacked source of a crates.io crate: in Cargo's registry, where a
-/// build unpacks it, or where ob fetched it ([`crate::ports::fetch_crate`]).
+/// build unpacks it, or where ob fetched it ([`crate::ports::fetch_crate`]),
+/// if all of it is still there.
 fn crate_dir(ctx: &Ctx, name: &str, version: &str) -> Option<PathBuf> {
-    registry_dir(name, version).or_else(|| {
-        let dir = crate::ports::fetched_crate(ctx, name, version);
-        dir.is_dir().then_some(dir)
-    })
+    registry_dir(name, version).or_else(|| crate::ports::fetched_crate_whole(ctx, name, version))
 }
 
 /// The unpacked source of a crates.io crate in Cargo's cache.
@@ -2386,16 +2384,28 @@ mod tests {
         )
         .unwrap();
         assert!(!crates_fetched(&ctx, "tool"));
-        std::fs::create_dir_all(crate::ports::fetched_crate(&ctx, "ob-test-crate", "9.9.9"))
-            .unwrap();
+        // ob's copy counts once its files are those ob noted beside it
+        // when it unpacked it, a size and a path a line.
+        let dir = crate::ports::fetched_crate(&ctx, "ob-test-crate", "9.9.9");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        assert!(!crates_fetched(&ctx, "tool"), "a folder with nothing noted beside it counted");
+        std::fs::write(
+            dir.with_file_name("ob-test-crate-9.9.9.files"),
+            "10 Cargo.toml\n0 src/lib.rs\n",
+        )
+        .unwrap();
         assert!(crates_fetched(&ctx, "tool"));
-        assert_eq!(
-            crate_dir(&ctx, "ob-test-crate", "9.9.9"),
-            Some(crate::ports::fetched_crate(&ctx, "ob-test-crate", "9.9.9"))
-        );
+        assert_eq!(crate_dir(&ctx, "ob-test-crate", "9.9.9"), Some(dir.clone()));
         // Nothing to fetch: the one crate from crates.io is at hand, and
         // the port's own is not from there.
         fetch_crates(&ctx, "tool").unwrap();
+        // Part of the folder, as CI's Rust cache brings one back, is not
+        // at hand: fetch_crates would fetch the crate again.
+        std::fs::remove_file(dir.join("Cargo.toml")).unwrap();
+        assert!(!crates_fetched(&ctx, "tool"));
+        assert_eq!(crate_dir(&ctx, "ob-test-crate", "9.9.9"), None);
         // A port that lists no crates has them all.
         assert!(crates_fetched(&ctx, "other"));
         std::fs::remove_dir_all(&root).unwrap();

@@ -81,15 +81,6 @@ jobs:
           key: ${{ inputs.std-stamp && format('std-{0}', inputs.std-stamp) || '' }}
           save-if: false
 
-      # As in ci.yml's ports job: the ports are built on what the cache
-      # below restores, not on what the Rust cache kept of their sources.
-      - name: Drop what the Rust cache kept of the ports' sources
-        run: |
-          if [ -e target/ports ]; then
-            chmod -R u+w target/ports
-            rm -rf target/ports
-          fi
-
       - name: Note the port toolchain's version
         id: ports-key
         run: echo "clang=$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)" >> "$GITHUB_OUTPUT"
