@@ -3,7 +3,7 @@
 
 # The validation tests of runtime-tools v0.9.0 (opencontainers/runtime-tools,
 # its validation/ folder, 58 tests) that the containers-validation boot test
-# runs with RUNTIME=hull under `linux run`, and those that wait. A line is
+# runs with RUNTIME=hull, and those that wait. A line is
 # `run NAME`, a test that must pass, or `wait NAME REASON`, a test that is
 # not run and the reason, which says what Hull or Dukovo lacks. A test on
 # the run list that fails fails the case, and so does one that is skipped:
@@ -12,14 +12,15 @@
 # validation/: building the disk fails when the list leaves one out or names
 # one that is not there.
 #
-# 5a runs 42 of the 58 and 16 wait. linux_sysctl waits for the network
+# 5a runs 34 of the 58 and 24 wait. linux_sysctl waits for the network
 # spaces of 5b, as the test sets network sysctls; 5b moves it and the four
-# linux_ns tests to the run list.
+# linux_ns tests to the run list. The tests run from alice's shell, not
+# under `linux run`, so the eight that read Linux's control group files
+# on the machine itself, in /proc and /sys, wait for Linux programs
+# outside `linux run` to have them.
 
 run create
 run delete
-run delete_only_create_resources
-run delete_resources
 run default
 run kill
 run kill_no_effect
@@ -43,12 +44,6 @@ run linux_readonly_paths
 run linux_devices
 run linux_uid_mappings
 run linux_seccomp
-run linux_cgroups_memory
-run linux_cgroups_pids
-run linux_cgroups_blkio
-run linux_cgroups_relative_memory
-run linux_cgroups_relative_pids
-run linux_cgroups_relative_blkio
 run hooks
 run hooks_stdin
 run prestart
@@ -75,3 +70,11 @@ wait linux_process_apparmor_profile AppArmor profiles are labels Dukovo has no c
 wait linux_mount_label SELinux mount labels are labels Dukovo has no counterpart of
 wait linux_rootfs_propagation Hull takes the propagation and ignores it, which the test sees as wrong
 wait linux_sysctl the sysctls the test sets include the network's, which come with the network spaces of 5b
+wait delete_only_create_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait delete_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_memory reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_pids reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_blkio reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_memory reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_pids reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_blkio reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have

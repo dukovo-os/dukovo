@@ -156,13 +156,16 @@ fields of `linux.resources` that Hull takes:
 - **Podman itself, and Linux bundles with services.** They come after the
   network spaces.
 - **Some of the OCI runtime-tools' tests.** Hull is checked against the
-  Open Container Initiative's own validation tests of a runtime, run under
-  `linux run`. 42 of the 58 run and must pass. 16 wait, each for a reason
-  in `tools/xtask/src/test/containers-validation.txt`: CPU quota and CPU
-  sets (two), huge pages (two), device rules and `net_cls`, which Dukovo has
-  no counterpart of (four), joining a namespace by its path and the network
+  Open Container Initiative's own validation tests of a runtime. 34 of the
+  58 run and must pass. 24 wait, each for a reason in
+  `tools/xtask/src/test/containers-validation.txt`: CPU quota and CPU sets
+  (two), huge pages (two), device rules and `net_cls`, which Dukovo has no
+  counterpart of (four), joining a namespace by its path and the network
   sysctls (five, for the network spaces), AppArmor and SELinux labels
-  (two), and the root's propagation, which Hull takes and ignores (one).
+  (two), the root's propagation, which Hull takes and ignores (one), and
+  Linux's control group files of the machine itself, which the tests read
+  in `/proc` and `/sys` and a Linux program outside `linux run` does not
+  have (eight).
 
 See radix-containers(7) for how the kernel makes each part, and
 [Linux programs](linux-programs.md) for the layer the container's programs

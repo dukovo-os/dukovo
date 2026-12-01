@@ -3,14 +3,17 @@
 
 //! The validation tests of runtime-tools v0.9.0, the Open Container
 //! Initiative's own tests of a runtime, run against Hull, Dukovo's
-//! container runtime, under `linux run` (Phase 18, ADR 0635).
-//! Each test is a Linux program that makes a bundle, runs `$RUNTIME` on it
-//! with `create`, `start`, `state`, `kill` and `delete`, and says in TAP
-//! whether the runtime did what the specification asks. Hull is a command
-//! of the system, in `/system/commands`, which the Linux view has (ADR
-//! 0626), so a Linux program can start it; each test runs with the
-//! variable RUNTIME set to `hull`, and runs `runtimetest` inside the
-//! container it makes.
+//! container runtime (Phase 18, ADR 0635).
+//! Each test is a Linux program that makes a bundle, unpacking a root file
+//! system with `tar`, runs `$RUNTIME` on it with `create`, `start`,
+//! `state`, `kill` and `delete`, and says in TAP whether the runtime did
+//! what the specification asks; it runs `runtimetest` inside the container
+//! it makes. The tests are static Linux programs that run as they are from
+//! alice's shell, as linux-programs' do, with `PATH` set to
+//! `/system/commands` and RUNTIME to `hull`, so that they find Dukovo's
+//! `tar` and Hull there. Not under `linux run`: its view has the shell and
+//! the core commands alone (ADR 0626), and Hull, which builds containers
+//! from the person's own files, would see only the view.
 //!
 //! ob builds the tests on the build machine with Go, as static Linux
 //! programs ([`container_fixtures::build_runtime_tools`]), at runtime-tools'
@@ -21,8 +24,8 @@
 //! console and runs the tests one at a time, each under a time limit.
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
-//! tests: 42 that 5a runs, each of which must pass (a test that skips is
-//! not a pass), and 16 that wait, each with what Hull or Dukovo lacks. The test ends when
+//! tests: 34 that 5a runs, each of which must pass (a test that skips is
+//! not a pass), and 24 that wait, each with what Hull or Dukovo lacks. The test ends when
 //! every test has run, so that one run shows all that failed, each with the
 //! lines of its TAP output that say why.
 
@@ -46,12 +49,13 @@ const TEST_SECONDS: u64 = 120;
 
 /// How long the run may take together, in seconds: each test at its limit,
 /// and the script's start.
-const RUN_SECONDS: u64 = TEST_SECONDS * 42 + 60;
+const RUN_SECONDS: u64 = TEST_SECONDS * 34 + 60;
 
 /// The script that runs the tests, `run-validation.sh`, from the folder of
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
 /// which the tests read `runtimetest` and the root file system's tarball
-/// from, alone and for at most `@SECONDS@` seconds, with `RUNTIME=hull`.
+/// from, alone and for at most `@SECONDS@` seconds, with `RUNTIME=hull`
+/// and `PATH=/system/commands`.
 /// A test passes when it ends with status 0, says at least one `ok` and no
 /// `not ok`, and skips nothing: a TAP skip is a check the runtime was not
 /// held to. The script says a line for each test that did not pass, with the
@@ -61,7 +65,7 @@ const RUN_SECONDS: u64 = TEST_SECONDS * 42 + 60;
 const SCRIPT: &str = r#"#!/bin/sh
 dir=$(cd "$(dirname "$0")" && pwd)/@RUNTIME_TOOLS@
 cd "$dir" || exit 1
-export RUNTIME=hull
+export RUNTIME=hull PATH=/system/commands
 summary=/tmp/containers-validation.txt
 : > "$summary"
 count=0
@@ -69,7 +73,7 @@ failed=0
 for name in @TESTS@; do
 	count=$((count + 1))
 	log=/tmp/containers-$name.log
-	timeout -k 5 @SECONDS@ linux run --allow "$dir" -- "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
+	timeout -k 5 @SECONDS@ "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
 	status=$?
 	if [ "$status" -eq 0 ] && grep -q '^ok' "$log" \
 		&& ! grep -q -i -e '^not ok' -e '# skip' "$log"; then
@@ -102,7 +106,7 @@ const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-validation",
-    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, under linux run with RUNTIME=hull (ADR 0635): 42 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, read-only roots and paths, masked paths and devices; map users and install a seccomp filter; limit memory, processes and block I/O, in absolute and relative cgroup paths; run the hooks with the state on their standard input, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass; the other 16 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 34 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, read-only roots and paths, masked paths and devices; map users and install a seccomp filter; run the hooks with the state on their standard input, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass; the other 24 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Not lockdep: each test makes several containers, and the limit of a
@@ -193,7 +197,7 @@ mod tests {
         assert!(!script.contains('@'), "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
-        assert_eq!(named.len(), 42);
+        assert_eq!(named.len(), 34);
         assert!(named.contains(&"hooks_stdin") && named.contains(&"linux_uid_mappings"));
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
