@@ -1,0 +1,238 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The ports, built once for a CI run (ADR 0560), in a cache named by
+# their stamps (ADR 0920). ci.yml calls this for each of its runs, and
+# every job there that builds on the ports restores the cache it names.
+#
+# A push to a phase branch runs it on its own, with nothing else: CI runs
+# on pushes to main alone, and a pull request finds only the caches of
+# main, of the branch it merges into and of its own runs. Without this, a
+# pull request into a phase branch whose system call interface or C
+# library differs from main's built every port again on its first push.
+name: Ports
+
+on:
+  workflow_call:
+    outputs:
+      key:
+        description: The cache that holds the run's ports
+        value: ${{ jobs.host.outputs.key }}
+      prefix:
+        description: The start of the keys of every ports cache of the same Clang, to fall back on
+        value: ${{ jobs.host.outputs.prefix }}
+      std:
+        description: The rust-std port's stamp, which keys the Rust caches of the jobs that build on it
+        value: ${{ jobs.host.outputs.std }}
+  push:
+    branches: ["phase/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with ci.yml's and tools/container/Containerfile's, as
+  # doctor.rs's tests check.
+  NODE_VERSION: 22.23.4
+
+jobs:
+  # A port's stamp counts everything that goes into its build: its
+  # directory, the toolchain, the system call headers and the stamps of
+  # the ports it needs. `./ob ports stamps` works them all out without
+  # fetching or building anything, and the cache is named by them, so a
+  # cache of the same name holds every port up to date, and a run that
+  # finds one builds nothing and restores nothing here. Otherwise the job
+  # restores the nearest cache, the newest built on the same C library
+  # before any other, builds what ob's stamps say changed, and saves the
+  # result under its own name; on a pull request too, for its next push.
+  # The nightly run restores nothing and builds every port from scratch,
+  # so that a port that builds only on top of an older build of itself is
+  # found.
+  host:
+    name: Ports
+    runs-on: ubuntu-24.04
+    # One run at a time for a phase branch, and of those waiting only the
+    # newest, which holds the pushes before it; a run is never cut off, as
+    # a build of every port takes longer than the time between some
+    # pushes. Called from ci.yml, the group is the run's own: ci.yml
+    # decides which of its runs go ahead.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/phase/')
+        && format('ports-{0}', github.ref) || format('ports-{0}', github.run_id) }}
+      cancel-in-progress: false
+    outputs:
+      key: ${{ steps.name.outputs.key }}
+      prefix: ${{ steps.name.outputs.prefix }}
+      std: ${{ steps.name.outputs.std }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            gcc flex gawk scdoc mandoc
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # rust-cache saves target/ after deleting what is not Cargo's from
+      # it, and goes on past what it fails to delete, so parts of the
+      # ports' sources come back with it. ob fetches a source of its own
+      # again when its tree is not whole, but Go takes a module folder
+      # that lost its files for a whole module once it has fetched the
+      # module's zip again, and the port fails with "cannot find module
+      # providing package". The ports are built on what the cache below
+      # restores, or, in the nightly run, on nothing.
+      - name: Drop what the Rust cache kept of the ports' sources
+        run: |
+          if [ -e target/ports ]; then
+            chmod -R u+w target/ports
+            rm -rf target/ports
+          fi
+
+      # Leaves the stamps in $RUNNER_TEMP/stamps.txt, which the check
+      # after the build reads.
+      - name: Name the ports' cache
+        id: name
+        uses: ./.github/actions/ports-key
+
+      - name: Look for a cache of these stamps
+        id: cached
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/ports/sources
+          key: ${{ steps.name.outputs.key }}
+          lookup-only: true
+
+      # npm builds the ports of web front ends (ADR 0904).
+      - uses: actions/setup-node@v4
+        if: steps.cached.outputs.cache-hit != 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore the nearest ports built before
+        if: steps.cached.outputs.cache-hit != 'true' && github.event_name != 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/ports/sources
+          key: ${{ steps.name.outputs.key }}
+          restore-keys: |
+            ${{ steps.name.outputs.libc }}
+            ${{ steps.name.outputs.prefix }}
+
+      # A port that hangs fails here, not at the job's six hours; a build
+      # of every port, after a change to the C library, takes about 50
+      # minutes.
+      - name: ./ob ports
+        if: steps.cached.outputs.cache-hit != 'true'
+        timeout-minutes: 75
+        run: ./ob ports
+
+      # The cache is saved under the stamps worked out before the build,
+      # so the stamps the build wrote must be those. They differ only if
+      # something a port's build makes went into a stamp, which would
+      # name every cache wrongly from then on.
+      - name: Check the built ports' stamps
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: |
+          status=0
+          while read -r port stamp; do
+            built=$(cat "out/ports/$port.stamp" 2>/dev/null || echo none)
+            if [ "$built" != "$stamp" ]; then
+              echo "::error::Port $port was built to stamp $built, but ./ob ports stamps gave $stamp"
+              status=1
+            fi
+          done < "$RUNNER_TEMP/stamps.txt"
+          exit "$status"
+
+      - name: Save the built ports
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/ports/sources
+          key: ${{ steps.name.outputs.key }}
+
+  # The ports as the build container builds them (ADR 0330), cached as
+  # ci.yml's container job caches them, so that a pull request into the
+  # phase branch that changes a port builds only that port there. ci.yml
+  # runs its own container job, so this runs on a phase branch's pushes
+  # alone.
+  container:
+    name: Ports in the build container
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/phase/')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: ports-container-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Give the build container a mirror that answers
+        uses: ./.github/actions/container-mirror
+
+      - name: Name the build container's ports cache
+        id: name
+        uses: ./.github/actions/container-ports-key
+
+      - name: Restore the built ports
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/container/ports/sources
+          key: ${{ steps.name.outputs.key }}
+          restore-keys: ${{ steps.name.outputs.prefix }}
+
+      - name: Note the ports' stamps
+        id: before
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: echo "stamps=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: ./ob --container ports
+        if: steps.restore.outputs.cache-hit != 'true'
+        timeout-minutes: 120
+        run: ./ob --container ports
+
+      - name: See whether a port was built
+        id: built
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          BEFORE: ${{ steps.before.outputs.stamps }}
+        run: |
+          after=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)
+          if [ "$after" = "$BEFORE" ]; then echo "ports=false"; else echo "ports=true"; fi | tee -a "$GITHUB_OUTPUT"
+
+      - name: Save the built ports
+        if: steps.built.outputs.ports == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/sysroot
+            out/toolchain
+            out/ports
+            target/container/ports/sources
+          key: ${{ steps.name.outputs.key }}

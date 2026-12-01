@@ -685,7 +685,7 @@ fn listed_packages(
                 package.sha256 = lock.get(&key).cloned();
                 package.download = crate_download(&package.name, &package.version);
                 package.comment = "A crate from crates.io.".into();
-                let dir = registry_dir(&package.name, &package.version);
+                let dir = crate_dir(ctx, &package.name, &package.version);
                 if let Some(dir) = &dir {
                     package.notices = notice_files(dir);
                 }
@@ -978,15 +978,69 @@ fn begins_with_one_of(path: &Path, prefixes: &[&str]) -> bool {
 }
 
 /// Whether every crates.io crate the port `name` linked, as its
-/// `crates.txt` lists them, has its sources in Cargo's registry, where its
-/// notices are read from; true for a port that lists none. Building the
-/// port again fetches them.
+/// `crates.txt` lists them, has its sources at hand ([`crate_dir`]), where
+/// its notices are read from; true for a port that lists none.
+/// [`fetch_crates`] fetches those that are not.
 pub fn crates_fetched(ctx: &Ctx, name: &str) -> bool {
     let list = crate::ports::info_dir(ctx, name).join("crates.txt");
     let Ok(text) = std::fs::read_to_string(&list) else { return true };
     text.lines().filter_map(parse_tree_line).all(|entry| {
         !matches!(entry.source, Source::Registry)
-            || registry_dir(&entry.name, &entry.version).is_some()
+            || crate_dir(ctx, &entry.name, &entry.version).is_some()
+    })
+}
+
+/// Fetches each crates.io crate the port `name` linked, as its
+/// `crates.txt` lists them, whose sources are not at hand ([`crate_dir`]),
+/// checked against the SHA-256 the port's `Cargo.lock` records. Packing
+/// the port's bundle reads the crates' notices from them, and a cache that
+/// keeps the port's build without Cargo's registry, as CI's does, would
+/// otherwise have the port built again to bring them back.
+///
+/// # Errors
+///
+/// When the port's lock gives a crate no checksum, or a fetch fails.
+pub fn fetch_crates(ctx: &Ctx, name: &str) -> Result<()> {
+    let info = crate::ports::info_dir(ctx, name);
+    let Ok(text) = std::fs::read_to_string(info.join("crates.txt")) else { return Ok(()) };
+    let mut lock = None;
+    for entry in text.lines().filter_map(parse_tree_line) {
+        if !matches!(entry.source, Source::Registry)
+            || crate_dir(ctx, &entry.name, &entry.version).is_some()
+        {
+            continue;
+        }
+        let lock = match &lock {
+            Some(lock) => lock,
+            None => lock.insert(read_lock(&info.join("Cargo.lock"))?),
+        };
+        let Some(sha256) = lock.get(&(entry.name.clone(), entry.version.clone())) else {
+            crate::bail!(
+                "port {name} links {} {} from crates.io, for which its Cargo.lock has no checksum",
+                entry.name,
+                entry.version
+            );
+        };
+        crate::ports::fetch_crate(
+            ctx,
+            &crate::ports::Crate {
+                sha256: sha256.clone(),
+                license: entry.license,
+                path: None,
+                name: entry.name,
+                version: entry.version,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The unpacked source of a crates.io crate: in Cargo's registry, where a
+/// build unpacks it, or where ob fetched it ([`crate::ports::fetch_crate`]).
+fn crate_dir(ctx: &Ctx, name: &str, version: &str) -> Option<PathBuf> {
+    registry_dir(name, version).or_else(|| {
+        let dir = crate::ports::fetched_crate(ctx, name, version);
+        dir.is_dir().then_some(dir)
     })
 }
 
@@ -2317,6 +2371,34 @@ mod tests {
             std::fs::write(dir.join(file), text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_port_s_crates_are_at_hand_once_ob_fetched_them() {
+        let root = scratch("crates-at-hand");
+        let ctx = context(&root);
+        // A crate no registry holds, so that only ob's copy can count.
+        let info = crate::ports::info_dir(&ctx, "tool");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(
+            info.join("crates.txt"),
+            "tool v1.0.0 (/build/tool)|MIT\nob-test-crate v9.9.9|MIT\n",
+        )
+        .unwrap();
+        assert!(!crates_fetched(&ctx, "tool"));
+        std::fs::create_dir_all(crate::ports::fetched_crate(&ctx, "ob-test-crate", "9.9.9"))
+            .unwrap();
+        assert!(crates_fetched(&ctx, "tool"));
+        assert_eq!(
+            crate_dir(&ctx, "ob-test-crate", "9.9.9"),
+            Some(crate::ports::fetched_crate(&ctx, "ob-test-crate", "9.9.9"))
+        );
+        // Nothing to fetch: the one crate from crates.io is at hand, and
+        // the port's own is not from there.
+        fetch_crates(&ctx, "tool").unwrap();
+        // A port that lists no crates has them all.
+        assert!(crates_fetched(&ctx, "other"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// The text of the license `id`, as the repository keeps it.

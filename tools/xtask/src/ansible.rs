@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::process::step;
+use crate::process::{self, step};
 
 /// ansible-core, pinned to one release, which pip installs into the
 /// environment. 2.22 is the first release whose modules run under the
@@ -237,9 +237,7 @@ fn tarball(root: &Path, lock: &Lock) -> Result<Result<PathBuf, String>, String> 
             fs::create_dir_all(root.join(CACHE)).map_err(|err| format!("making {CACHE}: {err}"))?;
             let partial = file.with_extension("partial");
             let mut curl = Command::new("curl");
-            curl.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-                .arg(&partial)
-                .arg(url);
+            curl.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(url);
             run(&mut curl, "curl")?;
             let sum = sha256(&partial)?;
             if &sum != pinned {

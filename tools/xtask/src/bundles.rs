@@ -76,11 +76,14 @@ pub fn pack_all(ctx: &Ctx, ports: &Ports) -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let key = signing_key(ctx)?;
-    let mut files = Vec::new();
-    for port in bundles {
-        files.push(pack(ctx, ports, port, &key, &port.recipe.version)?);
-    }
-    Ok(files)
+    // Each bundle is packed from a folder of its own into a file of its
+    // own, so as many are packed at once as there are CPUs: one after
+    // another, they took three and a half minutes on CI, most of it Go's,
+    // PHP's and PostgreSQL's. The first failure, in the ports' order, is
+    // the one reported.
+    process::at_once(&bundles, |port| pack(ctx, ports, port, &key, &port.recipe.version))
+        .into_iter()
+        .collect()
 }
 
 /// Packs each of `builds` as the next build of a version the catalog

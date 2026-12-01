@@ -38,38 +38,32 @@ env:
   KANI_VERSION: 0.68.0
   # Keep in step with tools/xtask/src/tla.rs (ADR 0024).
   TLA_VERSION: 1.7.4
-  # Keep in step with tools/container/Containerfile: the tests of the web
-  # console's scripts and the ports built with npm need Node 22.17 or
-  # later (doctor::NODE_MINIMUM, ADR 0904).
+  # Keep in step with tools/container/Containerfile and ports.yml, as
+  # doctor.rs's tests check: the tests of the web console's scripts and
+  # the ports built with npm need Node 22.17 or later
+  # (doctor::NODE_MINIMUM, ADR 0904).
   NODE_VERSION: 22.23.4
 
 jobs:
   # The ports, built once for the whole run (ADR 0560): every job below
-  # that builds on them restores what this one leaves, instead of each
-  # building the ports a stale cache lacks. A change to the system call
-  # interface or the C library builds every port again, about 50
-  # minutes with Go's toolchain and its bundle, and before this job each
-  # of seven jobs did that at once on every run until main's next run had
-  # saved the ports.
-  #
-  # The cache holds every folder a port installs into: out/toolchain
-  # too, where Rust's standard library, the patched crates and the C++
-  # headers go, or a stamp would call a port built whose files are
-  # missing. Its key names the ports, abi/ and the toolchain first, so
-  # that a run takes a cache of the same ports over a newer one of
-  # others; ob's stamps then decide what to build again. A pull request
-  # whose ports are built here saves them for its own next push and
-  # re-runs. The nightly run builds them from scratch, so that a port
-  # that builds only on top of an older build of itself is found.
+  # that builds on them restores the cache this one names, instead of
+  # each building the ports a stale cache lacks. The cache is named by
+  # the ports' stamps (ADR 0920), so a run whose ports a cache already
+  # holds builds none and restores none here. The workflow says how.
   ports:
     name: Ports
     needs: scope
     if: needs.scope.outputs.code == 'true'
+    uses: ./.github/workflows/ports.yml
+
+  # Formatting and Clippy, about ten minutes, in a job of their own, so
+  # that the image, which the Windows file sharing and VirtualBox jobs
+  # boot, is ready that much sooner.
+  lint:
+    name: Lint
+    needs: [scope, ports]
+    if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    outputs:
-      key: ${{ steps.chosen.outputs.key }}
-      prefix: ${{ steps.name.outputs.prefix }}
-      std: ${{ steps.chosen.outputs.std }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,53 +71,31 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: >-
-            gcc flex gawk scdoc mandoc
+            qemu-system-x86 ovmf gcc flex gawk musl-tools
+            xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
+            udftools udfclient genisoimage qemu-system-misc qemu-utils
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
 
-      # npm builds the ports of web front ends (ADR 0904).
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+      # ./ob setup runs ./ob doctor, which asks for mdBook too.
+      - name: Install mdBook
+        run: |
+          # GitHub's release downloads sometimes answer 504 for a while;
+          # build the same pinned version from crates.io when they do.
+          if ! curl --proto '=https' --tlsv1.2 -sSfL --retry 3 --retry-all-errors --retry-delay 10 \
+            "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin mdbook; then
+            cargo install mdbook --version "${MDBOOK_VERSION}" --locked --root "$RUNNER_TEMP/mdbook"
+            sudo install "$RUNNER_TEMP/mdbook/bin/mdbook" /usr/local/bin/mdbook
+          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          key: std-${{ needs.ports.outputs.std }}
 
-      # rust-cache saves target/ after deleting what is not Cargo's from
-      # it, and goes on past what it fails to delete, so parts of the
-      # ports' sources come back with it. ob fetches a source of its own
-      # again when its tree is not whole, but Go takes a module folder
-      # that lost its files for a whole module once it has fetched the
-      # module's zip again, and the port fails with "cannot find module
-      # providing package". The ports are built on what the cache below
-      # restores, or, in the nightly run, on nothing. The jobs below build
-      # no port: they restore the cache this job leaves.
-      - name: Drop what the Rust cache kept of the ports' sources
-        run: |
-          if [ -e target/ports ]; then
-            chmod -R u+w target/ports
-            rm -rf target/ports
-          fi
-
-      - name: Name the ports' cache
-        id: name
-        env:
-          PORTS: ${{ hashFiles('ports/**', 'abi/**', 'rust-toolchain.toml') }}
-          TOOLS: ${{ hashFiles('tools/**') }}
-        run: |
-          prefix="ports-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
-          {
-            echo "prefix=$prefix"
-            echo "ports=$prefix$PORTS-"
-            echo "key=$prefix$PORTS-$TOOLS"
-          } | tee -a "$GITHUB_OUTPUT"
-
-      - name: Restore the ports built last
-        id: restore
-        if: github.event_name != 'schedule'
+      # Clippy checks the programs on Rust's standard library against the
+      # rust-std port.
+      - name: Restore the built ports
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -131,61 +103,17 @@ jobs:
             out/toolchain
             out/ports
             target/ports/sources
-          key: ${{ steps.name.outputs.key }}
-          restore-keys: |
-            ${{ steps.name.outputs.ports }}
-            ${{ steps.name.outputs.prefix }}
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
 
-      - name: Note the ports' stamps
-        id: before
-        run: echo "stamps=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: ./ob setup
+        run: ./ob setup
 
-      # A port that hangs fails here, not at the job's six hours; a build
-      # of every port, after a change to the C library, takes about 50
-      # minutes.
-      - name: ./ob ports
-        timeout-minutes: 75
-        run: ./ob ports
-
-      # A restored cache whose ports were all up to date is the one the
-      # jobs below take; one that had to change, or none, is saved anew.
-      - name: Choose the cache the jobs below restore
-        id: chosen
-        env:
-          HIT: ${{ steps.restore.outputs.cache-hit }}
-          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
-          BEFORE: ${{ steps.before.outputs.stamps }}
-          KEY: ${{ steps.name.outputs.key }}
-        run: |
-          after=$(cat out/ports/*.stamp 2>/dev/null | sha256sum | cut -c1-16)
-          if [ -n "$MATCHED" ] && [ "$after" = "$BEFORE" ]; then
-            printf 'key=%s\nsave=false\n' "$MATCHED" | tee -a "$GITHUB_OUTPUT"
-          elif [ "$HIT" = true ]; then
-            echo "::warning::The ports changed under the cache $KEY, which already exists; each job below builds them again"
-            printf 'key=%s\nsave=false\n' "$KEY" | tee -a "$GITHUB_OUTPUT"
-          else
-            printf 'key=%s\nsave=true\n' "$KEY" | tee -a "$GITHUB_OUTPUT"
-          fi
-          # The rust-std port's stamp keys the Rust caches of the jobs
-          # below, whose programs on Rust's standard library are built
-          # against it: under a key that ignored it, a restored build
-          # against an older std was thrown away and built afresh in each
-          # job, about six minutes (ADR 0560).
-          echo "std=$(cat out/ports/rust-std.stamp)" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Save the built ports
-        if: steps.chosen.outputs.save == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
-          key: ${{ steps.name.outputs.key }}
+      - name: ./ob lint
+        run: ./ob lint
 
   build:
-    name: Lint, build, docs and image
+    name: Build, docs and image
     needs: [scope, ports]
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
@@ -257,9 +185,6 @@ jobs:
 
       - name: ./ob setup
         run: ./ob setup
-
-      - name: ./ob lint
-        run: ./ob lint
 
       - name: ./ob test riscv
         run: ./ob test riscv
@@ -728,6 +653,7 @@ jobs:
 
       # The ports as the ports job left them for this run.
       - name: Restore the built ports
+        id: ports
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -741,12 +667,14 @@ jobs:
       - name: ./ob setup
         run: ./ob setup
 
-      # The ports, on their own: the ports job left them built, so this
-      # packs the catalog's bundles, which the cache does not hold. Should
-      # the cache not restore, the ports build here, in about 30 minutes
-      # that must not count against the shard's timeout.
+      # The cache the ports job named holds every port up to date (ADR
+      # 0920), and the tests pack the catalog's bundles only for a shard
+      # that installs them. Should another cache restore instead, or
+      # none, the ports build here, in as long as the Ports job's build
+      # takes, which must not count against the shard's timeout.
       - name: ./ob ports
-        timeout-minutes: 45
+        if: steps.ports.outputs.cache-hit != 'true'
+        timeout-minutes: 75
         run: ./ob ports
 
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
@@ -1147,40 +1075,14 @@ jobs:
             sudo udevadm trigger --name-match=kvm
           fi
 
-      # The Containerfile's apt-get fetches from Ubuntu's archive, which
-      # the install step's fallback (.github/actions/apt-install) does
-      # not reach. When the archive does not answer, the base image is
-      # given kernel.org's mirror under its own name, which the build
-      # then uses, so the Containerfile, which keys the ports' cache,
-      # stays as it is. The base image has no CA certificates, so it gets
-      # the runner's for HTTPS; apt checks the files against Ubuntu's
-      # signing keys, as from any mirror.
       - name: Give the build container a mirror that answers
-        run: |
-          if curl -sf -m 30 -o /dev/null http://archive.ubuntu.com/ubuntu/dists/noble/InRelease; then
-            exit 0
-          fi
-          echo "::warning::Ubuntu's archive did not answer; the build container fetches from mirrors.edge.kernel.org"
-          # The engine ob picks, and the image the Containerfile starts from.
-          engine=podman
-          command -v podman >/dev/null 2>&1 || engine=docker
-          base=$(sed -n 's/^FROM //p' tools/container/Containerfile | head -n 1)
-          context=$(mktemp -d)
-          cp /etc/ssl/certs/ca-certificates.crt "$context/"
-          cat > "$context/Containerfile" <<EOF
-          FROM $base
-          COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-          RUN sed -i 's#http://[a-z0-9.-]*ubuntu\.com/ubuntu#https://mirrors.edge.kernel.org/ubuntu#g' \\
-                /etc/apt/sources.list.d/ubuntu.sources
-          EOF
-          "$engine" pull "$base"
-          "$engine" build -t "$base" "$context"
+        uses: ./.github/actions/container-mirror
 
       # The container's own ports, keyed by its definition, which holds
       # its Clang.
-      - name: Note the build container's version
+      - name: Name the build container's ports cache
         id: ports-key
-        run: echo "toolchain=$(sha256sum tools/container/Containerfile | cut -c1-12)" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/container-ports-key
 
       # As in the ports job (ADR 0560): restored on main too, since
       # container.yml builds every port from nothing each night, and saved
@@ -1194,8 +1096,8 @@ jobs:
             out/toolchain
             out/ports
             target/container/ports/sources
-          key: ports-container-${{ steps.ports-key.outputs.toolchain }}-${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
-          restore-keys: ports-container-${{ steps.ports-key.outputs.toolchain }}-
+          key: ${{ steps.ports-key.outputs.key }}
+          restore-keys: ${{ steps.ports-key.outputs.prefix }}
 
       - name: Note the ports' stamps
         id: before
@@ -1232,7 +1134,7 @@ jobs:
             out/toolchain
             out/ports
             target/container/ports/sources
-          key: ports-container-${{ steps.ports-key.outputs.toolchain }}-${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
+          key: ${{ steps.ports-key.outputs.key }}
 
   # The quick checks, in one job instead of one each, so that they hold
   # one runner instead of four. Each runs even when one before it failed,
@@ -1360,7 +1262,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [build, docs, unit, chkdsk, smb-windows, virtualbox, boot, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, virtualbox, boot, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped
