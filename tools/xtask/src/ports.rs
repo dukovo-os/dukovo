@@ -1433,6 +1433,15 @@ impl Toolchain {
 
     /// Writes the wrapper scripts and cross files into `out/toolchain`.
     pub fn write(&self, ctx: &Ctx) -> Result<()> {
+        // Every port's stamp counts every file of these folders, so one
+        // that ob no longer writes must not stay in them: the stamps would
+        // then depend on what a tree once held, and differ between a new
+        // tree and an old one, or a restored cache (ADR 0920).
+        for dir in [self.bin(), self.dir.join("meson"), self.autotools(), self.cmake()] {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir).context(|| format!("removing {}", dir.display()))?;
+            }
+        }
         process::create_dir(&self.bin())?;
         process::create_dir(&self.dir.join("meson"))?;
         process::create_dir(&self.autotools())?;
@@ -2019,7 +2028,7 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
             format!("Building {named} again, with the ports that need it: {}", brought.join(", "))
         });
     }
-    let mut stamps: BTreeMap<String, u64> = BTreeMap::new();
+    let stamps = stamps(ctx, &toolchain, &recipes)?;
     let mut ports = Vec::new();
     for (recipe, dir) in recipes {
         let source = &recipe.source;
@@ -2055,17 +2064,22 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         }
         let port = Port { recipe, dir, source, extras, crates, modules };
         let recipe = &port.recipe;
-        let stamp = inputs_hash(ctx, &port.dir, &toolchain, recipe, &stamps)?;
+        let stamp = stamps[&recipe.name];
         let stamp_file = ctx.out.join("ports").join(format!("{}.stamp", recipe.name));
         let built = std::fs::read_to_string(&stamp_file).ok() == Some(format!("{stamp:016x}\n"));
         // A bundle's port is packed from the folder it installed into, and
-        // its licenses from the sources of the crates it linked, in
-        // Cargo's registry, and of the Go modules, in Go's module cache. A
-        // cache can bring the stamp back without either: CI's prunes the
-        // registry to the workspace's crates.
+        // its licenses from the sources of the crates it linked and of the
+        // Go modules, in Go's module cache. A cache can bring the stamp
+        // back without them: CI's prunes Cargo's registry to the
+        // workspace's crates. The crates are fetched again by themselves,
+        // in seconds where building the port again takes minutes.
+        let installed = crate::bundles::staging(ctx, &recipe.name).is_dir();
+        if built && pack && recipe.bundle.is_some() && installed {
+            crate::licenses::fetch_crates(ctx, &recipe.name)?;
+        }
         let staged = !pack
             || recipe.bundle.is_none()
-            || (crate::bundles::staging(ctx, &recipe.name).is_dir()
+            || (installed
                 && crate::licenses::crates_fetched(ctx, &recipe.name)
                 && crate::licenses::go_modules_fetched(ctx, &recipe.name));
         if built && staged && !again.contains(&recipe.name) {
@@ -2080,7 +2094,6 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
             process::create_dir(&ctx.out.join("ports"))?;
             write_file(&stamp_file, &format!("{stamp:016x}\n"))?;
         }
-        stamps.insert(recipe.name.clone(), stamp);
         ports.push(port);
     }
     let ports = Ports { toolchain, ports };
@@ -2088,6 +2101,42 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         crate::bundles::pack_all(ctx, &ports)?;
     }
     Ok(ports)
+}
+
+/// Every port's stamp, by name: what `./ob ports` compares with the stamp
+/// each port was last built with, to know whether to build it again. A
+/// stamp counts nothing a port's build makes, only what ob writes before
+/// the first port builds (the toolchain's wrappers and cross files, the
+/// system call headers) and the stamps of the ports it needs, so all of
+/// them are known before anything is fetched or built.
+fn stamps(
+    ctx: &Ctx,
+    toolchain: &Toolchain,
+    recipes: &[(Recipe, PathBuf)],
+) -> Result<BTreeMap<String, u64>> {
+    let mut stamps = BTreeMap::new();
+    for (recipe, dir) in recipes {
+        let stamp = inputs_hash(ctx, dir, toolchain, recipe, &stamps)?;
+        stamps.insert(recipe.name.clone(), stamp);
+    }
+    Ok(stamps)
+}
+
+/// `./ob ports stamps`: each port's name and the stamp `./ob ports` would
+/// build it to, one port a line, without fetching or building anything.
+/// CI names its cache of the built ports by them (ADR 0920), so that a run
+/// whose stamps a cache already holds builds nothing.
+///
+/// # Errors
+///
+/// When the toolchain is missing or a port's files cannot be read.
+pub fn print_stamps(ctx: &Ctx) -> Result<()> {
+    let toolchain = find_toolchain(ctx)?;
+    toolchain.write(ctx)?;
+    for (name, stamp) in stamps(ctx, &toolchain, &recipes(ctx)?)? {
+        println!("{name} {stamp:016x}");
+    }
+    Ok(())
 }
 
 /// The ports `rebuild` names and every port that needs one of them,
@@ -2390,14 +2439,7 @@ fn fetch_archive(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
     for url in std::iter::once(&source.url).chain(&source.mirrors) {
         step(&format!("Fetching {name} from {url}"));
         let mut cmd = Command::new("curl");
-        // GitHub's release downloads fail now and then with an HTTP error
-        // that curl does not take as passing (618 on 2026-11-30), so every
-        // error is tried again, a little apart: the checksum still decides
-        // what is kept.
-        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3"])
-            .args(["--retry-all-errors", "--retry-delay", "5", "-o"])
-            .arg(&file)
-            .arg(url);
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&file).arg(url);
         if let Err(err) = process::run(ctx, &mut cmd) {
             failed.push(format!("{url}: {err}"));
             continue;
@@ -2506,7 +2548,8 @@ fn fetch_layer(
     // The registry sends the blob from a storage service, to which curl
     // does not take the token.
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "--max-filesize"])
+    cmd.args(process::CURL_DOWNLOAD)
+        .arg("--max-filesize")
         .arg(layer.size.to_string())
         .arg("--config")
         .arg(config)
@@ -2545,7 +2588,8 @@ fn registry_token(ctx: &Ctx, source: &Source) -> Result<String> {
         )));
     };
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "--get"])
+    cmd.args(process::CURL_DOWNLOAD)
+        .arg("--get")
         .args(["--data-urlencode", &format!("service={service}")])
         .args(["--data-urlencode", &format!("scope=repository:{}:pull", source.repository)])
         .arg(&realm);
@@ -2673,7 +2717,8 @@ fn fetch_bootstrap(ctx: &Ctx, name: &str, bootstrap: &Bootstrap) -> Result<PathB
     let file = sources.join(format!("{base}.download"));
     step(&format!("Fetching the Go release {name} is built with, from {}", bootstrap.url));
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "--max-filesize"])
+    cmd.args(process::CURL_DOWNLOAD)
+        .arg("--max-filesize")
         .arg(bootstrap.size.to_string())
         .arg("-o")
         .arg(&file)
@@ -2761,14 +2806,20 @@ fn make_programs_executable(tree: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where [`fetch_crate`] unpacks the crate `name` at `version`; a folder
+/// there holds the whole crate.
+pub fn fetched_crate(ctx: &Ctx, name: &str, version: &str) -> PathBuf {
+    ctx.target.join("ports/sources/crates").join(format!("{name}-{version}"))
+}
+
 /// Fetches a crate from crates.io into `target/ports/sources/crates`,
 /// once, checks its SHA-256, and unpacks it there. Returns where it is
 /// unpacked: with a `.cargo-checksum.json` that gives its checksum, as
 /// Cargo wants of a vendored crate.
 pub fn fetch_crate(ctx: &Ctx, krate: &Crate) -> Result<PathBuf> {
-    let crates = ctx.target.join("ports/sources/crates");
+    let dir = fetched_crate(ctx, &krate.name, &krate.version);
+    let crates = dir.parent().expect("a crate's folder is in the crates' folder").to_path_buf();
     let name = format!("{}-{}", krate.name, krate.version);
-    let dir = crates.join(&name);
     let checksum = format!("{{\"files\":{{}},\"package\":\"{}\"}}", krate.sha256);
     let marker = dir.join(".cargo-checksum.json");
     // As with a release archive, the files unpacked are noted beside it.
@@ -2783,9 +2834,7 @@ pub fn fetch_crate(ctx: &Ctx, krate: &Crate) -> Result<PathBuf> {
     process::create_dir(&crates)?;
     let file = crates.join(format!("{name}.crate"));
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-        .arg(&file)
-        .arg(&url);
+    cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&file).arg(&url);
     process::run(ctx, &mut cmd)?;
     let sum = process::sha256(ctx, &file)?;
     if sum != krate.sha256 {
@@ -2849,9 +2898,7 @@ pub fn fetch_go_module(ctx: &Ctx, module: &GoModule) -> Result<PathBuf> {
     process::create_dir(&modules)?;
     let file = modules.join(format!("{name}.zip"));
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-        .arg(&file)
-        .arg(&url);
+    cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&file).arg(&url);
     process::run(ctx, &mut cmd)?;
     let sum = process::sha256(ctx, &file)?;
     if sum != module.sha256 {
@@ -3210,6 +3257,41 @@ mod tests {
         std::fs::remove_file(go.join("patches/0002-b.patch")).unwrap();
         std::fs::write(go.join("patches/0001-a.patch"), "one\n").unwrap();
         assert_eq!(hash(&radix), before);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_stamp_changes_with_the_ports_it_needs_and_no_others() {
+        let root = scratch("stamps");
+        let ctx = test_ctx(&root);
+        let toolchain = Toolchain::bare(root.join("out/toolchain"));
+        for dir in [toolchain.bin(), toolchain.dir.join("meson"), toolchain.autotools()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::create_dir_all(toolchain.cmake()).unwrap();
+        std::fs::create_dir_all(root.join("out/sysroot/system/include/radix")).unwrap();
+        let recipe = |name: &str, depends: &str| -> (Recipe, PathBuf) {
+            let text = format!(
+                "name = \"{name}\"\nversion = \"1\"\nsummary = \"{name}\"\nlicense = \"MIT\"\n\
+                 homepage = \"https://x\"\ndepends = [{depends}]\n[source]\n\
+                 git = \"https://x/{name}.git\"\n\
+                 commit = \"0123456789012345678901234567890123456789\"\n"
+            );
+            let dir = root.join("ports").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), &text).unwrap();
+            (toml::from_str(&text).unwrap(), dir)
+        };
+        // In build order: each port after those it needs.
+        let recipes = [recipe("libc", ""), recipe("zlib", "\"libc\""), recipe("tzdata", "")];
+        let before = stamps(&ctx, &toolchain, &recipes).unwrap();
+        assert_eq!(before.len(), 3);
+        assert_eq!(stamps(&ctx, &toolchain, &recipes).unwrap(), before);
+        std::fs::write(root.join("ports/libc/build.sh"), "make\n").unwrap();
+        let after = stamps(&ctx, &toolchain, &recipes).unwrap();
+        assert_ne!(after["libc"], before["libc"]);
+        assert_ne!(after["zlib"], before["zlib"], "zlib needs libc");
+        assert_eq!(after["tzdata"], before["tzdata"], "tzdata needs nothing that changed");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

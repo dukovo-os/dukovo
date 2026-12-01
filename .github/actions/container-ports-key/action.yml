@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The name of the cache of the ports the build container builds (ADRs
+# 0330 and 0560): its definition, which holds its Clang, then the ports,
+# abi/, tools/ and the Rust toolchain. ci.yml's container job and the
+# phase branches' ports workflow (ports.yml) share it, so that each finds
+# what the other saved.
+
+name: Name the build container's ports cache
+description: The key, and the prefix to fall back on, of the cache of the ports built in the build container
+outputs:
+  key:
+    description: The cache's key
+    value: ${{ steps.name.outputs.key }}
+  prefix:
+    description: The start of the keys of every cache of the same build container
+    value: ${{ steps.name.outputs.prefix }}
+runs:
+  using: composite
+  steps:
+    - name: Name the build container's ports cache
+      id: name
+      shell: bash
+      env:
+        PORTS: ${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
+      run: |
+        prefix="ports-container-$(sha256sum tools/container/Containerfile | cut -c1-12)-"
+        printf 'prefix=%s\nkey=%s%s\n' "$prefix" "$prefix" "$PORTS" | tee -a "$GITHUB_OUTPUT"

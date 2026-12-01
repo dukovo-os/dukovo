@@ -46,7 +46,7 @@ jobs:
   linux-suite:
     name: LTP and seccomp on Linux and Dukovo
     runs-on: ubuntu-24.04
-    timeout-minutes: 220
+    timeout-minutes: 250
     steps:
       - uses: actions/checkout@v4
 
@@ -104,8 +104,10 @@ jobs:
 
       # The ports on their own, so that building them again, after a
       # change every port builds on, does not eat into the suite's time.
+      # A build of every port, when no ports cache restores, takes as
+      # long as the Ports job's (ADR 0920).
       - name: ./ob ports
-        timeout-minutes: 45
+        timeout-minutes: 75
         run: ./ob ports
 
       - name: ./ob test linux-suite

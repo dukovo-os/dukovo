@@ -218,9 +218,7 @@ fn fetch_checked(ctx: &Ctx, url: &str, dest: &Path, sha256: &str, what: &str) ->
     step(&format!("Fetching {what}"));
     let partial = dest.with_extension("partial");
     let mut cmd = Command::new("curl");
-    cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-        .arg(&partial)
-        .arg(url);
+    cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(url);
     process::run(ctx, &mut cmd)?;
     let sum = process::sha256(ctx, &partial)?;
     if sum != sha256 {

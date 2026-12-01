@@ -144,9 +144,7 @@ fn fetch(ctx: &Ctx, path: &Path) -> Result<()> {
     for url in URLS {
         step(&format!("Fetching memtest86+ {VERSION} from {url}"));
         let mut cmd = Command::new("curl");
-        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-            .arg(&partial)
-            .arg(url);
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(url);
         if let Err(err) = process::run(ctx, &mut cmd) {
             failed.push(format!("{url}: {err}"));
             continue;

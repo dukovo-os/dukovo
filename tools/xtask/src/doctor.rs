@@ -982,11 +982,15 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("ARG NODE_VERSION="))
             .expect("tools/container/Containerfile pins no Node");
-        let ci = include_str!("../../../.github/workflows/ci.yml").replace(": ", "=");
-        assert!(
-            ci.contains(&format!("NODE_VERSION={pin}\n")),
-            ".github/workflows/ci.yml pins another Node than the container's {pin}"
-        );
+        for (name, workflow) in [
+            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+            ("ports.yml", include_str!("../../../.github/workflows/ports.yml")),
+        ] {
+            assert!(
+                workflow.replace(": ", "=").contains(&format!("NODE_VERSION={pin}\n")),
+                ".github/workflows/{name} pins another Node than the container's {pin}"
+            );
+        }
     }
 
     #[test]

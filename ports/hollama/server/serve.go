@@ -106,6 +106,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == ollamaPrefix || strings.HasPrefix(r.URL.Path, ollamaPrefix+"/") {
+		// The request's body is Ollama's until the proxy has passed all of
+		// it on, even once Ollama's answer has begun. Without this, the
+		// server reads away and closes what is left of the body as the
+		// answer's headers go out; the proxy, still reading it (if only to
+		// find its end), then fails, and the answer breaks off.
+		_ = http.NewResponseController(w).EnableFullDuplex()
 		h.proxy.ServeHTTP(w, r)
 		return
 	}

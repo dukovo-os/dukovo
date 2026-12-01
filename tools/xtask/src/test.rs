@@ -2078,9 +2078,9 @@ fn needs_packing(case: &Case) -> bool {
 }
 
 /// About how long packing the catalog's bundles takes on CI, in seconds,
-/// once for a run that has a test needing them: it builds their ports
-/// again, as a restored cache lacks what they pack from.
-const PACKING_SECONDS: u32 = 180;
+/// once for a run that has a test needing them: as many at once as the
+/// runner has CPUs, Go's, the longest, about a minute.
+const PACKING_SECONDS: u32 = 90;
 
 /// How long `cases` take on CI by test/times.txt, packing included.
 fn cases_seconds(cases: &[&Case]) -> u32 {
