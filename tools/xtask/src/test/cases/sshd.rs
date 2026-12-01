@@ -318,7 +318,7 @@ const ALICE_DOMAIN_MADE: &str = "made domain `alice` below `people`";
 /// divides but cannot change (ADR 0630).
 fn domains(client: &Client, vm: &Vm) -> Result<(), String> {
     let line = "domain: people/alice\n";
-    client.alice("grep '^domain:' /processes/self/status", 0, line)?;
+    client.alice("grep '^domain:' /processes/$$/status", 0, line)?;
     // The sleep left behind keeps her domain; the next session is put in
     // it, so the kernel says it made none.
     client.alice("sleep 30 > /dev/null 2>&1 &", 0, "")?;
@@ -326,7 +326,7 @@ fn domains(client: &Client, vm: &Vm) -> Result<(), String> {
     if made == 0 {
         return Err("the kernel did not say it made alice's domain".into());
     }
-    client.alice("grep '^domain:' /processes/self/status", 0, line)?;
+    client.alice("grep '^domain:' /processes/$$/status", 0, line)?;
     let again = vm.log().matches(ALICE_DOMAIN_MADE).count();
     if again != made {
         return Err(format!(

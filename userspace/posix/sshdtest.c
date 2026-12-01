@@ -230,8 +230,9 @@ static int alice(void) {
 // it but cannot raise its limit (ADR 0630).
 static int domain(void) {
 	check_start("sshdtest (domain)");
-	char line[128] = "";
-	FILE *status = fopen("/processes/self/status", "r");
+	char line[128] = "", path[64];
+	snprintf(path, sizeof(path), "/processes/%d/status", (int)getpid());
+	FILE *status = fopen(path, "r");
 	CHECK(status != NULL);
 	while(status && fgets(line, sizeof(line), status) && strncmp(line, "domain: ", 8))
 		;

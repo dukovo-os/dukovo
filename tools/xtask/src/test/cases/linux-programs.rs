@@ -15,7 +15,8 @@
 //! working-directory printer of the Dukovo system and the folder the shell
 //! is in. Each makes the calls itself, so that it is the kernel's answer
 //! that is checked, and says one line for a case that went wrong and, at
-//! the end, that all [`CORE_CASES`] passed on Dukovo: threads from the C library
+//! the end, that all [`CORE_CASES`] passed on Dukovo, the [`CORE_SKIPPED`]
+//! that `linux run` cannot give skipped: threads from the C library
 //! and from a raw clone (a new thread word, the cleared word that wakes a
 //! join), a fork that sets the child's thread word, a vfork whose parent
 //! resumes after the child's exec, programs started from a Linux one (itself
@@ -71,6 +72,12 @@ const CORE_MUSL: &str = "linux-core-musl";
 /// How many cases linux-core has: the table of userspace/linux/core.c, which
 /// a unit test counts.
 const CORE_CASES: usize = 46;
+
+/// How many of them skip under `linux run`: the PID namespace's numbers,
+/// which take process 1 of a PID namespace, as `hull run` gives
+/// (ADR 0631). Any other skip on Dukovo is a case that did not run, so
+/// the test counts it as a failure.
+const CORE_SKIPPED: usize = 1;
 
 /// How long a run of linux-core may take, in seconds: the program ends a
 /// case that takes thirty and the script ends the program at 250, so that a
@@ -361,7 +368,7 @@ fn linux_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
             program,
             &[
                 "linux-core: running on Dukovo",
-                &format!("linux-core: all {CORE_CASES} passed"),
+                &format!("linux-core: all {CORE_CASES} passed, {CORE_SKIPPED} skipped"),
                 &format!("{program}: exit status 0"),
             ],
         )?;

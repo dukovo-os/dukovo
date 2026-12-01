@@ -470,7 +470,7 @@ fn help(vm: &mut Vm, dir: &Path, port: u16, code: &str) -> Result<Session, Strin
     vm.expect_screen(&["echo helped > ~/proof", "mine alice helped"])?;
 
     // The help screen's domain is below alice's own (ADR 0630).
-    helper.send("echo \"in $(grep '^domain:' /processes/self/status)\"\r")?;
+    helper.send("echo \"in $(grep '^domain:' /processes/$$/status)\"\r")?;
     helper.wait_for("in domain: people/alice/help-", 60)?;
 
     // The code is spent.

@@ -83,9 +83,11 @@ strip = "debuginfo"
 
 # Spark, for a release. It alone is the startup archive an installed
 # system starts from, which ADR 0427 holds under a MiB; built for size as
-# one unit, it stays well inside that, and its symbols with it.
+# one unit at the smallest level, which inlines less than "s" does, it
+# stays well inside that (some 930 KiB), and its symbols with it. At "s"
+# it had grown to 1026 KiB.
 [profile.spark]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1

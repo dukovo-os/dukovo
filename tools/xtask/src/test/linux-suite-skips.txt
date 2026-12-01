@@ -22,6 +22,7 @@ pipe2_01 makes a pipe of packets: "`pipe2` with `O_DIRECT` (a pipe of packets)"
 renameat201 renames with flags: "`renameat2` with any flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) is EINVAL"
 renameat202 renames with flags: "`renameat2` with any flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) is EINVAL"
 
+bind04 binds Unix sockets to abstract names: "`AF_UNIX` sockets have no abstract names"
 bind05 binds Unix sockets to names the kernel picks: "`AF_UNIX` sockets have no abstract names"
 
 prctl02 asks prctl or sysinfo for what they do not keep: "`prctl`'s timer slack is taken and not kept"
@@ -93,6 +94,7 @@ fcntl37 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` 
 fcntl37_64 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
 inotify05 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
 pipe15 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
+semget05 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
 setsockopt11 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
 shmctl03 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
 shmget03 reads a file of /proc that linuxd does not serve: "files of `/proc/sys` and `/proc/sysvipc` that linuxd does not serve"
