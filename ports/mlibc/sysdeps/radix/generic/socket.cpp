@@ -367,15 +367,6 @@ uint64_t unix_kind(uint32_t slot) {
 	return r.value;
 }
 
-// Whether socket `slot` is a Unix socket that keeps the bounds of what is
-// sent on it, a datagram or a sequenced packet socket, whose receive takes
-// one datagram or record whole and whose send sends one whole. A network
-// socket and what is no socket are not.
-bool keeps_bounds(uint32_t slot) {
-	uint64_t kind = unix_kind(slot);
-	return kind == RADIX_SOCKET_TYPE_DATAGRAM || kind == RADIX_SOCKET_TYPE_SEQUENCED_PACKET;
-}
-
 // Whether Unix socket `slot` asks for the credentials of what it receives
 // (SO_PASSCRED). What is no Unix socket does not.
 bool passes_credentials(uint32_t slot) {
@@ -1469,6 +1460,15 @@ int inet_setsockopt(uint32_t slot, int layer, int number, const void *buffer, so
 
 } // namespace
 
+namespace radix {
+
+bool keeps_bounds(uint32_t slot) {
+	uint64_t kind = unix_kind(slot);
+	return kind == RADIX_SOCKET_TYPE_DATAGRAM || kind == RADIX_SOCKET_TYPE_SEQUENCED_PACKET;
+}
+
+} // namespace radix
+
 namespace mlibc {
 
 int Sysdeps<Socket>::operator()(int family, int type_and_flags, int protocol, int *fd) {
@@ -1771,7 +1771,7 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 	// that.
 	if(hdr->msg_name && hdr->msg_namelen)
 		return send_datagram_vector(fd, slot, hdr, sum, flags, slots, files, length);
-	if((hdr->msg_iovlen > 1 || !sum) && keeps_bounds(slot))
+	if((hdr->msg_iovlen > 1 || !sum) && radix::keeps_bounds(slot))
 		return send_datagram_vector(fd, slot, hdr, sum, flags, slots, files, length);
 	// Descriptors go with a byte, and a stream with no bytes sends none,
 	// as on Linux.
@@ -1856,7 +1856,7 @@ int Sysdeps<Recvfrom>::operator()(int fd, void *buffer, size_t size, int flags,
 	// sequenced packet socket takes one datagram or record.
 	uint32_t none[1];
 	Received files = {none, 0, 0, false};
-	bool datagram = kind && keeps_bounds(slot);
+	bool datagram = kind && radix::keeps_bounds(slot);
 	if(int e = receive_vector(fd, &iov, 1, flags, &files, length, datagram); e)
 		return e;
 	if(addr_length)
@@ -1937,7 +1937,7 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 	// packet socket's one record, whatever the buffers and MSG_WAITALL
 	// say, even into none: the kind of socket is asked for where they say
 	// something else.
-	bool datagram = (hdr->msg_iovlen > 1 || kind) && keeps_bounds(slot);
+	bool datagram = (hdr->msg_iovlen > 1 || kind) && radix::keeps_bounds(slot);
 	if(int e = receive_vector(fd, hdr->msg_iov, hdr->msg_iovlen, flags, &files, length,
 			datagram); e) {
 		// No files ride on a network socket's bytes: one that was not
