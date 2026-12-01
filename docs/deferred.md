@@ -313,6 +313,11 @@ machine with AMT, an AMD machine and a laptop; see
 | The ACPI IPMI operation region (ADR 0661) | Firmware's AML that reaches the BMC through the region gets no answer, which the kernel only notes in its debug log | A machine whose AML needs it |
 | The BMC's asynchronous events (ADR 0661) | `IPMICTL_SET_GETS_EVENTS_CMD` is accepted and no event is delivered; metricsd looks at the event log each minute instead | A program that needs an event at once |
 | FRU devices other than 0, and FRU multi-records (ADR 0661) | `bmc fru` reads the inventory of device 0 and its chassis, board and product areas, which every server seen so far puts its inventory in | A server whose inventory is elsewhere |
+| The maker's own boot menu (a one-time boot menu, the lifecycle controller) as a Restart into choice on the Server page (ADR 0666) | IPMI's boot flags name the firmware's setup, the network, a disk and a CD; a maker's menu is an OEM parameter of each maker's own | A need, with the maker's documented parameter |
+| A network card's firmware version on the Server page's Firmware card (ADR 0666) | No network driver reads its card's firmware version yet, so the card has no row for it | Phase 19 step 12 (the X710 driver) |
+| A power supply's rating, model and firmware on the Server page (ADR 0666) | IPMI's sensors give a supply's state and the watts it gives, not what it is rated for; the supplies' own FRU devices or Redfish hold the rest | FRU devices other than 0 (above), or Redfish |
+| The BMC's network port: whether it is a port of its own or shares one of the machine's, and its link speed (ADR 0666) | IPMI's LAN parameters do not say; each maker has an OEM command for it | A need, with the maker's command, or Redfish |
+| Removing a BMC account, and changing an account's name (ADR 0666) | `bmc users` adds, turns on and off, and changes the password and rights of an account; IPMI frees a number by setting an empty name, which some BMCs refuse, so an account is turned off instead | A need, with the BMCs that take an empty name known |
 
 ### Speculation flaws before 1.0.0-beta.1
 

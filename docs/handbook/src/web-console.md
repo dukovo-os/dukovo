@@ -426,7 +426,7 @@ The list of pages shows the machine's name above it, then one entry for
 each page the session may use: **Overview**, **Logs**, **Reliability**,
 **Storage**, **Snapshots and backups**, **Networking**, **Firewall**,
 **Accounts**, **Services**, **Apps**, **Certificates**, **Security**,
-**Hardware**, **Updates** and **Terminal**, which an account that may not open
+**Hardware**, **Server**, which only a machine with a BMC has, **Updates** and **Terminal**, which an account that may not open
 one does not see (see "The Terminal entry is missing"), and, at the foot,
 **Report a problem**. **Add an app**, **Websites** and **Databases** are not
 entries of the list: **Apps** is marked while you are on them, and they open from
@@ -436,7 +436,8 @@ while you are in it: **Snapshots and backups** has **Backups**,
 **Services** has **Scheduled tasks**, and **Terminal**
 has **Sessions** and **Terminal settings**. A number beside **Sessions**
 says how many terminals you have, and a screen reader says it with the
-name, "Sessions, 2 running". A number beside **Updates** says how many
+name, "Sessions, 2 running". A number beside **Server** says how many power supplies, fans, drive bays or
+the event log need a person (see "Server"). A number beside **Updates** says how many
 parts of the machine have an update ready (see "Updates"). **Alerts** is not
 in the list: it is a tab of the bar on a phone, and the pages that raise an
 alert link to it (see "Alerts and the phone"). The number is read when the console opens,
@@ -1705,7 +1706,7 @@ holds them, so a link to the page shows what you saw.
 | **When** | **Last 15 minutes**, **Last hour** (the start), **Last 24 hours**, **Last 7 days**, **Today** or **Custom range**, with a start and an end that you give as a date and a time; leave the end empty to read up to now |
 | **Importance** | **Errors only**, **Warnings and errors** (the start), **Information** or **Everything** |
 | **Times in** | **Your zone**, **The server's zone** or **UTC**: the zone the times are shown in, and the one a custom range is given in. Changing it does not read again |
-| **From** | **Everything**, **The machine itself** (the kernel), or one service by its name |
+| **From** | **Everything**, **The machine itself** (the kernel), a source of the hardware under **Hardware** (**BMC event log**, on a machine with a BMC, and **Hardware errors**), or one service by its name under **Services** |
 | **Words in the line** | Words that the line holds, matched as you typed them. Upper-case letters make the search match case, as they do for `log -g`. At most 200 characters |
 | **Fold repeated lines** | Lines that follow each other with the same source and text become one row, **repeated 12 times, last at 09:41:07** |
 
@@ -1724,7 +1725,13 @@ them, the start of the machine's run that it belongs to and its number, and
 these buttons: **Show 5 minutes around this**, which sets a custom range of
 five minutes either side of the line, keeps **From** and clears the words;
 **Open NAME**, for a service's line; **Only this service**, or **Only the
-machine itself**; and **Copy line**. Escape closes the row.
+machine itself**; and **Copy line**. A line of the BMC event log shows **BMC**
+where a service's name goes and what happened as its text; it has **Open on
+the Server page** and **Only the BMC event log**, and, while the Server page
+still holds the entry, **The entry as recorded**: the BMC's severity, the
+record's number, the sensor, its type, the event and its direction. A line of
+a hardware error has **Open on the Hardware page** and **Only hardware
+errors**. Escape closes the row. ADR 0667 says which lines each source takes.
 
 **Show commands**, at the top of the page, shows the command of the read
 under the filters, to copy and run at a terminal (see "Showing the command").
@@ -4425,11 +4432,13 @@ temperatures, for an administrator whose console is unlocked; no one else and no
 other machine has it. It names the BMC's maker, firmware, IPMI version and the
 address of its network port. The BMC's power, current and voltage sensors come
 next: what is not well is listed first, each with its kind, and **Show all** and
-the number of sensors opens every one, by kind. The last ten entries of the BMC's
-event log follow, the newest first; a critical one is in red. **Identify** lights
-the machine's identify light for 15 seconds (`bmc identify 15`), to find it in a
-rack. The same is in the chapter on checking the hardware, under "Server
-management".
+the number of sensors opens every one, by kind. The last ten entries of the
+BMC's event log follow, the newest first; a critical one is in red. **Identify**
+lights the machine's identify light for 15 seconds (`bmc identify 15`), to find
+it in a rack. Everything past this card, such as the chassis, power and cost,
+the whole event log, the BMC's address, clock and accounts, and the firmware, is
+on the **Server** page (see "Server"). The chapter on checking the hardware has
+it under "Server management".
 
 ### Battery and UPS
 
@@ -4559,6 +4568,255 @@ The cards are in a column. The tables of temperatures and devices are stacks of
 cards, each reading's name over its values, and the buttons, the time box and the
 folds are 44 pixels tall at least. **Restart at that time** is as wide as the
 card.
+
+## Server
+
+**Server**, in the list of pages, is for a machine that has a baseboard
+management controller (BMC), and for no other. It draws the machine as it
+stands in the rack, with its drive bays, slots, ports and power supplies, and
+says what it draws and what that costs, how it is cooled, what the BMC has
+logged, who may sign in to the BMC, and which firmware each part runs. Anyone
+who signs in can look at it. Changing the BMC, lighting the identify light,
+restarting into the firmware's setup, setting the rack location or the price
+of electricity, and the BMC's accounts are for administrators, who unlock the
+console first (see "Unlocking the console"). The page is at `/server`, and its
+cards have addresses of their own: `#chassis`, `#power`, `#cooling`,
+`#events`, `#bmc`, `#accounts` and `#inventory`.
+
+It reads `hardware server` and `hardware firmware` as you, and for an
+administrator whose console is unlocked `bmc`, `bmc fru`, `bmc users` and
+`bmc power` as well. It runs `bmc identify`, `bmc boot next`, `bmc lan set`,
+`bmc clock set`, `bmc reset`, `bmc users`, `bmc power cap`, `bmc asset-tag`
+and `bmc events --clear`, and `hardware server set` (bmc(8), hardware(8)).
+Each change is a command that the console shows and logs, as everywhere else
+(see "Showing the command"). ADR 0666 says why the page reads the BMC's
+snapshot for everyone and the BMC itself only for an administrator. A machine
+with no BMC has no entry, and the address `/server` says **No BMC** and that
+there is nothing to show. The page reads again every minute. In the
+Overview, **This server** has the service tag, the BMC and **Power now**, and
+the **Usage** card has a **Power** chart with **Open Power**.
+
+### The header
+
+Under the name of the page, a pill says how the machine is: **All well**, or
+the count of what is not, such as **1 failure, 2 warnings**. It counts the
+drive bays, power supplies, fans and the event log. The entry **Server** in the
+list of pages has a number beside it for what needs a person (see "The
+navigation"). A rebuild of a disk, which goes on by itself, and a port that
+links slower than its card can are on the page but not in the number.
+
+Below it, a row of facts: **Model**, **Service tag**, **Management
+controller**, **On for** and **Rack location**. The service tag is read from
+the BMC, so an administrator whose console is locked reads **Shown once
+unlocked**, and anyone else has no such row. **Rack location** says **Not
+set** until it is set; an administrator has **Change** beside it, which asks
+**Set the rack location** for 1 to 64 characters, such as **Rack B4, U12**,
+and has **Remove the location**. It runs `hardware server set rack`, which
+keeps the words in `server.toml`, on this machine (server.toml(5)).
+
+The buttons, for an administrator:
+
+| Button | What it does |
+| --- | --- |
+| **Blink** | Lights the identify light for **1 minute**, **5 minutes**, **15 minutes** or **Until turned off**; **Turn off** puts it out. It runs `bmc identify` |
+| **Open the BMC's page** | Opens the BMC's own web page, at its address, in a new tab. Anyone who signs in has it |
+| **Restart into…** | **BIOS setup**, **The network, once** or **The first disk**. It sets the next start (`bmc boot next`) and then asks to restart, as any restart does (see "Restart or shut down" under "Hardware") |
+
+A restart that is not made leaves the choice set, and a note says **The next
+start still goes to BIOS setup.** with **Undo**, which sets the usual start
+again. The choice is for one start. The command palette has **Blink this
+server** and **Restart into BIOS setup**, and they open this page and ask (see
+"The command palette").
+
+### Chassis
+
+**Chassis** draws the front and the back. The front has a light at its ear,
+**Health: well**, **Health: needs a look** or **Health: needs attention**, and
+a bay for each disk with its state: **In use**, **Rebuilding** with the share
+done, **Copying back**, **Failed**, **Offline**, **Hot spare**, **Ready**,
+**Not usable**, **Used directly** or **Empty**, and under it the volume and
+the disk, such as 1.2 TB SAS. The back has the power supplies, the PCIe slots
+with the ports of the card in each, the onboard network cards and the BMC's
+port with its address. A port says its speed, **1 Gb/s**, or **No link**, or,
+when it links slower than its card can, **1 Gb/s of 10**. A slot that holds
+nothing is named under the back, **Slot 1 is empty.**
+
+Each part is a button that goes to what it is: a bay to the disk under Storage
+(see "Disks and the mirror"), a supply to **Power**, a slot to **Devices** under
+Hardware, a port to Networking, and the BMC's port to **Management
+controller**. The colors are
+explained under the drawing, **In use**, **Rebuilding, or a slow link**,
+**Failed, or no power**, **Ready**, **Empty, or no link**; each part also says
+its state in words for a screen reader, so the drawing is a list too. **Parts
+that need a look** lists what is not well, each a link. A line says whether the
+drawing is the layout of the case, **Drawn from the R740's own layout.**, or
+only what the machine tells of itself, with the order of the case perhaps
+different. The heading says **Identify light on** or **Identify light off**.
+
+### Power
+
+**Power** has a pill, **Redundant**, **Not redundant** or **Degraded**, for the
+supplies. The watts now come from the BMC's power reading, and the line under
+them says which, **Now, from the BMC's power reading** or **Now, from a power
+sensor of the BMC**. A line over **24 h** or **30 days**, with **Peak** and
+**Average** under it, shows how it went. Bars show the energy of each day in
+kilowatt hours, and **A day, on average over the last 7 full days** gives the
+mean.
+
+The cost is that mean times the price of a kilowatt hour. Until a rate is set
+it says **No electricity rate is set, so the cost is not told.** An
+administrator has **Set the rate**, and then **Change the rate**: **Price of a
+kilowatt hour**, from 0.001 to 100, and **Currency**, three letters such as
+**EUR** or **USD**, with **Remove the rate**. It runs `hardware server set
+rate`, which keeps it in `server.toml` with the rack location. With a rate
+the card says **At €0.25 per kWh**, the cost of **a day**, **This month so
+far** when the history reaches the first of the month, and **A month** and
+**A year**, which are about 30 and 365 days of the average, and say so.
+
+The table of supplies has **Supply**, **State** (**On**, **Failed**, **No
+power**, **Warning**, **Not there**), **Input** volts, **Output now** and a
+line over 24 hours. A supply that is not well says what to look at, such as
+that its cord brings no power. The line under it says **Redundant: one supply
+can fail.**, or, for a supply that is out, **Not redundant: PSU 2 has no
+power.** and that the other carries the whole server. **Power cap** says
+**Power cap: none.** or the watts and whether the cap is on. An administrator
+has **Set a power cap…**: 1 to 65,535 watts, which the BMC holds the draw
+under, and **Turn the cap off** (`bmc power cap`). **Show the voltages (14)**
+opens the rails, with the ones in trouble in color.
+
+### Cooling
+
+**Cooling** has a pill for the fans, **Redundant**, **Not redundant** or
+**Degraded**. It shows the **Inlet** and **Exhaust** air and their
+**Difference**, and a chart of the two over **24 h** or **30 days**, with the
+inlet's alert limit drawn on it. Over 30 days the difference says **rising**,
+**falling** or **steady**, and a note says that a difference that rises over
+days means the airflow is blocked: a dusty filter, a missing blank or a cable
+bundle behind the fans. **Show the 6 fans** opens a table with **Fan**,
+**Speed**, a line over 24 hours and **State** (**Turning**, **Slow**,
+**Failed**, **Not there**); it is open on a wide window and closed on a phone.
+A line under it says **Redundant: one fan can fail**, or what is not well, with
+how many turn.
+
+### Event log
+
+**Event log** is what the BMC has recorded, newest first. **Show** chooses
+**All**, **Critical**, **Warning** or **Information**. A bar says **Log 40%
+full** and how many entries of how many; at 80% it changes its look and the
+page warns, because a full log stops recording, and **Log full** is a failure.
+The table has **When** (in your time zone, or **start +00:01:12** for an entry
+the BMC wrote before its clock was set), **Severity**, **What happened** and
+**Part**, which links a bay, supply, fan or memory module to its card.
+**The entry as recorded** opens what the BMC wrote: record, sensor, type,
+offset and direction. The card shows 6 entries; **Show 50 more** shows more.
+The page holds the newest 200 entries, and a line says so when the BMC has
+more.
+
+**Save as a file** keeps the entries the filter shows as `bmc-event-log.json`
+on your own machine. **Clear…**, for an administrator, asks **Clear the event
+log** and says that it erases the BMC's log and keeps a copy on this machine
+first, in `/system/state/hardware/bmc-events-cleared.json`; it runs `bmc
+events --clear --keep`. The lines that metricsd wrote for each entry stay in
+the Logs, and **Open in Logs, as the source BMC** goes to them (see "The
+Logs").
+
+### Management controller
+
+**Management controller** has a pill, **Answers**, or **Last read 12 min
+ago** when the BMC's snapshot is more than 5 minutes old. Everyone reads the
+**Controller** (maker, firmware and IPMI version) and its **Address**; the card
+is read inside this machine over IPMI, so it needs no BMC cable or password.
+For an administrator whose console is unlocked it adds **Network** (VLAN and
+router), **MAC**, **Clock**, such as **2 s behind this machine**, and
+**Watchdog**, such as **Running, 60 s timeout. It has never gone off.** A
+locked console says **Unlock the console to read the BMC's address, clock and
+watchdog.** The watchdog is only read. The card changes three things:
+
+- **Set the BMC's clock from this machine** runs `bmc clock set`. The
+  command palette has **Show the BMC's clock**.
+- **Change the address…** asks **A fixed address** (**Address**, **Prefix
+  length** and **Gateway**) or **From a DHCP server**, and has **Check the new
+  address from this machine**, ticked. This machine then pings the new address
+  for up to two minutes and puts the old one back if it does not answer; the
+  change is a task (see "Tasks"). Unticked, a note says that a wrong address
+  cuts this machine off from the BMC until someone sets it again at the
+  machine. It runs `bmc lan set address` or `bmc lan set dhcp`, with `--check`.
+- **Reset the BMC…** says that the BMC restarts and answers again in about a
+  minute, that the server keeps running, and that its fans run loud while the
+  BMC starts. **Reset the BMC** runs `bmc reset`, as a task.
+
+### BMC accounts
+
+**BMC accounts** is for an administrator whose console is unlocked; the card
+says **Shown while unlocked**, and when the console is locked **Unlock the
+console to read and change the BMC's accounts.** Someone who is not an
+administrator has no such card. It lists the accounts of the BMC itself,
+the people who sign in to its own page, with **Name**, **May** (**Administer**,
+**Operate**, **Look only** or **No access**) and **State**: **On**, **Off**, or
+**Factory password**.
+
+The page tries the maker's password once for the maker's own account, with a
+test that changes nothing. An account that still has it is named in a warning,
+**root still has the factory password.**, with **Anyone who reaches the BMC's
+address can sign in with it and turn this server off or on.** and **Change
+root's password…**.
+
+- **Change password** asks for a **New password** twice; the BMC takes 1 to 20
+  letters, digits and signs.
+- **Turn off** and **Turn on** change whether the account may sign in.
+- **Add an account…** asks **Name**, which is 1 to 16 letters, digits, dots,
+  dashes or underscores, **May** (**Look only**, which reads the sensors and
+  the log, **Operate**, which also turns the server on and off, or
+  **Administer**, which also changes the BMC and its accounts) and a
+  **Password**. The command palette has **Add a BMC account**.
+
+A password goes to the BMC in the body of the call and is never kept by the
+console, and it is not in the command that is shown.
+
+### Inventory and firmware
+
+**What the parts say of themselves** lists the **Product**, **Service tag**,
+**Chassis serial**, **Board** and **Asset tag**, read from the BMC's own record
+(FRU). Serial numbers are read once the console is unlocked, and anyone else
+is told that an administrator who has unlocked it sees them. An administrator
+has **Set…** by the asset tag, which asks **Set the asset tag** for 1 to 63
+letters, digits and signs, with **Remove the tag**; the BMC keeps it
+(`bmc asset-tag`).
+
+**Firmware** lists every part with its **Version**, with its date, and **Read
+from**: **The firmware's tables**, **The BMC**, **The controller**, **The card**,
+**The disk** or **The kernel**. It shows 10 rows, and **Show 14 more** the
+rest. Everyone reads it. **Save as a file** keeps both lists as
+`server-inventory.json`. Updating the firmware is its maker's to do; see
+"Firmware" under "Updates".
+
+### Who may do what
+
+Anyone who signs in reads the header, the Chassis, Power, Cooling and Event
+log cards, the Management controller's maker, firmware and address, and the
+firmware list. They can save the log and the inventory, and open the BMC's
+page. They have no **Blink**, **Restart into…**, **Change**, **Set the rate**,
+**Set a power cap…**, **Clear…**, **Change the address…**, **Reset the BMC…** or
+accounts, and no serial numbers.
+
+An administrator has all of it. Reading the BMC itself, its address, clock,
+watchdog, accounts, serial numbers and power cap, and every change, need the
+console unlocked, and a locked console asks to unlock when a button is
+pressed. A change that fails says why in the card's own place, in the console's
+words. The page reads again after each change.
+
+### On a phone
+
+The cards are in a column. Where the page itself is 720 pixels wide or more,
+Power, Cooling and the others that need room still span the width, and the
+Management controller and BMC accounts sit side by side; under 720 pixels every
+card is one. The buttons and the folds are 44
+pixels tall at least. Under 480 pixels the drawing of the front shrinks to the
+bays' numbers, with the share done for a rebuild and a mark for a failed
+disk, the ports to their numbers, and the plain connectors are left out; the
+list of parts that need a look gives the words. The tables of supplies, fans,
+events, accounts and firmware are stacks of cards, each reading's name over its
+values, and the fans are closed until you open them.
 
 ## Updates
 
