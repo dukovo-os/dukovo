@@ -64,7 +64,8 @@ _target/userspace/_).
 *doctor*
 	Check every host tool the build needs: rustup, the pinned toolchain
 	with its sources and AArch64 target, QEMU, OVMF, the tools that build
-	GRUB (GCC, flex and gawk), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
+	GRUB (GCC, flex and gawk), musl's *musl-gcc* (for the Linux programs the
+	*linux-programs* boot test runs), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
@@ -95,7 +96,10 @@ _target/userspace/_).
 	*dukovo.toml*(5), and *makewhatis*(8) indexes every page. The build
 	fails if a program in _/system/commands_ has no page; from each program's
 	page it writes the program's completion file for *nukesh*(1) into
-	_/system/resources/nukesh/completions/_.
+	_/system/resources/nukesh/completions/_. It also fails, naming each
+	program, if one in the image has neither Dukovo's ELF note nor
+	Dukovo's dynamic linker as its interpreter, since the kernel would run
+	it as a Linux program (see *radix-posix*(7)).
 
 	*--debug*
 		Build without optimisation.
@@ -349,7 +353,7 @@ _target/userspace/_).
 		Pass everything after *--* to *qemu-system-x86_64*(1) unchanged,
 		for example *-- -d int* to log interrupts.
 
-*test* [*unit* | *boot* | *kani* | *tla* | *tuf* | *corpus* | *riscv* | *lab-writer* | *go-suite*] [*--case* _name_]... [*--affected* _commit_ [*--plan*]] [*--shard* _part_/_parts_] [*--timeout* _seconds_] [*--retry*] [*--image-only*] [*--debug* | *--release*] | *--list* | *replay* [*--case* _name_] [*--points* *all*|_n_] [*--part* _k_/_m_] [*--seed* _n_] [*--log* _path_ [*--point* _n_]] [*--timeout* _seconds_] | *fuzz* [*--target* _name_] [*--seconds* _n_] | *matrix* *--list* [*--full*]
+*test* [*unit* | *boot* | *kani* | *tla* | *tuf* | *corpus* | *riscv* | *lab-writer* | *go-suite* | *linux-suite*] [*--case* _name_]... [*--affected* _commit_ [*--plan*]] [*--shard* _part_/_parts_] [*--timeout* _seconds_] [*--retry*] [*--image-only*] [*--debug* | *--release*] | *--list* | *replay* [*--case* _name_] [*--points* *all*|_n_] [*--part* _k_/_m_] [*--seed* _n_] [*--log* _path_ [*--point* _n_]] [*--timeout* _seconds_] | *fuzz* [*--target* _name_] [*--seconds* _n_] | *matrix* *--list* [*--full*]
 	Run the unit tests of the build tool and the kernel libraries on this
 	machine, then the boot tests: build a test image and boot it in QEMU
 	once per case below. Each case follows the serial console, types
@@ -468,6 +472,36 @@ _target/userspace/_).
 	it, 1 hour and 17 minutes. A line of _skips.txt_ whose package is
 	written *suite:*_path_ is a skip that only this run reads.
 
+	*linux-suite* runs LTP's system call tests and the seccomp
+	differential on this machine's Linux and in Dukovo's Linux view, and
+	judges Dukovo by Linux (ADR 0628). *ob* fetches LTP at its release
+	20260930, builds _testcases/kernel/syscalls_ with this machine's C
+	compiler and glibc, and refuses a program that loads a library the
+	Linux base lacks. It runs every case of LTP's _runtest/syscalls_ here
+	with *suite-run* (_userspace/linux/suite-run.c_), one at a time, each in
+	a process group of its own and ended after 3 minutes, as the user
+	who runs *ob*, which must not be root: about 8 minutes; after three
+	cases in a row that run out of time, *suite-run* runs no more. The cases that
+	pass, but for those that _tools/xtask/src/test/linux-suite-skips.txt_
+	names, then run on Dukovo, in a machine with 4 CPUs, 4 GiB of memory
+	and a root grown to 2 GiB: alice installs the Linux base and runs
+	*suite-run* and *seccomp-diff* (_userspace/posix/linux/seccomp-diff.c_,
+	2,000 seeded filters) under *linux run*. Each case must pass on Dukovo
+	too, and *seccomp-diff* must print Linux's lines; a case that does not
+	pass on Linux is listed and not judged. The report, with the counts,
+	the times and each case that failed with the lines of its log that
+	say why, is _out/test/linux-suite.txt_; the logs of the cases that
+	failed on Dukovo are _out/test/linux-suite-failed.log_, and the
+	machine's threads, with what each waited for, every five minutes of
+	the run, _out/test/linux-suite-threads.txt_. A skip is a case's name, or a
+	pattern with *\**, and a reason that quotes, in double quotes, words
+	of its row of _docs/deferred.md_; *ob* refuses a skip whose row is not
+	there or that names no case. *--timeout* _seconds_ is how long the
+	machine may run; without it, 1 hour and 45 minutes. CI runs it for
+	changes to the Linux layer (_.github/workflows/linux-suite.yml_).
+	Plain *ob test* leaves it out. LTP is GPL-2.0 and is never put in an
+	image or a bundle.
+
 	*lab-writer* checks the lab's net boot of real machines end to end
 	(ADR 0429), in QEMU with OVMF: QEMU's own DHCP and TFTP, on a network
 	laid out as the lab's, serve the network GRUB, which reads a boot
@@ -519,7 +553,8 @@ _target/userspace/_).
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
 	verifiers (ADR 0536), in _userspace/programs/fuzz_: *release-list*,
 	*tuf-root*, *tuf-targets*, *tuf-snapshot*, *tuf-timestamp*, *rollout*,
-	*advisories*, *canary-report* and *slot-state*. The TUF targets feed
+	*advisories*, *canary-report* and *slot-state*, and linuxd's netlink
+	request parser, *linuxd-netlink* (ADR 0621). The TUF targets feed
 	mutated metadata through the trusted-metadata update with a fixed root,
 	so that its signature checks run; a target with an encoder checks that
 	what it reads, it writes back and reads again as it was. Each target
@@ -2029,7 +2064,9 @@ _target/userspace/_).
 		differ.
 
 	*--next-build* _id_
-		Publish the recipe version of _id_ as its next build. After
+		Publish the recipe version of _id_ as its next build, with
+		*@*_line_ after the ID of a line's bundle, such as
+		_org.nodejs.node@26_. After
 		*ob ports* packs everything, ob packs the version of each
 		named _id_ again as one past the newest build the targets
 		list of it, a withdrawn build counted so that no number is
@@ -2037,7 +2074,8 @@ _target/userspace/_).
 		reason in _ID-VERSION_N.reason_ beside it. The build is
 		_VERSION_N_, with N from 2 to 9999 (*manifest.json*(5)).
 		Packing a bundle removes the other versions' _.dkv_ and
-		_.reason_ files of the same ID from _out/bundles/_. May be
+		_.reason_ files of the same ID, and of the same line for a
+		line's, from _out/bundles/_. May be
 		given again for each _id_. Needs *--rebuild-reason*, and is
 		refused with *--expect*, *--renew* or a bundle named. It
 		fails with "no port packs ID", with "ID VERSION is not in the
@@ -2764,7 +2802,10 @@ _recipe.toml_
 	*paths*, the only directories of a large repository it needs, of
 	which nothing else is fetched), a
 	release archive (*url*, *sha256* and *mirrors* that serve the same
-	file, ADR 0086), or *rust-src = true* for the _library_ directory of
+	file, ADR 0086), an image of a container registry (*registry*,
+	*repository*, the *tag* that names the image, and its *layers*, the
+	SHA-256 *digest* and the *size* in bytes of each, ADR 0622), or
+	*rust-src = true* for the _library_ directory of
 	the pinned Rust
 	toolchain's *rust-src* component, with the crates it vendors; for a
 	release archive, an *[upstream]* table, which names the project's own
@@ -2823,7 +2864,8 @@ _recipe.toml_
 	holds the tree;
 	and for a port the catalog carries rather than the image, its
 	*[bundle]*: the bundle's *id*, *name*, *description* (a paragraph
-	for the manifest) and *commands* (ADR 0370), and
+	for the manifest) and *commands* (ADR 0370), which may be none for
+	a bundle of libraries that has a program in *programs*, and
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as
@@ -2886,14 +2928,18 @@ checked to be that commit; release archives from their *url* or, when
 that cannot be reached, from each of their *mirrors* in turn, the first
 copy whose SHA-256 is the one pinned; crates from crates.io, checked
 against their SHA-256; Go modules from proxy.golang.org, checked
-against theirs; and the packages of an npm lock from npm's registry,
-at the address the lock gives, which must be on registry.npmjs.org,
-checked against the SHA-512 the lock pins, into
+against theirs; the layers of an image from its registry, with the
+anonymous token the registry gives for the repository, as the blobs of the
+digests pinned, each checked against its SHA-256 and size and kept as
+_layer-N.blob_ in the source's folder, which a build reads and unpacks
+itself (_ports/linux-base/build.sh_ does); and the packages of an npm lock
+from npm's registry, at the address the lock gives, which must be on
+registry.npmjs.org, checked against the SHA-512 the lock pins, into
 _target/ports/sources/npm/_, leaving out those whose *os*, *cpu* or
 *libc* is not the build machine's (Linux, x64 and glibc), such as a
 native tool's builds for other machines. npm runs on the build
-machine's Node, 22.17 or later (*ob doctor*). The modules a program in Go names in its _go.mod_ are
-fetched by Go itself into Go's module cache,
+machine's Node, 22.17 or later (*ob doctor*). The modules a program in Go
+names in its _go.mod_ are fetched by Go itself into Go's module cache,
 _target/ports/sources/go-mod_, checked against the program's _go.sum_. An unpacked archive or crate is used again only
 while it holds the files, of the same sizes, that *ob* noted when it
 unpacked it, and a clone only while it has its commit; else the source
@@ -2918,8 +2964,9 @@ _sbom.spdx_, listing every component the port builds in as the image's
 manifest does, and _licenses/_ with their texts and notices, after
 checking them against the ports' allow-list, MPL-2.0, PCRE2's license
 with its exception, the Boost license, those of PHP and what it
-bundles, the Unlicense, and the public domain notices of llama.cpp's
-hashes. For a program in Go, each module
+bundles, the Unlicense, the GPL with the GCC Runtime Library Exception,
+which the runtime libraries of GCC are under, and the public domain
+notices of llama.cpp's hashes. For a program in Go, each module
 _modules.txt_ names is a component: one the *go-modules* port patched,
 with that recipe's license, and any other with the license its files
 state, which *ob* reads by phrase from its folder in the module cache;

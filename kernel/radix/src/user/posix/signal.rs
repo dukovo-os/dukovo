@@ -273,24 +273,53 @@ pub fn send_process(process: &ProcessRef, signal: u32, info: Info) -> Sent {
     result
 }
 
-/// A signal was queued for `process` or one of its threads: its threads
-/// in `signal_wait` look again. The count of them is read after the
-/// event moves, and a waiter counts itself before it reads the events,
-/// each in the single order of sequentially consistent operations, so
-/// either the sender sees the waiter or the waiter sees the signal.
-fn signal_sent(process: &ProcessObject) {
+/// A signal was queued for `process` or one of its threads, or a signal
+/// file's mask changed: its threads in `signal_wait` and in a signal file's
+/// read look again, and so do the polls of its signal files. The count of
+/// the waiters is read after the event moves, and a waiter counts itself
+/// before it reads the events, each in the single order of sequentially
+/// consistent operations, so either the sender sees the waiter or the
+/// waiter sees the signal.
+pub(crate) fn signal_sent(process: &ProcessObject) {
     process.signal_events.fetch_add(1, Ordering::SeqCst);
     if process.signal_waiters.load(Ordering::SeqCst) > 0 {
         wait::wake_all(signal_key(process));
     }
+    process.polled.changed();
+}
+
+/// Takes the first signal of `set` pending for the running thread, whose
+/// program side is `user`: one sent to the thread alone before one sent to
+/// its process, and for a POSIX timer's signal with its overrun
+/// ([`timer::taken`]). `signal_wait` and signal files (`fs::signal_file`)
+/// take signals so.
+pub fn take_pending(user: &UserThread, set: u64) -> Option<(u32, Info)> {
+    let process = &user.process;
+    let mut posix = process.posix.lock();
+    let mut signals = user.signals.lock();
+    let taken = signals.pending.take(set).or_else(|| posix.pending.take(set));
+    if let Some(me) = sched::running() {
+        me.set_signalled(has_work(&posix, &signals));
+    }
+    drop(signals);
+    taken.map(|(signal, info)| (signal, timer::taken(process, &mut posix, signal, info)))
+}
+
+/// The signals of the running thread, whose program side is `user`, that
+/// are pending, whether blocked or not: those sent to it and to its
+/// process.
+pub fn pending_set(user: &UserThread) -> u64 {
+    let posix = user.process.posix.lock();
+    let signals = user.signals.lock();
+    signals.pending.set() | posix.pending.set()
 }
 
 /// Counts the running thread among its process's threads in
 /// `signal_wait` while it lives.
-struct Waiting<'a>(&'a ProcessObject);
+pub(crate) struct Waiting<'a>(&'a ProcessObject);
 
 impl<'a> Waiting<'a> {
-    fn new(process: &'a ProcessObject) -> Waiting<'a> {
+    pub(crate) fn new(process: &'a ProcessObject) -> Waiting<'a> {
         process.signal_waiters.fetch_add(1, Ordering::SeqCst);
         Waiting(process)
     }
@@ -359,7 +388,7 @@ pub fn send_thread(thread: &ThreadRef, user: &UserThread, signal: u32, info: Inf
 pub fn raise_current(signal: u32) {
     let Some(me) = sched::current() else { return };
     let Some(user) = me.user() else { return };
-    let info = Info { code: rules::SI_USER, pid: user.process.number(), status: 0 };
+    let info = Info { code: rules::SI_USER, errno: 0, pid: user.process.number(), status: 0 };
     send_thread(&me, user, signal, info);
 }
 
@@ -382,7 +411,7 @@ pub fn job_control(user: &UserThread, group: u64, signal: u32) -> core::result::
     if with_tree(|tree| tree.orphaned(group)) {
         return Err(FileError::Io.status(0));
     }
-    send_group(group, signal, Info { code: rules::SI_KERNEL, pid: 0, status: 0 });
+    send_group(group, signal, Info { code: rules::SI_KERNEL, errno: 0, pid: 0, status: 0 });
     Err(interrupted(Restart::Always))
 }
 
@@ -457,6 +486,7 @@ fn continue_process(process: &ProcessObject) {
         if wants {
             let info = Info {
                 code: rules::CLD_CONTINUED,
+                errno: 0,
                 pid: process.number(),
                 status: u64::from(SIGCONT),
             };
@@ -485,8 +515,12 @@ fn stop_process(process: &ProcessObject, signal: u32) {
     if let Some(parent) = parent {
         let wants = !parent.posix.lock().actions.get(SIGCHLD).has(ActionFlags::NO_CHILD_STOP);
         if wants {
-            let info =
-                Info { code: rules::CLD_STOPPED, pid: process.number(), status: u64::from(signal) };
+            let info = Info {
+                code: rules::CLD_STOPPED,
+                errno: 0,
+                pid: process.number(),
+                status: u64::from(signal),
+            };
             send_process(&parent, SIGCHLD, info);
         }
         children_changed(&parent);
@@ -549,7 +583,7 @@ pub fn fault(
         let blocked = signals.mask & bit(signal) != 0;
         let handler = matches!(posix.actions.disposition(signal), Disposition::Handle(_));
         if handler && !blocked {
-            signals.pending.add(signal, Info { code, pid: address, status: lsb });
+            signals.pending.add(signal, Info { code, errno: 0, pid: address, status: lsb });
             signals.trap = Some((signal, vector_of(fault), fault.code, address));
             me.set_signalled(true);
             true
@@ -565,10 +599,45 @@ pub fn fault(
     handled
 }
 
+/// Sends `signal` with `info` to the running thread for what it just did,
+/// as Linux's `force_sig_info` sends it: the program's handler runs, if
+/// the thread has one and does not block the signal. Returns whether it
+/// will; if not (the signal is blocked, ignored, or has its default
+/// action), the caller ends the process with [`kill_current`], as Linux
+/// resets the signal to its default action, which ends it. The SIGSYS of a
+/// seccomp filter's TRAP (ADR 0623).
+pub fn force(me: &ThreadRef, user: &UserThread, signal: u32, info: Info) -> bool {
+    let posix = user.process.posix.lock();
+    let mut signals = user.signals.lock();
+    if signals.mask & bit(signal) != 0
+        || !matches!(posix.actions.disposition(signal), Disposition::Handle(_))
+    {
+        return false;
+    }
+    signals.pending.add(signal, info);
+    me.set_signalled(true);
+    true
+}
+
+/// Ends the running thread's process, killed by `signal` with `info`, and
+/// keeps a crash record for a signal that dumps core: what a seccomp
+/// filter's KILL does (ADR 0623). Does not return.
+pub fn kill_current(me: &ThreadRef, user: &UserRef, signal: u32, info: Info) -> ! {
+    let process = &user.process;
+    trace::signal(process, me.id(), signal, TraceSignal::Ended);
+    if rules::is_crash(signal) {
+        warn!("User: process {} ended by signal {signal}", process.number());
+        crate::user::crash::keep(me, user, signal, info.code, info.pid);
+    }
+    kill_process(process, signal);
+    exit_current(user.clone(), EXIT_STOPPED, Ending::Stop)
+}
+
 /// The bytes of a SignalInfo for `signal` from `info`.
 fn info_bytes(signal: u32, info: &Info) -> [u8; SignalInfo::SIZE] {
     let mut bytes = [0u8; SignalInfo::SIZE];
     bytes[SignalInfo::OFFSET_SIGNAL..][..4].copy_from_slice(&(signal as i32).to_le_bytes());
+    bytes[SignalInfo::OFFSET_ERROR..][..4].copy_from_slice(&info.errno.to_le_bytes());
     bytes[SignalInfo::OFFSET_CODE..][..4].copy_from_slice(&info.code.to_le_bytes());
     bytes[SignalInfo::OFFSET_PID..][..8].copy_from_slice(&info.pid.to_le_bytes());
     bytes[SignalInfo::OFFSET_STATUS..][..8].copy_from_slice(&info.status.to_le_bytes());
@@ -913,19 +982,7 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             let _waiting = Waiting::new(process);
             loop {
                 let seen = process.signal_events.load(Ordering::SeqCst);
-                let taken = {
-                    let mut posix = process.posix.lock();
-                    let mut signals = user.signals.lock();
-                    let taken = signals.pending.take(set).or_else(|| posix.pending.take(set));
-                    if let Some(me) = sched::running() {
-                        me.set_signalled(has_work(&posix, &signals));
-                    }
-                    drop(signals);
-                    taken.map(|(signal, info)| {
-                        (signal, timer::taken(process, &mut posix, signal, info))
-                    })
-                };
-                if let Some((signal, info)) = taken {
+                if let Some((signal, info)) = take_pending(user, set) {
                     let results = process::SignalWaitResults {
                         signal,
                         code: info.code,
@@ -970,7 +1027,8 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             });
             let (thread, target) = found.ok_or(error(Kernel::NoSuchProcess))?;
             if a.signal != 0 {
-                let info = Info { code: rules::SI_TKILL, pid: process.number(), status: 0 };
+                let info =
+                    Info { code: rules::SI_TKILL, errno: 0, pid: process.number(), status: 0 };
                 send_thread(&thread, &target, a.signal, info);
             }
             answer(label, 0, [0; 8])

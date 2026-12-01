@@ -140,6 +140,7 @@ pub const ARCHIVE_HIDDEN: (&str, &str) = ("system/.hidden", "bin\nlib\nshare\n")
 pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/consoled", "consoled"),
     ("system/commands/dukovo-install", "dukovo-install"),
+    ("system/commands/linuxd", "linuxd"),
     ("system/commands/nfs", "nfs"),
     ("system/commands/nfsd", "nfsd"),
     ("system/commands/nukesh", "nukesh"),
@@ -249,6 +250,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/last", "systools"),
     ("system/commands/lastb", "systools"),
     ("system/commands/lastlog", "systools"),
+    ("system/commands/linux", "systools"),
     ("system/commands/log", "systools"),
     ("system/commands/logd", "systools"),
     ("system/commands/logforward", "systools"),
@@ -552,6 +554,7 @@ pub const HOST_TESTED: &[&str] = &[
     "git-https-test",
     "kerberos",
     "keymap",
+    "linuxd",
     "manifest",
     "netproto",
     "nfs",
@@ -816,6 +819,9 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     )? {
         files.push((format!("system/{}/{name}", crate::image::SLOT_THEME), theme.join(name)));
     }
+    // Every program in the image must say it is Dukovo's, or the kernel
+    // runs it as a Linux program (ADR 0610).
+    crate::personality::check("the system image", &files)?;
     let epoch = crate::image::source_date_epoch(ctx);
     let archive = write_archive(&files, epoch.clone())?;
     std::fs::write(&bootfs, &archive).context(|| format!("writing {}", bootfs.display()))?;

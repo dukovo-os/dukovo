@@ -93,6 +93,4 @@ plus an offset, slewed by `adjtime` at most 500 ppm (radix-hal's
   as before.
 - The clock page and the vDSO came to main ahead of the rest of Phase
   18, as servers read the clock several times a request (PostgreSQL 22
-  times a TPC-B transaction, PHP-FPM about 16 times a request). Linux
-  programs, and linux-bench's `lx_clock_gettime` row, come with Phase
-  18's Linux personality (ADR 0610).
+  times a TPC-B transaction, PHP-FPM about 16 times a request).

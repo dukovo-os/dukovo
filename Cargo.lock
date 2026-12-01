@@ -427,6 +427,10 @@ name = "radix-cpuflaws"
 version = "1.0.0-alpha.1"
 
 [[package]]
+name = "radix-elf"
+version = "1.0.0-alpha.1"
+
+[[package]]
 name = "radix-fat"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -725,6 +729,7 @@ dependencies = [
  "radix-bootfs",
  "radix-btrfs",
  "radix-cpuflaws",
+ "radix-elf",
  "radix-fat",
  "radix-fbcon",
  "radix-hal",

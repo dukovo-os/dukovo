@@ -117,7 +117,10 @@ mod tests {
             PollFd::optional(None, libc::POLLIN),
             PollFd::optional(Some(from.as_fd()), libc::POLLIN),
         ];
-        assert_eq!(poll(&mut fds, Some(Duration::ZERO)).unwrap(), 1);
+        // Another test's fork can hold a copy of the write end until its
+        // child execs or exits, so the hang-up is waited for, not taken
+        // as already there; the quiet pipe never ends the wait.
+        assert_eq!(poll(&mut fds, Some(Duration::from_secs(5))).unwrap(), 1);
         assert_eq!(fds[0].revents(), 0);
         assert_eq!(fds[1].revents(), 0, "an entry with no descriptor is passed over");
         assert_ne!(fds[2].revents() & libc::POLLHUP, 0, "the write end is closed");

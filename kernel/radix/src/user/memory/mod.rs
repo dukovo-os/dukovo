@@ -65,7 +65,8 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::Mutex;
 
 pub use anon::{
-    Anon, Fault, FileSource, Lack, Placement, Room, RoomRef, SharedPages, SharedRef, unshare_page,
+    Anon, Fault, FileSource, Lack, Placement, Remap, Room, RoomRef, SharedPages, SharedRef,
+    unshare_page,
 };
 pub use program::{ProgramPages, ProgramRef};
 
@@ -212,8 +213,9 @@ pub struct SpaceObject {
     /// range below this, a random distance below ANONYMOUS_TOP.
     anon_top: u64,
     /// Whether it has ever mapped memory another space may map too (a
-    /// frame, a ring or a shared mapping): until then a futex word is
-    /// named by the space alone, with no look at its regions.
+    /// frame other than the kernel's own, a ring or a shared mapping):
+    /// until then a futex word is named by the space alone, with no look
+    /// at its regions.
     may_share: AtomicBool,
     /// How many lendings of its memory to devices are under way
     /// ([`SpaceObject::lend`]), which a fork waits for, with the top bit
@@ -228,6 +230,47 @@ pub struct SpaceObject {
     /// writes its new pages by their frames ([`SpaceObject::write_new`]),
     /// so none is swapped out.
     running: AtomicBool,
+    /// Where its vDSO's code starts, for `/processes/<n>/maps`; 0 for
+    /// none.
+    vdso: AtomicU64,
+    /// An address in its first thread's stack, for `/processes/<n>/maps`;
+    /// 0 for none known.
+    stack: AtomicU64,
+}
+
+/// A region as `/processes/<n>/maps` shows it ([`SpaceObject::each_mapping`]).
+pub struct Mapping<'a> {
+    /// Its first byte's address.
+    pub start: u64,
+    /// The address past its last byte.
+    pub end: u64,
+    /// What the program may do with it; none (`PROT_NONE`) keeps it out of
+    /// reach.
+    pub access: Option<UserAccess>,
+    /// Whether other spaces may map its pages too (`MAP_SHARED`, a frame,
+    /// a ring).
+    pub shared: bool,
+    /// Where it starts in the file it maps, in bytes.
+    pub offset: u64,
+    /// The number of the file's node, 0 for no file.
+    pub node: u64,
+    /// The path of the file it maps, where the mapping keeps it.
+    pub name: Option<&'a crate::fs::Opened>,
+    /// What the kernel put there.
+    pub place: Place,
+}
+
+/// What the kernel put in a region, for its name in `/processes/<n>/maps`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The vDSO's code.
+    Vdso,
+    /// The clock page above it, Linux's `[vvar]`.
+    Vvar,
+    /// The first thread's stack.
+    Stack,
+    /// Anything else.
+    Other,
 }
 
 /// Every address space, for the swap thread: dropped handles are let go
@@ -319,6 +362,41 @@ pub fn unmap_past(pages: &SharedRef, from: u64) {
     }
 }
 
+/// Whether any space maps `pages`, a memory file's, shared in a way that
+/// is or may be made writable: a region whose file was opened for writing
+/// (not [`Anon::read_only`]), whatever its access now, as Linux counts a
+/// shared mapping that may write. The file adds the seal write only if
+/// none does.
+///
+/// It is walked as [`unmap_past`] walks, with the spaces' list held, and
+/// each space's regions locked in turn. The mapping path
+/// ([`SpaceObject::map_anonymous_at`]) reads the file's seals with its
+/// space's regions locked, so the seal must be set, provisionally, before
+/// this looks: a mapping made before the look is in its space's regions
+/// when that space is locked here, and one made after reads the seal and
+/// is refused or made read-only for good.
+pub fn has_writable_mapping(pages: &SharedRef) -> bool {
+    let spaces = SPACES.lock();
+    let Some(spaces) = spaces.as_ref() else { return false };
+    for space in spaces.iter().filter_map(Weak::upgrade) {
+        if !space.may_share.load(Ordering::Acquire) {
+            continue;
+        }
+        let regions = space.regions.lock();
+        let writable = regions.iter().any(|region| match &region.backing {
+            Backing::Anon(anon) => {
+                !anon.read_only
+                    && anon.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, pages))
+            }
+            _ => false,
+        });
+        if writable {
+            return true;
+        }
+    }
+    false
+}
+
 /// Pages a step of zeroing a new frame clears: 256 KiB, a few tens of
 /// microseconds, which is as long as deleting the frame may wait for it.
 pub const ZERO_STEP: u64 = 64;
@@ -357,6 +435,8 @@ impl SpaceObject {
             swapped: AtomicU64::new(0),
             swap_cursor: AtomicU64::new(0),
             running: AtomicBool::new(false),
+            vdso: AtomicU64::new(0),
+            stack: AtomicU64::new(0),
         };
         let space = Arc::try_new_in(space, kmalloc()).ok()?;
         let mut spaces = SPACES.lock();
@@ -466,7 +546,54 @@ impl SpaceObject {
         let run = UserAccess::ReadExecute;
         let image_backing = Backing::Frame(image.clone());
         self.map_kept_in(&mut regions, code, image.pages, &image_backing, 0, run)?;
+        self.vdso.store(code, Ordering::Relaxed);
         Ok(code)
+    }
+
+    /// Notes that its first thread's stack holds `address`, for
+    /// `/processes/<n>/maps`.
+    pub fn set_stack(&self, address: u64) {
+        self.stack.store(address, Ordering::Relaxed);
+    }
+
+    /// Calls `each` with each of its regions, lowest first, as
+    /// `/processes/<n>/maps` shows them (Linux's `/proc/<n>/maps`). The
+    /// regions stay locked meanwhile: `each` only writes text.
+    pub fn each_mapping(&self, each: &mut dyn FnMut(&Mapping<'_>)) {
+        let vdso = self.vdso.load(Ordering::Relaxed);
+        let stack = self.stack.load(Ordering::Relaxed);
+        let regions = self.regions.lock();
+        for region in regions.iter() {
+            let (access, shared, file) = match &region.backing {
+                Backing::Anon(anon) => (anon.access, anon.shared.is_some(), anon.file.as_ref()),
+                // A frame, a ring or a card's pages are mapped whole, with
+                // the access the page tables give.
+                _ => (Arch::query_page(&self.arch, region.start).map(|(_, a)| a), true, None),
+            };
+            let place = if vdso != 0 && region.start == vdso {
+                Place::Vdso
+            } else if vdso != 0 && region.end() == vdso {
+                Place::Vvar
+            } else if stack != 0 && region.start <= stack && stack < region.end() {
+                Place::Stack
+            } else {
+                Place::Other
+            };
+            let offset = match file {
+                Some(file) => file.base.saturating_add(region.offset.saturating_mul(PAGE_SIZE)),
+                None => region.offset.saturating_mul(PAGE_SIZE),
+            };
+            each(&Mapping {
+                start: region.start,
+                end: region.end(),
+                access,
+                shared,
+                offset,
+                node: file.map_or(0, |file| file.node.stat().id),
+                name: file.and_then(|file| file.name.as_deref()),
+                place,
+            });
+        }
     }
 
     /// [`map`](Self::map), with the regions locked.
@@ -941,6 +1068,9 @@ pub fn rights_of(access: UserAccess) -> AbiRights {
         UserAccess::Read => AbiRights::READ,
         UserAccess::ReadWrite => AbiRights::READ.union(AbiRights::WRITE),
         UserAccess::ReadExecute => AbiRights::READ.union(AbiRights::EXECUTE),
+        UserAccess::ReadWriteExecute => {
+            AbiRights::READ.union(AbiRights::WRITE).union(AbiRights::EXECUTE)
+        }
     }
 }
 

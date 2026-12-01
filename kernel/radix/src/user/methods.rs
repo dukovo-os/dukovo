@@ -10,6 +10,7 @@
 //! data words, packed and checked by the code ridlc generates from
 //! `abi/*.ridl`, so the kernel and every program agree on them.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use radix_abi::capability::{self as abi_cap, ObjectKind as AbiKind, Rights as AbiRights};
@@ -21,7 +22,8 @@ use radix_klog::info;
 use radix_mm::{Flags, HEAP};
 
 use super::memory::{
-    Anon, FileSource, Placement, ProgramPages, SharedPages, cap_rights, frame_made, futex,
+    Anon, FileSource, Placement, ProgramPages, Remap, SharedPages, SpaceObject, SpaceRef,
+    cap_rights, frame_made, futex,
 };
 use super::objects::{self, Found, Object};
 use super::{Result, UserRef, cap_error, error};
@@ -75,6 +77,8 @@ fn version(kind: ObjectKind) -> u32 {
         ObjectKind::Firewall => radix_abi::firewall::VERSION,
         ObjectKind::KernelSettings => radix_abi::kernel_settings::VERSION,
         ObjectKind::EventQueue => radix_abi::event_queue::VERSION,
+        ObjectKind::LinuxCall => radix_abi::linux_call::VERSION,
+        ObjectKind::Jit => radix_abi::jit::VERSION,
         _ => 0,
     }
 }
@@ -184,6 +188,8 @@ pub fn call(
         (ObjectKind::KernelSettings, _) => super::settings::method(user, cap, info.label, &args),
         (ObjectKind::Device, _) => super::device::method(user, found, info.label, &args),
         (ObjectKind::EventQueue, _) => super::queue::method(user, found, info.label, &args),
+        (ObjectKind::LinuxCall, _) => super::linux::forward::method(user, slot, info.label, &args),
+        (ObjectKind::Jit, _) => super::jit::method(user, cap, info.label, &args),
         (ObjectKind::Directory, _) => {
             super::files::directory_method(user, found, info.label, &args)
         }
@@ -384,8 +390,9 @@ fn read_random(address: u64, len: u64) -> Result<()> {
 
 /// The access anonymous memory's `rights` ask for (Phase 8): any of read,
 /// write and execute, write implying read as on x86-64, write and execute
-/// never together; none keeps the memory out of reach.
-fn anonymous_access(rights: AbiRights) -> Result<Option<radix_hal::UserAccess>> {
+/// together only where `jit` says the caller may have them (memory.jit,
+/// ADR 0624); none keeps the memory out of reach.
+fn anonymous_access(rights: AbiRights, jit: bool) -> Result<Option<radix_hal::UserAccess>> {
     use radix_hal::UserAccess;
     let known = AbiRights::READ.0 | AbiRights::WRITE.0 | AbiRights::EXECUTE.0;
     if rights.bits() & !known != 0 {
@@ -393,12 +400,30 @@ fn anonymous_access(rights: AbiRights) -> Result<Option<radix_hal::UserAccess>> 
     }
     let (write, execute) = (rights.contains(AbiRights::WRITE), rights.contains(AbiRights::EXECUTE));
     Ok(match (rights.contains(AbiRights::READ), write, execute) {
+        (_, true, true) if jit => Some(UserAccess::ReadWriteExecute),
         (_, true, true) => return Err(Kernel::InvalidArgument.status(2)),
         (_, true, false) => Some(UserAccess::ReadWrite),
         (_, false, true) => Some(UserAccess::ReadExecute),
         (true, false, false) => Some(UserAccess::Read),
         (false, false, false) => None,
     })
+}
+
+/// Whether `user`'s process may make memory of `space` writable and
+/// executable: it has memory.jit, and `space` is its own (ADR 0624).
+fn may_jit(user: &UserRef, space: &SpaceRef) -> bool {
+    user.process.jit() && user.process.space().is_some_and(|own| Arc::ptr_eq(&own, space))
+}
+
+/// Notes on `user`'s process that `rights` asked for writable and
+/// executable memory without memory.jit, which is refused.
+fn note_refused_jit(user: &UserRef, rights: AbiRights) {
+    if rights.contains(AbiRights::WRITE)
+        && rights.contains(AbiRights::EXECUTE)
+        && !user.process.jit()
+    {
+        user.process.refuse_jit();
+    }
 }
 
 /// Where `map_anonymous` and `map_file` put what they map.
@@ -434,7 +459,10 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
     match label {
         address_space::MAP_ANONYMOUS => {
             let a = address_space::MapAnonymousArgs::decode(args)?;
-            let access = anonymous_access(a.rights)?;
+            // Shared memory is never writable and executable.
+            let jit = may_jit(user, &space) && !a.flags.contains(address_space::MapFlags::SHARED);
+            note_refused_jit(user, a.rights);
+            let access = anonymous_access(a.rights, jit)?;
             let placement = placement(a.address, a.flags);
             if !matches!(placement, Placement::Hint(_)) && !aligned(a.address) {
                 return Err(Kernel::InvalidArgument.status(0));
@@ -454,7 +482,11 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             if !aligned(a.address) {
                 return Err(Kernel::InvalidArgument.status(0));
             }
-            space.protect(a.address, pages_of(a.size)?, anonymous_access(a.rights)?)?;
+            // The space refuses it for anything but private anonymous
+            // memory.
+            note_refused_jit(user, a.rights);
+            let access = anonymous_access(a.rights, may_jit(user, &space))?;
+            space.protect(a.address, pages_of(a.size)?, access)?;
             answer(label, 0, [0; 8])
         }
         address_space::DISCARD => {
@@ -465,9 +497,18 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             space.discard(a.address, pages_of(a.size)?)?;
             answer(label, 0, [0; 8])
         }
+        address_space::FORGET => {
+            let a = address_space::ForgetArgs::decode(args)?;
+            if !aligned(a.address) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            space.forget(a.address, pages_of(a.size)?)?;
+            answer(label, 0, [0; 8])
+        }
         address_space::MAP_FILE => {
             let a = address_space::MapFileArgs::decode(args)?;
-            let access = anonymous_access(a.rights)?;
+            // A file's pages are never writable and executable.
+            let access = anonymous_access(a.rights, false)?;
             let shared = a.flags.contains(address_space::MapFlags::SHARED);
             let placement = placement(a.address, a.flags);
             if !a.offset.is_multiple_of(address_space::PAGE_SIZE)
@@ -505,14 +546,10 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
                 }
                 _ => return Err(Kernel::InvalidArgument.status(4)),
             }
-            // A mapping that may run, now or after `mprotect`, keeps the
-            // file's path for crash records (ADR 0530); a writable one never
-            // runs, as no page is both writable and runnable.
-            let name = (access != Some(radix_hal::UserAccess::ReadWrite))
-                .then(|| {
-                    alloc::sync::Arc::try_new_in(file.opened, HEAP.with(Flags::MAY_SLEEP)).ok()
-                })
-                .flatten();
+            // The mapping keeps the file's path, for crash records of a
+            // mapping that runs (ADR 0530) and for `/processes/<n>/maps`;
+            // with no memory for it, it has no name.
+            let name = alloc::sync::Arc::try_new_in(file.opened, HEAP.with(Flags::MAY_SLEEP)).ok();
             let source = FileSource {
                 node: file.at.node.clone(),
                 base: a.offset,
@@ -539,29 +576,92 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             segment.detached(user.process.number());
             answer(label, 0, [0; 8])
         }
+        address_space::FUTEX_WAIT_SET => {
+            let a = address_space::FutexWaitSetArgs::decode(args)?;
+            callers(&space, user)?;
+            let deadline = futex::deadline(a.timeout_ns, a.flags)?;
+            futex::wait(&space, a.address, a.expected, a.bits, deadline, user)?;
+            answer(label, 0, [0; 8])
+        }
+        address_space::FUTEX_WAKE_SET => {
+            let a = address_space::FutexWakeSetArgs::decode(args)?;
+            let woken = futex::wake(&space, a.address, a.count, a.bits)?;
+            let results = address_space::FutexWakeSetResults { woken };
+            answer(label, address_space::FutexWakeSetResults::WORDS, results.encode())
+        }
+        address_space::FUTEX_REQUEUE => {
+            let a = address_space::FutexRequeueArgs::decode(args)?;
+            if a.compare {
+                callers(&space, user)?;
+            }
+            let expected = a.compare.then_some(a.expected);
+            let (woken, moved) =
+                futex::requeue(&space, a.address, a.count, a.to, a.moved, expected)?;
+            let results = address_space::FutexRequeueResults { woken, moved };
+            answer(label, address_space::FutexRequeueResults::WORDS, results.encode())
+        }
+        address_space::FUTEX_WAKE_OP => {
+            let a = address_space::FutexWakeOpArgs::decode(args)?;
+            callers(&space, user)?;
+            let operation = radix_linux::futex::WakeOp::decode(a.operation)
+                .ok_or(Kernel::NotSupported.status(0))?;
+            let woken = futex::wake_op(&space, a.address, a.count, a.to, a.count_to, operation)?;
+            let results = address_space::FutexWakeOpResults { woken };
+            answer(label, address_space::FutexWakeOpResults::WORDS, results.encode())
+        }
+        address_space::REMAP => {
+            let a = address_space::RemapArgs::decode(args)?;
+            if !aligned(a.address) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            let most = address_space::USER_TOP / address_space::PAGE_SIZE;
+            let pages = a.size.div_ceil(address_space::PAGE_SIZE);
+            if pages > most {
+                return Err(Kernel::InvalidArgument.status(1));
+            }
+            let new_pages = a.new_size.div_ceil(address_space::PAGE_SIZE);
+            if new_pages == 0 || new_pages > most {
+                return Err(Kernel::InvalidArgument.status(2));
+            }
+            let fixed = a.flags.contains(address_space::RemapFlags::FIXED);
+            let how = Remap {
+                may_move: a.flags.contains(address_space::RemapFlags::MAY_MOVE),
+                to: fixed.then_some(a.to),
+                keep_old: a.flags.contains(address_space::RemapFlags::KEEP_OLD),
+                hint: if fixed { 0 } else { a.to },
+            };
+            let address = space.remap(a.address, pages, new_pages, how)?;
+            let results = address_space::RemapResults { address };
+            answer(label, address_space::RemapResults::WORDS, results.encode())
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
 
+/// Fails with invalid_argument unless `space` is the running thread's,
+/// `user`'s: a futex call that reads or writes a word does it where the
+/// caller runs.
+fn callers(space: &SpaceObject, user: &UserRef) -> Result<()> {
+    if core::ptr::eq(space, user.space()) { Ok(()) } else { Err(Kernel::InvalidArgument.status(0)) }
+}
+
 /// The futex methods of an address space, which a C library's locks call
 /// on the caller's own space: found without counting a reference to it
-/// when they are ([`objects::own_space`]).
+/// when they are ([`objects::own_space`]). They wait and wake with every
+/// bit (ADR 0617).
 fn futex_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let other = objects::own_space(user.cspace, slot, Rights::CONTROL, user.space())?;
     let space = other.as_deref().unwrap_or(user.space());
     if label == address_space::FUTEX_WAIT {
         let a = address_space::FutexWaitArgs::decode(args)?;
-        // The word is read where the caller runs.
-        if !core::ptr::eq(space, user.space()) {
-            return Err(Kernel::InvalidArgument.status(0));
-        }
+        callers(space, user)?;
         let deadline =
             (a.timeout_ns != 0).then(|| crate::sched::now_ns().saturating_add(a.timeout_ns));
-        futex::wait(space, a.address, a.expected, deadline)?;
+        futex::wait(space, a.address, a.expected, address_space::FUTEX_ALL, deadline, user)?;
         answer(label, 0, [0; 8])
     } else {
         let a = address_space::FutexWakeArgs::decode(args)?;
-        let woken = futex::wake(space, a.address, a.count)?;
+        let woken = futex::wake(space, a.address, a.count, address_space::FUTEX_ALL)?;
         let results = address_space::FutexWakeResults { woken };
         answer(label, address_space::FutexWakeResults::WORDS, results.encode())
     }
