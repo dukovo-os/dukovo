@@ -96,13 +96,8 @@ jobs:
         uses: ./.github/actions/ports-key
 
       - name: Restore the ports built last
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ steps.name.outputs.key }}
           restore-keys: |
             ${{ steps.name.outputs.libc }}

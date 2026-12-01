@@ -77,13 +77,8 @@ jobs:
         run: echo "clang=$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the built ports
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ports-host-${{ steps.ports-key.outputs.clang }}-${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
           restore-keys: ports-host-${{ steps.ports-key.outputs.clang }}-
 

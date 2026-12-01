@@ -125,13 +125,8 @@ jobs:
 
       - name: Restore the nearest ports built before
         if: steps.cached.outputs.cache-hit != 'true' && github.event_name != 'schedule'
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ steps.name.outputs.key }}
           restore-keys: |
             ${{ steps.name.outputs.libc }}
@@ -197,15 +192,11 @@ jobs:
 
       - name: Restore the built ports
         id: restore
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/container/ports/sources
           key: ${{ steps.name.outputs.key }}
           restore-keys: ${{ steps.name.outputs.prefix }}
+          sources: target/container/ports/sources
 
       - name: Note the ports' stamps
         id: before

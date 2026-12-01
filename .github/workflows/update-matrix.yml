@@ -281,13 +281,8 @@ jobs:
       # ./ob ports builds whatever they lack.
       - name: Restore the built ports
         if: ${{ steps.kind.outputs.kind == 'boot' }}
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ports
         with:
-          path: |
-            out/sysroot
-            out/toolchain
-            out/ports
-            target/ports/sources
           key: ${{ format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
           restore-keys: ${{ format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
 

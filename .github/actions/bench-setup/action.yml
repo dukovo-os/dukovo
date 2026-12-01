@@ -75,13 +75,8 @@ runs:
     # The ports as ci.yml's ports job left them, or, in the nightly run,
     # the newest that main saved: ./ob bench builds whatever they lack.
     - name: Restore the built ports
-      uses: actions/cache/restore@v4
+      uses: ./.github/actions/restore-ports
       with:
-        path: |
-          out/sysroot
-          out/toolchain
-          out/ports
-          target/ports/sources
         key: ${{ inputs.ports-key || format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
         restore-keys: ${{ inputs.ports-prefix || format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
 
