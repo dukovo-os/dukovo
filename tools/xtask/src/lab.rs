@@ -927,9 +927,12 @@ fn set_up(ctx: &Ctx, args: &[String]) -> Result<()> {
             ),
         ));
     }
-    if !qemu::kvm_available() {
+    // Not usable is slow, not wrong, so sudo that fails leaves it so.
+    if !qemu::load_kvm(ctx).unwrap_or(false) {
         eprintln!(
-            "    note: /dev/kvm is not usable, so tests run under QEMU's emulator, some four times slower"
+            "    note: /dev/kvm is not usable, so tests run under QEMU's emulator, some four times \
+             slower; {}",
+            qemu::kvm_fix()
         );
     }
     let wanted = missing_peer_wants();
@@ -942,34 +945,7 @@ fn set_up(ctx: &Ctx, args: &[String]) -> Result<()> {
         );
     }
 
-    // dukovo-lab: the newest from its repository. cargo builds it only
-    // when there is a newer commit, and an update that fails (offline,
-    // say) leaves the one installed.
-    if std::env::var_os("OB_LAB").is_none() {
-        let installed = find_tool().is_ok();
-        step(if installed {
-            "Updating dukovo-lab, if there is a newer one"
-        } else {
-            "Installing dukovo-lab, the lab's harness"
-        });
-        // With this tree's pinned toolchain, which ob setup installed.
-        let mut cargo = Command::new("cargo");
-        cargo
-            .args(["install", "--locked", "--git", LAB_REPO])
-            .env("RUSTUP_TOOLCHAIN", doctor::toolchain_channel(ctx)?);
-        if installed {
-            // Up to date is the usual answer, and cargo's words for it
-            // ("Ignored package ... use --force") read like a problem.
-            cargo.arg("--quiet");
-        }
-        match process::run(ctx, &mut cargo) {
-            Ok(()) => {}
-            Err(err) if installed => {
-                eprintln!("    note: keeping the dukovo-lab already installed: {err}");
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    update_tool(ctx, true)?;
     let tool = find_tool()?;
 
     // The lab key, which lab images trust.
@@ -1180,6 +1156,45 @@ fn lab_command(args: &[String]) -> Option<&str> {
         }
     }
     None
+}
+
+/// Installs dukovo-lab, or updates it to the newest from its repository:
+/// cargo builds it only when there is a newer commit. With `keep_old`, an
+/// update that fails (offline, say) leaves the one installed and says so;
+/// without it, it stops, for a command that cannot do with an older one.
+/// `OB_LAB` names a dukovo-lab that is used as it is.
+pub(crate) fn update_tool(ctx: &Ctx, keep_old: bool) -> Result<()> {
+    if std::env::var_os("OB_LAB").is_some() {
+        return Ok(());
+    }
+    let installed = find_tool().is_ok();
+    step(if installed {
+        "Updating dukovo-lab, if there is a newer one"
+    } else {
+        "Installing dukovo-lab, the lab's harness"
+    });
+    // With this tree's pinned toolchain, which ob setup installed.
+    let mut cargo = Command::new("cargo");
+    cargo
+        .args(["install", "--locked", "--git", LAB_REPO])
+        .env("RUSTUP_TOOLCHAIN", doctor::toolchain_channel(ctx)?);
+    if installed {
+        // Up to date is the usual answer, and cargo's words for it
+        // ("Ignored package ... use --force") read like a problem.
+        cargo.arg("--quiet");
+    }
+    match process::run(ctx, &mut cargo) {
+        Ok(()) => Ok(()),
+        Err(err) if installed && keep_old => {
+            eprintln!("    note: keeping the dukovo-lab already installed: {err}");
+            Ok(())
+        }
+        Err(err) if installed => Err(err.hint(format!(
+            "a dukovo-lab installed from another branch or folder is replaced with `{INSTALL} \
+             --force`"
+        ))),
+        Err(err) => Err(err),
+    }
 }
 
 /// dukovo-lab: `OB_LAB`, or the first on PATH, or where `cargo install`

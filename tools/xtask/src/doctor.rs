@@ -804,7 +804,11 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
     if qemu::kvm_available() {
         println!("  ok       {:<15} /dev/kvm is usable", "KVM");
     } else {
-        println!("  note     {:<15} /dev/kvm is not usable; QEMU will run, but slowly", "KVM");
+        println!(
+            "  note     {:<15} /dev/kvm is not usable; QEMU will run, but slowly; {}",
+            "KVM",
+            qemu::kvm_fix()
+        );
     }
     println!();
 
