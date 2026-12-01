@@ -18,7 +18,9 @@
 //! service.usage are ADM-123 on a machine whose history metricsd has not
 //! written yet, which it does every 10 minutes, and reliability.start is
 //! ADM-123 on a machine that keeps no record of its starts, and
-//! hardware.bmc-events ADM-123 on a machine with no BMC. This guest has no Btrfs root and no
+//! hardware.bmc-events and an administrator's reads of the BMC
+//! (hardware.bmc, bmc-users, bmc-fru, bmc-power, bmc-boot) ADM-123 on a
+//! machine with no BMC. This guest has no Btrfs root and no
 //! backup place, so snapshots.browse is ADM-123 or BAK-105, backups.show
 //! is BAK-101 and move.plan, which finds no backups, ADM-123: admin-backups
 //! and admin-move call them with what they need, and accounts.show, which
@@ -553,6 +555,10 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 /// - `hardware.bmc-events` reads the BMC's event log, and this guest has no
 ///   BMC: bmc ends with its own words, ADM-123, 422. The lab test
 ///   web-console/hardware reads the log of a server's BMC.
+/// - `hardware.bmc`, `hardware.bmc-users`, `hardware.bmc-fru`,
+///   `hardware.bmc-power` and `hardware.bmc-boot`, an administrator's
+///   reads of the BMC itself, end the same way on this guest: ADM-123,
+///   422. The boot test `admin-server` reads them from QEMU's BMC.
 /// - `snapshots.browse` and `snapshots.browse-all` browse `lab-before` of
 ///   `/users`. This guest's root is not Btrfs, so `/users` is no place snap
 ///   knows and it ends with its own words: ADM-123, 422; on a Btrfs root
@@ -585,7 +591,13 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "checks.last" | "metrics.usage" | "metrics.around" | "service.usage" | "storage.usage" => {
             &[(422, "ADM-123")]
         }
-        "reliability.start" | "hardware.bmc-events" => &[(422, "ADM-123")],
+        "reliability.start"
+        | "hardware.bmc-events"
+        | "hardware.bmc"
+        | "hardware.bmc-users"
+        | "hardware.bmc-fru"
+        | "hardware.bmc-power"
+        | "hardware.bmc-boot" => &[(422, "ADM-123")],
         "storage.health" => &[(422, "DSK-101")],
         "snapshots.browse" | "snapshots.browse-all" => &[(422, "ADM-123"), (422, "BAK-105")],
         "backups.show" | "backups.key" => &[(422, "BAK-101")],
