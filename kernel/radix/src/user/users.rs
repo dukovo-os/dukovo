@@ -284,9 +284,13 @@ pub fn set_credentials(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<An
 ///
 /// # Errors
 ///
-/// invalid_argument if it has run; no_memory.
+/// invalid_argument if it has run or is in `map` already; no_memory.
 pub fn join(process: &ProcessObject, map: &UserMapRef) -> Result<()> {
     let joined = process.change_before_start(|now| {
+        // A map it is in already is not joined again (radix-process(2)).
+        if now.inside.as_ref().is_some_and(|inside| KArc::ptr_eq(&inside.map, map)) {
+            return Err(error(Kernel::InvalidArgument));
+        }
         let inside = Inside { map: map.clone(), credentials: Credentials::ROOT };
         credentials::Credentials::record(now.identity.clone(), Some(inside))
     })?;

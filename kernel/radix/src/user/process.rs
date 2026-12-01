@@ -572,6 +572,12 @@ impl ProcessObject {
             state.memberships.clone()
         };
         let old_numbers = old.as_ref().and_then(|old| old.numbers.as_deref());
+        // A space it is in already is not joined again (radix-process(2)).
+        if let (Some(now), Some(new)) = (old_numbers, memberships.numbers.as_deref())
+            && core::ptr::eq(now, new)
+        {
+            return Err(error(Kernel::InvalidArgument));
+        }
         // The memory first, with no lock held; then the numbers with its
         // state locked, so that it cannot start meanwhile. In the spaces
         // the old one shares, its numbers stay.
