@@ -35,10 +35,15 @@
 //!
 //! Spark gets a capability with every right to `services`, a domain below
 //! the root, and makes a domain below it for each service it starts
-//! (spark(8)). A process runs in the domain it was made in by
-//! `create_process`, and its forked children in its own: they cannot leave
-//! it. A domain lives while a capability to it does or a process runs in
-//! it; deleting its last capability does not stop its processes.
+//! (spark(8)). It gets one to `people` too, another domain below the
+//! root, which it hands to authd alone (the `people` permission): authd
+//! makes a domain below it for each person who signs in, `people/NAME`,
+//! and runs each of their sessions there, with the read and write rights
+//! to it, so that they may divide it but not raise its limits (ADR 0630).
+//! A process runs in the domain it was made in by `create_process`, and
+//! its forked children in its own: they cannot leave it. A domain lives
+//! while a capability to it does or a process runs in it; deleting its
+//! last capability does not stop its processes.
 
 module resource_domain;
 
@@ -72,9 +77,10 @@ enum OomClass: u32 {
     system = 2;
 }
 
-/// A resource domain. `info`, `usage` and `io` need the read right; the
-/// other methods need the control right.
-interface resource_domain = 0x000d version 3 {
+/// A resource domain. `info`, `usage` and `io` need the read right;
+/// `create` and `create_process` the write right or control (since
+/// ADR 0630); the other methods need the control right.
+interface resource_domain = 0x000d version 4 {
     kind = resource_domain;
     /// Makes a domain named `name` below this one, with CPU weight
     /// `weight`, memory limit `limit_pages` (NO_LIMIT for none beyond this

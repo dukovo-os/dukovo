@@ -21,7 +21,12 @@ pub struct Process {
     /// `created`, `running` or `exited` (radix-process(2)'s states).
     pub state: String,
     pub threads: u64,
+    /// The name of its resource domain, which is its service's for a
+    /// service's process.
     pub domain: String,
+    /// Its domain's path below the root (ADR 0630): `services/sshd`,
+    /// `people/alice`, `people/alice/linux-7`.
+    pub domain_path: String,
     /// The user and group it acts for (ADR 0214).
     pub user: u32,
     pub user_group: u32,
@@ -138,7 +143,10 @@ pub fn parse_status(text: &[u8]) -> Process {
             b"name" => p.name = String::from_utf8_lossy(&unescape(value)).into_owned(),
             b"state" => p.state = text(),
             b"threads" => p.threads = number(value),
-            b"domain" => p.domain = text(),
+            b"domain" => {
+                p.domain_path = text();
+                p.domain = p.domain_path.rsplit('/').next().unwrap_or_default().to_string();
+            }
             b"user" => p.user = number(value),
             b"user_group" => p.user_group = number(value),
             b"parent" => p.parent = number(value),
@@ -560,6 +568,22 @@ mod tests {
         assert_eq!(escaped.directory, Some(OsString::from("/x\\\ny")));
         assert_eq!(p.state_letter(), 'S');
         assert!(parse_status(b"terminal: none\n").terminal.is_none());
+    }
+
+    #[test]
+    fn a_domain_is_read_as_its_path_and_its_name() {
+        let person = parse_status(b"domain: people/alice/linux-7\n");
+        assert_eq!(
+            (person.domain_path.as_str(), person.domain.as_str()),
+            ("people/alice/linux-7", "linux-7")
+        );
+        let service = parse_status(b"domain: services/sshd\n");
+        assert_eq!(
+            (service.domain_path.as_str(), service.domain.as_str()),
+            ("services/sshd", "sshd")
+        );
+        let root = parse_status(b"domain: system\n");
+        assert_eq!((root.domain_path.as_str(), root.domain.as_str()), ("system", "system"));
     }
 
     #[test]

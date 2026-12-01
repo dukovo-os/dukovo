@@ -23,6 +23,8 @@
 //!   lines, and the System V initial stack a program starts with;
 //! - [`ipc`]: System V IPC's permissions, keys and numbers, and what a
 //!   semaphore operation does (ADR 0490);
+//! - [`numbers`]: the numbers a number space gives its processes and
+//!   threads, as Linux's PID namespaces do (ADR 0631);
 //! - [`watch`]: what a change does to an event queue's watch, and what a
 //!   look at one reports, as kqueue's (ADR 0353).
 //!
@@ -40,6 +42,7 @@ extern crate alloc;
 
 pub mod exec;
 pub mod ipc;
+pub mod numbers;
 pub mod signal;
 pub mod status;
 pub mod tree;

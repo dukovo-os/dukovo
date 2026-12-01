@@ -82,11 +82,18 @@ pub fn io_error(status: Status) -> std::io::Error {
 
 /// Opens the directory `path` with the control right, which the C
 /// library's `open` never asks for and trimming a filesystem or replacing
-/// one of its disks needs (radix-directory(2)): it opens `path` again from
-/// the root, into the slot of a descriptor the C library opened, which
-/// then closes it. Fails with permission denied when the root has no such
-/// right to hand on.
+/// one of its disks needs (radix-directory(2)). Fails with permission
+/// denied when the root has no such right to hand on.
 pub fn open_control(path: &Path) -> std::io::Result<std::fs::File> {
+    open_with_rights(path, Rights::READ.union(Rights::CONTROL))
+}
+
+/// Opens the directory `path` with `rights`, which the C library's `open`
+/// never widens beyond reading: it opens `path` again from the root, into
+/// the slot of a descriptor the C library opened, which then closes it.
+/// Fails with permission denied when the root has no such rights to hand
+/// on.
+pub fn open_with_rights(path: &Path, rights: Rights) -> std::io::Result<std::fs::File> {
     let absolute = std::fs::canonicalize(path)?;
     let dir = std::fs::File::open(&absolute)?;
     let slot = slot_of(dir.as_raw_fd());
@@ -95,7 +102,6 @@ pub fn open_control(path: &Path) -> std::io::Result<std::fs::File> {
         Some(rest) => rest,
     };
     let _ = capability::delete(&SYS, slot);
-    let rights = Rights::READ.union(Rights::CONTROL);
     directory::open(&SYS, startup::SLOT_ROOT, text, OpenFlags::DIRECTORY, rights, slot, 0)
         .map_err(io_error)?;
     Ok(dir)

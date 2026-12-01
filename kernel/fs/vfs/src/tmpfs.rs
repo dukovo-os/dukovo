@@ -36,6 +36,7 @@ use radix_sync::rcu_map::RcuMap;
 use crate::acl::{self, Acl, AclCell};
 use crate::cache::{Backing, FileCache};
 use crate::mem::{self, Alloc, KArc, KVec};
+use crate::owners::{self, OwnerCell, OwnerRecord};
 use crate::path::check_name;
 use crate::writes::WriteAccess;
 use crate::{
@@ -318,6 +319,8 @@ pub struct TmpNode {
     attributes: Mutex<Attributes>,
     /// Its access list, as its attribute holds it.
     acl: AclCell,
+    /// Its owner record, as its attribute holds it (ADR 0632).
+    owner: OwnerCell,
     shared: KArc<Shared>,
     /// The directory it is in; none for the root, or once it is removed.
     parent: Mutex<Option<Weak<TmpNode, Alloc>>>,
@@ -447,6 +450,7 @@ impl TmpNode {
             access: Mutex::new(access),
             attributes: Mutex::new(Attributes { list: mem::vec(), bytes: 0 }),
             acl: AclCell::none(),
+            owner: OwnerCell::none(),
             shared,
             parent: Mutex::new(None),
             me: radix_sync::Once::new(),
@@ -962,6 +966,9 @@ impl Node for TmpNode {
         if name == acl::ACCESS {
             self.acl.forget();
         }
+        if name == owners::RECORD {
+            self.owner.forget();
+        }
         self.changed.store(now(), Ordering::Relaxed);
         Ok(())
     }
@@ -987,12 +994,19 @@ impl Node for TmpNode {
         if name[..] == *acl::ACCESS {
             self.acl.forget();
         }
+        if name[..] == *owners::RECORD {
+            self.owner.forget();
+        }
         self.changed.store(now(), Ordering::Relaxed);
         Ok(())
     }
 
     fn access_list(&self) -> Result<Option<KArc<Acl>>> {
         self.acl.get(|| self.get_attribute(acl::ACCESS))
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.owner.get(self.id, || self.get_attribute(owners::RECORD))
     }
 
     fn as_any(&self) -> &dyn Any {

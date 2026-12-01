@@ -185,7 +185,9 @@ flags SocketFlags: u32 {
     /// return the datagram's whole size, though only what `buffer` has
     /// room for is written and the rest is lost: Linux's MSG_TRUNC, which
     /// recvmsg(2) uses to say that a datagram was cut short. A stream
-    /// socket's receive changes nothing. (Since Phase 16, ADR 0496.)
+    /// socket's receive changes nothing. (Since Phase 16, ADR 0496.) A
+    /// Unix sequenced packet socket's receives return the record's whole
+    /// size, as a Unix datagram socket's do. (Since Phase 18, ADR 0633.)
     whole_size = 4;
 }
 
@@ -322,9 +324,9 @@ enum SocketOption: u32 {
     /// came from. (Since Phase 16, ADR 0525.)
     pass_credentials = 28;
     /// SO_TYPE of a Unix socket, read only: its radix-network(2)
-    /// SocketType, stream or datagram. `kind` stays a network socket's
-    /// alone, so that it tells the two families apart. (Since Phase 16,
-    /// ADR 0525.)
+    /// SocketType, stream, datagram, or since Phase 18 sequenced_packet
+    /// (ADR 0633). `kind` stays a network socket's alone, so that it
+    /// tells the two families apart. (Since Phase 16, ADR 0525.)
     unix_kind = 29;
 }
 
@@ -445,7 +447,13 @@ interface file = 0x000c version 14 {
     /// connected; a peer connected to another socket fails with
     /// not_permitted; a socket shut for writing, or a peer shut for
     /// reading, with gone, never raising SIGPIPE
-    /// (radix-directory(2)'s `send_datagram`). Needs the write right.
+    /// (radix-directory(2)'s `send_datagram`). A Unix sequenced packet
+    /// socket (radix-process(2)'s `socket` with records) sends `data` as
+    /// one record, whole, waiting for room for all of it: a record larger
+    /// than the 64 KiB its connection holds each way fails with
+    /// message_too_long, and one to an end that is gone or shut for
+    /// reading fails with gone, never raising SIGPIPE, as on Linux (ADR
+    /// 0633). Needs the write right.
     method send = 12 (data: in bytes, flags: SocketFlags) -> (count: u64)
         raises [no_such_slot, empty_slot, missing_rights, bad_address, not_socket, would_block,
                 gone, interrupted, not_connected, reset, message_too_long, unreachable, broadcast,
@@ -457,8 +465,10 @@ interface file = 0x000c version 14 {
     /// read. A datagram socket receives the next datagram, of which what
     /// `buffer` has no room for is lost. A Unix datagram socket shut for
     /// reading with none waiting returns 0 where it would wait, and fails
-    /// with would_block where it may not, as on Linux. Needs the read
-    /// right.
+    /// with would_block where it may not, as on Linux. A Unix sequenced
+    /// packet socket receives the next record, of which what `buffer` has
+    /// no room for is lost; an empty record returns 0 as the end does
+    /// (ADR 0633). Needs the read right.
     method receive = 13 (buffer: out bytes, flags: SocketFlags) -> (count: u64)
         raises [no_such_slot, empty_slot, missing_rights, bad_address, not_socket, would_block,
                 interrupted, not_connected, reset, refused, unreachable, host_unreachable,
@@ -532,7 +542,8 @@ interface file = 0x000c version 14 {
     /// datagram socket's datagram. Each must be a file or directory
     /// capability with the copy right. More than FILES_IN_FLIGHT_MAX on
     /// their way fails with too_many. On a stream socket `data` must hold
-    /// a byte at least; a datagram may be empty.
+    /// a byte at least; a datagram or a record may be empty, and the files
+    /// ride with it.
     ///
     /// A Unix socket among the files goes unless it could come to hold
     /// itself open, which no process could then close: when a queue it
@@ -555,8 +566,8 @@ interface file = 0x000c version 14 {
     /// `slots` (u32 each). Returns how many bytes and how many files it
     /// put in slots, and how many files came that `slots` or the slots
     /// had no room for, which are closed. A Unix datagram socket receives
-    /// the next datagram, and the files that came with it. Needs the read
-    /// right.
+    /// the next datagram, and a sequenced packet socket the next record,
+    /// and the files that came with it. Needs the read right.
     method receive_files = 20 (buffer: out bytes, slots: out bytes, flags: SocketFlags)
         -> (count: u64, files: u32, lost: u32)
         raises [no_such_slot, empty_slot, missing_rights, bad_address, no_memory, not_socket,
@@ -744,7 +755,8 @@ interface file = 0x000c version 14 {
     /// for a datagram and as `socket_state` gives them for a stream; and
     /// whether the socket's pass_credentials option is set, for the C
     /// library to give them as SCM_CREDENTIALS. With whole_size, a
-    /// datagram's `count` is its whole size. Needs the read right.
+    /// datagram's or a record's `count` is its whole size. Needs the read
+    /// right.
     /// (Since Phase 16, ADR 0525.)
     method receive_unix = 37 (buffer: out bytes, name: out bytes, slots: out bytes,
                               flags: SocketFlags)

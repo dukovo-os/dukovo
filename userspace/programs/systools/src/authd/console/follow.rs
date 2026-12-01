@@ -233,7 +233,7 @@ impl Authd {
     /// Starts `command`, log(1)'s, as `user`, with `fds` as its 0, 1 and
     /// 2.
     fn start_own_follow(
-        &self,
+        &mut self,
         user: &accounts::User,
         files: &Files,
         command: &[Vec<u8>],
@@ -245,7 +245,8 @@ impl Authd {
         )?;
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
-        signin::start_console_follow(names, user, &groups, LOG, command, fds)
+        let domain = self.people.of(user);
+        signin::start_console_follow(names, user, &groups, LOG, command, fds, domain)
     }
 
     /// Ends the follows whose console session ended, and the follows of the

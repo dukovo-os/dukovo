@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The tree of a container's linuxd, on a [`kernel::Fake`] machine whose
+//! `/processes` is the container's domain's view and a
+//! [`container::Fake`] number space, user map, host name and domain.
+//!
+//! The machine numbers of these tests are all above 80000, and the
+//! container's below 10, so that a machine number in any text a test
+//! reads is found by looking for "800".
+
+use radix_abi::resource_domain::NO_LIMIT;
+
+use super::super::container::{self, Figures, IdMap, Range};
+use super::super::kernel::Fake;
+use super::super::node::{Entry, Fixed, Node};
+use super::*;
+use crate::netlink::NoFiles;
+
+/// The container's init, and the thread it started: processes 1 and
+/// threads 1 and 3 there.
+const INIT: &str = "number: 80001\nname: init\nstate: running\nthreads: 2\nuser: 1000\n\
+    user_group: 100\nparent: 80000\ngroup: 80001\nsession: 80001\nterminal_group: 80000\n\
+    user_ns: 2000000000\nsystem_ns: 500000\nrun: sleeping\n";
+/// A child of init, process 2 there.
+const CHILD: &str = "number: 80005\nname: sleep\nstate: running\nthreads: 1\nuser: 1000\n\
+    user_group: 100\nparent: 80001\ngroup: 80001\nsession: 80001\nuser_ns: 1000000000\n\
+    system_ns: 500000\nrun: sleeping\n";
+/// The runtime's own process, in the domain but not in the space.
+const OUTSIDE: &str = "number: 80000\nname: linuxd\nthreads: 1\nuser: 1000\nuser_group: 100\n\
+    parent: 1\ngroup: 80000\nsession: 80000\nrun: sleeping\n";
+
+fn machine() -> Fake {
+    Fake::new()
+        .with("/kernel/cpus", "2\n")
+        .with("/processes/stat", "running: 1\nboot_time_ns: 1700000000123456789\n")
+        .with("/processes/loadavg", "load_1: 0.05\nload_5: 0.10\nload_15: 1.25\n")
+        .with("/processes/meminfo", "total: 4194304 KiB\nfree: 2097152 KiB\n")
+        .with("/processes/80001/status", INIT)
+        .with("/processes/80001/cmdline", "init\0")
+        .with(
+            "/processes/80001/threads",
+            "number=80001 run=sleeping cpu=0 name=init\nnumber=80003 run=sleeping cpu=1 name=io\n",
+        )
+        .with("/processes/80005/status", CHILD)
+        .with("/processes/80005/cmdline", "sleep\0 5\0")
+        .with("/processes/80005/threads", "number=80005 run=sleeping cpu=0 name=sleep\n")
+        .with("/processes/80000/status", OUTSIDE)
+        .with("/processes/80000/threads", "number=80000 run=sleeping cpu=0 name=linuxd\n")
+        .with("/system/settings/hostname", "the-machine\n")
+}
+
+fn space() -> container::Fake {
+    container::Fake::new(&[(1, 80001), (2, 80005), (3, 80003)])
+}
+
+fn tree_of(container: container::Fake) -> Tree<Fake> {
+    Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100))
+        .in_container(Box::new(container))
+}
+
+fn tree() -> Tree<Fake> {
+    tree_of(space())
+}
+
+fn names(children: &[Child]) -> Vec<&str> {
+    children.iter().map(|child| child.name.as_str()).collect()
+}
+
+fn text(tree: &Tree<Fake>, node: Node) -> String {
+    String::from_utf8(tree.open(node).unwrap()).unwrap()
+}
+
+fn process(pid: u64, entry: Entry) -> Node {
+    Node::process(pid, entry).unwrap()
+}
+
+/// The file `name` of the container's cgroup.
+fn cgroup(tree: &Tree<Fake>, name: &str) -> String {
+    let node = tree.lookup(Node::Fixed(Fixed::SysFsCgroup), name, 80001).unwrap().node;
+    text(tree, node)
+}
+
+#[test]
+fn proc_lists_the_containers_processes_by_their_numbers_there() {
+    let children = tree().children(Node::Fixed(Fixed::Proc)).unwrap();
+    let listed: Vec<&str> =
+        names(&children).into_iter().filter(|name| decimal(name).is_some()).collect();
+    assert_eq!(listed, ["1", "2"]);
+}
+
+#[test]
+fn a_process_outside_the_space_is_not_found_by_either_number() {
+    let tree = tree();
+    let proc = Node::Fixed(Fixed::Proc);
+    assert_eq!(tree.lookup(proc, "80001", 80001), Err(libc::ENOENT));
+    assert_eq!(tree.lookup(proc, "80000", 80001), Err(libc::ENOENT));
+    assert_eq!(tree.lookup(proc, "9", 80001), Err(libc::ENOENT));
+    assert!(tree.lookup(proc, "1", 80001).is_ok());
+}
+
+#[test]
+fn self_is_the_readers_number_in_the_space() {
+    let tree = tree();
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80005).unwrap(), b"2");
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 80003).unwrap(), b"3/task/3");
+    assert_eq!(tree.attr(Node::Fixed(Fixed::ProcSelf), 80005).unwrap().size, 1);
+}
+
+#[test]
+fn a_reader_outside_the_space_has_no_self() {
+    let tree = tree();
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80000), Err(libc::ENOENT));
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 80000), Err(libc::ENOENT));
+}
+
+#[test]
+fn status_has_the_numbers_of_the_space_and_the_owners_inside() {
+    let tree = tree();
+    let status = text(&tree, process(2, Entry::Status));
+    for line in [
+        "Tgid:\t2\n",
+        "Pid:\t2\n",
+        "PPid:\t1\n",
+        "NStgid:\t2\n",
+        "NSpid:\t2\n",
+        "NSpgid:\t1\n",
+        "NSsid:\t1\n",
+        "Uid:\t0\t0\t0\t0\n",
+        "Gid:\t0\t0\t0\t0\n",
+    ] {
+        assert!(status.contains(line), "{line:?} in {status}");
+    }
+    let thread = Node::thread(1, 3, Entry::Status).unwrap();
+    assert!(text(&tree, thread).contains("Pid:\t3\n"));
+}
+
+#[test]
+fn a_parent_outside_the_space_is_process_0() {
+    let status = text(&tree(), process(1, Entry::Status));
+    assert!(status.contains("PPid:\t0\n"), "{status}");
+    let stat = text(&tree(), process(1, Entry::Stat));
+    assert!(stat.starts_with("1 (init) S 0 1 1 "), "{stat}");
+}
+
+#[test]
+fn the_directories_of_a_process_show_its_owner_inside() {
+    let tree = tree();
+    let found = tree.lookup(Node::Fixed(Fixed::Proc), "1", 80001).unwrap();
+    assert_eq!((found.user, found.group), (0, 0));
+    let mut other = space();
+    other.map.owner = 1001;
+    let found = tree_of(other).lookup(Node::Fixed(Fixed::Proc), "1", 80001).unwrap();
+    assert_eq!((found.user, found.group), (65534, 0));
+}
+
+#[test]
+fn the_threads_are_listed_by_their_numbers_in_the_space() {
+    let tree = tree();
+    let tasks = tree.children(process(1, Entry::Task)).unwrap();
+    assert_eq!(names(&tasks), ["1", "3"]);
+    assert_eq!(tree.attr(Node::thread(1, 80003, Entry::Dir).unwrap(), 80001), Err(libc::ENOENT));
+}
+
+#[test]
+fn a_loadavg_and_stat_count_only_the_containers_processes() {
+    let tree = tree();
+    let stat = text(&tree, Node::Fixed(Fixed::ProcStat));
+    assert!(stat.contains("\nprocesses 2\n"), "{stat}");
+    let load = text(&tree, Node::Fixed(Fixed::ProcLoadavg));
+    assert!(load.ends_with(" 1/3 2\n"), "{load}");
+}
+
+#[test]
+fn uid_map_has_linuxs_format() {
+    let tree = tree();
+    assert_eq!(text(&tree, process(1, Entry::UidMap)), "         0       1000          1\n");
+    assert_eq!(text(&tree, process(1, Entry::GidMap)), "         0        100          1\n");
+    assert_eq!(text(&tree, process(1, Entry::Setgroups)), "allow\n");
+}
+
+#[test]
+fn a_map_of_several_ranges_is_one_line_each() {
+    let mut other = space();
+    other.map.users = IdMap::new(vec![
+        Range { inside: 0, outside: 1000, count: 1 },
+        Range { inside: 1, outside: 100_000, count: 65_536 },
+    ]);
+    let text = text(&tree_of(other), process(1, Entry::UidMap));
+    assert_eq!(text, "         0       1000          1\n         1     100000      65536\n");
+}
+
+#[test]
+fn the_map_files_are_a_containers_alone() {
+    let plain = Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
+    let dir = Node::process(80001, Entry::Dir).unwrap();
+    assert_eq!(plain.lookup(dir, "uid_map", 1), Err(libc::ENOENT));
+    assert!(!names(&plain.children(dir).unwrap()).contains(&"uid_map"));
+    let listed = tree().children(process(1, Entry::Dir)).unwrap();
+    for name in ["uid_map", "gid_map", "setgroups"] {
+        assert!(names(&listed).contains(&name), "{name}");
+    }
+}
+
+#[test]
+fn the_host_name_is_the_containers() {
+    let tree = tree();
+    assert_eq!(text(&tree, Node::Fixed(Fixed::KernelHostname)), "box\n");
+    assert_eq!(text(&tree, Node::Fixed(Fixed::KernelDomainname)), "(none)\n");
+    let mut other = space();
+    other.host.name = "renamed".into();
+    other.host.domain = "corp".into();
+    let tree = tree_of(other);
+    assert_eq!(text(&tree, Node::Fixed(Fixed::KernelHostname)), "renamed\n");
+    assert_eq!(text(&tree, Node::Fixed(Fixed::KernelDomainname)), "corp\n");
+}
+
+#[test]
+fn a_domain_without_limits_shows_max() {
+    let tree = tree();
+    assert_eq!(cgroup(&tree, "memory.max"), "max\n");
+    assert_eq!(cgroup(&tree, "pids.max"), "max\n");
+    assert_eq!(cgroup(&tree, "cpu.weight"), "100\n");
+    assert_eq!(cgroup(&tree, "io.weight"), "default 100\n");
+    assert_eq!(cgroup(&tree, "cgroup.controllers"), "cpu io memory pids\n");
+}
+
+#[test]
+fn a_domain_with_limits_shows_them() {
+    let mut limited = space();
+    limited.figures = Figures {
+        limit_pages: 65_536,
+        usage_pages: 100,
+        peak_pages: 200,
+        refused: 3,
+        oom_stops: 1,
+        threads: 4,
+        thread_limit: 128,
+        weight: 300,
+        ..limited_defaults()
+    };
+    let tree = tree_of(limited);
+    assert_eq!(cgroup(&tree, "memory.max"), "268435456\n");
+    assert_eq!(cgroup(&tree, "memory.current"), "409600\n");
+    assert_eq!(cgroup(&tree, "memory.peak"), "819200\n");
+    assert!(cgroup(&tree, "memory.events").contains("\nmax 3\noom 1\noom_kill 1\n"));
+    assert_eq!(cgroup(&tree, "pids.max"), "128\n");
+    assert_eq!(cgroup(&tree, "pids.current"), "4\n");
+    assert_eq!(cgroup(&tree, "cpu.weight"), "300\n");
+}
+
+/// A domain's figures with no rate and no limit, for a test to change.
+fn limited_defaults() -> Figures {
+    Figures {
+        io_weight: 100,
+        read_bps: NO_LIMIT,
+        write_bps: NO_LIMIT,
+        read_iops: NO_LIMIT,
+        write_iops: NO_LIMIT,
+        ..space().figures
+    }
+}
+
+#[test]
+fn the_cgroup_lists_the_containers_processes_and_threads_by_their_numbers() {
+    let tree = tree();
+    assert_eq!(cgroup(&tree, "cgroup.procs"), "1\n2\n");
+    assert_eq!(cgroup(&tree, "cgroup.threads"), "1\n2\n3\n");
+    assert_eq!(cgroup(&tree, "cgroup.events"), "populated 1\nfrozen 0\n");
+    assert_eq!(
+        cgroup(&tree, "cpu.stat"),
+        "usage_usec 3001000\nuser_usec 3000000\nsystem_usec 1000\n"
+    );
+}
+
+#[test]
+fn the_cgroup_has_no_cpu_quota_and_no_cpu_sets() {
+    let tree = tree();
+    let cgroup_dir = Node::Fixed(Fixed::SysFsCgroup);
+    assert_eq!(tree.lookup(cgroup_dir, "cpu.max", 80001), Err(libc::ENOENT));
+    assert_eq!(tree.lookup(cgroup_dir, "cpuset.cpus", 80001), Err(libc::ENOENT));
+    let listed = tree.children(cgroup_dir).unwrap();
+    let listed = names(&listed);
+    for name in [
+        "cgroup.controllers",
+        "cgroup.subtree_control",
+        "cgroup.procs",
+        "cgroup.threads",
+        "cgroup.type",
+        "cgroup.events",
+        "cgroup.stat",
+        "memory.current",
+        "memory.max",
+        "memory.peak",
+        "memory.events",
+        "pids.current",
+        "pids.max",
+        "cpu.weight",
+        "cpu.stat",
+        "io.weight",
+        "io.max",
+        "io.stat",
+    ] {
+        assert!(listed.contains(&name), "{name} in {listed:?}");
+    }
+    assert!(!listed.contains(&"cpu.max"));
+}
+
+#[test]
+fn a_machines_cgroup_is_as_it_was() {
+    let plain = Tree::new(machine(), Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100));
+    let listed = plain.children(Node::Fixed(Fixed::SysFsCgroup)).unwrap();
+    assert_eq!(
+        names(&listed),
+        ["cgroup.controllers", "cpu.max", "memory.max", "pids.max", "memory.current"]
+    );
+}
+
+#[test]
+fn the_socket_files_are_owned_by_the_inside_user() {
+    let attr = tree().attr(Node::Fixed(Fixed::Netlink), 80001).unwrap();
+    assert_eq!((attr.user, attr.group), (0, 0));
+}
+
+/// Every file of every process, and the lists and links that name them,
+/// as a program in the container could read them.
+fn everything(tree: &Tree<Fake>) -> Vec<String> {
+    let mut texts = Vec::new();
+    let proc = Node::Fixed(Fixed::Proc);
+    for child in tree.children(proc).unwrap() {
+        texts.push(child.name.clone());
+        let Some(pid) = decimal(&child.name) else { continue };
+        for entry in [Entry::Status, Entry::Stat, Entry::Statm, Entry::Comm, Entry::Cmdline] {
+            if let Ok(bytes) = tree.open(process(pid, entry)) {
+                texts.push(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+        for task in tree.children(process(pid, Entry::Task)).unwrap() {
+            texts.push(task.name.clone());
+            let tid = decimal(&task.name).unwrap();
+            for entry in [Entry::Status, Entry::Stat] {
+                let node = Node::thread(pid, tid, entry).unwrap();
+                texts.push(String::from_utf8_lossy(&tree.open(node).unwrap()).into_owned());
+            }
+        }
+    }
+    for name in [
+        "cgroup.procs",
+        "cgroup.threads",
+        "cgroup.events",
+        "cpu.stat",
+        "memory.events",
+        "pids.current",
+    ] {
+        texts.push(cgroup(tree, name));
+    }
+    for fixed in [Fixed::ProcStat, Fixed::ProcLoadavg] {
+        texts.push(text(tree, Node::Fixed(fixed)));
+    }
+    for asker in [80001, 80003, 80005] {
+        let link = Node::Fixed(Fixed::ProcSelf);
+        texts.push(String::from_utf8(tree.readlink(link, asker).unwrap()).unwrap());
+    }
+    texts
+}
+
+#[test]
+fn a_containers_linuxd_never_shows_a_number_from_outside_its_space() {
+    let texts = everything(&tree());
+    assert!(texts.len() > 20);
+    for text in texts {
+        assert!(!text.contains("800"), "a machine number in {text:?}");
+    }
+}
+
+#[test]
+fn a_number_it_is_given_is_taken_back_to_the_machines() {
+    // Local number 2 reads `/processes/80005`, and the machine's own
+    // number is no name in the container's `/proc`.
+    let tree = tree();
+    assert_eq!(text(&tree, process(2, Entry::Cmdline)), "sleep\0 5\0");
+    assert_eq!(tree.open(process(80005, Entry::Cmdline)), Err(libc::ENOENT));
+}
+
+#[test]
+fn a_process_that_has_ended_is_gone_from_the_containers_files() {
+    let mut machine = machine();
+    machine.remove("/processes/80005/status");
+    machine.remove("/processes/80005/threads");
+    let tree = Tree::new(machine, Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100))
+        .in_container(Box::new(space()));
+    assert_eq!(tree.attr(process(2, Entry::Dir), 80001), Err(libc::ENOENT));
+    assert_eq!(cgroup(&tree, "cgroup.procs"), "1\n");
+}

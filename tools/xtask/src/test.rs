@@ -614,6 +614,25 @@ const LINUX_SUITE_FILES: u8 = 51;
 /// `hollama` test's script ([`cases::hollama::make_disk`]).
 const HOLLAMA_FILES: u8 = 52;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the container fixtures, busybox
+/// and alpine as OCI image layouts, and runtime-tools' `runtimetest` and
+/// validation tests, which `ob` builds with Go as static Linux programs,
+/// for the `containers-validation` test
+/// ([`cases::containers_validation::make_disk`]).
+const CONTAINERS_FILES: u8 = 53;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the Linux base's bundle and
+/// `linux-bench` built as a static Linux program, for the run of
+/// `linux-bench --only linux` on Dukovo that `ob bench` makes
+/// ([`linux_bench::make_disk`]).
+const LINUX_BENCH_FILES: u8 = 54;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the container fixtures,
+/// busybox and alpine as OCI image layouts, and the scripts of the
+/// `containers-runtime` and `containers-monitor` tests
+/// ([`cases::containers_runtime::make_disk`]).
+const CONTAINER_IMAGES: u8 = 55;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1438,6 +1457,27 @@ const fn linux_node_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: LINUX_NODE_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the fixtures
+/// and runtime-tools' tests of the `containers-validation` test
+/// ([`CONTAINERS_FILES`]), which Spark mounts at `/volumes/<disk>`.
+const fn containers_files_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: CONTAINERS_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the images
+/// and the scripts of the `containers-runtime` and `containers-monitor`
+/// tests ([`CONTAINER_IMAGES`]), which Spark mounts at `/volumes/<disk>`.
+const fn container_images_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: CONTAINER_IMAGES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what `ob
+/// bench` runs of `linux-bench` on Dukovo ([`LINUX_BENCH_FILES`]), which
+/// Spark mounts at `/volumes/<disk>`.
+const fn linux_bench_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: LINUX_BENCH_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
 /// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what `ob test
 /// linux-suite` runs on Dukovo ([`LINUX_SUITE_FILES`]), which Spark mounts
 /// at `/volumes/<disk>`.
@@ -1913,9 +1953,11 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // same place in CASES. They run after CASES, in the order of the phases.
 mod affected;
 mod console_client;
+pub(crate) mod container_fixtures;
 mod fuzz;
 mod gguf;
 mod go_suite;
+pub(crate) mod linux_bench;
 mod linux_suite;
 mod matrix;
 mod phase11;
@@ -2022,6 +2064,7 @@ fn needs_packing(case: &Case) -> bool {
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
                 | HOLLAMA_FILES
+                | LINUX_BENCH_FILES
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
@@ -5825,6 +5868,21 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == LINUX_BENCH_FILES {
+            linux_bench::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == CONTAINERS_FILES {
+            cases::containers_validation::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == CONTAINER_IMAGES {
+            cases::containers_runtime::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == GO_FILES {
             cases::go_runtime::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7890,7 +7948,7 @@ fn boot_report(vm: &mut Vm, case: &Case) -> Result<(), String> {
     } else {
         vm.expect("Lock checker: ")?;
     }
-    vm.expect("Capabilities: ready; 28 object kinds, 15 rights")?;
+    vm.expect("Capabilities: ready; 31 object kinds, 15 rights")?;
     vm.expect("User mode: SYSCALL/SYSRET entry, user half ")?;
     vm.expect("Files: the root is a tmpfs; Spark mounts the rest")?;
     // Every test image carries the user test programs.

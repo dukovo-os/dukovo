@@ -85,6 +85,7 @@ pub const KEYS: &[&str] = &[
     "admin.tune",
     "names",
     "domain",
+    "people",
     "devices.pci",
     "memory.jit",
     "backup",
@@ -609,6 +610,19 @@ impl Service {
         Ok(())
     }
 
+    /// Checks its people permission against its own name, `name`: only
+    /// authd, which starts people's sessions, may hold the domain they run
+    /// below (ADR 0630).
+    pub fn check_people(&self, name: &str) -> Result<(), String> {
+        if self.permissions.people && name != AUTHD {
+            return Err(format!(
+                "only {AUTHD}, which starts people's sessions, holds the people domain: leave \
+                 out people"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks its certificates against its own name, `name`: certd, which
     /// makes and keeps them, names none.
     pub fn check_certificates(&self, name: &str) -> Result<(), String> {
@@ -763,9 +777,13 @@ pub struct Permissions {
     /// build sessions with.
     pub names: bool,
     /// `domain`: a capability to its own resource domain, with which it
-    /// makes domains below it and stops them: authd's, for help sessions
-    /// (ADR 0540).
+    /// makes domains below it and stops them (ADR 0540).
     pub domain: bool,
+    /// `people`: the capability to `people`, the resource domain below the
+    /// root that people's sessions run below, in the slot `domain` would
+    /// take: authd's alone, which makes each person's domain in it (ADR
+    /// 0630).
+    pub people: bool,
     /// `devices.*`: the cards it drives, as a driver program.
     pub devices: Devices,
     /// `memory.*`: what of memory it may do beyond what every program
@@ -1056,6 +1074,10 @@ pub fn secrets_dir(name: &str) -> String {
 /// The service that keeps the machine's certificates (ADR 0512).
 pub const CERTD: &str = "certd";
 
+/// The service that signs people in and starts their sessions, authd(8),
+/// whose file alone may hold the people domain (ADR 0630).
+pub const AUTHD: &str = "authd";
+
 /// Where certd keeps the certificates: each `NAME` a link to the folder
 /// of its current generation, [`certificate_generation`], which holds
 /// `fullchain.pem` and `key.pem`.
@@ -1158,6 +1180,8 @@ struct RawPermissions {
     #[serde(default)]
     domain: bool,
     #[serde(default)]
+    people: bool,
+    #[serde(default)]
     devices: Devices,
     /// Read as [`Memory::from_toml`] says.
     #[serde(default = "no_group")]
@@ -1175,6 +1199,7 @@ impl TryFrom<RawPermissions> for Permissions {
             admin: raw.admin,
             names: raw.names,
             domain: raw.domain,
+            people: raw.people,
             devices: raw.devices,
             memory: Memory::from_toml(&raw.memory)?,
         };
@@ -1196,6 +1221,11 @@ impl TryFrom<RawPermissions> for Permissions {
         if files.disks.is_some() && files.efi_system.is_some() {
             return Err("files.disks holds the EFI system partitions already: leave out \
                         files.efi-system"
+                .into());
+        }
+        if permissions.people && permissions.domain {
+            return Err("people and domain are each given in the same slot, SLOT_DOMAIN: ask \
+                        for one"
                 .into());
         }
         if let Some(place) = places.iter().find(|place| devices && within(&place.path, "/devices"))
@@ -1459,9 +1489,11 @@ admin.tune = false
 # Giving processes and files another user's name: only for authd, which
 # signs people in.
 names = false
-# Making resource domains below its own and stopping them: only for
-# authd, which runs each help session in one.
+# Making resource domains below its own and stopping them.
 domain = false
+# Making a resource domain for each person who signs in, below the one
+# for people's sessions: only for authd, which signs people in.
+people = false
 # The cards it drives, as a driver program does, by their PCI vendor and
 # device IDs, such as "8086:100e", or "8086:*" for any of the vendor's.
 devices.pci = []

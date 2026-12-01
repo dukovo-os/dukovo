@@ -420,6 +420,22 @@ fn grant_domain(domain: Option<u32>, spec: &Spec, child: u32) -> Result<(), Stri
         .map_err(|status| format!("giving it its domain failed: {:#x}", status.0))
 }
 
+/// Gives `child` the capability to `people`, the domain people's sessions
+/// go below, in SLOT_DOMAIN if `spec` asks for the people permission, as
+/// authd's does (ADR 0630): with the read and write rights, which make
+/// domains below it but change nothing of it, and the copy and transfer
+/// rights so that it lasts through `fork`. The file's reading refuses
+/// `people` beside `domain`, which takes the same slot.
+fn grant_people(people: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
+    if !spec.people {
+        return Ok(());
+    }
+    let people = people.ok_or("the kernel gave Spark no people domain to give")?;
+    let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
+    process::share(&SYS, child, people, SLOT_DOMAIN, rights, 0)
+        .map_err(|status| format!("giving it the people domain failed: {:#x}", status.0))
+}
+
 /// Gives `domain` the disk weight and rates and the thread limit `spec`'s
 /// file names. A call fails only for a value the file's reading checked or
 /// a capability Spark made itself, so its results cannot matter.
@@ -922,6 +938,8 @@ pub struct Supervisor {
     settings: Option<u32>,
     /// The jit capability (ADR 0624), from the kernel.
     jit: Option<u32>,
+    /// The `people` domain (ADR 0630), from the kernel, for authd.
+    people: Option<u32>,
     /// The notification the kernel signals when a child changes.
     children: Option<u32>,
     /// The notification the kernel signals when the power button is
@@ -993,6 +1011,7 @@ impl Supervisor {
         let firewall = SLOT_FIRST_EXTRA + 8;
         let settings = SLOT_FIRST_EXTRA + 9;
         let jit = SLOT_FIRST_EXTRA + 10;
+        let people = SLOT_FIRST_EXTRA + 11;
         let children = slots::take().filter(|&slot| {
             process::create(&SYS, SLOT_PROCESS, ObjectKind::Notification, 0, slot).is_ok()
                 && process::notify_children(&SYS, SLOT_PROCESS, slot).is_ok()
@@ -1027,6 +1046,7 @@ impl Supervisor {
             firewall: holds(firewall, ObjectKind::Firewall).then_some(firewall),
             settings: holds(settings, ObjectKind::KernelSettings).then_some(settings),
             jit: holds(jit, ObjectKind::Jit).then_some(jit),
+            people: holds(people, ObjectKind::ResourceDomain).then_some(people),
             children,
             button,
             restart,
@@ -1680,6 +1700,7 @@ impl Supervisor {
             .and_then(|()| grant_settings(self.settings, spec, child))
             .and_then(|()| grant_jit(self.jit, spec, child))
             .and_then(|()| grant_domain(service.domain, spec, child))
+            .and_then(|()| grant_people(self.people, spec, child))
             .and_then(|()| grant_devices(self.devices, spec, child))
             .and_then(|()| limit_files(spec, child))
             .and_then(|()| {

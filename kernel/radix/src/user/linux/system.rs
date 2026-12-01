@@ -12,6 +12,9 @@
 //! A process acts for one user and one group, which it is started with and
 //! keeps, and has no set-user-ID: the calls that set an identity succeed
 //! when they change nothing and fail with EPERM when they would change it.
+//! A process in a user map has Linux credentials there, which the
+//! credential calls read and change by Linux's rules (`credentials`, ADR
+//! 0632).
 
 use radix_abi::UserBuffer;
 use radix_abi::address_space::PAGE_SIZE;
@@ -22,25 +25,32 @@ use radix_abi::process::{
 use radix_abi::startup::SLOT_PROCESS;
 use radix_cap::Rights;
 use radix_hal::CpuLocal;
-use radix_linux::errno::{EFAULT, EINVAL, EPERM, ESRCH};
+use radix_linux::errno::{ECHILD, EFAULT, EINVAL, EPERM, ESRCH};
 use radix_linux::records::{self, RUSAGE_SIZE, SYSINFO_SIZE, Time};
 use radix_linux::seccomp;
 use radix_linux::system::{self as lx, CapSets, Rlimit, Usage};
 
+use super::credentials;
 use super::files::on_object;
 use super::process::identity;
-use super::{Args, Error, Result, copy_in, copy_out, fail, results};
+use super::{Args, Error, Result, copy_in, copy_out, fail, results, state};
 use crate::Arch;
 use crate::sched::{self, ThreadRef};
 use crate::user::UserRef;
 use crate::user::posix::exec;
 
 /// The process whose number is `pid`, a Linux `pid_t`, for the native
-/// `ids`: 0 is the caller's, and a number below 0 is no process's.
+/// `ids`: 0 is the caller's, and a number below 0 is no process's. The
+/// numbers in and out are the caller's, in its number space (ADR 0631).
 fn ids(me: &ThreadRef, user: &UserRef, pid: u64) -> Result<abi::IdsResults> {
     let Ok(pid) = u64::try_from(pid as i32) else { return fail(ESRCH) };
+    let pid = state::machine_number(user, pid)?;
     let words = results(me, user, SLOT_PROCESS, abi::IDS, abi::IdsArgs { pid }.encode())?;
-    Ok(abi::IdsResults::decode(&words)?)
+    let mut ids = abi::IdsResults::decode(&words)?;
+    for number in [&mut ids.pid, &mut ids.parent, &mut ids.group, &mut ids.session] {
+        *number = state::own_number(user, *number);
+    }
+    Ok(ids)
 }
 
 /// `getpgid(pid)`: the native `ids`' process group.
@@ -65,6 +75,9 @@ pub fn setpgid(me: &ThreadRef, user: &UserRef, pid: u64, group: u64) -> Result<u
     let (pid, group) = (pid as i32, group as i32);
     let Ok(group) = u64::try_from(group) else { return fail(EINVAL) };
     let Ok(pid) = u64::try_from(pid) else { return fail(ESRCH) };
+    // A group the caller's space has not given is none of its session's.
+    let group = state::machine_number(user, group).map_err(|_| Error::Errno(EPERM))?;
+    let pid = state::machine_number(user, pid)?;
     results(me, user, SLOT_PROCESS, abi::SET_GROUP, abi::SetGroupArgs { pid, group }.encode())
         .map(|_| 0)
 }
@@ -73,13 +86,16 @@ pub fn setpgid(me: &ThreadRef, user: &UserRef, pid: u64, group: u64) -> Result<u
 /// number.
 pub fn setsid(me: &ThreadRef, user: &UserRef) -> Result<u64> {
     let words = results(me, user, SLOT_PROCESS, abi::NEW_SESSION, [0; 8])?;
-    Ok(abi::NewSessionResults::decode(&words)?.session)
+    Ok(state::own_number(user, abi::NewSessionResults::decode(&words)?.session))
 }
 
 /// `setuid(uid)`, and `setgid(gid)` with `group`: EPERM unless `id` is
 /// the user's (the group's) own, and EINVAL for -1, which is no id. The
 /// native `identity` says what the process acts for.
 pub fn set_id(me: &ThreadRef, user: &UserRef, id: u64, group: bool) -> Result<u64> {
+    if user.process.in_user_map() {
+        return credentials::set_id(&user.process, id, group);
+    }
     let id = id as u32;
     if id == u32::MAX {
         return fail(EINVAL);
@@ -92,6 +108,9 @@ pub fn set_id(me: &ThreadRef, user: &UserRef, id: u64, group: bool) -> Result<u6
 /// for the ids in `ids`: each is -1 or the same as the process's own, else
 /// EPERM. The native `identity` says what the process acts for.
 pub fn set_ids(me: &ThreadRef, user: &UserRef, ids: &[u64], group: bool) -> Result<u64> {
+    if user.process.in_user_map() {
+        return credentials::set_ids(&user.process, ids, group);
+    }
     let (own_user, own_group) = identity(me, user)?;
     let own = if group { own_group } else { own_user };
     if ids.iter().all(|&id| id as u32 == u32::MAX || id as u32 == own) {
@@ -103,8 +122,23 @@ pub fn set_ids(me: &ThreadRef, user: &UserRef, ids: &[u64], group: bool) -> Resu
 
 /// `setfsuid(uid)`, and `setfsgid(gid)` with `group`: the user's (group's)
 /// own id, which is what it was and stays, as Linux answers a caller that
-/// may not change it. The native `identity`.
-pub fn get_fs_id(me: &ThreadRef, user: &UserRef, group: bool) -> Result<u64> {
+/// may not change it. The native `identity`. In a user map, the id as it
+/// was, changed to `id` if Linux's rules let it.
+pub fn set_fs_id(me: &ThreadRef, user: &UserRef, id: u64, group: bool) -> Result<u64> {
+    if user.process.in_user_map() {
+        return credentials::set_fs_id(&user.process, id, group);
+    }
+    let (user_id, group_id) = identity(me, user)?;
+    Ok(u64::from(if group { group_id } else { user_id }))
+}
+
+/// `getuid`, `geteuid`, and with `group` `getgid` and `getegid`: the
+/// native `identity`'s user or group, which is real and effective at
+/// once; in a user map, the one asked for there.
+pub fn get_id(me: &ThreadRef, user: &UserRef, group: bool, effective: bool) -> Result<u64> {
+    if let Some(inside) = &user.process.credentials().inside {
+        return Ok(credentials::get_id(inside, group, effective));
+    }
     let (user_id, group_id) = identity(me, user)?;
     Ok(u64::from(if group { group_id } else { user_id }))
 }
@@ -112,6 +146,9 @@ pub fn get_fs_id(me: &ThreadRef, user: &UserRef, group: bool) -> Result<u64> {
 /// `getresuid(ruid, euid, suid)`, and `getresgid` with `group`: the id
 /// the process acts for, three times, which `identity` gives.
 pub fn get_res_ids(me: &ThreadRef, user: &UserRef, at: &[u64], group: bool) -> Result<u64> {
+    if let Some(inside) = &user.process.credentials().inside {
+        return credentials::get_res_ids(inside, at, group);
+    }
     let (user_id, group_id) = identity(me, user)?;
     let id = if group { group_id } else { user_id };
     for &address in at {
@@ -132,6 +169,9 @@ fn group_count(me: &ThreadRef, user: &UserRef) -> Result<u64> {
 /// counts the groups, and one too small for them is EINVAL with nothing
 /// written, as on Linux.
 pub fn getgroups(me: &ThreadRef, user: &UserRef, size: u64, list: u64) -> Result<u64> {
+    if let Some(inside) = &user.process.credentials().inside {
+        return credentials::getgroups(inside, size, list);
+    }
     let Ok(size) = u64::try_from(size as i32) else { return fail(EINVAL) };
     let count = group_count(me, user)?;
     if size == 0 || count == 0 {
@@ -149,6 +189,9 @@ pub fn getgroups(me: &ThreadRef, user: &UserRef, size: u64, list: u64) -> Result
 /// process has, in any order. They are the groups the native `identity`
 /// gives, read with the check it makes.
 pub fn setgroups(me: &ThreadRef, user: &UserRef, size: u64, list: u64) -> Result<u64> {
+    if user.process.in_user_map() {
+        return credentials::setgroups(&user.process, size, list);
+    }
     let count = group_count(me, user)?;
     if u64::from(size as u32) != count {
         return fail(EPERM);
@@ -241,10 +284,10 @@ pub fn prlimit64(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     let (pid, kind) = (a[0] as i32, limit_kind(a[1])?);
     let new = if a[2] == 0 { None } else { Some(read_rlimit(a[2])?) };
     let Ok(pid) = u64::try_from(pid) else { return fail(ESRCH) };
-    let old = if pid == 0 || pid == user.process.number() {
+    let old = if pid == 0 || pid == user.process.local_number() {
         limits(me, user, kind, new)?
     } else {
-        limits_of(me, user, pid, kind, new)?
+        limits_of(me, user, state::machine_number(user, pid)?, kind, new)?
     };
     if a[3] != 0 {
         put_rlimit(a[3], old)?;
@@ -337,6 +380,7 @@ pub fn sysinfo(user: &UserRef, info: u64) -> Result<u64> {
 /// returns their number, as Linux does, where the libc wrapper returns 0.
 pub fn sched_getaffinity(user: &UserRef, pid: u64, len: u64, mask: u64) -> Result<u64> {
     let Ok(thread) = u64::try_from(pid as i32) else { return fail(ESRCH) };
+    let thread = state::machine_number(user, thread)?;
     let wanted = lx::affinity_size(cpus(user));
     if len < wanted as u64 || !len.is_multiple_of(8) {
         return fail(EINVAL);
@@ -361,6 +405,7 @@ pub fn sched_setaffinity(
     mask: u64,
 ) -> Result<u64> {
     let Ok(thread) = u64::try_from(pid as i32) else { return fail(ESRCH) };
+    let thread = state::machine_number(user, thread)?;
     let args = abi::SetAffinityArgs {
         thread,
         cpus: UserBuffer { address: mask, len: len.min(PAGE_SIZE) },
@@ -371,7 +416,7 @@ pub fn sched_setaffinity(
 /// `getpriority(which, who)`: the native `priority`, and `20 - nice`, as
 /// the raw call returns it so that no answer is negative.
 pub fn getpriority(me: &ThreadRef, user: &UserRef, which: u64, who: u64) -> Result<u64> {
-    let args = priority_args(which, who, None)?;
+    let args = priority_args(user, which, who, None)?;
     let words = results(me, user, SLOT_PROCESS, abi::PRIORITY, args.encode())?;
     Ok(lx::priority_value(abi::PriorityResults::decode(&words)?.nice))
 }
@@ -379,21 +424,24 @@ pub fn getpriority(me: &ThreadRef, user: &UserRef, which: u64, who: u64) -> Resu
 /// `setpriority(which, who, prio)`: the native `priority` with a new nice
 /// level, which the kernel cuts to -20 to 19.
 pub fn setpriority(me: &ThreadRef, user: &UserRef, which: u64, who: u64, nice: u64) -> Result<u64> {
-    let args = priority_args(which, who, Some(nice as i32))?;
+    let args = priority_args(user, which, who, Some(nice as i32))?;
     results(me, user, SLOT_PROCESS, abi::PRIORITY, args.encode()).map(|_| 0)
 }
 
 /// The native `priority`'s arguments for `which` (`PRIO_PROCESS`,
-/// `PRIO_PGRP`, `PRIO_USER`, as `int`) and `who` (an `id_t`), setting
+/// `PRIO_PGRP`, `PRIO_USER`, as `int`) and `who` (an `id_t`, a process or
+/// group the caller numbers in its number space, or a user), setting
 /// `nice` if there is one.
-fn priority_args(which: u64, who: u64, nice: Option<i32>) -> Result<abi::PriorityArgs> {
+fn priority_args(
+    user: &UserRef,
+    which: u64,
+    who: u64,
+    nice: Option<i32>,
+) -> Result<abi::PriorityArgs> {
     let Some(which) = PriorityWhich::from_raw(which as u32) else { return fail(EINVAL) };
-    Ok(abi::PriorityArgs {
-        which,
-        who: u64::from(who as u32),
-        set: nice.is_some(),
-        nice: nice.unwrap_or(0),
-    })
+    let who = u64::from(who as u32);
+    let who = if which == PriorityWhich::User { who } else { state::machine_number(user, who)? };
+    Ok(abi::PriorityArgs { which, who, set: nice.is_some(), nice: nice.unwrap_or(0) })
 }
 
 /// The scheduling policy and priority of the thread `pid` names (0 is the
@@ -401,6 +449,7 @@ fn priority_args(which: u64, who: u64, nice: Option<i32>) -> Result<abi::Priorit
 /// Linux gives for the `sched_` calls.
 fn scheduling(me: &ThreadRef, user: &UserRef, pid: u64) -> Result<abi::SchedulingResults> {
     let Ok(thread) = u64::try_from(pid as i32) else { return fail(EINVAL) };
+    let thread = state::machine_number(user, thread)?;
     let args =
         abi::SchedulingArgs { thread, set: false, policy: SchedulingPolicy::Other, priority: 0 };
     let words = results(me, user, SLOT_PROCESS, abi::SCHEDULING, args.encode())?;
@@ -480,6 +529,11 @@ fn get_name(me: &ThreadRef, user: &UserRef, address: u64) -> Result<u64> {
 /// without `CAP_SYS_RESOURCE`, and every other option is EINVAL, as Linux
 /// answers an option it does not know.
 pub fn prctl(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
+    if let Some(inside) = &user.process.credentials().inside
+        && let Some(done) = credentials::prctl(&user.process, inside, a[0] as u32, a)
+    {
+        return done;
+    }
     let arg = a[1];
     let orphans = |change: &mut dyn FnMut(&mut bool, &mut u32)| {
         crate::user::posix::orphan_settings(&user.process, |reaper, signal| change(reaper, signal))
@@ -545,7 +599,13 @@ pub fn capget(user: &UserRef, address: u64, data: u64) -> Result<u64> {
         return Ok(0);
     }
     let Ok(pid) = u64::try_from(pid) else { return fail(EINVAL) };
-    let of = if pid == 0 || pid == user.process.number() {
+    let own = pid == 0 || pid == user.process.number();
+    if let Some(inside) = &user.process.credentials().inside {
+        let mut out = [0u8; 2 * lx::CAP_DATA_SIZE];
+        credentials::capget(inside, user, pid, own)?.write(records, &mut out);
+        return copy_out(data, &out[..records * lx::CAP_DATA_SIZE]).map(|()| 0);
+    }
+    let of = if own {
         user.process.user()
     } else {
         let Ok(process) = crate::user::posix::find_process(&user.process, pid) else {
@@ -571,6 +631,9 @@ pub fn capset(user: &UserRef, address: u64, data: u64) -> Result<u64> {
     }
     let mut given = [0u8; 2 * lx::CAP_DATA_SIZE];
     copy_in(data, &mut given[..records * lx::CAP_DATA_SIZE])?;
+    if user.process.in_user_map() {
+        return credentials::capset(&user.process, &given, records);
+    }
     let now = CapSets::of_user(user.process.user());
     if CapSets::read(&given, records, now) == now { Ok(0) } else { fail(EPERM) }
 }
@@ -623,7 +686,9 @@ fn child_flags(wait: &lx::WaitFor) -> ChildWaitFlags {
 /// the record is zeros. A child's user is the caller's, as Radix has no
 /// set-user-ID.
 pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
-    let (idtype, id, options, eagain) = if a[0] as u32 == radix_linux::kernel_files::P_PIDFD {
+    // A process file names its process by its machine number already.
+    let pidfd = a[0] as u32 == radix_linux::kernel_files::P_PIDFD;
+    let (idtype, id, options, eagain) = if pidfd {
         // The options first, as Linux checks them before the descriptor.
         lx::waitid(lx::P_PID, 1, a[3] as u32).map_err(Error::Errno)?;
         // The process file's process, which waits like a `P_PID` one, and
@@ -641,7 +706,13 @@ pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
         (a[0] as u32, a[1] as u32, a[3] as u32, false)
     };
     let wait = lx::waitid(idtype, id, options).map_err(Error::Errno)?;
-    let args = abi::WaitArgs { pid: wait.pid, flags: child_flags(&wait) };
+    // A number the caller's space has not given is no child of its.
+    let pid = if pidfd {
+        wait.pid
+    } else {
+        state::target_number(user, wait.pid).map_err(|_| Error::Errno(ECHILD))?
+    };
+    let args = abi::WaitArgs { pid, flags: child_flags(&wait) };
     let found =
         abi::WaitResults::decode(&results(me, user, SLOT_PROCESS, abi::WAIT, args.encode())?)?;
     if found.pid == 0 && eagain {
@@ -651,7 +722,8 @@ pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
         [0u8; lx::SIGINFO_SIZE]
     } else {
         let (uid, _) = identity(me, user)?;
-        lx::put_child_info(found.pid as u32, uid, found.status, found.user_ns, found.system_ns)
+        let pid = state::own_number(user, found.pid) as u32;
+        lx::put_child_info(pid, uid, found.status, found.user_ns, found.system_ns)
     };
     if a[2] != 0 {
         copy_out(a[2], &info)?;

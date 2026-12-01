@@ -20,6 +20,11 @@
 //! is the person's own, [`TMP`]`/NUMBER`, shared by their sessions and by
 //! no one else's. Root's sessions keep the whole tree, as pam_namespace
 //! leaves root out.
+//!
+//! Each of a person's sessions runs in their resource domain,
+//! `people/NAME`, which authd makes at their first session (ADR 0630),
+//! and a session with a shell holds it in SLOT_DOMAIN with the rights
+//! [`DIVIDE`]: `linux run` and containers make their domains below it.
 
 use std::fs::{self, File};
 use std::io;
@@ -52,6 +57,14 @@ pub const TMP: &str = "/system/live/authd/tmp";
 /// copy and pass on, as `fork` and `exec` need; never the bypass right,
 /// and never control, so nothing is attached to it or mounted in it.
 const GIVEN: Rights = Rights(
+    Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
+);
+
+/// The rights a session holds to its person's domain (ADR 0630): to read
+/// it and to make domains and processes below it, and to copy and pass
+/// it on, as `fork` and `exec` need; never control, which would raise its
+/// limits or stop it.
+pub const DIVIDE: Rights = Rights(
     Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
 );
 
@@ -256,9 +269,10 @@ impl Spares {
 }
 
 /// Starts `user`'s session on `terminal`, acting for them and the
-/// groups `groups`, with the names capability in `names`: a login shell,
-/// or `command` with the shell's `-c` if there is one. Returns the number
-/// of its first process, a child of authd's.
+/// groups `groups`, with the names capability in `names`, in the domain
+/// in slot `domain` if there is one: a login shell, or `command` with the
+/// shell's `-c` if there is one. Returns the number of its first process,
+/// a child of authd's.
 pub fn start(
     names: u32,
     user: &User,
@@ -266,6 +280,7 @@ pub fn start(
     terminal: &OwnedFd,
     term: &str,
     command: Option<&str>,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let tty = terminal.as_fd();
     let mut args: Vec<&[u8]> = vec![b"login", b"--session"];
@@ -282,7 +297,8 @@ pub fn start(
         network: true,
         jit: true,
         shares: None,
-        domain: None,
+        domain,
+        divides: true,
     };
     launch(names, user, groups, &program)
 }
@@ -318,6 +334,7 @@ pub fn start_help(
         jit: true,
         shares: None,
         domain: Some(domain),
+        divides: true,
     };
     launch(names, user, groups, &program)
 }
@@ -383,13 +400,15 @@ pub fn web_terminal_environment(user: &User, term: &str, language: &[String]) ->
 /// an SSH session on a terminal starts: `login --session` on `tty`, which
 /// becomes its controlling terminal, acting for them and the groups
 /// `groups`, with the names capability in `names`, in the environment
-/// `env`. Returns the number of its first process, a child of authd's.
+/// `env`, in the domain in slot `domain` if there is one. Returns the
+/// number of its first process, a child of authd's.
 pub fn start_web_terminal(
     names: u32,
     user: &User,
     groups: &[u32],
     tty: &OwnedFd,
     env: Vec<String>,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let tty = tty.as_fd();
     let program = Program {
@@ -402,7 +421,8 @@ pub fn start_web_terminal(
         network: true,
         jit: true,
         shares: None,
-        domain: None,
+        domain,
+        divides: true,
     };
     launch(names, user, groups, &program)
 }
@@ -410,8 +430,8 @@ pub fn start_web_terminal(
 /// Starts `user`'s session over SSH (ADR 0347), acting for them and the
 /// groups `groups`, with the names capability in `names`: `login
 /// --session`, with `command` if the client asked for one, on `io`, in
-/// the environment `env`. Returns the number of its first process, a
-/// child of authd's.
+/// the environment `env`, in the domain in slot `domain` if there is one.
+/// Returns the number of its first process, a child of authd's.
 pub fn start_ssh(
     names: u32,
     user: &User,
@@ -419,6 +439,7 @@ pub fn start_ssh(
     io: &SshIo,
     env: Vec<String>,
     command: Option<&[u8]>,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let descriptors = match io {
         SshIo::Terminal(tty) => {
@@ -443,7 +464,8 @@ pub fn start_ssh(
         network: true,
         jit: true,
         shares: None,
-        domain: None,
+        domain,
+        divides: true,
     };
     launch(names, user, groups, &program)
 }
@@ -456,14 +478,16 @@ pub const FORWARDER: &str = "/system/commands/sshd";
 /// acting for them and the groups `groups`, with the network a session
 /// gets (ADR 0257) and nothing else of a session's: no shell runs it, as
 /// what a shell's startup writes would break its frames. Its 0, 1 and 2
-/// are `pipes`, and its environment `env`. Returns the number of its
-/// process, a child of authd's.
+/// are `pipes`, and its environment `env`. It runs in the domain in slot
+/// `domain` if there is one. Returns the number of its process, a child
+/// of authd's.
 pub fn start_forwarder(
     names: u32,
     user: &User,
     groups: &[u32],
     [input, output, error]: [&OwnedFd; 3],
     env: Vec<String>,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let program = Program {
         what: "the SSH connection's forwarder",
@@ -475,7 +499,8 @@ pub fn start_forwarder(
         network: true,
         jit: false,
         shares: None,
-        domain: None,
+        domain,
+        divides: false,
     };
     launch(names, user, groups, &program)
 }
@@ -496,14 +521,16 @@ pub struct Job<'a> {
 /// Starts a job of `user`'s (ADR 0478), acting for them and the groups
 /// `groups`: `sh -c` with its command, in its folder, with the null
 /// device as its 0 and its output as its 1 and 2, the environment `env`,
-/// and the network a session gets (ADR 0257). Returns the number of its
-/// process, a child of authd's.
+/// and the network a session gets (ADR 0257), in the domain in slot
+/// `domain` if there is one. Returns the number of its process, a child
+/// of authd's.
 pub fn start_job(
     names: u32,
     user: &User,
     groups: &[u32],
     job: &Job,
     env: Vec<String>,
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let null = File::open("/devices/null")
         .map_err(|err| format!("cannot start the job: /devices/null: {err}"))?;
@@ -518,7 +545,8 @@ pub fn start_job(
         network: true,
         jit: true,
         shares: None,
-        domain: None,
+        domain,
+        divides: true,
     };
     launch(names, user, groups, &program)
 }
@@ -531,15 +559,15 @@ pub const SHARE_PROGRAM: &str = "/system/commands/smbd";
 /// the groups `groups`, with the descriptors smbd sent: `session`, the
 /// pipe it reads the session from, as its 0; `connection`, the PC's, as
 /// its 3; and `log`, smbd's standard error, as its 1 and 2. It gets no
-/// network of its own: only the connection it serves. Returns the number
-/// of its process, a child of authd's.
+/// network of its own: only the connection it serves. It runs in the
+/// domain in slot `domain` if there is one. Returns the number of its
+/// process, a child of authd's.
 pub fn start_share(
     names: u32,
     user: &User,
     groups: &[u32],
-    session: &OwnedFd,
-    connection: &OwnedFd,
-    log: &OwnedFd,
+    [session, connection, log]: [&OwnedFd; 3],
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let home = user.home.trim_end_matches('/');
     let program = Program {
@@ -563,7 +591,8 @@ pub fn start_share(
         network: false,
         jit: false,
         shares: None,
-        domain: None,
+        domain,
+        divides: false,
     };
     launch(names, user, groups, &program)
 }
@@ -578,14 +607,14 @@ pub const CONSOLE_WORKER: &str = "/system/commands/admind";
 /// runs it, as what a shell's startup writes would break its frames. Its
 /// 0 is `calls`, the pipe admind sends the session's requests on, its 3 is
 /// `replies`, the pipe admind reads the answers from, and its 1 and 2 are
-/// `log`. Returns the number of its process, a child of authd's.
+/// `log`. It runs in the domain in slot `domain` if there is one. Returns
+/// the number of its process, a child of authd's.
 pub fn start_console(
     names: u32,
     user: &User,
     groups: &[u32],
-    calls: &OwnedFd,
-    replies: &OwnedFd,
-    log: &OwnedFd,
+    [calls, replies, log]: [&OwnedFd; 3],
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let program = Program {
         what: "the web console's worker",
@@ -602,7 +631,8 @@ pub fn start_console(
         network: true,
         jit: false,
         shares: None,
-        domain: None,
+        domain,
+        divides: false,
     };
     launch(names, user, groups, &program)
 }
@@ -664,6 +694,7 @@ pub fn start_nfs(
         jit: false,
         shares: Some(folders),
         domain: None,
+        divides: false,
     };
     launch(names, user, groups, &program)
 }
@@ -672,8 +703,8 @@ pub fn start_nfs(
 /// first, as `user` for the web console's follow of the log (ADR 0518),
 /// acting for them and the groups `groups`, with the names capability in
 /// `names`: in their own view, with no network, with `null`, `output` and
-/// `errors` as its 0, 1 and 2. Returns the number of its process, a child
-/// of authd's.
+/// `errors` as its 0, 1 and 2, in the domain in slot `domain` if there is
+/// one. Returns the number of its process, a child of authd's.
 pub fn start_console_follow(
     names: u32,
     user: &User,
@@ -681,6 +712,7 @@ pub fn start_console_follow(
     path: &str,
     command: &[Vec<u8>],
     [null, output, errors]: [&OwnedFd; 3],
+    domain: Option<u32>,
 ) -> Result<u64, String> {
     let args: Vec<&[u8]> = command.iter().map(Vec::as_slice).collect();
     let program = Program {
@@ -698,7 +730,8 @@ pub fn start_console_follow(
         network: false,
         jit: false,
         shares: None,
-        domain: None,
+        domain,
+        divides: false,
     };
     launch(names, user, groups, &program)
 }
@@ -727,8 +760,13 @@ struct Program<'a> {
     /// view holds alone.
     shares: Option<&'a [(u64, String)]>,
     /// The resource domain it runs in, a capability in this slot, rather
-    /// than authd's own: a help screen's (ADR 0540).
+    /// than authd's own: the person's (ADR 0630), or a help screen's below
+    /// it (ADR 0540).
     domain: Option<u32>,
+    /// Whether it holds that domain in SLOT_DOMAIN with the rights
+    /// [`DIVIDE`], as a session with a shell does, for `linux run` and
+    /// containers; a worker that serves one thing does not.
+    divides: bool,
 }
 
 /// Starts `program` as `user`, acting for them and the groups `groups`,
@@ -797,6 +835,10 @@ fn launch(names: u32, user: &User, groups: &[u32], program: &Program) -> Result<
     }
     if program.jit {
         give_jit(child).map_err(failed("giving it the jit capability"))?;
+    }
+    if let Some(domain) = program.domain.filter(|_| program.divides) {
+        process::share(&SYS, child, domain, startup::SLOT_DOMAIN, DIVIDE, 0)
+            .map_err(failed("giving it its domain"))?;
     }
     let block = exec_block_in(program.folder, program.path.as_bytes(), program.args, &program.env);
     process::exec(&SYS, child, opened, &block).map_err(failed("starting its program"))?;
@@ -892,6 +934,16 @@ mod tests {
             .next()
             .cloned()
             .unwrap()
+    }
+
+    #[test]
+    fn a_session_divides_its_persons_domain_but_cannot_change_it() {
+        // The kernel lets the write right make domains and processes
+        // below a domain, and keeps its limits and its stop for control.
+        assert!(DIVIDE.contains(Rights::READ) && DIVIDE.contains(Rights::WRITE));
+        assert!(!DIVIDE.contains(Rights::CONTROL));
+        // Kept through fork and exec, as every capability of a session is.
+        assert!(DIVIDE.contains(Rights::COPY) && DIVIDE.contains(Rights::TRANSFER));
     }
 
     #[test]

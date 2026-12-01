@@ -65,7 +65,8 @@ _target/userspace/_).
 	Check every host tool the build needs: rustup, the pinned toolchain
 	with its sources and AArch64 target, QEMU, OVMF, the tools that build
 	GRUB (GCC, flex and gawk), musl's *musl-gcc* (for the Linux programs the
-	*linux-programs* boot test runs), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
+	*linux-programs* boot test runs), Go (which builds runtime-tools' tests
+	for the *containers-validation* boot test), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
@@ -502,6 +503,20 @@ _target/userspace/_).
 	Plain *ob test* leaves it out. LTP is GPL-2.0 and is never put in an
 	image or a bundle.
 
+	The *containers-validation* boot test makes its disk from what *ob*
+	fetches and builds on this machine: runtime-tools at its v0.9.0
+	commit, whose _validation/_ tests and *runtimetest* *go build* makes
+	as static Linux programs (with no cgo, in a build folder of their own
+	in _target/containers-validation_), and busybox's 1.38.0 and
+	alpine's 3.24.4 images, each as an OCI image layout that *ob* writes
+	around the layer it fetches from Docker Hub by its pinned digest and
+	size, as it fetches a port's image (_tools/xtask/src/test/containers-fixtures.toml_).
+	_tools/xtask/src/test/containers-validation.txt_ lists the tests that
+	run, which must pass, and those that wait, each with its reason;
+	*ob* refuses to build the disk when the list leaves out a test of
+	runtime-tools or names one it does not have. The images are test
+	fixtures on that disk only, never in an image or a bundle.
+
 	*lab-writer* checks the lab's net boot of real machines end to end
 	(ADR 0429), in QEMU with OVMF: QEMU's own DHCP and TFTP, on a network
 	laid out as the lab's, serve the network GRUB, which reads a boot
@@ -554,7 +569,8 @@ _target/userspace/_).
 	verifiers (ADR 0536), in _userspace/programs/fuzz_: *release-list*,
 	*tuf-root*, *tuf-targets*, *tuf-snapshot*, *tuf-timestamp*, *rollout*,
 	*advisories*, *canary-report* and *slot-state*, and linuxd's netlink
-	request parser, *linuxd-netlink* (ADR 0621). The TUF targets feed
+	request parser, *linuxd-netlink* (ADR 0621), and Hull's seccomp profile
+	compiler, *seccomp-profile* (ADR 0637). The TUF targets feed
 	mutated metadata through the trusted-metadata update with a fixed root,
 	so that its signature checks run; a target with an encoder checks that
 	what it reads, it writes back and reads again as it was. Each target
@@ -1883,7 +1899,25 @@ _target/userspace/_).
 	operation (switches, timer writes, interrupts sent, halts, polls). It
 	is printed and written to _out/bench/report.md_, and the numbers to
 	_out/bench/results.json_. _docs/design/ipc.md_ says how each is
-	measured. Use KVM: without it QEMU emulates every instruction, the
+	measured.
+
+	The *lx_* rows are one static Linux program, _tools/linux-bench_
+	with *--only linux*, run on both systems: in the Linux virtual
+	machine as the other rows are, and on Dukovo under *linux run*, in a
+	machine of its own that boots like the *linux-view* boot test's:
+	alice installs the Linux base, copies the program to her home and
+	runs it (_tools/xtask/src/test/linux_bench.rs_). A row is held to
+	parity once a run has shown Radix at 1.00 of Linux or better; until
+	then it is reported with its ratio and marked as not gated yet. The
+	*ct_start* and *ct_exec* rows are a container's cost: *hull run* of
+	busybox's *true*, from create to exit, and *hull exec* of *true* in a
+	running container, against *runc*, or *crun* if there is no *runc*, on
+	this machine's Linux with the same bundle (busybox's image, from the
+	pinned layer of _tools/xtask/src/test/containers-fixtures.toml_),
+	which is the report's Linux (host) column: the virtual machine has no
+	container runtime. They are not gated yet; a machine with no runtime,
+	or one that cannot run a container, gives no number for them, and says
+	so. Use KVM: without it QEMU emulates every instruction, the
 	Radix numbers measure the emulator, the Linux virtual machine does not
 	run, and the boot takes minutes. CI runs *ob bench --gate* on every
 	pull request and every merge, and shows the report in the job's

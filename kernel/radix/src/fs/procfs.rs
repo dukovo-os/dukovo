@@ -18,6 +18,8 @@
 //! - `/processes/<number>/files`: a line per capability it holds, of
 //!   `key=value` fields, with a file's or directory's path last: what
 //!   lsof(1) lists;
+//! - `/processes/<number>/hostname`: the name and domain of the host name
+//!   it holds (ADR 0634), nothing for one that holds none;
 //! - `/processes/mounts`: one line per mount, `source /path kind rw|ro`, with
 //!   the filesystem's label if it has one; a space, tab, newline or
 //!   backslash in a field is written as Linux writes it, `\040` and so on;
@@ -101,7 +103,7 @@ pub fn write_escaped_str(out: &mut dyn Write, text: &str, special: &[u8]) -> fmt
 const FILES: [&str; 6] = ["loadavg", "meminfo", "mounts", "stat", "swaps", "uptime"];
 
 /// The files of a process's directory.
-const PROCESS_FILES: [&str; 5] = ["cmdline", "files", "maps", "status", "threads"];
+const PROCESS_FILES: [&str; 6] = ["cmdline", "files", "hostname", "maps", "status", "threads"];
 
 /// Node numbers: fixed ones for the root and its files, and one per
 /// process and per file of its directory above them.
@@ -279,7 +281,8 @@ fn net_dir() -> Result<NodeRef> {
 }
 
 /// A process's directory, which belongs to the user and group it acts
-/// for: its `status` anyone may read, and its other files only they.
+/// for: its `status` and `hostname` anyone may read, and its other files
+/// only they.
 struct ProcessDir {
     number: u64,
     owner: u32,
@@ -303,6 +306,7 @@ impl Listing for ProcessDir {
         let write: fn(&ProcessRef, &mut Text) -> fmt::Result = match name {
             "cmdline" => cmdline,
             "files" => files,
+            "hostname" => hostname,
             "maps" => maps,
             "status" => status,
             _ => threads,
@@ -317,7 +321,7 @@ impl Listing for ProcessDir {
                 None => Ok(()),
             }
         })?;
-        let mode = if name == "status" { 0o444 } else { 0o400 };
+        let mode = if matches!(name, "status" | "hostname") { 0o444 } else { 0o400 };
         let access = Access { owner: self.owner, group: self.group, mode };
         let id = PROCESS_ID_BASE + PER_PROCESS * number + 1 + index as u64;
         Generated::with_access(id, generate, access)
@@ -480,6 +484,18 @@ fn cmdline(process: &ProcessRef, text: &mut Text) -> fmt::Result {
         }
     });
     result
+}
+
+/// `/processes/<number>/hostname`: `name` and `domain` lines, as `uname`
+/// gives them to the process's Linux programs.
+fn hostname(process: &ProcessRef, text: &mut Text) -> fmt::Result {
+    let Some(host) = crate::user::host::held(process) else { return Ok(()) };
+    let names = host.names();
+    text.write_str("name: ")?;
+    write_escaped(text, names.name(), LINE_SPECIAL)?;
+    text.write_str("\ndomain: ")?;
+    write_escaped(text, names.domain(), LINE_SPECIAL)?;
+    text.write_str("\n")
 }
 
 /// `/processes/<number>/threads`.

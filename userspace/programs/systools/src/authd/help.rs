@@ -9,9 +9,9 @@
 //! terminal and sshd's ends of two pipes: one carries the help screen to
 //! the helper, the other the helper's typing back (pipes, as a socket
 //! cannot be sent in a message, ADR 0091). authd makes a resource domain
-//! `help-ID` below its own, which Spark gives it the capability to
-//! (`domain = true`), starts the owner's shell on the terminal in that
-//! domain, and keeps the transcript, `/system/state/help/ID.log`, which
+//! `help-ID` below the owner's own, `people/NAME` (ADR 0630), starts the
+//! owner's shell on the terminal in that domain, and keeps the
+//! transcript, `/system/state/help/ID.log`, which
 //! only root reads. When the helper signs in with the session's code, used
 //! once, or with the key the owner named, authd hands sshd the pipes'
 //! ends, the read end of a pipe of its own whose write end it keeps, and
@@ -450,8 +450,8 @@ impl Authd {
         };
         if capability::info(&SYS, SLOT_DOMAIN).is_err() {
             return refused(
-                "authd holds no capability to its own domain: its service file needs `domain = \
-                 true`",
+                "authd holds no people domain to make the session's domain in: its service file \
+                 needs `people = true`",
             );
         }
         // sshd must take the helper's sign-in.
@@ -522,12 +522,16 @@ impl Authd {
             Some(_) => None,
             None => Some(letters_from(&random(HELP_CODE_LENGTH)?, HELP_CODE_LETTERS)),
         };
+        let person = self
+            .people
+            .of(user)
+            .ok_or_else(|| format!("cannot make {}'s own domain to put it in", user.name))?;
         let slots = signin::Spares::new(2).map_err(|err| format!("no slots: {err}"))?;
         let (domain, processes) = (slots.slot(0), slots.slot(1));
         let name = format!("{DOMAIN_PREFIX}{id}");
         resource_domain::create(
             &SYS,
-            SLOT_DOMAIN,
+            person,
             name.as_bytes(),
             WEIGHT_DEFAULT,
             NO_LIMIT,

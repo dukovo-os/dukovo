@@ -151,7 +151,14 @@ impl Session {
     fn as_user(machine: Fixed, user: u32) -> Session {
         let opened = Opened::default();
         let netlinks = Netlinks::with_machine(Box::new(Files(opened.clone())), Box::new(machine));
-        let who = Who { process: PROCESS, thread: PROCESS, user, group: user };
+        let who = Who {
+            process: PROCESS,
+            thread: PROCESS,
+            local_process: PROCESS,
+            local_thread: PROCESS,
+            user,
+            group: user,
+        };
         let program = Program { memory: Fake::new(who, BASE, MEMORY), opened, full: None };
         Session { netlinks, program }
     }
@@ -685,7 +692,14 @@ fn the_descriptor_is_the_sockets_file_and_the_file_is_the_socket() {
 #[test]
 fn a_socket_whose_file_cannot_be_opened_is_not_made() {
     let netlinks = Netlinks::with_machine(Box::new(super::NoFiles), Box::new(Fixed::qemu()));
-    let who = Who { process: PROCESS, thread: PROCESS, user: USER, group: USER };
+    let who = Who {
+        process: PROCESS,
+        thread: PROCESS,
+        local_process: PROCESS,
+        local_thread: PROCESS,
+        user: USER,
+        group: USER,
+    };
     let mut program =
         Program { memory: Fake::new(who, BASE, MEMORY), opened: Opened::default(), full: None };
     let args = [AF_NETLINK, SOCK_RAW, 0, 0, 0, 0];

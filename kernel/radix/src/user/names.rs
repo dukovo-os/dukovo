@@ -36,6 +36,7 @@ use radix_vfs::mem::{self, KArc};
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
 use super::posix::signal::{self, Sent};
+use super::users::UserMapRef;
 use super::{Result, UserRef, cap_error, error};
 use crate::Arch;
 use crate::fs::FileObject;
@@ -67,6 +68,11 @@ pub struct Identity {
     /// The count of [`MADE`] it was given at, which its copies keep; 0
     /// for root's.
     made: u64,
+    /// The user map a directory capability acting for it shows owners
+    /// through (radix-directory(2)'s `map_owners`, ADR 0632), which what
+    /// is opened through it keeps: its files show their records, and the
+    /// mapped gate checks what they show. A process's own name has none.
+    pub map: Option<UserMapRef>,
 }
 
 #[derive(Debug)]
@@ -78,7 +84,7 @@ struct Groups {
 impl Identity {
     /// Root, user and group 0 with no other groups: what the kernel starts
     /// Spark with, and its own calls act for.
-    pub const ROOT: Identity = Identity { user: 0, group: 0, others: None, made: 0 };
+    pub const ROOT: Identity = Identity { user: 0, group: 0, others: None, made: 0, map: None };
 
     /// User `user` in group `group` and in `groups`; `None` if there are
     /// more than GROUPS_MAX of them, or no memory for them.
@@ -93,7 +99,13 @@ impl Identity {
             list[..groups.len()].copy_from_slice(groups);
             Some(mem::arc(Groups { count: groups.len(), list }).ok()?)
         };
-        Some(Identity { user, group, others, made: MADE.fetch_add(1, Ordering::Relaxed) })
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        Some(Identity { user, group, others, made, map: None })
+    }
+
+    /// It, showing owners through `map`.
+    pub fn with_map(self, map: Option<UserMapRef>) -> Identity {
+        Identity { map, ..self }
     }
 
     /// Its other groups.
@@ -104,7 +116,8 @@ impl Identity {
     /// It as the second gate takes it, passing it with `bypass`: whether
     /// the capability it comes through has the bypass right. None if its
     /// user was ended after it was given ([`Identity::is_current`]), which
-    /// the gate turns away.
+    /// the gate turns away. The mapped gate's half is the caller's to add
+    /// (`files::who`).
     pub fn who(&self, bypass: bool) -> Option<Who<'_>> {
         self.is_current().then(|| Who {
             user: self.user,
@@ -113,6 +126,7 @@ impl Identity {
             bypass,
             file_mask: 0,
             absolute_links_leave: false,
+            inside: None,
         })
     }
 
@@ -130,7 +144,14 @@ impl Identity {
 
 impl PartialEq for Identity {
     fn eq(&self, other: &Identity) -> bool {
-        self.user == other.user && self.group == other.group && self.groups() == other.groups()
+        self.user == other.user
+            && self.group == other.group
+            && self.groups() == other.groups()
+            && match (&self.map, &other.map) {
+                (None, None) => true,
+                (Some(one), Some(other)) => KArc::ptr_eq(one, other),
+                _ => false,
+            }
     }
 }
 
@@ -170,7 +191,7 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
                 return Err(error(Kernel::Gone));
             };
             let identity = read(a.user, a.group, a.groups)?;
-            if !process.name_before_start(identity) {
+            if !process.name_before_start(&identity)? {
                 return Err(Kernel::InvalidArgument.status(0));
             }
             answer(label, 0, [0; 8])
@@ -178,7 +199,9 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
         abi::STAMP => {
             let a = StampArgs::decode(args)?;
             let (cap, dir) = objects::directory(user.cspace, a.directory, Rights::NONE)?;
-            let identity = read(a.user, a.group, a.groups)?;
+            // A name given to a mapped capability keeps its map, which
+            // only narrows what it reaches.
+            let identity = read(a.user, a.group, a.groups)?.with_map(dir.name.map.clone());
             let object = FileObject::stamped(&dir, identity).ok_or(error(Kernel::NoMemory))?;
             let to = SlotRef::new(user.cspace, a.to);
             super::files::install_file(

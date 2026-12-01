@@ -159,9 +159,23 @@ fn ending(process: &ProcessObject) -> bool {
 }
 
 /// Whether `signal`, whose action for `process` is `disposition`, passes
-/// it by: Spark takes only the signals it handles.
-fn spared(process: &ProcessObject, disposition: Disposition) -> bool {
-    process.is_vital() && !matches!(disposition, Disposition::Handle(_))
+/// it by: Spark takes only the signals it handles, and so does a number
+/// space's process 1, but for SIGSTOP, which `kill` lets reach it only
+/// from outside its space (ADR 0631).
+fn spared(process: &ProcessObject, disposition: Disposition, signal: u32) -> bool {
+    !matches!(disposition, Disposition::Handle(_))
+        && (process.is_vital() || (process.is_space_first() && signal != SIGSTOP))
+}
+
+/// `info` as `process` is to see it: its sender's number in `process`'s
+/// number space, 0 for one outside it, when `process` is in one (ADR
+/// 0631). The number is translated as the signal is queued, as Linux's
+/// si_pid is.
+fn seen_info(process: &ProcessObject, mut info: Info) -> Info {
+    if process.in_space() {
+        info.pid = crate::user::numbers::seen_by(process, info.pid).unwrap_or(0);
+    }
+    info
 }
 
 /// Ends `process`, killed by `signal`: its threads stop, as for `exit`.
@@ -223,7 +237,7 @@ pub fn send_process(process: &ProcessRef, signal: u32, info: Info) -> Sent {
             timer::discarded(process, &mut posix, on.discard);
         }
         let disposition = posix.actions.disposition(signal);
-        let ignored = posix.actions.ignores(signal) || spared(process, disposition);
+        let ignored = posix.actions.ignores(signal) || spared(process, disposition, signal);
         // The thread to take it: the running one if it is the process's
         // and does not block it, as for a signal a program sends itself,
         // which needs neither the thread list nor a reference; otherwise
@@ -255,7 +269,7 @@ pub fn send_process(process: &ProcessRef, signal: u32, info: Info) -> Sent {
             fatal = true;
             result = Sent::Queued;
         } else {
-            result = sent(signal, posix.pending.add(signal, info));
+            result = sent(signal, posix.pending.add(signal, seen_info(process, info)));
             if result == Sent::Queued
                 && let Some(thread) = target
             {
@@ -350,13 +364,16 @@ pub fn send_thread(thread: &ThreadRef, user: &UserThread, signal: u32, info: Inf
     if on.resume {
         continue_process(process);
     }
+    // Before the locks: the process's number space is kept under its
+    // state's lock, which comes before a thread's signals.
+    let info = seen_info(process, info);
     let result = {
         let mut posix = process.posix.lock();
         let mut signals = user.signals.lock();
         signals.pending.discard(on.discard);
         let blocked = signals.mask & bit(signal) != 0;
         let disposition = posix.actions.disposition(signal);
-        if (posix.actions.ignores(signal) || spared(process, disposition)) && !blocked {
+        if (posix.actions.ignores(signal) || spared(process, disposition, signal)) && !blocked {
             drop(signals);
             timer::discarded(process, &mut posix, on.discard);
             return Sent::Dropped;
@@ -702,8 +719,11 @@ pub fn deliver(me: &ThreadRef, user: &UserRef) -> bool {
                             Disposition::Ignore if process.traced() => Step::Ignored(signal),
                             Disposition::Ignore => Step::Next,
                             // Queued while blocked; Spark takes only what
-                            // it handles.
-                            Disposition::Stop | Disposition::Terminate if process.is_vital() => {
+                            // it handles, and so does a number space's
+                            // process 1, but SIGSTOP from outside.
+                            Disposition::Stop | Disposition::Terminate
+                                if spared(process, Disposition::Terminate, signal) =>
+                            {
                                 Step::Next
                             }
                             Disposition::Stop => Step::Stop(signal),
@@ -1026,7 +1046,10 @@ pub fn method(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
                 }
             });
             let (thread, target) = found.ok_or(error(Kernel::NoSuchProcess))?;
-            if a.signal != 0 {
+            // A number space's process 1 is spared SIGKILL and SIGSTOP
+            // from inside its space, its own threads' too (ADR 0631).
+            let shielded = process.is_space_first() && (a.signal == SIGKILL || a.signal == SIGSTOP);
+            if a.signal != 0 && !shielded {
                 let info =
                     Info { code: rules::SI_TKILL, errno: 0, pid: process.number(), status: 0 };
                 send_thread(&thread, &target, a.signal, info);

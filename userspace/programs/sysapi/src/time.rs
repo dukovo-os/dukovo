@@ -80,6 +80,16 @@ pub fn local(seconds: i64) -> io::Result<Civil> {
     broken_down(seconds, false).map(|tm| Civil::of(&tm))
 }
 
+/// How many seconds east of UTC the system's time zone is at `seconds`
+/// after 1970 UTC, daylight saving time counted: `tm_gmtoff`.
+///
+/// # Errors
+///
+/// EOVERFLOW for a time whose year does not fit.
+pub fn utc_offset(seconds: i64) -> io::Result<i32> {
+    broken_down(seconds, false).map(|tm| i32::try_from(tm.tm_gmtoff).unwrap_or(0))
+}
+
 /// The date and time `seconds` after 1970 is in UTC.
 ///
 /// # Errors
@@ -178,7 +188,14 @@ pub fn monotonic_ns() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Civil, format, from_local, monotonic_ns, utc};
+    use super::{Civil, format, from_local, monotonic_ns, utc, utc_offset};
+
+    #[test]
+    fn the_zone_is_a_whole_number_of_minutes_east_of_utc_within_a_day() {
+        let offset = utc_offset(1_795_575_600).unwrap();
+        assert_eq!(offset % 60, 0);
+        assert!(offset.abs() <= 14 * 3600);
+    }
 
     #[test]
     fn a_time_is_broken_down_in_utc() {

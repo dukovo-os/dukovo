@@ -77,7 +77,7 @@ fn read_clock(me: &ThreadRef, user: &UserRef, clock: u64) -> Result<u64> {
 
 /// Reads the `struct timespec` at `address`: EFAULT, or EINVAL for one a
 /// wait cannot take.
-fn read_time(address: u64) -> Result<Time> {
+pub(super) fn read_time(address: u64) -> Result<Time> {
     let mut bytes = [0u8; TIMESPEC_SIZE];
     copy_in(address, &mut bytes)?;
     records::timespec(&bytes).map_err(Error::Errno)

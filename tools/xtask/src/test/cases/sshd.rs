@@ -33,7 +33,11 @@
 //! alone, is read on a reload: alice's password signs her in, a wrong
 //! one and bob's are refused, lastb(1) shows the wrong one (ADR 0348),
 //! and *ssh -W* is refused. *service sshd disable* stops sshd and closes
-//! the port.
+//! the port. alice's sessions run in her own resource domain,
+//! *people/alice*: a second session, while a program of the first runs
+//! on, is put in the same one, not a new one; and *sshdtest domain* in a
+//! session finds it holds the domain to make one below it, not to change
+//! its limit (ADR 0630).
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -52,7 +56,7 @@ const NETDEV: &str = "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:out/test/sshd/ke
 
 pub const CASE: Case = Case {
     name: "sshd",
-    about: "sshd and service enable against the host's OpenSSH client through a port QEMU forwards: keys from authorized_keys, one behind an option passed over; the host key made and checked; commands with their output, error and exit status, 4 MiB through cat, a terminal and a shell on it, one for a client with no TERM, sessions one after another over a ControlMaster's connection, LANG passed on; root, another person, an unsafe file and a key not listed refused; the guest's own client signing in; last(1); sftp, scp and scp -O copying files there and back; ssh -W to an address and a name; ssh -R with a MiB each way, on the loopback alone, a low port refused; sshd_config with a mistake refused and kept out of a reload; passwords turned on by a reload, a wrong one and a denied user refused, lastb(1), forwarding cut to one way; service disable closing the port (ADRs 0347 to 0349)",
+    about: "sshd and service enable against the host's OpenSSH client through a port QEMU forwards: keys from authorized_keys, one behind an option passed over; the host key made and checked; commands with their output, error and exit status, 4 MiB through cat, a terminal and a shell on it, one for a client with no TERM, sessions one after another over a ControlMaster's connection, LANG passed on; root, another person, an unsafe file and a key not listed refused; the guest's own client signing in; last(1); sftp, scp and scp -O copying files there and back; ssh -W to an address and a name; ssh -R with a MiB each way, on the loopback alone, a low port refused; sshd_config with a mistake refused and kept out of a reload; passwords turned on by a reload, a wrong one and a denied user refused, lastb(1), forwarding cut to one way; service disable closing the port; alice's sessions in one domain of hers, people/alice, which they divide but cannot change (ADRs 0347 to 0349, 0630)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Every service, as on a machine, netd setting the card up by DHCP.
@@ -306,8 +310,35 @@ fn run(mut command: Command, input: &[u8], what: &str) -> Result<Ran, String> {
     })
 }
 
+/// The kernel's line for each domain authd makes for alice.
+const ALICE_DOMAIN_MADE: &str = "made domain `alice` below `people`";
+
+/// alice's sessions run in her domain, people/alice, which a second
+/// session shares while the first's program runs, and which a session
+/// divides but cannot change (ADR 0630).
+fn domains(client: &Client, vm: &Vm) -> Result<(), String> {
+    let line = "domain: people/alice\n";
+    client.alice("grep '^domain:' /processes/self/status", 0, line)?;
+    // The sleep left behind keeps her domain; the next session is put in
+    // it, so the kernel says it made none.
+    client.alice("sleep 30 > /dev/null 2>&1 &", 0, "")?;
+    let made = vm.log().matches(ALICE_DOMAIN_MADE).count();
+    if made == 0 {
+        return Err("the kernel did not say it made alice's domain".into());
+    }
+    client.alice("grep '^domain:' /processes/self/status", 0, line)?;
+    let again = vm.log().matches(ALICE_DOMAIN_MADE).count();
+    if again != made {
+        return Err(format!(
+            "a second session of alice's made her a domain of its own ({made} made, then {again})"
+        ));
+    }
+    client.alice("/system/tests/posix/sshdtest domain", 0, "sshdtest (domain): every check passed\n")?;
+    Ok(())
+}
+
 /// The host's turn: its client against the guest's sshd.
-fn host(client: &Client) -> Result<(), String> {
+fn host(client: &Client, vm: &Vm) -> Result<(), String> {
     // The guest's address, once netd has it: QEMU forwards to the
     // address its DHCP server gives, from 10.0.2.2.
     let mut tries = 0;
@@ -467,6 +498,7 @@ fn host(client: &Client) -> Result<(), String> {
             ran.err.trim()
         ));
     }
+    domains(client, vm)?;
     // The last: the guest goes on.
     client.alice("echo done > ~/host-done", 0, "")?;
     Ok(())
@@ -631,7 +663,7 @@ fn sshd(vm: &mut Vm, case: &Case) -> Result<(), String> {
     write(&dir.join("known_hosts"), &format!("[127.0.0.1]:{port} {key}\n"), false)?;
     vm.monitor(&format!("hostfwd_add n0 tcp:127.0.0.1:{port}-:22"))?;
     let client = Client { dir: &dir, port };
-    host(&client)?;
+    host(&client, vm)?;
     for part in FORWARDING {
         vm.expect_ahead(&format!("sshdtest: {part}"))?;
     }

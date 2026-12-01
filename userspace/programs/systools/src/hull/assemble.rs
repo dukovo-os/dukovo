@@ -1,0 +1,954 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What `hull create` builds from a [`Plan`] (ADR 0635): the container's
+//! resource domain, number space, user map and host name, linuxd, the
+//! view of its root filesystem, process 1 and the keeper, as kernel calls
+//! in the order [`build`] makes them.
+//!
+//! The calls go through [`System`], so that the host's tests check the
+//! plan-to-calls mapping against a recording fake: which object each
+//! namespace becomes, that process 1 joins them before its filter and
+//! credentials are set, and what each process is given. [`Kernel`] is the
+//! real one, the radix-process(2), radix-directory(2) and
+//! radix-resource-domain(2) calls.
+//!
+//! Process 1 is made, joined and set up by `create` but does not run: the
+//! kernel installs a seccomp filter only at the exec of a Linux program,
+//! and refuses the exec of a Dukovo program while one waits, so nothing
+//! native can wait in it for `start`. The keeper holds it instead, and
+//! its `start` execs the container's program in it (`keeper.rs`). It is
+//! still `create`'s child, so it passes to the nearest subreaper, which
+//! waits for it, as runc's init does.
+//!
+//! The order matters in three places:
+//!
+//! - linuxd is serving before the view is built, as `proc` and `sys` are
+//!   opened from its filesystem.
+//! - process 1 joins the user map, which makes it the map's root with
+//!   every capability, before `set_credentials` narrows it to
+//!   `process.user` and `process.capabilities`.
+//! - the keeper is started last, as it is given process 1 and the view,
+//!   and a process can be given capabilities only before it runs.
+//!
+//! When a container is refused at a step, the message names the step's
+//! kernel call.
+
+mod kernel;
+pub mod layout;
+
+pub use kernel::Kernel;
+
+use radix_abi::capability::Rights;
+use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind};
+use radix_abi::resource_domain::{
+    IO_WEIGHT_DEFAULT, NAME_MAX, NO_LIMIT, NO_THREAD_LIMIT, WEIGHT_DEFAULT,
+};
+use radix_abi::startup;
+
+use self::layout::{Attach, Layout, Source};
+use super::plan::{CAPABILITIES, IdRange, Limits, Namespaces, Network, Plan, ProcessPlan, clean};
+
+/// The flag of `exec_filter` that gives the process `no_new_privs` with
+/// its filter, as `process.noNewPrivileges` asks.
+pub const NO_NEW_PRIVS: ExecFilterFlags = ExecFilterFlags::NO_NEW_PRIVS;
+
+/// CAP_SYS_ADMIN's bit, which a filtered process without `no_new_privs`
+/// must hold in its map at its exec.
+const CAP_SYS_ADMIN: u64 = 1 << 21;
+
+/// To read and change, and to copy and pass on, as `fork` and `exec`
+/// need; never the bypass right, and never control.
+pub const GIVEN: Rights = Rights(
+    Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
+);
+/// To read, and to copy and pass on.
+pub const READ_ONLY: Rights =
+    Rights(Rights::READ.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits());
+/// A program's end of linuxd's endpoint: to send, and to pass the call's
+/// own capability, and to copy and pass on, as `fork` needs; never to
+/// receive.
+const PROGRAM_ENDPOINT: Rights = Rights(
+    Rights::SEND.bits() | Rights::GRANT.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
+);
+
+/// The keeper's slot for linuxd's endpoint, with every right, from which
+/// it gives linuxd the receive end each time it starts it. Free in
+/// radix-startup(2)'s table, after SLOT_HOST.
+pub const KEEPER_ENDPOINT: u32 = startup::SLOT_HOST + 1;
+/// The keeper's slot for process 1, which it starts.
+pub const KEEPER_FIRST: u32 = startup::SLOT_HOST + 2;
+/// The keeper's descriptors: the FUSE connection and its filesystem's
+/// root, which it hands linuxd as linuxd's 3 and 4; the container's view;
+/// linuxd's root; and linuxd's program.
+pub const KEEPER_CONNECTION: u32 = 3;
+pub const KEEPER_FS_ROOT: u32 = 4;
+pub const KEEPER_VIEW: u32 = 5;
+pub const KEEPER_LINUXD_ROOT: u32 = 6;
+pub const KEEPER_LINUXD: u32 = 7;
+
+/// The program the keeper is: systools, by this name.
+pub const HULL: &str = "/system/commands/hull";
+/// linuxd's program.
+pub const LINUXD: &str = "/system/commands/linuxd";
+
+/// The `PATH` runc looks in when the process's environment has none.
+const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Something that failed, in words that name the call.
+pub type Failed = String;
+
+/// The kernel calls `create`, the keeper and `exec` make. Each that makes
+/// an object returns the slot it put it in, which stays the caller's until
+/// [`System::close`].
+pub trait System {
+    /// `resource_domain create` below `parent`, with every right.
+    fn create_domain(
+        &mut self,
+        parent: u32,
+        name: &str,
+        weight: u32,
+        limit_pages: u64,
+    ) -> Result<u32, Failed>;
+    /// `resource_domain set_threads`.
+    fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed>;
+    /// `resource_domain set_io`: the weight, and the rates read and
+    /// written in bytes and in requests.
+    fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed>;
+    /// `resource_domain processes`.
+    fn processes(&mut self, domain: u32) -> Result<u32, Failed>;
+    /// `process make_number_space`.
+    fn make_number_space(&mut self) -> Result<u32, Failed>;
+    /// `process make_user_map` of the triples.
+    fn make_user_map(&mut self, users: &[u8], groups: &[u8]) -> Result<u32, Failed>;
+    /// `process make_host_name`.
+    fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed>;
+    /// `capability derive` of `slot` with `rights`.
+    fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed>;
+    /// `directory map_owners` of `tree` through the user map.
+    fn map_owners(&mut self, tree: u32, map: u32) -> Result<u32, Failed>;
+    /// `directory memory_filesystem`, acting for `of`'s name.
+    fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed>;
+    /// `directory open` of `path` beneath `from`, a folder or a file that
+    /// is no link, with [`GIVEN`] or [`READ_ONLY`].
+    fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed>;
+    /// `directory open` of a program to run, through links: `None` if
+    /// nothing is there, or a folder is.
+    fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed>;
+    /// `process create` of an endpoint.
+    fn make_endpoint(&mut self) -> Result<u32, Failed>;
+    /// `directory serve_fuse` of the connection: the filesystem's root.
+    fn serve_fuse(&mut self, connection: u32) -> Result<u32, Failed>;
+    /// `directory make_view`, acting for `of`'s name.
+    fn make_view(&mut self, of: u32) -> Result<u32, Failed>;
+    /// `directory attach` of `what` at `at`, a path in the view.
+    fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
+    /// `directory attach_link`.
+    fn attach_link(&mut self, view: u32, at: &str, target: &str) -> Result<(), Failed>;
+    /// `directory attach_names` of the folder `what`, with `names` alone.
+    fn attach_names(
+        &mut self,
+        view: u32,
+        at: &str,
+        what: u32,
+        names: &[String],
+    ) -> Result<(), Failed>;
+    /// `process create` of a process of this one's, in its domain.
+    fn create_process(&mut self) -> Result<u32, Failed>;
+    /// `resource_domain create_process`.
+    fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed>;
+    /// `process join`.
+    fn join(&mut self, child: u32, what: u32) -> Result<(), Failed>;
+    /// `process exec_filter`.
+    fn exec_filter(
+        &mut self,
+        child: u32,
+        program: &[u8],
+        flags: ExecFilterFlags,
+    ) -> Result<(), Failed>;
+    /// `process set_credentials`.
+    fn set_credentials(&mut self, child: u32, block: &[u8]) -> Result<(), Failed>;
+    /// `process start_limit`, on the child's own capability.
+    fn start_limit(
+        &mut self,
+        child: u32,
+        kind: LimitKind,
+        soft: u64,
+        hard: u64,
+    ) -> Result<(), Failed>;
+    /// `process share` of `from` into the child's slot `to`.
+    fn share(&mut self, child: u32, from: u32, to: u32, rights: Rights) -> Result<(), Failed>;
+    /// The person's network, as a session gives it (`signin`).
+    fn give_network(&mut self, child: u32) -> Result<(), Failed>;
+    /// memory.jit, when the session holds it.
+    fn give_jit(&mut self, child: u32) -> Result<(), Failed>;
+    /// `process info`'s number: the machine's number of the process.
+    fn number(&mut self, child: u32) -> Result<u64, Failed>;
+    /// `process exec` of the open program in `program`.
+    fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
+    /// `resource_domain stop`: ends what a failed `create` started.
+    fn stop(&mut self, domain: u32);
+    /// Deletes the capability in `slot`.
+    fn close(&mut self, slot: u32);
+}
+
+/// What `create` opened before the assembly, by slot.
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    /// The `/devices/fuse` connection linuxd serves.
+    pub connection: u32,
+    /// systools, open: the keeper's program.
+    pub hull: u32,
+    /// linuxd's program, open.
+    pub linuxd: u32,
+    /// Process 1's descriptors: each slot of this process with the
+    /// descriptor number process 1 has it as (0 to 2, and those of
+    /// `--preserve-fds`).
+    pub descriptors: Vec<(u32, u32)>,
+    /// The keeper's and linuxd's 0, 1 and 2: nothing, and the keeper's
+    /// log twice.
+    pub daemon_stdio: [u32; 3],
+}
+
+/// Everything [`build`] works from.
+#[derive(Debug, Clone)]
+pub struct Input<'a> {
+    pub id: &'a str,
+    pub plan: &'a Plan,
+    pub layout: &'a Layout,
+    /// linuxd's root, as [`layout::linuxd_root`] lays it out.
+    pub linuxd_root: &'a [Attach],
+    /// The root filesystem's absolute path in the person's root.
+    pub rootfs: &'a str,
+    /// The compiled seccomp filter, if the plan has one.
+    pub filter: Option<&'a [u8]>,
+    /// The machine's own host name, which linuxd shows a container with
+    /// no `uts` namespace.
+    pub machine_name: &'a str,
+    /// The containers' folder, `--root`, which the keeper is given.
+    pub root: &'a str,
+    /// The file of the container's mounts, which linuxd reads.
+    pub mounts_file: &'a str,
+    pub held: &'a Held,
+}
+
+/// What [`build`] made, for `state.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Built {
+    /// Process 1's machine number.
+    pub pid: u64,
+    /// The keeper's machine number.
+    pub keeper: u64,
+    /// linuxd's machine number.
+    pub linuxd: u64,
+}
+
+/// Refuses what Hull cannot leave out: a container without a `pid`
+/// namespace, which `--pid=host` asks for, would number its processes as
+/// the person's are, and one without a `mount` namespace would have no
+/// view.
+///
+/// # Errors
+///
+/// The namespace that is missing, named as `config.json` names it.
+pub fn check_namespaces(namespaces: Namespaces) -> Result<(), String> {
+    let missing = [
+        (
+            namespaces.pid,
+            "pid",
+            "a container's processes are numbered in a number space of its own",
+        ),
+        (namespaces.mount, "mount", "a container's files are a view of its own"),
+    ];
+    for (present, name, why) in missing {
+        if !present {
+            return Err(format!(
+                "config.json: 'linux.namespaces' has no {name} namespace, and Hull cannot run a \
+                 container without one: {why}."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The domain's name: the ID, cut to the most a domain's name holds.
+/// An ID is ASCII (`state::check_id`), so any cut is whole characters.
+#[must_use]
+pub fn domain_name(id: &str) -> &str {
+    &id[..id.len().min(NAME_MAX as usize)]
+}
+
+/// The domain's thread limit and I/O settings as the kernel takes them:
+/// `None` where the plan leaves the default.
+#[must_use]
+pub fn domain_settings(limits: &Limits) -> (Option<u32>, Option<(u32, [u64; 4])>) {
+    let threads = limits
+        .threads
+        .map(|threads| u32::try_from(threads).unwrap_or(u32::MAX).min(NO_THREAD_LIMIT - 1));
+    let io = &limits.io;
+    let rates = [io.read_bytes, io.write_bytes, io.read_ios, io.write_ios];
+    let any = io.weight.is_some() || rates.iter().any(Option::is_some);
+    // A rate of 0 is none, as runc reads it; the kernel refuses 0.
+    let rates = rates.map(|rate| rate.filter(|&rate| rate > 0).unwrap_or(NO_LIMIT));
+    (threads, any.then(|| (io.weight.unwrap_or(IO_WEIGHT_DEFAULT), rates)))
+}
+
+/// A user or group map as `make_user_map` takes it: little-endian
+/// triples of inside, outside and count.
+#[must_use]
+pub fn triples(ranges: &[IdRange]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(ranges.len() * 12);
+    for range in ranges {
+        for word in [range.inside, range.outside, range.size] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// The kernel's kind of a `process.rlimits` type.
+#[must_use]
+pub fn limit_kind(name: &str) -> Option<LimitKind> {
+    Some(match name {
+        "RLIMIT_CPU" => LimitKind::Cpu,
+        "RLIMIT_FSIZE" => LimitKind::FileSize,
+        "RLIMIT_DATA" => LimitKind::Data,
+        "RLIMIT_STACK" => LimitKind::Stack,
+        "RLIMIT_CORE" => LimitKind::Core,
+        "RLIMIT_RSS" => LimitKind::Resident,
+        "RLIMIT_NPROC" => LimitKind::Processes,
+        "RLIMIT_NOFILE" => LimitKind::Files,
+        "RLIMIT_MEMLOCK" => LimitKind::LockedMemory,
+        "RLIMIT_AS" => LimitKind::AddressSpace,
+        "RLIMIT_LOCKS" => LimitKind::Locks,
+        "RLIMIT_SIGPENDING" => LimitKind::PendingSignals,
+        "RLIMIT_MSGQUEUE" => LimitKind::MessageQueues,
+        "RLIMIT_NICE" => LimitKind::Nice,
+        "RLIMIT_RTPRIO" => LimitKind::RealtimePriority,
+        "RLIMIT_RTTIME" => LimitKind::RealtimeTime,
+        _ => return None,
+    })
+}
+
+/// The bits of a capability set, Linux's numbering.
+fn capability_bits(field: &str, names: &[String]) -> Result<u64, String> {
+    names.iter().try_fold(0u64, |bits, name| {
+        let number = CAPABILITIES.iter().position(|known| known == name).ok_or_else(|| {
+            format!("config.json: 'process.capabilities.{field}' has {name}, which Linux has not")
+        })?;
+        Ok(bits | 1 << number)
+    })
+}
+
+/// Every capability Linux has: what the user map's root holds.
+const ALL_CAPABILITIES: u64 = (1 << CAPABILITIES.len()) - 1;
+
+/// A process's capability sets: bounding, permitted, effective,
+/// inheritable and ambient.
+struct Sets {
+    bounding: u64,
+    permitted: u64,
+    effective: u64,
+    inheritable: u64,
+    ambient: u64,
+}
+
+fn sets(process: &ProcessPlan) -> Result<Sets, String> {
+    Ok(match &process.capabilities {
+        Some(caps) => Sets {
+            bounding: capability_bits("bounding", &caps.bounding)?,
+            permitted: capability_bits("permitted", &caps.permitted)?,
+            effective: capability_bits("effective", &caps.effective)?,
+            inheritable: capability_bits("inheritable", &caps.inheritable)?,
+            ambient: capability_bits("ambient", &caps.ambient)?,
+        },
+        // What Linux leaves the root of a user namespace, as runc leaves
+        // it; another user keeps none, as Linux drops them when root's
+        // ids change.
+        None => {
+            let held = if process.user.uid == 0 { ALL_CAPABILITIES } else { 0 };
+            Sets {
+                bounding: ALL_CAPABILITIES,
+                permitted: held,
+                effective: held,
+                inheritable: 0,
+                ambient: 0,
+            }
+        }
+    })
+}
+
+/// The Credentials record `set_credentials` takes for `process`: its
+/// user, group and other groups for every id, and its capability sets.
+///
+/// # Errors
+///
+/// More other groups than the record holds, a capability Linux has not,
+/// or sets the kernel would refuse, named as `config.json` names them.
+pub fn credentials(process: &ProcessPlan) -> Result<Vec<u8>, String> {
+    let user = &process.user;
+    let groups = &user.additional_gids;
+    let most = 32;
+    if groups.len() > most {
+        return Err(format!(
+            "config.json: 'process.user.additionalGids' has {} groups, and a process has at most \
+             {most}",
+            groups.len()
+        ));
+    }
+    let sets = sets(process)?;
+    if sets.effective & !sets.permitted != 0 {
+        return Err("config.json: 'process.capabilities.effective' has capabilities that \
+                    'permitted' has not"
+            .into());
+    }
+    if sets.ambient & !(sets.permitted & sets.inheritable) != 0 {
+        return Err("config.json: 'process.capabilities.ambient' has capabilities that \
+                    'permitted' and 'inheritable' have not both"
+            .into());
+    }
+    let mut block = vec![0u8; Credentials::SIZE];
+    let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
+    for at in [
+        Credentials::OFFSET_USER,
+        Credentials::OFFSET_EFFECTIVE_USER,
+        Credentials::OFFSET_SAVED_USER,
+        Credentials::OFFSET_FS_USER,
+    ] {
+        put(at, &user.uid.to_le_bytes());
+    }
+    for at in [
+        Credentials::OFFSET_GROUP,
+        Credentials::OFFSET_EFFECTIVE_GROUP,
+        Credentials::OFFSET_SAVED_GROUP,
+        Credentials::OFFSET_FS_GROUP,
+    ] {
+        put(at, &user.gid.to_le_bytes());
+    }
+    let count = u32::try_from(groups.len()).unwrap_or(u32::MAX);
+    put(Credentials::OFFSET_GROUP_COUNT, &count.to_le_bytes());
+    put(Credentials::OFFSET_PERMITTED, &sets.permitted.to_le_bytes());
+    put(Credentials::OFFSET_EFFECTIVE, &sets.effective.to_le_bytes());
+    put(Credentials::OFFSET_INHERITABLE, &sets.inheritable.to_le_bytes());
+    put(Credentials::OFFSET_BOUNDING, &sets.bounding.to_le_bytes());
+    put(Credentials::OFFSET_AMBIENT, &sets.ambient.to_le_bytes());
+    for (index, group) in groups.iter().enumerate() {
+        put(Credentials::OFFSET_GROUPS + 4 * index, &group.to_le_bytes());
+    }
+    Ok(block)
+}
+
+/// The flags of a process's `exec_filter`: `no_new_privs` as
+/// `process.noNewPrivileges` asks, and also for a process that would hold
+/// no CAP_SYS_ADMIN at its exec, which the kernel refuses a filter to
+/// otherwise (Podman's default: a profile, no `noNewPrivileges` and no
+/// CAP_SYS_ADMIN). The second is said in the log ([`filter_note`]).
+#[must_use]
+pub fn filter_flags(process: &ProcessPlan) -> ExecFilterFlags {
+    if process.no_new_privileges || !holds_sys_admin(process) {
+        NO_NEW_PRIVS
+    } else {
+        ExecFilterFlags::NONE
+    }
+}
+
+/// What the log says when a filtered process takes `no_new_privs` that
+/// `config.json` did not ask for.
+#[must_use]
+pub fn filter_note(process: &ProcessPlan) -> Option<&'static str> {
+    (!process.no_new_privileges && !holds_sys_admin(process)).then_some(
+        "process.noNewPrivileges is false, but a seccomp filter needs no_new_privs or \
+         CAP_SYS_ADMIN, and the process has no CAP_SYS_ADMIN: it is given no_new_privs",
+    )
+}
+
+/// Whether the process holds CAP_SYS_ADMIN, effective, once its
+/// credentials are set.
+fn holds_sys_admin(process: &ProcessPlan) -> bool {
+    sets(process).is_ok_and(|sets| sets.effective & CAP_SYS_ADMIN != 0)
+}
+
+/// Sets up a process that has joined a container's spaces and has not
+/// run: its filter, its credentials and its limits. Shared by `create`'s
+/// process 1 and `exec`'s.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn prepare(
+    sys: &mut dyn System,
+    child: u32,
+    process: &ProcessPlan,
+    filter: Option<&[u8]>,
+) -> Result<(), String> {
+    if let Some(program) = filter {
+        sys.exec_filter(child, program, filter_flags(process))?;
+    }
+    sys.set_credentials(child, &credentials(process)?)?;
+    for limit in &process.rlimits {
+        let kind = limit_kind(&limit.kind).ok_or_else(|| {
+            format!("config.json: 'process.rlimits' has {}, which Linux has not", limit.kind)
+        })?;
+        sys.start_limit(child, kind, limit.soft, limit.hard)?;
+    }
+    Ok(())
+}
+
+/// Builds the container: everything `create` makes, in order. On a
+/// failure the domain is stopped, which ends linuxd and process 1.
+///
+/// # Errors
+///
+/// The step that failed, with the kernel's reason.
+pub fn build(sys: &mut dyn System, input: &Input<'_>) -> Result<Built, String> {
+    let plan = input.plan;
+    check_namespaces(plan.namespaces)?;
+    let weight = plan.limits.cpu_weight.unwrap_or(WEIGHT_DEFAULT);
+    let pages = plan.limits.memory_pages.unwrap_or(NO_LIMIT);
+    let domain = sys.create_domain(startup::SLOT_DOMAIN, domain_name(input.id), weight, pages)?;
+    let built = assemble(sys, input, domain);
+    if built.is_err() {
+        sys.stop(domain);
+    }
+    built
+}
+
+/// What linuxd is started with, by `create` and by the keeper again.
+#[derive(Debug, Clone)]
+pub struct Daemon {
+    pub domain: u32,
+    pub numbers: u32,
+    pub users: u32,
+    pub host: u32,
+    pub endpoint: u32,
+    pub connection: u32,
+    pub fs_root: u32,
+    /// Its root, [`layout::linuxd_root`]'s view.
+    pub root: u32,
+    /// Its program, open.
+    pub program: u32,
+    /// Its 0, 1 and 2.
+    pub stdio: [u32; 3],
+    /// The file of the container's mounts.
+    pub mounts_file: String,
+}
+
+/// Starts linuxd for a container (`linuxd serve --container`, linuxd(8)),
+/// in its domain, with the objects in the slots it looks in: its machine
+/// number.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn start_linuxd(sys: &mut dyn System, daemon: &Daemon, again: bool) -> Result<u64, String> {
+    let child = sys.create_process_in(daemon.domain)?;
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    let mut shares = vec![
+        (daemon.root, startup::SLOT_ROOT, Rights::ALL),
+        (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
+        (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
+        (daemon.connection, fd(3), Rights::ALL),
+        (daemon.fs_root, fd(4), Rights::ALL),
+        (daemon.endpoint, startup::SLOT_LINUX, Rights::RECEIVE),
+        (daemon.numbers, startup::SLOT_NUMBERS, Rights::READ),
+        (daemon.users, startup::SLOT_USERS, Rights::READ),
+        (daemon.host, startup::SLOT_HOST, Rights::READ),
+        (daemon.domain, startup::SLOT_DOMAIN, Rights::READ),
+    ];
+    for (n, &slot) in (0..).zip(&daemon.stdio) {
+        shares.push((slot, fd(n), Rights::ALL));
+    }
+    for (from, to, rights) in shares {
+        sys.share(child, from, to, rights)?;
+    }
+    let mut args: Vec<&[u8]> = vec![b"linuxd", b"serve", b"--container"];
+    if again {
+        args.push(b"--again");
+    }
+    let env = [format!("LINUXD_MOUNTS={}", daemon.mounts_file), "PATH=/system/commands".into()];
+    let block = crate::signin::exec_block_in(b"/", LINUXD.as_bytes(), &args, &env);
+    sys.exec(child, daemon.program, &block)?;
+    let number = sys.number(child)?;
+    sys.close(child);
+    Ok(number)
+}
+
+/// The objects the container's processes are given.
+struct Objects {
+    domain: u32,
+    numbers: u32,
+    users: u32,
+    /// The container's host name, or the machine's for linuxd alone.
+    host: u32,
+    base: u32,
+    mapped: u32,
+    ipc: u32,
+    endpoint: u32,
+    fs_root: u32,
+}
+
+fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Built, String> {
+    let plan = input.plan;
+    let held = input.held;
+    let (threads, io) = domain_settings(&plan.limits);
+    if let Some(limit) = threads {
+        sys.set_threads(domain, limit)?;
+    }
+    if let Some((weight, rates)) = io {
+        sys.set_io(domain, weight, rates)?;
+    }
+    let numbers = sys.make_number_space()?;
+    let users = sys.make_user_map(&triples(&plan.id_maps.users), &triples(&plan.id_maps.groups))?;
+    let host = if plan.namespaces.uts {
+        sys.make_host_name(
+            plan.hostname.as_deref().unwrap_or_default(),
+            plan.domainname.as_deref().unwrap_or_default(),
+        )?
+    } else {
+        sys.make_host_name(input.machine_name, "")?
+    };
+    // Without the bypass right or control: the views act for the person.
+    let base = sys.narrow(startup::SLOT_ROOT, GIVEN)?;
+    // The container's files of the person's are opened through the map,
+    // so that owners show as the container's ids (ADR 0632).
+    let mapped = sys.map_owners(base, users)?;
+    let ipc = if plan.namespaces.ipc {
+        sys.memory_filesystem(base)?
+    } else {
+        sys.open(mapped, "/devices/shm", true, true)?
+    };
+    let endpoint = sys.make_endpoint()?;
+    let fs_root = sys.serve_fuse(held.connection)?;
+    let o = Objects { domain, numbers, users, host, base, mapped, ipc, endpoint, fs_root };
+    let processes = sys.processes(domain)?;
+    let daemon_root = sys.make_view(base)?;
+    let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
+    attach_all(sys, daemon_root, input.linuxd_root, &sources)?;
+    let daemon_root_given = sys.narrow(daemon_root, GIVEN)?;
+    let daemon = Daemon {
+        domain,
+        numbers,
+        users,
+        host,
+        endpoint,
+        connection: held.connection,
+        fs_root,
+        root: daemon_root_given,
+        program: held.linuxd,
+        stdio: held.daemon_stdio,
+        mounts_file: input.mounts_file.into(),
+    };
+    let linuxd = start_linuxd(sys, &daemon, false)?;
+    let view = build_view(sys, input, &o, processes)?;
+    let (first, pid) = make_first(sys, input, &o, view)?;
+    let keeper = start_keeper(sys, input, &o, &daemon, view, first, linuxd)?;
+    Ok(Built { pid, keeper, linuxd })
+}
+
+/// Where each kind of [`Source`] is opened from.
+struct Sources {
+    /// The container's root filesystem, open.
+    rootfs: Option<u32>,
+    /// The person's root, mapped for the container's view.
+    person: u32,
+    fs_root: u32,
+    /// What memory filesystems act for.
+    memory: u32,
+    ipc: u32,
+    processes: u32,
+}
+
+/// Attaches each of `attaches` to `view`.
+fn attach_all(
+    sys: &mut dyn System,
+    view: u32,
+    attaches: &[Attach],
+    from: &Sources,
+) -> Result<(), String> {
+    for attach in attaches {
+        let at = attach.at.trim_start_matches('/');
+        let rights = if attach.write { GIVEN } else { READ_ONLY };
+        let opened = match &attach.source {
+            Source::Link(target) => {
+                sys.attach_link(view, at, target)?;
+                continue;
+            }
+            Source::Rootfs(path) => {
+                let rootfs = from.rootfs.ok_or("the root filesystem is not open")?;
+                sys.open(rootfs, path, attach.folder, attach.write)?
+            }
+            Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
+            Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
+            Source::Memory if attach.write => sys.memory_filesystem(from.memory)?,
+            Source::Memory => {
+                let memory = sys.memory_filesystem(from.memory)?;
+                let narrowed = sys.narrow(memory, READ_ONLY);
+                sys.close(memory);
+                narrowed?
+            }
+            Source::Ipc => sys.narrow(from.ipc, rights)?,
+            Source::Processes => sys.narrow(from.processes, READ_ONLY)?,
+            Source::Names { folder, names } => {
+                let opened = sys.open(from.person, folder, true, attach.write)?;
+                let attached = sys.attach_names(view, at, opened, names);
+                sys.close(opened);
+                attached?;
+                continue;
+            }
+        };
+        let attached = sys.attach(view, at, opened);
+        sys.close(opened);
+        attached?;
+    }
+    Ok(())
+}
+
+/// Makes the container's view and attaches each place of the layout: the
+/// view without control.
+fn build_view(
+    sys: &mut dyn System,
+    input: &Input<'_>,
+    o: &Objects,
+    processes: u32,
+) -> Result<u32, String> {
+    let view = sys.make_view(o.base)?;
+    let rootfs = sys.open(o.mapped, input.rootfs, true, !input.plan.root_read_only)?;
+    let sources = Sources {
+        rootfs: Some(rootfs),
+        person: o.mapped,
+        fs_root: o.fs_root,
+        memory: o.base,
+        ipc: o.ipc,
+        processes,
+    };
+    let attached = attach_all(sys, view, &input.layout.attaches, &sources);
+    sys.close(rootfs);
+    attached?;
+    // Without control: nothing more is attached to it.
+    let given = sys.narrow(view, GIVEN)?;
+    sys.close(view);
+    Ok(given)
+}
+
+/// Makes process 1 in the domain, joins it to the container's spaces and
+/// sets it up, without running it: its slot and machine number.
+fn make_first(
+    sys: &mut dyn System,
+    input: &Input<'_>,
+    o: &Objects,
+    view: u32,
+) -> Result<(u32, u64), String> {
+    let plan = input.plan;
+    let child = sys.create_process_in(o.domain)?;
+    sys.join(child, o.numbers)?;
+    sys.join(child, o.users)?;
+    if plan.namespaces.uts {
+        sys.join(child, o.host)?;
+    }
+    prepare(sys, child, &plan.process, input.filter)?;
+    let mut shares = vec![
+        (view, startup::SLOT_ROOT, Rights::ALL),
+        (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
+        (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
+        (o.endpoint, startup::SLOT_LINUX, PROGRAM_ENDPOINT),
+    ];
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    shares.extend(input.held.descriptors.iter().map(|&(from, n)| (from, fd(n), Rights::ALL)));
+    for (from, to, rights) in shares {
+        sys.share(child, from, to, rights)?;
+    }
+    if plan.network == Network::Host {
+        sys.give_network(child)?;
+    }
+    sys.give_jit(child)?;
+    let number = sys.number(child)?;
+    Ok((child, number))
+}
+
+/// Starts the keeper, a process of this one's in the person's domain,
+/// with every object the container needs for its life: it starts process
+/// 1 for `start`, starts linuxd again if it ends, and stops the domain
+/// once process 1 has ended. Its machine number.
+fn start_keeper(
+    sys: &mut dyn System,
+    input: &Input<'_>,
+    o: &Objects,
+    daemon: &Daemon,
+    view: u32,
+    first: u32,
+    linuxd: u64,
+) -> Result<u64, String> {
+    let child = sys.create_process()?;
+    let held = input.held;
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    let mut shares = vec![
+        (o.base, startup::SLOT_ROOT, Rights::ALL),
+        (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
+        (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
+        (o.domain, startup::SLOT_DOMAIN, Rights::ALL),
+        (o.numbers, startup::SLOT_NUMBERS, Rights::ALL),
+        (o.users, startup::SLOT_USERS, Rights::ALL),
+        (o.host, startup::SLOT_HOST, Rights::ALL),
+        (o.endpoint, KEEPER_ENDPOINT, Rights::ALL),
+        (first, KEEPER_FIRST, Rights::ALL),
+        (held.connection, fd(KEEPER_CONNECTION), Rights::ALL),
+        (o.fs_root, fd(KEEPER_FS_ROOT), Rights::ALL),
+        (view, fd(KEEPER_VIEW), Rights::ALL),
+        (daemon.root, fd(KEEPER_LINUXD_ROOT), Rights::ALL),
+        (held.linuxd, fd(KEEPER_LINUXD), Rights::ALL),
+    ];
+    for (n, &slot) in (0..).zip(&held.daemon_stdio) {
+        shares.push((slot, fd(n), Rights::ALL));
+    }
+    for (from, to, rights) in shares {
+        sys.share(child, from, to, rights)?;
+    }
+    let args = keeper_args(input.root, input.id, linuxd, &daemon.mounts_file);
+    let args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
+    let env = ["PATH=/system/commands".to_string()];
+    let block = crate::signin::exec_block_in(b"/", HULL.as_bytes(), &args, &env);
+    sys.exec(child, held.hull, &block)?;
+    let number = sys.number(child)?;
+    sys.close(child);
+    Ok(number)
+}
+
+/// The keeper's command line: `hull --root ROOT keeper --linuxd N
+/// --mounts FILE ID`.
+#[must_use]
+pub fn keeper_args(root: &str, id: &str, linuxd: u64, mounts: &str) -> Vec<String> {
+    ["hull", "--root", root, "keeper", "--linuxd", &linuxd.to_string(), "--mounts", mounts, id]
+        .map(String::from)
+        .to_vec()
+}
+
+/// The paths a program named `program` is looked for at, in order, as
+/// Go's `exec.LookPath` looks for it in `env`'s `PATH`, runc's default
+/// without one: a name with a slash is its own path, against `cwd`.
+#[must_use]
+pub fn candidates(program: &str, env: &[String], cwd: &str) -> Vec<String> {
+    let absolute = |path: &str| {
+        if path.starts_with('/') { clean(path) } else { clean(&format!("{cwd}/{path}")) }
+    };
+    if program.contains('/') {
+        return vec![absolute(program)];
+    }
+    let path =
+        env.iter().rev().find_map(|entry| entry.strip_prefix("PATH=")).unwrap_or(DEFAULT_PATH);
+    path.split(':')
+        .map(|dir| if dir.is_empty() { "." } else { dir })
+        .map(|dir| absolute(&format!("{dir}/{program}")))
+        .collect()
+}
+
+/// What `start` and `exec` say when the program is nowhere, as runc says
+/// it, which Podman reads to exit with 127.
+#[must_use]
+pub fn not_found(program: &str) -> String {
+    if program.contains('/') {
+        format!("exec: \"{program}\": stat {program}: no such file or directory")
+    } else {
+        format!("exec: \"{program}\": executable file not found in $PATH")
+    }
+}
+
+/// What a program to start in a container is: its arguments, its
+/// environment and its folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Program {
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub cwd: String,
+}
+
+/// Looks for `program`'s first argument in the view and execs it in
+/// `child`, which has not run, trying each path [`candidates`] gives.
+///
+/// # Errors
+///
+/// [`not_found`]'s words if no path has a file, or the exec's failure.
+pub fn exec_in_view(
+    sys: &mut dyn System,
+    view: u32,
+    child: u32,
+    program: &Program,
+) -> Result<(), String> {
+    let name = program.args.first().ok_or("the process has no program")?;
+    for path in candidates(name, &program.env, &program.cwd) {
+        let Some(file) = sys.open_program(view, &path)? else { continue };
+        let args: Vec<&[u8]> = program.args.iter().map(String::as_bytes).collect();
+        let block = crate::signin::exec_block_in(
+            program.cwd.as_bytes(),
+            path.as_bytes(),
+            &args,
+            &program.env,
+        );
+        let started = sys.exec(child, file, &block);
+        sys.close(file);
+        return started.map_err(|why| format!("exec: \"{name}\": {why}"));
+    }
+    Err(not_found(name))
+}
+
+/// What `exec` joins of a running container: its view, from the keeper,
+/// and its number space, user map and host name, from `namespace_of`
+/// process 1.
+#[derive(Debug, Clone, Copy)]
+pub struct Joined {
+    pub view: u32,
+    pub numbers: u32,
+    pub users: u32,
+    /// The host name, for a container with a `uts` namespace.
+    pub host: Option<u32>,
+}
+
+/// Starts `process` in a running container, as `exec` does: a process of
+/// this one's, joined, set up as process 1 was, with the view as its root
+/// and `descriptors` as its own: its machine number.
+///
+/// A socket carries no domain, endpoint or process, so it runs in the
+/// domain of whoever runs `exec`, and without linuxd: the calls the kernel
+/// forwards there fail with ENOSYS in it.
+///
+/// # Errors
+///
+/// The step that failed; [`not_found`]'s words for a missing program.
+pub fn exec_process(
+    sys: &mut dyn System,
+    joined: &Joined,
+    process: &ProcessPlan,
+    filter: Option<&[u8]>,
+    descriptors: &[(u32, u32)],
+    network: Network,
+) -> Result<u64, String> {
+    let child = sys.create_process()?;
+    sys.join(child, joined.numbers)?;
+    sys.join(child, joined.users)?;
+    if let Some(host) = joined.host {
+        sys.join(child, host)?;
+    }
+    prepare(sys, child, process, filter)?;
+    let mut shares = vec![
+        (joined.view, startup::SLOT_ROOT, Rights::ALL),
+        (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),
+        (startup::SLOT_LOG, startup::SLOT_LOG, Rights::ALL),
+    ];
+    let fd = |n: u32| startup::SLOT_FD_BASE + n;
+    shares.extend(descriptors.iter().map(|&(from, n)| (from, fd(n), Rights::ALL)));
+    for (from, to, rights) in shares {
+        sys.share(child, from, to, rights)?;
+    }
+    if network == Network::Host {
+        sys.give_network(child)?;
+    }
+    sys.give_jit(child)?;
+    let program =
+        Program { args: process.args.clone(), env: process.env.clone(), cwd: process.cwd.clone() };
+    exec_in_view(sys, joined.view, child, &program)?;
+    let number = sys.number(child)?;
+    sys.close(child);
+    Ok(number)
+}
+
+#[cfg(test)]
+mod tests;

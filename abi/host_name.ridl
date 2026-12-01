@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A host name (Phase 18, ADR 0634): the name and the NIS domain a
+//! container's programs see, as Linux's UTS namespaces give them.
+//!
+//! A Linux program that holds one in SLOT_HOST (radix-startup(2)), given
+//! there by its maker or by radix-process(2)'s `join`, has `uname` give
+//! the object's name and domain, and `sethostname` and `setdomainname`
+//! change them for every program that holds it, with CAP_SYS_ADMIN inside
+//! the program's user map and the write right. A program that holds none
+//! has `uname` give the machine's name, from the settings file
+//! `/system/settings/hostname`, and `(none)`, and may change neither
+//! (radix-linux(7)).
+//!
+//! radix-process(2)'s `make_host_name` makes one. `get` needs the read
+//! right, `set` the write right.
+
+module host_name;
+
+/// The longest name, or domain, in bytes: Linux's `__NEW_UTS_LEN`.
+const LENGTH_MAX: u32 = 64;
+
+/// A host name.
+interface host_name = 0x0039 version 1 {
+    kind = host_name;
+    /// Writes the name to `name` and the domain to `domain`, as much of
+    /// each as its buffer holds, and returns their lengths. Needs the read
+    /// right. (Since Phase 18, ADR 0634.)
+    method get = 1 (name: out bytes, domain: out bytes) -> (name_len: u32, domain_len: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Sets the name to `name` and the domain to `domain`, each at most
+    /// LENGTH_MAX bytes (invalid_argument), for every program that holds
+    /// the object. Needs the write right. (Since Phase 18, ADR 0634.)
+    method set = 2 (name: in bytes, domain: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                bad_address];
+}

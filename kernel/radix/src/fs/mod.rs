@@ -53,6 +53,7 @@ pub mod keyboard;
 pub mod kmsg;
 pub mod locks;
 pub mod mouse;
+pub mod namespace_file;
 pub mod notify;
 mod own_file;
 pub mod pipe;
@@ -840,6 +841,9 @@ pub fn init() {
     radix_vfs::set_clock(|| <Arch as Timer>::wall_clock_ns().unwrap_or(0));
     radix_vfs::set_dirtied(disk::account::dirtied);
     radix_vfs::set_random(radix_random::fill);
+    radix_vfs::owners::set_bad_record(|node| {
+        warn!("Files: the owner record of node {node} does not parse; it shows its real owner");
+    });
     fuse::init();
     // The root's own mode is Linux's for its rootfs; Spark makes the
     // directories in it.

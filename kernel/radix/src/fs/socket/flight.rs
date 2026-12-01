@@ -147,3 +147,43 @@ pub(super) fn send_stream(
     let rest = After { data, skip: first };
     Ok(first + end.tx.write_files(&rest, None, non_blocking, false).unwrap_or(0))
 }
+
+/// Sends `data` as one record on `end`'s connection, which keeps records'
+/// bounds (ADR 0633), with `files`, among which a Unix socket rides, as
+/// `End::send` sends: whole, with the files, once the rule lets them in.
+/// The record is copied into the kernel first, as a stream's first bytes
+/// are. Waits for room unless `non_blocking`.
+pub(super) fn send_record(
+    end: &End,
+    data: &dyn In,
+    files: Files,
+    non_blocking: bool,
+) -> Result<usize, Status> {
+    if end.shut_write.load(Ordering::Acquire) {
+        return pipe::broken(0, false);
+    }
+    // A record that can never fit is refused before it is copied.
+    if data.len() > end.tx.size() {
+        return Err(Kernel::MessageTooLong.status(0));
+    }
+    let mut copied = pipe::storage(data.len())?;
+    data.get(0, &mut copied).map_err(crate::fs::status)?;
+    let mut files = Some(files);
+    loop {
+        // Let go once the call returns, after the pipe's lock.
+        let mut held = None;
+        let wrote = end.tx.write_record_admitted(&Slice(&copied), &mut files, &mut |sent| {
+            let sending = hold();
+            check(sent, Queue::pipe(&end.tx))?;
+            held = Some(sending);
+            Ok(())
+        });
+        drop(held);
+        match wrote {
+            Err(err) if err == Kernel::WouldBlock.status(0) && !non_blocking => {
+                end.tx.wait_writable(copied.len())?;
+            }
+            wrote => return wrote,
+        }
+    }
+}

@@ -471,9 +471,17 @@ override:
 	*domain* = *true* | *false*
 		Whether it holds a capability to its own resource domain, with
 		which it makes domains below it and stops them
-		(*radix-resource-domain*(2)); *false* unless set. Only *authd*(8)'s
-		file sets it, to run each help session in a domain of its own and
-		stop it with everything the helper started (ADR 0540).
+		(*radix-resource-domain*(2), ADR 0540); *false* unless set, and
+		not with *people*, which takes the same slot.
+
+	*people* = *true* | *false*
+		Whether it holds the *people* resource domain, below which each
+		person's sessions run, with the read and write rights, in
+		SLOT_DOMAIN; *false* unless set. Only *authd*(8)'s file may set
+		it: Spark and *service check* refuse it in any other, as a
+		service that held it could run programs outside any person's
+		limits. authd makes a domain below it for each person who signs
+		in, and each help session's below that (ADR 0630).
 
 	*admin.network* = *true* | *false*
 		Whether it may set the network interfaces up, their addresses

@@ -222,6 +222,10 @@ struct Row {
     linux: Option<(&'static str, &'static str)>,
     /// Whether the gate holds the row to [`GATE_RATIO`].
     gate: Gate,
+    /// Whether Linux's number is the runner's own, outside the virtual
+    /// machine: for a row that runs a program the virtual machine's
+    /// initramfs does not have, such as a container runtime.
+    host: bool,
 }
 
 /// Whether the gate holds a row to [`GATE_RATIO`].
@@ -251,12 +255,18 @@ const fn row(
     linux: &'static str,
     how: &'static str,
 ) -> Row {
-    Row { radix, what, linux: Some((linux, how)), gate: Gate::Held }
+    Row { radix, what, linux: Some((linux, how)), gate: Gate::Held, host: false }
 }
 
 /// A row of the POSIX benchmarks, which have the same name on both.
 const fn posix(name: &'static str, what: &'static str) -> Row {
-    Row { radix: name, what, linux: Some((name, "the same C program, on glibc")), gate: Gate::Held }
+    Row {
+        radix: name,
+        what,
+        linux: Some((name, "the same C program, on glibc")),
+        gate: Gate::Held,
+        host: false,
+    }
 }
 
 /// A row of the POSIX benchmarks' disk transfers: on Linux, of the same
@@ -267,6 +277,7 @@ const fn disk(name: &'static str, what: &'static str) -> Row {
         what,
         linux: Some((name, "the same C program, on glibc, `O_DIRECT`")),
         gate: Gate::Held,
+        host: false,
     }
 }
 
@@ -278,20 +289,38 @@ const fn btrfs(name: &'static str, what: &'static str) -> Row {
         what,
         linux: Some((name, "the same C program, on glibc, on Linux's Btrfs")),
         gate: Gate::Held,
+        host: false,
     }
 }
 
 /// A row of the static Linux program `linux-bench --only linux`, which is
 /// run unchanged on Linux and, under the Linux personality (ADR 0610), on
-/// Radix: the one program prints both columns' numbers. Reported only until
-/// Radix measures it and reaches parity: a gated row with no Radix number
-/// fails the gate, and Radix has no run of it yet.
+/// Radix, under `linux run` ([`test::linux_bench`]): the one program prints
+/// both columns' numbers. Reported only until Radix reaches parity on the
+/// row, and held from then on: a row is gated when a run has shown it at
+/// 1.00 of Linux or better, and the others say so here.
 const fn linux_program(name: &'static str, what: &'static str) -> Row {
     Row {
         radix: name,
         what,
         linux: Some((name, "the same static program, on Linux")),
         gate: Gate::Yet,
+        host: false,
+    }
+}
+
+/// A row of the container runtime: Hull on Dukovo against runc, or crun, on
+/// the runner's own Linux with the same bundle, which the virtual machine's
+/// initramfs has no runtime for ([`bench_containers`]). Reported only until
+/// Radix measures it, which needs Hull as a command of the system, and
+/// PR 6 gates it.
+const fn container(name: &'static str, what: &'static str) -> Row {
+    Row {
+        radix: name,
+        what,
+        linux: Some((name, "runc or crun on the runner's Linux, the same bundle")),
+        gate: Gate::Yet,
+        host: true,
     }
 }
 
@@ -441,6 +470,7 @@ const ROWS: &[Row] = &[
         // Reported only until Radix reaches parity (ADRs 0353, 0354): each
         // descriptor's slot, record and object are read apart.
         gate: Gate::Yet,
+        host: false,
     },
     posix(
         "posix_futex_same_cpu",
@@ -543,6 +573,7 @@ const ROWS: &[Row] = &[
         linux: Some(("posix_git_status", "the same git release, built static on glibc")),
         // Reported only until Radix reaches parity (ADR 0294).
         gate: Gate::Yet,
+        host: false,
     },
     linux_program("lx_syscall_null", "Linux program: system call, entry and exit only (`getppid`)"),
     linux_program(
@@ -573,6 +604,14 @@ const ROWS: &[Row] = &[
     linux_program(
         "lx_seccomp_filtered",
         "Linux program: a call whose argument Podman's seccomp profile checks (`personality`)",
+    ),
+    container(
+        crate::bench_containers::START_ROW,
+        "Container: `hull run` of busybox `true`, from create to exit",
+    ),
+    container(
+        crate::bench_containers::EXEC_ROW,
+        "Container: `hull exec` of `true` in a running container",
     ),
 ];
 
@@ -715,6 +754,8 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         step(&format!("Booting Radix with the POSIX benchmarks on 2 CPUs{of}"));
         let (posix, posix_counts) = radix_posix_numbers(ctx, &dir, &image, &btrfs, Accel::of(kvm))?;
         keep_best(&mut numbers.radix, posix);
+        step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
+        keep_best(&mut numbers.radix, test::linux_bench::radix_numbers(ctx, profile)?);
         if numbers.counts.is_empty() {
             numbers.counts = counts;
             numbers.counts.extend(posix_counts);
@@ -756,6 +797,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     }
     if let Some(posix) = &posix_linux {
         numbers.linux_host = linux_numbers(ctx, posix, git_linux.as_deref())?;
+        numbers.linux_host.extend(crate::bench_containers::host_numbers(ctx, &dir)?);
     }
 
     let report = report(ctx, &numbers, kvm);
@@ -926,12 +968,12 @@ struct Numbers {
     linux_host: Vec<Measurement>,
 }
 
-/// Radix's time for a row as a share of Linux's in the virtual machine,
-/// once both are measured.
+/// Radix's time for a row as a share of Linux's in the virtual machine, or
+/// on the runner for a row of [`Row::host`], once both are measured.
 fn ratio(numbers: &Numbers, row: &Row) -> Option<f64> {
     let (linux, _) = row.linux?;
     let ours = find(&numbers.radix, row.radix)?.ns;
-    let theirs = find(&numbers.linux_vm, linux)?.ns;
+    let theirs = find(if row.host { &numbers.linux_host } else { &numbers.linux_vm }, linux)?.ns;
     (theirs > 0.0).then(|| ours / theirs)
 }
 
@@ -2303,11 +2345,39 @@ mod tests {
         ];
         // The lx_ rows are measured by linux-bench itself, run on Radix too.
         let linux_bench = [include_str!("../../linux-bench/src/main.rs")];
-        for row in ROWS {
+        for row in ROWS.iter().filter(|row| !row.host) {
             let source: &[&str] =
                 if row.radix.starts_with("lx_") { &linux_bench } else { &programs };
             assert!(prints(source, row.radix), "{}", row.radix);
         }
+    }
+
+    #[test]
+    fn the_container_rows_are_measured_by_ob_against_the_runners_runtime() {
+        let rows: Vec<&Row> = ROWS.iter().filter(|row| row.host).collect();
+        let names: Vec<&str> = rows.iter().map(|row| row.radix).collect();
+        assert_eq!(names, ["ct_start", "ct_exec"]);
+        // Not gated until PR 6, which holds them once Hull measures them.
+        assert!(rows.iter().all(|row| row.gate == Gate::Yet));
+        let source = include_str!("bench_containers.rs");
+        for name in names {
+            assert!(source.contains(&format!("\"{name}\"")), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_container_row_is_held_to_the_runners_runtime_not_the_virtual_machines_linux() {
+        let row = ROWS.iter().find(|row| row.radix == "ct_start").unwrap();
+        let numbers = Numbers {
+            vm_release: None,
+            runs: 1,
+            more: 0,
+            radix: vec![measurement("ct_start", 30e6)],
+            counts: Vec::new(),
+            linux_vm: vec![measurement("ct_start", 1.0)],
+            linux_host: vec![measurement("ct_start", 20e6)],
+        };
+        assert_eq!(ratio(&numbers, row), Some(1.5));
     }
 
     #[test]
@@ -2316,7 +2386,7 @@ mod tests {
             include_str!("../../linux-bench/src/main.rs"),
             include_str!("../../../userspace/posix/bench.c"),
         ];
-        for row in ROWS {
+        for row in ROWS.iter().filter(|row| !row.host) {
             let (name, _) = row.linux.expect("every row has a Linux equivalent");
             assert!(prints(&program, name), "{name}");
         }

@@ -13,7 +13,10 @@
 //! auto-reaping as the root of the tree. So a member that has ended (a
 //! zombie) always has a parent that is alive. A member whose parent ends
 //! goes to the nearest ancestor that adopts orphans (a subreaper, Linux's
-//! PR_SET_CHILD_SUBREAPER), or has none.
+//! PR_SET_CHILD_SUBREAPER), or has none. In a number space (ADR 0631),
+//! the search stays in the space, and an orphan with no subreaper there
+//! goes to the space's process 1, as Linux's PID namespaces give a
+//! namespace's orphans to its init.
 //!
 //! A process group is named by its leader's number and a session by its
 //! leader's; both live as long as any member is in them, the leader or
@@ -81,6 +84,9 @@ pub struct Member<T> {
     /// The signal it gets when its parent ends, 0 for none (Linux's
     /// PR_SET_PDEATHSIG).
     pub parent_death: u32,
+    /// The number of its number space's process 1, itself for that
+    /// process, 0 in the machine's space (ADR 0631).
+    pub space_first: u64,
     /// The caller's handle.
     pub handle: T,
 }
@@ -247,18 +253,20 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
             report: Report::default(),
             subreaper: false,
             parent_death: 0,
+            space_first: 0,
             handle,
         })
     }
 
     /// Adds `pid` as a child of `parent`, in its process group and
-    /// session: a forked process, or one that `exec` started for it.
+    /// session, and in its number space until [`Tree::set_space`] says
+    /// otherwise: a forked process, or one that `exec` started for it.
     pub fn insert_child(&mut self, pid: u64, parent: u64, handle: T) -> Result<(), TreeError> {
         let above = self.get(parent).ok_or(TreeError::NoSuchProcess)?;
         if above.life != Life::Alive && above.life != Life::Stopped {
             return Err(TreeError::NoSuchProcess);
         }
-        let (group, session) = (above.group, above.session);
+        let (group, session, space_first) = (above.group, above.session, above.space_first);
         self.insert(Member {
             pid,
             parent,
@@ -269,8 +277,18 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
             report: Report::default(),
             subreaper: false,
             parent_death: 0,
+            space_first,
             handle,
         })
+    }
+
+    /// Notes that member `pid` is in the number space whose process 1 is
+    /// `first` (itself for that process, 0 for the machine's space): one
+    /// put in a space before it ran, whose parent is outside it.
+    pub fn set_space(&mut self, pid: u64, first: u64) {
+        if let Some(member) = self.get_mut(pid) {
+            member.space_first = first;
+        }
     }
 
     fn insert(&mut self, member: Member<T>) -> Result<(), TreeError> {
@@ -302,10 +320,11 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
     ) -> Exit {
         let Some(index) = self.index(pid) else { return Exit::default() };
         let parent = self.members[index].parent;
+        let space_first = self.members[index].space_first;
         let member = &mut self.members[index];
         member.life = Life::Zombie { ended, times };
         member.report = Report::default();
-        let reaper = self.reaper(parent);
+        let reaper = self.reaper_in(parent, space_first);
         let mut adopted = None;
         let mut i = 0;
         while i < self.members.len() {
@@ -330,21 +349,69 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
         Exit { parent: (parent != 0).then_some(parent), adopted }
     }
 
-    /// The member that adopts the orphans of a child of `from`: `from` if
-    /// it is a subreaper that has not ended, or the nearest such ancestor
-    /// of it; 0 for none.
+    /// The member that adopts the orphans of a child of `from` in
+    /// `from`'s number space: as [`Tree::reaper_in`] finds it.
     pub fn reaper(&self, from: u64) -> u64 {
+        self.reaper_in(from, self.get(from).map_or(0, |member| member.space_first))
+    }
+
+    /// The member that adopts the orphans of member `pid` when it ends, as
+    /// [`Tree::exit`] gives them: as [`Tree::reaper_in`] finds it, from its
+    /// parent, in its own number space.
+    pub fn orphans_go_to(&self, pid: u64) -> u64 {
+        self.get(pid).map_or(0, |member| self.reaper_in(member.parent, member.space_first))
+    }
+
+    /// The member that adopts orphans of the number space whose process 1
+    /// is `space_first` (0 for the machine's), from `from` up: `from` if it
+    /// is a subreaper that has not ended, or the nearest such ancestor of
+    /// it in that space; else the space's process 1 if it has not ended,
+    /// as Linux gives a namespace's orphans to its init; 0 for none.
+    pub fn reaper_in(&self, from: u64, space_first: u64) -> u64 {
+        let alive = |member: &Member<T>| !matches!(member.life, Life::Zombie { .. });
         let mut at = from;
         // Each step goes up, and the tree has no cycles: at most one step
         // for each member.
         for _ in 0..=self.members.len() {
-            let Some(member) = self.get(at) else { return 0 };
-            if member.subreaper && !matches!(member.life, Life::Zombie { .. }) {
+            let Some(member) = self.get(at) else { break };
+            // A subreaper outside the space does not reach into it.
+            if member.space_first != space_first {
+                break;
+            }
+            if member.subreaper && alive(member) {
                 return at;
             }
             at = member.parent;
         }
-        0
+        match self.get(space_first) {
+            Some(first) if space_first != 0 && alive(first) => space_first,
+            _ => 0,
+        }
+    }
+
+    /// The members the end of process 1 of a number space ends, and hands
+    /// to `each`: those of the space whose process 1 is `first`, and those
+    /// `below` says are in a space below it, but `first` and members that
+    /// have ended. Returns how many there were. The caller sends them
+    /// SIGKILL once it has let go of the tree, as sending one may end a
+    /// process.
+    pub fn end_space(
+        &self,
+        first: u64,
+        below: impl Fn(&Member<T>) -> bool,
+        each: &mut dyn FnMut(&Member<T>),
+    ) -> usize {
+        let mut count = 0;
+        for member in &self.members {
+            if member.pid != first
+                && !matches!(member.life, Life::Zombie { .. })
+                && ((first != 0 && member.space_first == first) || below(member))
+            {
+                each(member);
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Takes member `pid` out of the tree whatever it is doing: for a

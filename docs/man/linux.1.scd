@@ -199,6 +199,12 @@ program goes on without it, and what it asks of linuxd fails as an unknown
 call does, with ENOSYS, and the filesystem's files with an I/O error.
 *linux* says so on the standard error each time.
 
+linuxd and the program run in a resource domain of the run's own,
+*linux-*_PID_ below your session's, *people/*_you_ (ADR 0630), so that
+what they use is counted apart from your other programs, and
+*ps -o domain* shows *people/*_you_*/linux-*_PID_. A program a service
+runs, which holds no domain to divide, runs in the service's own.
+
 When the program ends, *linux* ends linuxd with SIGTERM, removes
 _/tmp/.linux-PID_, and exits.
 

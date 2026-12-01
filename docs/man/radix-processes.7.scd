@@ -73,6 +73,31 @@ and give back a page of its domain each time, which every CPU running the
 domain's processes would contend for. A domain's usage is its processes'
 bytes, rounded up to pages, and at most one page more for each process.
 
+Below the root domain are *services*, in which Spark makes a domain for
+each service, and *people*, in which authd makes one for each person who
+signs in, *people/*_name_, and runs all of their sessions (ADR 0630). A
+session holds its person's domain with the read and write rights in
+SLOT_DOMAIN: it makes domains and processes below it, as *linux*(1)'s
+*run* does, but cannot raise its limits, which take control
+(*radix-resource-domain*(2)). A process's *status* in _/processes_ gives
+its domain's path below the root (*radix-proc*(5)).
+
+# NUMBER SPACES
+
+Every process and thread has a machine number, the kernel's, unique since
+boot; *process.info*, the native methods and _/processes_ use it. A process
+a runtime puts in a *number space* before it runs (*process.join*,
+*radix-number-space*(2), ADR 0631) has numbers of its own there, from 1,
+and one in each space above it up to the machine's, as a Linux PID
+namespace gives them. The first process in a space is its process 1: it
+adopts the space's orphans, is spared the signals it has no handler for,
+and when it ends every other process in the space is killed. The native
+methods keep taking and giving machine numbers; the Linux table
+translates (*radix-linux*(7)). A process's spaces are one record that a
+*fork*ed child shares, and a process put in another space before it runs
+gets a new one. The parts of a container, and the order in which a runtime
+puts a process in them, are in *radix-containers*(7).
+
 # LOADING A PROGRAM
 
 Programs are statically linked ELF64 executables. A *position-
@@ -183,4 +208,4 @@ logs.
 
 *radix-process*(2), *radix-startup*(2), *radix-memory*(2),
 *radix-capabilities*(7), *radix-ipc*(7), *radix-scheduling*(7),
-*spark*(8), *dukovo-boot*(7)
+*radix-containers*(7), *spark*(8), *dukovo-boot*(7)

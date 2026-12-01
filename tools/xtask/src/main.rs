@@ -13,6 +13,7 @@ mod account;
 mod ansible;
 mod baseline;
 mod bench;
+mod bench_containers;
 mod btrfs;
 mod bundles;
 mod catalog;

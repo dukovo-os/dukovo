@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The validation tests of runtime-tools v0.9.0, the Open Container
+//! Initiative's own tests of a runtime, run against Hull, Dukovo's
+//! container runtime, under `linux run` (Phase 18, ADR 0635).
+//! Each test is a Linux program that makes a bundle, runs `$RUNTIME` on it
+//! with `create`, `start`, `state`, `kill` and `delete`, and says in TAP
+//! whether the runtime did what the specification asks. Hull is a command
+//! of the system, in `/system/commands`, which the Linux view has (ADR
+//! 0626), so a Linux program can start it; each test runs with the
+//! variable RUNTIME set to `hull`, and runs `runtimetest` inside the
+//! container it makes.
+//!
+//! ob builds the tests on the build machine with Go, as static Linux
+//! programs ([`container_fixtures::build_runtime_tools`]), at runtime-tools'
+//! v0.9.0 commit, and a disk holds them beside `runtimetest`, the tests'
+//! tarball of a root file system, and the container fixtures: busybox and
+//! alpine as OCI image layouts, test fixtures that no image or bundle ever
+//! holds (credits/oci-fixtures.md). alice, the owner, signs in at the
+//! console and runs the tests one at a time, each under a time limit.
+//!
+//! The list in tools/xtask/src/test/containers-validation.txt has the 58
+//! tests: 42 that 5a runs, each of which must pass (a test that skips is
+//! not a pass), and 16 that wait, each with what Hull or Dukovo lacks. The test ends when
+//! every test has run, so that one run shows all that failed, each with the
+//! lines of its TAP output that say why.
+
+use super::super::container_fixtures::{self, Tests};
+use super::super::*;
+
+/// The disk's label, and where Spark mounts it: the first virtio disk, as
+/// nothing else is on one.
+const LABEL: &str = "CONTAINERS";
+const VOLUME: &str = "/volumes/vda";
+
+/// Where runtime-tools' programs are on the disk, and where the images are:
+/// busybox and alpine, each as an OCI image layout.
+const RUNTIME_TOOLS: &str = "runtime-tools";
+const SCRIPT_FILE: &str = "run-validation.sh";
+
+/// How long each test may take, in seconds: a test makes a few containers,
+/// each started, stopped and deleted, and the script ends one that hangs
+/// at this limit so that it is reported by its name.
+const TEST_SECONDS: u64 = 120;
+
+/// How long the run may take together, in seconds: each test at its limit,
+/// and the script's start.
+const RUN_SECONDS: u64 = TEST_SECONDS * 42 + 60;
+
+/// The script that runs the tests, `run-validation.sh`, from the folder of
+/// the script: each test of `@TESTS@` from the folder of runtime-tools,
+/// which the tests read `runtimetest` and the root file system's tarball
+/// from, alone and for at most `@SECONDS@` seconds, with `RUNTIME=hull`.
+/// A test passes when it ends with status 0, says at least one `ok` and no
+/// `not ok`, and skips nothing: a TAP skip is a check the runtime was not
+/// held to. The script says a line for each test that did not pass, with the
+/// first four lines of its output that say why, each cut to fit the screen,
+/// and then either that every test passed or how many did not. Each test's
+/// line is also in /tmp/containers-validation.txt.
+const SCRIPT: &str = r#"#!/bin/sh
+dir=$(cd "$(dirname "$0")" && pwd)/@RUNTIME_TOOLS@
+cd "$dir" || exit 1
+export RUNTIME=hull
+summary=/tmp/containers-validation.txt
+: > "$summary"
+count=0
+failed=0
+for name in @TESTS@; do
+	count=$((count + 1))
+	log=/tmp/containers-$name.log
+	timeout -k 5 @SECONDS@ linux run --allow "$dir" -- "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
+	status=$?
+	if [ "$status" -eq 0 ] && grep -q '^ok' "$log" \
+		&& ! grep -q -i -e '^not ok' -e '# skip' "$log"; then
+		echo "containers-validation: $name ok" >> "$summary"
+	else
+		failed=$((failed + 1))
+		echo "containers-validation: $name FAILED, status $status" | tee -a "$summary"
+		grep -i -e '^not ok' -e '# skip' -e 'error' "$log" | head -n 4 | cut -c 1-78
+	fi
+done
+if [ "$failed" -eq 0 ]; then
+	echo "containers-validation: every test passed"
+else
+	echo "containers-validation: $failed of $count tests FAILED"
+fi
+"#;
+
+/// The script with the tests of `tests` and the limit of each.
+fn script(tests: &Tests) -> String {
+    SCRIPT
+        .replace("@RUNTIME_TOOLS@", RUNTIME_TOOLS)
+        .replace("@TESTS@", &tests.run.join(" "))
+        .replace("@SECONDS@", &TEST_SECONDS.to_string())
+}
+
+/// A disk for the programs and the images, which take about 200 MiB: a
+/// FAT32 with room to spare.
+const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
+
+/// The test.
+pub const CASE: Case = Case {
+    name: "containers-validation",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, under linux run with RUNTIME=hull (ADR 0635): 42 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts, read-only roots and paths, masked paths and devices; map users and install a seccomp filter; limit memory, processes and block I/O, in absolute and relative cgroup paths; run the hooks with the state on their standard input, as runc runs them; and change the configuration without effect; each must pass, and a skip is not a pass; the other 16 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    firmware: Firmware::Uefi,
+    media: Media::Usb,
+    // Not lockdep: each test makes several containers, and the limit of a
+    // test is in seconds.
+    cmdline: "",
+    cpus: 2,
+    memory: "2G",
+    reboot: false,
+    image: TestImage::Plain,
+    cpu_model: None,
+    qemu: &[],
+    script: containers_validation,
+    disks: DISKS,
+    second: None,
+};
+
+/// Makes the disk of fixtures and tests: FAT32 holding runtime-tools'
+/// programs in a folder of their own, busybox's and alpine's layouts, and
+/// the script.
+pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
+    let staged = container_fixtures::staging(ctx).map_err(|err| err.to_string())?;
+    let tests = Tests::listed()?;
+    container_fixtures::build_runtime_tools(ctx, &tests, &staged.join(RUNTIME_TOOLS))
+        .map_err(|err| err.to_string())?;
+    for (name, fixture) in container_fixtures::fixtures()? {
+        container_fixtures::write_layout(ctx, &name, &fixture, &staged.join(&name))
+            .map_err(|err| err.to_string())?;
+    }
+    let script_file = staged.join(SCRIPT_FILE);
+    std::fs::write(&script_file, script(&tests))
+        .map_err(|err| format!("writing {}: {err}", script_file.display()))?;
+
+    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
+    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
+        .arg(path)
+        .arg(disk.kib.to_string());
+    host_tool(&mut mkfs)?;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&staged)
+        .map_err(|err| format!("reading {}: {err}", staged.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+    let mut copy = std::process::Command::new("mcopy");
+    copy.args(["-s", "-i"]).arg(path).args(&entries).arg("::/");
+    host_tool(&mut copy).map(drop)
+}
+
+/// The last lines the screen shows, for a message about what it lacks.
+fn screen_tail(screen: &[String]) -> String {
+    let shown: Vec<&str> =
+        screen.iter().map(String::as_str).filter(|line| !line.is_empty()).collect();
+    shown[shown.len().saturating_sub(24)..].join(" | ")
+}
+
+fn containers_validation(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    owner_signs_in(vm, case)?;
+    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vda at {VOLUME}"))?;
+
+    run_within(vm, &format!("clear; sh {VOLUME}/{SCRIPT_FILE}"), RUN_SECONDS)?;
+    let screen = vm.screen()?;
+    if !screen.iter().any(|line| line.trim() == "containers-validation: every test passed") {
+        let failed: Vec<&str> = screen
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| line.starts_with("containers-validation: "))
+            .collect();
+        return Err(format!(
+            "runtime-tools' tests did not all pass on Hull: {}; the screen shows: {}",
+            failed.join("; "),
+            screen_tail(&screen)
+        ));
+    }
+
+    vm.press_power_button()?;
+    vm.expect("spark: every service has stopped")?;
+    vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_script_runs_each_test_that_5a_runs_and_no_other() {
+        let tests = Tests::listed().unwrap();
+        let script = script(&tests);
+        assert!(!script.contains('@'), "a placeholder is left in the script");
+        let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
+        let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
+        assert_eq!(named.len(), 42);
+        assert!(named.contains(&"hooks_stdin") && named.contains(&"linux_uid_mappings"));
+        for (waiting, _) in &tests.wait {
+            assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
+        }
+        assert!(script.contains("export RUNTIME=hull"));
+    }
+
+    #[test]
+    fn a_skipped_check_is_not_a_pass() {
+        // The script fails a test that skips, so a test that cannot run
+        // without root waits with its reason instead.
+        assert!(SCRIPT.contains("-e '# skip'"));
+        assert!(SCRIPT.contains("! grep -q -i -e '^not ok'"));
+    }
+
+    #[test]
+    fn the_run_may_take_each_test_its_limit() {
+        let tests = Tests::listed().unwrap();
+        assert_eq!(RUN_SECONDS, TEST_SECONDS * tests.run.len() as u64 + 60);
+    }
+
+    #[test]
+    fn the_case_says_how_many_tests_it_runs_and_waits_for() {
+        let tests = Tests::listed().unwrap();
+        let (run, wait) = (tests.run.len(), tests.wait.len());
+        assert!(CASE.about.contains(&format!("{run} of its {} tests", run + wait)));
+        assert!(CASE.about.contains(&format!("the other {wait} wait")));
+    }
+
+    #[test]
+    fn the_disk_is_the_one_the_harness_makes_for_this_test() {
+        assert_eq!(DISKS.len(), 1);
+        assert_eq!(DISKS[0].fat, CONTAINERS_FILES);
+        assert_eq!(CONTAINERS_FILES, 53);
+    }
+}

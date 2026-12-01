@@ -32,9 +32,14 @@
 //!   read from an array of the record's size.
 //! - [`clone`]: the arguments of `clone` and `clone3`, Linux's rules for
 //!   them and Dukovo's, and whether they make a thread or a process.
+//! - [`credentials`]: a process's credentials inside a user map, and
+//!   Linux's rules for the `setuid` family, `setgroups`, `capset`, the
+//!   capability options of `prctl`, and exec (ADR 0632).
 //! - [`descriptors`]: the owner of `F_SETOWN` and `F_SETOWN_EX`, the flags
 //!   of `preadv2` and `pwritev2`, and the record of `FICLONERANGE`.
 //! - [`futex`]: the command and flags in a futex call's `op`.
+//! - [`ipc`]: the commands, flags and records of System V shared memory
+//!   and semaphores.
 //! - [`epoll`]: `struct epoll_event`, and the event queue change each
 //!   `epoll_ctl` makes.
 //! - [`signals`]: Linux's signal flags and `sigprocmask` operations, which
@@ -61,11 +66,13 @@
 #![forbid(unsafe_code)]
 
 pub mod clone;
+pub mod credentials;
 pub mod descriptors;
 pub mod epoll;
 pub mod errno;
 pub mod flags;
 pub mod futex;
+pub mod ipc;
 pub mod kernel_files;
 pub mod magic;
 pub mod memfd;

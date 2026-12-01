@@ -176,4 +176,45 @@ fn main() {
     ]
     .concat();
     put("bpf-filter", "arguments", &bpf_filter(110, [0x1234_0000_0007, 0, 0, 0, 0, 0], &arguments));
+
+    // Profiles as JSON, which a target reads when its input starts with a
+    // brace: the example of the runtime specification, one that tests
+    // arguments at the edges of their halves, and one that Dukovo refuses.
+    let example = json!({
+        "defaultAction": "SCMP_ACT_ALLOW",
+        "architectures": ["SCMP_ARCH_X86", "SCMP_ARCH_X32"],
+        "syscalls": [{ "names": ["getcwd", "chmod"], "action": "SCMP_ACT_ERRNO" }],
+    });
+    put("seccomp-profile", "specification-example", example.to_string().as_bytes());
+    let edges = json!({
+        "defaultAction": "SCMP_ACT_ERRNO",
+        "defaultErrnoRet": 38,
+        "flags": ["SECCOMP_FILTER_FLAG_LOG", "SECCOMP_FILTER_FLAG_TSYNC"],
+        "syscalls": [
+            { "names": ["read", "write", "open"], "action": "SCMP_ACT_ALLOW" },
+            { "names": ["socket"], "action": "SCMP_ACT_ERRNO", "errnoRet": 97, "args": [
+                { "index": 0, "value": 4_294_967_296u64, "op": "SCMP_CMP_GT" },
+                { "index": 2, "value": 4_294_967_295u64, "op": "SCMP_CMP_LE" },
+            ] },
+            { "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [
+                { "index": 0, "value": 0x7e02_0000u64, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ" },
+            ] },
+        ],
+    });
+    put("seccomp-profile", "argument-edges", edges.to_string().as_bytes());
+    let notify = json!({ "defaultAction": "SCMP_ACT_NOTIFY", "listenerPath": "/run/agent.sock" });
+    put("seccomp-profile", "user-notification", notify.to_string().as_bytes());
+
+    // Any other bytes make a profile: its default action, its arches and
+    // its rules, each choosing from a list by a byte.
+    put(
+        "seccomp-profile",
+        "bytes-a-few-rules",
+        &[3, 1, 6, 0, 0, 3, 1, 5, 1, 2, 0, 0, 3, 0, 1, 4, 9],
+    );
+    put(
+        "seccomp-profile",
+        "bytes-wide-rules",
+        &[5, 3, 40, 3, 1, 2, 3, 5, 0, 7, 3, 4, 2, 255, 5, 6, 3],
+    );
 }

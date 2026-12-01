@@ -23,9 +23,11 @@ use radix_cap::ObjectKind;
 use radix_hal::UserMode;
 use radix_linux::errno::{EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENOENT, ENOTDIR, ERANGE};
 use radix_linux::flags;
+use radix_linux::magic::Namespace;
 use radix_linux::records::{self, Stat, Time};
 
 use super::magic::{self, Lead};
+use super::namespaces;
 use super::paths::{self, Place};
 use super::{Error, Result, fail, is, method, results};
 use crate::Arch;
@@ -159,7 +161,7 @@ pub(super) fn status_at_place(
 
 /// Runs `f` on the directory in `user`'s slot `slot`, found as a method
 /// call finds its capability; anything else is not a directory.
-fn on_directory<T>(
+pub(super) fn on_directory<T>(
     user: &UserRef,
     slot: u32,
     f: impl FnOnce(&objects::Found) -> core::result::Result<T, radix_abi::Status>,
@@ -343,6 +345,7 @@ pub fn openat(
         &paths::read(address)?,
         false,
         |fd| open_descriptor(me, user, fd, &open),
+        |namespace| namespaces::open(user, namespace, open.read_only, open.native.close_on_exec),
         |place| into_free(user, 0, |slot| open_into(me, user, place, &open, mode, slot)),
     )
     .map(descriptor)
@@ -350,18 +353,20 @@ pub fn openat(
 
 /// [`at_path`], for a call that follows a last link: a link of the
 /// process's own in /proc that the kernel answers leads where it points
-/// ([`magic::lead`]), and a descriptor's to `to_descriptor`, with the
-/// descriptor.
+/// ([`magic::lead`]), a descriptor's to `to_descriptor`, with the
+/// descriptor, and a namespace's to `to_namespace`.
 pub(super) fn following<T>(
     user: &UserRef,
     dirfd: u64,
     path: &[u8],
     empty: bool,
     to_descriptor: impl FnOnce(u64) -> Result<T>,
+    to_namespace: impl FnOnce(Namespace) -> Result<T>,
     f: impl FnMut(&Place) -> Result<T>,
 ) -> Result<T> {
     match magic::lead(user, path)? {
         Some(Lead::Descriptor(fd)) => to_descriptor(fd),
+        Some(Lead::Namespace(namespace)) => to_namespace(namespace),
         Some(Lead::Path(to)) => at_path(user, dirfd, &to, empty, f),
         None => at_path(user, dirfd, path, empty, f),
     }
@@ -426,6 +431,8 @@ pub fn open_path(
         path,
         false,
         |fd| open_descriptor(me, user, fd, &open),
+        // A namespace's file is no program.
+        |_| fail(EACCES),
         |place| into_free(user, 0, |slot| open_into(me, user, place, &open, 0, slot)),
     )
 }
@@ -764,7 +771,10 @@ fn status_at(
         return at_path(user, dirfd, &path, empty, stat);
     }
     let descriptor = |fd| status_of(me, user, linked_slot(user, fd)?, buffer);
-    following(user, dirfd, &path, empty, descriptor, stat)
+    let namespace = |namespace| {
+        namespaces::with_file(me, user, namespace, |slot| status_of(me, user, slot, buffer))
+    };
+    following(user, dirfd, &path, empty, descriptor, namespace, stat)
 }
 
 /// Reads the FileStatus a method wrote at `buffer` in the program's

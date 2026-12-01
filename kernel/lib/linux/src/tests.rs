@@ -886,7 +886,7 @@ fn uts_field(out: &[u8; UTSNAME_SIZE], index: usize) -> &[u8] {
 #[test]
 fn utsname_has_six_nul_padded_fields() {
     let mut out = [0xaa; UTSNAME_SIZE];
-    utsname(b"dukovo-pc", b"6.1.0-dukovo", b"#1 SMP Dukovo 0.17", &mut out);
+    utsname(b"dukovo-pc", b"6.1.0-dukovo", b"#1 SMP Dukovo 0.17", NO_DOMAIN, &mut out);
     let expected: [&[u8]; 6] =
         [b"Linux", b"dukovo-pc", b"6.1.0-dukovo", b"#1 SMP Dukovo 0.17", b"x86_64", b"(none)"];
     for (index, text) in expected.into_iter().enumerate() {
@@ -900,8 +900,8 @@ fn utsname_has_six_nul_padded_fields() {
 fn utsname_cuts_a_long_name_to_leave_its_nul() {
     let mut out = [0; UTSNAME_SIZE];
     let long = [b'n'; 100];
-    utsname(&long, &long, &long, &mut out);
-    for index in 1..=3 {
+    utsname(&long, &long, &long, &long, &mut out);
+    for index in [1, 2, 3, 5] {
         let field = uts_field(&out, index);
         assert!(field[..64].iter().all(|&byte| byte == b'n'));
         assert_eq!(field[64], 0);
@@ -917,7 +917,7 @@ proptest! {
         c in proptest::collection::vec(any::<u8>(), 0..200),
     ) {
         let mut out = [0; UTSNAME_SIZE];
-        utsname(&a, &b, &c, &mut out);
+        utsname(&a, &b, &c, NO_DOMAIN, &mut out);
         prop_assert_eq!(&uts_field(&out, 0)[..5], b"Linux");
         prop_assert_eq!(&uts_field(&out, 4)[..6], b"x86_64");
         prop_assert_eq!(&uts_field(&out, 5)[..6], b"(none)");
@@ -2011,4 +2011,39 @@ fn a_sock_fprog_reads_as_x86_64_lays_it_out() {
     bytes[..2].copy_from_slice(&27u16.to_le_bytes());
     bytes[8..].copy_from_slice(&0x7fff_1234_5678u64.to_le_bytes());
     assert_eq!(SockFprog::read(&bytes), SockFprog { len: 27, filter: 0x7fff_1234_5678 });
+}
+
+#[test]
+fn exec_filters_wait_one_a_process_and_go_when_taken() {
+    use crate::seccomp::{EXEC_FILTERS_MAX, ExecFilters, WaitingFilter};
+    let waiting = |process, filter| WaitingFilter { process, filter, no_new_privs: false };
+    let mut filters = ExecFilters::new();
+    assert!(filters.is_empty());
+    assert_eq!(filters.set(waiting(7, "first")), Ok(None));
+    // A second filter for the same process takes the first's place.
+    assert_eq!(filters.set(waiting(7, "second")), Ok(Some(waiting(7, "first"))));
+    assert_eq!(filters.len(), 1);
+    assert_eq!(filters.get(7).map(|w| w.filter), Some("second"));
+    // The process's exec, or its end, takes it, and it is gone.
+    assert_eq!(filters.take(7), Some(waiting(7, "second")));
+    assert_eq!(filters.take(7), None);
+    assert_eq!(filters.get(7), None);
+    assert!(filters.is_empty());
+    // No more than EXEC_FILTERS_MAX processes have one at once; a place
+    // taken is free again, and the one turned away is given back.
+    for process in 0..EXEC_FILTERS_MAX as u64 {
+        assert_eq!(filters.set(waiting(process, "full")), Ok(None));
+    }
+    let over = WaitingFilter { process: 1000, filter: "over", no_new_privs: true };
+    assert_eq!(
+        filters.set(over),
+        Err(WaitingFilter { process: 1000, filter: "over", no_new_privs: true })
+    );
+    assert_eq!(filters.len(), EXEC_FILTERS_MAX);
+    assert_eq!(filters.set(waiting(3, "again")), Ok(Some(waiting(3, "full"))));
+    assert!(filters.take(5).is_some());
+    let over = WaitingFilter { process: 1000, filter: "over", no_new_privs: true };
+    assert_eq!(filters.set(over), Ok(None));
+    assert_eq!(filters.get(1000).map(|w| w.no_new_privs), Some(true));
+    assert_eq!(filters.len(), EXEC_FILTERS_MAX);
 }

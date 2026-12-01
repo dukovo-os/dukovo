@@ -301,7 +301,8 @@ impl Authd {
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
         let env = environment(user, asked.environment);
         let job = signin::Job { folder: asked.folder, command: asked.command, output: &output };
-        let process = match signin::start_job(names, user, &groups, &job, env) {
+        let domain = self.people.of(user);
+        let process = match signin::start_job(names, user, &groups, &job, env, domain) {
             Ok(process) => process as i32,
             Err(why) => return Answer::Refused(why),
         };

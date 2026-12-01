@@ -9,7 +9,7 @@ linuxd - answer the calls and files a Linux program asks of what the kernel does
 
 # SYNOPSIS
 
-*linuxd serve* [*--again*]
+*linuxd serve* [*--again*] [*--container*]
 
 # DESCRIPTION
 
@@ -29,18 +29,22 @@ authority the person does not: it reads _/processes_ and _/kernel_ as
 them, and a program sees of another process only what the person's own
 access shows.
 
-linuxd serves two things.
+linuxd serves two things, and in a container (*linuxd serve --container*,
+below) shows them as the container sees them.
 
 *The forwarded calls.* The program's slot 57 (*SLOT_LINUX*) holds the
 send end of an endpoint, and linuxd's holds the receive end. A call the
 kernel's table does not know, a *socket* of a family the kernel does not
 have, and a socket call on a descriptor that is no socket of the
 kernel's, go there as a message with the call's number and six arguments
-(*radix-linux-call*(2)). A few threads of linuxd receive them. Each takes
-a capability to the call, which reaches the program's memory and
+(*radix-linux-call*(2)). A few threads of linuxd receive them. Each
+takes a capability to the call, which reaches the program's memory and
 descriptors for as long as the call lasts, and replies with Linux's
-result. A call that would wait is answered as a non-blocking one is, so
-that no program holds a thread of linuxd. The calls linuxd answers are:
+result. The threads take them in the last six of the 256 slots a
+program starts with, clear of the slots *radix-startup*(2) gives a
+meaning, so linuxd lowers its own descriptor limit to 186. A call that
+would wait is answered as a non-blocking one is, so that no program
+holds a thread of linuxd. The calls linuxd answers are:
 
 - *socket* of *AF_NETLINK*, and the socket calls on the sockets it makes
   (*connect*, *bind*, *getsockname*, *getpeername*, *sendto*, *sendmsg*,
@@ -88,7 +92,100 @@ each processor's folder with its topology and, where known, its frequency),
 _class/net_ (each interface's *address*, *mtu*, *operstate*, *ifindex*,
 *flags*, *type* and *carrier*), _fs/cgroup_, a read-only version 2
 hierarchy of one group whose *cgroup.controllers* name *cpu memory
-pids* and whose limits say *max*, and _kernel/mm/transparent_hugepage/enabled_.
+pids* and whose limits say *max* (a container's is its resource domain,
+below), and _kernel/mm/transparent_hugepage/enabled_.
+
+# IN A CONTAINER
+
+Hull starts *linuxd serve --container* for a container (ADR 0635),
+where *linux run* starts the plain one. It finds five more things:
+
+- in slot 59 (*SLOT_NUMBERS*), the container's number space
+  (*radix-number-space*(2));
+- in slot 60 (*SLOT_USERS*), its user map (*radix-user-map*(2));
+- in slot 61 (*SLOT_HOST*), its host name (*radix-host-name*(2));
+- in slot 56 (*SLOT_DOMAIN*), a capability to its resource domain with
+  the read right, for the cgroup files (*radix-resource-domain*(2));
+- as its _/processes_, the view of the domain's processes
+  (*resource_domain processes*).
+
+It fails with status 2 if one of the four slots is empty. linuxd runs in
+the container's domain, so its memory counts with the container, and in
+the machine's number space, so that it is never among the container's
+processes. Its worker slots are 250 to 255, clear of slots 56 to 61.
+
+*Numbers.* Every process and thread number linuxd shows is the number
+in the container's number space, and every number it is given is taken
+back to the machine's through the same space. _/proc_ lists only the
+container's processes. A process the view lists that has no number in
+the space, which is linuxd itself, is left out, and so is a process
+whose number the reader gives that the space does not hold (ENOENT).
+_/proc/self_ and _/proc/thread-self_ lead to the asker's number in the
+space, and are ENOENT for an asker with none. In *status*, *Tgid*,
+*Pid*, *PPid*, *NStgid*, *NSpid*, *NSpgid*, *NSsid*, and in *stat* and
+_task/_, the numbers are the space's; a parent, process group or
+session outside the space is 0, as *getppid* answers. A call linuxd
+answers (a netlink socket's port) uses the caller's number in the
+space.
+
+*Owners.* A process folder is owned, and *Uid* and *Gid* in *status*
+say, the inside id the container's user map gives the process's real
+user and group: for the user who made the map, the id the map gives
+that user, for any other user 65534, and for a group, the id the map
+gives it or 65534 (*radix-user-map*(2)). The files of the socket folder
+are owned the same way.
+
+_/proc/_*n*_/uid_map_, _gid_map_ and _setgroups_ show the map: each
+range on a line, its inside id, outside id and count each right-aligned
+in 10 columns, as Linux writes them; *setgroups* says *allow* where the
+map has groups and *deny* where it has none. A process outside a container
+has none of the three files.
+
+_/proc/sys/kernel/hostname_ and _domainname_ read the host name object.
+They are read-only: *sethostname* and *setdomainname* are the Linux
+table's (*radix-linux*(7)).
+
+_/sys/fs/cgroup_ is the container's resource domain as a cgroup
+version 2 group, from *resource_domain*'s *info*, *usage* and *io* and
+the processes the view lists:
+
+[[ *File*
+:[ *Contents*
+|  *cgroup.controllers*, *cgroup.subtree_control*
+:  *cpu io memory pids*
+|  *cgroup.procs*, *cgroup.threads*
+:  the container's processes and threads, by their numbers in its space
+|  *cgroup.type*
+:  *domain*
+|  *cgroup.events*
+:  *populated* (1 while the container has a process) and *frozen 0*
+|  *cgroup.stat*
+:  no descendants
+|  *memory.current*, *memory.peak*
+:  the pages charged to the domain, now and at most, in bytes
+|  *memory.max*
+:  the limit in bytes, or *max*
+|  *memory.events*
+:  *max*, the charges the limit refused; *oom* and *oom_kill*, the times the
+   out-of-memory policy stopped the domain
+|  *pids.current*, *pids.max*
+:  the domain's threads, and its thread limit or *max*
+|  *cpu.weight*
+:  the domain's CPU weight
+|  *cpu.stat*
+:  *usage_usec*, *user_usec* and *system_usec* of the processes' threads
+|  *io.weight*
+:  *default* and the disk I/O weight
+|  *io.max*
+:  one line for device *0:0*, which stands for every disk, with the rates
+   the domain keeps to, and nothing while it has none
+|  *io.stat*
+:  one line for *0:0* with the bytes and requests the domain has read and
+   written, and nothing before it has used a disk
+
+Writing any of them is refused (EACCES), even by the container's root:
+limits change from outside, with *hull update*. *cpu.max* and *cpuset.\**
+are absent, as the kernel has no CPU quota and no CPU sets.
 
 # NETLINK
 
@@ -126,8 +223,9 @@ it.
 # EXIT STATUS
 
 0 when the filesystem ended, 1 when it stopped on an error, which it
-writes first, and 2 for a command line that is neither *serve* nor
-*serve --again*.
+writes first, and 2 for a command line that is not *serve* with *--again*
+and *--container* or either, and for *--container* without the slots
+above.
 
 # FILES
 
@@ -140,4 +238,5 @@ _/tmp/.linux-PID/mounts_
 # SEE ALSO
 
 *linux*(1), *radix-linux*(7), *radix-linux-call*(2), *radix-directory*(2),
-*radix-proc*(5), *radix-processes*(7)
+*radix-proc*(5), *radix-processes*(7), *radix-number-space*(2),
+*radix-user-map*(2), *radix-host-name*(2), *radix-resource-domain*(2)

@@ -3595,6 +3595,10 @@ name = "radix-bootfs"
 version = "1.0.0-alpha.1"
 
 [[package]]
+name = "radix-bpf"
+version = "1.0.0-alpha.1"
+
+[[package]]
 name = "radix-btrfs"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -5127,10 +5131,12 @@ dependencies = [
  "qrcodegen",
  "radix-abi",
  "radix-bitlocker",
+ "radix-bpf",
  "radix-btrfs",
  "radix-elf",
  "radix-hw",
  "radix-intel-net",
+ "radix-linux",
  "radix-nic",
  "radix-smbios",
  "radix-spd",

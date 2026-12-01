@@ -1,0 +1,361 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The attach socket and the `ctl` fifo, as files and sockets: what
+//! [`super::attach`] frames, [`AttachServer`] carries.
+//!
+//! Both live in the bundle folder (`attach` and `ctl`), where Podman looks
+//! for them (`oci_conmon_attach_common.go`). The socket is a
+//! `SOCK_SEQPACKET` socket of mode 0700 that any number of clients
+//! connect to; the fifo is opened for reading and, so that it does not
+//! report an end every time Podman closes its side, for writing too, as
+//! conmon does.
+//!
+//! A client that cannot take what the container wrote at once loses that
+//! record and the container goes on: the container must not wait for a
+//! person's terminal. A client whose connection fails is dropped.
+//! `--full-attach`'s socket paths past 108 bytes are bound through the
+//! bundle folder's descriptor in `/proc/self/fd`, which is short.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use socket2::{Domain, SockAddr, Socket, Type};
+use sysapi::process;
+
+use super::Stream;
+use super::args::Options;
+use super::attach::{
+    CLIENT_READ_SIZE, CtlError, CtlMessage, CtlParser, SUN_PATH_MAX, bind_address, record,
+    socket_place,
+};
+
+/// What `ctl` is made with before the umask: Podman opens it for writing as
+/// the user that started the container.
+const CTL_MODE: u32 = 0o666;
+/// How many clients may wait to be accepted.
+const BACKLOG: i32 = 10;
+
+/// What a read from a client gave.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClientRead {
+    /// This many bytes, for the container's input.
+    Bytes(usize),
+    /// The client ended: it closed its end or its connection failed.
+    Gone,
+    /// Nothing is there after all.
+    Nothing,
+}
+
+/// The attach socket, its clients and the `ctl` fifo of one container.
+pub struct AttachServer {
+    listener: Socket,
+    clients: Vec<Socket>,
+    ctl: File,
+    // Held so that the fifo has a writer, which keeps it from reporting
+    // the end of the file when Podman closes its side.
+    _ctl_writer: File,
+    ctl_parser: CtlParser,
+    socket_path: PathBuf,
+    symlink: Option<PathBuf>,
+}
+
+impl AttachServer {
+    /// Makes the socket and the fifo for the container `options` names.
+    /// `None` for a legacy exec session, which has neither.
+    ///
+    /// # Errors
+    ///
+    /// What making the symlink, the socket or the fifo fails with.
+    pub fn create(options: &Options) -> io::Result<Option<Self>> {
+        let Some(place) = socket_place(options) else { return Ok(None) };
+        let mut symlink = None;
+        if let Some((link, target)) = &place.symlink {
+            // A link left by an earlier run that did not end cleanly.
+            let _ = fs::remove_file(link);
+            std::os::unix::fs::symlink(target, link)?;
+            symlink = Some(PathBuf::from(link));
+        }
+        let socket_path = PathBuf::from(&place.path);
+        let listener = bind_listener(&place.folder, &socket_path)?;
+        let ctl_path = Path::new(&options.bundle).join("ctl");
+        let (ctl, ctl_writer) = open_ctl(&ctl_path)?;
+        Ok(Some(AttachServer {
+            listener,
+            clients: Vec::new(),
+            ctl,
+            _ctl_writer: ctl_writer,
+            ctl_parser: CtlParser::new(),
+            socket_path,
+            symlink,
+        }))
+    }
+
+    /// The listening socket, which is readable when a client waits.
+    pub fn listener(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+
+    /// The `ctl` fifo, readable when Podman wrote to it.
+    pub fn ctl(&self) -> BorrowedFd<'_> {
+        self.ctl.as_fd()
+    }
+
+    /// The clients' descriptors, in the order [`AttachServer::read_client`]
+    /// takes their numbers.
+    pub fn clients(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
+        self.clients.iter().map(AsFd::as_fd)
+    }
+
+    /// Takes every client that waits to be accepted.
+    pub fn accept_waiting(&mut self) -> io::Result<()> {
+        loop {
+            match self.listener.accept() {
+                Ok((client, _)) => {
+                    client.set_nonblocking(true)?;
+                    self.clients.push(client);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Reads what client number `index` sent, at most [`CLIENT_READ_SIZE`]
+    /// bytes, into `buffer`. A client that is gone is dropped, and the
+    /// clients after it move up a number.
+    pub fn read_client(&mut self, index: usize, buffer: &mut [u8]) -> ClientRead {
+        let room = buffer.len().min(CLIENT_READ_SIZE);
+        let Some(client) = self.clients.get(index) else { return ClientRead::Nothing };
+        match (&*client).read(&mut buffer[..room]) {
+            Ok(0) => {
+                self.clients.remove(index);
+                ClientRead::Gone
+            }
+            Ok(read) => ClientRead::Bytes(read),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => ClientRead::Nothing,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => ClientRead::Nothing,
+            Err(_) => {
+                self.clients.remove(index);
+                ClientRead::Gone
+            }
+        }
+    }
+
+    /// Sends what the container wrote to `stream` to every client, as one
+    /// record each. `data` is at most one read of the container's output.
+    pub fn broadcast(&mut self, stream: Stream, data: &[u8]) {
+        let Some(record) = record(stream, data) else { return };
+        self.clients.retain(|client| match (&*client).write(&record) {
+            Ok(_) => true,
+            Err(error) => {
+                matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+            }
+        });
+    }
+
+    /// Reads what Podman wrote to the fifo and gives the messages in it.
+    pub fn read_ctl(&mut self) -> Vec<Result<CtlMessage, CtlError>> {
+        let mut buffer = [0u8; super::attach::CTL_BUFFER];
+        let room = self.ctl_parser.room();
+        match (&self.ctl).read(&mut buffer[..room]) {
+            Ok(read) if read > 0 => self.ctl_parser.feed(&buffer[..read]),
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Drop for AttachServer {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.socket_path);
+        if let Some(link) = &self.symlink {
+            let _ = fs::remove_file(link);
+        }
+    }
+}
+
+/// Binds a listening socket of mode 0700 at `path`, in `folder`.
+fn bind_listener(folder: &str, path: &Path) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
+    let _ = fs::remove_file(path);
+    let long = path.as_os_str().len() >= SUN_PATH_MAX;
+    // Held through the bind: the address names the folder by its
+    // descriptor's number.
+    let folder_file;
+    let address = if long {
+        folder_file = File::open(folder)?;
+        let through_proc = bind_address(folder_file.as_raw_fd(), "attach").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the attach socket's path does not fit a socket address",
+            )
+        })?;
+        SockAddr::unix(through_proc)?
+    } else {
+        SockAddr::unix(path)?
+    };
+    // The socket is made with the mode this umask leaves, which is 0700,
+    // so that no one else connects in the moment before a chmod.
+    let before = process::umask(0o077);
+    let bound = socket.bind(&address);
+    let _ = process::umask(before);
+    bound?;
+    socket.listen(BACKLOG)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+/// Makes the fifo at `path` and opens it for reading, without waiting for
+/// a writer, and for writing.
+fn open_ctl(path: &Path) -> io::Result<(File, File)> {
+    match sysapi::fs::make_fifo(path, CTL_MODE) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    let reader = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    let writer = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    Ok((reader, writer))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::super::args::{Invocation, parse};
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("hull-serve-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("the test folder is made");
+        path
+    }
+
+    fn options(bundle: &Path, extra: &[&str]) -> Options {
+        let bundle = bundle.to_string_lossy().into_owned();
+        let mut args = vec!["-c", "ctr1", "-u", "uuid1", "-r", "/r", "-l", "none", "-b", &bundle];
+        args.extend(extra);
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        match parse(&args, "/w") {
+            Ok(Invocation::Run(options)) => *options,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn connect(path: &Path) -> Socket {
+        let client = Socket::new(Domain::UNIX, Type::SEQPACKET, None).expect("a socket");
+        client.connect(&SockAddr::unix(path).expect("an address")).expect("the connection");
+        client
+    }
+
+    fn read_record(client: &Socket) -> Vec<u8> {
+        sysapi::poll::wait_readable(client, Duration::from_secs(5)).expect("a wait");
+        let mut buffer = [0u8; 9000];
+        let read = (&*client).read(&mut buffer).expect("a record");
+        buffer[..read].to_vec()
+    }
+
+    #[test]
+    fn a_client_gets_each_write_of_the_container_as_one_record() {
+        let bundle = folder("records");
+        let mut server =
+            AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        let client = connect(&bundle.join("attach"));
+        sysapi::poll::wait_readable(server.listener(), Duration::from_secs(5)).unwrap();
+        server.accept_waiting().unwrap();
+        server.broadcast(Stream::Stdout, b"one");
+        server.broadcast(Stream::Stderr, b"two");
+        assert_eq!(read_record(&client), b"\x02one");
+        assert_eq!(read_record(&client), b"\x03two");
+        fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn what_a_client_sends_is_read_raw_and_its_end_drops_it() {
+        let bundle = folder("input");
+        let mut server =
+            AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        let client = connect(&bundle.join("attach"));
+        sysapi::poll::wait_readable(server.listener(), Duration::from_secs(5)).unwrap();
+        server.accept_waiting().unwrap();
+        (&client).write_all(b"hello\n").unwrap();
+        sysapi::poll::wait_readable(server.clients().next().unwrap(), Duration::from_secs(5))
+            .unwrap();
+        let mut buffer = [0u8; 100];
+        assert_eq!(server.read_client(0, &mut buffer), ClientRead::Bytes(6));
+        assert_eq!(&buffer[..6], b"hello\n");
+        assert_eq!(server.read_client(0, &mut buffer), ClientRead::Nothing);
+        drop(client);
+        assert_eq!(server.read_client(0, &mut buffer), ClientRead::Gone);
+        assert_eq!(server.clients().count(), 0);
+        fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn the_socket_is_private_and_goes_with_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let bundle = folder("mode");
+        let server = AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        let mode = fs::metadata(bundle.join("attach")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        drop(server);
+        assert!(!bundle.join("attach").exists());
+        fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn the_ctl_fifo_carries_a_resize_and_a_reopen() {
+        let bundle = folder("ctl");
+        let mut server =
+            AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        let mut fifo = OpenOptions::new().write(true).open(bundle.join("ctl")).unwrap();
+        fifo.write_all(b"1 24 80\n2 0 0\n").unwrap();
+        assert_eq!(
+            server.read_ctl(),
+            vec![Ok(CtlMessage::Resize { height: 24, width: 80 }), Ok(CtlMessage::ReopenLogs)]
+        );
+        // With the writer gone the fifo still has the monitor's own, so
+        // there is nothing to read and no end of file.
+        drop(fifo);
+        assert!(server.read_ctl().is_empty());
+        fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn without_full_attach_the_socket_is_behind_a_link_in_the_socket_folder() {
+        let bundle = folder("link-bundle");
+        let sockets = folder("link-sockets");
+        let socket_dir = sockets.to_string_lossy().into_owned();
+        let server = AttachServer::create(&options(&bundle, &["--socket-dir-path", &socket_dir]))
+            .unwrap()
+            .unwrap();
+        let link = sockets.join("uuid1");
+        assert_eq!(fs::read_link(&link).unwrap(), bundle);
+        let client = connect(&link.join("attach"));
+        drop(client);
+        drop(server);
+        assert!(!link.exists());
+        fs::remove_dir_all(bundle).unwrap();
+        fs::remove_dir_all(sockets).unwrap();
+    }
+
+    #[test]
+    fn a_full_attach_path_past_the_address_is_bound_through_proc() {
+        let mut bundle = folder("long");
+        for part in ["a".repeat(40), "b".repeat(40), "c".repeat(40)] {
+            bundle.push(part);
+        }
+        fs::create_dir_all(&bundle).unwrap();
+        let server = AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        assert!(bundle.join("attach").as_os_str().len() >= SUN_PATH_MAX);
+        assert!(fs::symlink_metadata(bundle.join("attach")).is_ok());
+        drop(server);
+        assert!(fs::symlink_metadata(bundle.join("attach")).is_err());
+        let top = bundle.ancestors().nth(3).unwrap().to_owned();
+        fs::remove_dir_all(top).unwrap();
+    }
+}

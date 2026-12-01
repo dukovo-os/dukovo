@@ -764,6 +764,9 @@ fn new_pipe(me: &ThreadRef, user: &UserRef, pipe_flags: process::PipeFlags) -> R
 pub fn ioctl(me: &ThreadRef, user: &UserRef, fd: u64, request: u64, argument: u64) -> Result<u64> {
     let slot = paths::slot_of(fd)?;
     let request = request as u32;
+    if super::namespaces::is_request(request) {
+        return super::namespaces::ioctl(user, fd, request, argument);
+    }
     match request {
         flags::FIONBIO => non_blocking(me, user, slot, argument),
         flags::FIOCLEX | flags::FIONCLEX => {

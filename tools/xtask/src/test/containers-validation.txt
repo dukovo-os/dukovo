@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The validation tests of runtime-tools v0.9.0 (opencontainers/runtime-tools,
+# its validation/ folder, 58 tests) that the containers-validation boot test
+# runs with RUNTIME=hull under `linux run`, and those that wait. A line is
+# `run NAME`, a test that must pass, or `wait NAME REASON`, a test that is
+# not run and the reason, which says what Hull or Dukovo lacks. A test on
+# the run list that fails fails the case, and so does one that is skipped:
+# a test that a rootless runtime cannot pass goes on the waiting list with
+# its reason, never a quiet pass. The test names are the folders of
+# validation/: building the disk fails when the list leaves one out or names
+# one that is not there.
+#
+# 5a runs 42 of the 58 and 16 wait. linux_sysctl waits for the network
+# spaces of 5b, as the test sets network sysctls; 5b moves it and the four
+# linux_ns tests to the run list.
+
+run create
+run delete
+run delete_only_create_resources
+run delete_resources
+run default
+run kill
+run kill_no_effect
+run killsig
+run start
+run state
+run pidfile
+run misc_props
+run process
+run process_user
+run process_capabilities
+run process_capabilities_fail
+run process_rlimits
+run process_rlimits_fail
+run process_oom_score_adj
+run hostname
+run mounts
+run root_readonly_true
+run linux_masked_paths
+run linux_readonly_paths
+run linux_devices
+run linux_uid_mappings
+run linux_seccomp
+run linux_cgroups_memory
+run linux_cgroups_pids
+run linux_cgroups_blkio
+run linux_cgroups_relative_memory
+run linux_cgroups_relative_pids
+run linux_cgroups_relative_blkio
+run hooks
+run hooks_stdin
+run prestart
+run prestart_fail
+run poststart
+run poststart_fail
+run poststop
+run poststop_fail
+run config_updates_without_affect
+
+wait linux_cgroups_cpus needs CPU quota or CPU sets, which Hull cannot give a container yet
+wait linux_cgroups_relative_cpus needs CPU quota or CPU sets, which Hull cannot give a container yet
+wait linux_cgroups_hugetlb needs huge pages, which a container's limits do not cover yet
+wait linux_cgroups_relative_hugetlb needs huge pages, which a container's limits do not cover yet
+wait linux_cgroups_devices device rules are the view's, not a control group's
+wait linux_cgroups_relative_devices device rules are the view's, not a control group's
+wait linux_cgroups_network needs net_cls, which Dukovo has no counterpart of
+wait linux_cgroups_relative_network needs net_cls, which Dukovo has no counterpart of
+wait linux_ns_path joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_path_type joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_itype joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_nopath joining a namespace by its path comes with 5b's network and other spaces
+wait linux_process_apparmor_profile AppArmor profiles are labels Dukovo has no counterpart of
+wait linux_mount_label SELinux mount labels are labels Dukovo has no counterpart of
+wait linux_rootfs_propagation Hull takes the propagation and ignores it, which the test sees as wrong
+wait linux_sysctl the sysctls the test sets include the network's, which come with the network spaces of 5b

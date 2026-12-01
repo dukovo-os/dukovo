@@ -87,6 +87,12 @@ Spark gets what every program gets (see *radix-startup*(2)) and more:
 - the jit capability in slot 18, which lets a program map memory that is
   writable and executable (*radix-jit*(2), ADR 0624), and which Spark
   gives to the services whose file asks for it (below);
+- the *people* resource domain in slot 19, below the root domain, in the
+  app class, which Spark gives with the read and write rights to the one
+  service whose file asks for *people*, authd, in its SLOT_DOMAIN: authd
+  makes a domain below it for each person who signs in and runs their
+  sessions there (ADR 0630). Spark refuses the permission in any other
+  service's file;
 - an image placed at a random address, as every position-independent
   program is (see *radix-processes*(7)).
 

@@ -99,7 +99,7 @@ pub(super) fn call(
     let node = process.node_of(int(args[0]))?;
     let id = id_of(node).filter(|&id| netlinks.exists(id)).ok_or(libc::ENOTSOCK)?;
     let who = process.who();
-    let caller = Caller { process: who.process, root: who.user == 0 };
+    let caller = Caller { process: who.local_process, root: who.user == 0 };
     match number {
         nr::BIND => bind(netlinks, process, id, &caller, args),
         nr::CONNECT => connect(netlinks, process, id, &caller, args),

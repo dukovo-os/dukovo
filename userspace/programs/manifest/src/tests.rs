@@ -257,15 +257,35 @@ fn only_authd_holds_the_names_capability() {
 }
 
 #[test]
-fn only_authd_holds_its_own_domain() {
-    // authd runs each help session in a domain below its own (ADR 0540).
+fn no_shipped_service_holds_its_own_domain() {
+    // authd made help sessions' domains below its own until it held the
+    // people domain (ADR 0630); a service file may still ask for its own.
     for (name, text) in SHIPPED {
         let service = service::from_toml(text).unwrap();
-        assert_eq!(service.permissions.domain, *name == "authd", "{name}");
+        assert!(!service.permissions.domain, "{name}");
     }
     assert!(!service::from_toml(&file("")).unwrap().permissions.domain);
     let asked = service::from_toml(&file("[permissions]\ndomain = true\n")).unwrap();
     assert!(asked.permissions.domain);
+}
+
+#[test]
+fn only_authd_holds_the_people_domain() {
+    // authd makes each person's domain in it and runs their sessions
+    // there (ADR 0630); Spark refuses the permission to any other service.
+    for (name, text) in SHIPPED {
+        let service = service::from_toml(text).unwrap();
+        assert_eq!(service.permissions.people, *name == "authd", "{name}");
+        assert!(service.check_people(name).is_ok(), "{name}");
+    }
+    assert!(!service::from_toml(&file("")).unwrap().permissions.people);
+    let asked = service::from_toml(&file("[permissions]\npeople = true\n")).unwrap();
+    assert!(asked.permissions.people);
+    assert!(asked.check_people("authd").is_ok());
+    let refused = asked.check_people("web").unwrap_err();
+    assert!(refused.contains("only authd"), "{refused}");
+    let both = error(&file("[permissions]\npeople = true\ndomain = true\n"));
+    assert!(both.contains("SLOT_DOMAIN"), "{both}");
 }
 
 #[test]

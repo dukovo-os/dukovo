@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-monitor boot test's steps on the machine's real disk
+# (ADRs 0635 and 0636): hull-monitor, started with the arguments Podman
+# gives conmon, runs hull create and writes the pid file; hull start sends
+# the program's line to the k8s-file log; an exec session runs hull exec
+# with a process file; hull kill ends the container, and hull-monitor
+# writes the exit file and runs the exit command before hull delete. The
+# lab PC copies the image and the script as for containers/run.
+about = "hull-monitor watches a container Hull runs, as conmon does for Podman: the pid file, the k8s-file log, an exec session, the exit file and the exit command (ADRs 0635 and 0636)"
+time = "5m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+host = "sh {here}/copy-images.sh {machine} {machine-port:22}"
+expect = "copied: images"
+[[step]]
+run = "hull-monitor --version"
+expect = "conmon version"
+[[step]]
+run = "sh /users/lab/containers-disk/run-monitor.sh"
+expect = "containers-monitor: every step passed"
+expect_not = ["FAILED"]

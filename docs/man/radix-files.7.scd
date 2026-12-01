@@ -85,6 +85,49 @@ cut, and works again once the last program that maps it has unmapped it
 or ended. A file a handle may write is mapped as a copy for each
 program instead.
 
+# OWNER RECORDS
+
+The parts of a container and how they fit are in *radix-containers*(7).
+
+A directory capability given a user map (*radix-user-map*(2)) by
+*map_owners* (*radix-directory*(2)) shows a container's owners and modes
+from the records its files keep, while every file stays the user's who
+made the map (ADR 0632). Through it, and through what is opened or made
+through it:
+
+- A file shows the owner, group, mode and kind its record keeps: the
+  attribute _user.containers.override_stat_, in containers/storage's
+  form _uid:gid:mode:type_, a mode in octal with the set-ID and sticky
+  bits, and a type of _file_, _dir_, _symlink_, _pipe_, _socket_,
+  _block-MAJ-MIN_ or _char-MAJ-MIN_, which may be left out. A file with
+  none shows its real owner and group as the map shows them (the map's
+  maker as the inside id the map gives it, anyone else as 65534) and its
+  real mode; so does one whose record does not parse, which the kernel
+  logs once.
+- Each call is checked twice: as through the capability without the map,
+  for the user who made it, and then against what the file shows, as
+  Linux checks a process in a user namespace, with the caller's
+  credentials inside the map. A process in no map acts as the inside ids
+  the map gives its real user and group, as Linux has a caller outside a
+  user namespace use an idmapped mount: the maker's own, or none for
+  anyone else, with no capabilities inside. An id the map gives none,
+  which shows as 65534, matches no owner and no group, as Linux's
+  unmapped ids match nothing; an inside id of 65534 that the map gives is
+  a real owner and group. The capability never has *bypass*.
+- *chown* and *chmod* write the record and never the real owner, and
+  only of the maker's own files; a new mode sets the real one to 0700
+  for a directory and to 0600 for a file, or 0700 if any execute bit is
+  asked for, so that the maker can always read and write what a
+  container makes. A file, directory, link or node made through it gets
+  a record of the caller's inside ids and the mode it asked for, less
+  its *umask*, and the forced mode.
+- The record's name is hidden: *list_attributes* leaves it out,
+  *get_attribute* and *remove_attribute* of it fail with *no_attribute*
+  (ENODATA), and *set_attribute* with *not_permitted* (EPERM).
+- A file whose record shows a block or character device does not open
+  (*denied*, EACCES), as on a _nodev_ mount: a container gets its devices
+  bound in from outside. *stat* shows its kind and numbers.
+
 # TIMES
 
 A file keeps when it was made, when its contents last changed and when
@@ -487,6 +530,13 @@ Files: mounted fat from vda on /volumes/vda, labelled RADIX16
 An NVMe controller behind a VMD is logged at its place in the VMD's
 segment, as _1000:e1:00.0 behind the VMD at 0000:00:0e.0_, and *polled*.
 
+*Files: the owner record of node* _n_ *does not parse; it shows its real owner*
+	A file reached through a capability with a user map has a record
+	(see *OWNER RECORDS*) that is not in containers/storage's form, and
+	shows its real owner, group and mode instead. It is logged once
+	each time the file's record is read from its disk. To see the
+	record, read the attribute through a capability without the map.
+
 *Disk:* _name_*: a read of* _n_ *sectors from sector* _s_ *failed after* _t_ *tries:* _why_
 	A request failed for good, and the program that made it got *io*
 	(EIO). It names the request (*a read*, *a write*, *a discard* or
@@ -573,5 +623,5 @@ segment, as _1000:e1:00.0 behind the VMD at 0000:00:0e.0_, and *polled*.
 
 *radix-directory*(2), *radix-file*(2), *radix-block*(2), *radix-ring*(2),
 *radix-errors*(2),
-*radix-proc*(5), *radix-sysfs*(5), *radix-capabilities*(7),
-*radix-processes*(7), *scrub*(8), *spark*(8), *subvolume*(8)
+*radix-user-map*(2), *radix-proc*(5), *radix-sysfs*(5), *radix-capabilities*(7),
+*radix-processes*(7), *radix-containers*(7), *scrub*(8), *spark*(8), *subvolume*(8)

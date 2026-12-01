@@ -48,6 +48,7 @@ pub mod cache;
 pub mod locks;
 pub mod mount;
 pub mod named;
+pub mod owners;
 pub mod path;
 pub mod raw;
 pub mod synthetic;
@@ -337,7 +338,9 @@ pub mod want {
 /// of the capability it comes through (a user, its group and the other
 /// groups it is in) and whether that capability has the bypass right
 /// (the security design's override), which passes the gate; and for a
-/// call that makes a node, the caller's file mode mask.
+/// call that makes a node, the caller's file mode mask. A capability
+/// given a user map adds who the caller is inside it, which the mapped
+/// gate checks after the real one ([`owners`], ADR 0632).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Who<'a> {
     /// The user's number.
@@ -357,6 +360,11 @@ pub struct Who<'a> {
     /// fails with [`Error::Outside`] rather than going on from where the
     /// walk started as if that were the root (ADR 0498).
     pub absolute_links_leave: bool,
+    /// Who the call acts for inside the user map of the capability it
+    /// comes through, if it has one: what the files show it is checked
+    /// against too, and what it makes or changes gets a record
+    /// ([`owners`]). Such a capability never has the bypass right.
+    pub inside: Option<owners::InsideWho<'a>>,
 }
 
 impl Who<'_> {
@@ -369,6 +377,7 @@ impl Who<'_> {
         bypass: true,
         file_mask: 0,
         absolute_links_leave: false,
+        inside: None,
     };
 
     /// Whether it is in `group`.
@@ -403,7 +412,18 @@ impl Who<'_> {
     /// for a name that does not own the node, when the mode's group bits,
     /// the list's mask, are not all clear ([`acl::Acl::permits`]). With
     /// the bypass it does not read the node's access unless it must.
+    /// Through a mapped capability the mapped gate checks it then against
+    /// what the node shows ([`owners::InsideWho::check`]).
     pub fn check(&self, node: &dyn Node, want: u16) -> Result<()> {
+        self.check_real(node, want)?;
+        match &self.inside {
+            Some(inside) => inside.check(node, want),
+            None => Ok(()),
+        }
+    }
+
+    /// The real half of [`Who::check`]: the name's.
+    fn check_real(&self, node: &dyn Node, want: u16) -> Result<()> {
         let kind = node.kind();
         if self.bypass && (want & want::EXECUTE == 0 || kind == Kind::Directory) {
             return Ok(());
@@ -460,14 +480,19 @@ impl Who<'_> {
     /// Whether it may set the times of `node`: to times it gives
     /// (`given`) as their owner, and to now as their owner or one who may
     /// write it, as utimensat(2) has it; [`Error::NotPermitted`] or
-    /// [`Error::Denied`] otherwise.
+    /// [`Error::Denied`] otherwise. Through a mapped capability it must
+    /// pass the same rule against what the node shows, with the caller's
+    /// inside credentials.
     pub fn may_set_times(&self, node: &dyn Node, given: bool) -> Result<()> {
-        if self.owns(node.access()) {
-            Ok(())
-        } else if given {
-            Err(Error::NotPermitted)
-        } else {
-            self.check(node, want::WRITE)
+        if !self.owns(node.access()) {
+            if given {
+                return Err(Error::NotPermitted);
+            }
+            self.check_real(node, want::WRITE)?;
+        }
+        match &self.inside {
+            Some(inside) => inside.may_set_times(node, given),
+            None => Ok(()),
         }
     }
 }
@@ -987,6 +1012,15 @@ pub trait Node: Send + Sync + Any {
     /// memory ([`acl::AclCell`]), as Linux keeps `i_default_acl`.
     fn default_list(&self) -> Result<Option<KArc<acl::Acl>>> {
         acl::AclCell::unread().get(|| self.get_attribute(acl::DEFAULT))
+    }
+
+    /// Its owner record ([`owners::OwnerRecord`]): what its attribute
+    /// [`owners::RECORD`] holds, if it parses, which a capability with a
+    /// user map shows of it in place of its real owner, group and mode. A
+    /// filesystem that reads it from a disk keeps it in memory
+    /// ([`owners::OwnerCell`]); this reads it each time.
+    fn owner_record(&self) -> Option<owners::OwnerRecord> {
+        owners::OwnerRecord::parse(&self.get_attribute(owners::RECORD).ok()?)
     }
 
     /// Writes what the node holds in memory to the disk.

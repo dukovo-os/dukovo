@@ -212,6 +212,7 @@ const ALICE: Who = Who {
     bypass: false,
     file_mask: 0,
     absolute_links_leave: false,
+    inside: None,
 };
 const BOB: Who = Who {
     user: 1001,
@@ -220,6 +221,7 @@ const BOB: Who = Who {
     bypass: false,
     file_mask: 0,
     absolute_links_leave: false,
+    inside: None,
 };
 const CAROL: Who = Who {
     user: 1002,
@@ -228,6 +230,7 @@ const CAROL: Who = Who {
     bypass: true,
     file_mask: 0,
     absolute_links_leave: false,
+    inside: None,
 };
 
 fn owned(who: &Who, mode: u16) -> Access {
@@ -2890,8 +2893,11 @@ fn a_view_is_made_of_attached_places() {
     write(&vfs, &root, "motd", b"hello").unwrap();
     let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
 
-    let view = vfs.make_view(&ALICE).unwrap();
+    let view = vfs.make_view(&ALICE, 7).unwrap();
     assert!(view.in_view() && !place("home/alice").in_view());
+    // Its mount knows it by the id it was made with; the tree's knows none.
+    assert_eq!(view.mount.view_id(), Some(7));
+    assert_eq!(root.mount.view_id(), None);
     // Its root is `/` to a program whose root it is, and its other
     // directories are no mount's root.
     assert_eq!(view.mount_path(), Some(&b""[..]));
@@ -2983,13 +2989,13 @@ fn a_view_takes_only_its_own_names_places() {
     write(&vfs, &root, "f", b"f").unwrap();
     vfs.make_link(&K, &root, "l", "a", LINK).unwrap();
     let a = vfs.open(&K, &root, "a", OpenFlags::default()).unwrap();
-    let view = vfs.make_view(&ALICE).unwrap();
+    let view = vfs.make_view(&ALICE, 1).unwrap();
     // Another name's place, or one reached with the bypass by a view
     // without it, would let the view reach it as another name.
     assert_eq!(vfs.attach(&view, "a", &a, &BOB, false), Err(Error::NotPermitted));
     let alice_bypass = Who { bypass: true, ..ALICE };
     vfs.attach(&view, "a", &a, &alice_bypass, false).unwrap();
-    let bypassing = vfs.make_view(&alice_bypass).unwrap();
+    let bypassing = vfs.make_view(&alice_bypass, 2).unwrap();
     assert_eq!(vfs.attach(&bypassing, "a", &a, &ALICE, false), Err(Error::NotPermitted));
     vfs.attach(&bypassing, "a", &a, &alice_bypass, false).unwrap();
     // A name is taken once; a path goes through no place attached.
@@ -3144,6 +3150,7 @@ fn access_lists_are_read_and_checked_as_linux_has_them() {
         bypass: false,
         file_mask: 0,
         absolute_links_leave: false,
+        inside: None,
     };
     assert_eq!(in_100.check(&*shared.node, want::WRITE), Err(Error::Denied));
     // A list the mode says all of goes, and sets the mode.
@@ -3268,7 +3275,7 @@ fn a_view_attaches_a_directory_with_only_some_names() {
     write(&vfs, &root, "top/@users/diary", b"mine").unwrap();
     write(&vfs, &root, "top/@system/kernel", b"k").unwrap();
     let top = vfs.open(&ALICE, &root, "top", OpenFlags::default()).unwrap();
-    let view = vfs.make_view(&ALICE).unwrap();
+    let view = vfs.make_view(&ALICE, 1).unwrap();
 
     // What a name is checked as, and a file is no directory.
     let attach = |path, names: &[&str]| vfs.attach_names(&view, path, &top, &ALICE, false, names);
@@ -3346,4 +3353,364 @@ fn a_view_attaches_a_directory_with_only_some_names() {
         ),
         b"mine"
     );
+}
+
+// Owner records and the mapped gate (ADR 0632).
+
+mod owner_records {
+    use super::{DIR, FILE, K, makes, opens, vfs};
+    use crate::mount::Location;
+    use crate::owners::{
+        IdMap, IdRange, InsideWho, OVERFLOW_ID, OwnerRecord, RANGES_MAX, RECORD, RECORD_MAX,
+        UNMAPPED, forced_mode, set_access,
+    };
+    use crate::{Access, AccessChange, Error, Kind, Setting, Who, attributes, mem, want};
+
+    /// The person: user and group 1000.
+    const PERSON: u32 = 1000;
+    /// Every capability, as the map's root has them.
+    const ALL: u64 = (1 << 41) - 1;
+
+    fn ranges(list: &[(u32, u32, u32)]) -> mem::KVec<IdRange> {
+        let mut out = mem::vec();
+        for &(inside, outside, count) in list {
+            mem::push(&mut out, IdRange { inside, outside, count }).unwrap();
+        }
+        out
+    }
+
+    /// A rootless container's map: the person is root inside, and 65536
+    /// ids from 100000 are 1 to 65536.
+    fn map() -> IdMap {
+        let list = [(0, PERSON, 1), (1, 100_000, 65536)];
+        IdMap::new(ranges(&list), ranges(&list), PERSON, PERSON).unwrap()
+    }
+
+    fn inside(map: &IdMap, user: u32, capabilities: u64) -> InsideWho<'_> {
+        InsideWho { map, user, group: user, groups: &[], capabilities }
+    }
+
+    /// The person acting through a capability with a map, as `inside`.
+    fn mapped(inside: InsideWho<'_>) -> Who<'_> {
+        Who {
+            user: PERSON,
+            group: PERSON,
+            groups: &[],
+            bypass: false,
+            file_mask: 0o022,
+            absolute_links_leave: false,
+            inside: Some(inside),
+        }
+    }
+
+    fn record(text: &str) -> Option<OwnerRecord> {
+        OwnerRecord::parse(text.as_bytes())
+    }
+
+    fn has_record_name(names: &[u8]) -> bool {
+        names.windows(RECORD.len()).any(|w| w == RECORD)
+    }
+
+    #[test]
+    fn records_parse_and_format_as_containers_storage_has_them() {
+        let kinds = [
+            ("file", Kind::File, 0, 0),
+            ("dir", Kind::Directory, 0, 0),
+            ("symlink", Kind::Symlink, 0, 0),
+            ("pipe", Kind::Pipe, 0, 0),
+            ("socket", Kind::Socket, 0, 0),
+            ("block-8-1", Kind::BlockDevice, 8, 1),
+            ("char-1-3", Kind::CharDevice, 1, 3),
+        ];
+        for (name, kind, major, minor) in kinds {
+            let text = std::format!("33:44:4755:{name}");
+            let parsed = record(&text).unwrap();
+            let expected =
+                OwnerRecord { uid: 33, gid: 44, mode: 0o4755, kind: Some(kind), major, minor };
+            assert_eq!(parsed, expected);
+            let mut out = [0; RECORD_MAX];
+            let len = parsed.format(&mut out);
+            assert_eq!(&out[..len], text.as_bytes());
+        }
+        // Three parts: the node shows its own kind. A fifth part is left
+        // for later formats, and bits past the mode's are dropped.
+        let three = record("0:0:0644").unwrap();
+        assert_eq!(three.kind, None);
+        let mut out = [0; RECORD_MAX];
+        let len = three.format(&mut out);
+        assert_eq!(&out[..len], b"0:0:0644");
+        assert_eq!(record("1:2:1777:dir:later").unwrap().mode, 0o1777);
+        assert_eq!(record("1:2:100644:file").unwrap().mode, 0o644);
+        assert_eq!(record("1:2:3:filesystem").unwrap().kind, Some(Kind::File));
+        let widest = record("4294967295:4294967295:7777:block-4294967295-4294967295").unwrap();
+        assert_eq!(widest.format(&mut out), 54);
+        for garbage in [
+            "",
+            "0:0",
+            "x:0:0644",
+            "0:-1:0644",
+            "0:0:0648",
+            "0:0:0644:door",
+            "0:0:0644:char-1",
+            "0:0:0644:block-x-1",
+            "4294967296:0:0644",
+            "0: 0:0644",
+            "0:0:0644:charm-1-2",
+        ] {
+            assert_eq!(record(garbage), None, "{garbage}");
+        }
+        assert_eq!(OwnerRecord::parse(&[0xff, b':', b'0', b':', b'0']), None);
+    }
+
+    #[test]
+    fn maps_refuse_what_linux_refuses() {
+        let new = |users: &[(u32, u32, u32)], groups: &[(u32, u32, u32)]| {
+            IdMap::new(ranges(users), ranges(groups), PERSON, PERSON).map(drop)
+        };
+        assert_eq!(new(&[(0, 1000, 1)], &[]), Ok(()));
+        assert_eq!(new(&[], &[(0, 1000, 1)]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(0, 1000, 0)], &[]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(u32::MAX, 1000, 2)], &[]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(0, u32::MAX, 2)], &[]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(u32::MAX, 1000, 1)], &[]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(u32::MAX - 1, 1000, 1)], &[]), Ok(()));
+        assert_eq!(new(&[(10, 1000, 5), (0, 2000, 11)], &[]), Err(Error::InvalidArgument));
+        assert_eq!(new(&[(10, 1000, 5), (0, 2000, 10)], &[]), Ok(()));
+        assert_eq!(new(&[(0, 1000, 1)], &[(5, 0, 1), (5, 9, 1)]), Err(Error::InvalidArgument));
+        let many: std::vec::Vec<_> = (0..=RANGES_MAX as u32).map(|n| (n, n, 1)).collect();
+        assert_eq!(new(&many[..RANGES_MAX], &[]), Ok(()));
+        assert_eq!(new(&many, &[]), Err(Error::InvalidArgument));
+        // The person shows as the inside id the map gives them, anyone
+        // else as the overflow id.
+        let map = map();
+        assert_eq!((map.user_inside(PERSON), map.group_inside(PERSON)), (0, 0));
+        assert_eq!((map.user_inside(100_000), map.user_inside(0)), (OVERFLOW_ID, OVERFLOW_ID));
+        assert!(map.has_user(65536) && !map.has_user(65537) && map.has_group(0));
+        let elsewhere = IdMap::new(ranges(&[(0, 5, 1)]), ranges(&[]), PERSON, PERSON).unwrap();
+        assert_eq!(elsewhere.user_inside(PERSON), OVERFLOW_ID);
+    }
+
+    #[test]
+    fn the_mapped_gate_checks_as_generic_permission() {
+        let map = map();
+        let file = |owner, group, mode| Access { owner, group, mode };
+        let (r, w, x) = (want::READ, want::WRITE, want::EXECUTE);
+        let (dac, search) = (1 << 1, 1 << 2);
+        // What the node shows, its kind, who asks with which
+        // capabilities, what they ask, and what Linux answers.
+        let table = [
+            (file(33, 33, 0o640), Kind::File, 33, 0, r | w, true),
+            (file(33, 33, 0o640), Kind::File, 34, 0, r, false),
+            (file(33, 34, 0o640), Kind::File, 34, 0, r, true),
+            (file(33, 34, 0o640), Kind::File, 34, 0, w, false),
+            (file(33, 33, 0o604), Kind::File, 35, 0, r, true),
+            // The owner's bits decide for the owner, even when the
+            // others' would give more.
+            (file(33, 33, 0o047), Kind::File, 33, 0, r, false),
+            (file(33, 33, 0o000), Kind::File, 34, dac, r | w, true),
+            (file(33, 33, 0o000), Kind::File, 34, dac, x, false),
+            (file(33, 33, 0o001), Kind::File, 34, dac, x, true),
+            (file(33, 33, 0o000), Kind::Directory, 34, dac, x | w, true),
+            (file(33, 33, 0o000), Kind::File, 34, search, r, true),
+            (file(33, 33, 0o000), Kind::File, 34, search, w, false),
+            (file(33, 33, 0o000), Kind::Directory, 34, search, r | x, true),
+            (file(33, 33, 0o000), Kind::Directory, 34, search, w | x, false),
+            // A capability counts only over a node the map holds.
+            (file(70000, 33, 0o000), Kind::File, 0, ALL, r, false),
+            (file(33, 70000, 0o000), Kind::File, 0, ALL, r, false),
+            (file(70000, 33, 0o004), Kind::File, 0, ALL, r, true),
+        ];
+        for (n, &(access, kind, user, caps, asked, allowed)) in table.iter().enumerate() {
+            let who = inside(&map, user, caps);
+            assert_eq!(who.may(access, kind, asked), allowed, "row {n}");
+        }
+        // chown and chmod inside.
+        let root = inside(&map, 0, ALL);
+        let www = inside(&map, 33, 0);
+        let shown = file(33, 33, 0o2755);
+        let to = |owner| AccessChange { owner: Some(owner), ..AccessChange::default() };
+        assert_eq!(root.may_change(shown, to(70000)), Err(Error::InvalidArgument));
+        assert!(root.may_change(shown, to(34)).is_ok());
+        assert_eq!(www.may_change(shown, to(34)), Err(Error::NotPermitted));
+        let chmod = AccessChange { mode: Some(0o2777), ..AccessChange::default() };
+        assert_eq!(www.may_change(shown, chmod).unwrap().mode, Some(0o2777));
+        let other_group = file(33, 50, 0o755);
+        assert_eq!(www.may_change(other_group, chmod).unwrap().mode, Some(0o777));
+        assert_eq!(inside(&map, 34, 0).may_change(shown, chmod), Err(Error::NotPermitted));
+        assert_eq!(forced_mode(Kind::Directory, 0o755), 0o700);
+        assert_eq!(forced_mode(Kind::File, 0o644), 0o600);
+        assert_eq!(forced_mode(Kind::File, 0o744), 0o700);
+        assert_eq!(forced_mode(Kind::Symlink, 0o777), 0o777);
+    }
+
+    #[test]
+    fn a_mapped_tree_shows_and_keeps_records() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", person).unwrap();
+        vfs.open(&K, &root, "box/plain", makes(Access { mode: 0o644, ..person })).unwrap();
+        vfs.open(&K, &root, "box/others", makes(FILE)).unwrap();
+        let map = map();
+        let as_root = mapped(inside(&map, 0, ALL));
+        let plain = vfs.resolve(&K, &root, "box/plain").unwrap();
+        let others = vfs.resolve(&K, &root, "box/others").unwrap();
+        let shown = |at: &Location| inside(&map, 0, 0).shown(&*at.node);
+        // No record: the person shows as root inside, others as the
+        // overflow id, with the real mode.
+        assert_eq!(shown(&plain), Access { owner: 0, group: 0, mode: 0o644 });
+        let overflow = Access { owner: OVERFLOW_ID, group: OVERFLOW_ID, mode: 0o644 };
+        assert_eq!(shown(&others), overflow);
+        // What is made through the map gets a record of the caller's
+        // inside ids and the mode less the umask; the node is the
+        // person's, with the forced mode.
+        let www = mapped(inside(&map, 33, 0));
+        let made = makes(Access { mode: 0o666, ..person });
+        assert_eq!(vfs.open(&www, &root, "box/new", made).err(), Some(Error::Denied));
+        vfs.open(&as_root, &root, "box/new", made).unwrap();
+        let new = vfs.resolve(&K, &root, "box/new").unwrap();
+        assert_eq!(new.node.access(), Access { mode: 0o600, ..person });
+        assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+        // chown writes the record and leaves the real owner.
+        let chown = AccessChange::chown(Kind::File, Some(33), Some(33));
+        let root_inside = as_root.inside.unwrap();
+        set_access(&as_root, &root_inside, &*new.node, chown).unwrap();
+        assert_eq!(new.node.access().owner, PERSON);
+        assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"33:33:0644:file");
+        assert!(vfs.open(&www, &root, "box/new", opens(want::WRITE)).is_ok());
+        let nobody = mapped(inside(&map, 34, 0));
+        let denied = vfs.open(&nobody, &root, "box/new", opens(want::WRITE));
+        assert_eq!(denied.err(), Some(Error::Denied));
+        // chmod moves the real mode toward the forced one.
+        let chmod = AccessChange { mode: Some(0o755), ..AccessChange::default() };
+        set_access(&www, &www.inside.unwrap(), &*new.node, chmod).unwrap();
+        assert_eq!(new.node.access().mode, 0o700);
+        assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"33:33:0755:file");
+        // Only the person's own files take a record.
+        let theirs = set_access(&as_root, &root_inside, &*others.node, chown);
+        assert_eq!(theirs, Err(Error::NotPermitted));
+        // The record's name is hidden through the map.
+        assert!(!has_record_name(&attributes::list(&as_root, &*new.node).unwrap()));
+        assert!(has_record_name(&attributes::list(&K, &*new.node).unwrap()));
+        assert_eq!(attributes::get(&as_root, &*new.node, RECORD).err(), Some(Error::NoAttribute));
+        let set = attributes::set(&as_root, &new, RECORD, b"0:0:0777", Setting::Either);
+        assert_eq!(set, Err(Error::NotPermitted));
+        assert_eq!(attributes::remove(&as_root, &new, RECORD), Err(Error::NoAttribute));
+        // A record that does not parse shows the real values.
+        new.node.set_attribute(RECORD, b"nonsense", Setting::Either).unwrap();
+        assert_eq!(shown(&new), Access { owner: 0, group: 0, mode: 0o700 });
+        // A device a record shows does not open.
+        new.node.set_attribute(RECORD, b"0:0:0666:char-1-3", Setting::Either).unwrap();
+        let device = vfs.open(&as_root, &root, "box/new", opens(want::READ));
+        assert_eq!(device.err(), Some(Error::Denied));
+        assert!(vfs.open(&K, &root, "box/new", opens(want::READ)).is_ok());
+        // A sticky directory as shown: only the owner of the file or the
+        // directory removes, or one with CAP_FOWNER.
+        vfs.make_directory(&as_root, &root, "box/tmp", person).unwrap();
+        let tmp = vfs.resolve(&K, &root, "box/tmp").unwrap();
+        tmp.node.set_attribute(RECORD, b"0:0:1777:dir", Setting::Either).unwrap();
+        vfs.open(&www, &root, "box/tmp/www", makes(Access { mode: 0o644, ..person })).unwrap();
+        assert_eq!(vfs.remove(&nobody, &root, "box/tmp/www"), Err(Error::NotPermitted));
+        vfs.remove(&www, &root, "box/tmp/www").unwrap();
+        // The real gate stays: what the person may not reach, no map
+        // reaches.
+        vfs.make_directory(&K, &root, "closed", Access { mode: 0o700, ..DIR }).unwrap();
+        let in_closed = vfs.open(&as_root, &root, "closed/x", makes(FILE));
+        assert_eq!(in_closed.err(), Some(Error::Denied));
+    }
+
+    #[test]
+    fn only_an_id_the_map_gives_none_matches_no_owner_and_no_group() {
+        // A caller the map gives no inside id owns nothing and is in no
+        // group, as Linux's unmapped ids match nothing: it gets the others'
+        // bits alone, even of a file whose owner and group the map gives
+        // none either.
+        let map = map();
+        let stranger = InsideWho::outside(&map, 1234, 1234);
+        let unmapped = |mode| Access { owner: UNMAPPED, group: UNMAPPED, mode };
+        assert!(!stranger.may(unmapped(0o660), Kind::File, want::READ));
+        assert!(!stranger.may(unmapped(0o664), Kind::File, want::WRITE));
+        assert!(stranger.may(unmapped(0o604), Kind::File, want::READ));
+        assert!(!stranger.owns(unmapped(0o644)));
+        assert!(!stranger.in_group(UNMAPPED));
+        let chmod = AccessChange { mode: Some(0o600), ..AccessChange::default() };
+        assert_eq!(stranger.may_change(unmapped(0o644), chmod), Err(Error::NotPermitted));
+        // The map gives 65534, its nobody, which is no unmapped owner.
+        let nobody = inside(&map, OVERFLOW_ID, 0);
+        assert!(!nobody.may(unmapped(0o640), Kind::File, want::READ));
+        assert!(!nobody.owns(unmapped(0o644)));
+        // And a real owner and group of its own: a file that shows 65534
+        // because a record or the map says so is nobody's, and only
+        // nobody's.
+        let nobodys = |mode| Access { owner: OVERFLOW_ID, group: OVERFLOW_ID, mode };
+        assert!(nobody.may(nobodys(0o600), Kind::File, want::READ | want::WRITE));
+        assert!(nobody.owns(nobodys(0o600)));
+        assert!(nobody.in_group(OVERFLOW_ID));
+        assert!(!stranger.may(nobodys(0o660), Kind::File, want::READ));
+        assert!(!stranger.owns(nobodys(0o600)));
+        // Through the vfs: a file of someone else's shows 65534 and is not
+        // nobody's; one whose record says 65534 is.
+        let vfs = vfs();
+        let root = vfs.root();
+        let real = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", real).unwrap();
+        let others = Access { owner: 1234, group: 1234, mode: 0o640 };
+        vfs.open(&K, &root, "box/others", makes(others)).unwrap();
+        vfs.open(&K, &root, "box/nobodys", makes(Access { mode: 0o600, ..real })).unwrap();
+        let others = vfs.resolve(&K, &root, "box/others").unwrap();
+        let recorded = vfs.resolve(&K, &root, "box/nobodys").unwrap();
+        recorded.node.set_attribute(RECORD, b"65534:65534:0600:file", Setting::Either).unwrap();
+        assert_eq!(nobody.shown(&*others.node), nobodys(0o640));
+        assert_eq!(nobody.checked(&*others.node), unmapped(0o640));
+        assert_eq!(nobody.check(&*others.node, want::READ), Err(Error::Denied));
+        assert!(nobody.check(&*recorded.node, want::READ | want::WRITE).is_ok());
+        assert_eq!(stranger.check(&*recorded.node, want::READ), Err(Error::Denied));
+        // What a caller the map gives no id makes shows 65534.
+        let record = stranger.made(&*root.node, Kind::File, 0o644);
+        assert_eq!((record.uid, record.gid), (OVERFLOW_ID, OVERFLOW_ID));
+    }
+
+    #[test]
+    fn a_caller_in_no_map_acts_as_its_own_ids_inside_without_capabilities() {
+        // The person is the inside ids the map gives them, anyone else an
+        // id it gives none, and neither has a capability inside.
+        let map = map();
+        let person = InsideWho::outside(&map, PERSON, PERSON);
+        assert_eq!(
+            person,
+            InsideWho { map: &map, user: 0, group: 0, groups: &[], capabilities: 0 }
+        );
+        let stranger = InsideWho::outside(&map, 1234, 1234);
+        assert_eq!((stranger.user, stranger.group), (UNMAPPED, UNMAPPED));
+        assert_eq!(stranger.capabilities, 0);
+        let vfs = vfs();
+        let root = vfs.root();
+        let real = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", real).unwrap();
+        vfs.open(&K, &root, "box/plain", makes(Access { mode: 0o644, ..real })).unwrap();
+        vfs.open(&K, &root, "box/www", makes(Access { mode: 0o600, ..real })).unwrap();
+        let plain = vfs.resolve(&K, &root, "box/plain").unwrap();
+        let www = vfs.resolve(&K, &root, "box/www").unwrap();
+        www.node.set_attribute(RECORD, b"33:33:0640:file", Setting::Either).unwrap();
+        // Its own files show as its own; another's show as theirs, which
+        // no capability overrides.
+        let outside = mapped(person);
+        assert!(vfs.open(&outside, &root, "box/plain", opens(want::READ | want::WRITE)).is_ok());
+        let theirs = vfs.open(&outside, &root, "box/www", opens(want::READ));
+        assert_eq!(theirs.err(), Some(Error::Denied));
+        assert!(vfs.open(&K, &root, "box/www", opens(want::READ)).is_ok());
+        // chown only to its own ids, and chmod only of what it owns.
+        let chown = |id| AccessChange::chown(Kind::File, Some(id), Some(id));
+        let given = set_access(&outside, &person, &*plain.node, chown(33));
+        assert_eq!(given, Err(Error::NotPermitted));
+        set_access(&outside, &person, &*plain.node, chown(0)).unwrap();
+        assert_eq!(&plain.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+        let chmod = AccessChange { mode: Some(0o644), ..AccessChange::default() };
+        let changed = set_access(&outside, &person, &*www.node, chmod);
+        assert_eq!(changed, Err(Error::NotPermitted));
+        // What it makes gets a record of its inside ids.
+        vfs.open(&outside, &root, "box/new", makes(Access { mode: 0o666, ..real })).unwrap();
+        let new = vfs.resolve(&K, &root, "box/new").unwrap();
+        assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+    }
 }

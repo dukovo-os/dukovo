@@ -29,6 +29,13 @@
 //! sent with; a read that does not take them closes them. The pipe counts
 //! the Unix sockets among them, which `socket`'s rule against sockets
 //! that hold themselves open reads (ADR 0525).
+//!
+//! The pipes of a sequenced packet socket's connection keep the bounds
+//! of the records written to them (ADR 0633): a write is one record, of 0
+//! bytes or more, which goes in whole or waits, and a read takes one
+//! record whole, losing what it has no room for. The files a write
+//! brings ride on its record, by the record's number, as an empty one
+//! has no byte to ride on.
 
 use alloc::sync::Weak;
 use alloc::vec::Vec;
@@ -37,7 +44,7 @@ use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
-use radix_abi::file::{FILES_IN_FLIGHT_MAX, PIPE_SIZE_MAX};
+use radix_abi::file::{DATAGRAM_QUEUE_MAX, FILES_IN_FLIGHT_MAX, PIPE_SIZE_MAX};
 use radix_abi::process::PipeFlags;
 use radix_abi::signal::SIGPIPE;
 use radix_cap::{ObjectKind, Rights, SlotRef};
@@ -96,9 +103,11 @@ pub fn sockets_among(files: &Files) -> usize {
     files.iter().filter(|passed| passed.file.socket().is_some()).count()
 }
 
-/// Files riding on a byte of a pipe.
+/// Files riding on a byte of a pipe, or on a record of one that keeps
+/// records' bounds.
 struct Attachment {
-    /// The byte's place in all that was ever written to the pipe.
+    /// The byte's place in all that was ever written to the pipe, or the
+    /// record's number among all written to it.
     at: u64,
     files: Files,
     /// How many of `files` are Unix sockets.
@@ -113,6 +122,8 @@ struct Buffer {
     taken: u64,
     /// The files riding on its bytes, in the order of their places.
     attachments: Fifo<Attachment>,
+    /// The records it holds, if it keeps their bounds.
+    records: Option<Records>,
 }
 
 impl Buffer {
@@ -125,6 +136,62 @@ impl Buffer {
             Some(0) => (ahead.next().unwrap_or(usize::MAX), true),
             Some(n) => (n, false),
         }
+    }
+}
+
+/// The most records a pipe that keeps records' bounds holds at once: as
+/// many as a Unix datagram socket's queue (DATAGRAM_QUEUE_MAX). Linux
+/// bounds them by the memory each takes from the sender's buffer instead,
+/// which holds a few hundred empty ones.
+pub const RECORDS_MAX: usize = DATAGRAM_QUEUE_MAX as usize;
+
+/// The lengths of the records a pipe holds, oldest first, for a socket
+/// that keeps records' bounds (ADR 0633). It never grows: its room is
+/// made with the pipe, so that a write allocates nothing for it under the
+/// pipe's lock.
+struct Records {
+    /// A ring of [`RECORDS_MAX`] lengths.
+    lengths: Vec<u32, Kmalloc>,
+    /// Where the oldest is in `lengths`, and how many there are.
+    first: usize,
+    count: usize,
+    /// How many records were read in all: the number of the oldest.
+    taken: u64,
+}
+
+impl Records {
+    fn new() -> Result<Records, Status> {
+        let mut lengths = Vec::new_in(heap());
+        lengths.try_reserve_exact(RECORDS_MAX).map_err(|_| Kernel::NoMemory.status(0))?;
+        for _ in 0..RECORDS_MAX {
+            // Room was reserved for every one.
+            let _ = lengths.push_within_capacity(0);
+        }
+        Ok(Records { lengths, first: 0, count: 0, taken: 0 })
+    }
+
+    /// How many bytes the oldest holds, if there is one.
+    fn front(&self) -> Option<usize> {
+        (self.count > 0).then(|| self.lengths[self.first] as usize)
+    }
+
+    /// Takes the oldest.
+    fn pop(&mut self) {
+        if self.count > 0 {
+            self.first = (self.first + 1) % RECORDS_MAX;
+            self.count -= 1;
+            self.taken += 1;
+        }
+    }
+
+    /// Adds one of `len` bytes, there being fewer than [`RECORDS_MAX`],
+    /// and returns its number.
+    fn push(&mut self, len: usize) -> u64 {
+        debug_assert!(self.count < RECORDS_MAX, "a record past the most a pipe holds");
+        let at = (self.first + self.count) % RECORDS_MAX;
+        self.lengths[at] = len as u32;
+        self.count += 1;
+        self.taken + self.count as u64 - 1
     }
 }
 
@@ -202,6 +269,9 @@ pub struct Pipe {
     /// How many reading and writing ends are open.
     readers: AtomicU32,
     writers: AtomicU32,
+    /// How many records it holds, as the buffer says, for the waits: 0
+    /// for a pipe that does not keep records' bounds.
+    records: AtomicUsize,
     /// Its buffer.
     buffer: Mutex<Buffer>,
     /// How many files ride on its bytes.
@@ -228,6 +298,9 @@ pub struct Pipe {
     /// its pollers watches of its ends, which only what makes it readable
     /// makes ready ([`Pipe::emptied`]).
     own: bool,
+    /// Whether it keeps the bounds of the records written to it: one of a
+    /// sequenced packet socket's pair (ADR 0633).
+    keeps_records: bool,
 }
 
 /// Pipes by the address of their node.
@@ -249,26 +322,36 @@ impl Drop for Pipe {
 impl Pipe {
     /// A new, empty pipe, with one end reading it and one writing it.
     pub(super) fn new() -> Result<KArc<Pipe>, Status> {
-        Pipe::with_ends(1, None, true)
+        Pipe::with_ends(1, None, true, None)
     }
 
     /// A new, empty pipe for one way of a Unix socket's connection, with
-    /// one end reading it and one writing it.
-    pub(super) fn of_socket() -> Result<KArc<Pipe>, Status> {
-        Pipe::with_ends(1, None, false)
+    /// one end reading it and one writing it, which keeps the bounds of
+    /// the records written to it if `records`.
+    pub(super) fn of_socket(records: bool) -> Result<KArc<Pipe>, Status> {
+        let records = if records { Some(Records::new()?) } else { None };
+        Pipe::with_ends(1, None, false, records)
     }
 
     /// A new, empty pipe, with `ends` ends reading it and as many writing
-    /// it, the pipe `named` is if any, and whether it is a pipe of its
-    /// `own`.
-    fn with_ends(ends: u32, named: Option<NodeRef>, own: bool) -> Result<KArc<Pipe>, Status> {
-        let buffer = Buffer { ring: Ring::new(new_buffer()?), taken: 0, attachments: Fifo::new() };
+    /// it, the pipe `named` is if any, whether it is a pipe of its `own`,
+    /// and the `records` it keeps if it keeps their bounds.
+    fn with_ends(
+        ends: u32,
+        named: Option<NodeRef>,
+        own: bool,
+        records: Option<Records>,
+    ) -> Result<KArc<Pipe>, Status> {
+        let keeps_records = records.is_some();
+        let ring = Ring::new(new_buffer()?);
+        let buffer = Buffer { ring, taken: 0, attachments: Fifo::new(), records };
         mem::arc(Pipe {
             buffer: Mutex::new(buffer),
             len: AtomicUsize::new(0),
             capacity: AtomicUsize::new(DEFAULT_CAPACITY),
             readers: AtomicU32::new(ends),
             writers: AtomicU32::new(ends),
+            records: AtomicUsize::new(0),
             files: AtomicUsize::new(0),
             sockets: AtomicUsize::new(0),
             id: next_id(),
@@ -277,6 +360,7 @@ impl Pipe {
             opened: [AtomicU32::new(0), AtomicU32::new(0)],
             named,
             own,
+            keeps_records,
         })
         .map_err(|_| Kernel::NoMemory.status(0))
     }
@@ -349,9 +433,35 @@ impl Pipe {
         self.len.load(Ordering::Acquire)
     }
 
-    /// Whether a write of [`ATOMIC`] bytes would fit now.
+    /// Whether a write of [`ATOMIC`] bytes would fit now. For a pipe that
+    /// keeps records' bounds, whether it holds at most a quarter of what
+    /// it can and room for another record, as Linux calls a sequenced
+    /// packet socket writable while what it has sent is at most a quarter
+    /// of its buffer: a write that such a poll lets through finds room
+    /// for any record up to three quarters of the most, where room for an
+    /// empty one alone would leave a bigger one to wait.
     pub fn has_room(&self) -> bool {
-        self.free_bytes(self.len.load(Ordering::Acquire)) >= ATOMIC
+        let len = self.len.load(Ordering::Acquire);
+        if self.keeps_records {
+            return len <= self.capacity.load(Ordering::Acquire) / 4
+                && self.records.load(Ordering::Acquire) < RECORDS_MAX;
+        }
+        self.free_bytes(len) >= ATOMIC
+    }
+
+    /// Whether a read would take something now: a byte, or for a pipe
+    /// that keeps records' bounds a record, which may be empty.
+    pub fn has_data(&self) -> bool {
+        if self.keeps_records {
+            self.records.load(Ordering::Acquire) > 0
+        } else {
+            self.len.load(Ordering::Acquire) > 0
+        }
+    }
+
+    /// Whether it keeps the bounds of the records written to it.
+    pub fn keeps_records(&self) -> bool {
+        self.keeps_records
     }
 
     /// Its size: how many bytes it can hold, as F_GETPIPE_SZ gives it.
@@ -546,6 +656,80 @@ impl Pipe {
         }
     }
 
+    /// Takes the next record whole, from a pipe that keeps records' bounds
+    /// (ADR 0633): as much of it as `out` has room for goes there, and the
+    /// rest is lost; with `peek`, all of it stays for the next read, and
+    /// copies of the files riding on it come, as on Linux. Waits for a
+    /// record unless `non_blocking`; once no writer is left and none
+    /// waits, takes nothing. Returns how many bytes went into `out`, how
+    /// many the record held, and the files that rode on it. A copy to
+    /// `out` that fails leaves the record where it was.
+    pub fn read_record(
+        &self,
+        out: &mut dyn Out,
+        non_blocking: bool,
+        peek: bool,
+    ) -> Result<(usize, usize, Option<Files>), Status> {
+        loop {
+            {
+                let mut buffer = self.buffer.lock();
+                let Buffer { ring, attachments, records, .. } = &mut *buffer;
+                let records = records.as_mut().ok_or(Kernel::InvalidArgument.status(0))?;
+                if let Some(size) = records.front() {
+                    let wanted = size.min(out.len());
+                    let mut at = 0;
+                    let copied = ring.peek_with(wanted, &mut |run| {
+                        out.put(at, run)?;
+                        at += run.len();
+                        Ok::<(), radix_vfs::Error>(())
+                    });
+                    match copied {
+                        Ok(copied) if copied == wanted => {}
+                        // A later run of the program's buffer was out of
+                        // reach.
+                        Ok(_) => return Err(Kernel::BadAddress.status(0)),
+                        Err(err) => return Err(super::status(err)),
+                    }
+                    let rides = attachments.front().is_some_and(|a| a.at == records.taken);
+                    if peek {
+                        let files = match attachments.front() {
+                            Some(attachment) if rides => Some(copies(&attachment.files)?),
+                            _ => None,
+                        };
+                        return Ok((wanted, size, files));
+                    }
+                    ring.skip(size);
+                    records.pop();
+                    let attachment = if rides { attachments.pop_front() } else { None };
+                    let files = attachment.map(|attachment| {
+                        self.files.fetch_sub(attachment.files.len(), Ordering::AcqRel);
+                        self.sockets.fetch_sub(attachment.sockets, Ordering::AcqRel);
+                        attachment.files
+                    });
+                    self.len.store(ring.len(), Ordering::Release);
+                    self.records.store(records.count, Ordering::Release);
+                    drop(buffer);
+                    self.changed();
+                    return Ok((wanted, size, files));
+                }
+                if self.writers.load(Ordering::Acquire) == 0 {
+                    return Ok((0, 0, None));
+                }
+            }
+            if non_blocking {
+                return Err(Kernel::WouldBlock.status(0));
+            }
+            self.waits.wait_until(self.key(), "pipe read", || {
+                self.records.load(Ordering::Acquire) > 0
+                    || self.writers.load(Ordering::Acquire) == 0
+                    || sched::interrupted()
+            });
+            if sched::interrupted() && self.records.load(Ordering::Acquire) == 0 {
+                return Err(interrupted(Restart::Always));
+            }
+        }
+    }
+
     /// Writes `data`, waiting for room unless `non_blocking`; returns how
     /// many bytes went in, all of them unless a wait was cut short after
     /// some had. With no reader left, it fails with gone, and with
@@ -590,11 +774,14 @@ impl Pipe {
     }
 
     /// Waits until a write of `len` bytes would put some in at once, as
-    /// [`Pipe::write_files`] waits, or until no end reads the pipe.
+    /// [`Pipe::write_files`] waits, or a record of `len` bytes would go in
+    /// whole, as [`Pipe::write_record`] waits, or until no end reads the
+    /// pipe.
     pub(super) fn wait_writable(&self, len: usize) -> Result<(), Status> {
-        let room = if len <= ATOMIC { len } else { 1 };
+        let room = if len <= ATOMIC || self.keeps_records { len } else { 1 };
         self.waits.wait_until(self.key(), "pipe write", || {
-            self.free_bytes(self.len.load(Ordering::Acquire)) >= room
+            (self.free_bytes(self.len.load(Ordering::Acquire)) >= room
+                && (!self.keeps_records || self.records.load(Ordering::Acquire) < RECORDS_MAX))
                 || self.readers.load(Ordering::Acquire) == 0
                 || sched::interrupted()
         });
@@ -699,6 +886,112 @@ impl Pipe {
             }
         }
         Ok(done)
+    }
+
+    /// Writes `data` as one record, with `files` riding on it, to a pipe
+    /// that keeps records' bounds (ADR 0633): whole, waiting unless
+    /// `non_blocking` until it fits and the pipe holds fewer than
+    /// [`RECORDS_MAX`] records. Returns how many bytes went in, all of
+    /// them. Fails with message_too_long for a record larger than the
+    /// pipe can hold, with too_many as [`Pipe::write_files`] does, and
+    /// with gone once no end reads the pipe, never raising SIGPIPE, as
+    /// Linux's sequenced packet sockets do not. A copy from `data` that
+    /// fails takes back what went in. Files that do not go in are closed.
+    pub fn write_record(
+        &self,
+        data: &dyn In,
+        files: Option<Files>,
+        non_blocking: bool,
+    ) -> Result<usize, Status> {
+        let mut files = files;
+        self.put_record(data, &mut files, non_blocking, &mut |_| Ok(()))
+    }
+
+    /// Writes `data` as one record, whole and at once, with `files` riding
+    /// on it, if `admit` lets them in, as [`Pipe::write_admitted`] does
+    /// for a stream: fails with would_block while it does not fit,
+    /// leaving `files` as they were for the send to try again after
+    /// [`Pipe::wait_writable`]; with what `admit` fails with, leaving them
+    /// too.
+    pub(super) fn write_record_admitted(
+        &self,
+        data: &dyn In,
+        files: &mut Option<Files>,
+        admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
+    ) -> Result<usize, Status> {
+        self.put_record(data, files, true, admit)
+    }
+
+    /// [`Pipe::write_record`]. `files` stay where they are until they go
+    /// in with the record, once `admit` has let them in.
+    fn put_record(
+        &self,
+        data: &dyn In,
+        files: &mut Option<Files>,
+        non_blocking: bool,
+        admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
+    ) -> Result<usize, Status> {
+        let size = data.len();
+        loop {
+            {
+                let mut buffer = self.buffer.lock();
+                if self.readers.load(Ordering::Acquire) == 0 {
+                    drop(buffer);
+                    return broken(0, false);
+                }
+                let Buffer { ring, attachments, records, .. } = &mut *buffer;
+                let records = records.as_mut().ok_or(Kernel::InvalidArgument.status(0))?;
+                if size > ring.capacity() {
+                    return Err(Kernel::MessageTooLong.status(0));
+                }
+                if ring.free() >= size && records.count < RECORDS_MAX {
+                    if let Some(sent) = files.as_ref().filter(|sent| !sent.is_empty()) {
+                        let flying = self.files.load(Ordering::Acquire);
+                        if flying + sent.len() > FILES_IN_FLIGHT_MAX as usize {
+                            return Err(Kernel::TooMany.status(0));
+                        }
+                        if !attachments.reserve_one() {
+                            return Err(Kernel::NoMemory.status(0));
+                        }
+                        admit(sent)?;
+                    }
+                    let mut at = 0;
+                    let wrote = ring.write_with(size, &mut |run| {
+                        data.get(at, run)?;
+                        at += run.len();
+                        Ok::<(), radix_vfs::Error>(())
+                    });
+                    match wrote {
+                        Ok(wrote) if wrote == size => {}
+                        // A later run of the program's data was out of
+                        // reach: the record goes in whole or not at all.
+                        Ok(wrote) => {
+                            ring.unwrite(wrote);
+                            return Err(Kernel::BadAddress.status(0));
+                        }
+                        Err(err) => return Err(super::status(err)),
+                    }
+                    let number = records.push(size);
+                    if let Some(files) = files.take().filter(|files| !files.is_empty()) {
+                        self.files.fetch_add(files.len(), Ordering::AcqRel);
+                        let sockets = sockets_among(&files);
+                        self.sockets.fetch_add(sockets, Ordering::AcqRel);
+                        // Room was reserved above.
+                        let attachment = Attachment { at: number, files, sockets };
+                        let _ = attachments.push_back(attachment);
+                    }
+                    self.len.store(ring.len(), Ordering::Release);
+                    self.records.store(records.count, Ordering::Release);
+                    drop(buffer);
+                    self.changed();
+                    return Ok(size);
+                }
+            }
+            if non_blocking {
+                return Err(Kernel::WouldBlock.status(0));
+            }
+            self.wait_writable(size)?;
+        }
     }
 }
 
@@ -954,7 +1247,7 @@ pub fn open_named(
         let pipe = match open {
             Some(pipe) => pipe,
             None => {
-                let pipe = Pipe::with_ends(0, Some(at.node.clone()), true)?;
+                let pipe = Pipe::with_ends(0, Some(at.node.clone()), true, None)?;
                 named.try_reserve(1).map_err(|_| Kernel::NoMemory.status(0))?;
                 let _ = named.push_within_capacity((key, KArc::downgrade(&pipe)));
                 pipe

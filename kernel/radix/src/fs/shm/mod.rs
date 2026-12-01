@@ -116,14 +116,15 @@ impl ShmFs {
     /// `max_pages` pages together, and which may hold `max_files` files.
     pub fn new(max_pages: u64, max_files: u64) -> Result<KArc<ShmFs>> {
         let room = Room::new(max_pages).map_err(|_| Error::NoMemory)?;
-        ShmFs::in_room(room, max_files)
+        ShmFs::in_room(room, max_files, None)
     }
 
     /// An empty memory filesystem whose files and segments take their
     /// pages from `room`, which other filesystems may share, and which may
-    /// hold `max_files` files.
-    fn in_room(room: RoomRef, max_files: u64) -> Result<KArc<ShmFs>> {
-        let ipc = ipc::Ipc::new(room.clone()).map_err(|_| Error::NoMemory)?;
+    /// hold `max_files` files; `ipc_id` is its System V objects' id
+    /// ([`ipc::Ipc::id`]).
+    fn in_room(room: RoomRef, max_files: u64, ipc_id: Option<u64>) -> Result<KArc<ShmFs>> {
+        let ipc = ipc::Ipc::new(room.clone(), ipc_id).map_err(|_| Error::NoMemory)?;
         let shared = mem::arc(Shared {
             room,
             max_files,
@@ -796,7 +797,8 @@ fn memory_files() -> Result<&'static MemoryFiles> {
 /// [`Error::NoMemory`] if the kernel's memory for it runs out.
 pub fn apart() -> Result<(NodeRef, MountRef)> {
     let room = memory_files()?.fs.root.shared.room.clone();
-    let fs = ShmFs::in_room(room, FRAMES.managed_pages() / 2)?;
+    let id = crate::user::memberships::next_id();
+    let fs = ShmFs::in_room(room, FRAMES.managed_pages() / 2, Some(id))?;
     let root = fs.root();
     let mount = radix_vfs::mount::Mount::apart(fs, "shm")?;
     Ok((root, mount))

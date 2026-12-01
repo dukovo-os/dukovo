@@ -82,9 +82,11 @@ int slot_of(int fd, uint32_t *slot) {
 	return *slot == radix::NO_SLOT ? EBADF : 0;
 }
 
-// The flags send takes: the others that Linux takes for a stream socket
-// (MSG_OOB, MSG_EOR) are for what these sockets do not have.
-constexpr int SEND_FLAGS = MSG_DONTWAIT | MSG_NOSIGNAL | MSG_MORE;
+// The flags send takes: MSG_OOB, which Linux takes for a stream socket,
+// is for urgent data these sockets do not have. MSG_EOR changes nothing,
+// as on Linux, whose sequenced packet sockets end each send's record
+// whatever it says.
+constexpr int SEND_FLAGS = MSG_DONTWAIT | MSG_NOSIGNAL | MSG_MORE | MSG_EOR;
 
 // The flags receive takes.
 constexpr int RECEIVE_FLAGS = MSG_DONTWAIT | MSG_WAITALL | MSG_CMSG_CLOEXEC | MSG_PEEK;
@@ -99,14 +101,11 @@ uint32_t send_flags(int flags) {
 	return kernel;
 }
 
-// Sends `size` bytes from `data` on `fd`, as send(2) with `flags`, with
-// the `count` files whose slots `slots` holds riding on the first byte,
-// made with `syscall`.
-int send_bytes(radix_syscall_fn *syscall, int fd, const void *data, size_t size, int flags,
+// Sends `size` bytes from `data` on socket `slot`, as send(2) with
+// `flags`, with the `count` files whose slots `slots` holds riding on the
+// first byte, made with `syscall`.
+int send_on(radix_syscall_fn *syscall, uint32_t slot, const void *data, size_t size, int flags,
 		const uint32_t *slots, size_t count, size_t *sent) {
-	uint32_t slot;
-	if(int e = slot_of(fd, &slot); e)
-		return e;
 	if(flags & ~SEND_FLAGS)
 		return EOPNOTSUPP;
 	uint64_t status;
@@ -125,13 +124,22 @@ int send_bytes(radix_syscall_fn *syscall, int fd, const void *data, size_t size,
 	return 0;
 }
 
+// send_on the socket of `fd`.
+int send_bytes(radix_syscall_fn *syscall, int fd, const void *data, size_t size, int flags,
+		const uint32_t *slots, size_t count, size_t *sent) {
+	uint32_t slot;
+	if(int e = slot_of(fd, &slot); e)
+		return e;
+	return send_on(syscall, slot, data, size, flags, slots, count, sent);
+}
+
 // What a receive with room for descriptors got: where they go, how many
 // fit, how many came, and whether some were lost for want of room. And
 // where the bytes came from, as radix-file(2)'s `receive_unix` says: the
 // `name_len` bytes of the sender's name (a datagram's sender's, a
 // stream's peer's; none for one without a name), its process, user and
 // group, whether the socket asks for them (SO_PASSCRED), and the whole
-// size of a datagram, which the buffer may have cut short.
+// size of a datagram or a record, which the buffer may have cut short.
 struct Received {
 	uint32_t *slots;
 	size_t room;
@@ -350,13 +358,22 @@ int unix_path(const struct sockaddr *addr, socklen_t length, char *out, size_t *
 	return 0;
 }
 
-// Whether socket `slot` is a Unix datagram socket. A network socket and
-// what is no socket have no such kind, and are not.
-bool is_unix_datagram(uint32_t slot) {
+// The kind of Unix socket `slot` is, a radix_socket_type: 0 for a network
+// socket and what is no socket, which have no such kind.
+uint64_t unix_kind(uint32_t slot) {
 	struct radix_file_socket_option_results r;
 	if(radix_file_socket_option(slot, RADIX_SOCKET_OPTION_UNIX_KIND, false, 0, &r))
-		return false;
-	return r.value == RADIX_SOCKET_TYPE_DATAGRAM;
+		return 0;
+	return r.value;
+}
+
+// Whether socket `slot` is a Unix socket that keeps the bounds of what is
+// sent on it, a datagram or a sequenced packet socket, whose receive takes
+// one datagram or record whole and whose send sends one whole. A network
+// socket and what is no socket are not.
+bool keeps_bounds(uint32_t slot) {
+	uint64_t kind = unix_kind(slot);
+	return kind == RADIX_SOCKET_TYPE_DATAGRAM || kind == RADIX_SOCKET_TYPE_SEQUENCED_PACKET;
 }
 
 // Whether Unix socket `slot` asks for the credentials of what it receives
@@ -970,7 +987,11 @@ int send_inet(uint32_t slot, const void *data, size_t size, int flags,
 // to the socket that `to`, an AF_UNIX address of `length` bytes, names, as
 // sendto(2) with `flags`, with the `count` descriptors `slots` holds. The
 // name is resolved as connect resolves it. A stream socket fails as on
-// Linux does: EISCONN if it is connected, else EOPNOTSUPP.
+// Linux does: EISCONN if it is connected, else EOPNOTSUPP. A sequenced
+// packet socket, which the kernel refuses as a stream socket, sends one
+// record on its connection instead, whatever the name, as Linux's does
+// (ADR 0633): its kind is asked for only then, as datagrams sent by name
+// are many.
 int send_to_name(uint32_t slot, const void *data, size_t size, int flags,
 		const struct sockaddr *to, socklen_t length, const uint32_t *slots, size_t count,
 		ssize_t *sent) {
@@ -986,8 +1007,17 @@ int send_to_name(uint32_t slot, const void *data, size_t size, int flags,
 	struct radix_directory_send_datagram_results r;
 	if(uint64_t status = radix_directory_send_datagram_with(radix::cancellable, path.dir,
 			path.text, path.len, slot, data, size, slots, count * sizeof(uint32_t),
-			send_flags(flags), &r); status)
-		return socket_errno(status);
+			send_flags(flags), &r); status) {
+		bool stream = is(status, RADIX_KERNEL_CONNECTED)
+				|| is(status, RADIX_KERNEL_NOT_SUPPORTED);
+		if(!stream || unix_kind(slot) != RADIX_SOCKET_TYPE_SEQUENCED_PACKET)
+			return socket_errno(status);
+		size_t done;
+		if(int e = send_on(radix::cancellable, slot, data, size, flags, slots, count, &done); e)
+			return e;
+		*sent = static_cast<ssize_t>(done);
+		return 0;
+	}
 	*sent = static_cast<ssize_t>(r.count);
 	return 0;
 }
@@ -995,7 +1025,8 @@ int send_to_name(uint32_t slot, const void *data, size_t size, int flags,
 // Sends the `sum` bytes of `hdr`'s buffers as one datagram from Unix
 // datagram socket `fd`, in slot `slot`, as sendmsg(2) with `flags`, with
 // the `files` descriptors `slots` holds, to the socket `hdr`'s name gives
-// if it has one. A datagram goes in one call, so the buffers are gathered.
+// if it has one; or as one record from a sequenced packet socket. A
+// datagram or a record goes in one call, so the buffers are gathered.
 int send_datagram_vector(int fd, uint32_t slot, const struct msghdr *hdr, size_t sum, int flags,
 		const uint32_t *slots, size_t files, ssize_t *length) {
 	if(sum > RADIX_FILE_DATAGRAM_MAX)
@@ -1491,14 +1522,17 @@ int Sysdeps<Socket>::operator()(int family, int type_and_flags, int protocol, in
 		return EAFNOSUPPORT;
 	switch(type) {
 	case SOCK_STREAM:
-	case SOCK_DGRAM: break;
-	// Linux's AF_UNIX has these, which Radix does not yet.
-	case SOCK_SEQPACKET: return ESOCKTNOSUPPORT;
+	case SOCK_DGRAM:
+	case SOCK_SEQPACKET: break;
 	default: return EINVAL;
 	}
 	if(protocol != 0 && protocol != PF_UNIX)
 		return EPROTONOSUPPORT;
 	uint32_t flags = description_flags(type_and_flags);
+	// A sequenced packet socket is a stream socket whose connection keeps
+	// the bounds of the records sent on it (ADR 0633).
+	if(type == SOCK_SEQPACKET)
+		flags |= RADIX_PIPE_FLAGS_RECORDS;
 	int e = radix::place(0, fd, [&](uint32_t slot) {
 		if(type == SOCK_DGRAM)
 			return radix_process_datagram_socket(radix::SLOT_PROCESS, slot, flags);
@@ -1515,13 +1549,16 @@ int Sysdeps<Socketpair>::operator()(int domain, int type_and_flags, int proto, i
 	int type = type_and_flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
 	switch(type) {
 	case SOCK_STREAM:
-	case SOCK_DGRAM: break;
-	case SOCK_SEQPACKET: return ESOCKTNOSUPPORT;
+	case SOCK_DGRAM:
+	case SOCK_SEQPACKET: break;
 	default: return EINVAL;
 	}
 	if(proto != 0 && proto != PF_UNIX)
 		return EPROTONOSUPPORT;
-	return make_pair(description_flags(type_and_flags), type == SOCK_DGRAM, fds);
+	uint32_t flags = description_flags(type_and_flags);
+	if(type == SOCK_SEQPACKET)
+		flags |= RADIX_PIPE_FLAGS_RECORDS;
+	return make_pair(flags, type == SOCK_DGRAM, fds);
 }
 
 int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr, socklen_t length) {
@@ -1729,11 +1766,12 @@ int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ss
 	if(int e = radix::iov_total(hdr->msg_iov, hdr->msg_iovlen, &sum); e)
 		return e;
 	// A name is for a datagram, and a stream socket says so itself. A
-	// datagram goes in one send of all its buffers, and may have no
-	// bytes: the kind of socket is asked for only where it changes that.
+	// datagram or a record goes in one send of all its buffers, and may
+	// have no bytes: the kind of socket is asked for only where it changes
+	// that.
 	if(hdr->msg_name && hdr->msg_namelen)
 		return send_datagram_vector(fd, slot, hdr, sum, flags, slots, files, length);
-	if((hdr->msg_iovlen > 1 || !sum) && is_unix_datagram(slot))
+	if((hdr->msg_iovlen > 1 || !sum) && keeps_bounds(slot))
 		return send_datagram_vector(fd, slot, hdr, sum, flags, slots, files, length);
 	// Descriptors go with a byte, and a stream with no bytes sends none,
 	// as on Linux.
@@ -1814,10 +1852,11 @@ int Sysdeps<Recvfrom>::operator()(int fd, void *buffer, size_t size, int flags,
 	if(!addr_length && !kind)
 		return receive_vector(fd, &iov, 1, flags, nullptr, length);
 	// A Unix socket says who sent what it received, which for a datagram
-	// socket is not the socket it is connected to.
+	// socket is not the socket it is connected to. A datagram or a
+	// sequenced packet socket takes one datagram or record.
 	uint32_t none[1];
 	Received files = {none, 0, 0, false};
-	bool datagram = kind && is_unix_datagram(slot);
+	bool datagram = kind && keeps_bounds(slot);
 	if(int e = receive_vector(fd, &iov, 1, flags, &files, length, datagram); e)
 		return e;
 	if(addr_length)
@@ -1894,10 +1933,11 @@ int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t 
 		if(files.room > RADIX_FILE_SEND_FILES_MAX)
 			files.room = RADIX_FILE_SEND_FILES_MAX;
 	}
-	// A datagram socket's receive takes one datagram, whatever the buffers
-	// and MSG_WAITALL say, even into none: the kind of socket is asked for
-	// where they say something else.
-	bool datagram = (hdr->msg_iovlen > 1 || kind) && is_unix_datagram(slot);
+	// A datagram socket's receive takes one datagram, and a sequenced
+	// packet socket's one record, whatever the buffers and MSG_WAITALL
+	// say, even into none: the kind of socket is asked for where they say
+	// something else.
+	bool datagram = (hdr->msg_iovlen > 1 || kind) && keeps_bounds(slot);
 	if(int e = receive_vector(fd, hdr->msg_iov, hdr->msg_iovlen, flags, &files, length,
 			datagram); e) {
 		// No files ride on a network socket's bytes: one that was not
@@ -1964,7 +2004,12 @@ int Sysdeps<GetSockopt>::operator()(int fd, int layer, int number, void *__restr
 	case SO_TYPE:
 		if(int e = get_option(slot, RADIX_SOCKET_OPTION_UNIX_KIND, &option); e)
 			return e;
-		value = option == RADIX_SOCKET_TYPE_DATAGRAM ? SOCK_DGRAM : SOCK_STREAM;
+		if(option == RADIX_SOCKET_TYPE_DATAGRAM)
+			value = SOCK_DGRAM;
+		else if(option == RADIX_SOCKET_TYPE_SEQUENCED_PACKET)
+			value = SOCK_SEQPACKET;
+		else
+			value = SOCK_STREAM;
 		break;
 	case SO_PASSCRED:
 		if(int e = get_option(slot, RADIX_SOCKET_OPTION_PASS_CREDENTIALS, &option); e)

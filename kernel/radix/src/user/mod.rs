@@ -47,22 +47,26 @@
 pub(crate) mod account;
 mod clock;
 pub mod crash;
+pub(crate) mod credentials;
 pub mod device;
 mod domain;
 pub(crate) mod files;
 mod firewall;
+pub(crate) mod host;
 pub mod init;
 mod ipc;
 mod jit;
 pub mod launch;
 mod linux;
 mod loader;
+pub(crate) mod memberships;
 pub(crate) mod memory;
 mod methods;
 pub mod names;
 pub mod network;
 mod notices;
 mod notify;
+pub mod numbers;
 pub mod objects;
 mod platform;
 pub(crate) mod posix;
@@ -73,11 +77,12 @@ pub mod random;
 mod ring;
 mod settings;
 mod syscall;
+pub(crate) mod users;
 mod vdso;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub use radix_abi::process::{EXIT_FAULT, EXIT_STOPPED};
 
@@ -135,6 +140,9 @@ pub struct UserThread {
     pub(crate) stock: account::Stock,
     /// Its Linux words, for a thread of a Linux program (ADR 0611).
     pub(crate) linux: linux::LinuxThread,
+    /// Its number in its process's number space, 0 in the machine's (ADR
+    /// 0631): what `gettid` gives a Linux program. Set before it runs.
+    pub(crate) local: AtomicU32,
 }
 
 impl Drop for UserThread {

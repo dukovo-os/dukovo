@@ -32,11 +32,18 @@ flags GiveFlags: u32 {
 }
 
 /// One forwarded Linux call, and the process that made it.
-interface linux_call = 0x0035 version 1 {
+interface linux_call = 0x0035 version 2 {
     kind = linux_call;
     /// The calling process's and thread's numbers, the user and group it
-    /// acts for, and the call's number. Needs no right.
-    method info = 1 () -> (process: u64, thread: u64, user: u32, group: u32, number: u64)
+    /// acts for, the call's number, and the process's and thread's machine
+    /// numbers. `process` and `thread` are their numbers in the number
+    /// space of the process that asks, which are the machine numbers when
+    /// it is in the machine's, as linuxd is; 0 when they are not in its
+    /// space (radix-number-space(2)). Needs no right. (Since version 2,
+    /// ADR 0631, `machine_process` and `machine_thread`, after version 1's
+    /// fields.)
+    method info = 1 () -> (process: u64, thread: u64, user: u32, group: u32, number: u64,
+                           machine_process: u64, machine_thread: u64)
         raises [no_such_slot, empty_slot, wrong_kind, gone];
     /// Copies `buffer`'s length in bytes (at most COPY_MAX) from the
     /// caller's memory at `address` into `buffer`, as a load of the

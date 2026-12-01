@@ -49,7 +49,7 @@ use super::super::ipc::{self, Message};
 use super::super::methods::{Answer, answer};
 use super::super::objects::{self, Object};
 use super::super::{UserRef, UserThread, cap_error, error};
-use super::{Args, Error, Result, files, is, kmalloc, state};
+use super::{Args, Error, Result, files, is, kmalloc};
 use crate::Arch;
 use crate::caps;
 use crate::sched::ThreadRef;
@@ -58,9 +58,9 @@ use crate::sched::ThreadRef;
 pub struct LinuxCall {
     /// The thread that made it, while it lives.
     caller: Weak<UserThread, Kmalloc>,
-    /// Its process's number.
+    /// Its process's machine number.
     process: u64,
-    /// Its thread's number.
+    /// Its thread's machine number.
     thread: u64,
     /// The user its process acted for when it made the call.
     user: u32,
@@ -176,7 +176,7 @@ fn made_for(
     let call = LinuxCall {
         caller: Arc::downgrade(caller_user),
         process: caller_user.process.number(),
-        thread: u64::from(state::tid(caller)),
+        thread: caller.id(),
         user: identity.user,
         group: identity.group,
         number,
@@ -211,12 +211,17 @@ pub fn method(
     match label {
         abi::INFO => {
             InfoArgs::decode(args)?;
+            // In the asker's number space: linuxd's is the machine's, where
+            // they are the machine numbers (ADR 0631).
+            let seen = |machine| crate::user::numbers::seen_by(&user.process, machine).unwrap_or(0);
             let results = InfoResults {
-                process: call.process,
-                thread: call.thread,
+                process: seen(call.process),
+                thread: seen(call.thread),
                 user: call.user,
                 group: call.group,
                 number: call.number,
+                machine_process: call.process,
+                machine_thread: call.thread,
             };
             answer(label, InfoResults::WORDS, results.encode())
         }

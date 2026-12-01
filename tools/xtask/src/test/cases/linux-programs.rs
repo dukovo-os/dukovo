@@ -15,7 +15,7 @@
 //! working-directory printer of the Dukovo system and the folder the shell
 //! is in. Each makes the calls itself, so that it is the kernel's answer
 //! that is checked, and says one line for a case that went wrong and, at
-//! the end, that all 36 cases passed on Dukovo: threads from the C library
+//! the end, that all [`CORE_CASES`] passed on Dukovo: threads from the C library
 //! and from a raw clone (a new thread word, the cleared word that wakes a
 //! join), a fork that sets the child's thread word, a vfork whose parent
 //! resumes after the child's exec, programs started from a Linux one (itself
@@ -28,8 +28,9 @@
 //! futex bit sets, requeues and wake-ops, a robust list marking the locks
 //! of a thread that ends, the calls the personality refuses, the
 //! identities, the lowest free descriptor, the umask, a pseudo-terminal's
-//! settings through the C library's termios calls, and the vDSO's clocks
-//! and CPU number against the calls'. The same file runs on a Linux machine, which
+//! settings through the C library's termios calls, the vDSO's clocks and
+//! CPU number against the calls', System V shared memory and semaphores,
+//! and the namespace links of /proc/self/ns. The same file runs on a Linux machine, which
 //! is how its expectations are known to be Linux's.
 //!
 //! Then the test programs of userspace/posix that pass on a Linux machine as
@@ -48,8 +49,10 @@
 //! would have given what it asked for. seccomp runs through `linux run`
 //! too, with `--status`, as run by its name it has no /proc: there linuxd
 //! gives /proc/self/status, whose seccomp mode, filters and no_new_privs it
-//! checks. The test ends when every program has run, so that one run shows
-//! all that failed.
+//! checks. Each run of `linux run` makes a domain of its own below
+//! alice's, `people/alice/linux-N`, which the kernel's log line for it
+//! shows (ADR 0630). The test ends when every program has run, so that
+//! one run shows all that failed.
 //!
 //! Building the programs needs musl-gcc (the package musl-tools), which ob
 //! doctor checks; the test says so when it is missing.
@@ -67,7 +70,7 @@ const CORE_MUSL: &str = "linux-core-musl";
 
 /// How many cases linux-core has: the table of userspace/linux/core.c, which
 /// a unit test counts.
-const CORE_CASES: usize = 42;
+const CORE_CASES: usize = 46;
 
 /// How long a run of linux-core may take, in seconds: the program ends a
 /// case that takes thirty and the script ends the program at 250, so that a
@@ -181,6 +184,10 @@ for name in seccomp seccomp-musl; do
 done
 "#;
 
+/// How many times run-view.sh runs `linux run`: jit and jit-musl twice
+/// each, seccomp and seccomp-musl once each.
+const VIEW_RUNS: usize = 6;
+
 /// A disk for the programs, which take a few mebibytes: a small FAT32, with
 /// room to spare.
 const DISKS: &[Disk] = &[linux_files_disk(64 * 1024, LABEL)];
@@ -188,7 +195,7 @@ const DISKS: &[Disk] = &[linux_files_disk(64 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-programs",
-    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 42 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, signals and restarts, interval timers and pause, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, umask, terminal settings, waits on thousands of descriptors, vectored I/O, descriptor owners, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
+    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 46 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, signals and restarts, interval timers and pause, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, umask, terminal settings, waits on thousands of descriptors, vectored I/O, descriptor owners, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs, sequenced packet sockets, System V shared memory and semaphores and the namespace links of /proc/self/ns (ADR 0634), and a PID namespace's numbers, which it skips unless it is process 1 of one, ADR 0631), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc, each run in a domain of its own below the owner's, ADR 0630) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -406,6 +413,18 @@ fn linux_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
                 &format!("linux-status: {name} exit status 0"),
             ],
         )?;
+    }
+    // Each run made its domain below alice's own (ADR 0630).
+    let log = vm.log();
+    let runs = log
+        .lines()
+        .filter(|line| line.contains("made domain `linux-") && line.contains(" below `alice` "))
+        .count();
+    if runs < VIEW_RUNS {
+        return Err(format!(
+            "{runs} runs of linux run made a domain below alice's, not one each; the log has: {}",
+            log.lines().filter(|line| line.contains("made domain")).collect::<Vec<_>>().join("; ")
+        ));
     }
 
     vm.press_power_button()?;

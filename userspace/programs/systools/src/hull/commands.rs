@@ -1,0 +1,978 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `hull`'s commands (ADR 0635), as runc carries them out where Podman
+//! and conmon read the result: what each prints, its exit status and the
+//! words of its failures.
+//!
+//! `create` plans the container from the bundle, lays out its view,
+//! builds it ([`assemble::build`]) and leaves process 1 made and not run,
+//! with the keeper holding it; `start` asks the keeper to exec the
+//! program in it. `state`, `list`, `kill`, `delete`, `update` and `exec`
+//! read `state.json` and ask the kernel whether a process lives
+//! (`process_file`), or ask the keeper. `run` is `create`, `start`, a
+//! wait for process 1 and `delete`, as runc's `run` without `--detach`.
+//!
+//! Besides `state.json` and `lock`, the state folder holds the copy of
+//! `config.json` that `start`, `exec` and `delete` read again, the
+//! program `start` runs (`process.json`), linuxd's mount list (`mounts`),
+//! and the keeper's socket and log (`keeper`, `keeper.log`). When the
+//! container misbehaves after `start`, `keeper.log` says what the keeper
+//! did and what linuxd said.
+//!
+//! With `--log`, a failure is written there too, as a JSON object with
+//! `--log-format json` (`level`, `msg`, `time`), as libpod reads runc's
+//! log; the notes of what was taken and ignored go there, or to the
+//! standard error without one.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{Duration, Instant, SystemTime};
+
+use radix_abi::process::NamespaceKind;
+use socket2::{Domain, SockAddr, Socket, Type};
+
+use super::assemble::layout::{self, Entry, Kind, Look, Source};
+use super::assemble::{self, Held, Input, Joined, Kernel, Program};
+use super::cli::{self, Command, Global, ListFormat, LogFormat};
+use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
+use super::keeper::{self, Request};
+use super::plan::{self, Ids, Plan, ProcessPlan, clean};
+use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
+use super::{features, hooks, seccomp, spec};
+use crate::args::Args;
+use crate::sys::slot_of;
+use crate::util::{self, Fail, fail, strip_os_error};
+
+/// The copy of `config.json` in the state folder.
+const CONFIG: &str = "config.json";
+/// linuxd's list of the container's mounts.
+const MOUNTS: &str = "mounts";
+/// The keeper's standard output and error.
+const KEEPER_LOG: &str = "keeper.log";
+/// The kernel's FUSE connections: each open is a new one.
+const FUSE: &str = "/devices/fuse";
+/// What the keeper's and linuxd's standard input is.
+const NULL: &str = "/devices/null";
+/// How long `delete` waits for the keeper to end.
+const KEEPER_END: Duration = Duration::from_secs(10);
+/// The signals `run` and `exec` pass on to the process they wait for.
+const PASSED_ON: [i32; 8] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGWINCH,
+    libc::SIGALRM,
+];
+
+/// `hull`: runs the command line's command.
+///
+/// # Errors
+///
+/// The command's failure, which is also written to `--log`.
+pub fn main(args: &mut Args) -> Result<i32, Fail> {
+    let invocation = cli::parse(args)?;
+    let log = Log::open(&invocation.global);
+    let result =
+        Context::new(&invocation.global, log).and_then(|context| context.run(&invocation.command));
+    if let Err(failure) = &result
+        && !failure.message.is_empty()
+        && !failure.usage
+    {
+        Log::open(&invocation.global).error(&failure.message);
+    }
+    result
+}
+
+/// `--log`: where failures and notes go.
+struct Log {
+    file: Option<File>,
+    format: LogFormat,
+}
+
+impl Log {
+    fn open(global: &Global) -> Log {
+        // A log that cannot be opened leaves the standard error, which
+        // carries the failure as well.
+        let file = global
+            .log
+            .as_ref()
+            .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
+        Log { file, format: global.log_format }
+    }
+
+    /// One line at `level`, as logrus writes runc's.
+    fn line(&self, level: &str, message: &str) -> Option<()> {
+        let mut file = self.file.as_ref()?;
+        let time = state::stamp(SystemTime::now()).unwrap_or_default();
+        let line = log_line(self.format, level, message, &time);
+        file.write_all(line.as_bytes()).ok()
+    }
+
+    fn error(&self, message: &str) {
+        let _ = self.line("error", message);
+    }
+
+    /// A note, to the log or else to the standard error.
+    fn warn(&self, message: &str) {
+        if self.line("warning", message).is_none() {
+            eprintln!("hull: {message}");
+        }
+    }
+}
+
+/// A line of runc's log in `format`.
+fn log_line(format: LogFormat, level: &str, message: &str, time: &str) -> String {
+    match format {
+        LogFormat::Json => {
+            let object = serde_json::json!({ "level": level, "msg": message, "time": time });
+            format!("{object}\n")
+        }
+        LogFormat::Text => format!("time=\"{time}\" level={level} msg={message:?}\n"),
+    }
+}
+
+/// What every command works with.
+struct Context {
+    root: PathBuf,
+    /// Whether `--root` was given, so that a missing one is an error.
+    root_given: bool,
+    log: Log,
+    systemd_cgroup: bool,
+}
+
+impl Context {
+    fn new(global: &Global, log: Log) -> Result<Context, Fail> {
+        let root = match &global.root {
+            Some(root) => {
+                let cwd = std::env::current_dir()
+                    .map_err(|error| fail(format!(".: {}", strip_os_error(&error))))?;
+                state::revise_root(Path::new(root), &cwd)?
+            }
+            None => state::default_root(sysapi::process::uid()),
+        };
+        Ok(Context {
+            root,
+            root_given: global.root.is_some(),
+            log,
+            systemd_cgroup: global.systemd_cgroup,
+        })
+    }
+
+    fn run(&self, command: &Command) -> Result<i32, Fail> {
+        match command {
+            Command::Help => {
+                println!("{}", cli::USAGE);
+                Ok(0)
+            }
+            Command::Create(options) => self.create(options, true).map(|_| 0),
+            Command::Run(options) => self.run_container(options),
+            Command::Start { id } => self.start(id).map(|()| 0),
+            Command::State { id } => self.state(id).map(|()| 0),
+            Command::Kill { all, id, signal } => self.kill(id, *all, *signal).map(|()| 0),
+            Command::Delete { force, id } => self.delete(id, *force).map(|()| 0),
+            Command::Exec(options) => self.exec(options),
+            Command::Features => {
+                print!("{}", features::json(&features::features())?);
+                Ok(0)
+            }
+            Command::Update(options) => self.update(options).map(|()| 0),
+            Command::List { format, quiet } => self.list(*format, *quiet).map(|()| 0),
+            Command::Spec { bundle, rootless } => {
+                spec::write(bundle.as_deref().map(Path::new), rootless.then(own_ids))?;
+                Ok(0)
+            }
+            Command::ImageUnpack { layout, directory } => image_unpack(layout, directory),
+            Command::Keeper { linuxd, mounts, id } => {
+                let container = Container::new(&self.root, id)?;
+                keeper::run(container.dir(), *linuxd, mounts)
+            }
+            Command::Refused { command, reason } => Err(fail(format!("{command}: {reason}"))),
+        }
+    }
+
+    /// `create`, and `run`'s first half: process 1's machine number.
+    /// `detached` is `create`'s, which returns before the container ends.
+    fn create(&self, options: &cli::Create, detached: bool) -> Result<u64, Fail> {
+        let container = Container::new(&self.root, &options.id)?;
+        container.create()?;
+        let lock = container.lock()?;
+        match self.build(options, detached, &container, &lock) {
+            Ok(pid) => Ok(pid),
+            Err(failure) => {
+                // What was made goes with the keeper, if it was started.
+                let _ = keeper::ask(container.dir(), &Request::Stop);
+                let _ = container.remove(lock);
+                Err(failure)
+            }
+        }
+    }
+
+    fn build(
+        &self,
+        options: &cli::Create,
+        detached: bool,
+        container: &Container,
+        lock: &Lock,
+    ) -> Result<u64, Fail> {
+        let dir = container.dir();
+        let bundle = bundle_path(options.bundle.as_deref())?;
+        let text = fs::read(Path::new(&bundle).join(CONFIG))
+            .map_err(|error| fail(format!("{bundle}/{CONFIG}: {}", strip_os_error(&error))))?;
+        let plan = plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))?;
+        assemble::check_namespaces(plan.namespaces).map_err(fail)?;
+        check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
+        let rootfs = rootfs_path(&plan.root, &bundle);
+        let disk = Disk { rootfs: PathBuf::from(&rootfs) };
+        let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
+        let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
+        let filter = compile_filter(&plan)?;
+        let mut state = State {
+            oci_version: plan.oci_version.clone(),
+            id: options.id.clone(),
+            pid: 0,
+            status: Status::Creating,
+            bundle: bundle.clone(),
+            rootfs: rootfs.clone(),
+            created: state::stamp(SystemTime::now())?,
+            annotations: plan.annotations.clone(),
+            owner: util::user_name(sysapi::process::uid()),
+            keeper: 0,
+            domain: domain_path(&options.id),
+            config_digest: state::config_digest(&text),
+        };
+        container.write(lock, &state)?;
+        let mounts = dir.join(MOUNTS);
+        write_file(&mounts, &crate::linux::view::mounts_text(&layout.mounts))?;
+        write_file(&dir.join(CONFIG), &String::from_utf8_lossy(&text))?;
+        let program = program_of(&plan.process);
+        let program_text = serde_json::to_string(&program).map_err(|e| fail(e.to_string()))?;
+        write_file(&dir.join(keeper::PROGRAM), &program_text)?;
+        // Process 1's descriptors first, before anything opened here can
+        // take a free number among them.
+        let terminal = if plan.process.terminal {
+            Some(sysapi::terminal::open_pty(None).map_err(|e| failed("a terminal", &e))?)
+        } else {
+            None
+        };
+        let descriptors =
+            descriptors(terminal.as_ref().map(|pty| &pty.terminal), options.preserve_fds);
+        let opened = Opened::open(dir)?;
+        let held = Held {
+            connection: slot_of_fd(&opened.fuse),
+            hull: slot_of_fd(&opened.hull),
+            linuxd: slot_of_fd(&opened.linuxd),
+            descriptors,
+            daemon_stdio: [
+                slot_of_fd(&opened.null),
+                slot_of_fd(&opened.log),
+                slot_of_fd(&opened.log),
+            ],
+        };
+        let root = self.root.to_string_lossy();
+        let mounts_text = mounts.to_string_lossy();
+        let input = Input {
+            id: &options.id,
+            plan: &plan,
+            layout: &layout,
+            linuxd_root: &linuxd_root,
+            rootfs: &rootfs,
+            filter: filter.as_deref(),
+            machine_name: &util::hostname(),
+            root: &root,
+            mounts_file: &mounts_text,
+            held: &held,
+        };
+        let built = assemble::build(&mut Kernel::new(), &input).map_err(fail)?;
+        if let (Some(pty), Some(socket)) = (&terminal, &options.console_socket) {
+            send_console(socket, &pty.master, &pty.path)?;
+        }
+        state.pid = u32::try_from(built.pid).map_err(|_| fail("process 1's number".into()))?;
+        state.keeper =
+            u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
+        let shown = state::state_json(&state.shown(true))?;
+        for (kind, list) in [
+            ("prestart", &plan.hooks.prestart),
+            ("createRuntime", &plan.hooks.create_runtime),
+            ("createContainer", &plan.hooks.create_container),
+        ] {
+            hooks::run(kind, list, &shown).map_err(fail)?;
+        }
+        state.status = Status::Created;
+        container.write(lock, &state)?;
+        if let Some(path) = &options.pid_file {
+            util::replace_whole(Path::new(path), &built.pid.to_string(), 0o644)
+                .map_err(|error| failed(path, &error))?;
+        }
+        if self.systemd_cgroup {
+            self.log.warn("--systemd-cgroup is ignored: a resource domain has no systemd slice");
+        }
+        let filter_note = filter.as_ref().and(assemble::filter_note(&plan.process));
+        for note in plan.notes.iter().chain(&layout.notes).map(String::as_str).chain(filter_note) {
+            self.log.warn(note);
+        }
+        Ok(built.pid)
+    }
+
+    fn start(&self, id: &str) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let lock = container.lock()?;
+        let mut state = container.read()?;
+        match state.shown(running(&state)).status {
+            Status::Created => {}
+            Status::Stopped => {
+                return Err(fail("cannot start a container that has stopped".into()));
+            }
+            Status::Running => {
+                return Err(fail("cannot start an already running container".into()));
+            }
+            Status::Creating => {
+                return Err(fail("cannot start a container in the creating state".into()));
+            }
+        }
+        let plan = read_plan(&container)?;
+        let shown = state::state_json(&state.shown(true))?;
+        hooks::run("startContainer", &plan.hooks.start_container, &shown).map_err(fail)?;
+        keeper::ask(container.dir(), &Request::Start).map_err(|why| {
+            fail(why.unwrap_or_else(|| "cannot start a container that has stopped".into()))
+        })?;
+        state.status = Status::Running;
+        container.write(&lock, &state)?;
+        let shown = state::state_json(&state.shown(true))?;
+        for warning in hooks::run_warning("poststart", &plan.hooks.poststart, &shown) {
+            self.log.warn(&warning);
+        }
+        Ok(())
+    }
+
+    fn state(&self, id: &str) -> Result<(), Fail> {
+        let state = Container::new(&self.root, id)?.read()?;
+        print!("{}", state::state_json(&state.shown(running(&state)))?);
+        Ok(())
+    }
+
+    fn kill(&self, id: &str, all: bool, signal: i32) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let state = container.read()?;
+        let no_keeper = |why: Option<String>| fail(why.unwrap_or_else(|| NOT_RUNNING.into()));
+        match state.shown(running(&state)).status {
+            Status::Stopped | Status::Creating => Err(fail(NOT_RUNNING.into())),
+            // Process 1 has not run, so nothing takes a signal: the
+            // container ends, as runc's init would at the signal.
+            Status::Created => {
+                keeper::ask(container.dir(), &Request::Stop).map(drop).map_err(no_keeper)
+            }
+            Status::Running if all => {
+                keeper::ask(container.dir(), &Request::Kill(signal)).map(drop).map_err(no_keeper)
+            }
+            Status::Running => {
+                let pid = libc::pid_t::try_from(state.pid).map_err(|_| fail(NOT_RUNNING.into()))?;
+                sysapi::process::kill(pid, signal).map_err(|error| failed("kill", &error))
+            }
+        }
+    }
+
+    fn delete(&self, id: &str, force: bool) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let gone = || if force { Ok(()) } else { Err(fail(NOT_EXIST.into())) };
+        if !container.dir().exists() {
+            return gone();
+        }
+        let lock = container.lock()?;
+        let Ok(state) = container.read() else {
+            // A create that failed before its state was written.
+            container.remove(lock)?;
+            return gone();
+        };
+        if state.shown(running(&state)).status == Status::Running && !force {
+            let id = container.id();
+            return Err(fail(format!("cannot delete container {id} that is not stopped: running")));
+        }
+        // The keeper stops the domain, which ends linuxd and what is left,
+        // and ends; one that has ended already answers nothing.
+        let _ = keeper::ask(container.dir(), &Request::Stop);
+        let began = Instant::now();
+        while Kernel::alive(state.keeper.into()) && began.elapsed() < KEEPER_END {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Ok(plan) = read_plan(&container) {
+            let shown = state::state_json(&state.shown(false))?;
+            for warning in hooks::run_warning("poststop", &plan.hooks.poststop, &shown) {
+                self.log.warn(&warning);
+            }
+        }
+        container.remove(lock)
+    }
+
+    fn exec(&self, options: &cli::Exec) -> Result<i32, Fail> {
+        let container = Container::new(&self.root, &options.id)?;
+        let state = container.read()?;
+        match state.shown(running(&state)).status {
+            Status::Running => {}
+            Status::Stopped => return Err(fail("cannot exec in a stopped container".into())),
+            Status::Created | Status::Creating => return Err(fail(NOT_RUNNING.into())),
+        }
+        let plan = read_plan(&container)?;
+        let process = exec_process_plan(&plan.process, options)?;
+        check_console(process.terminal, options.console_socket.as_deref(), options.detach)?;
+        let filter = compile_filter(&plan)?;
+        let terminal = if process.terminal {
+            Some(sysapi::terminal::open_pty(None).map_err(|e| failed("a terminal", &e))?)
+        } else {
+            None
+        };
+        let descriptors =
+            descriptors(terminal.as_ref().map(|pty| &pty.terminal), options.preserve_fds);
+        let view = keeper::ask(container.dir(), &Request::View)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?
+            .ok_or_else(|| fail("the keeper sent no view".into()))?;
+        let mut kernel = Kernel::new();
+        let pid = u64::from(state.pid);
+        let mut space = |kind| kernel.namespace_of(pid, kind).map_err(fail);
+        let numbers = space(NamespaceKind::Numbers)?;
+        let users = space(NamespaceKind::Users)?;
+        let host = if plan.namespaces.uts { Some(space(NamespaceKind::Host)?) } else { None };
+        let joined = Joined { view: kernel.hold(view), numbers, users, host };
+        if !options.detach {
+            // Blocked before the number is known, so that none is lost
+            // between the start and the wait.
+            sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
+        }
+        let number = assemble::exec_process(
+            &mut kernel,
+            &joined,
+            &process,
+            filter.as_deref(),
+            &descriptors,
+            plan.network,
+        )
+        .map_err(fail)?;
+        drop(kernel);
+        if let (Some(pty), Some(socket)) = (&terminal, &options.console_socket) {
+            send_console(socket, &pty.master, &pty.path)?;
+        }
+        drop(terminal);
+        if let Some(path) = &options.pid_file {
+            util::replace_whole(Path::new(path), &number.to_string(), 0o644)
+                .map_err(|error| failed(path, &error))?;
+        }
+        if options.detach {
+            return Ok(0);
+        }
+        wait_passing_on(number)
+    }
+
+    fn update(&self, options: &cli::Update) -> Result<(), Fail> {
+        let container = Container::new(&self.root, &options.id)?;
+        let _lock = container.lock()?;
+        let state = container.read()?;
+        if state.shown(running(&state)).status == Status::Stopped {
+            return Err(fail(format!("cannot update container {}: {NOT_RUNNING}", options.id)));
+        }
+        let mut resources = resources_of(options.resources.as_deref())?;
+        apply_flags(&mut resources, options);
+        let mut notes = Vec::new();
+        let limits = plan::limits(&resources, &mut notes).map_err(|e| fail(e.to_string()))?;
+        keeper::ask(container.dir(), &Request::Update(limits))
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        for note in &notes {
+            self.log.warn(note);
+        }
+        Ok(())
+    }
+
+    fn list(&self, format: ListFormat, quiet: bool) -> Result<(), Fail> {
+        let listing = state::list(&self.root, self.root_given, running)?;
+        for problem in &listing.problems {
+            eprintln!("{problem}");
+        }
+        if quiet {
+            for container in &listing.containers {
+                println!("{}", container.id);
+            }
+            return Ok(());
+        }
+        match format {
+            ListFormat::Table => print!("{}", state::table(&listing.containers)),
+            ListFormat::Json => print!("{}", state::list_json(&listing.containers)?),
+        }
+        Ok(())
+    }
+
+    /// `run`: `create`, `start`, a wait for process 1 with the signals
+    /// passed on, and `delete`: process 1's exit status.
+    fn run_container(&self, options: &cli::Create) -> Result<i32, Fail> {
+        sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
+        let pid = self.create(options, false)?;
+        if let Err(failure) = self.start(&options.id) {
+            let _ = self.delete(&options.id, true);
+            return Err(failure);
+        }
+        let code = wait_passing_on(pid);
+        let _ = sysapi::signal::unblock(&PASSED_ON);
+        self.delete(&options.id, true)?;
+        code
+    }
+}
+
+/// Whether a container's process 1 lives, as `state` and `list` show it:
+/// for a created container, whether the keeper that holds it does.
+fn running(state: &State) -> bool {
+    match state.status {
+        Status::Created => Kernel::alive(state.keeper.into()),
+        Status::Running => Kernel::alive(state.pid.into()),
+        Status::Creating | Status::Stopped => false,
+    }
+}
+
+/// The person's own user and group, for a container with no user
+/// namespace and for `spec --rootless`.
+fn own_ids() -> Ids {
+    Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() }
+}
+
+/// `what: error`, as a failure.
+fn failed(what: &str, error: &io::Error) -> Fail {
+    fail(format!("{what}: {}", strip_os_error(error)))
+}
+
+/// The slot of a descriptor's capability.
+fn slot_of_fd(fd: &impl AsFd) -> u32 {
+    sysapi::kernel::slot_of(fd)
+}
+
+/// `--bundle`, or the folder Hull runs in, absolute and cleaned.
+fn bundle_path(bundle: Option<&str>) -> Result<String, Fail> {
+    let cwd = std::env::current_dir().map_err(|error| failed(".", &error))?;
+    let joined = match bundle {
+        Some(bundle) => cwd.join(bundle),
+        None => cwd,
+    };
+    Ok(clean(&joined.to_string_lossy()))
+}
+
+/// `root.path`, absolute: relative to the bundle when it is relative.
+fn rootfs_path(root: &str, bundle: &str) -> String {
+    if root.starts_with('/') { clean(root) } else { clean(&format!("{bundle}/{root}")) }
+}
+
+/// Refuses a terminal and a console socket that do not go together, with
+/// runc's words.
+fn check_console(terminal: bool, socket: Option<&str>, detached: bool) -> Result<(), Fail> {
+    match (terminal, socket) {
+        (true, None) if detached => Err(fail(
+            "cannot allocate tty if runc will detach without setting console socket".into(),
+        )),
+        (true, None) => Err(fail(
+            "Hull gives a container a terminal through --console-socket only; pass one".into(),
+        )),
+        (false, Some(_)) => {
+            Err(fail("cannot use console socket if runc will not detach or allocate tty".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `linux.seccomp`, compiled for `exec_filter`.
+fn compile_filter(plan: &Plan) -> Result<Option<Vec<u8>>, Fail> {
+    let Some(seccomp) = &plan.seccomp else { return Ok(None) };
+    let refused = |error: seccomp::Error| fail(format!("config.json: 'linux.seccomp': {error}"));
+    let profile = seccomp::Profile::from_json(&seccomp.to_string()).map_err(refused)?;
+    Ok(Some(profile.compile().map_err(refused)?.to_bytes()))
+}
+
+/// What `start` runs of a process.
+fn program_of(process: &ProcessPlan) -> Program {
+    Program { args: process.args.clone(), env: process.env.clone(), cwd: process.cwd.clone() }
+}
+
+/// The plan of the `config.json` the container was made from.
+fn read_plan(container: &Container) -> Result<Plan, Fail> {
+    let path = container.dir().join(CONFIG);
+    let text = fs::read(&path).map_err(|error| failed(&path.to_string_lossy(), &error))?;
+    plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))
+}
+
+/// Writes a file of the state folder, for the person alone.
+fn write_file(path: &Path, text: &str) -> Result<(), Fail> {
+    util::replace_whole(path, text, 0o600).map_err(|error| failed(&path.to_string_lossy(), &error))
+}
+
+/// The person's domain, as `/processes/self/status` names it, with the
+/// container's below it: what `state.json` records.
+fn domain_path(id: &str) -> String {
+    let status = fs::read_to_string("/processes/self/status").unwrap_or_default();
+    let own = status.lines().find_map(|line| line.strip_prefix("domain: "));
+    let name = assemble::domain_name(id);
+    own.map_or_else(|| name.to_string(), |own| format!("{own}/{name}"))
+}
+
+/// Process 1's descriptors: the terminal as 0, 1 and 2, or this process's
+/// own, then the `preserve` after them; each slot with the number it
+/// takes. A number that is not open is left out.
+fn descriptors(terminal: Option<&OwnedFd>, preserve: u32) -> Vec<(u32, u32)> {
+    let open = |n: u32| {
+        let slot = slot_of(n.cast_signed());
+        radix_abi::capability::info(&crate::sys::SYS, slot).is_ok().then_some((slot, n))
+    };
+    let mut list: Vec<(u32, u32)> = match terminal {
+        Some(terminal) => (0..3).map(|n| (slot_of_fd(terminal), n)).collect(),
+        None => (0..3).filter_map(open).collect(),
+    };
+    list.extend((3..3 + preserve).filter_map(open));
+    list
+}
+
+/// What `create` opens for the keeper and linuxd.
+struct Opened {
+    fuse: File,
+    hull: File,
+    linuxd: File,
+    null: File,
+    log: File,
+}
+
+impl Opened {
+    fn open(dir: &Path) -> Result<Opened, Fail> {
+        let open = |path: &str, write: bool| {
+            OpenOptions::new().read(true).write(write).open(path).map_err(|e| failed(path, &e))
+        };
+        let log = dir.join(KEEPER_LOG);
+        Ok(Opened {
+            fuse: open(FUSE, true)?,
+            hull: open(assemble::HULL, false)?,
+            linuxd: open(assemble::LINUXD, false)?,
+            null: open(NULL, true)?,
+            log: OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&log)
+                .map_err(|error| failed(&log.to_string_lossy(), &error))?,
+        })
+    }
+}
+
+/// Sends the terminal's leader over the console socket, as runc does:
+/// the terminal's path as the message, the leader as its one descriptor.
+/// hull-monitor's socket keeps records' bounds (`SOCK_SEQPACKET`, ADR
+/// 0636); conmon's is a stream, which is tried next.
+fn send_console(path: &str, master: &OwnedFd, name: &Path) -> Result<(), Fail> {
+    let address = SockAddr::unix(path).map_err(|error| failed(path, &error))?;
+    let stream = [Type::SEQPACKET, Type::STREAM]
+        .into_iter()
+        .find_map(|kind| {
+            let socket = Socket::new(Domain::UNIX, kind, None).ok()?;
+            socket.connect(&address).ok()?;
+            Some(UnixStream::from(OwnedFd::from(socket)))
+        })
+        .ok_or_else(|| fail(format!("{path}: cannot connect to the console socket")))?;
+    sysapi::net::send_with_fds(&stream, name.as_os_str().as_bytes(), &[master.as_fd()])
+        .map_err(|error| failed(path, &error))
+}
+
+/// Waits for child `number`, passing on the signals of [`PASSED_ON`],
+/// which the caller has blocked: its exit status, or 128 and the signal
+/// that ended it.
+fn wait_passing_on(number: u64) -> Result<i32, Fail> {
+    let pid = libc::pid_t::try_from(number).map_err(|_| fail(format!("process {number}")))?;
+    // The thread takes the blocked signals for good; the process ends
+    // with the wait.
+    let _ = std::thread::Builder::new().name("signals".into()).spawn(move || {
+        while let Ok(signal) = sysapi::signal::wait(&PASSED_ON) {
+            let _ = sysapi::process::kill(pid, signal);
+        }
+    });
+    let status = sysapi::process::wait(pid).map_err(|error| failed("waiting", &error))?;
+    Ok(exit_code(status))
+}
+
+/// A status as a shell gives it: the code, or 128 and the signal.
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// `exec`'s process: `--process`'s file, or `config.json`'s with the
+/// command line's program, folder, environment, user and terminal.
+fn exec_process_plan(base: &ProcessPlan, options: &cli::Exec) -> Result<ProcessPlan, Fail> {
+    if let Some(path) = &options.process {
+        let text = fs::read(path).map_err(|error| failed(path, &error))?;
+        return plan::process_from_json(&text).map_err(|error| fail(error.to_string()));
+    }
+    if options.args.is_empty() {
+        return Err(fail("exec needs a program to run".into()));
+    }
+    let mut process = base.clone();
+    process.args.clone_from(&options.args);
+    process.terminal = options.tty;
+    if let Some(cwd) = &options.cwd {
+        process.cwd.clone_from(cwd);
+    }
+    process.env.extend(options.env.iter().cloned());
+    if let Some(user) = options.user {
+        process.user.uid = user.uid;
+        if let Some(gid) = user.gid {
+            process.user.gid = gid;
+        }
+    }
+    Ok(process)
+}
+
+/// `update --resources`: the file, the standard input for `-`, or none.
+fn resources_of(path: Option<&str>) -> Result<Resources, Fail> {
+    let text = match path {
+        None => return Ok(Resources::default()),
+        Some("-") => {
+            let mut text = Vec::new();
+            io::stdin().read_to_end(&mut text).map_err(|error| failed("-", &error))?;
+            text
+        }
+        Some(path) => fs::read(path).map_err(|error| failed(path, &error))?,
+    };
+    serde_json::from_slice(&text).map_err(|error| fail(format!("the resources: {error}")))
+}
+
+/// `update`'s flags over the file's resources: a flag wins.
+fn apply_flags(resources: &mut Resources, options: &cli::Update) {
+    if let Some(memory) = options.memory {
+        resources.memory.get_or_insert_with(Memory::default).limit = Some(memory);
+    }
+    if let Some(limit) = options.pids_limit {
+        resources.pids.get_or_insert_with(Pids::default).limit = Some(limit);
+    }
+    if let Some(shares) = options.cpu_share {
+        resources.cpu.get_or_insert_with(Cpu::default).shares = Some(shares);
+    }
+    if let Some(weight) = options.blkio_weight {
+        resources.block_io.get_or_insert_with(BlockIo::default).weight = Some(weight);
+    }
+}
+
+/// `image unpack`: prints the top layer's chain id, which names the
+/// read-only snapshot a bundle's root filesystem is made from.
+#[cfg(target_os = "radix")]
+fn image_unpack(layout: &str, directory: &str) -> Result<i32, Fail> {
+    let unpacked = super::image::unpack(&super::image::store::Radix, layout, Path::new(directory))
+        .map_err(|error| fail(error.to_string()))?;
+    println!("{}", unpacked.top());
+    Ok(0)
+}
+
+#[cfg(not(target_os = "radix"))]
+fn image_unpack(_layout: &str, _directory: &str) -> Result<i32, Fail> {
+    Err(fail("hull image unpack makes Btrfs snapshots, which only Dukovo has".into()))
+}
+
+/// The person's files as the layout looks at them: the root filesystem
+/// below its folder, the rest from the person's root.
+struct Disk {
+    rootfs: PathBuf,
+}
+
+impl Disk {
+    fn path(&self, source: &Source) -> Option<PathBuf> {
+        match source {
+            Source::Rootfs(path) if path.is_empty() => Some(self.rootfs.clone()),
+            Source::Rootfs(path) => Some(self.rootfs.join(path)),
+            Source::Person(path) => Some(PathBuf::from(path)),
+            _ => None,
+        }
+    }
+}
+
+/// What is at `path`, not following a link at its end.
+fn kind_at(path: &Path) -> Option<Kind> {
+    let kind = fs::symlink_metadata(path).ok()?.file_type();
+    Some(if kind.is_dir() {
+        Kind::Folder
+    } else if kind.is_file() {
+        Kind::File
+    } else if kind.is_symlink() {
+        Kind::Link(fs::read_link(path).ok()?.to_string_lossy().into_owned())
+    } else if kind.is_char_device() || kind.is_block_device() {
+        Kind::Device
+    } else {
+        Kind::Other
+    })
+}
+
+impl Look for Disk {
+    fn list(&self, source: &Source) -> Result<Vec<Entry>, String> {
+        let path = self.path(source).ok_or_else(|| format!("{source:?} is no folder"))?;
+        let cannot = |error: io::Error| format!("{}: {}", path.display(), strip_os_error(&error));
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&path).map_err(cannot)? {
+            let entry = entry.map_err(cannot)?;
+            if let Some(kind) = kind_at(&entry.path()) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                entries.push(Entry { name, kind });
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    fn kind(&self, source: &Source) -> Option<Kind> {
+        kind_at(&self.path(source)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hull::cli::ExecUser;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hull-commands-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_log_is_runcs_logrus_lines() {
+        let time = "2026-12-01T00:00:00Z";
+        let json = log_line(LogFormat::Json, "error", "container does not exist", time);
+        let object: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(object["level"], "error");
+        assert_eq!(object["msg"], "container does not exist");
+        assert_eq!(object["time"], time);
+        assert!(json.ends_with('\n'));
+        let text = log_line(LogFormat::Text, "warning", "a \"b\"", time);
+        assert_eq!(text, format!("time=\"{time}\" level=warning msg=\"a \\\"b\\\"\"\n"));
+    }
+
+    #[test]
+    fn a_terminal_needs_a_console_socket_and_a_socket_needs_a_terminal() {
+        assert!(check_console(false, None, true).is_ok());
+        assert!(check_console(true, Some("/s"), true).is_ok());
+        let detached = check_console(true, None, true).unwrap_err().message;
+        assert_eq!(
+            detached,
+            "cannot allocate tty if runc will detach without setting console socket"
+        );
+        assert!(check_console(true, None, false).is_err());
+        let socket = check_console(false, Some("/s"), true).unwrap_err().message;
+        assert_eq!(socket, "cannot use console socket if runc will not detach or allocate tty");
+    }
+
+    #[test]
+    fn the_root_filesystem_is_relative_to_the_bundle() {
+        assert_eq!(rootfs_path("rootfs", "/home/a/b"), "/home/a/b/rootfs");
+        assert_eq!(rootfs_path("/srv/root/", "/home/a/b"), "/srv/root");
+        assert_eq!(rootfs_path("../x", "/home/a/b"), "/home/a/x");
+    }
+
+    #[test]
+    fn an_exec_takes_the_containers_process_with_the_command_lines_changes() {
+        let base = ProcessPlan {
+            terminal: true,
+            args: vec!["sh".into()],
+            env: vec!["PATH=/bin".into()],
+            cwd: "/".into(),
+            user: crate::hull::config::User { uid: 0, gid: 7, ..Default::default() },
+            capabilities: None,
+            rlimits: Vec::new(),
+            no_new_privileges: true,
+            oom_score_adj: None,
+        };
+        let options = cli::Exec {
+            args: vec!["true".into()],
+            env: vec!["A=b".into()],
+            cwd: Some("/work".into()),
+            user: Some(ExecUser { uid: 33, gid: None }),
+            ..cli::Exec::default()
+        };
+        let process = exec_process_plan(&base, &options).unwrap();
+        assert_eq!(process.args, ["true"]);
+        assert_eq!(process.env, ["PATH=/bin", "A=b"]);
+        assert_eq!((process.cwd.as_str(), process.user.uid, process.user.gid), ("/work", 33, 7));
+        assert!(!process.terminal && process.no_new_privileges);
+        let none = cli::Exec::default();
+        assert_eq!(
+            exec_process_plan(&base, &none).unwrap_err().message,
+            "exec needs a program to run"
+        );
+        let dir = folder("process");
+        let file = dir.join("process.json");
+        fs::write(&file, r#"{"args": ["id"], "cwd": "/", "user": {"uid": 5}}"#).unwrap();
+        let given =
+            cli::Exec { process: Some(file.to_string_lossy().into()), ..cli::Exec::default() };
+        let process = exec_process_plan(&base, &given).unwrap();
+        assert_eq!((process.args[0].as_str(), process.user.uid), ("id", 5));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updates_flags_win_over_the_file() {
+        let mut resources: Resources =
+            serde_json::from_str(r#"{"memory": {"limit": 1}, "pids": {"limit": 4}}"#).unwrap();
+        let options = cli::Update {
+            memory: Some(1 << 26),
+            cpu_share: Some(2048),
+            blkio_weight: Some(500),
+            ..cli::Update::default()
+        };
+        apply_flags(&mut resources, &options);
+        let limits = plan::limits(&resources, &mut Vec::new()).unwrap();
+        assert_eq!(limits.memory_pages, Some(16384));
+        assert_eq!(limits.threads, Some(4));
+        assert!(limits.cpu_weight.is_some() && limits.io.weight.is_some());
+    }
+
+    #[test]
+    fn a_status_is_the_code_or_128_and_the_signal() {
+        assert_eq!(exit_code(ExitStatus::from_raw(3 << 8)), 3);
+        assert_eq!(exit_code(ExitStatus::from_raw(libc::SIGKILL)), 128 + 9);
+    }
+
+    #[test]
+    fn the_disk_lists_the_root_filesystem_and_the_persons_files() {
+        let dir = folder("disk");
+        let rootfs = dir.join("rootfs");
+        fs::create_dir_all(rootfs.join("etc")).unwrap();
+        fs::write(rootfs.join("etc/hosts"), "").unwrap();
+        std::os::unix::fs::symlink("/proc/self/fd", rootfs.join("fd")).unwrap();
+        let disk = Disk { rootfs: rootfs.clone() };
+        let root = disk.list(&Source::Rootfs(String::new())).unwrap();
+        assert_eq!(
+            root,
+            [
+                Entry { name: "etc".into(), kind: Kind::Folder },
+                Entry { name: "fd".into(), kind: Kind::Link("/proc/self/fd".into()) },
+            ]
+        );
+        assert_eq!(disk.kind(&Source::Rootfs("etc/hosts".into())), Some(Kind::File));
+        assert_eq!(disk.kind(&Source::Rootfs("nope".into())), None);
+        let person = Source::Person(rootfs.join("etc").to_string_lossy().into_owned());
+        assert_eq!(disk.list(&person).unwrap().len(), 1);
+        assert_eq!(disk.kind(&Source::Memory), None);
+        assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_asks_the_keeper_for_a_created_container_and_process_1_after() {
+        let mut state: State = serde_json::from_value(serde_json::json!({
+            "ociVersion": "1.3.0", "id": "web", "pid": 0, "status": "creating",
+            "bundle": "/b", "rootfs": "/b/rootfs", "created": "2026-12-01T00:00:00Z",
+            "owner": "alice", "keeper": 0, "domain": "web", "configDigest": "sha256:00"
+        }))
+        .unwrap();
+        // No process 0 lives, and on the host the kernel answers nothing.
+        for status in [Status::Creating, Status::Created, Status::Running, Status::Stopped] {
+            state.status = status;
+            assert!(!running(&state));
+        }
+    }
+}

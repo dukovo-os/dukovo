@@ -249,7 +249,8 @@ them:
    *refused* if it asked for such memory without it, *no* otherwise
 |  *domain*
 :  DOMAIN
-:  its resource domain
+:  its resource domain's path below the root, as *services/sshd* or
+   *people/alice/linux-7* (ADR 0630)
 
 The state letters: *R* running or ready to, *S* sleeping, *D* waiting
 for a disk, *T* stopped, *Z* a zombie, *I* a thread not started yet, *X*

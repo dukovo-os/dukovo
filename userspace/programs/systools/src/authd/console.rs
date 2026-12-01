@@ -1484,7 +1484,9 @@ impl Authd {
         };
         let groups =
             accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
-        let process = match signin::start_console(names, &user, &groups, &calls, &replies, &log) {
+        let domain = self.people.of(&user);
+        let workers = [&calls, &replies, &log];
+        let process = match signin::start_console(names, &user, &groups, workers, domain) {
             Ok(process) => process as i32,
             Err(why) => return no(why, now),
         };
@@ -1820,7 +1822,9 @@ impl Authd {
         }
         let groups =
             accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
-        let process = match signin::start_console(names, &user, &groups, &calls, &replies, &log) {
+        let domain = self.people.of(&user);
+        let workers = [&calls, &replies, &log];
+        let process = match signin::start_console(names, &user, &groups, workers, domain) {
             Ok(process) => process as i32,
             Err(why) => return no(why, now),
         };

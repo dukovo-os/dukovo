@@ -31,6 +31,11 @@ pub const STATFS_SIZE: usize = 120;
 pub const SIGACTION_SIZE: usize = 32;
 /// The size of `struct utsname`: six fields of 65 bytes.
 pub const UTSNAME_SIZE: usize = 390;
+/// The longest name `struct utsname` holds, without its NUL: Linux's
+/// `__NEW_UTS_LEN`, the most `sethostname` and `setdomainname` take.
+pub const UTS_NAME_MAX: usize = 64;
+/// The NIS domain `uname` gives when none was set.
+pub const NO_DOMAIN: &[u8] = b"(none)";
 /// The size of `struct timespec` and `struct timeval`.
 pub const TIMESPEC_SIZE: usize = 16;
 /// The size of `struct rusage`.
@@ -82,7 +87,7 @@ pub const STATX_BTIME: u32 = 0x800;
 /// the record's length and the type.
 const DIRENT64_HEADER: usize = 19;
 /// The length of each field of `struct utsname`, with its NUL.
-const UTS_FIELD: usize = 65;
+const UTS_FIELD: usize = UTS_NAME_MAX + 1;
 /// Nanoseconds in a second.
 const NANOS: u32 = 1_000_000_000;
 /// Microseconds in a second.
@@ -404,13 +409,21 @@ pub const RELEASE: &str = "6.1.0-dukovo";
 pub const VERSION: &str = concat!("#1 SMP Dukovo ", env!("CARGO_PKG_VERSION"));
 
 /// Writes `struct utsname`: the system name "Linux", the three names the
-/// caller gives, the machine "x86_64" and the domain name "(none)".
+/// caller gives, the machine "x86_64" and the domain name the caller
+/// gives ([`NO_DOMAIN`] where none was set).
 ///
 /// Each field is 65 bytes, padded with NULs. A name longer than 64 bytes is
 /// cut there, so that its NUL stays.
-pub fn utsname(nodename: &[u8], release: &[u8], version: &[u8], out: &mut [u8; UTSNAME_SIZE]) {
+pub fn utsname(
+    nodename: &[u8],
+    release: &[u8],
+    version: &[u8],
+    domainname: &[u8],
+    out: &mut [u8; UTSNAME_SIZE],
+) {
     out.fill(0);
-    let fields: [&[u8]; 6] = [SYSNAME.as_bytes(), nodename, release, version, b"x86_64", b"(none)"];
+    let fields: [&[u8]; 6] =
+        [SYSNAME.as_bytes(), nodename, release, version, b"x86_64", domainname];
     for (index, text) in fields.into_iter().enumerate() {
         let kept = text.len().min(UTS_FIELD - 1);
         let start = index * UTS_FIELD;

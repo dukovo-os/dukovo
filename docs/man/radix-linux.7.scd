@@ -52,8 +52,13 @@ path the program was run by, and the vDSO's address (*AT_SYSINFO_EHDR*,
 *radix-vdso*(7)).
 
 *uname* says *Linux*, release *6.1.0-dukovo*, version *#1 SMP Dukovo*
-with Dukovo's version, machine *x86_64*, and the machine's name as
-_/system/settings/hostname_ holds it.
+with Dukovo's version, machine *x86_64*, and the name and NIS domain of
+the host name in the program's *SLOT_HOST* (*radix-host-name*(2)), as a
+container's are; a program that holds none sees the machine's name as
+_/system/settings/hostname_ holds it, and the domain *(none)*.
+*sethostname* and *setdomainname* change the host name the program holds,
+for every program that holds it, with CAP_SYS_ADMIN inside its user map
+and the host name's write right, and are EPERM otherwise (ADR 0634).
 
 # CALLS
 
@@ -66,16 +71,17 @@ as Linux's would, *SA_RESTART* included.
 
 The table has Linux's calls for files and descriptors, paths and
 directories, processes and threads, memory, signals and interval timers,
-futexes, clocks and sleeping, sockets, *poll*, *select* and *epoll*, the
-kernel's own files, file watches, identities, limits and scheduling,
+futexes, clocks and sleeping, System V shared memory and semaphores,
+sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, identities, limits and scheduling,
 *seccomp* (below), and *getrandom*. A number it does not know is ENOSYS, as on
 a Linux too old for the call, unless the program has linuxd (below).
 
 Some calls are refused for good, as Linux refuses a program without the
 privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
 *kexec_load* and the module calls are ENOSYS; *mount*, *umount2*,
-*pivot_root*, *reboot*, *swapon*, *swapoff*, *sethostname*,
-*setdomainname*, *settimeofday* and *clock_settime* are EPERM, as is a
+*pivot_root*, *reboot*, *swapon*, *swapoff*, *settimeofday* and
+*clock_settime* are EPERM, and so are *sethostname* and *setdomainname*
+for a program that may not change a host name (above), as is a
 *clone* that asks for a new namespace.
 
 # CALLS LINUXD ANSWERS
@@ -104,7 +110,7 @@ the working directory when a Linux program runs a Dukovo program, and the
 other way round.
 
 The kernel answers a process's own links in _/proc_ itself (ADR 0620):
-_/proc/self/exe_, _cwd_, _root_ and _fd/_*n*, the same beneath
+_/proc/self/exe_, _cwd_, _root_, _fd/_*n* and _ns/_*name*, the same beneath
 _/proc/thread-self_ and _/proc/_*its number*, and _/dev/fd/_*n*,
 _/dev/stdin_, _/dev/stdout_ and _/dev/stderr_, when the path is absolute
 and ends with the link. *readlink* gives the program's path as *exec* was
@@ -116,6 +122,28 @@ itself: an *open* of one is a copy of its capability with the access the
 open asks for, which it must have (EACCES), sharing its description, as
 Linux shares a pipe's. Any other process's links, and these met part way
 through a path, are linuxd's _/proc_'s.
+
+The links of _/proc/self/ns_ (ADR 0634) read *kind:[*_id_*]*: *pid* and
+*pid_for_children* give the process's number space's id, *user* its user
+map's, *uts* its host name's, *ipc* the id of the memory filesystem its
+System V calls reach, *mnt* the id of the view that is its root, as under
+*linux run* and in a container, and *cgroup* its resource domain's, when
+it has one of its own, and Linux's fixed id of the machine's namespace
+otherwise, as *net*, *time* and *time_for_children* always do: *net*
+until a later step of Phase 18 gives a container a network of its own. An *open* of one gives a file whose inode
+number is the id, read only; its *ioctl*s *NS_GET_NSTYPE*,
+*NS_GET_OWNER_UID*, *NS_GET_USERNS* and *NS_GET_PARENT* answer as Linux's
+for a namespace whose parent is out of sight, and *setns* with one takes
+only a namespace the process is in.
+
+A container's _/proc_ and _/sys/fs/cgroup_ are linuxd's too, from
+*linuxd serve --container* (*linuxd*(8)): _/proc_ lists the processes in
+the container's number space by the numbers the Linux table gives its
+programs, *status*'s *Uid*, *Gid*, *NStgid*, *NSpid* and *NSpgid* are
+the container's, the folder of a process has *uid_map*, *gid_map* and
+*setgroups* from its user map, _/proc/sys/kernel/hostname_ and
+_domainname_ are the host name object's, and the cgroup files are the
+container's resource domain.
 
 # DESCRIPTORS
 
@@ -146,10 +174,34 @@ mapped and empty, and an old size of 0 maps shared memory a second time.
 *memfd_create* makes a file in memory that no directory
 holds, which *fcntl*'s *F_ADD_SEALS* seals (ADR 0614).
 
+*shmget*, *shmat*, *shmdt*, *shmctl*, *semget*, *semop*, *semtimedop* and
+*semctl* are System V IPC's, kept by the memory filesystem of the
+program's _/dev/shm_, or of the machine's _/devices/shm_ when its root has
+no _/dev/shm_, as Dukovo's C library keeps them (ADR 0490, ADR 0634):
+under *linux run* and in a container the run's own, so that its keys
+are its own, as an IPC namespace's are. A root with neither has none,
+and the calls are ENOSYS. *shmctl* and *semctl* show the owners as the
+program's user map shows them, and the processes by the numbers it
+knows them by; in a user map, *IPC_SET* changes the mode alone, and a
+change of owner or group is EPERM.
+*SHM_LOCK* locks nothing, as no segment is ever swapped out, and sets
+the *SHM_LOCKED* bit alone; *SHM_EXEC* without *SHM_RDONLY* is EACCES.
+Message queues (*msgget*, *msgsnd*, *msgrcv*) are ENOSYS.
+
 # PROCESSES AND THREADS
 
 A thread's number is the kernel's, and a process's first thread has the
-process's number. *clone* makes a thread when it shares memory, files,
+process's number. In a number space (*radix-number-space*(2), ADR 0631),
+as a container's processes are, a process and its threads have the
+numbers the space gave them, and the first process there is 1: *getpid*,
+*gettid*, *getppid* (0 for a parent outside the space), *kill*, *tgkill*,
+*rt_sigqueueinfo*, *wait4*, *waitid*, *getpgid*, *getsid*, *setpgid*,
+*prlimit64*, *getpriority*, *setpriority*, the *sched_* calls,
+*pidfd_open* and a signal's *si_pid* take and give the caller's numbers,
+and a number its space has not given is ESRCH. Orphans go to process 1,
+which takes only the signals it has a handler for, and SIGKILL and
+SIGSTOP only from outside; when it ends, the rest of the space is killed.
+*clone* makes a thread when it shares memory, files,
 the file system's state and signal handlers, and a process when it shares
 none of them; *CLONE_SETTLS* and the three thread-number words work as on
 Linux. *vfork* gives the child a copy of the memory, and the parent waits
@@ -194,6 +246,24 @@ one *sendmsg* or *recvmsg* are one send or one receive, so a datagram is
 never cut in pieces, and no call maps memory into the program. A Unix
 socket's *SCM_CREDENTIALS* is the sender's process number and identity,
 and *SO_PEERCRED* is the peer's.
+
+*SOCK_SEQPACKET* makes an *AF_UNIX* sequenced packet socket, a stream
+socket whose connection keeps the bounds of each send (ADR 0633), with
+Linux's rules: a send is one record, of 0 bytes or more, and a receive
+takes one, whatever *MSG_WAITALL* says, losing what the buffers have no
+room for, which *recvmsg* says with *MSG_TRUNC* in *msg_flags*; with
+*MSG_TRUNC* asked for, it returns the record's whole length. An empty
+record and the end of the connection both read as 0. *read* of no bytes
+takes no record, and *recv* of none takes one. *SCM_RIGHTS* descriptors
+ride with their record. A record larger than 65,536 bytes, what each way
+holds, fails with EMSGSIZE (Linux's limit is 212,960 bytes), and a send
+to an end that is gone or shut fails with EPIPE and raises no SIGPIPE.
+The address *sendto* and *sendmsg* are given is not asked, as Linux's
+*unix_seqpacket_sendmsg* drops it. *SO_TYPE* says *SOCK_SEQPACKET*, and
+*connect* to a stream socket's name, or a stream socket's to its name,
+fails with EPROTOTYPE. *AF_INET* and *AF_INET6* sequenced packet sockets
+fail with ESOCKTNOSUPPORT, as on Linux without SCTP. *radix-posix*(7)
+says the rest.
 
 *poll* and *select* wait in the native *poll*; *ppoll* and *pselect6*
 take a signal mask for the wait.
@@ -249,18 +319,25 @@ holds at most 32,768 instructions, counted as Linux counts them (ENOMEM
 past that). A listener for *USER_NOTIF* is not made: the flags that ask
 for one, and *SECCOMP_GET_NOTIF_SIZES*, are EINVAL. A filtered program
 may not *execve* a Dukovo program (EACCES), as the filter would not
-follow it. Refusals are logged on the kernel log's *seccomp:* lines, at
-most ten in five seconds.
+follow it. A Dukovo program that starts a Linux one, such as a container
+runtime's helper, gives it a filter with *radix-process*(2)'s
+*exec_filter* (ADR 0634): the program's first thread starts under it,
+before its first instruction. The exec checks it as *seccomp*(2) checks
+a filter: it is EACCES unless the process has *no_new_privs*, which
+*exec_filter* can give it, or CAP_SYS_ADMIN inside its user map, and for
+a Dukovo program. Refusals are logged on the kernel log's *seccomp:*
+lines, at most ten in five seconds.
 
 # NOT YET
 
-A later step of Phase 18 brings namespaces. Until then those calls are
-ENOSYS or EPERM, as above. The other gaps are rows of
+A later step of Phase 18 brings the rest of the namespaces: a program
+makes none of its own and joins no other's, so those calls are ENOSYS or
+EPERM, as above, and *setns* takes only its own. The other gaps are rows of
 _docs/deferred.md_.
 
 # SEE ALSO
 
-*radix-posix*(7), *radix-processes*(7), *radix-files*(7),
+*radix-posix*(7), *radix-processes*(7), *radix-containers*(7), *radix-files*(7),
 *radix-vdso*(7), *radix-address-space*(2), *radix-event-queue*(2),
 *radix-file*(2), *radix-jit*(2), *radix-linux-call*(2), *radix-process*(2), *linux*(1),
 *linuxd*(8), *ob*(1)

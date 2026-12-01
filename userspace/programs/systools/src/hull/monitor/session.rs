@@ -1,0 +1,491 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The monitor's main loop: it carries the container's output to the log
+//! and to the clients attached, their input and the `ctl` fifo's messages
+//! to the container, and watches for the container's end, the timeout and
+//! an out-of-memory event, until the container's process has ended.
+//!
+//! One thread waits in `poll` for all of it, as conmon's main loop does.
+//! SIGCHLD, SIGTERM and SIGINT wake it through a pipe ([`watch_signals`]),
+//! so that no signal handler does more than write a byte. A SIGTERM or a
+//! SIGINT is passed on to the container's process, which is what ends the
+//! loop; the monitor itself does not stop first, so that its exit files
+//! say how the container ended.
+//!
+//! Where to look when a container's output goes missing: the monitor's own
+//! standard error says `failed to flush buffer to log` for a log it cannot
+//! write, and an output that ends early shows as the last record on the
+//! attach socket.
+
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sysapi::poll::{self, PollFd};
+use sysapi::signal::{self, Caught};
+use sysapi::terminal::{self, WindowSize};
+use sysapi::{Pid, fd, process, time};
+
+use super::Stream;
+use super::args::Options;
+use super::attach::{CtlMessage, STDIO_READ_SIZE, client_end_closes_stdin};
+use super::exit::OomWatch;
+use super::logfile::FileLog;
+use super::logs::{K8sLog, Timestamp};
+use super::serve::{AttachServer, ClientRead};
+use super::warn;
+
+/// How often the cgroup's `memory.events` is read while the container runs.
+/// conmon waits for an inotify event on it, which a read every second
+/// stands in for.
+const OOM_INTERVAL: Duration = Duration::from_secs(1);
+/// How much input waits for the container before the monitor stops reading
+/// the clients, so that a container that does not read cannot make the
+/// monitor's memory grow.
+const INPUT_PENDING_MAX: usize = 1 << 20;
+
+static CHILD_ENDED: Caught = Caught::new();
+static TERMINATED: Caught = Caught::new();
+static INTERRUPTED: Caught = Caught::new();
+
+/// Has SIGCHLD, SIGTERM and SIGINT write their number to a pipe, and
+/// returns the pipe's read end for the loop to wait on. SIGPIPE is ignored,
+/// so that a client that has gone fails a write and does not end the
+/// monitor.
+///
+/// # Errors
+///
+/// What making the pipe or installing a handler fails with.
+pub fn watch_signals() -> io::Result<OwnedFd> {
+    signal::ignore(libc::SIGPIPE)?;
+    let (read, write) = fd::pipe()?;
+    fd::set_nonblocking(&read, true)?;
+    fd::set_nonblocking(&write, true)?;
+    let signals =
+        [(libc::SIGCHLD, &CHILD_ENDED), (libc::SIGTERM, &TERMINATED), (libc::SIGINT, &INTERRUPTED)];
+    for (number, caught) in signals {
+        caught.wake_through(write.try_clone()?)?;
+        signal::catch(number, caught, libc::SA_RESTART | libc::SA_NOCLDSTOP)?;
+    }
+    Ok(read)
+}
+
+/// One of the container's output streams.
+pub struct Output {
+    /// The pipe's read end, or the terminal's master.
+    pub fd: OwnedFd,
+    /// What the records of this stream are called.
+    pub stream: Stream,
+    open: bool,
+}
+
+impl Output {
+    /// An output the loop reads. The descriptor does not wait, so that a
+    /// last read after the container's end cannot hang on a process that
+    /// still holds the pipe.
+    ///
+    /// # Errors
+    ///
+    /// What making the descriptor not wait fails with.
+    pub fn new(fd: OwnedFd, stream: Stream) -> io::Result<Self> {
+        fd::set_nonblocking(&fd, true)?;
+        Ok(Output { fd, stream, open: true })
+    }
+}
+
+/// The container's input: the pipe's write end, or the terminal's master,
+/// and what has not gone into it yet.
+#[derive(Default)]
+pub struct Input {
+    fd: Option<OwnedFd>,
+    pending: Vec<u8>,
+}
+
+impl Input {
+    /// Input that goes to `fd`, which does not wait. `None` is a container
+    /// that has no input.
+    ///
+    /// # Errors
+    ///
+    /// What making the descriptor not wait fails with.
+    pub fn new(fd: Option<OwnedFd>) -> io::Result<Self> {
+        if let Some(fd) = &fd {
+            fd::set_nonblocking(fd, true)?;
+        }
+        Ok(Input { fd, pending: Vec::new() })
+    }
+
+    fn close(&mut self) {
+        self.fd = None;
+        self.pending.clear();
+    }
+
+    /// Writes what the descriptor takes now and keeps the rest. A descriptor
+    /// that fails is closed: the container has stopped reading.
+    fn flush(&mut self) {
+        let Some(descriptor) = &self.fd else {
+            self.pending.clear();
+            return;
+        };
+        while !self.pending.is_empty() {
+            match fd::write(descriptor, &self.pending) {
+                Ok(written) => {
+                    self.pending.drain(..written);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.close();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Reads the cgroup's `memory.events` and makes the oom files.
+pub struct OomWatcher {
+    events: PathBuf,
+    seen: OomWatch,
+    last_look: Instant,
+}
+
+impl OomWatcher {
+    /// Watches the cgroup that process `pid` is in, if the system says which
+    /// it is (`/proc/PID/cgroup`, the line of the unified hierarchy) and
+    /// that cgroup keeps `memory.events`.
+    pub fn of_process(pid: Pid) -> Option<Self> {
+        let cgroups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+        let path = cgroups.lines().find_map(|line| line.strip_prefix("0::"))?;
+        let events = PathBuf::from(format!("/sys/fs/cgroup{path}/memory.events"));
+        events.exists().then(|| OomWatcher {
+            events,
+            seen: OomWatch::default(),
+            last_look: Instant::now(),
+        })
+    }
+
+    fn look(&mut self, options: &Options) {
+        self.last_look = Instant::now();
+        let Ok(text) = std::fs::read_to_string(&self.events) else { return };
+        self.seen.observe(&text, || super::finish::create_oom_files(options));
+    }
+}
+
+/// How the loop ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The container's process ended, with this wait status.
+    Exited(i32),
+    /// The timeout passed first.
+    TimedOut,
+}
+
+enum Slot {
+    Wake,
+    Output(usize),
+    Listener,
+    Client(usize),
+    Ctl,
+    Input,
+}
+
+/// Everything the loop carries.
+pub struct Session<'a> {
+    /// What the command line asked for.
+    pub options: &'a Options,
+    /// The `k8s-file` log, when `-l` named one.
+    pub log: Option<K8sLog<FileLog>>,
+    /// The streams the container writes.
+    pub outputs: Vec<Output>,
+    /// The container's input.
+    pub input: Input,
+    /// The attach socket and the `ctl` fifo, when there are any.
+    pub server: Option<AttachServer>,
+    /// The read end of the signals' pipe ([`watch_signals`]).
+    pub wake: OwnedFd,
+    /// The container's process, which the loop waits for.
+    pub container: Pid,
+    /// When the timeout passes.
+    pub deadline: Option<Instant>,
+    /// The out-of-memory watch.
+    pub oom: Option<OomWatcher>,
+}
+
+impl Session<'_> {
+    /// Runs until the container's process has ended or the timeout has
+    /// passed.
+    ///
+    /// # Errors
+    ///
+    /// A failure of `poll`, or of a log that cannot start a new file, which
+    /// conmon does not go on after either.
+    pub fn run(&mut self) -> io::Result<Ended> {
+        loop {
+            if let Some(status) = self.reap() {
+                return Ok(Ended::Exited(status));
+            }
+            if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(Ended::TimedOut);
+            }
+            for (slot, events) in self.wait()? {
+                self.handle(&slot, events)?;
+            }
+            if let Some(watcher) = &mut self.oom
+                && watcher.last_look.elapsed() >= OOM_INTERVAL
+            {
+                watcher.look(self.options);
+            }
+        }
+    }
+
+    /// Takes every child that has ended out of the process table, those of
+    /// the container's own descendants that the monitor adopted included,
+    /// and gives the container's wait status if it is among them.
+    fn reap(&mut self) -> Option<i32> {
+        let mut ended = None;
+        while let Some((pid, status)) = process::reap() {
+            if pid == self.container {
+                ended = Some(status.into_raw());
+            }
+        }
+        ended
+    }
+
+    fn wait(&self) -> io::Result<Vec<(Slot, i16)>> {
+        let mut slots = vec![Slot::Wake];
+        let mut fds = vec![PollFd::new(self.wake.as_fd(), libc::POLLIN)];
+        for (index, output) in self.outputs.iter().enumerate().filter(|(_, output)| output.open) {
+            slots.push(Slot::Output(index));
+            fds.push(PollFd::new(output.fd.as_fd(), libc::POLLIN));
+        }
+        if let Some(server) = &self.server {
+            slots.push(Slot::Listener);
+            fds.push(PollFd::new(server.listener(), libc::POLLIN));
+            slots.push(Slot::Ctl);
+            fds.push(PollFd::new(server.ctl(), libc::POLLIN));
+            if self.input.pending.len() < INPUT_PENDING_MAX {
+                for (index, client) in server.clients().enumerate() {
+                    slots.push(Slot::Client(index));
+                    fds.push(PollFd::new(client, libc::POLLIN));
+                }
+            }
+        }
+        if let (Some(input), false) = (&self.input.fd, self.input.pending.is_empty()) {
+            slots.push(Slot::Input);
+            fds.push(PollFd::new(input.as_fd(), libc::POLLOUT));
+        }
+        match poll::poll(&mut fds, self.next_wakeup()) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut ready: Vec<(Slot, i16)> = slots
+            .into_iter()
+            .zip(fds.iter().map(PollFd::revents))
+            .filter(|(_, events)| *events != 0)
+            .collect();
+        // A client that is dropped moves those after it up a number, so
+        // the clients are handled from the last.
+        ready.reverse();
+        Ok(ready)
+    }
+
+    fn next_wakeup(&self) -> Option<Duration> {
+        let until_deadline =
+            self.deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let until_look = self
+            .oom
+            .as_ref()
+            .map(|watcher| OOM_INTERVAL.saturating_sub(watcher.last_look.elapsed()));
+        [until_deadline, until_look].into_iter().flatten().min()
+    }
+
+    fn handle(&mut self, slot: &Slot, events: i16) -> io::Result<()> {
+        match slot {
+            Slot::Wake => self.forward_signals(),
+            Slot::Output(index) => {
+                self.read_output(*index)?;
+            }
+            Slot::Listener => {
+                if let Some(server) = &mut self.server
+                    && let Err(error) = server.accept_waiting()
+                {
+                    warn(&format!("Failed to accept client connection: {error}"));
+                }
+            }
+            Slot::Client(index) => self.read_client(*index),
+            Slot::Ctl => self.read_ctl()?,
+            Slot::Input => {
+                if events & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
+                    self.input.flush();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Passes SIGTERM and SIGINT on to the container; SIGCHLD only woke
+    /// the loop.
+    fn forward_signals(&mut self) {
+        let mut numbers = [0u8; 64];
+        while let Ok(read) = fd::read(&self.wake, &mut numbers) {
+            if read == 0 {
+                break;
+            }
+            for &number in &numbers[..read] {
+                let number = libc::c_int::from(number);
+                if number == libc::SIGTERM || number == libc::SIGINT {
+                    let _ = process::kill(self.container, number);
+                }
+            }
+        }
+    }
+
+    /// Reads once from output `index`. Whether it gave anything.
+    fn read_output(&mut self, index: usize) -> io::Result<bool> {
+        let mut buffer = [0u8; STDIO_READ_SIZE];
+        let Some(output) = self.outputs.get_mut(index) else { return Ok(false) };
+        let stream = output.stream;
+        match fd::read(&output.fd, &mut buffer) {
+            Ok(0) => output.open = false,
+            Ok(read) => {
+                self.emit(stream, &buffer[..read])?;
+                return Ok(true);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            // A terminal's master fails with EIO once the last holder of
+            // its slave has gone: the output has ended.
+            Err(_) => output.open = false,
+        }
+        Ok(false)
+    }
+
+    /// Reads what is left in the outputs once the container has ended,
+    /// until each is empty. An output that a process still holds open has
+    /// nothing to read and does not delay the end.
+    ///
+    /// # Errors
+    ///
+    /// A log that cannot start a new file.
+    pub fn drain(&mut self) -> io::Result<()> {
+        for index in 0..self.outputs.len() {
+            while self.outputs[index].open && self.read_output(index)? {}
+        }
+        Ok(())
+    }
+
+    /// Writes `data` to the log and to the clients.
+    fn emit(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
+        if let Some(log) = &mut self.log {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+            let offset = time::utc_offset(seconds).unwrap_or(0);
+            let stamp = Timestamp::from_unix(seconds, now.subsec_nanos(), offset);
+            let written = log.write(stream, data, &stamp);
+            for warning in log.take_warnings() {
+                warn(&warning);
+            }
+            written?;
+        }
+        if let Some(server) = &mut self.server {
+            server.broadcast(stream, data);
+        }
+        Ok(())
+    }
+
+    fn read_client(&mut self, index: usize) {
+        let Some(server) = &mut self.server else { return };
+        let mut buffer = vec![0u8; super::attach::CLIENT_READ_SIZE];
+        match server.read_client(index, &mut buffer) {
+            ClientRead::Bytes(read) => {
+                self.input.pending.extend_from_slice(&buffer[..read]);
+                self.input.flush();
+            }
+            ClientRead::Gone => {
+                if client_end_closes_stdin(self.options) && !self.options.terminal {
+                    self.input.close();
+                }
+            }
+            ClientRead::Nothing => {}
+        }
+    }
+
+    fn read_ctl(&mut self) -> io::Result<()> {
+        let Some(server) = &mut self.server else { return Ok(()) };
+        for message in server.read_ctl() {
+            match message {
+                Ok(CtlMessage::Resize { height, width }) => self.resize(height, width),
+                Ok(CtlMessage::ReopenLogs) => {
+                    if let Some(log) = &mut self.log {
+                        log.reopen()?;
+                    }
+                }
+                Err(error) => warn(&error.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    fn resize(&self, height: u16, width: u16) {
+        let Some(terminal) = self.input.fd.as_ref().filter(|_| self.options.terminal) else {
+            return;
+        };
+        let size = WindowSize { rows: height, cols: width, width: 0, height: 0 };
+        if let Err(error) = terminal::set_window_size(terminal, size) {
+            warn(&format!("Failed to set the terminal's size: {error}"));
+        }
+    }
+
+    /// One last look at `memory.events`, for an oom that came after the
+    /// last interval.
+    pub fn look_for_oom(&mut self) {
+        if let Some(watcher) = &mut self.oom {
+            watcher.look(self.options);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_goes_into_the_pipe_and_what_does_not_fit_waits() {
+        let (read, write) = fd::pipe().unwrap();
+        let mut input = Input::new(Some(write)).unwrap();
+        input.pending = vec![b'x'; 1 << 20];
+        input.flush();
+        assert!(input.fd.is_some(), "a full pipe is not a failure");
+        let kept = input.pending.len();
+        assert!(kept > 0 && kept < 1 << 20, "the pipe took some and kept the rest waiting");
+        let mut sink = vec![0u8; 1 << 20];
+        assert!(fd::read(&read, &mut sink).unwrap() > 0);
+        input.flush();
+        assert!(input.pending.len() < kept, "what the reader freed room for went in");
+    }
+
+    #[test]
+    fn input_to_a_container_that_stopped_reading_closes_the_input() {
+        let (read, write) = fd::pipe().unwrap();
+        let mut input = Input::new(Some(write)).unwrap();
+        drop(read);
+        input.pending = b"lost".to_vec();
+        input.flush();
+        assert!(input.fd.is_none() && input.pending.is_empty());
+    }
+
+    #[test]
+    fn an_output_with_nothing_to_read_does_not_wait() {
+        let (read, _write) = fd::pipe().unwrap();
+        let output = Output::new(read, Stream::Stdout).unwrap();
+        let mut buffer = [0u8; 8];
+        let error = fd::read(&output.fd, &mut buffer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(output.open);
+    }
+}

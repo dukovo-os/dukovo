@@ -5,7 +5,9 @@
 //! what Spark uses to give each service a domain of its own, with a CPU
 //! weight, a memory limit and an out-of-memory class (`crate::domains`),
 //! and since ADR 0476 a thread limit, a disk I/O weight and rates, and
-//! what its threads read from disks and wrote to them.
+//! what its threads read from disks and wrote to them. Since ADR 0630 the
+//! write right divides a domain (`create`, `create_process`) without
+//! changing it, as each person's sessions do in `people/NAME`.
 
 use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
@@ -45,6 +47,20 @@ fn domain(user: &UserRef, slot: u32, needs: Rights) -> Result<DomainRef> {
     caps::domain_at(SlotRef::new(user.cspace, slot), needs).map_err(cap_error)
 }
 
+/// The domain the capability in `slot` names, if it may be divided: with
+/// the write right, which a person's session holds on their own domain
+/// and which lets them make domains and processes below it but change
+/// nothing of it (ADR 0630), or with control.
+fn domain_to_divide(user: &UserRef, slot: u32) -> Result<DomainRef> {
+    let at = SlotRef::new(user.cspace, slot);
+    let held = caps::store()
+        .and_then(|store| store.lookup(at, ObjectKind::ResourceDomain, Rights::NONE))
+        .map_err(cap_error)?
+        .rights();
+    let needs = if held.contains(Rights::CONTROL) { Rights::CONTROL } else { Rights::WRITE };
+    domain(user, slot, needs)
+}
+
 /// A method of the resource domain in `slot`, called by `user`'s thread,
 /// kept out of line, as [`super::methods::call`] says.
 #[inline(never)]
@@ -52,7 +68,7 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
     match label {
         abi::CREATE => {
             let a = CreateArgs::decode(args)?;
-            let parent = domain(user, slot, Rights::CONTROL)?;
+            let parent = domain_to_divide(user, slot)?;
             if a.name.len > NAME_MAX || a.name.len == 0 {
                 return Err(Kernel::InvalidArgument.status(0));
             }
@@ -116,7 +132,7 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         }
         abi::CREATE_PROCESS => {
             let a = CreateProcessArgs::decode(args)?;
-            let domain = domain(user, slot, Rights::CONTROL)?;
+            let domain = domain_to_divide(user, slot)?;
             let to = SlotRef::new(user.cspace, a.to);
             super::process::create_in(&user.process, domain, a.slots, to)?;
             answer(label, 0, [0; 8])

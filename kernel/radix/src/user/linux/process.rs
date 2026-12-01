@@ -7,7 +7,9 @@
 //! `fork` and `exec`, which those methods use.
 //!
 //! A thread's Linux number is its kernel number, and a process's first
-//! thread has the process's number, as on Linux. `clone` makes a thread
+//! thread has the process's number, as on Linux; in a number space they
+//! are the numbers the space gave them, and every number a call takes or
+//! gives is the caller's (ADR 0631, `state::machine_number`). `clone` makes a thread
 //! that shares all a Linux thread shares, or a process that shares
 //! nothing (`radix_linux::clone::classify`). `vfork` and CLONE_VFORK give
 //! the child a copy of the memory, not the memory itself, and the parent
@@ -27,7 +29,9 @@ use radix_abi::signal::SIGCHLD;
 use radix_abi::startup::SLOT_PROCESS;
 use radix_hal::{SyscallRegs, UserMode};
 use radix_linux::clone::{self, CloneArgs, Kind};
-use radix_linux::errno::{self, E2BIG, EACCES, EINVAL, EISDIR, ENAMETOOLONG, ENOMEM, EPERM, ESRCH};
+use radix_linux::errno::{
+    self, E2BIG, EACCES, ECHILD, EINVAL, EISDIR, ENAMETOOLONG, ENOMEM, EPERM, ESRCH,
+};
 use radix_linux::{flags, records};
 use radix_mm::Kmalloc;
 use radix_posix::exec::STRINGS_MAX;
@@ -44,9 +48,9 @@ use crate::user::posix::fork::fork_returning;
 use crate::user::process::{ProcessObject, ProcessRef, Start};
 use crate::user::{UserRef, error};
 
-/// `getpid`: the process's number.
+/// `getpid`: the process's number, in its number space.
 pub fn getpid(user: &UserRef) -> u64 {
-    user.process.number()
+    user.process.local_number()
 }
 
 /// `gettid`: the calling thread's number.
@@ -54,10 +58,11 @@ pub fn gettid(me: &ThreadRef) -> u64 {
     u64::from(state::tid(me))
 }
 
-/// `getppid`: the parent's number, 0 for a process with no POSIX parent.
+/// `getppid`: the parent's number, 0 for a process with no POSIX parent
+/// or with its parent outside its number space.
 pub fn getppid(me: &ThreadRef, user: &UserRef) -> Result<u64> {
     let words = results(me, user, SLOT_PROCESS, abi::IDS, abi::IdsArgs { pid: 0 }.encode())?;
-    Ok(abi::IdsResults::decode(&words)?.parent)
+    Ok(state::own_number(user, abi::IdsResults::decode(&words)?.parent))
 }
 
 /// The user and group the process acts for: Linux's real and effective
@@ -144,7 +149,7 @@ fn new_task(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs, args: &CloneArgs
             if vfork {
                 wait_for_exec(me, &child);
             }
-            Ok(child.number())
+            Ok(state::own_number(user, child.number()))
         }
     }
 }
@@ -248,7 +253,7 @@ fn process(
     }
     let child = made.ok_or(error(Kernel::Gone))?;
     // In the caller's memory, which the child's is a copy of from before.
-    put_tid(words.parent, child.number() as u32);
+    put_tid(words.parent, state::own_number(user, child.number()) as u32);
     Ok(child)
 }
 
@@ -434,7 +439,9 @@ pub fn wait4(
             wait = wait.union(flag);
         }
     }
-    let args = abi::WaitArgs { pid: i64::from(pid), flags: wait };
+    // A number the caller's space has not given is no child of its.
+    let pid = state::target_number(user, i64::from(pid)).map_err(|_| Error::Errno(ECHILD))?;
+    let args = abi::WaitArgs { pid, flags: wait };
     let found =
         abi::WaitResults::decode(&results(me, user, SLOT_PROCESS, abi::WAIT, args.encode())?)?;
     // Nothing is written for WNOHANG's 0, as Linux writes nothing.
@@ -448,7 +455,7 @@ pub fn wait4(
             copy_out(usage, &out)?;
         }
     }
-    Ok(found.pid)
+    Ok(state::own_number(user, found.pid))
 }
 
 /// Whether `signal`, a Linux `int`, is a signal or 0; EINVAL if not.
@@ -459,15 +466,15 @@ pub(super) fn signal_number(signal: u64) -> Result<u32> {
     }
 }
 
-/// `kill`: the native `kill`, which takes the same process and group
-/// numbers.
+/// `kill`: the native `kill`, of the process or group the caller numbers
+/// `pid` in its number space.
 pub fn kill(me: &ThreadRef, user: &UserRef, pid: u64, signal: u64) -> Result<u64> {
     let signal = signal_number(signal)?;
     let pid = pid as i32;
     if pid == i32::MIN {
         return fail(ESRCH);
     }
-    let args = abi::KillArgs { pid: i64::from(pid), signal };
+    let args = abi::KillArgs { pid: state::target_number(user, i64::from(pid))?, signal };
     results(me, user, SLOT_PROCESS, abi::KILL, args.encode()).map(|_| 0)
 }
 
@@ -491,13 +498,14 @@ pub fn rt_sigqueueinfo(
     let mut record = [0u8; radix_linux::kernel_files::SIGNALFD_SIGINFO_SIZE];
     copy_in(info, &mut record)?;
     let pid = pid as i32;
-    let to_self = pid > 0 && pid as u64 == user.process.number();
+    let to_self = pid > 0 && pid as u64 == user.process.local_number();
     let value = radix_linux::kernel_files::queued_value(&record, to_self).map_err(Error::Errno)?;
     let signal = signal_number(signal)?;
     if pid <= 0 {
         return fail(ESRCH);
     }
-    let args = abi::SignalQueueArgs { pid: pid as u64, signal, value };
+    let args =
+        abi::SignalQueueArgs { pid: state::machine_number(user, pid as u64)?, signal, value };
     results(me, user, SLOT_PROCESS, abi::SIGNAL_QUEUE, args.encode()).map(|_| 0)
 }
 
@@ -518,10 +526,10 @@ pub fn tgkill(
     }
     // The threads of other processes are not reached yet
     // (docs/deferred.md): Linux gives ESRCH for a thread it does not find.
-    if tgid.is_some_and(|tgid| tgid as u64 != user.process.number()) {
+    if tgid.is_some_and(|tgid| tgid as u64 != user.process.local_number()) {
         return fail(ESRCH);
     }
-    let args = abi::SignalThreadArgs { thread: tid as u64, signal };
+    let args = abi::SignalThreadArgs { thread: state::machine_number(user, tid as u64)?, signal };
     results(me, user, SLOT_PROCESS, abi::SIGNAL_THREAD, args.encode()).map(|_| 0)
 }
 
@@ -586,6 +594,7 @@ pub fn get_robust_list(user: &UserRef, tid: u64, head: u64, len: u64) -> Result<
     } else {
         u64::try_from(tid)
             .ok()
+            .and_then(|tid| state::machine_number(user, tid).ok())
             .and_then(|tid| crate::user::posix::find_thread(&user.process, tid))
             .map(|(_, user)| user)
     };
@@ -602,10 +611,18 @@ const HOSTNAME_FILE: &[u8] = b"system/settings/hostname";
 /// The name a machine has until it is given one.
 const DEFAULT_HOSTNAME: &[u8] = b"dukovo";
 
-/// `uname`: "Linux", the machine's name as Dukovo's C library reads it,
-/// the release and version of `radix_linux::records`, and "x86_64" (ADR
-/// 0610).
+/// `uname`: "Linux", the release and version of `radix_linux::records`,
+/// "x86_64", and the name and domain of the host name the process holds
+/// (ADR 0634), or with none the machine's name as Dukovo's C library reads
+/// it and "(none)" (ADR 0610).
 pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
+    let (release, version) = (records::RELEASE.as_bytes(), records::VERSION.as_bytes());
+    let mut out = [0u8; records::UTSNAME_SIZE];
+    if let Some(host) = crate::user::host::held(&user.process) {
+        let names = host.names();
+        records::utsname(names.name(), release, version, names.domain(), &mut out);
+        return copy_out(buffer, &out).map(|()| 0);
+    }
     let mut name = [0u8; 66];
     let read = exec::read_from_root(&user.process, HOSTNAME_FILE, &mut name).unwrap_or(0);
     let line = name[..read].split(|&b| b == b'\n').next().unwrap_or(&[]);
@@ -615,7 +632,35 @@ pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
         name if name.is_empty() || name.len() > 64 || name.contains(&0) => DEFAULT_HOSTNAME,
         name => name,
     };
-    let mut out = [0u8; records::UTSNAME_SIZE];
-    records::utsname(nodename, records::RELEASE.as_bytes(), records::VERSION.as_bytes(), &mut out);
+    records::utsname(nodename, release, version, records::NO_DOMAIN, &mut out);
     copy_out(buffer, &out).map(|()| 0)
+}
+
+/// `sethostname(name, len)`, and with `domain` `setdomainname`: changes
+/// the host name the process holds in its SLOT_HOST (ADR 0634). EPERM
+/// unless the process has CAP_SYS_ADMIN inside its user map and the slot
+/// holds a host name with the write right, as Linux asks CAP_SYS_ADMIN of
+/// the namespace's owner; a process that holds none changes nothing.
+/// Then EINVAL for a length over 64 or below 0, as Linux reads `len` as
+/// an `int`, and EFAULT.
+pub fn sethostname(user: &UserRef, name: u64, len: u64, domain: bool) -> Result<u64> {
+    let credentials = user.process.credentials();
+    let admin = credentials
+        .inside
+        .as_ref()
+        .is_some_and(|inside| inside.credentials.capable(radix_linux::credentials::CAP_SYS_ADMIN));
+    let host = crate::user::host::held_with(user, radix_cap::Rights::WRITE);
+    let (true, Some(host)) = (admin, host) else { return fail(EPERM) };
+    let len = usize::try_from(len as i32).map_err(|_| Error::Errno(EINVAL))?;
+    if len > records::UTS_NAME_MAX {
+        return fail(EINVAL);
+    }
+    let mut bytes = [0u8; records::UTS_NAME_MAX];
+    copy_in(name, &mut bytes[..len])?;
+    if domain {
+        host.set_domain(&bytes[..len]);
+    } else {
+        host.set_name(&bytes[..len]);
+    }
+    Ok(0)
 }

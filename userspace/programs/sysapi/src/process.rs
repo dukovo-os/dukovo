@@ -282,6 +282,35 @@ pub fn kill(pid: Pid, signal: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
+/// The process group of process `pid`, as getpgid(2) gives it: what a
+/// supervisor signals to reach a job's every process.
+///
+/// # Errors
+///
+/// ESRCH when there is no such process.
+pub fn group_of(pid: Pid) -> io::Result<Pid> {
+    // SAFETY: getpgid takes an integer and touches no memory.
+    checked(unsafe { libc::getpgid(pid) })
+}
+
+/// Makes this process the child subreaper of its descendants: a process
+/// that loses its parent is adopted by the nearest ancestor that is one,
+/// not by process 1, so that a supervisor sees the end of the
+/// grandchildren a program starts and abandons
+/// (`prctl(PR_SET_CHILD_SUBREAPER)`).
+///
+/// # Errors
+///
+/// EINVAL where the system has no such setting.
+pub fn become_subreaper() -> io::Result<()> {
+    // The number is the same on Linux and in Radix's Linux table, which
+    // the C library's constant need not name.
+    const PR_SET_CHILD_SUBREAPER: libc::c_int = 36;
+    // SAFETY: this option takes a flag and no pointer.
+    checked(unsafe { libc::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })?;
+    Ok(())
+}
+
 /// The number of this process's process group.
 #[must_use]
 pub fn process_group() -> Pid {

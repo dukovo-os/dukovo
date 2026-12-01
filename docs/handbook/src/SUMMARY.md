@@ -38,6 +38,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Go](go.md)
 - [Node.js](nodejs.md)
 - [Linux programs](linux-programs.md)
+- [Containers](containers.md)
 - [PHP](php.md)
 - [PostgreSQL](postgresql.md)
 - [Cloud and virtual machines](cloud.md)

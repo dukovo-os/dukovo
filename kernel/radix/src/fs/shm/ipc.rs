@@ -49,7 +49,7 @@ fn kmalloc() -> Kmalloc {
 
 /// The most semaphores the sets of one filesystem hold together: each
 /// takes 14 bytes of the kernel's memory, so about 14 MiB at most.
-const SEMAPHORES_MAX: u64 = 1 << 20;
+pub const SEMAPHORES_MAX: u64 = 1 << 20;
 
 /// What kind of System V object a call names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub struct IpcStatus {
     pub id: u32,
     /// Whether it was removed while attached (SHM_DEST).
     pub removed: bool,
+    /// Whether a segment is locked (SHM_LOCKED).
+    pub locked: bool,
     /// A segment's size in bytes, or a set's count of semaphores.
     pub size: u64,
     /// How many regions attach a segment.
@@ -86,6 +88,27 @@ pub struct IpcStatus {
     pub changed: u64,
 }
 
+/// What one kind of a filesystem's System V objects use, for Linux's
+/// `SHM_INFO` and `SEM_INFO`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// How many objects there are.
+    pub count: u32,
+    /// The highest place one is in.
+    pub highest: Option<u32>,
+    /// The pages of the segments, or the semaphores of the sets.
+    pub units: u64,
+}
+
+/// The limits of a filesystem's segments, for Linux's `IPC_INFO`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The largest segment, in bytes.
+    pub segment_bytes: u64,
+    /// The most pages the filesystem's files and segments hold together.
+    pub pages: u64,
+}
+
 /// One filesystem's System V objects.
 pub struct Ipc {
     room: RoomRef,
@@ -95,6 +118,9 @@ pub struct Ipc {
     semaphores: AtomicU64,
     /// Itself, for the segments to find their table again.
     me: Once<Weak<Ipc, Kmalloc>>,
+    /// The id a Linux program's `/proc/self/ns/ipc` shows, for the objects
+    /// of a memory filesystem of a view's own; `None` for the machine's.
+    id: Option<u64>,
 }
 
 /// One filesystem's System V objects, shared.
@@ -124,6 +150,8 @@ struct SegmentState {
     /// Removed (IPC_RMID) while attached: it goes with its last
     /// attachment.
     removed: bool,
+    /// Locked by Linux's `SHM_LOCK` ([`Ipc::lock_segment`]).
+    locked: bool,
 }
 
 /// A segment's attachment, which the regions that map it hold: cloned
@@ -285,14 +313,16 @@ fn table_error(err: TableError) -> Status {
 }
 
 impl Ipc {
-    /// No objects yet; segments' pages are charged to `room`.
-    pub fn new(room: RoomRef) -> Result<IpcRef> {
+    /// No objects yet; segments' pages are charged to `room`. `id` is what
+    /// [`Ipc::id`] gives.
+    pub fn new(room: RoomRef, id: Option<u64>) -> Result<IpcRef> {
         let ipc = Ipc {
             room,
             segments: Mutex::new(Table::new(rules::SHMMNI, kmalloc())),
             sets: Mutex::new(Table::new(rules::SEMMNI, kmalloc())),
             semaphores: AtomicU64::new(0),
             me: Once::new(),
+            id,
         };
         let ipc = Arc::try_new_in(ipc, kmalloc()).map_err(|_| no_memory())?;
         let _ = ipc.me.set(Arc::downgrade(&ipc));
@@ -340,6 +370,7 @@ impl Ipc {
             detached_at: 0,
             changed: now,
             removed: false,
+            locked: false,
         };
         let ipc = self.me.get().cloned();
         let segment = Segment {
@@ -424,19 +455,23 @@ impl Ipc {
         self.sets.lock().get(id).cloned().ok_or(invalid())
     }
 
-    /// IPC_STAT, which needs read permission.
-    pub fn status(&self, caller: &Caller, kind: Kind, id: u32) -> Result<IpcStatus> {
+    /// IPC_STAT, which needs read permission of `caller`; with none, for
+    /// Linux's `SHM_STAT_ANY` and `SEM_STAT_ANY`, none.
+    pub fn status(&self, caller: Option<&Caller>, kind: Kind, id: u32) -> Result<IpcStatus> {
+        let permits =
+            |perm: &Perm| caller.is_none_or(|caller| perm.permits(caller, rules::want::READ));
         match kind {
             Kind::Segment => {
                 let segment = self.segment(id)?;
                 let state = segment.state.lock();
-                if !state.perm.permits(caller, rules::want::READ) {
+                if !permits(&state.perm) {
                     return Err(denied());
                 }
                 Ok(IpcStatus {
                     perm: state.perm,
                     id,
                     removed: state.removed,
+                    locked: state.locked,
                     size: segment.size,
                     attached: segment.attached.load(Ordering::Acquire),
                     creator_pid: state.creator_pid,
@@ -449,13 +484,14 @@ impl Ipc {
             Kind::Semaphores => {
                 let set = self.set(id)?;
                 let state = set.state.lock();
-                if !state.perm.permits(caller, rules::want::READ) {
+                if !permits(&state.perm) {
                     return Err(denied());
                 }
                 Ok(IpcStatus {
                     perm: state.perm,
                     id,
                     removed: false,
+                    locked: false,
                     size: set.count as u64,
                     attached: 0,
                     creator_pid: 0,
@@ -500,6 +536,63 @@ impl Ipc {
                 state.changed = now;
             }
         }
+        Ok(())
+    }
+
+    /// The id a Linux program whose System V calls reach these objects
+    /// sees in its `/proc/self/ns/ipc`, for a memory filesystem of a view's
+    /// own; `None` for the machine's.
+    pub fn id(&self) -> Option<u64> {
+        self.id
+    }
+
+    /// What the objects of `kind` use.
+    pub fn summary(&self, kind: Kind) -> Summary {
+        fn of<T>(table: &Table<T, Kmalloc>, units: u64) -> Summary {
+            Summary {
+                count: table.len() as u32,
+                highest: table.highest().map(|place| place as u32),
+                units,
+            }
+        }
+        match kind {
+            Kind::Segment => {
+                let table = self.segments.lock();
+                let pages = table.iter().map(|(_, _, segment)| segment.pages()).sum();
+                of(&table, pages)
+            }
+            Kind::Semaphores => {
+                let table = self.sets.lock();
+                of(&table, self.semaphores.load(Ordering::Relaxed))
+            }
+        }
+    }
+
+    /// The limits of its segments.
+    pub fn limits(&self) -> Limits {
+        let pages = self.room.max();
+        Limits { segment_bytes: pages.saturating_mul(PAGE_SIZE), pages }
+    }
+
+    /// The number of the object of `kind` in place `place`, if one is.
+    pub fn id_at(&self, kind: Kind, place: u32) -> Option<u32> {
+        let place = place as usize;
+        match kind {
+            Kind::Segment => self.segments.lock().id_at(place),
+            Kind::Semaphores => self.sets.lock().id_at(place),
+        }
+    }
+
+    /// Linux's `SHM_LOCK` and `SHM_UNLOCK` of segment `id`, which only its
+    /// owner or maker may do: as no segment is ever swapped out, it
+    /// changes what the segment's status shows alone.
+    pub fn lock_segment(&self, caller: &Caller, id: u32, locked: bool) -> Result<()> {
+        let segment = self.segment(id)?;
+        let mut state = segment.state.lock();
+        if !state.perm.controls(caller) {
+            return Err(Kernel::NotPermitted.status(0));
+        }
+        state.locked = locked;
         Ok(())
     }
 

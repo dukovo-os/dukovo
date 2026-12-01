@@ -24,6 +24,10 @@ pub use radix_linux::records::{RELEASE, SYSNAME as OSTYPE, VERSION};
 /// table's `uname(2)` has it.
 const DEFAULT_HOSTNAME: &str = "dukovo";
 
+/// What `/proc/sys/kernel/domainname` shows where no NIS domain is set,
+/// as Linux's `uname(2)` has it.
+pub const DEFAULT_DOMAINNAME: &str = "(none)\n";
+
 /// The longest name of a machine, as `uname(2)`'s `nodename` holds.
 const HOSTNAME_MAX: usize = 64;
 
