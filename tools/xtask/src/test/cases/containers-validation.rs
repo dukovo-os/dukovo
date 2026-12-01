@@ -4,16 +4,16 @@
 //! The validation tests of runtime-tools v0.9.0, the Open Container
 //! Initiative's own tests of a runtime, run against Hull, Dukovo's
 //! container runtime (Phase 18, ADR 0635).
-//! Each test is a Linux program that makes a bundle, unpacking a root file
-//! system with `tar`, runs `$RUNTIME` on it with `create`, `start`,
-//! `state`, `kill` and `delete`, and says in TAP whether the runtime did
-//! what the specification asks; it runs `runtimetest` inside the container
-//! it makes. The tests are static Linux programs that run as they are from
-//! alice's shell, as linux-programs' do, with `PATH` set to
-//! `/system/commands` and RUNTIME to `hull`, so that they find Dukovo's
-//! `tar` and Hull there. Not under `linux run`: its view has the shell and
-//! the core commands alone (ADR 0626), and Hull, which builds containers
-//! from the person's own files, would see only the view.
+//! Each test is a Linux program that makes a bundle, unpacking a root
+//! file system with tar, runs the runtime that RUNTIME names on it with
+//! create, start, state, kill and delete, and says in TAP whether the
+//! runtime did what the specification asks; it runs runtimetest inside
+//! the container it makes. The tests are static Linux programs that run as
+//! they are from alice's shell, as linux-programs' do, with PATH set to
+//! /system/commands and RUNTIME to hull, so that they find Dukovo's tar
+//! and Hull there. Not under linux run: its view has the shell and the
+//! core commands alone (ADR 0626), and Hull, which builds containers from
+//! the person's own files, would see only the view.
 //!
 //! ob builds the tests on the build machine with Go, as static Linux
 //! programs ([`container_fixtures::build_runtime_tools`]), at runtime-tools'
@@ -25,9 +25,9 @@
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
 //! tests: 34 that 5a runs, each of which must pass (a test that skips is
-//! not a pass), and 24 that wait, each with what Hull or Dukovo lacks. The test ends when
-//! every test has run, so that one run shows all that failed, each with the
-//! lines of its TAP output that say why.
+//! not a pass), and 24 that wait, each with what Hull or Dukovo lacks. The
+//! test ends when every test has run, so that one run shows all that
+//! failed, each with the lines of its TAP output that say why.
 
 use super::super::container_fixtures::{self, Tests};
 use super::super::*;
