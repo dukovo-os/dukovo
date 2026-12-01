@@ -62,6 +62,10 @@ const ONBOARD: &str = "Embedded NIC 1";
 /// step of a minute, and the start.
 const SNAPSHOT_SECONDS: u64 = 150;
 
+/// The longest a change of the BMC's that runs as a task takes: the
+/// address's check, of two minutes, and the start.
+const TASK_SECONDS: u64 = 150;
+
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-server",
@@ -166,6 +170,33 @@ impl Test {
     fn typed(&self, vm: &mut Vm, command: &str) -> Result<Value, String> {
         let text = self.pane.output(vm, command)?;
         serde_json::from_str(text.trim()).map_err(|err| format!("{command} printed {text:?}: {err}"))
+    }
+
+    /// The task `reply`, which must be 202, started, once it has ended.
+    fn task_of(&mut self, what: &str, reply: Reply) -> Result<Value, String> {
+        let started = reply.must(what, 202)?.json()?;
+        let id = started["task"].as_i64().ok_or_else(|| format!("{what} was answered {started}, with no task"))?;
+        let deadline = Instant::now() + Duration::from_secs(TASK_SECONDS);
+        loop {
+            let task = self.read(Who::Alice, &format!("/api/1/tasks/{id}"))?;
+            if !matches!(task["state"].as_str(), Some("waiting" | "running")) {
+                return Ok(task);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("the task of {what} has not ended after {TASK_SECONDS} s: {task}"));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// A change that runs as a task, as alice, which must be done.
+    fn done_as_task(&mut self, what: &str, path: &str, body: &Value) -> Result<(), String> {
+        let reply = self.post(Who::Alice, path, body)?;
+        let task = self.task_of(what, reply)?;
+        if task["state"] != "done" {
+            return Err(format!("the task of {what} ended as {task}, not done"));
+        }
+        Ok(())
     }
 
     /// `path` is refused to bob, ADM-122, and to alice while locked,
@@ -414,14 +445,25 @@ fn this_machine_keeps(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 }
 
 /// A change of the BMC's: Ok(true) when it was made; Ok(false) when the
-/// BMC does not implement it, ADM-123, and its shown command typed ends
-/// with status 1 too.
+/// BMC does not implement it, ADM-123, or for a change that runs as a
+/// task (the address and the reset), its task failed with the command's
+/// status 1; and its shown command typed ends with status 1 too.
 fn bmc_change(vm: &mut Vm, test: &mut Test, id: &str, path: &str, body: &Value) -> Result<bool, String> {
     let reply = change(test, id, path, body)?;
-    if reply.status == 200 {
-        return Ok(true);
+    match reply.status {
+        200 => return Ok(true),
+        202 => {
+            let task = test.task_of(id, reply)?;
+            match (task["state"].as_str(), task["status"].as_i64()) {
+                (Some("done"), _) => return Ok(true),
+                (Some("failed"), Some(1)) => {}
+                _ => return Err(format!("the task of {id} ended as {task}")),
+            }
+        }
+        _ => {
+            reply.refused(&format!("{id} asked by alice"), 422, "ADM-123")?;
+        }
     }
-    reply.refused(&format!("{id} asked by alice"), 422, "ADM-123")?;
     let command = test.shown(id, body)?;
     let status = test.pane.status(vm, &format!("{command} < /dev/null"))?;
     if status != 1 {
@@ -497,7 +539,7 @@ fn the_bmc_changed(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         }
         if let (Some(old), Some(prefix)) = (before["address"].as_str(), before["prefix"].as_u64()) {
             let back = json!({"mode": "static", "address": old, "prefix": prefix, "check": false});
-            test.post(Who::Alice, address, &back)?.must("the BMC's address put back", 200)?;
+            test.done_as_task("the BMC's address put back", address, &back)?;
         }
     }
 
