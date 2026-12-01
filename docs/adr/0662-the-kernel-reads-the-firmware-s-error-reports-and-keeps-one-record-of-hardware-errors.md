@@ -91,12 +91,12 @@ logged and counted by bank; nothing kept the last errors, by part, for
   far moves them.
 - The tests bring their own HEST and BERT to QEMU, which has no APEI on
   x86, with the `memreserve=` boot flag keeping the kernel off the pages
-  the records are in. The R740's firmware is checked in step 15.
+  the records are in. The R740's firmware is checked in step 13.
 - Deferred rows: the ERST (error records kept across boots by the
   firmware), EINJ (error injection), GHES signalled by GPIO, SEA, SEI or
   SDEI (Arm), external-interrupt and GSIV sources routed instead of read
   every second, blocks that move, the second memory error section
-  format, and PCIe errors and their recovery (step 4b).
+  format, and PCIe errors and their recovery (step 6).
 
 ## Alternatives considered
 

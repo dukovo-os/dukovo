@@ -33,7 +33,9 @@
 //!   names none), for every PCI function the scan found, with its PCIe
 //!   error files ([`crate::pcie`], ADR 0663): `error_state`, and Linux's
 //!   `aer_dev_correctable`, `aer_dev_nonfatal`, `aer_dev_fatal`, `aer_owner`
-//!   and a root port's `aer_rootport_total_err_*`;
+//!   and a root port's `aer_rootport_total_err_*`, and for an enabled onboard device
+//!   the firmware's SMBIOS tables name, Linux's `label` (`Integrated NIC
+//!   1 Port 1-1`) and `index` ([`crate::dmi`], ADR 0666);
 //! - `/kernel/bus/usb/devices`: each controller's root hub (`usb1`),
 //!   each USB device (`1-3.2`) and each of its interfaces (`1-3.2:1.0`),
 //!   with Linux's files (ADR 0230, [`usb`]);
@@ -57,6 +59,10 @@
 //!   hexadecimal) and `type` (Linux's names: `System RAM`, `Reserved`,
 //!   `ACPI Tables`...), for each range of the firmware's memory map
 //!   (ADR 0144);
+//! - `/kernel/firmware/slots`, where the firmware has SMBIOS tables (ADR
+//!   0666): a line for each system slot they list, its name, type, width,
+//!   use and the address of the PCI device in it, split by tabs
+//!   ([`slots`]);
 //! - `/kernel/firmware/microcode`: what became of the CPU microcode the
 //!   boot loader handed over, if it handed any (ADRs 0468, 0792): its
 //!   `size`, the `vendor` whose pieces this CPU reads, how many
@@ -246,6 +252,9 @@ pub fn make() -> Result<FsRef> {
     // handed any (ADR 0468).
     if Arch::microcode_report(&mut TextBuf::<256>::new()).is_ok() {
         firmware.add("microcode", value(|text| Arch::microcode_report(text))?)?;
+    }
+    if crate::dmi::found() {
+        firmware.add("slots", value(slots)?)?;
     }
     let usb_c = ucsi::ports().next().is_some();
     let thermal = thermal::zones().next().is_some();
@@ -1085,8 +1094,45 @@ impl Listing for PciDevices {
             })?,
         )?;
         add_error_files(&dir, function.address)?;
+        if let Some((label, index)) = crate::dmi::onboard_at(function.address) {
+            if let Some(label) = label {
+                dir.add("label", value(move |text| writeln!(text, "{label}"))?)?;
+            }
+            dir.add("index", value(move |text| writeln!(text, "{index}"))?)?;
+        }
         Ok(dir)
     }
+}
+
+/// `/kernel/firmware/slots`: a line for each system slot the SMBIOS
+/// tables list, in their order: its name on the case, its type (as
+/// dmidecode names it), its width (`x16`), its use (`available`,
+/// `in-use`, `unavailable` or `unknown`) and the address of the PCI
+/// device in it, split by tabs, with `-` for what the tables leave out.
+/// A name's tab or other control character is a `?`, so a line keeps
+/// its five fields.
+fn slots(text: &mut Text) -> fmt::Result {
+    use radix_smbios::slots::{slot_type_name, width_name};
+    let mut result = Ok(());
+    crate::dmi::slots(&mut |slot| {
+        if result.is_err() {
+            return;
+        }
+        result = (|| {
+            match slot.designation {
+                Some(name) => write!(text, "{name}\t")?,
+                None => write!(text, "-\t")?,
+            }
+            let kind = slot_type_name(slot.kind).unwrap_or("unknown");
+            let width = width_name(slot.width).unwrap_or("unknown");
+            write!(text, "{kind}\t{width}\t{}\t", slot.usage.name())?;
+            match slot.address {
+                Some(address) => writeln!(text, "{address}"),
+                None => writeln!(text, "-"),
+            }
+        })();
+    });
+    result
 }
 
 /// A PCI function's error files (ADR 0663): `error_state` on every one,

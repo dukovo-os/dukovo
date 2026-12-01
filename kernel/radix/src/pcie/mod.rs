@@ -21,7 +21,7 @@
 //! drivers use by then.
 //!
 //! What is left for later: a driver's recovery after a fatal error and
-//! after containment (the device is marked failed until then; step 14,
+//! after containment (the device is marked failed until then; step 10,
 //! with hot-plug), functions behind an Intel VMD (their configuration
 //! space is the VMD's), Error Disconnect Recover, ECRC, and the root port
 //! programmed I/O errors of enhanced DPC.

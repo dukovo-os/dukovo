@@ -8,7 +8,7 @@
 //! supports and ask for the features it wants to drive: first as a query,
 //! which changes nothing, then for real, for what the query offered. The
 //! kernel asks for AER, the PCIe capability (which AER's device control
-//! writes need) and DPC; native hot-plug waits for step 14, and PME and
+//! writes need) and DPC; native hot-plug waits for step 10, and PME and
 //! LTR for the power work that drives them. Whether the firmware keeps
 //! AER is the bridge's `_OSC`'s answer alone, as in Linux since 5.8: a
 //! bridge with no `_OSC` keeps it, and its errors arrive as the

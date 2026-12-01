@@ -29,15 +29,15 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
 
 ## Decision
 
-- **`_OSC` on each host bridge**, once uACPI runs: a query, then a
-  request for what the query offered. The kernel says it supports
-  extended configuration space, segments and MSI, and asks for AER, the
-  PCIe capability (AER's device control writes need it) and DPC. AER
-  without the capability, and DPC without AER, are not asked for.
-  Native hot-plug waits for step 14, PME and LTR for something that
-  handles them. Ownership comes from `_OSC` alone, as in current
-  Linux: HEST's firmware-first flags are not read, and a bridge with no
-  `_OSC` keeps AER. One line per bridge says what it gave.
+- **`_OSC` on each host bridge**, once uACPI runs: a query, then a request
+  for what the query offered. The kernel says it supports extended
+  configuration space, segments and MSI, and asks for AER, the PCIe
+  capability (AER's device control writes need it) and DPC. AER without
+  the capability, and DPC without AER, are not asked for. Native hot-plug
+  waits for step 10 (disk hot-swap), PME and LTR for something that
+  handles them. Ownership comes from `_OSC` alone, as in current Linux:
+  HEST's firmware-first flags are not read, and a bridge with no `_OSC`
+  keeps AER. One line per bridge says what it gave.
 - **Where AER is the kernel's**: every function below gets device
   control's four reporting enables, each bridge passes the messages from
   below it on (bridge control's SERR enable, as Linux sets it), and what
@@ -91,7 +91,7 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   one read-modify-write; a driver that rewrites device control later may
   clear them, which no driver here does.
 - A device behind a fatal error or a containment stays failed until the
-  machine restarts: driver recovery is step 14's, with hot-plug.
+  machine restarts: driver recovery is step 10's, with hot-plug.
 - Functions behind an Intel VMD are not watched: their configuration
   space is reached through the VMD, which the walk does not use. Linux
   handles them through the VMD's own host bridge flags.
@@ -107,7 +107,7 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   step that drives it.
 - **A reset of the link after every fatal error without DPC** (Linux's
   secondary bus reset). Without a driver that can set its device up
-  again the reset only loses the device's state; it comes with step 14.
+  again the reset only loses the device's state; it comes with step 10.
 - **Keeping the counts in the record alone.** Monitoring tools read
   Linux's per-device files, and the console wants the count per device
   without reading the whole record.

@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  aroundOf, argsOf, BROKEN_WORDS, makeAnnouncer, newLinesWords, saveName, DEFAULT_QUERY, endedWords, followEvent, followPath, grepOf, keyOf, lineOf, literal, merge, needsRead,
-  olderArgs, onlyFrom, queryOf, readPath, recordOf, recordsOf, rowsOf, secondOf, sourceOf, urlOf, whoWords, wordsProblem, zoneId,
+  aroundOf, argsOf, bmcOf, bmcRows, BROKEN_WORDS, fromWords, makeAnnouncer, newLinesWords, saveName, DEFAULT_QUERY, endedWords, followEvent, followPath, grepOf, keyOf, lineOf, literal, merge, needsRead,
+  olderArgs, onlyFrom, queryOf, readPath, recordOf, recordsOf, rowsOf, secondOf, sourceOf, SOURCES, sourceWords, textOf, urlOf, whoWords, wordsProblem, zoneId,
 } from '../lib/log-model.js';
 
 const PRAGUE = 'Europe/Prague';
@@ -116,7 +116,7 @@ test('each filter goes into the address and comes back', () => {
 
 test('every filter at once comes back, with the names in the order of the table', () => {
   const made = {
-    when: 'custom', since: 1_763_100_000_000, until: 1_763_103_600_000, service: 'nginx', kernel: false, priority: 'info', q: 'timed out', zone: 'utc', fold: true, lines: 500,
+    when: 'custom', since: 1_763_100_000_000, until: 1_763_103_600_000, service: 'nginx', kernel: false, source: '', priority: 'info', q: 'timed out', zone: 'utc', fold: true, lines: 500,
   };
   const address = urlOf(made);
   assert.equal(address, '/logs?when=custom&since=1763100000000&until=1763103600000&service=nginx&priority=info&q=timed+out&zone=utc&fold=1&lines=500');
@@ -202,6 +202,21 @@ test('a service and the machine itself never come together: the service stays', 
   assert.equal(query('?kernel=1').kernel, true);
 });
 
+test('a source is a From of its own: it comes back, and it does not come with a service or the machine itself', () => {
+  for (const { id } of SOURCES) {
+    const made = { ...DEFAULT_QUERY, source: id, priority: 'info' };
+    assert.equal(urlOf(made), `/logs?source=${id}&priority=info`);
+    assert.deepEqual(queryOf(urlOf(made)), { query: made, refused: [] });
+  }
+  assert.deepEqual(queryOf('?source=disks'), { query: DEFAULT_QUERY, refused: ['source'] });
+  assert.deepEqual(queryOf('?source=BMC').refused, ['source']);
+  for (const [address, kept] of [['?service=metricsd&source=bmc', { service: 'metricsd' }], ['?kernel=1&source=hardware', { kernel: true }]]) {
+    const { query: found, refused } = queryOf(address);
+    assert.deepEqual(found, { ...DEFAULT_QUERY, ...kept }, address);
+    assert.deepEqual(refused, ['source'], address);
+  }
+});
+
 test('times in the address matter only to a custom range', () => {
   assert.deepEqual(queryOf('?when=24h&since=1000&until=2000'), { query: { ...DEFAULT_QUERY, when: '24h' }, refused: [] });
 });
@@ -215,7 +230,7 @@ test('words are trimmed, and spaces and plus signs in the address are read as th
 
 test('only a change of what is read asks the log again', () => {
   const base = DEFAULT_QUERY;
-  for (const change of [{ when: '24h' }, { since: 5 }, { until: 5 }, { service: 'nginx' }, { kernel: true }, { priority: 'info' }, { q: 'x' }, { lines: 500 }]) {
+  for (const change of [{ when: '24h' }, { since: 5 }, { until: 5 }, { service: 'nginx' }, { kernel: true }, { source: 'bmc' }, { priority: 'info' }, { q: 'x' }, { lines: 500 }]) {
     assert.equal(needsRead(base, { ...base, ...change }), true, JSON.stringify(change));
   }
   for (const change of [{ zone: 'utc' }, { zone: 'server' }, { fold: true }]) {
@@ -279,6 +294,9 @@ test('the filters become arguments, in the order of the action\'s table', () => 
   assert.deepEqual(Object.keys(full), ['lines', 'service', 'priority', 'since', 'until', 'grep']);
   assert.deepEqual(argsOf({ ...DEFAULT_QUERY, kernel: true, priority: 'error' }, { now, zone: 'UTC' }), { lines: 200, kernel: true, priority: 'error', since: now / 1000 - 3600 });
   assert.deepEqual(argsOf(DEFAULT_QUERY, { now, zone: 'UTC', lines: 1000 }).lines, 1000);
+  const source = argsOf({ ...DEFAULT_QUERY, source: 'hardware', q: 'DIMM' }, { now, zone: 'UTC' });
+  assert.deepEqual(Object.keys(source), ['lines', 'source', 'priority', 'since', 'grep']);
+  assert.equal(source.source, 'hardware');
 });
 
 test('the path of a read is the person\'s lines, or the whole log, with the arguments in its query', () => {
@@ -294,6 +312,7 @@ test('a follow asks for what a read narrows by, and not for times or lines', () 
   assert.equal(followPath(DEFAULT_QUERY), '/api/1/logs/follow?priority=warning');
   assert.equal(followPath({ ...DEFAULT_QUERY, service: 'nginx', priority: 'info', q: 'a.b' }, { all: true }), '/api/1/logs/follow?service=nginx&priority=info&grep=a%5C.b&all=true');
   assert.equal(followPath({ ...DEFAULT_QUERY, kernel: true, when: '7d', lines: 1000 }), '/api/1/logs/follow?kernel=true&priority=warning');
+  assert.equal(followPath({ ...DEFAULT_QUERY, source: 'bmc' }, { all: true }), '/api/1/logs/follow?source=bmc&priority=warning&all=true');
 });
 
 // ---- Show older ------------------------------------------------------------------------------------
@@ -334,10 +353,13 @@ test('a record with no time has no page before it', () => {
 
 test('a record is read as log prints it, and a value that is not one is not', () => {
   assert.deepEqual(recordOf(record()), {
-    time: '2026-11-14T09:30:00.123456Z', boot: 'b1', seq: 1, level: 'warning', from: 'service', name: 'nginx', process: 312, user: 0, audit: false, text: 'upstream timed out',
+    time: '2026-11-14T09:30:00.123456Z', boot: 'b1', seq: 1, level: 'warning', from: 'service', name: 'nginx', process: 312, user: 0, audit: false, source: null, text: 'upstream timed out',
   });
   const bare = { time: '2026-11-14T09:30:00.123456Z', boot: 'b1', seq: 7, level: 'info', from: 'kernel', name: 'kernel', text: 'x' };
-  assert.deepEqual(recordOf(bare), { ...bare, process: null, user: null, audit: false });
+  assert.deepEqual(recordOf(bare), { ...bare, process: null, user: null, audit: false, source: null });
+  // The source logd marks a record with, when it is one the console knows.
+  assert.equal(recordOf({ ...bare, source: 'hardware' }).source, 'hardware');
+  for (const source of ['disks', 'BMC', 5, null]) assert.equal(recordOf({ ...bare, source }).source, null, String(source));
   assert.equal(recordOf({ ...bare, audit: true }).audit, true);
   assert.equal(recordOf(record({ text: '' })).text, '');
   for (const bad of [null, undefined, 5, 'x', [], {}, record({ time: 'now' }), record({ time: 5 }), record({ boot: 3 }), record({ seq: -1 }), record({ seq: 1.5 }), record({ seq: '1' }),
@@ -447,6 +469,34 @@ test('only this service: a service\'s line and the kernel\'s name a source, a pr
   assert.equal(onlyFrom(DEFAULT_QUERY, record({ from: 'program', name: 'nukesh' })), null);
 });
 
+test('only this source: a line of the BMC\'s log or a hardware error names its source, not metricsd or the kernel', () => {
+  const bmc = record({ name: 'metricsd', source: 'bmc', text: 'BMC event log, record 420, 2026-12-01T16:14:01Z: Drive 4: Drive Fault, asserted' });
+  const hardware = record({ from: 'kernel', name: 'kernel', source: 'hardware', text: 'Hardware error: corrected, from the firmware, A1: memory read error' });
+  assert.deepEqual(sourceOf(bmc), { source: 'bmc' });
+  assert.deepEqual(sourceOf(hardware), { source: 'hardware' });
+  assert.deepEqual(onlyFrom({ ...DEFAULT_QUERY, service: 'nginx' }, bmc), { ...DEFAULT_QUERY, source: 'bmc' });
+  assert.deepEqual(onlyFrom({ ...DEFAULT_QUERY, kernel: true }, hardware), { ...DEFAULT_QUERY, source: 'hardware' });
+  // And a line of the machine itself, from a view of one source, is the machine itself again.
+  assert.deepEqual(onlyFrom({ ...DEFAULT_QUERY, source: 'hardware' }, record({ from: 'kernel', name: 'kernel' })), { ...DEFAULT_QUERY, kernel: true });
+});
+
+test('a line of the BMC\'s event log says its record, when the BMC logged it, and what happened', () => {
+  const bmc = (text, over = {}) => bmcOf(record({ name: 'metricsd', source: 'bmc', text, ...over }));
+  assert.deepEqual(bmc('BMC event log, record 420, 2026-12-01T16:14:01Z: Drive 4: Drive Fault, asserted'), {
+    record: 420, logged: '2026-12-01T16:14:01Z', what: 'Drive 4: Drive Fault, asserted',
+  });
+  assert.deepEqual(bmc('BMC event log, record 3, start +0:12:03: PS2 Status: Power Supply AC lost, asserted'), {
+    record: 3, logged: 'start +0:12:03', what: 'PS2 Status: Power Supply AC lost, asserted',
+  });
+  assert.deepEqual(bmc('BMC event log, record 65535, no time: OEM record, type 0xC1'), { record: 65535, logged: 'no time', what: 'OEM record, type 0xC1' });
+  // Only a line logd marked as the BMC's, and only one of the form.
+  assert.equal(bmc('BMC event log, record 420, no time: x', { source: null }), null);
+  assert.equal(bmc('BMC event log, record 420, no time: x', { source: 'hardware' }), null);
+  for (const text of ['BMC event log, record x, no time: y', 'BMC event log, record 420: y', 'the BMC answers again', 'BMC event log, record 420, no time: ']) {
+    assert.equal(bmc(text), null, text);
+  }
+});
+
 test('five minutes around a line: a custom range either side, with the source kept and the words cleared', () => {
   const line = record({ time: '2026-11-14T09:30:00.500000Z' });
   const made = aroundOf({ ...DEFAULT_QUERY, service: 'nginx', q: 'timed out', priority: 'info', zone: 'utc', fold: true, lines: 20 }, line);
@@ -475,6 +525,32 @@ test('the one second of a line, with the most lines a read gives', () => {
   assert.equal(args.until - args.since, 1);
   assert.equal(args.lines, 1000);
   assert.deepEqual(queryOf(urlOf(made)).query, made);
+});
+
+test('a row says the BMC wrote a line of its log, and what happened, and its details say its record and the BMC\'s time', () => {
+  const bmc = record({ name: 'metricsd', process: null, source: 'bmc', text: 'BMC event log, record 420, 2026-12-01T16:14:01Z: The drive in bay 4 failed.' });
+  assert.equal(fromWords(bmc), 'BMC');
+  assert.equal(textOf(bmc), 'The drive in bay 4 failed.');
+  assert.equal(sourceWords(bmc), 'the BMC\'s event log, read by metricsd');
+  assert.deepEqual(bmcRows(bmc, 'America/Denver'), [['The BMC\'s time', '2026-12-01 09:14:01 -0700'], ['Record', '0x01A4 (420)']]);
+  assert.deepEqual(bmcRows(bmc, 'UTC')[0], ['The BMC\'s time', '2026-12-01 16:14:01 +0000']);
+  // A time the BMC could not tell is said as metricsd said it.
+  const early = { ...bmc, text: 'BMC event log, record 3, start +0:12:03: PS2 Status: Power Supply AC lost, asserted' };
+  assert.deepEqual(bmcRows(early, 'UTC'), [['The BMC\'s time', 'start +0:12:03'], ['Record', '0x0003 (3)']]);
+  // A hardware error is the kernel's; any other line is as it was.
+  const hardware = record({ from: 'kernel', name: 'kernel', source: 'hardware', text: 'Machine check: CPU 12 bank 7: corrected memory error' });
+  assert.equal(fromWords(hardware), 'kernel');
+  assert.equal(sourceWords(hardware), 'the kernel, a hardware error');
+  assert.equal(textOf(hardware), hardware.text);
+  assert.deepEqual(bmcRows(hardware, 'UTC'), []);
+  assert.equal(fromWords(record()), 'nginx');
+  assert.equal(sourceWords(record()), 'service nginx');
+  assert.equal(sourceWords(record({ from: 'program', name: 'nukesh' })), 'program nukesh');
+  assert.equal(fromWords(record({ from: 'kernel', name: 'kernel' })), 'kernel');
+  // A line that only looks like the BMC's is shown as written.
+  const lookalike = record({ name: 'metricsd', text: bmc.text });
+  assert.equal(fromWords(lookalike), 'metricsd');
+  assert.equal(textOf(lookalike), bmc.text);
 });
 
 // ---- a saved line --------------------------------------------------------------------------------------------------------

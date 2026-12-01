@@ -156,6 +156,9 @@ fn a_follow_s_query_is_checked_as_a_read_s_before_authd_is_asked() {
             ("grep=%28", "ADM-125"),
             ("grep=", "ADM-125"),
             ("priority=loud", "ADM-125"),
+            ("source=disks", "ADM-125"),
+            ("source=bmc&service=metricsd", "ADM-125"),
+            ("source=hardware&kernel=true", "ADM-125"),
         ] {
             let refused =
                 send(&world, get(&format!("/api/1/logs/follow?{query}")).by(&chase)).await;

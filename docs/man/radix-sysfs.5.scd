@@ -240,6 +240,14 @@ _/kernel/bus/pci/devices/_*address*_/aer_rootport_total_err_cor_, _aer_rootport_
 	one number and a newline. *hardware*(8) shows each device's counts
 	as _pcie_errors_ in *hardware devices --json*.
 
+_/kernel/bus/pci/devices/_*address*_/label_, _index_
+	On a function that the firmware's SMBIOS tables name as an enabled
+	onboard device (their type 41), as Linux's files: the name the maker
+	gives it, as *Integrated NIC 1 Port 1-1* or *Embedded SATA 1*, and
+	which device of its kind it is, from *1*. Other functions have
+	neither (ADR 0666). *hardware server* names a server's ports by
+	them.
+
 _/kernel/bus/usb/devices/_*name*_/idVendor_, _idProduct_, _bcdDevice_, _version_
 	A USB device's vendor and product IDs and its release, in
 	hexadecimal with four digits, and the USB version it speaks, as
@@ -325,6 +333,19 @@ _/kernel/firmware/microcode_
 	did not take it); *revision*, the revision the processor runs; and
 	with *refused*, *refused*, the revision it was asked to take. The
 	health check of *sysupdate*(8) reads it.
+
+_/kernel/firmware/slots_
+	The system slots the firmware's SMBIOS tables list (their type 9),
+	where there are tables (ADR 0666): a line for each, in their order,
+	of five fields split by tabs: the slot's name on the case (*PCIe
+	Slot 3*), its type as dmidecode names it (*PCI Express 3 x16*,
+	*M.2 Socket 3*, *OCP NIC 3.0 Small Form Factor (SFF)*), its width
+	(*x16*, *x8*, *32 bit*, *unknown*), its use when the machine started
+	(*available*, *in-use*, *unavailable* or *unknown*) and the PCI
+	address of the device in it (*0000:3b:00.0*). A field the tables do
+	not give is *-*; a tab or other control character in a name is
+	*?*. *hardware server* reads it to say which card is in which
+	slot.
 
 _/kernel/firmware/memmap/_*n*_/start_, _end_, _type_
 	The firmware's memory map, as the boot loader gave it to the kernel,

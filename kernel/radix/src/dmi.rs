@@ -12,12 +12,20 @@
 //! root alone, and the VFS has no owners, so they are read with the
 //! tables whole through the platform capability's `smbios`, as dmidecode
 //! reads Linux's `/sys/firmware/dmi/tables`.
+//!
+//! It keeps the system slots and the onboard devices too (ADR 0666): an
+//! enabled onboard device names its PCI function in that function's
+//! `label` and `index`, as Linux's do (drivers/pci/pci-label.c), and the
+//! slots are `/kernel/firmware/slots`, which hardware(8) reads to say
+//! which card is in which slot.
 
 use core::fmt;
 
 use radix_hal::{Platform, Smbios};
+use radix_hw::pci;
 use radix_klog::info;
 use radix_smbios::memory::MemoryDevice;
+use radix_smbios::slots::{Onboard, Slot};
 use radix_smbios::{Entry, Field, Ids, Str, Table, kind};
 use radix_sync::Once;
 
@@ -26,6 +34,7 @@ use crate::Arch;
 static IDS: Once<Ids<'static>> = Once::new();
 static MEMORY: Once<Memory> = Once::new();
 static DIMMS: Once<Dimms> = Once::new();
+static PLACES: Once<Places> = Once::new();
 
 /// The most populated memory devices kept apart, for the errors counted
 /// by device ([`crate::ras`]); devices past them are counted together.
@@ -67,6 +76,38 @@ impl Dimms {
     /// The device with SMBIOS handle `handle`.
     pub fn by_handle(&self, handle: u16) -> Option<&Dimm> {
         self.all().find(|dimm| dimm.handle == handle)
+    }
+}
+
+/// The most system slots, and the most onboard devices, kept; the rest
+/// are left out.
+const MAX_PLACES: usize = 64;
+
+/// The system slots and the enabled onboard devices, in the tables'
+/// order.
+struct Places {
+    slots: [Option<Slot<'static>>; MAX_PLACES],
+    onboard: [Option<Onboard<'static>>; MAX_PLACES],
+}
+
+impl Places {
+    /// The places `table` lists.
+    fn read(table: &Table<'static>) -> Places {
+        let mut places = Places { slots: [None; MAX_PLACES], onboard: [None; MAX_PLACES] };
+        let found = table.of(kind::SYSTEM_SLOTS).filter_map(|s| Slot::parse(&s));
+        for (place, slot) in places.slots.iter_mut().zip(found) {
+            *place = Some(slot);
+        }
+        // Linux keeps the enabled devices alone (dmi_save_extended_devices),
+        // so a turned-off one names no function.
+        let found = table
+            .of(kind::ONBOARD_DEVICES)
+            .filter_map(|s| Onboard::parse(&s))
+            .filter(|d| d.enabled);
+        for (place, device) in places.onboard.iter_mut().zip(found) {
+            *place = Some(device);
+        }
+        places
     }
 }
 
@@ -123,6 +164,29 @@ pub fn init() {
     let _ = IDS.set(ids);
     let _ = MEMORY.set(memory);
     let _ = DIMMS.set(dimms);
+    let _ = PLACES.set(Places::read(&table));
+}
+
+/// The enabled onboard device at PCI function `address`, as the tables
+/// name it: its name, if they give one (Linux's `label`), and which of
+/// its kind it is (`index`).
+pub fn onboard_at(address: pci::Address) -> Option<(Option<Str<'static>>, u8)> {
+    let device = PLACES.get()?.onboard.iter().flatten().find(|device| {
+        device.address.is_some_and(|at| {
+            at.segment == address.segment
+                && at.bus == address.bus
+                && at.device() == address.device
+                && at.function() == address.function
+        })
+    })?;
+    Some((device.designation, device.instance))
+}
+
+/// Calls `slot` for each system slot the tables list, in their order.
+pub fn slots(slot: &mut dyn FnMut(&Slot<'static>)) {
+    for found in PLACES.get().into_iter().flat_map(|places| places.slots.iter().flatten()) {
+        slot(found);
+    }
 }
 
 /// The populated memory devices the tables list, if there are tables.

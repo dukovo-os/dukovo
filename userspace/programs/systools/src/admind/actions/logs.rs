@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Action, Args, Bad, Examples, Field, Runs, Tests};
-use crate::log;
 use crate::util;
+use crate::{log, logd};
 
 /// The area of these actions: the scope a token needs, `logs`.
 pub const AREA: &str = "logs";
@@ -57,7 +57,7 @@ const SERVICE_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
 const NO_CONTROL_PATTERN: &str = "^[^\u{0}-\u{1f}\u{7f}-\u{9f}]*$";
 
 /// The filters' fields, which a read and a follow both take.
-const FILTER_FIELDS: [Field; 4] = [
+const FILTER_FIELDS: [Field; 5] = [
     Field::text(
         "service",
         "One service's records: its name, as service list shows it.",
@@ -67,6 +67,13 @@ const FILTER_FIELDS: [Field; 4] = [
     )
     .optional(),
     Field::flag("kernel", "The kernel's records alone.").optional(),
+    Field::one_of(
+        "source",
+        "The records of one source: bmc, the BMC's event log, or hardware, the kernel's lines of \
+         hardware errors.",
+        &logd::Source::NAMES,
+    )
+    .optional(),
     Field::one_of(
         "priority",
         "The least urgent level shown: error, warning, info or debug.",
@@ -98,6 +105,9 @@ pub struct Read {
     /// The kernel's records alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kernel: bool,
+    /// One source's records: `bmc` or `hardware`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The least urgent level shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
@@ -118,6 +128,7 @@ impl Read {
         Filter {
             service: self.service.clone(),
             kernel: self.kernel,
+            source: self.source.clone(),
             priority: self.priority.clone(),
             grep: self.grep.clone(),
         }
@@ -150,11 +161,12 @@ impl Args for Read {
         FILTER_FIELDS[0],
         FILTER_FIELDS[1],
         FILTER_FIELDS[2],
+        FILTER_FIELDS[3],
         Field::number("since", "The first time shown, in seconds since 1970.", 0, TIME_MAX)
             .optional(),
         Field::number("until", "The last time shown, in seconds since 1970.", 0, TIME_MAX)
             .optional(),
-        FILTER_FIELDS[3],
+        FILTER_FIELDS[4],
     ];
 
     fn check(&self) -> Result<(), Bad> {
@@ -200,6 +212,11 @@ fn read_examples() -> Examples<Read> {
             Read { lines: Some(20), priority: Some("info".into()), ..Read::default() },
             Read { lines: Some(5), service: Some("diskhealth".into()), ..Read::default() },
             Read {
+                source: Some("bmc".into()),
+                priority: Some("warning".into()),
+                ..Read::default()
+            },
+            Read {
                 kernel: true,
                 since: Some(1_763_100_000),
                 until: Some(1_763_103_600),
@@ -218,6 +235,9 @@ fn read_examples() -> Examples<Read> {
             json!({ "priority": "loud" }),
             json!({ "service": "../x" }),
             json!({ "service": "diskhealth", "kernel": true }),
+            json!({ "source": "disks" }),
+            json!({ "source": "hardware", "kernel": true }),
+            json!({ "source": "bmc", "service": "metricsd" }),
             json!({ "boot": "all" }),
         ],
         undo: None,
@@ -282,6 +302,9 @@ pub struct Follow {
     /// The kernel's records alone.
     #[serde(default)]
     pub kernel: bool,
+    /// One source's records.
+    #[serde(default)]
+    pub source: Option<String>,
     /// The least urgent level shown.
     #[serde(default)]
     pub priority: Option<String>,
@@ -295,11 +318,12 @@ pub struct Follow {
 
 impl Follow {
     /// The query's fields.
-    pub const FIELDS: [Field; 5] = [
+    pub const FIELDS: [Field; 6] = [
         FILTER_FIELDS[0],
         FILTER_FIELDS[1],
         FILTER_FIELDS[2],
         FILTER_FIELDS[3],
+        FILTER_FIELDS[4],
         Field::flag("all", "The whole log, as an administrator.").optional(),
     ];
 
@@ -308,6 +332,7 @@ impl Follow {
         Filter {
             service: self.service.clone(),
             kernel: self.kernel,
+            source: self.source.clone(),
             priority: self.priority.clone(),
             grep: self.grep.clone(),
         }
@@ -416,7 +441,7 @@ mod tests {
     #[test]
     fn a_follow_takes_the_filters_and_the_whole_log_and_checks_them_as_a_read_does() {
         let names: Vec<&str> = Follow::FIELDS.iter().map(|field| field.name).collect();
-        assert_eq!(names, ["service", "kernel", "priority", "grep", "all"]);
+        assert_eq!(names, ["service", "kernel", "source", "priority", "grep", "all"]);
         let follow = Follow {
             service: Some("nginx".into()),
             priority: Some("info".into()),

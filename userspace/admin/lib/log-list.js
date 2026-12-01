@@ -13,7 +13,7 @@
 
 import { h, uniqueId } from '../dom.js';
 import {
-  keyOf, makeAnnouncer, merge, newLinesWords, rowsOf,
+  bmcRows, fromWords, keyOf, makeAnnouncer, merge, newLinesWords, rowsOf, sourceWords, textOf,
 } from './log-model.js';
 import {
   dayWords, stampOf, timeOf, wallOf,
@@ -24,26 +24,18 @@ export const MOST_ROWS = 5000;
 
 const LEVELS = { error: 'e', warning: 'w', info: 'i', debug: 'd' };
 
-/** Who wrote a record, as a row says it. */
-const fromWords = (record) => (record.from === 'kernel' ? 'kernel' : record.name);
-
-/** Who wrote a record, as the details say it. */
-function sourceWords(record) {
-  if (record.from === 'kernel') return 'the kernel';
-  return `${record.from === 'service' ? 'service' : 'program'} ${record.name}`;
-}
-
 /**
  * The list. `zones()` gives the zones the details show a line's time in,
- * `[{label, name}]`; `actions(record, {close})` gives the elements of the
- * buttons under an opened row; `onOpen(record)` is told when a row opens.
+ * `[{label, name}]`; `extra(record)` gives elements the details show under
+ * their rows; `actions(record, {close})` gives the elements of the buttons
+ * under an opened row; `onOpen(record)` is told when a row opens.
  * Gives `element` (the list and what belongs to it, to put in a page) and
  * `set`, `merge`, `records`, `setFolded`, `setZone`, `loading`, `clear`,
  * `toBottom`, `stopCounting`, `focus` and `reveal`, which each have their
  * own words below.
  */
 export function makeLogList({
-  label = 'Log lines, newest last', zones = () => [], actions = () => [], onOpen = null,
+  label = 'Log lines, newest last', zones = () => [], extra = () => [], actions = () => [], onOpen = null,
 } = {}) {
   const scroller = h('div', { class: 'loglist', role: 'log', 'aria-label': label, 'aria-live': 'off' });
   const newLines = h('button', { class: 'btn new-lines', type: 'button', hidden: true });
@@ -110,6 +102,7 @@ export function makeLogList({
       ...zones().map((one) => [one.label === one.name ? `Logged, ${one.label}` : `Logged, ${one.label} (${one.name})`, stampOf(record.time, one.name) ?? record.time]),
       ['Importance', record.audit ? `${record.level}, a security event` : record.level],
       ['From', sourceWords(record)],
+      ...bmcRows(record, zone),
       record.process === null ? null : ['Process', String(record.process)],
       record.user === null ? null : ['User', String(record.user)],
       ['Start', record.boot],
@@ -117,6 +110,7 @@ export function makeLogList({
     ].filter(Boolean);
     cell.detail.replaceChildren(
       h('dl', {}, ...items.flatMap(([name, words]) => [h('dt', {}, name), h('dd', {}, words)])),
+      ...extra(record),
       h('div', { class: 'btns' }, ...actions(record, { close: () => close(cell) })),
     );
   }
@@ -162,7 +156,7 @@ export function makeLogList({
     cell.level.textContent = `${record.level} `;
     cell.from.textContent = fromWords(record);
     const repeat = row.count === 1 ? null : h('span', { class: 'fold' }, `repeated ${row.count} times, last at ${wallOf(timeOf(row.last.time).ms, zone).time}`);
-    cell.text.replaceChildren(...(repeat ? [repeat, ' ', record.text] : [record.text]));
+    cell.text.replaceChildren(...(repeat ? [repeat, ' ', textOf(record)] : [textOf(record)]));
   }
 
   // ---- the keys ----

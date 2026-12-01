@@ -24,7 +24,7 @@
 //! function's files, logged (within the record's limit), and its status
 //! cleared. A corrected one needs nothing more; after a non-fatal one the
 //! driver carries on; a fatal one marks the function failed, until a
-//! driver can be reset (step 14). Containment by the port, where it has
+//! driver can be reset (step 10). Containment by the port, where it has
 //! DPC, is [`super::dpc`]'s.
 
 use alloc::vec::Vec;

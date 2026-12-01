@@ -12,14 +12,15 @@
 // `state.logs` holds what the routes give; a test changes it and reloads:
 // `own` is the lines the reader sees, `refuse` is the answer of a follow
 // that is refused before it starts ('busy' or null), `failNext` is an error
-// body ({status, id, title, detail, field}) for the next read, and `push`,
-// `endFollow` and `followers` act on the streams that are open.
+// body ({status, id, title, detail, field}) for the next read, `bmc` is
+// whether the machine has a BMC, and `push`, `endFollow` and `followers`
+// act on the streams that are open.
 
 import { startOverview } from './overview-server.mjs';
 import { NOW } from './overview-fixtures.mjs';
 
 const LEVELS = ['error', 'warning', 'info', 'debug'];
-const NAMES = new Set(['lines', 'service', 'kernel', 'priority', 'since', 'until', 'grep']);
+const NAMES = new Set(['lines', 'service', 'kernel', 'source', 'priority', 'since', 'until', 'grep']);
 const FOLLOW_NAMES = new Set([...NAMES].filter((name) => !['lines', 'since', 'until'].includes(name)).concat('all'));
 const BOOT = '5f8b0c2e9a7d4c11b3a96f2d0e1c7a44';
 
@@ -91,6 +92,48 @@ const SAYINGS = [
   ['service', 'admind', 'info', 'sign-in of alice from 192.168.1.40', 1000],
 ];
 
+/** "2026-12-01T16:14:01Z": a time to the second, as metricsd writes the BMC's. */
+const secondOf = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
+
+/**
+ * The BMC's entries of the Server page's event log that metricsd logged, as
+ * `hardware server` gives them, at `now` (ms): the record, the minutes
+ * before `now` it was logged, and what metricsd's line and the entry say.
+ */
+export function bmcEntries(now) {
+  const entry = (id, minutes, severity, level, sensor, number, type, event, said) => ({
+    id, time: secondOf(now - minutes * 60_000 - 2000), severity, level, sensor, sensor_number: number, sensor_type: type, event, direction: 'asserted', said, minutes,
+  });
+  return [
+    entry(418, 640, 'critical', 'error', 'PS2 Status', 0x63, 'Power Supply', 'Power Supply input lost (AC/DC)', 'PSU 2 lost its input power.'),
+    entry(419, 640, 'warning', 'warning', 'PS Redundancy', 0x74, 'Power Supply', 'Redundancy Lost', 'The power supplies are no longer redundant.'),
+    entry(420, 47, 'critical', 'error', 'Drive 4', 0x0d, 'Drive Slot', 'Drive Fault', null),
+  ];
+}
+
+/** The lines of the hardware's sources at `now` (ms): metricsd's of the BMC's entries, and the kernel's of hardware errors, with the source logd marks them with. */
+export function hardwareRecords(now) {
+  const bmc = bmcEntries(now).map((one, index) => ({
+    time: stampOf(now - one.minutes * 60_000, 418_204 + index),
+    level: one.level,
+    from: 'service',
+    name: 'metricsd',
+    source: 'bmc',
+    text: `BMC event log, record ${one.id}, ${one.time}: ${one.said ?? `${one.sensor}: ${one.event}, asserted`}`,
+  }));
+  const kernel = [
+    [3000, 'warning', 'PCIe: 0000:3b:00.0 (15b3:1015) corrected error: bad TLP; via 0000:3a:00.0'],
+    [95, 'warning', 'Hardware error: corrected, from the firmware, DIMM A1: memory read error'],
+    [52, 'warning', 'Machine check: CPU 12 bank 7: corrected memory error, DIMM A1 ×3'],
+    [47, 'error', 'Hardware error: recoverable, from the firmware, DIMM A1: uncorrected memory error; the page at 0x3f2a1c000 is out of use'],
+  ].map(([minutes, level, text], index) => ({
+    time: stampOf(now - minutes * 60_000, 2117 + index), level, from: 'kernel', name: 'kernel', source: 'hardware', text,
+  }));
+  return [...bmc, ...kernel].map((record, index) => ({
+    boot: BOOT, seq: 5000 + index, process: null, user: null, audit: false, ...record,
+  }));
+}
+
 /** About `count` lines, the newest a few seconds before `now`, in the order the log has them. */
 export function logRecords(now, count = 900) {
   let seed = 7;
@@ -121,13 +164,18 @@ export function logRecords(now, count = 900) {
   return records.reverse();
 }
 
+/** The lines of `logRecords` with those of `hardwareRecords` among them, in the order of the log. */
+export function allRecords(now) {
+  return [...logRecords(now), ...hardwareRecords(now)].sort((a, b) => (a.time < b.time ? -1 : 1));
+}
+
 /** Starts the server; gives what `startOverview` gives, with `logs` to act on the streams. */
 export async function startLogs({ port = 0 } = {}) {
   const started = await startOverview({ port });
   const { server, state } = started;
   const now = Date.now();
   const logs = {
-    records: logRecords(now),
+    records: allRecords(now),
     // The lines a reader (an account that is not an administrator) sees: the ones about their own account.
     own: (record) => record.user === 1000,
     refuse: null,
@@ -139,6 +187,8 @@ export async function startLogs({ port = 0 } = {}) {
     aroundFails: false,
     // Rows of the journal that a test adds, with `at` in Unix seconds.
     changes: [],
+    // Whether the machine has a BMC: `hardware server` answers when it has.
+    bmc: true,
   };
   state.logs = logs;
   const original = server.listeners('request');
@@ -195,6 +245,7 @@ export async function startLogs({ port = 0 } = {}) {
       if (LEVELS.indexOf(record.level) > level) return false;
       if (get('service') !== null && !(record.from === 'service' && record.name === get('service'))) return false;
       if (get('kernel') === 'true' && record.from !== 'kernel') return false;
+      if (get('source') !== null && record.source !== get('source')) return false;
       return !matcher || matcher.test(record.text);
     });
     return found.slice(-lines);
@@ -250,6 +301,7 @@ export async function startLogs({ port = 0 } = {}) {
       if (LEVELS.indexOf(full.level) > LEVELS.indexOf(url.searchParams.get('priority') ?? 'debug')) continue;
       if (url.searchParams.get('service') && url.searchParams.get('service') !== full.name) continue;
       if (url.searchParams.get('kernel') === 'true' && full.from !== 'kernel') continue;
+      if (url.searchParams.get('source') && url.searchParams.get('source') !== full.source) continue;
       const grep = url.searchParams.get('grep');
       if (grep && !new RegExp(grep, /[A-Z]/.test(grep) ? '' : 'i').test(full.text)) continue;
       response.write(`event: record\ndata: ${JSON.stringify(full)}\n\n`);
@@ -298,6 +350,11 @@ export async function startLogs({ port = 0 } = {}) {
       return json(response, 200, select(url, all));
     }
     if (request.method === 'GET' && pathname === '/api/1/logs/follow') return follow(request, response, url);
+    // The part of `hardware server` the Logs page reads: that there is a BMC, and its entries.
+    if (request.method === 'GET' && pathname === '/api/1/hardware/server' && logs.bmc) {
+      const events = bmcEntries(now).map(({ level, minutes, ...entry }) => entry);
+      return json(response, 200, { format: 1, bmc: { maker: 'Dell', firmware: '3.40', read: secondOf(Date.now()) }, events });
+    }
     const range = /^\/api\/1\/metrics\/usage\/([^/]+)$/.exec(pathname);
     if (request.method === 'GET' && range && USAGE[range[1]] && state.overview.usage !== 'none') return json(response, 200, usageAt(range[1], Date.now() / 1000));
     const around = /^\/api\/1\/metrics\/around\/([^/]+)$/.exec(pathname);
