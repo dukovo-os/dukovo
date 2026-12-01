@@ -211,10 +211,14 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
 - A path for the attach socket that is 108 bytes or longer is bound
   through `/proc/self/fd`: a socket address holds 107 bytes and a
   terminating zero.
-- The design's boot case `containers-monitor`, whose driver mirrors
-  Podman's steps, and the lab test `containers/monitor` are not written;
-  the monitor is checked by host tests (below), and docs/deferred.md
-  holds the row.
+- The driver of the boot case `containers-monitor`, podman-steps, is a C
+  test program (`userspace/posix/podman-steps.c`), not a Rust one in
+  `userspace/usertests`: that crate is the kernel self-tests' program on
+  libradix, without the sockets and the environment the driver needs,
+  and the C test programs are in every image, the lab's among them. It
+  takes only the steps a shell cannot: it makes the sync and start pipes
+  and starts the monitor, and it writes to and reads the attach socket.
+  The script does the rest with `hull`, as Podman would.
 
 ## Consequences
 
@@ -230,5 +234,12 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   log, the exit files and the exit command from outside. The fork and the
   `--conmon-pidfile` of a monitor that detaches are not covered there, as
   the test program has more than one thread.
+- The boot case `containers-monitor` and the lab test `containers/monitor`
+  take Podman's steps on Dukovo with Hull as the runtime: the sync pipe's
+  record of the pid, the log, an exec session's line and exit code, a line
+  sent to a `cat` container through the attach socket and read back on
+  stream 2, a resize through the `ctl` fifo that `stty size` sees, and
+  the exit file and the exit command after `hull kill`. Each monitor
+  there forks, as it does for Podman.
 - hull-monitor(8) (`docs/man/hull-monitor.8.scd`) is the page for the
   program.

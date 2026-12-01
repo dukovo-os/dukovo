@@ -334,6 +334,7 @@ consoles userspace/programs/systools/src/xxd.rs
 containers-monitor tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-monitor tools/xtask/src/test/cases/containers-runtime.rs
 containers-monitor userspace/programs/systools/src/hull/ userspace/programs/linuxd/
+containers-monitor userspace/posix/podman-steps.c
 containers-runtime kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
 containers-runtime tools/xtask/src/test/containers-fixtures.toml tools/xtask/src/test/cases/containers-monitor.rs
 containers-runtime userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/
