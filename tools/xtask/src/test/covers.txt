@@ -122,6 +122,14 @@ admin-hardware userspace/programs/systools/src/lsusb.rs userspace/programs/systo
 admin-hardware kernel/radix/src/fs/sysfs/net.rs userspace/defaults/spark/services/metricsd.toml userspace/defaults/spark/services/diskhealth.toml
 admin-hardware userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml
 admin-hardware tools/xtask/src/test/console_client.rs ports/netcat/
+admin-server userspace/programs/systools/src/admind.rs userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
+admin-server userspace/programs/systools/src/authd/ userspace/programs/accounts/ userspace/admin/
+admin-server userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/ userspace/programs/systools/src/admin_about.rs
+admin-server userspace/programs/systools/src/bmc.rs userspace/programs/systools/src/bmc/ userspace/programs/systools/src/ipmi.rs userspace/programs/systools/src/ipmi/
+admin-server userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/ userspace/programs/systools/src/lspci.rs userspace/programs/systools/src/raid.rs
+admin-server abi/ipmi.ridl kernel/drivers/ipmi/ kernel/lib/smbios/ kernel/radix/src/ipmi.rs kernel/radix/src/fs/ipmi.rs
+admin-server userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml userspace/defaults/spark/services/authd.toml userspace/defaults/spark/services/metricsd.toml
+admin-server tools/xtask/src/test/console_client.rs ports/netcat/
 admin-security userspace/programs/systools/src/private_access.rs userspace/programs/systools/src/private_access/ userspace/programs/systools/src/wireguard.rs
 admin-security userspace/programs/systools/src/firewall.rs userspace/programs/systools/src/firewall/ userspace/programs/systools/src/check.rs
 admin-security userspace/programs/systools/src/check/ userspace/programs/spark-api/ userspace/spark/src/supervisor/ userspace/programs/sshd/

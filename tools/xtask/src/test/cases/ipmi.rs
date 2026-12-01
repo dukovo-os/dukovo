@@ -43,7 +43,7 @@ const SENSOR_NAME: &str = "Test Inlet";
 /// The board area's fields, in the order the FRU specification gives them
 /// after the manufacturing date: maker, product name, serial number, part
 /// number and FRU file ID.
-const BOARD_FIELDS: [&str; 5] = ["Dukovo Test Works", "Test Board 7", "SN-0042", "PN-19", "fru-1"];
+pub(crate) const BOARD_FIELDS: [&str; 5] = ["Dukovo Test Works", "Test Board 7", "SN-0042", "PN-19", "fru-1"];
 
 /// alice's password.
 const PASSWORD: &str = "queen of hearts";
