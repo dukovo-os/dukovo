@@ -413,14 +413,7 @@ const WAIT4_OPTIONS: u64 = 0x1 | 0x2 | 0x8 | 0x2000_0000 | 0x4000_0000 | 0x8000_
 
 /// `wait4`: waits for a child as `waitpid` does, and writes its status
 /// and its CPU time, as the native `wait` gives them.
-pub fn wait4(
-    me: &ThreadRef,
-    user: &UserRef,
-    pid: u64,
-    status: u64,
-    options: u64,
-    usage: u64,
-) -> Result<u64> {
+pub fn wait4(user: &UserRef, pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
     let options = options & u64::from(u32::MAX);
     if options & !WAIT4_OPTIONS != 0 {
         return fail(EINVAL);
@@ -441,9 +434,9 @@ pub fn wait4(
     }
     // A number the caller's space has not given is no child of its.
     let pid = state::target_number(user, i64::from(pid)).map_err(|_| Error::Errno(ECHILD))?;
-    let args = abi::WaitArgs { pid, flags: wait };
-    let found =
-        abi::WaitResults::decode(&results(me, user, SLOT_PROCESS, abi::WAIT, args.encode())?)?;
+    // The native `wait`, called directly for the child's number in the
+    // caller's space, which a reaped child lets go of as the wait ends.
+    let found = crate::user::posix::wait_child(&user.process, pid, wait)?;
     // Nothing is written for WNOHANG's 0, as Linux writes nothing.
     if found.pid != 0 {
         if status != 0 {
@@ -455,7 +448,7 @@ pub fn wait4(
             copy_out(usage, &out)?;
         }
     }
-    Ok(state::own_number(user, found.pid))
+    Ok(found.seen)
 }
 
 /// Whether `signal`, a Linux `int`, is a signal or 0; EINVAL if not.

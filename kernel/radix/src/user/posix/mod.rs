@@ -658,7 +658,9 @@ pub fn method(
         }
         process::WAIT => {
             let a = process::WaitArgs::decode(args)?;
-            let (pid, status, user_ns, system_ns) = wait_child(me, a.pid, a.flags)?;
+            let found = wait_child(me, a.pid, a.flags)?;
+            let (pid, status) = (found.pid, found.status);
+            let (user_ns, system_ns) = (found.user_ns, found.system_ns);
             let results = process::WaitResults { pid, status, user_ns, system_ns };
             answer(label, process::WaitResults::WORDS, results.encode())
         }
@@ -974,10 +976,29 @@ pub fn method(
     }
 }
 
+/// What [`wait_child`] found: none if `pid` is 0 (a `NO_HANG` wait with
+/// nothing to report).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Waited {
+    /// The child's machine number.
+    pub pid: u64,
+    /// Its number as the waiter sees it, 0 for none: read before a child
+    /// that is reaped lets its numbers go, as it may as the wait returns
+    /// (ADR 0631), so the Linux table reads it here rather than after.
+    pub seen: u64,
+    /// Its wait status.
+    pub status: u32,
+    /// Its CPU time in user mode.
+    pub user_ns: u64,
+    /// Its CPU time in the kernel.
+    pub system_ns: u64,
+}
+
 /// `wait`: waits for a child of `me` that `pid` names to change as
-/// `flags` asks.
+/// `flags` asks. The Linux table's `wait4` and `waitid` call it directly,
+/// for the number the waiter sees.
 #[inline(never)]
-fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<(u64, u32, u64, u64)> {
+pub fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<Waited> {
     let for_ = WaitFor {
         stopped: flags.contains(ChildWaitFlags::STOPPED),
         continued: flags.contains(ChildWaitFlags::CONTINUED),
@@ -1004,11 +1025,17 @@ fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<(u64, 
                 if let Some(process) = &reaped {
                     process.reaped();
                 }
+                // Before the reaped child goes: the last reference lets
+                // its numbers go.
+                let seen = numbers::seen_by(me, pid).unwrap_or(0);
                 drop(reaped);
-                return Ok((pid, status, times.0, times.1.saturating_sub(times.0)));
+                let (user_ns, system_ns) = (times.0, times.1.saturating_sub(times.0));
+                return Ok(Waited { pid, seen, status, user_ns, system_ns });
             }
             Found::NoChild => return Err(error(Kernel::NoChild)),
-            Found::NotYet if flags.contains(ChildWaitFlags::NO_HANG) => return Ok((0, 0, 0, 0)),
+            Found::NotYet if flags.contains(ChildWaitFlags::NO_HANG) => {
+                return Ok(Waited::default());
+            }
             Found::NotYet => {}
         }
         wait::wait_until(child_key(me), "wait", || {

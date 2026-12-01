@@ -712,9 +712,9 @@ pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     } else {
         state::target_number(user, wait.pid).map_err(|_| Error::Errno(ECHILD))?
     };
-    let args = abi::WaitArgs { pid, flags: child_flags(&wait) };
-    let found =
-        abi::WaitResults::decode(&results(me, user, SLOT_PROCESS, abi::WAIT, args.encode())?)?;
+    // The native `wait`, called directly for the child's number in the
+    // caller's space, which a reaped child lets go of as the wait ends.
+    let found = crate::user::posix::wait_child(&user.process, pid, child_flags(&wait))?;
     if found.pid == 0 && eagain {
         return fail(radix_linux::errno::EAGAIN);
     }
@@ -722,8 +722,7 @@ pub fn waitid(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
         [0u8; lx::SIGINFO_SIZE]
     } else {
         let (uid, _) = identity(me, user)?;
-        let pid = state::own_number(user, found.pid) as u32;
-        lx::put_child_info(pid, uid, found.status, found.user_ns, found.system_ns)
+        lx::put_child_info(found.seen as u32, uid, found.status, found.user_ns, found.system_ns)
     };
     if a[2] != 0 {
         copy_out(a[2], &info)?;
