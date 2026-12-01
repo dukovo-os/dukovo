@@ -119,9 +119,9 @@ div.sv-bay { cursor: default; }
   .sv-back { flex-direction: column; }
   .sv-parts { flex: none; width: 100%; flex-direction: row; }
   .sv-parts > li { flex: 1; }
-  .sv-part { height: 100%; }
+  .sv-part { height: 100%; min-height: 3.143rem; }
   .sv-portrows { grid-template-columns: max-content minmax(0, 1fr); }
-  .sv-jack { min-width: 2.857rem; }
+  .sv-jack { min-width: 2.857rem; min-height: 3.143rem; justify-content: center; }
   .sv-jack .sv-sub { display: none; }
 }
 @media (forced-colors: active) {

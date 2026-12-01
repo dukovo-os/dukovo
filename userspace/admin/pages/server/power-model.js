@@ -167,15 +167,20 @@ export function checkCap(text) {
 
 // ---- the rate -------------------------------------------------------------
 
-/** The rate typed in the dialog: `{per_kwh, currency}` from the number's text and the currency's three capital letters, or `{error, field}`. */
+/**
+ * The rate typed in the dialog, as `hardware.server-rate` takes it, or
+ * `{error, field}`: `per_kwh` is the number's text (up to 3 digits, then up
+ * to 6 after the point, from 0.001 to 100) and `currency` its three capital
+ * letters.
+ */
 export function checkRate(amount, currency) {
   const per = String(amount).trim().replace(',', '.');
   const code = String(currency).trim().toUpperCase();
-  if (!/^\d+(\.\d{1,4})?$/.test(per) || Number(per) < 0.001 || Number(per) > 100) {
+  if (!/^\d{1,3}(\.\d{1,6})?$/.test(per) || Number(per) < 0.001 || Number(per) > 100) {
     return { error: 'The price of a kilowatt hour is a number from 0.001 to 100.', field: 'amount' };
   }
   if (!/^[A-Z]{3}$/.test(code)) return { error: 'The currency is three letters, such as EUR or USD.', field: 'currency' };
-  return { per_kwh: Number(per), currency: code };
+  return { per_kwh: per, currency: code };
 }
 
 /** The voltages for the list that opens: `{name, words, tone}`. */

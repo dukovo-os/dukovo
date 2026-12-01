@@ -171,7 +171,9 @@ fn parse_slots(text: &str) -> Vec<Line> {
 /// What `label` says without the port number the maker adds to it:
 /// `Integrated NIC 1 Port 1-1` is the card `Integrated NIC 1`.
 fn card_label(label: &str) -> String {
-    let lower = label.to_lowercase();
+    // ASCII's lower case keeps each byte where it was, so `at` is a place
+    // in `label` too.
+    let lower = label.to_ascii_lowercase();
     if let Some(at) = lower.rfind(" port ") {
         let number = &label[at + " port ".len()..];
         if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-') {
@@ -295,6 +297,11 @@ mod tests {
         assert_eq!(card_label("Integrated NIC 1"), "Integrated NIC 1");
         assert_eq!(card_label("NIC Port A"), "NIC Port A");
         assert_eq!(card_label("Port 1"), "Port 1");
+        // A letter whose lower case is longer does not move the cut.
+        assert_eq!(
+            card_label("\u{130}nt\u{e9}gr\u{e9} NIC Port 1-1"),
+            "\u{130}nt\u{e9}gr\u{e9} NIC"
+        );
     }
 
     #[test]

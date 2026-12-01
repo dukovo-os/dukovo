@@ -105,10 +105,13 @@ const portsOf = (names, ports, card) => {
  * has its address, or null.
  */
 export function backOf(server, layout) {
-  const found = new Map(list(server?.slots).map((slot) => [slot.name, slot]));
+  // A layout's slot is the firmware's slot of the same number, whatever the
+  // firmware calls it: "Slot 3", "PCIe Slot 3" or "SLOT 3".
+  const keyOf = (name) => (layout ? (/(\d+)\s*$/.exec(String(name))?.[1] ?? name) : name);
+  const found = new Map(list(server?.slots).map((slot) => [keyOf(slot.name), slot]));
   const names = layout ? layout.slots : list(server?.slots).map((slot) => slot.name);
   const slots = names.map((name) => {
-    const slot = found.get(name);
+    const slot = found.get(keyOf(name));
     const empty = !slot || slot.usage !== 'in-use';
     return {
       key: `slot-${name}`,

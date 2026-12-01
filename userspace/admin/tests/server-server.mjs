@@ -87,7 +87,7 @@ export async function startServerPage({ port = 0, machine = 'r740' } = {}) {
       return done();
     }
     if (pathname === '/api/1/hardware/bmc/power-cap') {
-      mem.power.cap = data.watts === 'off' ? { ...mem.power.cap, active: false, watts: null } : { ...mem.power.cap, watts: data.watts, active: true };
+      mem.power.cap = data.watts === undefined ? { ...mem.power.cap, active: false, watts: null } : { ...mem.power.cap, watts: data.watts, active: true };
       server_.power.cap = { watts: mem.power.cap.watts, active: mem.power.cap.active };
       return done();
     }
@@ -105,7 +105,7 @@ export async function startServerPage({ port = 0, machine = 'r740' } = {}) {
       return done();
     }
     if (pathname === '/api/1/hardware/server/rate') {
-      server_.machine.rate = data.per_kwh ? { per_kwh: data.per_kwh, currency: data.currency } : null;
+      server_.machine.rate = data.per_kwh ? { per_kwh: Number(data.per_kwh), currency: data.currency } : null;
       return done();
     }
     if (pathname === '/api/1/hardware/bmc/users') {

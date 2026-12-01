@@ -224,6 +224,6 @@ export function factRows(server, { tag, admin, up }) {
 /** The rack location typed: `{rack}` of 1 to 64 printable characters, or `{error}`. */
 export function checkRack(text) {
   const rack = String(text).trim();
-  if (rack === '' || rack.length > 64 || /[\u0000-\u001f\u007f]/.test(rack)) return { error: 'A location is 1 to 64 characters, such as Rack B4, U12.' };
+  if (rack === '' || [...rack].length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(rack)) return { error: 'A location is 1 to 64 characters, such as Rack B4, U12.' };
   return { rack };
 }

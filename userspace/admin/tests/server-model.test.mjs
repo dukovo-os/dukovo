@@ -112,6 +112,11 @@ test('the back has its slots, the card on the board, the supplies and the BMC po
   assert.deepEqual(back.slots.map((slot) => slot.jacks.length), [0, 2, 2]);
   assert.equal(back.onboard[0].jacks.length, 4);
   assert.equal(back.bmc.address, '10.0.30.41');
+  // The firmware's own names of the slots are matched to the layout's by their number.
+  const named = { ...r740(), slots: r740().slots.map((slot) => ({ ...slot, name: `PCIe ${slot.name}` })) };
+  const drawn = backOf(named, layoutOf(named.machine));
+  assert.deepEqual(drawn.slots.map((slot) => [slot.name, slot.empty]), [['Slot 1', true], ['Slot 2', false], ['Slot 3', false]]);
+  assert.equal(drawn.slots[1].device, 'Mellanox ConnectX-4 Lx');
   assert.equal(backOf(qemu(), null).supplies.length, 0);
   assert.equal(emptySlotsWords([]), '');
   assert.equal(emptySlotsWords(['Slot 1']), 'Slot 1 is empty.');
@@ -153,7 +158,9 @@ test('the power cap and the electricity rate are checked before they are sent', 
   assert.deepEqual(checkCap('300'), { watts: 300 });
   assert.match(checkCap('0').error, /1 to 65,535 watts/);
   assert.match(checkCap('x').error, /1 to 65,535 watts/);
-  assert.deepEqual(checkRate('0.25', 'eur'), { per_kwh: 0.25, currency: 'EUR' });
+  assert.deepEqual(checkRate('0.25', 'eur'), { per_kwh: '0.25', currency: 'EUR' }, 'the text admind takes, not a number');
+  assert.deepEqual(checkRate(' 0,123456 ', 'usd'), { per_kwh: '0.123456', currency: 'USD' });
+  for (const typed of ['0.1234567', '0100', '.25', '0', '100.5', '1e2']) assert.equal(checkRate(typed, 'EUR').field, 'amount', typed);
   assert.match(checkRate('', '').error, /0\.001 to 100/);
   assert.equal(capAction({ active: false }), '');
 });

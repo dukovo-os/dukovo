@@ -4,18 +4,33 @@
 // A view that answers as admind does for the Server page: what each read
 // gives (the series by their names), what each action answers, and a record
 // of what was asked, so that a test can press a button and see which call it
-// made. Not a test itself, and never installed.
+// made. Every action is held to the input schema admind's registry gives it,
+// so a page that sends what admind would refuse fails its test. Not a test
+// itself, and never installed.
 
+import assert from 'node:assert/strict';
+import { checkArgs, formFor } from '../lib/schema-model.js';
 import { setUnlockSeconds } from '../unlock.js';
 import { usePage } from './fake-dom.mjs';
 import { settle, refusal } from './hardware-view.mjs';
 import {
   bmc, firmware, fru, NOW, powerRead, r740, series, time, users,
 } from './server-fixtures.mjs';
+import { inputSchemas } from './registry.mjs';
 
 export { buttonOf, refusal, settle } from './hardware-view.mjs';
 
 const SERIES = '/api/1/metrics/series';
+
+/** The input schema of each action, from admind's registry. */
+const SCHEMAS = inputSchemas();
+
+/** Fails the test unless `args` are what admind takes for `action`. */
+function heldToSchema(action, args) {
+  const form = formFor(SCHEMAS.get(action));
+  assert.ok(form.ok, `${action} has a schema the console reads: ${form.why}`);
+  assert.deepEqual(checkArgs(form, args ?? {}).map((one) => one.words), [], `${action} ${JSON.stringify(args)}`);
+}
 
 /** The answer of a series read: the series the address names, as the fixtures make them. */
 function seriesAnswer(path) {
@@ -92,6 +107,7 @@ export async function openServer(context, {
         return typeof value === 'function' ? value(path) : value;
       },
       run: async (action, args, options = {}) => {
+        heldToSchema(action, args);
         ran.push([action, args, options]);
         const value = world.answers?.[action];
         if (value instanceof Error) {

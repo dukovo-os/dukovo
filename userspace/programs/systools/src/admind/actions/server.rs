@@ -85,7 +85,7 @@ const TAG_PATTERN: &str = "^[ -~]{1,63}$";
 const TAG_MAX: usize = 63;
 
 /// The rack location: 1 to 64 characters with no control character.
-const RACK_PATTERN: &str = "^[^\x00-\x1f\x7f]{1,64}$";
+const RACK_PATTERN: &str = "^[^\x00-\x1f\x7f-\u{9f}]{1,64}$";
 
 /// The most characters of a rack location.
 const RACK_MAX: usize = 64;
@@ -1050,8 +1050,7 @@ impl Args for Rack {
 
     fn check(&self) -> Result<(), Bad> {
         let fits = |rack: &String| {
-            (1..=RACK_MAX).contains(&rack.chars().count())
-                && !rack.chars().any(|c| c.is_ascii_control())
+            (1..=RACK_MAX).contains(&rack.chars().count()) && !rack.chars().any(char::is_control)
         };
         if self.rack.as_ref().is_none_or(fits) {
             return Ok(());
@@ -1951,7 +1950,7 @@ mod tests {
             ["--", "-1 basement"]
         );
         let why = "A rack location is 1 to 64 characters on one line. Nothing was changed.";
-        for rack in ["", "a\nb", "a\tb", "a\u{7f}", "\u{e9}".repeat(65).as_str()] {
+        for rack in ["", "a\nb", "a\tb", "a\u{7f}", "a\u{85}", "\u{e9}".repeat(65).as_str()] {
             assert_eq!(
                 refused("hardware.server-rack", json!({ "rack": rack })),
                 (Kind::BadValue, Some("rack"), why.into()),

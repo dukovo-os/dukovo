@@ -228,12 +228,21 @@ test('the electricity rate and the power cap each run their action with what was
   type(inputs[0], '0.31');
   type(inputs[1], 'usd');
   await world.submit();
-  assert.deepEqual(world.ran('hardware.server-rate'), [{ per_kwh: 0.31, currency: 'USD' }]);
+  assert.deepEqual(world.ran('hardware.server-rate'), [{ per_kwh: '0.31', currency: 'USD' }]);
   await world.press(world.card('power'), 'Set a power cap…');
   inputs = world.dialog().querySelectorAll('input');
   type(inputs[0], '450');
   await world.submit();
   assert.deepEqual(world.ran('hardware.power-cap'), [{ watts: 450 }]);
+});
+
+test('Turn the cap off sends no watts, which admind reads as no limit', async (context) => {
+  const capped = r740();
+  capped.power.cap = { watts: 450, active: true };
+  const world = await openServer(context, { world: { reads: { '/api/1/hardware/server': capped } } });
+  await world.press(world.card('power'), 'Set a power cap…');
+  await world.press(world.dialog(), 'Turn the cap off');
+  assert.deepEqual(world.ran('hardware.power-cap'), [{}]);
 });
 
 test('a locked administrator sees the cards, and the BMC\'s own words wait for the unlock', async (context) => {

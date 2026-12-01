@@ -162,7 +162,8 @@ export function makePower(ctx) {
     const cap = ctx.data.server.power?.cap ?? null;
     const field = textField('Cap, in watts', { hint: CAP_LIMITS, value: Number.isFinite(cap?.watts) ? String(cap.watts) : '', inputmode: 'numeric' });
     const action = capAction(ctx.data.bmcPower?.cap);
-    const off = capWords(cap).active && closingButton('Turn the cap off', async (one) => (await ctx.change('hardware.power-cap', { watts: 'off' }, {
+    // Left out, the action's watts mean no limit: the cap is turned off.
+    const off = capWords(cap).active && closingButton('Turn the cap off', async (one) => (await ctx.change('hardware.power-cap', {}, {
       button: one, where: { slot: card.errors }, words: WORDS.capOff,
     })).ok);
     await openFormDialog(view, {
