@@ -705,12 +705,20 @@ mod tests {
 
     #[test]
     fn a_process_with_threads_is_not_forked() {
-        // The test harness runs each test on a thread of its own.
+        // The test harness runs each test on a thread of its own, but the
+        // last test can be the only one left, so another thread is kept
+        // alive until the calls have been refused.
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let _ = stopped.recv();
+        });
         assert!(thread_count().unwrap() > 1);
         let error = fork().unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
         let error = set_env(OsStr::new("SYSAPI_TEST"), OsStr::new("1")).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        drop(stop);
+        other.join().unwrap();
     }
 
     #[test]
