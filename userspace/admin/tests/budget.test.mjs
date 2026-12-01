@@ -132,6 +132,7 @@ test('each page with its style sheets is within 150 KB beyond the shell', () => 
 // with neither never reads.
 // Storage's row is what the page brings now, with 1,000 of room: the RAID cards' words and drawing (raid-model.js and raid.js) are read
 // with the first answer that lists a controller and are not in it; the row holds the read, the banner, the disk cards' words and the sheet's rules.
+// Storage's row is 100 more than that, for the limit line and the option of its class that lib/chart.js gained for the Server page's cooling chart.
 // Alerts' is 5,000 more than 60,000: 4,000 for the kinds of alert each channel is told of and 1,000 for the card of Set up a phone.
 // Security's is 2,500 more than 147,000: 1,500 for the rows of its Alerts card, one for each kind of alert, and 1,000 for the steps' rules in pages.css.
 // It is 300 more again for the trial banner's count of its journal reads, so that a late answer does not hide who began a trial.
@@ -159,7 +160,7 @@ const PAGE_LIMITS = {
   'add-app': 56_000,
   websites: 84_600,
   databases: 61_000,
-  storage: 111_000,
+  storage: 111_100,
 };
 
 // The parts the Overview reads from a page, each a graph the shell starts
