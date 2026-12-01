@@ -112,6 +112,10 @@ pub fn pack_next_builds(
     Ok(())
 }
 
+/// The Linux base's bundle (ADR 0625): the libraries of Linux programs,
+/// which a Linux view shows as /usr.
+const LINUX_BASE: &str = "org.dukovo.linux-base";
+
 /// Packs `port`'s bundle as `version`: a copy of what its build.sh
 /// installed, with its manifest, SBOM and licenses, signed by `key`. The
 /// files of its other versions in `out/bundles` go, with their reasons,
@@ -149,9 +153,10 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
     // Dukovo's (ADR 0610), and a Linux bundle's must be Linux's (ADR 0625).
     // A Linux bundle's libraries are found by Linux's ld.so, in its view's
     // /usr, so only a Dukovo bundle's are checked against Dukovo's
-    // (ADR 0900).
+    // (ADR 0900). The Linux base has no programs, so no runtime, but its
+    // files are that /usr: Linux's, as a Linux bundle's are.
     let what = format!("the bundle of port {}", recipe.name);
-    if spec.is_linux() {
+    if spec.is_linux() || spec.id == LINUX_BASE {
         crate::personality::check_linux_folder(&what, &folder)?;
     } else {
         crate::personality::check_folder(&what, &folder)?;
@@ -919,7 +924,7 @@ mod tests {
         };
         let text = manifest(&port, &port.recipe.version);
         let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
-        assert_eq!(manifest.id.0, "org.dukovo.linux-base");
+        assert_eq!(manifest.id.0, LINUX_BASE);
         assert_eq!(manifest.version.0, "25.8.0");
         assert!(manifest.commands.is_empty());
         assert_eq!(manifest.programs.len(), 1);
