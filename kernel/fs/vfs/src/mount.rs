@@ -1146,7 +1146,11 @@ impl Vfs {
     }
 
     /// Makes `path` beneath `base` a new, empty subvolume
-    /// ([`crate::Node::make_subvolume`]).
+    /// ([`crate::Node::make_subvolume`]), whose top directory is `who`'s,
+    /// mode 0755, as Linux makes it, and as a directory made there would
+    /// be: its group the directory's if that sets its group, its mode less
+    /// the mask, and the record of an owner inside a user map. It goes
+    /// again if it cannot be given them.
     pub fn make_subvolume(&self, who: &Who, base: &Location, path: &str) -> Result<()> {
         let (dir, name) = self.resolve_new(who, base, path)?;
         dir.writable()?;
@@ -1154,7 +1158,23 @@ impl Vfs {
             return Err(Error::Exists);
         }
         may_change(who, &dir)?;
-        dir.node.make_subvolume(name)
+        let wanted = Access { owner: who.user, group: who.group, mode: 0o755 };
+        let made = made_with(who, &dir, wanted, Kind::Directory)?;
+        dir.node.make_subvolume(name)?;
+        let change = crate::AccessChange {
+            owner: Some(made.access.owner),
+            group: Some(made.access.group),
+            mode: Some(made.access.mode),
+            drop_set_ids: false,
+        };
+        let top = dir.node.lookup(name)?;
+        let given = top.set_access(&change).and_then(|()| made.finish(&*dir.node, name, &top));
+        if given.is_err() {
+            // A subvolume in use is not removed.
+            drop(top);
+            let _ = dir.node.remove_subvolume(name);
+        }
+        given
     }
 
     /// Makes `to` beneath `to_base` a snapshot of the subvolume that holds
