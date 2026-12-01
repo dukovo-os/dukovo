@@ -627,6 +627,118 @@ fn an_open_port_gets_no_log_and_after_closing_only_what_came_after() {
 }
 
 #[test]
+fn an_open_port_still_gets_the_log_written_before_it_opened_first() {
+    let (slow, other) = (Fake::new(Tx::Held), Fake::new(Tx::Fast));
+    let mut console: Console<Fake, 2> = console(&[&slow, &other]);
+    let mut output: Output<256> = Output::new();
+    let backlog = "Timer: 88 CPUs\nBoot complete.\n";
+    output.push(backlog);
+    console.send_some(&mut output, 0);
+    assert_eq!(slow.sent(), "Timer: 88 CPUs\r\n");
+    // serial-console opens it while the rest of the boot log waits.
+    console.set_open(0, true, &mut output);
+    output.push("a service's line\n");
+    assert!(console.owes_log(0));
+    assert!(!console.owes_log(1), "nobody has it open");
+    for round in 1..4 {
+        slow.drain();
+        console.send_some(&mut output, round * 1_000_000);
+    }
+    // All of what came before the opening, and nothing after it.
+    let crlf = backlog.replace('\n', "\r\n");
+    assert_eq!(slow.sent(), crlf);
+    assert!(!console.owes_log(0));
+    assert!(console.send_some(&mut output, 5_000_000));
+    // The program's output follows it on the line.
+    slow.drain();
+    assert_eq!(console.uart(0).unwrap().transmit(b"Name: "), 6);
+    assert_eq!(slow.sent(), format!("{crlf}Name: "));
+    assert_eq!(other.sent(), format!("{crlf}a service's line\r\n"));
+}
+
+#[test]
+fn an_open_port_gets_only_the_newest_of_a_long_backlog_from_a_line_start() {
+    let terminal = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&terminal]);
+    let mut output: Output<{ 4 * OPEN_BACKLOG_BYTES }> = Output::new();
+    output.push("first\n");
+    console.send_some(&mut output, 0);
+    // Lines of 63 bytes, and their `\r`, more than the port is kept.
+    let line = format!("{}\n", "x".repeat(62));
+    for _ in 0..2 * OPEN_BACKLOG_BYTES / line.len() {
+        output.push(&line);
+    }
+    output.push("Boot complete.\n");
+    terminal.drain();
+    console.set_open(0, true, &mut output);
+    let mut round = 1;
+    while console.owes_log(0) {
+        terminal.drain();
+        console.send_some(&mut output, round * 1_000_000);
+        round += 1;
+    }
+    let sent = terminal.sent();
+    let after_first = &sent["first\r\n".len()..];
+    assert!(after_first.len() <= OPEN_BACKLOG_BYTES, "{} bytes", after_first.len());
+    assert!(after_first.len() > OPEN_BACKLOG_BYTES - 64, "{} bytes", after_first.len());
+    // Whole lines, the newest last.
+    assert!(after_first.starts_with('x'), "{after_first:?}");
+    assert!(after_first.ends_with("x\r\nBoot complete.\r\n"));
+}
+
+#[test]
+fn a_stalled_open_port_holds_up_no_program() {
+    let stuck = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&stuck]);
+    let mut output: Output<256> = Output::new();
+    output.push("0123456789abcdef and then some more\n");
+    console.send_some(&mut output, 0);
+    console.set_open(0, true, &mut output);
+    assert!(console.owes_log(0));
+    // Nothing leaves it for longer than a stall takes.
+    console.send_some(&mut output, 1_000_000);
+    console.send_some(&mut output, 1_000_000 + STALL_NS);
+    assert!(console.is_stalled(0));
+    assert!(!console.owes_log(0));
+    // Once it takes bytes again, they are the program's, not the log's.
+    stuck.drain();
+    assert!(console.send_some(&mut output, 2_000_000 + STALL_NS));
+    assert_eq!(stuck.sent(), "0123456789abcdef");
+    assert!(!console.owes_log(0));
+    assert_eq!(console.uart(0).unwrap().transmit(b"$ "), 2);
+    assert_eq!(stuck.sent(), "0123456789abcdef$ ");
+}
+
+#[test]
+fn a_port_stalled_as_it_opens_owes_the_program_nothing() {
+    let stuck = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&stuck]);
+    let mut output: Output<256> = Output::new();
+    output.push("0123456789abcdef and then some more\n");
+    console.send_some(&mut output, 0);
+    console.send_some(&mut output, STALL_NS);
+    assert!(console.is_stalled(0));
+    console.set_open(0, true, &mut output);
+    assert!(!console.owes_log(0));
+    stuck.drain();
+    assert!(console.send_some(&mut output, 2 * STALL_NS));
+    assert_eq!(stuck.sent(), "0123456789abcdef");
+}
+
+#[test]
+fn a_port_outside_the_log_owes_a_program_nothing() {
+    let ups = Fake::new(Tx::Fast);
+    let mut console: Console<Fake, 1> = Console::new();
+    assert_eq!(console.add(uart(&ups), false), Some(0));
+    let mut output: Output<256> = Output::new();
+    output.push("a log line\n");
+    console.set_open(0, true, &mut output);
+    assert!(!console.owes_log(0));
+    assert!(console.send_some(&mut output, 0));
+    assert_eq!(ups.sent(), "");
+}
+
+#[test]
 fn kdb_reaches_an_open_port_without_the_log_it_was_spared() {
     let terminal = Fake::new(Tx::Fast);
     let mut console: Console<Fake, 1> = console(&[&terminal]);

@@ -10,8 +10,10 @@
 //! - As a program opens the terminal, the port drops what was typed
 //!   before, as Linux's 8250 driver does, and its receive interrupt comes
 //!   on; the kernel log stays off the line, which the program draws on.
-//!   Once the last program closes it, the interrupt goes off and the log
-//!   comes back, from its newest line.
+//!   What the log wrote before the opening that a log port has not sent
+//!   yet still goes out first, its newest 4 KiB at most, and the
+//!   program's output waits for it. Once the last program closes it, the
+//!   interrupt goes off and the log comes back, from its newest line.
 //! - The speed and the character format follow the terminal's settings,
 //!   through the 16550's divisor and line control register
 //!   (`radix_uart::line_registers`).
@@ -109,6 +111,17 @@ impl Wire {
                     uart.set_line(registers);
                 }
             }
+        }
+    }
+
+    /// Whether the port still has the log written before its terminal
+    /// was opened to send, which goes out before the program's output.
+    /// COM1's log is never behind: the architecture sends it as it is
+    /// written.
+    fn owes_log(self) -> bool {
+        match self {
+            Wire::Com1 => false,
+            Wire::Port(port) => CONSOLE.lock_irq().owes_log(port),
         }
     }
 
@@ -310,6 +323,11 @@ impl Carrier {
                 if !held {
                     self.opened_or_closed();
                 }
+            }
+            // The log written before the program opened the terminal goes
+            // out first; the thread's next round sends it.
+            if self.wire.owes_log() {
+                return true;
             }
             let from = self.sending_at;
             let sent = self.wire.send(&self.sending[from..from + self.sending_len]);
