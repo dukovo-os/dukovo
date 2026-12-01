@@ -6,8 +6,12 @@
 // the memory test, the devices, and restarting or shutting it down. The page reads what it shows
 // when it opens and again when a check of its own ends; the memory's modules
 // and the disks' own tests only for an administrator whose console is
-// unlocked. The temperatures are read apart from the rest, since the cards do
-// not wait for them, and again every minute, as is the UPS and battery. The dialog that checks, the
+// unlocked. The temperatures and the hardware errors are read apart from the
+// rest, since the cards do not wait for them, and the errors card's own module
+// comes with its answer; both are read again every minute, as is the UPS and
+// battery. A machine with a BMC, which an administrator whose console is
+// unlocked sees named in `hardware show`, has a BMC card of its own, and its
+// temperatures and fans join the temperatures'. The dialog that checks, the
 // dialog that asks for the memory test, the restart's dialogs and the list of
 // devices are read when a button asks.
 
@@ -31,11 +35,16 @@ const READS = {
   history: '/api/1/hardware/history',
   about: '/api/1/console/about',
   storage: '/api/1/storage',
+  raid: '/api/1/storage/raid',
   tasks: '/api/1/tasks',
   memtest: '/api/1/hardware/memtest',
   power: '/api/1/hardware/power',
 };
 const TEMPS = { sensors: '/api/1/hardware/sensors', highest: '/api/1/hardware/highest', updates: '/api/1/updates/history' };
+// What an administrator reads of a BMC: the same sensors with the BMC's own, and its log.
+const BMC_SENSORS = '/api/1/hardware/bmc/sensors';
+const BMC_EVENTS = '/api/1/hardware/bmc/events';
+const ERRORS = '/api/1/hardware/errors';
 const TEMPS_MS = 60_000;
 const CHECK = 'hardware.check';
 const running = (task) => task.state === 'running' || task.state === 'waiting';
@@ -44,18 +53,23 @@ export async function show(view) {
   const admin = view.session.admin === true;
   // `last` is null when no check was kept, and undefined when it could not be read.
   const data = {
-    machine: null, inventory: null, access: admin ? 'locked' : 'reader', about: null, last: null, history: null, storage: null, ended: null,
+    machine: null, inventory: null, access: admin ? 'locked' : 'reader', about: null, last: null, history: null, storage: null, raid: null, ended: null,
     // The memory test at the start: its answer, or undefined when it could not be read.
     memtest: null,
     // The UPSes and batteries: null until read, undefined when they could not be.
     power: null,
     // The temperatures: null until read, undefined when they could not be.
     sensors: null, highest: null, updates: null,
+    // The BMC's event log: null until read, undefined when it could not be.
+    events: null,
+    // The hardware errors: null until read, undefined when they could not be.
+    errors: null,
   };
   const tasks = new Map();
   let line = null;
   let latest = 0;
   let latestTemps = 0;
+  let latestErrors = 0;
   let loaded = false;
 
   const lead = h('p', { id: 'hw-lead', class: 'hw-lead' }, 'Reading the hardware…');
@@ -142,10 +156,15 @@ export async function show(view) {
   const tempsCard = makeCard('temps', 'Temperatures and fans');
   fill(tempsCard.body, h('p', { class: 'muted' }, 'Reading the temperatures…'));
   let temps = null;
+  // The errors' own module comes with their first answer too; a machine with none draws one line.
+  const errorsCard = makeCard('errors', 'Hardware errors', h('div', { class: 'btns', hidden: true }));
+  fill(errorsCard.body, h('p', { class: 'muted' }, 'Reading the hardware errors…'));
   const devicesCard = makeCard('devices', 'Devices');
   fill(devicesCard.body,
     h('p', {}, 'Every card and port the system can tell of, with the driver that took it. The list is read when you ask.'),
     h('div', { class: 'btns' }, button('Show the devices', async (one) => (await import('./devices.js')).drawDevices(ctx, devicesCard, one))));
+  // The BMC card's own module comes when the page finds the machine has a BMC.
+  let bmc = null;
   const disks = makeDisks(ctx);
   const memory = makeMemory(ctx);
   // The UPS and battery's own module comes when the machine has one.
@@ -156,7 +175,8 @@ export async function show(view) {
   ctx.pendingHost = power.host;
 
   // The cards come in when the first read is in, so that none says "Not checked yet" before it knows.
-  let cards = [machine, check, tempsCard, suppliesCard, disks, memory, devicesCard, power].map((one) => one.element);
+  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, power].map((one) => one.element);
+  let cards = order;
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
   power.element.classList.add('hw-wide');
@@ -188,6 +208,7 @@ export async function show(view) {
     try {
       data.inventory = await view.api.get('/api/1/hardware/inventory');
       data.access = 'ok';
+      await readBmc();
       return true;
     } catch (error) {
       if (error?.id !== 'ADM-106' && error?.id !== 'ADM-122') view.problem(error, { slot: machine.errors });
@@ -195,11 +216,36 @@ export async function show(view) {
     }
   }
 
+  /** Reads the BMC's log, if the machine has a BMC, and shows its card with the sensors read so far; the temperatures are read again for the BMC's own. */
+  async function readBmc() {
+    if (!data.inventory?.bmc) return;
+    if (bmc === null) {
+      bmc = (await import('./bmc.js')).makeBmc(ctx);
+      bmc.element.classList.add('hw-wide');
+      // The card comes straight after the temperatures; appending moves each card to its place.
+      order.splice(order.indexOf(tempsCard.element) + 1, 0, bmc.element);
+      if (cards === null) host.append(...order);
+    }
+    await readEvents();
+    if (data.sensors !== null) readTemps(['sensors']);
+  }
+
+  async function readEvents() {
+    try {
+      data.events = await view.api.get(BMC_EVENTS);
+    } catch {
+      data.events = undefined;
+    }
+    bmc.draw();
+  }
+
   /** Reads the temperatures, `names` of `TEMPS`, the sensors first; one that cannot be read leaves what was read before. Only the last read to ask is drawn. */
   async function readTemps(names) {
     latestTemps += 1;
     const mine = latestTemps;
-    const [module, ...found] = await Promise.allSettled([import('./sensors.js'), ...names.map((name) => view.api.get(TEMPS[name]))]);
+    // An administrator reads the sensors with the BMC's, and those without them when the console has locked since.
+    const ask = (name) => (name === 'sensors' && data.inventory?.bmc ? view.api.get(BMC_SENSORS).catch(() => view.api.get(TEMPS[name])) : view.api.get(TEMPS[name]));
+    const [module, ...found] = await Promise.allSettled([import('./sensors.js'), ...names.map(ask)]);
     if (mine !== latestTemps || view.signal.aborted) return;
     const first = data.sensors === null;
     names.forEach((name, at) => {
@@ -212,7 +258,23 @@ export async function show(view) {
     if (module.status === 'fulfilled') {
       temps ??= module.value.makeTemps(ctx, tempsCard);
       temps.draw();
+      bmc?.draw();
     }
+  }
+
+  /** Reads the hardware errors and draws them; one that cannot be read leaves what was read before. Only the last read to ask is drawn. */
+  async function readErrors() {
+    latestErrors += 1;
+    const mine = latestErrors;
+    const [module, found] = await Promise.allSettled([import('./errors.js'), view.api.get(ERRORS)]);
+    if (mine !== latestErrors || view.signal.aborted) return;
+    const first = data.errors === null;
+    if (found.status === 'fulfilled') data.errors = found.value;
+    else if (first) data.errors = undefined;
+    const failed = [module, found].find((one) => one.status === 'rejected');
+    if (failed === undefined) fill(errorsCard.errors);
+    else if (first) view.problem(failed.reason, { slot: errorsCard.errors });
+    if (module.status === 'fulfilled') module.value.drawErrors(ctx, errorsCard, data.errors);
   }
 
   /** Reads everything again; only the last read to ask is drawn. */
@@ -228,6 +290,7 @@ export async function show(view) {
     data.history = Array.isArray(got.history) ? got.history : null;
     data.about = got.about ?? null;
     data.storage = got.storage ?? null;
+    data.raid = got.raid ?? null;
     data.memtest = got.memtest;
     data.power = got.power;
     if (Array.isArray(got.tasks?.tasks)) {
@@ -248,6 +311,7 @@ export async function show(view) {
     temps?.draw();
     disks.read(false);
     if (first) readTemps(Object.keys(TEMPS));
+    readErrors();
     for (const name of ['machine', 'last']) if (found[names.indexOf(name)].status === 'rejected') view.problem(found[names.indexOf(name)].reason, { slot: name === 'machine' ? machine.errors : check.errors });
     const status = await view.api.get('/api/1/power').catch(() => null);
     if (mine !== latest || view.signal.aborted) return;
@@ -283,8 +347,11 @@ export async function show(view) {
   });
   view.on('online', () => read());
   view.every(TEMPS_MS, () => {
-    readTemps(['sensors']);
+    if (data.inventory?.bmc && isUnlocked()) readEvents();
+    const reading = readTemps(['sensors']);
+    readErrors();
     readPower();
+    return reading;
   });
 
   /** Reads the UPSes and batteries again; one that cannot be read leaves what was read before. */

@@ -1,0 +1,183 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The Server page of the web console in each engine, on a machine with a BMC:
+# the facts, Chassis, Power, Cooling, the Event log (its filter, Show more and
+# Save as a file), the Management controller, the BMC's accounts and the
+# Inventory and firmware held to what the machine says (`hardware server`,
+# `hardware firmware`, and, once an administrator unlocks the console, `bmc`,
+# `bmc users`, `bmc fru` and `bmc power`); a reader, who sees the facts and no
+# button that changes anything, and a phone at 390 by 844. Each look is dark,
+# light, high contrast, forced colors and less motion, checked by axe.
+#
+# The lab reaches a server through its BMC (power, console, Redfish), so the
+# page is never let do what could cut the lab off or lose its data. The
+# dialogs that change the BMC's address, reset the BMC or clear its event log,
+# and the one that changes the password of an account the test did not make,
+# are opened, their words held and cancelled, and the script holds that no
+# request was sent for them. What is changed is changed back: the identify
+# light blinks and goes out; Restart into… sets the next start, the restart it
+# asks for is cancelled and the notice's Undo sets the next start to none, so
+# the machine is never restarted; the BMC's clock is set to this machine's; the
+# rack location, the electricity rate, the asset tag and, when none is in
+# force, the power cap are set and put back; and the account wcsrv, which may
+# operate, is added when the BMC has none (IPMI cannot remove one, so it stays
+# turned off between runs), has its password changed, is turned on and is
+# turned off. The steps below note what the engine will change before it runs
+# and hold the BMC to it after: the account is off, the next start is none, the
+# light is off, the clock is right and the cap is as it was; the asset tag the
+# BMC had and /system/settings/server.toml are put back from the notes.
+#
+# The script runs one engine after the other, each on a machine that the steps
+# before it have noted, since a failed engine stops the steps after it. The
+# console accounts are two that this test makes and removes, an administrator
+# and a reader, so no script needs the lab's password.
+#
+# The console's actions (lab/actions.toml) that this test uses through its
+# page, by id: hardware.server, hardware.firmware, hardware.bmc,
+# hardware.bmc-users, hardware.bmc-fru, hardware.bmc-power, hardware.bmc-boot,
+# hardware.boot-next, hardware.bmc-address, hardware.bmc-clock,
+# hardware.bmc-reset, hardware.bmc-user-add, hardware.bmc-user-password,
+# hardware.bmc-user-on, hardware.bmc-user-off, hardware.power-cap,
+# hardware.asset-tag, hardware.bmc-events-clear, hardware.server-rack,
+# hardware.server-rate, hardware.identify. hardware.bmc-address,
+# hardware.bmc-reset and hardware.bmc-events-clear are only cancelled.
+about = "The web console's Server page in each engine, on a machine with a BMC: the facts, the chassis, power, cooling, the event log, the management controller and its accounts and the inventory held to hardware server, hardware firmware and the BMC itself, the risky dialogs only cancelled, what changes put back and the BMC held to it, a reader, and the phone"
+time = "45m"
+host_needs = ["curl"]
+
+# Only a machine with a BMC has anything to show, and the lab's QEMU machines
+# have none: they skip the test here, before it changes anything.
+[[step]]
+run = "test -e /devices/ipmi0"
+or_skip = "needs a machine with a BMC"
+
+[[step]]
+run = "sh -c 'echo lab-console-password | user add --admin wc-srv && echo lab-console-password | user add wc-srv-reader && user set --console --yes wc-srv-reader'"
+root = true
+expect = ["Made wc-srv", "Made wc-srv-reader", "wc-srv-reader is changed"]
+# The console answers within seconds of the boot; its last answer is shown
+# so that a console that refuses this address says so in the failure.
+[[step]]
+host = "sh -c 'i=0; while [ $i -lt 60 ] && ! curl -sk --max-time 5 -o /dev/null https://{machine}:{machine-port:9090}/api/1/health; do sleep 1; i=$((i + 1)); done; curl -sk --max-time 5 https://{machine}:{machine-port:9090}/api/1/health'"
+expect = '{"ok":true}'
+# The page is the snapshot that metricsd writes every minute, and it says there
+# is no BMC until the first one is there.
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 150 ] && ! hardware server --json | grep -q "bmc.:{"; do sleep 1; i=$((i + 1)); done; hardware server --json | grep -c "bmc.:{"' '''
+expect = "1"
+# What the page shows of the machine is what these print.
+[[step]]
+run = "hardware server --json"
+expect = ["\"format\":1", "\"machine\"", "\"bmc\""]
+[[step]]
+run = "hardware firmware --json"
+expect = "\"part\""
+# No start is asked of the BMC when the test begins.
+[[step]]
+run = "sh -c 'bmc boot --json | grep -c \"next.:.none\"'"
+root = true
+expect = "1"
+
+# Chromium. The settings file, the asset tag and the power cap are noted
+# before the page changes them.
+[[step]]
+run = '''sh -c 'mkdir -p /system/state/hardware; rm -f /system/state/hardware/lab-server.toml /system/state/hardware/lab-asset-tag; if [ -e /system/settings/server.toml ]; then cp /system/settings/server.toml /system/state/hardware/lab-server.toml; fi; if bmc power --json | grep -q "dcmi.:true"; then bmc asset-tag > /system/state/hardware/lab-asset-tag; fi; bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})" > /system/state/hardware/lab-cap; echo "noted $(cat /system/state/hardware/lab-cap)"' '''
+root = true
+expect = "noted \"cap\":"
+[[step]]
+browser = "server.mjs"
+engines = ["chromium"]
+port = 9090
+# What the page left on the BMC: the account is off and may operate, the next
+# start is none, the light is off, the clock is right and the cap is as noted.
+[[step]]
+run = '''sh -c 'a=$(bmc users --json | grep -c "name.:.wcsrv.,.privilege.:.operate.,.enabled.:false"); b=$(bmc boot --json | grep -c "next.:.none"); c=$(bmc status --json | grep -Ec "identify.:(.off.|null)"); d=$(bmc clock --json | grep -Ec "behind_seconds.:(-?[01]|null)[,}]"); e=$(bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})"); f=$(cat /system/state/hardware/lab-cap); [ "$e" = "$f" ] && g=1 || g=0; echo "account $a, boot $b, light $c, clock $d, cap $g"' '''
+root = true
+expect = "account 1, boot 1, light 1, clock 1, cap 1"
+# The asset tag is the test's own, which the page set.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then bmc asset-tag | grep -c "lab-wc-server"; else echo 1; fi' '''
+root = true
+expect = "1"
+# The tag the BMC had and the settings file come back.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then t=$(sed -n "s/^Asset tag  //p" /system/state/hardware/lab-asset-tag); if [ -n "$t" ]; then bmc asset-tag -- "$t"; else bmc asset-tag --none; fi; fi; if [ -e /system/state/hardware/lab-server.toml ]; then cp /system/state/hardware/lab-server.toml /system/settings/server.toml; else rm -f /system/settings/server.toml; fi; echo "put back"' '''
+root = true
+expect = "put back"
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then a=$(bmc asset-tag); [ "$a" = "$(cat /system/state/hardware/lab-asset-tag)" ] && t=1 || t=0; else t=1; fi; if [ -e /system/state/hardware/lab-server.toml ]; then [ "$(cat /system/settings/server.toml)" = "$(cat /system/state/hardware/lab-server.toml)" ] && s=1 || s=0; else [ ! -e /system/settings/server.toml ] && s=1 || s=0; fi; echo "tag $t, settings $s"' '''
+root = true
+expect = "tag 1, settings 1"
+
+# Firefox. The settings file, the asset tag and the power cap are noted
+# before the page changes them.
+[[step]]
+run = '''sh -c 'mkdir -p /system/state/hardware; rm -f /system/state/hardware/lab-server.toml /system/state/hardware/lab-asset-tag; if [ -e /system/settings/server.toml ]; then cp /system/settings/server.toml /system/state/hardware/lab-server.toml; fi; if bmc power --json | grep -q "dcmi.:true"; then bmc asset-tag > /system/state/hardware/lab-asset-tag; fi; bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})" > /system/state/hardware/lab-cap; echo "noted $(cat /system/state/hardware/lab-cap)"' '''
+root = true
+expect = "noted \"cap\":"
+[[step]]
+browser = "server.mjs"
+engines = ["firefox"]
+port = 9090
+# What the page left on the BMC: the account is off and may operate, the next
+# start is none, the light is off, the clock is right and the cap is as noted.
+[[step]]
+run = '''sh -c 'a=$(bmc users --json | grep -c "name.:.wcsrv.,.privilege.:.operate.,.enabled.:false"); b=$(bmc boot --json | grep -c "next.:.none"); c=$(bmc status --json | grep -Ec "identify.:(.off.|null)"); d=$(bmc clock --json | grep -Ec "behind_seconds.:(-?[01]|null)[,}]"); e=$(bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})"); f=$(cat /system/state/hardware/lab-cap); [ "$e" = "$f" ] && g=1 || g=0; echo "account $a, boot $b, light $c, clock $d, cap $g"' '''
+root = true
+expect = "account 1, boot 1, light 1, clock 1, cap 1"
+# The asset tag is the test's own, which the page set.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then bmc asset-tag | grep -c "lab-wc-server"; else echo 1; fi' '''
+root = true
+expect = "1"
+# The tag the BMC had and the settings file come back.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then t=$(sed -n "s/^Asset tag  //p" /system/state/hardware/lab-asset-tag); if [ -n "$t" ]; then bmc asset-tag -- "$t"; else bmc asset-tag --none; fi; fi; if [ -e /system/state/hardware/lab-server.toml ]; then cp /system/state/hardware/lab-server.toml /system/settings/server.toml; else rm -f /system/settings/server.toml; fi; echo "put back"' '''
+root = true
+expect = "put back"
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then a=$(bmc asset-tag); [ "$a" = "$(cat /system/state/hardware/lab-asset-tag)" ] && t=1 || t=0; else t=1; fi; if [ -e /system/state/hardware/lab-server.toml ]; then [ "$(cat /system/settings/server.toml)" = "$(cat /system/state/hardware/lab-server.toml)" ] && s=1 || s=0; else [ ! -e /system/settings/server.toml ] && s=1 || s=0; fi; echo "tag $t, settings $s"' '''
+root = true
+expect = "tag 1, settings 1"
+
+# WebKit. The settings file, the asset tag and the power cap are noted
+# before the page changes them.
+[[step]]
+run = '''sh -c 'mkdir -p /system/state/hardware; rm -f /system/state/hardware/lab-server.toml /system/state/hardware/lab-asset-tag; if [ -e /system/settings/server.toml ]; then cp /system/settings/server.toml /system/state/hardware/lab-server.toml; fi; if bmc power --json | grep -q "dcmi.:true"; then bmc asset-tag > /system/state/hardware/lab-asset-tag; fi; bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})" > /system/state/hardware/lab-cap; echo "noted $(cat /system/state/hardware/lab-cap)"' '''
+root = true
+expect = "noted \"cap\":"
+[[step]]
+browser = "server.mjs"
+engines = ["webkit"]
+port = 9090
+# What the page left on the BMC: the account is off and may operate, the next
+# start is none, the light is off, the clock is right and the cap is as noted.
+[[step]]
+run = '''sh -c 'a=$(bmc users --json | grep -c "name.:.wcsrv.,.privilege.:.operate.,.enabled.:false"); b=$(bmc boot --json | grep -c "next.:.none"); c=$(bmc status --json | grep -Ec "identify.:(.off.|null)"); d=$(bmc clock --json | grep -Ec "behind_seconds.:(-?[01]|null)[,}]"); e=$(bmc power --json | grep -oE "\"cap\":(null|\{[^}]*\})"); f=$(cat /system/state/hardware/lab-cap); [ "$e" = "$f" ] && g=1 || g=0; echo "account $a, boot $b, light $c, clock $d, cap $g"' '''
+root = true
+expect = "account 1, boot 1, light 1, clock 1, cap 1"
+# The asset tag is the test's own, which the page set.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then bmc asset-tag | grep -c "lab-wc-server"; else echo 1; fi' '''
+root = true
+expect = "1"
+# The tag the BMC had and the settings file come back.
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then t=$(sed -n "s/^Asset tag  //p" /system/state/hardware/lab-asset-tag); if [ -n "$t" ]; then bmc asset-tag -- "$t"; else bmc asset-tag --none; fi; fi; if [ -e /system/state/hardware/lab-server.toml ]; then cp /system/state/hardware/lab-server.toml /system/settings/server.toml; else rm -f /system/settings/server.toml; fi; echo "put back"' '''
+root = true
+expect = "put back"
+[[step]]
+run = '''sh -c 'if [ -e /system/state/hardware/lab-asset-tag ]; then a=$(bmc asset-tag); [ "$a" = "$(cat /system/state/hardware/lab-asset-tag)" ] && t=1 || t=0; else t=1; fi; if [ -e /system/state/hardware/lab-server.toml ]; then [ "$(cat /system/settings/server.toml)" = "$(cat /system/state/hardware/lab-server.toml)" ] && s=1 || s=0; else [ ! -e /system/settings/server.toml ] && s=1 || s=0; fi; echo "tag $t, settings $s"' '''
+root = true
+expect = "tag 1, settings 1"
+
+# The machine as it was: the notes gone and the console accounts removed. The
+# BMC's account wcsrv stays, turned off, since IPMI has no way to remove one.
+[[step]]
+run = "rm -f /system/state/hardware/lab-server.toml /system/state/hardware/lab-asset-tag /system/state/hardware/lab-cap"
+root = true
+[[step]]
+run = "sh -c 'for name in wc-srv wc-srv-reader; do user remove --delete-home --yes $name || exit 1; done'"
+root = true
+expect = ["wc-srv is removed", "wc-srv-reader is removed"]

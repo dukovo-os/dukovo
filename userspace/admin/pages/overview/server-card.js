@@ -27,7 +27,7 @@ export function makeServer(view, { about }) {
       const rows = serverRows(facts, { time: view.time, serverTime, now: Math.floor(Date.now() / 1000) }, extra);
       card.body.replaceChildren(h('dl', { class: 'rows' }, ...rows.flatMap((row) => [
         h('dt', {}, row.label),
-        h('dd', { class: row.mono ? 'mono wrap' : '' }, row.value, row.more && [h('br'), h('span', { class: 'muted' }, row.more)]),
+        h('dd', { class: [row.mono ? 'mono wrap' : '', row.tone ? `st-${row.tone}` : ''].filter(Boolean).join(' ') }, row.value, row.link && [' · ', h('a', { href: row.link.href }, row.link.text)], row.more && [h('br'), h('span', { class: 'muted' }, row.more)]),
       ])));
     },
   });

@@ -203,6 +203,51 @@ _/kernel/bus/pci/devices/_*address*_/numa_node_
 	bus, not only the first, so a second socket's devices are listed
 	with the node they belong to.
 
+_/kernel/bus/pci/devices/_*address*_/error_state_
+	*normal*, or *failed* after the function had a fatal PCIe error or a
+	containment the kernel could not recover it from. A failed function's
+	driver cannot use it until the machine restarts. Every function has
+	it.
+
+_/kernel/bus/pci/devices/_*address*_/aer_owner_
+	Who handles the PCIe errors of a function that has the Advanced
+	Error Reporting capability: *kernel*, when the firmware's \_OSC
+	gave the kernel AER, or *firmware*, when the firmware kept it and
+	reports them through its own error records (*/kernel/ras/errors*
+	has them then, from the firmware).
+
+_/kernel/bus/pci/devices/_*address*_/aer_dev_correctable_, _aer_dev_nonfatal_, _aer_dev_fatal_
+	The errors the function reported since boot, as Linux's files of
+	the same names: a line _Name count_ for each named bit of the
+	error status register, in bit order (*RxErr*, *BadTLP*, *BadDLLP*,
+	*Rollover*, *Timeout*, *NonFatalErr*, *CorrIntErr* and *HeaderOF*
+	for the correctable ones; *DLP*, *SDES*, *TLP*, *FCP*, *CmpltTO*,
+	*CmpltAbrt*, *UnxCmplt*, *RxOF*, *MalfTLP*, *ECRC*, *UnsupReq*,
+	*ACSViol*, *UncorrIntErr* and the rest for the uncorrectable ones),
+	a line _dev_cor_errs_bit[n] count_ (_dev_nonfatal_errs_bit[n]_,
+	_dev_fatal_errs_bit[n]_) for a bit without a name, only when its
+	count is not 0, and last _TOTAL_ERR_COR_, _TOTAL_ERR_NONFATAL_ or
+	_TOTAL_ERR_FATAL_ with the number of reports. A report with
+	several bits set counts each bit and the total once. They are on
+	each function that has the capability. The errors the firmware
+	reports through its own records are counted here too, from the
+	record's registers.
+
+_/kernel/bus/pci/devices/_*address*_/aer_rootport_total_err_cor_, _aer_rootport_total_err_nonfatal_, _aer_rootport_total_err_fatal_
+	On a root port and a root complex event collector that has the
+	capability: the number of error messages of each kind the port
+	received from the devices below it since boot, as Linux's files,
+	one number and a newline. *hardware*(8) shows each device's counts
+	as _pcie_errors_ in *hardware devices --json*.
+
+_/kernel/bus/pci/devices/_*address*_/label_, _index_
+	On a function that the firmware's SMBIOS tables name as an enabled
+	onboard device (their type 41), as Linux's files: the name the maker
+	gives it, as *Integrated NIC 1 Port 1-1* or *Embedded SATA 1*, and
+	which device of its kind it is, from *1*. Other functions have
+	neither (ADR 0666). *hardware server* names a server's ports by
+	them.
+
 _/kernel/bus/usb/devices/_*name*_/idVendor_, _idProduct_, _bcdDevice_, _version_
 	A USB device's vendor and product IDs and its release, in
 	hexadecimal with four digits, and the USB version it speaks, as
@@ -289,6 +334,19 @@ _/kernel/firmware/microcode_
 	with *refused*, *refused*, the revision it was asked to take. The
 	health check of *sysupdate*(8) reads it.
 
+_/kernel/firmware/slots_
+	The system slots the firmware's SMBIOS tables list (their type 9),
+	where there are tables (ADR 0666): a line for each, in their order,
+	of five fields split by tabs: the slot's name on the case (*PCIe
+	Slot 3*), its type as dmidecode names it (*PCI Express 3 x16*,
+	*M.2 Socket 3*, *OCP NIC 3.0 Small Form Factor (SFF)*), its width
+	(*x16*, *x8*, *32 bit*, *unknown*), its use when the machine started
+	(*available*, *in-use*, *unavailable* or *unknown*) and the PCI
+	address of the device in it (*0000:3b:00.0*). A field the tables do
+	not give is *-*; a tab or other control character in a name is
+	*?*. *hardware server* reads it to say which card is in which
+	slot.
+
 _/kernel/firmware/memmap/_*n*_/start_, _end_, _type_
 	The firmware's memory map, as the boot loader gave it to the kernel,
 	a directory a range numbered from *0* in its order, as Linux's
@@ -348,6 +406,128 @@ _/kernel/fs/space_
 	/ 4096 7864320 5242880 0 0
 	/volumes/backup 4096 488378646 401235117 0 0
 	```
+
+_/kernel/raid/_*n*_/controller_
+	Radix's own (ADR 0664): a RAID controller the kernel drives
+	(*megaraid*(4)), *n* its number, 0 first, in PCI order. The folder is
+	there only when there is a controller. Every file but _health_ shows
+	what the controller last said, which its thread asks again after each
+	burst of events and every 30 seconds while a task runs, so reading
+	never waits on the controller. All are read-only.
+
+	Two forms of line are used. A key line is a key, a space and a value,
+	which is the rest of the line and may hold spaces. A record line is
+	one record, its fields separated by a TAB, each *key*=*value*. A
+	field the kernel does not know is *-*. A reader ignores keys it does
+	not know and does not depend on the order of fields. Numbers are
+	decimal, sizes are in bytes and temperatures in whole degrees C.
+
+	_controller_ has key lines: *model*, the product name (*PERC H740P
+	Mini*); *serial*; *package*, the firmware package version, and
+	*firmware*, its application version or *-*; *interface*, *mfi* or
+	*fusion*; *chip*, from *SAS1078* to *SAS3908*; *pci*, the PCI
+	address; *numa*, the NUMA node or *-*; *cache*, the bytes of cache
+	memory or *-*; *mode*, *raid* (volumes and no pass-through disks),
+	*hba* (pass-through disks only, or nothing) or *mixed*; *battery*,
+	*none*, *battery*, or *other* for a module of a type the kernel does
+	not know (a CacheVault among them); *temperature*, the
+	controller's own, or *-*; *state*, *operational* or *fault*; *fault*,
+	the firmware's fault code in hexadecimal when the state is *fault*,
+	else *-*; *volumes*, *degraded* and *offline*, how many volumes there
+	are, how many are degraded or partly so and how many are offline;
+	*disks*, *critical* and *failed*, how many physical disks are there,
+	how many the controller calls critical (predicted to fail) and how
+	many have failed; and *commands*, how many commands the driver keeps
+	in flight.
+
+	```
+	model PERC H740P Mini
+	interface fusion
+	chip SAS3508
+	pci 0000:3b:00.0
+	mode mixed
+	battery battery
+	state operational
+	fault -
+	volumes 1
+	```
+
+_/kernel/raid/_*n*_/volumes_
+	A record line for each volume, by target. Fields: *target*, the
+	volume's target ID; *name*, or *-* when it has none; *level*, one of
+	*raid0*, *raid1*, *raid5*, *raid6*, *raid00*, *raid10*, *raid50*,
+	*raid60*, *raid1e* and *other*; *size*; *stripe*, the stripe size or
+	*-*; *state*, *optimal*, *partly-degraded*, *degraded* or *offline*;
+	*write*, the write policy in force, *back* or *through*;
+	*default-write*, the policy set for the volume (*back* set while
+	*write* is *through* means the battery forces it); *read*, *ahead* or
+	*none*; *disk-cache*, *on*, *off* or *default*; *disks*, the device
+	IDs of its member disks, comma-separated, in span order; *os*, the
+	*sd* name it has, or *-*; *task*, *none*, *check*, *init*,
+	*background-init* or *reconstruct*; and *percent* and *elapsed*, the
+	task's progress, 0 to 100, and the seconds it has run, or *-*.
+
+_/kernel/raid/_*n*_/disks_
+	A record line for each physical disk, by device ID. Fields: *id*, the
+	device ID; *enclosure*, the enclosure's device ID, or *-* for a disk
+	attached directly; *index*, the enclosure's index, 0 first, or *-*;
+	*slot*, in its enclosure; *state*, one of *unconfigured-good*,
+	*unconfigured-bad*, *hot-spare*, *offline*, *failed*, *rebuilding*,
+	*online*, *copyback*, *jbod* and *other*; *interface*, *sas*, *sata*,
+	*nvme* or *-*; *media*, *hdd*, *ssd* or *-*; *vendor*, *model*,
+	*serial* and *revision*, as INQUIRY gives them; *size*, as the
+	controller uses it, and *raw-size*; *media-errors*, *other-errors*
+	and *predictive*, counts; *smart-alert*, *yes* when the controller
+	flags the drive's own failure prediction, else *no*; *temperature*,
+	or *-*; *volume*, the target ID of the volume it is in, or *-*;
+	*spare*, *global*, *dedicated* or *-*; *os*, the *sd* name when the
+	disk is passed through, or *-*; *task*, *none*, *rebuild*, *patrol*,
+	*clear* or *copyback*; and *percent* and *elapsed*, as in _volumes_.
+
+	```
+	id=0	enclosure=32	index=0	slot=0	state=online	interface=sas	media=hdd	volume=0	os=-
+	id=4	enclosure=32	index=0	slot=4	state=jbod	interface=sata	media=ssd	volume=-	os=sdb
+	```
+
+_/kernel/raid/_*n*_/battery_
+	The battery or flash module that keeps the controller's cache,
+	absent when the controller's *battery* is *none*. Key lines: *type*,
+	*battery* or *other*, as in _controller_; *state*, *optimal*, *charging*,
+	*discharging*, *learning*, *degraded*, *failed* or *missing*;
+	*charge*, in percent, or *-*; *temperature*, *voltage* in millivolts
+	and *current* in milliamps (negative while it discharges), each or
+	*-*; *learn*, *none*, *active*, *requested*, *failed* or *timed-out*;
+	*write-through*, *yes* when a volume set to write back writes through
+	now because of the battery, else *no*; and *flags*, the firmware's
+	status bits that are set, comma-separated (*pack-missing*,
+	*voltage-low*, *temperature-high*, *charging*, *discharging*,
+	*learn-requested*, *learn-active*, *learn-failed*, *learn-timeout*,
+	*i2c-errors*), or *-*.
+
+_/kernel/raid/_*n*_/events_
+	The last 256 events the controller told of, a record line each,
+	oldest first. Fields: *seq*, the sequence number; *time*, seconds
+	since 2000-01-01 by the controller's clock, or *boot+N* when the
+	controller counted N seconds since its own start; *class*, *debug*,
+	*progress*, *info*, *warning*, *critical*, *fatal* or *dead*;
+	*locale*, a comma-separated list of *volume*, *disk*, *enclosure*,
+	*battery*, *sas*, *controller*, *config* and *cluster*; *code*, the
+	event code in hexadecimal (*0x0051*); *volume*, *disk*, *enclosure*
+	and *slot*, what the event names, each or *-*; *percent*, the
+	progress it carries, or *-*; and *text*, the firmware's own
+	description, or *-*. *text* is always last and may hold *=*.
+
+_/kernel/raid/_*n*_/health/*id*_
+	One file for each physical disk the controller has, in a volume or
+	not, binary: the disk's health record, as *GET_HEALTH* writes it
+	(*radix-block*(2)), 1032 bytes: a kind, 32 bits little-endian (1 for
+	ATA, 2 for NVMe, 3 for SCSI), flags, 32 bits, and the record of 1024
+	bytes. Unlike the others it is read anew at each open: the driver
+	asks the disk through the controller. Only root may read it. Opening
+	it fails with *ENOTSUP* for a disk that keeps no record (QEMU's
+	disks keep none), with *EIO* when the controller is lost and with
+	*ENOENT* for a disk that is no longer there. *diskhealth*(8) reads
+	it.
 
 _/kernel/class/dmi/id/sys_vendor_, _product_name_, _product_version_, _product_family_, _product_sku_
 	Where the firmware has SMBIOS tables (ADR 0231), what it calls the
@@ -732,25 +912,60 @@ _/kernel/devices/system/cpu/cpufreq/policy_*n*_/amd_pstate_highest_perf_, _amd_p
 
 _/kernel/devices/system/edac/mc/mc0/ce_count_, _ue_count_
 	While the CPUs' machine-check banks are read (*dukovo-boot*(7)'s
-	*MACHINE CHECKS*): how many memory errors the memory controllers
-	corrected, and how many they did not, since boot, as Linux's EDAC
-	counts them. Radix shows them as one memory controller, whose DIMMs
-	are the banks' channels.
+	*MACHINE CHECKS*), or the firmware's error reports are (ADR 0662):
+	how many memory errors were corrected, and how many were not, since
+	boot, as Linux's EDAC counts them. Radix shows them as one memory
+	controller, whose DIMMs are the memory devices and the banks'
+	channels.
 
 _/kernel/devices/system/edac/mc/mc0/ce_noinfo_count_, _ue_noinfo_count_
-	Those whose bank said no channel.
+	Those that named no channel and no memory device.
 
 _/kernel/devices/system/edac/mc/mc0/mc_name_, _seconds_since_reset_
-	*Machine check banks*, and the seconds since the counts began: since
-	boot.
+	*Machine check banks*, *Firmware reports* or *Machine check banks and
+	firmware reports*, by which are read, and the seconds since the counts
+	began: since boot.
 
 _/kernel/devices/system/edac/mc/mc0/dimm_*n*_/dimm_label_, _dimm_location_
-	A bank and channel that had an error, such as _bank 7 channel 1_,
-	numbered from 0 in the order they first did. Linux's
+	Each populated memory device the SMBIOS tables list, numbered from 0
+	in their order, labelled with its locator (such as _DIMM_A1_); then
+	each bank and channel that had an error, such as _bank 7 channel 1_,
+	numbered on from there in the order they first did. Linux's
 	*ras-mc-ctl --error-count* and *edac-util* read these.
 
 _/kernel/devices/system/edac/mc/mc0/dimm_*n*_/dimm_ce_count_, _dimm_ue_count_
-	Its corrected and uncorrected errors.
+	Its corrected and uncorrected errors. A memory device's are those the
+	firmware's error reports named it for (_/kernel/ras/counts_ has
+	them too), a bank and channel's those the bank said.
+
+_/kernel/ras/errors_
+	A line for each of the last 256 hardware errors reported, the oldest
+	first, by the CPUs' machine-check banks or by the firmware (ADR
+	0662). A line has, apart by spaces: the error's number (the boot's
+	first is 1); its time in seconds since boot, to the millisecond; who
+	reported it, *mce* (a machine-check bank), *ghes*_n_ (the firmware's
+	error source _n_), *bert* (the firmware's record of an error that ended
+	the last boot) or *aer* (a PCIe device); how bad it was,
+	*informational*, *corrected*, *recoverable* (not corrected, and the
+	machine went on) or *fatal*; its kind, *memory*, *pcie*, *processor*
+	or *other*; *x*_count_, the errors it stands for; *dimm=*_handle_, the
+	SMBIOS handle of the memory device it names, or _-_; the part, by the
+	name on the board where it is known (_DIMM_A1_, _PCIe 0000:3b:00.0_,
+	_CPU 3 bank 7 channel 1_); then a colon and what the error was. The
+	record takes every error. The log does not: each part has at most ten
+	lines of corrected errors a minute, and the first line after that
+	says how many were left out. Errors that were not corrected always
+	have a line.
+
+_/kernel/ras/counts_
+	The errors counted since boot, a line each: *corrected* and
+	*uncorrected* in all; *severity* and *kind* with each name above and
+	its count; *recorded* (all the record has taken) and *dropped* (those
+	it no longer holds); and a *dimm* line for each populated memory
+	device the tables list, with its SMBIOS handle, locator and size
+	(_16384M_) where they say, and its *corrected* and *uncorrected*
+	counts, then one for any other device an error named. *dimm other*
+	counts those of devices past the 64 the kernel keeps apart.
 
 _/kernel/settings/_*name*
 	The value of one of the kernel's settings (*radix-kernel-settings*(2),
@@ -775,4 +990,4 @@ virtio function for each of its four disks in _/kernel/bus/pci/devices_.
 # SEE ALSO
 
 *radix-proc*(5), *radix-block*(2), *radix-kernel-settings*(2), *radix-files*(7),
-*dukovo-boot*(7), *ob*(1), *tune*(8), *spark*(8), *watchdog*(8), *lspci*(8), *lsmem*(1), *ip*(8)
+*dukovo-boot*(7), *ob*(1), *tune*(8), *spark*(8), *watchdog*(8), *lspci*(8), *lsmem*(1), *ip*(8), *megaraid*(4), *storage*(8), *diskhealth*(8)

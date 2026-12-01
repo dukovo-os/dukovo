@@ -334,6 +334,8 @@ pub(crate) fn polled_by(object: &Object, each: &mut dyn FnMut(&Polled)) {
                 each(&crate::audio::POLLED);
             } else if file.is_crashes() {
                 each(&crate::fs::crashes::POLLED);
+            } else if file.is_ipmi() {
+                each(&crate::fs::ipmi::POLLED);
             // The kernel's own files (ADR 0613).
             } else if let Some(counter) = file.counter() {
                 each(counter.polled());
@@ -473,6 +475,8 @@ fn file_events(file: &FileObject) -> u16 {
         crate::audio::events(file)
     } else if file.is_crashes() {
         crate::fs::crashes::events(file)
+    } else if file.is_ipmi() {
+        crate::fs::ipmi::events(file)
     // The kernel's own files (ADR 0613).
     } else if let Some(counter) = file.counter() {
         counter.events()

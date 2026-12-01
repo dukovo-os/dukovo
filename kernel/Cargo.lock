@@ -282,6 +282,7 @@ dependencies = [
  "radix-input",
  "radix-intel-net",
  "radix-ipc",
+ "radix-ipmi",
  "radix-iso9660",
  "radix-kdb",
  "radix-klog",
@@ -290,6 +291,7 @@ dependencies = [
  "radix-lockdep",
  "radix-mana",
  "radix-mca",
+ "radix-megaraid",
  "radix-mm",
  "radix-net",
  "radix-nic",
@@ -660,6 +662,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "radix-ipmi"
+version = "1.0.0-alpha.1"
+
+[[package]]
 name = "radix-iso9660"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -710,6 +716,13 @@ dependencies = [
 [[package]]
 name = "radix-mca"
 version = "1.0.0-alpha.1"
+
+[[package]]
+name = "radix-megaraid"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-hw",
+]
 
 [[package]]
 name = "radix-microcode"

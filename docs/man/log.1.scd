@@ -61,6 +61,20 @@ trimming are root's.
 *-k*, *--kernel*
 	Only the kernel's own records.
 
+*--source* _source_
+	Only the records of one source that is neither a service nor the
+	kernel as a whole (ADR 0667), with no _name_, *-s* or *-k*:
+	*bmc*, the BMC's event log, a line of *metricsd*(8)'s for each new
+	entry, which starts *BMC event log, record*; or *hardware*, the
+	kernel's lines of hardware errors: those that start *Hardware
+	error* (the errors the firmware reports), *Machine check: CPU*,
+	*Machine check: the page*, *Machine check: a storm* and *Machine
+	check: the storm* (the processors' and the memory's), and *PCIe:*
+	and a function's address, or a count of errors left out (PCIe
+	errors). The kernel's lines about how it reads the errors are not
+	among them. The web console's Logs page names them *BMC event log*
+	and *Hardware errors*.
+
 *-p*, *--priority* _level_
 	Only the records of this level and the more urgent ones: *error*,
 	*warning*, *info* or *debug*, the names of *syslog*(3) (*emerg*,
@@ -152,6 +166,13 @@ Watch the log:
 The security events of the last week, as an administrator:
 
 	elevate log --audit --all --since "7 days ago"
+
+The hardware errors of the last week, and the BMC's events, as an
+administrator:
+
+	elevate log --all --source hardware --since "7 days ago"
+
+	elevate log --all --source bmc
 
 What a script of yours wrote with *logger -t backup*:
 

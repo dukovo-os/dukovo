@@ -247,7 +247,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
 
   const nav = createNav({
     pages: PAGES, session: () => session, host, parts: (name, call) => parts.collect(name, call),
-    openMore: async (opener) => (await import('./more.js')).openMore({ opener, pages: PAGES, session: () => session, items: [header.accountItems(), header.helpItems()] }),
+    openMore: async (opener, pages) => (await import('./more.js')).openMore({ opener, pages, session: () => session, items: [header.accountItems(), header.helpItems()] }),
   });
 
   let navOpen = false;

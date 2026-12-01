@@ -3,15 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  *
  * The console's look: the approved boards' components, the shell's frame,
- * header, navigation, drawer, notices and error view, and the classes that
- * stand in for the boards' inline styles (the content security policy
- * allows none). Lengths are rem against a root of 87.5% (14 px at the
- * browser's own size); the text size preference sets the root to 98%,
- * 109.375% or 131.25%. Borders and focus rings stay in px. theme.js puts the
- * theme on the root element: light is the base, and dark and hc (high
- * contrast) swap the tokens. Nothing loads from outside the console. What
- * only some pages draw is in pages.css, which their entries name; what a
- * dialog or the sign-in page draws is in dialogs.css and sign-in.css.
+ * and the classes that stand in for the boards' inline styles (the content
+ * security policy allows none). Lengths are rem against a root of 87.5% (14
+ * px); the text size preference sets it to 98%, 109.375% or 131.25%. Borders
+ * and focus rings stay in px. theme.js puts the theme on the root: light is
+ * the base, dark and hc (high contrast) swap the tokens. Nothing loads from
+ * outside. Rules only some pages need are in pages.css, those of a dialog
+ * or the sign-in page in dialogs.css and sign-in.css.
  */
 .dk {
   --page: #F2F5F9; --bg: #FFFFFF; --pane: #F5F8FC; --sunken: #ECF1F6; --border: #D4DDE7; --control: #6B7989;
@@ -457,10 +455,10 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .err dl { grid-template-columns: 1fr; gap: .143rem; }
   .err dd { margin-bottom: .571rem; }
 }
-/* The operating system's own accessibility settings win over the console's
-   look: with forced colours every border and state is drawn in system
-   colours, an outline marks each state that a tinted background alone would
-   show, and focus and selection are `Highlight`. */
+/* The system's own accessibility settings win over the console's look: with
+   forced colours borders and states use system colours, an outline marks
+   each state a tinted background alone would show, and focus and selection
+   are `Highlight`. */
 @media (forced-colors: active) {
   .dk :focus-visible { outline-color: Highlight; }
   .dk .btn, .dk .input, .dk .select, .dk .iconbtn, .dk .host, .dk .find, .dk .topbtn, .dk .tab, .dk .tabs, .dk .card, .dk .task, .dk .err, .dk .notice, .dk .showcmd,
@@ -474,7 +472,6 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .dk .tick { border-color: ButtonText; }
   .dk .tick.done { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
-/* Less motion: the console's own switch, and the system's, take away
-   transitions, the stripes of progress bars, smooth scrolling and anything
-   that moves. A bar that moves becomes a still one. */
+/* Less motion: the console's switch, and the system's, take away transitions,
+   the stripes of progress bars, smooth scrolling and anything that moves. */
 .dk.calm *, .dk.calm *::before, .dk.calm *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

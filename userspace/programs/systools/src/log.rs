@@ -135,6 +135,12 @@ fn level(text: &str) -> Result<u8, Fail> {
     }
 }
 
+/// The names `--source` takes, for a person: `bmc or hardware`.
+fn source_names() -> String {
+    let names: Vec<&str> = logd::Source::ALL.iter().map(|source| source.name()).collect();
+    names.join(" or ")
+}
+
 /// A service's name, as journalctl's `-u` takes it, without `.service`.
 fn unit(name: &str) -> String {
     name.strip_suffix(".service").unwrap_or(name).to_string()
@@ -169,6 +175,12 @@ fn run(args: &mut Args, journalctl: bool) -> Result<i32, Fail> {
             }
             Arg::Short('t') if journalctl => request.names.push(args.text()?),
             Arg::Long(l) if l == "identifier" && journalctl => request.names.push(args.text()?),
+            Arg::Long(l) if l == "source" && !journalctl => {
+                let name = args.text()?;
+                request.source = Some(logd::Source::named(&name).ok_or_else(|| {
+                    usage(format!("unknown source '{name}': {}", source_names()))
+                })?);
+            }
             Arg::Short('k') => request.kernel = true,
             Arg::Long(l) if l == if journalctl { "dmesg" } else { "kernel" } => {
                 request.kernel = true;
@@ -242,6 +254,13 @@ fn run(args: &mut Args, journalctl: bool) -> Result<i32, Fail> {
     };
     if reverse && request.follow {
         return Err(usage("--reverse and --follow cannot go together".into()));
+    }
+    if request.source.is_some()
+        && (request.kernel || !request.services.is_empty() || !request.names.is_empty())
+    {
+        return Err(usage(
+            "--source names its own records: it goes with no service, program or --kernel".into(),
+        ));
     }
     match mode {
         Mode::Records => {}
@@ -413,7 +432,9 @@ fn write_record(
     match show.output {
         Output::Json => writeln!(out, "{line}")?,
         Output::JsonPretty => {
-            let text = serde_json::to_string_pretty(record).map_err(|e| fail(e.to_string()))?;
+            // As logd sends it, with its source.
+            let sent = logd::Sent::of(record);
+            let text = serde_json::to_string_pretty(&sent).map_err(|e| fail(e.to_string()))?;
             writeln!(out, "{text}")?;
         }
         Output::Cat => writeln!(out, "{}", record.text)?,
@@ -666,6 +687,17 @@ pub fn console_refusal(filter: &Filter) -> Option<(&'static str, String)> {
             return Some(("kernel", "A service's records or the kernel's, not both.".into()));
         }
     }
+    if let Some(source) = &filter.source {
+        if logd::Source::named(source).is_none() {
+            return Some(("source", format!("A source is {}.", source_names())));
+        }
+        if filter.service.is_some() || filter.kernel {
+            return Some((
+                "source",
+                "A source's records, a service's or the kernel's: one of them.".into(),
+            ));
+        }
+    }
     if let Some(priority) = &filter.priority
         && !CONSOLE_LEVELS.contains(&priority.as_str())
     {
@@ -695,8 +727,8 @@ pub fn console_refusal(filter: &Filter) -> Option<(&'static str, String)> {
     None
 }
 
-/// `filter`'s options as log(1) takes them, but `--grep`: the service or
-/// the kernel, then the level.
+/// `filter`'s options as log(1) takes them, but `--grep`: the service,
+/// the kernel or the source, then the level.
 pub fn console_options(filter: &Filter) -> Vec<String> {
     let mut words = Vec::new();
     if let Some(service) = &filter.service {
@@ -704,6 +736,9 @@ pub fn console_options(filter: &Filter) -> Vec<String> {
     }
     if filter.kernel {
         words.push("--kernel".into());
+    }
+    if let Some(source) = &filter.source {
+        words.extend(["--source".to_string(), source.clone()]);
     }
     if let Some(priority) = &filter.priority {
         words.extend(["--priority".to_string(), priority.clone()]);
@@ -738,6 +773,7 @@ mod tests {
         let filter = Filter {
             service: Some("nginx".into()),
             kernel: false,
+            source: None,
             priority: Some("warning".into()),
             grep: Some("-timed out".into()),
         };
@@ -746,6 +782,14 @@ mod tests {
         assert_eq!(console_follow(&filter).unwrap(), expected);
         let kernel = Filter { kernel: true, ..Filter::default() };
         assert_eq!(console_follow(&kernel).unwrap().last().unwrap(), "--kernel");
+        let bmc = Filter {
+            source: Some("bmc".into()),
+            priority: Some("error".into()),
+            ..Filter::default()
+        };
+        let mut expected = base.to_vec();
+        expected.extend(["--source", "bmc", "--priority", "error"]);
+        assert_eq!(console_follow(&bmc).unwrap(), expected);
     }
 
     #[test]
@@ -766,9 +810,23 @@ mod tests {
             let filter = Filter { grep: Some(grep.into()), ..Filter::default() };
             assert_eq!(field(filter), Some("grep"), "{grep:?}");
         }
+        for source in ["", "BMC", "disks", "bmc\n"] {
+            let filter = Filter { source: Some(source.into()), ..Filter::default() };
+            assert_eq!(field(filter), Some("source"), "{source:?}");
+        }
+        for (service, kernel) in [(Some("nginx".to_string()), false), (None, true)] {
+            let filter =
+                Filter { service, kernel, source: Some("hardware".into()), ..Filter::default() };
+            assert_eq!(field(filter), Some("source"));
+        }
+        for source in ["bmc", "hardware"] {
+            let filter = Filter { source: Some(source.into()), ..Filter::default() };
+            assert_eq!(console_refusal(&filter), None);
+        }
         let fine = Filter {
             service: Some("my-app_2".into()),
             kernel: false,
+            source: None,
             priority: Some("debug".into()),
             grep: Some("\u{e9}".repeat(CONSOLE_GREP_MAX)),
         };
@@ -851,6 +909,20 @@ mod tests {
         assert_eq!(shown(Output::ShortIso), "2026-10-30T21:25:01+0000 box logtest[42]: marker\n");
         assert_eq!(shown(Output::Cat), "marker\n");
         assert_eq!(shown(Output::Json), "{line}\n");
+        assert!(!shown(Output::JsonPretty).contains("source"));
+        // json-pretty marks a record of a source, as logd's json does.
+        let bmc = Record {
+            from: "service".into(),
+            name: "metricsd".into(),
+            process: None,
+            user: None,
+            text: format!("{}7, no time: OEM record, type 0xC1", logd::BMC_LINE),
+            ..record.clone()
+        };
+        let mut out = Vec::new();
+        write_record(&mut out, &show(Output::JsonPretty), &bmc, "{line}").unwrap();
+        let pretty = String::from_utf8(out).unwrap();
+        assert!(pretty.ends_with(",\n  \"source\": \"bmc\"\n}\n"), "{pretty}");
         let mut out = Vec::new();
         let mut last = None;
         separate_boots(&mut out, &mut last, &record, Output::Short).unwrap();

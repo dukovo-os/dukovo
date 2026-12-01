@@ -11,7 +11,7 @@
 // from a chart or a log line is exact. The read takes them in Unix seconds.
 
 import {
-  stampOf, timeOf, wallOf, windowOf,
+  offsetWords, stampOf, timeOf, wallOf, windowOf,
 } from './when-model.js';
 
 /** The importance words of the filter, in its order, with the level each asks `log` for. */
@@ -29,6 +29,17 @@ export const ZONES = Object.freeze([
   { id: 'utc', label: 'UTC' },
 ]);
 
+/**
+ * The sources a filter names that are neither a service nor the machine
+ * itself (log(1)'s `--source`, ADR 0667), in the From menu's order: the
+ * BMC's event log, as metricsd logs it, and the kernel's lines of hardware
+ * errors. `who` is how a line of one says who wrote it.
+ */
+export const SOURCES = Object.freeze([
+  { id: 'bmc', label: 'BMC event log', who: 'BMC' },
+  { id: 'hardware', label: 'Hardware errors', who: 'kernel' },
+]);
+
 /** The lines a page asks for, and the most a read gives. */
 export const PAGE_LINES = 200;
 export const MOST_LINES = 1000;
@@ -38,12 +49,13 @@ export const PATTERN_MAX = 200;
 
 /** What the address says when it says nothing: the last hour's warnings and errors, from everywhere, in the person's zone. */
 export const DEFAULT_QUERY = Object.freeze({
-  when: '1h', since: null, until: null, service: '', kernel: false, priority: 'warning', q: '', zone: 'you', fold: false, lines: PAGE_LINES,
+  when: '1h', since: null, until: null, service: '', kernel: false, source: '', priority: 'warning', q: '', zone: 'you', fold: false, lines: PAGE_LINES,
 });
 
 const WHENS = ['15m', '1h', '24h', '7d', 'today', 'custom'];
 const ZONE_IDS = ZONES.map((zone) => zone.id);
 const LEVELS = PRIORITIES.map((priority) => priority.id);
+const SOURCE_IDS = SOURCES.map((source) => source.id);
 
 // Spark's rule for a service's name: letters, digits and "-_.@", and no leading dot.
 const SERVICE = /^[A-Za-z0-9_@-][A-Za-z0-9._@-]{0,254}$/;
@@ -130,6 +142,12 @@ export function queryOf(source) {
     query.kernel = false;
     refused.push('kernel');
   }
+  read('source', word(SOURCE_IDS));
+  if (query.source !== '' && (query.service !== '' || query.kernel)) {
+    // A source is a From of its own too, and the one named before it wins.
+    query.source = '';
+    refused.push('source');
+  }
   read('priority', word(LEVELS));
   read('q', (value) => (wordsProblem(value) === null ? value.trim() : undefined));
   read('zone', word(ZONE_IDS));
@@ -149,6 +167,7 @@ export function urlOf(query) {
   }
   if (query.service !== '') params.set('service', query.service);
   if (query.kernel) params.set('kernel', '1');
+  if (query.source !== '') params.set('source', query.source);
   if (differs('priority')) params.set('priority', query.priority);
   if (query.q !== '') params.set('q', query.q);
   if (differs('zone')) params.set('zone', query.zone);
@@ -163,7 +182,7 @@ export function urlOf(query) {
  * folding only change how the lines are shown, except that `today` begins at
  * midnight in the zone shown.
  */
-export const needsRead = (before, after) => ['when', 'since', 'until', 'service', 'kernel', 'priority', 'q', 'lines']
+export const needsRead = (before, after) => ['when', 'since', 'until', 'service', 'kernel', 'source', 'priority', 'q', 'lines']
   .some((name) => before[name] !== after[name]) || (after.when === 'today' && before.zone !== after.zone);
 
 /** The zone's name for the choice of `zone` ("you", "server" or "utc"): `you` and `server` are the names of the person's and the server's, and null comes back when the server's is not known. */
@@ -187,6 +206,7 @@ export function argsOf(query, { now, zone, lines = query.lines } = {}) {
   const args = { lines };
   if (query.service !== '') args.service = query.service;
   if (query.kernel) args.kernel = true;
+  if (query.source !== '') args.source = query.source;
   args.priority = query.priority;
   const span = query.when === 'custom' ? { since: query.since, until: query.until } : windowOf(query.when, now, zone);
   if (span?.since != null) args.since = seconds(span.since);
@@ -208,6 +228,7 @@ export function followPath(query, { all = false } = {}) {
   const params = new URLSearchParams();
   if (query.service !== '') params.set('service', query.service);
   if (query.kernel) params.set('kernel', 'true');
+  if (query.source !== '') params.set('source', query.source);
   params.set('priority', query.priority);
   const grep = grepOf(query.q);
   if (grep !== null) params.set('grep', grep);
@@ -238,8 +259,9 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 /**
  * The record `value` is, as `log -o json` prints it, or null when it is not
- * one: `{time, boot, seq, level, from, name, process, user, audit, text}`,
- * with `process` and `user` null when it has none.
+ * one: `{time, boot, seq, level, from, name, process, user, audit, source,
+ * text}`, with `process` and `user` null when it has none, and `source` the
+ * id of the one of `SOURCES` that logd says it is of, or null.
  */
 export function recordOf(value) {
   if (value === null || typeof value !== 'object') return null;
@@ -249,7 +271,17 @@ export function recordOf(value) {
   if (!timeOf(time) || typeof boot !== 'string' || !isCount(seq)) return null;
   if (typeof level !== 'string' || typeof from !== 'string' || typeof name !== 'string' || typeof text !== 'string') return null;
   return {
-    time, boot, seq, level, from, name, process: isCount(value.process) ? value.process : null, user: isCount(value.user) ? value.user : null, audit: value.audit === true, text,
+    time,
+    boot,
+    seq,
+    level,
+    from,
+    name,
+    process: isCount(value.process) ? value.process : null,
+    user: isCount(value.user) ? value.user : null,
+    audit: value.audit === true,
+    source: SOURCE_IDS.includes(value.source) ? value.source : null,
+    text,
   };
 }
 
@@ -319,8 +351,13 @@ export function rowsOf(records, folded) {
   return rows;
 }
 
-/** The record's source as a filter says it: `{service}` for a service's line, `{kernel: true}` for the kernel's, and null for a program's, which no filter names. */
+/**
+ * The record's source as a filter says it: `{source}` for a line of one of
+ * `SOURCES`, `{service}` for another service's line, `{kernel: true}` for
+ * another of the kernel's, and null for a program's, which no filter names.
+ */
 export function sourceOf(record) {
+  if (record.source) return { source: record.source };
   if (record.from === 'kernel') return { kernel: true };
   return record.from === 'service' ? { service: record.name } : null;
 }
@@ -328,7 +365,66 @@ export function sourceOf(record) {
 /** `query` narrowed to the source of `record`, where it has one a filter can name; null where it has not. */
 export function onlyFrom(query, record) {
   const source = sourceOf(record);
-  return source && { ...query, service: source.service ?? '', kernel: source.kernel === true };
+  return source && {
+    ...query, service: source.service ?? '', kernel: source.kernel === true, source: source.source ?? '',
+  };
+}
+
+// The BMC's line, as logd's BMC_LINE says: "BMC event log, record ID, WHEN: WHAT".
+const BMC_LINE = /^BMC event log, record (\d{1,5}), (.+?): (.+)$/s;
+
+/**
+ * What a line of the BMC's event log says (`source` bmc), or null for any
+ * other: `{record, logged, what}`, the record's number in the BMC's log,
+ * when the BMC logged it (an RFC 3339 time in UTC, or metricsd's words
+ * for a time it could not tell, `start +0:12:03` or `no time`), and what
+ * happened.
+ */
+export function bmcOf(record) {
+  if (record.source !== 'bmc') return null;
+  const found = BMC_LINE.exec(record.text);
+  return found && { record: Number(found[1]), logged: found[2], what: found[3] };
+}
+
+// ---- what a row and its details say ----------------------------------------------------
+
+/** Who wrote a record, as a row says it: the BMC for a line of its event log, which metricsd only passes on. */
+export function fromWords(record) {
+  const source = SOURCES.find((one) => one.id === record.source);
+  if (source) return source.who;
+  return record.from === 'kernel' ? 'kernel' : record.name;
+}
+
+/** Who wrote a record, as its details say it. */
+export function sourceWords(record) {
+  if (record.source === 'bmc') return 'the BMC\'s event log, read by metricsd';
+  if (record.source === 'hardware') return 'the kernel, a hardware error';
+  if (record.from === 'kernel') return 'the kernel';
+  return `${record.from === 'service' ? 'service' : 'program'} ${record.name}`;
+}
+
+/** What a row says of a record: for a line of the BMC's event log, what happened, without the record's number and time, which its details give. */
+export const textOf = (record) => bmcOf(record)?.what ?? record.text;
+
+/**
+ * The rows, `[name, words]`, that the details add for a line of the BMC's
+ * event log: when the BMC logged it, in `zone` (as metricsd said it when
+ * that is no time), and its record, as `bmc events` numbers it. None for
+ * any other line.
+ */
+export function bmcRows(record, zone) {
+  const bmc = bmcOf(record);
+  if (!bmc) return [];
+  const at = timeOf(bmc.logged);
+  let logged = bmc.logged;
+  if (at) {
+    const { date, time } = wallOf(at.ms, zone);
+    logged = `${date} ${time} ${offsetWords(at.ms, zone)}`;
+  }
+  return [
+    ['The BMC\'s time', logged],
+    ['Record', `0x${bmc.record.toString(16).toUpperCase().padStart(4, '0')} (${bmc.record})`],
+  ];
 }
 
 const AROUND = 5 * 60_000;

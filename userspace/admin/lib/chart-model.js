@@ -65,9 +65,13 @@ export const formatBits = (value) => scaled(value * 8, ['bit/s', 'kbit/s', 'Mbit
 /** A count, as "1,240". */
 export const formatCount = (value) => Math.round(value).toLocaleString('en-US');
 
+export const formatWatts = (value) => `${formatCount(value)} W`;
+
+export const formatCelsius = (value) => `${shortNumber(value)} °C`;
+
 /** How each kind of value is written. */
 export const FORMATS = Object.freeze({
-  percent: formatPercent, bytes: formatBytes, rate: formatRate, bits: formatBits, count: formatCount,
+  percent: formatPercent, bytes: formatBytes, rate: formatRate, bits: formatBits, count: formatCount, watts: formatWatts, celsius: formatCelsius,
 });
 
 // ---- series ---------------------------------------------------------------
@@ -145,9 +149,12 @@ export function totalMemory(answer, about) {
 /**
  * The model of one chart for `answer`, over `range` (see `rangeOf`) ending
  * at `now`, in Unix seconds: `{chart, range, from, to, floor, ceiling,
- * lines: [{label, series, points, runs, summary}], empty}`.
+ * lines: [{label, series, points, runs, summary}], limit, empty}`; `limit`
+ * is `{value, label}` for a line marking an alert value, or null.
  */
-export function modelOf(chart, answer, { range, now, total = null }) {
+export function modelOf(chart, answer, {
+  range, now, total = null, limit = null,
+}) {
   const lines = chart.lines.map((line) => {
     const points = combine(answer, line.series);
     return { ...line, points, runs: runs(points, range.every), summary: summarize(points) };
@@ -156,8 +163,9 @@ export function modelOf(chart, answer, { range, now, total = null }) {
   let ceiling = highest > 0 ? highest * 1.1 : 1;
   if (chart.scale === 'percent') ceiling = 100;
   if (chart.scale === 'total' && total) ceiling = Math.max(total, highest);
+  if (limit !== null) ceiling = Math.max(ceiling, limit.value * 1.1);
   return {
-    chart, range, from: now - range.span, to: now, floor: 0, ceiling, lines, total,
+    chart, range, from: now - range.span, to: now, floor: 0, ceiling, lines, total, limit,
     empty: lines.every((line) => line.points.length === 0),
   };
 }
@@ -168,13 +176,15 @@ export function xOf(model, at) {
   return Math.min(VIEW.width, Math.max(0, across * VIEW.width));
 }
 
-/** The x and y of a point in the drawing's units, held inside the picture. */
-function place(model, point) {
+/** The y of `value` in the drawing's units, held inside the picture. */
+export function yOf(model, value) {
   const { height, pad } = VIEW;
-  const up = (point.value - model.floor) / (model.ceiling - model.floor);
-  const y = height - pad - Math.min(1, Math.max(0, up)) * (height - 2 * pad);
-  return [xOf(model, point.at), y];
+  const up = (value - model.floor) / (model.ceiling - model.floor);
+  return height - pad - Math.min(1, Math.max(0, up)) * (height - 2 * pad);
 }
+
+/** The x and y of a point in the drawing's units, held inside the picture. */
+const place = (model, point) => [xOf(model, point.at), yOf(model, point.value)];
 
 const text = (number) => String(Math.round(number * 10) / 10);
 
@@ -213,7 +223,8 @@ export function labelOf(model, time) {
     const words = `average ${format(line.summary.average)}, ${peakWords(line.summary, format, time.when)}`;
     return model.lines.length > 1 ? `${line.label.toLowerCase()}: ${words}` : words;
   });
-  return `${head}: ${parts.join('; ')}`;
+  const limit = model.limit ? `; ${model.limit.label.toLowerCase()} ${format(model.limit.value)}` : '';
+  return `${head}: ${parts.join('; ')}${limit}`;
 }
 
 /**

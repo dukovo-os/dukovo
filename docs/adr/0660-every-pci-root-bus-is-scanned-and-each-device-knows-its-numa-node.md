@@ -91,7 +91,8 @@ packages go backwards.
 - More than 256 CPU threads and more than 8 NUMA nodes still wait. The
   per-CPU TLB-tracking array that each address space keeps in its own
   4 KiB frame fills that frame at 256 CPUs, so it needs a new design first.
-  That is Phase 19 step 1b, with a row in `docs/deferred.md`.
+  That is in Phase 19's second part (19b), with a row in
+  `docs/deferred.md`.
 - A TSC warp between packages is measured on real servers first. Correcting
   it, as Linux's `tsc_sync` does, waits for a machine that shows one.
 - A root bus with no device answering in function 0 is not found by the

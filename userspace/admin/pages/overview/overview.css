@@ -42,9 +42,14 @@ a.need-row:hover .need-words b { text-decoration: underline; }
 /* Usage */
 .usage-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(15.7rem, 1fr)); }
 .usage-foot[hidden], .usage-grid[hidden] { display: none; }
+.usage-chart .stat { position: relative; }
+.usage-new { position: absolute; top: .357rem; right: 0; }
 
 /* What changed, This server and the full list */
 .rows dd.wrap { overflow-wrap: anywhere; }
+.rows dd.st-ok { color: var(--ok); }
+.rows dd.st-warn { color: var(--warn); }
+.rows dd.st-bad { color: var(--bad); }
 .tl-rail i { display: grid; place-items: center; }
 .all-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .all-row { display: flex; flex-direction: column; gap: .143rem; padding: .571rem 0; border-bottom: 1px solid var(--border); }

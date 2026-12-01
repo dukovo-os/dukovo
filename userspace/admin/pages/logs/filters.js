@@ -8,9 +8,9 @@
 // last key, because each read as an administrator is one audit line. On a
 // phone the less used ones fold under a Filters button.
 
-import { h, uniqueId } from '../../dom.js';
+import { fill, h, uniqueId } from '../../dom.js';
 import {
-  PRIORITIES, wordsProblem, ZONES,
+  PRIORITIES, SOURCES, wordsProblem, ZONES,
 } from '../../lib/log-model.js';
 import { RANGES, wallOf, wallToUtc } from '../../lib/when-model.js';
 
@@ -45,17 +45,19 @@ function say({ problem }, input, words) {
  * names of the zones the times can be shown in (`server` null when this
  * browser does not know the server's); `now()` is the time in milliseconds;
  * `onChange(change)` is called with the part of the query that a change
- * makes, `{when, since, until}`, `{priority}`, `{service, kernel}`, `{q}`,
- * `{zone}` or `{fold}`; `signal` ends a timer that waits. Gives `element`,
- * `fields` (the controls an error of the read can be shown under, by the
- * read's own names), `set(query)`, which shows another query without
- * calling `onChange`, and `setServices(names)`.
+ * makes, `{when, since, until}`, `{priority}`, `{service, kernel, source}`,
+ * `{q}`, `{zone}` or `{fold}`; `signal` ends a timer that waits. Gives
+ * `element`, `fields` (the controls an error of the read can be shown
+ * under, by the read's own names), `set(query)`, which shows another query
+ * without calling `onChange`, `setServices(names)`, and `setBmc(has)`,
+ * which lists the BMC's event log in From on a machine that has one.
  */
 export function makeFilters({
   query, zoneNames, now = () => Date.now(), onChange, signal,
 }) {
   let current = query;
   let services = [];
+  let bmc = false;
   let waiting = null;
 
   const ids = { when: uniqueId('lf-when'), zone: uniqueId('lf-zone'), priority: uniqueId('lf-priority'), from: uniqueId('lf-from'), words: uniqueId('lf-words') };
@@ -113,14 +115,22 @@ export function makeFilters({
     zone.replaceChildren(...choices.map(([word, label]) => h('option', { value: word, selected: word === current.zone }, label)));
   }
 
+  /** From: the whole log, the machine itself, the hardware's sources and the services, each source and service in a group of its own kind. */
   function fillFrom() {
     const named = current.service !== '' && !services.includes(current.service) ? [...services, current.service].sort() : services;
-    const choices = [['all', 'Everything'], ['kernel', 'The machine itself'], ...named.map((name) => [`service:${name}`, name])];
-    from.replaceChildren(...choices.map(([word, label]) => h('option', { value: word, selected: word === fromValue(current) }, label)));
+    const hardware = SOURCES.filter((one) => one.id !== 'bmc' || bmc || current.source === 'bmc');
+    const option = (word, label) => h('option', { value: word, selected: word === fromValue(current) }, label);
+    fill(from,
+      option('all', 'Everything'),
+      option('kernel', 'The machine itself'),
+      h('optgroup', { label: 'Hardware' }, ...hardware.map((one) => option(`source:${one.id}`, one.label))),
+      named.length > 0 && h('optgroup', { label: 'Services' }, ...named.map((name) => option(`service:${name}`, name))),
+    );
   }
 
   const fromValue = (shown) => {
     if (shown.kernel) return 'kernel';
+    if (shown.source !== '') return `source:${shown.source}`;
     return shown.service === '' ? 'all' : `service:${shown.service}`;
   };
 
@@ -207,7 +217,7 @@ export function makeFilters({
   });
   from.addEventListener('change', () => {
     const [kind, ...rest] = from.value.split(':');
-    onChange({ service: kind === 'service' ? rest.join(':') : '', kernel: kind === 'kernel' });
+    onChange({ service: kind === 'service' ? rest.join(':') : '', kernel: kind === 'kernel', source: kind === 'source' ? rest.join(':') : '' });
   });
   fold.addEventListener('change', () => onChange({ fold: fold.checked }));
 
@@ -244,6 +254,10 @@ export function makeFilters({
     set: show,
     setServices(names) {
       services = names;
+      fillFrom();
+    },
+    setBmc(has) {
+      bmc = has;
       fillFrom();
     },
   };

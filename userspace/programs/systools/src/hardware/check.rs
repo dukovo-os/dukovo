@@ -18,12 +18,22 @@ pub(crate) enum Area {
     Sensors,
     Battery,
     Network,
+    Errors,
+    Raid,
 }
 
 impl Area {
     /// Every area.
-    pub(crate) const ALL: [Area; 6] =
-        [Area::Memory, Area::Disks, Area::Cpu, Area::Sensors, Area::Battery, Area::Network];
+    pub(crate) const ALL: [Area; 8] = [
+        Area::Memory,
+        Area::Disks,
+        Area::Cpu,
+        Area::Sensors,
+        Area::Battery,
+        Area::Network,
+        Area::Errors,
+        Area::Raid,
+    ];
 
     /// The area `name` names on the command line.
     pub(crate) fn parse(name: &str) -> Option<Area> {
@@ -38,6 +48,8 @@ impl Area {
             Area::Sensors => "sensors",
             Area::Battery => "battery",
             Area::Network => "network",
+            Area::Errors => "errors",
+            Area::Raid => "raid",
         }
     }
 }
@@ -88,12 +100,20 @@ pub(crate) enum Problem {
     UpsBattery,
     LinkHalfDuplex,
     LinkErrors,
+    HardwareError,
+    DimmCorrectedRate,
+    PcieDeviceFailed,
+    RaidVolume,
+    RaidDiskFailed,
+    RaidDiskPredicted,
+    RaidBattery,
+    RaidController,
 }
 
 impl Problem {
     /// Every problem, for the tests that check each one's ID and advice.
     #[cfg(test)]
-    pub(crate) const ALL: [Problem; 17] = [
+    pub(crate) const ALL: [Problem; 25] = [
         Problem::MemoryCorrected,
         Problem::MemoryUncorrected,
         Problem::MemoryTest,
@@ -111,6 +131,14 @@ impl Problem {
         Problem::UpsBattery,
         Problem::LinkHalfDuplex,
         Problem::LinkErrors,
+        Problem::HardwareError,
+        Problem::DimmCorrectedRate,
+        Problem::PcieDeviceFailed,
+        Problem::RaidVolume,
+        Problem::RaidDiskFailed,
+        Problem::RaidDiskPredicted,
+        Problem::RaidBattery,
+        Problem::RaidController,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -132,6 +160,14 @@ impl Problem {
             Problem::UpsBattery => "HW-142",
             Problem::LinkHalfDuplex => "HW-152",
             Problem::LinkErrors => "HW-153",
+            Problem::HardwareError => "HW-161",
+            Problem::DimmCorrectedRate => "HW-162",
+            Problem::PcieDeviceFailed => "HW-163",
+            Problem::RaidVolume => "HW-171",
+            Problem::RaidDiskFailed => "HW-172",
+            Problem::RaidDiskPredicted => "HW-173",
+            Problem::RaidBattery => "HW-174",
+            Problem::RaidController => "HW-175",
         }
     }
 
@@ -184,6 +220,37 @@ impl Problem {
                 "Check the cable and the switch port: both ends must agree on full duplex."
             }
             Problem::LinkErrors => "Replace the cable, and try another port of the switch.",
+            Problem::HardwareError => {
+                "Back up what matters, and run hardware errors to see which part reported it; \
+                 replace that part if it keeps reporting."
+            }
+            Problem::DimmCorrectedRate => {
+                "Run Test the memory from the start menu, and replace the memory module named \
+                 if the errors keep coming."
+            }
+            Problem::PcieDeviceFailed => {
+                "Restart the machine to bring the device back; if it fails again, reseat the \
+                 card, try another slot and update its firmware, and replace it if it still fails."
+            }
+            Problem::RaidVolume => {
+                "Replace the failed disk now: a second failure before the volume is whole again \
+                 can lose its data."
+            }
+            Problem::RaidDiskFailed => {
+                "Replace the disk in its bay; the controller rebuilds the volume on the new disk."
+            }
+            Problem::RaidDiskPredicted => {
+                "Make sure what is on the volume is backed up, and replace the disk in its bay \
+                 before it fails."
+            }
+            Problem::RaidBattery => {
+                "Replace the controller's battery; until then its cache writes straight to the \
+                 disks, which is slower."
+            }
+            Problem::RaidController => {
+                "Back up what you can and restart the machine; if the controller is in fault \
+                 again, contact its maker."
+            }
         }
     }
 }

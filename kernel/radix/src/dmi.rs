@@ -12,12 +12,20 @@
 //! root alone, and the VFS has no owners, so they are read with the
 //! tables whole through the platform capability's `smbios`, as dmidecode
 //! reads Linux's `/sys/firmware/dmi/tables`.
+//!
+//! It keeps the system slots and the onboard devices too (ADR 0666): an
+//! enabled onboard device names its PCI function in that function's
+//! `label` and `index`, as Linux's do (drivers/pci/pci-label.c), and the
+//! slots are `/kernel/firmware/slots`, which hardware(8) reads to say
+//! which card is in which slot.
 
 use core::fmt;
 
 use radix_hal::{Platform, Smbios};
+use radix_hw::pci;
 use radix_klog::info;
 use radix_smbios::memory::MemoryDevice;
+use radix_smbios::slots::{Onboard, Slot};
 use radix_smbios::{Entry, Field, Ids, Str, Table, kind};
 use radix_sync::Once;
 
@@ -25,6 +33,83 @@ use crate::Arch;
 
 static IDS: Once<Ids<'static>> = Once::new();
 static MEMORY: Once<Memory> = Once::new();
+static DIMMS: Once<Dimms> = Once::new();
+static PLACES: Once<Places> = Once::new();
+
+/// The most populated memory devices kept apart, for the errors counted
+/// by device ([`crate::ras`]); devices past them are counted together.
+pub const MAX_DIMMS: usize = 64;
+
+/// A populated memory device: its SMBIOS handle, which the errors the
+/// firmware reports name, and what the tables call it.
+#[derive(Clone, Copy, Debug)]
+pub struct Dimm {
+    pub handle: u16,
+    /// Where it is on the board (`DIMM_A1`), if the tables say.
+    pub locator: Option<Str<'static>>,
+    /// Its size in bytes, if they say.
+    pub size: Option<u64>,
+}
+
+/// The populated memory devices, in the tables' order.
+pub struct Dimms {
+    devices: [Option<Dimm>; MAX_DIMMS],
+    len: usize,
+}
+
+impl Dimms {
+    /// The devices, in the order of the tables.
+    pub fn all(&self) -> impl Iterator<Item = &Dimm> {
+        self.devices[..self.len].iter().flatten()
+    }
+
+    /// How many devices there are.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The `index`th device.
+    pub fn nth(&self, index: usize) -> Option<&Dimm> {
+        self.devices[..self.len].get(index)?.as_ref()
+    }
+
+    /// The device with SMBIOS handle `handle`.
+    pub fn by_handle(&self, handle: u16) -> Option<&Dimm> {
+        self.all().find(|dimm| dimm.handle == handle)
+    }
+}
+
+/// The most system slots, and the most onboard devices, kept; the rest
+/// are left out.
+const MAX_PLACES: usize = 64;
+
+/// The system slots and the enabled onboard devices, in the tables'
+/// order.
+struct Places {
+    slots: [Option<Slot<'static>>; MAX_PLACES],
+    onboard: [Option<Onboard<'static>>; MAX_PLACES],
+}
+
+impl Places {
+    /// The places `table` lists.
+    fn read(table: &Table<'static>) -> Places {
+        let mut places = Places { slots: [None; MAX_PLACES], onboard: [None; MAX_PLACES] };
+        let found = table.of(kind::SYSTEM_SLOTS).filter_map(|s| Slot::parse(&s));
+        for (place, slot) in places.slots.iter_mut().zip(found) {
+            *place = Some(slot);
+        }
+        // Linux keeps the enabled devices alone (dmi_save_extended_devices),
+        // so a turned-off one names no function.
+        let found = table
+            .of(kind::ONBOARD_DEVICES)
+            .filter_map(|s| Onboard::parse(&s))
+            .filter(|d| d.enabled);
+        for (place, device) in places.onboard.iter_mut().zip(found) {
+            *place = Some(device);
+        }
+        places
+    }
+}
 
 /// The memory devices the tables list, as the SMBus's SPD EEPROMs are
 /// found by them (ADR 0232).
@@ -52,9 +137,16 @@ pub fn init() {
     let (mut slots, mut filled) = (0, 0);
     let mut memory = Memory { slots: 0, modules: 0, kind: None };
     let mut mixed = false;
-    for device in table.of(kind::MEMORY_DEVICE).filter_map(|s| MemoryDevice::parse(&s)) {
+    let mut dimms = Dimms { devices: [None; MAX_DIMMS], len: 0 };
+    for structure in table.of(kind::MEMORY_DEVICE) {
+        let Some(device) = MemoryDevice::parse(&structure) else { continue };
         slots += 1;
         filled += usize::from(device.is_present());
+        if device.is_present() && dimms.len < MAX_DIMMS {
+            dimms.devices[dimms.len] =
+                Some(Dimm { handle: structure.handle, locator: device.locator, size: device.size });
+            dimms.len += 1;
+        }
         // Kinds 1 and 2 are "Other" and "Unknown".
         if device.is_present() && device.kind > 2 {
             memory.modules += 1;
@@ -71,6 +163,40 @@ pub fn init() {
     }
     let _ = IDS.set(ids);
     let _ = MEMORY.set(memory);
+    let _ = DIMMS.set(dimms);
+    let _ = PLACES.set(Places::read(&table));
+}
+
+/// The enabled onboard device at PCI function `address`, as the tables
+/// name it: its name, if they give one (Linux's `label`), and which of
+/// its kind it is (`index`).
+pub fn onboard_at(address: pci::Address) -> Option<(Option<Str<'static>>, u8)> {
+    let device = PLACES.get()?.onboard.iter().flatten().find(|device| {
+        device.address.is_some_and(|at| {
+            at.segment == address.segment
+                && at.bus == address.bus
+                && at.device() == address.device
+                && at.function() == address.function
+        })
+    })?;
+    Some((device.designation, device.instance))
+}
+
+/// Calls `slot` for each system slot the tables list, in their order.
+pub fn slots(slot: &mut dyn FnMut(&Slot<'static>)) {
+    for found in PLACES.get().into_iter().flat_map(|places| places.slots.iter().flatten()) {
+        slot(found);
+    }
+}
+
+/// The populated memory devices the tables list, if there are tables.
+pub fn dimms() -> Option<&'static Dimms> {
+    DIMMS.get()
+}
+
+/// The populated memory device with SMBIOS handle `handle`.
+pub fn dimm_by_handle(handle: u16) -> Option<Dimm> {
+    DIMMS.get()?.by_handle(handle).copied()
 }
 
 /// The memory devices the tables list, if there are tables.

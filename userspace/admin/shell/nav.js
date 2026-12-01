@@ -19,6 +19,8 @@ export function createNav({ pages, session, host, parts, openMore }) {
   const side = h('nav', { class: 'side', id: 'side-nav', 'aria-label': 'Pages' });
   const tabbar = h('nav', { class: 'tabbar', 'aria-label': 'Pages' });
   const badges = new Map();
+  const shown = new Set();
+  const listed = () => pages.filter((entry) => !entry.nav?.hidden || shown.has(entry.id));
   let path = '/';
   let lastRead = null;
 
@@ -48,7 +50,7 @@ export function createNav({ pages, session, host, parts, openMore }) {
   }
 
   function draw() {
-    const { main, bottom } = navEntries(pages, session());
+    const { main, bottom } = navEntries(listed(), session());
     const open = currentEntry(pages, path);
     const entryLinks = (entry) => [
       link(entry, { badge: badgeOf(entry, null) }),
@@ -60,13 +62,13 @@ export function createNav({ pages, session, host, parts, openMore }) {
       bottom.length > 0 && h('hr'),
       ...bottom.flatMap(entryLinks));
 
-    const { tabs } = phoneTabs(pages, session());
+    const { tabs } = phoneTabs(listed(), session());
     fill(tabbar,
       ...tabs.map((entry) => h('a', {
-        class: currentEntry(pages, path)?.id === entry.id ? 'cur' : null, href: entry.path,
-        'aria-current': currentEntry(pages, path)?.id === entry.id && path === entry.path ? 'page' : null,
+        class: open?.id === entry.id ? 'cur' : null, href: entry.path,
+        'aria-current': open?.id === entry.id && path === entry.path ? 'page' : null,
       }, icon(entry.icon), entry.title)),
-      h('button', { class: 'tab-more', type: 'button', onclick: (event) => openMore(event.currentTarget) }, icon('menu'), 'More'));
+      h('button', { class: 'tab-more', type: 'button', onclick: (event) => openMore(event.currentTarget, listed()) }, icon('menu'), 'More'));
   }
 
   return {
@@ -84,7 +86,11 @@ export function createNav({ pages, session, host, parts, openMore }) {
       lastRead = now;
       const found = await parts('badge', (part, cx) => part.count(cx));
       badges.clear();
-      for (const { entry, value } of found) if (value) badges.set(entry.id, value);
+      shown.clear();
+      for (const { entry, value } of found) {
+        if (value?.show) shown.add(entry.id);
+        if (value) badges.set(entry.id, value);
+      }
       draw();
     },
     draw,

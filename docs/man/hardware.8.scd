@@ -6,8 +6,8 @@ hardware(8) "Dukovo" "Dukovo Manual"
 # NAME
 
 hardware - check the memory, the disks, the processors, the sensors, the
-battery and the network cards for faults, and say what the machine is and
-has
+battery, the network cards, the hardware errors and the RAID controllers
+for faults, and say what the machine is and has
 
 # SYNOPSIS
 
@@ -23,7 +23,17 @@ has
 
 *hardware devices* [*--json*]
 
+*hardware errors* [*--json*] [*--since* _seconds_]
+
 *hardware power* [*--json*]
+
+*hardware server* [*--json*]
+
+*hardware server set rack* _text_ | *--none*
+
+*hardware server set rate* _number_ _currency_ | *--none*
+
+*hardware firmware* [*--json*]
 
 *hardware memtest* *--next-start*
 
@@ -66,7 +76,8 @@ cpu      load                   passed   4 CPUs ran 148,203 rounds in 60 seconds
 cpu      temperature            passed   hottest is Package id 0 at 71.0 °C (high limit 100.0 °C)
 cpu      machine checks         passed   none in the kernel's log since the start
 network  enp1s0                 passed   link up at 1000 Mb/s, full duplex; no receive errors during the check
-8 passed, 0 warnings, 1 FAILED, 2 skipped
+errors   hardware errors        passed   none heard of since the start
+9 passed, 0 warnings, 1 FAILED, 2 skipped
 ```
 
 A check that was skipped did not run, and says why; it is not a fault.
@@ -91,11 +102,15 @@ of case, its processor with the cores and threads and the clock it is
 rated at, the memory the kernel counts, and the firmware's vendor,
 version and date. It needs no rights, and no serial number or ID of the
 machine is read, so that what it prints can be shown or put in a report
-as it is. What only SMBIOS's tables say of the memory, whether it
-corrects errors, how many slots the board has and each module in them,
-is told when the program holds the platform capability that reads those
-tables whole (*hwinfo*(8)), as a command run with *elevate*(8) does; for
-anyone else those three are _null_. See *WHAT THE MACHINE IS*.
+as it is. What only SMBIOS's tables say, how many sockets hold a
+processor (a machine of two or more says "2 × " before the model), and
+of the memory whether it corrects errors, how many slots the board has
+and each module in them, is told when the program holds the platform
+capability that reads those tables whole (*hwinfo*(8)), as a command run
+with *elevate*(8) does; for anyone else those four are _null_. On a server whose BMC the program may
+ask (it is root's: run the command with *elevate*(8)), the document has a
+_bmc_ member that names it, and the text a line for it; on any other
+machine the member is left out. See *WHAT THE MACHINE IS*.
 
 *hardware sensors* says what the machine's temperatures and fans read:
 each sensor of the hardware monitors, as *sensors*(1) reads it, each
@@ -104,7 +119,12 @@ it. Each has the name of the series that *metricsd*(8) keeps its history
 under, so that *metrics show* gives the points. A disk is never asked, so
 that it is not woken: a disk that sleeps says since when, and is shown as
 asleep. On a machine with no sensor and no zone the lists are empty, and
-the text says so. It needs no rights. See *SENSORS*.
+the text says so. It needs no rights. On a server whose BMC the program may
+ask, which only root may (run it with *elevate*(8)), the BMC's sensors are a
+group of their own, by kind: temperatures, fans, voltages, currents and
+power, each with its reading, unit and status. On a machine with no BMC, and
+for anyone the BMC's interface is closed to, nothing changes: there is no
+such group. See *SENSORS*.
 
 *hardware devices* lists every PCI function and USB device the kernel
 found, as the Hardware page shows them: what it is called, its vendor and
@@ -114,12 +134,38 @@ doing, and where it is. Bridges and hubs, which work and need nothing,
 are marked hidden. No serial number is read. It needs no rights. See
 *DEVICES*.
 
+*hardware errors* lists the hardware errors the kernel has heard of
+since the start: those the processors' machine-check banks reported and
+those the firmware did (ACPI's error sources and the record of errors
+before this start). It reads the kernel's record in _/kernel/ras_ and
+needs no rights. Each line has the time, the source, how bad it was, the
+kind of part, the part and what it was, and under them come the memory
+devices that have errors and how many. *--since* _seconds_ lists only
+the errors of the last that many seconds. On a kernel that keeps no
+record the list is empty, which is no error. See *HARDWARE ERRORS*.
+
 *hardware power* lists the batteries, AC adapters, USB-C supplies and
 UPSes the kernel shows, the UPSes first: for each, whether the mains is
 there, what its battery is doing, its charge, how long the charge lasts,
 and for a UPS the load and the charge and run time at which the machine
 shuts down cleanly. A UPS that says its battery should be replaced is
 said so. It needs no rights. See *POWER*.
+
+*hardware server* says what the console's Server page draws of a server:
+the machine and how long it has been up, the BMC and what it last said,
+the power supplies and whether they are redundant, the power now, the air
+and the fans, the voltages, the BMC's event log, the disks in their bays,
+the slots with the card in each, the onboard network cards and every
+network port with its link. It runs as the person, and reads only what
+anyone may: the BMC's snapshot, which *metricsd*(8) writes, the firmware's
+tables and the kernel's files. A part the machine does not have is left
+out: a virtual machine says its machine, and its BMC if it has one. *hardware
+server set* changes the rack location and the electricity rate that
+*server.toml*(5) holds, as root. See *SERVER*.
+
+*hardware firmware* lists the firmware the machine runs, a line for each
+part: the BIOS, the BMC, each RAID controller, the disks, and the
+processors' microcode. It needs no rights. See *FIRMWARE*.
 
 *hardware memtest* asks the kernel to test the free memory at the next
 start only, before it starts the first program. *--next-start* asks, and
@@ -135,7 +181,8 @@ start after it is the usual one. See *THE MEMORY TEST AT THE START*.
 # AREAS
 
 With no _area_, every one is checked. Name one or more to check only
-those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
+those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*,
+*errors*, *raid*.
 
 *memory*
 	The memory controller's counts of the errors it found since the
@@ -151,7 +198,8 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
 	that reads back wrong fails the check, with what it read. A running
 	system cannot test the memory it uses itself, nor the memory of
 	other programs, so the line says that *Test the memory* in the start
-	menu tests all of it.
+	menu tests all of it. When a memory device has errors, the line
+	names it, as _DIMM_A1 3 corrected_.
 
 *disks*
 	Each whole disk that is not a drive for media that comes and goes,
@@ -207,6 +255,39 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
 	errors that rose. A card with no link is skipped: *netcheck*(8) looks
 	at what is above it.
 
+*errors*
+	The kernel's record of hardware errors (_/kernel/ras_), which
+	*hardware errors* shows. The check fails (*HW-161*) when this start
+	has an error that was not corrected, which is recoverable or fatal,
+	or when the firmware recorded any error from before this start (the
+	_bert_ source). It warns (*HW-162*) when one memory device had 24 or
+	more corrected errors in the last 24 hours. The hours are counted
+	from the times of the record's lines. When the record has dropped
+	its oldest lines, which it does after 256, the count of the device
+	since the start stands in for them, scaled down to a day when the
+	start was longer ago, and the line says so. Otherwise the check
+	passes, and says how many corrected errors were heard of. The area
+	also fails (*HW-163*), with a line of its own, for each PCIe device
+	that the kernel stopped after a fatal error (_failed_ in
+	*hardware devices*): its driver cannot use it until the machine
+	restarts.
+
+*raid*
+	Each RAID controller in _/kernel/raid_ (*storage*(8)), from what the
+	driver last heard of it, so that this area takes no time. A line for
+	the controller, which fails when it reports a fault; a line for each
+	volume, which passes when it is optimal, is a warning when it is
+	partly degraded, and fails when it is degraded or offline, with the
+	rebuild that runs on it, if one does; a line for each disk that has
+	failed or that the controller or the disk itself expects to fail, and
+	one for the disks that are fine; and a line for the battery, which
+	fails when it has failed or is gone and is a warning when it is worn
+	or its last test of its capacity failed. A controller with no battery
+	skips that line, and a machine with no controller skips the area. The
+	*disks* area checks the health of the disks behind a controller as
+	well, named as *raid0:bay4* (*diskhealth*(8)); a disk behind a
+	controller has no self-test and no read scan of its own.
+
 # OPTIONS
 
 *--full*
@@ -234,8 +315,13 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*.
 *--json*
 	With *check*, print the result when the check ends, as the JSON
 	that is saved, instead of a line for each check as it ends. See
-	*RESULT*. With *last*, *history* and *show*, print JSON instead of
-	text. See *HISTORY* and *WHAT THE MACHINE IS*.
+	*RESULT*. With *last*, *history*, *show*, *server* and *firmware*,
+	print JSON instead of text. See *HISTORY*, *WHAT THE MACHINE IS*,
+	*SERVER* and *FIRMWARE*.
+
+*--none*
+	With *server set*, take the rack location, or the rate and its
+	currency, away.
 
 # RESULT
 
@@ -310,6 +396,7 @@ does not say is _null_.
   "chassis": "Mini Tower",
   "processor": {
     "model": "Intel Core i5-6500",
+    "sockets": null,
     "cores": 4,
     "threads": 4,
     "base_mhz": 3200,
@@ -328,6 +415,19 @@ does not say is _null_.
   }
 }
 ```
+
+On a server with a BMC that the program may ask, the document ends with
+a _bmc_ member, which a machine with no BMC does not have:
+
+```
+"bmc": {"maker": "Dell", "firmware": "6.10", "ipmi_version": "2.0",
+        "lan_address": "10.1.2.3"}
+```
+
+_maker_ is the BMC's maker (the number of the enterprise for one the program
+has no name for), _firmware_ its firmware revision, _ipmi_version_ the IPMI
+version it speaks, and _lan_address_ the address of its network port, or
+_null_ when it has none set.
 
 _format_ is the version of the document, 1. _memory.bytes_ is what the
 kernel counts. For a program that holds the platform capability, _ecc_ is
@@ -361,6 +461,27 @@ fan), whether the monitor's _alarm_ is set and whether it says the sensor
 is faulty. _series_ is the name *metricsd*(8) keeps a temperature's
 history under, and _null_ for a fan. A member of _zones_ is a thermal zone
 of the firmware, with its _value_ in degrees Celsius.
+
+For a caller who may ask the BMC, the document has one more member, _bmc_,
+which a machine with no BMC does not have. It holds five lists, _temperatures_,
+_fans_, _voltages_, _currents_ and _power_, of the BMC's numeric sensors, each
+with its _name_ as the BMC gives it, its _value_ (null when the BMC gives
+none) in its _unit_ (always °C for a temperature), and its _status_: *ok*,
+*warning*, *critical* or *non-recoverable* for the worst threshold the
+sensor has crossed, *unavailable* when the BMC has no reading or scanning of
+the sensor is off, and *not-reachable* for a sensor that another controller
+owns, which only the BMC's own are read of. _series_ is the name
+*metricsd*(8) keeps a temperature, a fan or a power sensor's history under,
+*bmc.temp{name}*, *bmc.fan{name}* and *bmc.power{name}*, and _null_ for a
+voltage and a current. Two sensors of one kind with one name are told apart
+by their numbers, as *bmc.temp{Temp #4}*.
+
+```
+"bmc":{"temperatures":[{"name":"Inlet Temp","series":"bmc.temp{Inlet Temp}","value":22.0,"unit":"°C","status":"ok"}],"fans":[],"voltages":[],"currents":[],"power":[]}
+```
+
+The text has a line for each, named *bmc/*_name_, with its status in
+parentheses when it is not *ok*.
 
 A member of _disks_ is what the *diskhealth* service wrote of the disk
 at its last look, _checked_ms_ milliseconds since 1970: its _kind_
@@ -429,11 +550,98 @@ _null_.
 *hidden*
 	True for bridges and hubs, which work and need nothing, so that the
 	page folds them away. The text does not list them, and says how many
-	there are.
+	there are. A bridge that has counted PCIe errors or has failed is not
+	hidden.
+
+*pcie_errors*
+	On a PCI function that has PCIe error counts or has failed, and
+	missing from every other device: _{"owner":"kernel","corrected":2,
+	"nonfatal":1,"fatal":0,"failed":false}_. _owner_ says who handles the
+	function's PCIe errors, *kernel* or *firmware*, and is _null_ where
+	the function has no error reporting. _corrected_, _nonfatal_ and
+	_fatal_ are the errors counted since the start, by how bad they were:
+	corrected ones the hardware put right itself, non-fatal ones it could
+	not but went on after, and fatal ones that stopped the link. _failed_
+	is true when the kernel stopped the device after a fatal error: its
+	driver cannot use it until the machine restarts. The counts are the
+	kernel's (*radix-sysfs*(5): _aer_dev_correctable_, _aer_dev_nonfatal_,
+	_aer_dev_fatal_, _aer_owner_ and _error_state_).
 
 The text lists the devices that are not hidden, under *Network*,
 *Storage*, *USB*, *Display* and *Other*, a line for each: its name and
 numbers, what it is to the system, its driver and state, and where it is.
+A device with PCIe errors ends with _errors: 2 corrected, 1 non-fatal_
+(only the kinds it had), and a failed one with *FAILED*.
+
+# HARDWARE ERRORS
+
+*hardware errors --json* prints one line of JSON. Where a member is not
+told it is _null_. On a kernel that keeps no record, _errors_ is empty and
+every count is 0.
+
+```
+{"format":1,"errors":[{"seq":2,"seconds":40.002,"source":"ghes3","severity":"corrected","kind":"memory","count":1,"dimm":4352,"part":"DIMM 0","what":"memory error: type single-bit ECC, address 0x12345000"}],"counts":{"corrected":1,"uncorrected":0,"by_severity":{"informational":0,"corrected":1,"recoverable":0,"fatal":0},"by_kind":{"memory":1,"pcie":0,"processor":0,"other":0},"recorded":1,"dropped":0,"dimms":[{"handle":4352,"locator":"DIMM_A1","bytes":17179869184,"corrected":1,"uncorrected":0}],"other_dimms":{"corrected":0,"uncorrected":0}},"skipped":0}
+```
+
+_format_ is the version of the document, 1. A member of _errors_ is a line
+of the kernel's record, the last 256, oldest first:
+
+_seq_
+	Its number, from 1 at each start.
+
+_seconds_
+	When it came, in seconds since the start.
+
+_source_
+	Where the report came from: *mce*, a processor's machine-check bank;
+	*ghes*_n_, one of the firmware's error sources; *bert*, the firmware's
+	record of an error before this start; or *aer*, a PCIe device's own
+	report.
+
+_severity_
+	*informational*, *corrected*, *recoverable* (not corrected, and the
+	machine went on) or *fatal*.
+
+_kind_
+	*memory*, *pcie*, *processor* or *other*.
+
+_count_
+	How many errors the line stands for.
+
+_dimm_
+	The memory device's handle in the firmware's tables, a number, or
+	_null_.
+
+_part_, _what_
+	The part by the name the kernel knows it by, such as _DIMM 0_ or
+	_0000:3b:00.0_, which is empty if it has none, and what it was.
+
+_counts_ are the totals since the start, which outlive the lines that were
+dropped: _corrected_ and _uncorrected_, the counts by _severity_ and by
+_kind_, how many errors were _recorded_ and how many lines were _dropped_
+to make room, and _dimms_, a member for each populated memory device with
+its _handle_, its _locator_ (its place on the board) and size in _bytes_
+where the tables say them, and its errors; _other_dimms_ counts the errors
+of devices the tables do not list. _skipped_ is how many lines of the
+record this program did not understand: it leaves them out, and reads the
+rest.
+
+The text is a table of the errors with the time, the source, the
+severity, the kind, the part and what it was, then the memory devices
+that have errors:
+
+```
+$ hardware errors
+TIME    SOURCE  SEVERITY   KIND    PART    WHAT
+40.002  ghes3   corrected  memory  DIMM 0  memory error: type single-bit ECC, address 0x12345000
+
+Memory devices with errors since this boot:
+  DIMM_A1 (16G): 1 corrected, 0 uncorrected
+```
+
+A machine with none says *No hardware errors since this boot.* The
+errors that came before this start, from the firmware, have the source
+*bert*, and their time is that of the start, not of the error.
 
 # POWER
 
@@ -485,6 +693,187 @@ ups0: UPS, CP1500PFCLCD by CPS
 AC: AC adapter
   powering the machine
 ```
+
+# SERVER
+
+*hardware server --json* prints one line of JSON, with the version of
+the document, _format_ 1. A part the machine does not say is _null_, or a
+list with nothing in it.
+
+```
+{"format":1,
+ "bmc":{"maker":"Dell","firmware":"3.40","ipmi_version":"2.0","lan_address":"10.0.30.41","read":"2026-11-30T14:05:00Z"},
+ "machine":{"maker":"Dell Inc.","model":"PowerEdge R740","up_seconds":1036800,"rack":"Rack B4, U12","rate":{"per_kwh":0.25,"currency":"EUR"}},
+ "identify":"off",
+ "bays":[{"bay":"Bay 4","slot":4,"state":"failed","volume":"data","level":"RAID 5","size":1200243695616,"media":"hdd","interface":"sas","model":"ST1200MM0099","rebuild":null}],
+ "slots":[{"name":"Slot 2","usage":"in-use","width":"x8","device":"Mellanox ConnectX-4 Lx","address":"0000:3b:00.0","ports":["net4","net5"]}],
+ "onboard":[{"name":"Integrated NIC 1","device":"Broadcom BCM5720","ports":["net0","net1","net2","net3"]}],
+ "ports":[{"name":"net0","label":"Integrated NIC 1, port 1","link":true,"speed_mbps":1000,"most_mbps":null}],
+ "supplies":[{"name":"PSU 1","series":"Pwr Consumption 1","state":"on","words":"Presence detected","watts_in":null,"watts_out":312.0,"volts_in":229.0}],
+ "supplies_redundant":"not-redundant",
+ "power":{"watts":312.0,"from":"dcmi","cap":{"watts":null,"active":false}},
+ "cooling":{"inlet":23.0,"exhaust":38.0,"inlet_limit":42.0,"inlet_sensor":"Inlet Temp","exhaust_sensor":"Exhaust Temp",
+            "fans":[{"name":"Fan 1","series":"Fan 1","rpm":5520.0,"state":"ok"}],"fans_redundant":"redundant"},
+ "log":{"entries":348,"capacity":1024,"overflow":false},
+ "events":[],
+ "voltages":[{"name":"PS1 Voltage 1","volts":229.0,"state":"ok"}]}
+```
+
+*bmc*
+	The BMC and when its snapshot was written, _read_, in RFC 3339; it
+	is _null_ on a machine with no snapshot, which is a machine with no
+	BMC that *metricsd*(8) reaches. A BMC that has stopped answering
+	leaves the last snapshot, and so the time it was read.
+
+*machine*
+	_maker_ and _model_ as the firmware's tables say them
+	(_/kernel/class/dmi/id_), _up_seconds_, and _rack_ and _rate_ from
+	*server.toml*(5): the price of a kilowatt hour and its currency,
+	each _null_ without them.
+
+*identify*
+	What the BMC's identify light is doing: *off*, *on* or *timed*;
+	_null_ when the BMC does not say.
+
+*bays*
+	A bay for each disk behind a RAID controller that has a slot, from
+	_/kernel/raid/\*/disks_ (*radix-sysfs*(5)), as *storage raid*
+	(*storage*(8)) reads it: its _bay_ name, _slot_ number, the
+	controller's _state_ (*online*, *failed*, *rebuilding*, *copyback*,
+	*hot-spare*, *offline*, *jbod*, *unconfigured-good* or
+	*unconfigured-bad*), the _volume_ it is in, by its name or as *volume
+	N*, and the volume's _level_, its _size_ in bytes, _media_ (*hdd* or
+	*ssd*), _interface_ (*sas*, *sata* or *nvme*), _model_, and how far
+	a rebuild or a copy back is in _rebuild_, in percent. A machine with
+	no controller has none.
+
+*slots*
+	A slot for each of the firmware's system slots, from
+	_/kernel/firmware/slots_: its _name_ as the case says it, its
+	_usage_ (*available*, *in-use*, *unavailable* or *unknown*), its
+	_width_, the _device_ in it as *hardware devices* names it, the
+	_address_ the firmware gives the slot, and the network _ports_ of
+	the card in it. A card is in a slot when a function of it has the
+	slot's PCI segment, bus and device. A card behind a PCIe switch of
+	its own has other bus numbers and is not placed.
+
+*onboard*
+	The devices built onto the board that have network ports, or are
+	network controllers: _name_ from the _label_ file of the PCI
+	function the firmware names (_/kernel/bus/pci/devices_), without the
+	port number the maker adds to it (*Integrated NIC 1 Port 1-1* is the
+	card *Integrated NIC 1*), its _device_ and its _ports_. The
+	functions of one device are one card.
+
+*ports*
+	Each network port that is in a slot or onboard, by name: its _label_,
+	_Slot 2, port 1_ or _Integrated NIC 1, port 3_, numbered in the
+	order of its card's functions, whether it has a _link_, its
+	_speed_mbps_, and _most_mbps_, the most its card does. No file the
+	kernel shows says the most, so it is _null_.
+
+*supplies*
+	A power supply for each instance of the BMC's power supply sensors,
+	named *PSU 1* in the order of the instances. _state_ is *on*,
+	*failed* (the BMC says the supply failed), *no-power* (its input is
+	lost), *warning* (a predictive failure, an input out of range, a
+	configuration error) or *absent* (it says nothing of being there);
+	_words_ is what the BMC says, and _watts_out_, _watts_in_ and
+	_volts_in_ are the numeric sensors of the same supply. _series_ is
+	the name of the history of the output sensor, *bmc.power{series}*
+	(*metricsd*(8)).
+
+*supplies_redundant*
+	*redundant*, *not-redundant* or *degraded*, from the redundancy
+	sensors of the power supplies and power units (IPMI's event/reading
+	type 0x0B), the worst when there are more than one; _null_ when no
+	sensor says.
+
+*power*
+	_watts_ is the BMC's DCMI reading, with _from_ *dcmi*; without DCMI
+	a power sensor of the machine, or what the supplies deliver
+	together, with _from_ *sensor*; the whole is _null_ when nothing
+	says. _cap_ is the power cap, which is not set when _watts_ is
+	_null_.
+
+*cooling*
+	_inlet_ and _exhaust_ are the first temperature sensors of the air
+	inlet (IPMI's entity 0x37 and 0x40) or named *Inlet*, and of one
+	named *Exhaust*, in degrees Celsius; _inlet_limit_ is the inlet
+	sensor's upper non-critical limit, or its critical one; _inlet_sensor_
+	and _exhaust_sensor_ are the names of their histories,
+	*bmc.temp{sensor}*. _fans_ are the sensors that read in RPM, with
+	_state_ *ok*, *warning*, *critical*, *absent* or *unknown*, and
+	_fans_redundant_ is as _supplies_redundant_, from the redundancy
+	sensors of the fans.
+
+*log*, *events*
+	How many entries the BMC's event log holds and how many it has room
+	for, and whether it is full, and the newest events of the snapshot,
+	oldest first, as *bmc events --json* has them (*bmc*(8)).
+
+*voltages*
+	The voltage sensors that read something, with _state_ as for a fan.
+
+The text says the same in lines, a part after another, and leaves out a
+part the machine does not have:
+
+```
+Machine: Dell Inc. PowerEdge R740
+Up: 12 days
+Rack: Rack B4, U12
+Electricity: 0.25 EUR per kWh
+BMC: Dell, firmware 3.40, IPMI 2.0, address 10.0.30.41, read 2026-11-30T14:05:00Z
+Identify light: off
+Power: 312 W, from the BMC's power reading; no cap
+Power supplies: not redundant
+  PSU 1: on, 312 W out, 229 V in
+  PSU 2: no-power, 0 W out, 0 V in
+Air: inlet 23 °C, exhaust 38 °C (the inlet alerts at 42 °C)
+Bays
+  Bay 4: failed, RAID 5 data, 1.2 TB HDD SAS ST1200MM0099
+```
+
+*hardware server set rack* _text_ writes the rack location: 1 to 64
+characters with no control character. *hardware server set rate*
+_number_ _currency_ writes the price of a kilowatt hour and its currency:
+_number_ is 0.001 to 100, written with up to 3 digits, and a point and 1
+to 6 digits if it needs them; _currency_ is three capital letters
+(*EUR*). *--none* in place of the value takes the rack, or the rate and
+its currency, away. Both need an administrator, as the file is root's:
+run them with *elevate*(8). The other key stays. See *server.toml*(5).
+
+# FIRMWARE
+
+*hardware firmware --json* prints one line of JSON, with _format_ 1 and
+the list _firmware_, a row for each part:
+
+```
+{"format":1,"firmware":[
+ {"part":"BIOS","version":"2.19.1","date":"2023-06-12","from":"firmware-tables"},
+ {"part":"BMC, Dell","version":"3.40","date":null,"from":"bmc"},
+ {"part":"RAID controller, PERC H740P Mini","version":"51.16.0-5150","date":null,"from":"controller"},
+ {"part":"Bays 2 to 7, SEAGATE ST1200MM0099","version":"ST31","date":null,"from":"disk"},
+ {"part":"Processor microcode","version":"0x2007006","date":null,"from":"kernel"}]}
+```
+
+_part_ says what it is, _version_ what it runs, _date_ when it says as
+*YYYY-MM-DD*, and _from_ who said it, which is how far to trust it:
+*firmware-tables* for the BIOS (_bios_version_ and _bios_date_ of
+_/kernel/class/dmi/id_), *bmc* for the BMC (its snapshot), *controller*
+for a RAID controller (its firmware package, else its application
+version, from _/kernel/raid/_*n*_/controller_), *disk* for the disks, and
+*kernel* for the microcode the processor runs
+(_/kernel/firmware/microcode_). A disk behind a RAID controller says its
+revision to the controller; the others say it themselves
+(_/kernel/block/_*name*_/device/firmware_rev_). Disks of one model with
+one revision are one row: *Bays 0 and 1, INTEL SSDSC2KB48* or *Bays 2 to
+7, SEAGATE ST1200MM0099*, and *Disks sda and sdb, Samsung SSD 860*. With
+more than one RAID controller, each is named by its number. A network
+card's firmware is told by no driver yet, so it has no row.
+
+The text has a line for each part: the part, the version and date, and in
+brackets who said it.
 
 # THE MEMORY TEST AT THE START
 
@@ -629,6 +1018,38 @@ support center says what it means and what to do.
 :  network
 :  warning
 :  Receive errors were counted during the check
+|  HW-161
+:  errors
+:  failure
+:  An error was not corrected, or the firmware recorded one from before this start
+|  HW-162
+:  errors
+:  warning
+:  A memory device had many corrected errors in a day
+|  HW-163
+:  errors
+:  failure
+:  A PCIe device stopped after a fatal error
+|  HW-171
+:  raid
+:  failure or warning
+:  A volume is degraded or offline, or partly degraded
+|  HW-172
+:  raid
+:  failure
+:  A disk behind the controller has failed
+|  HW-173
+:  raid
+:  failure
+:  A disk behind the controller is predicted to fail
+|  HW-174
+:  raid
+:  failure or warning
+:  The controller's battery has failed or is gone, or is worn
+|  HW-175
+:  raid
+:  failure
+:  The controller reports a fault
 
 # EXIT STATUS
 
@@ -650,9 +1071,12 @@ support center says what it means and what to do.
 	could be made (every one was skipped).
 
 *hardware last* gives the status the saved check ended with, or 3 when
-none is saved. *hardware history*, *hardware show*, *hardware sensors*
-and *hardware devices* give 0, or 3 when the command line is wrong or
-what they read cannot be read.
+none is saved. *hardware history*, *hardware show*, *hardware sensors*,
+*hardware devices*, *hardware errors*, *hardware power*, *hardware server*
+and *hardware firmware* give 0, or 3 when the command line is wrong or
+what they read cannot be read. *hardware server set* gives 0 when it wrote
+the file; 3 for a mistake in the command line, for a person who is not an
+administrator, and for a file it cannot read or write.
 
 *hardware memtest*: 0 when it did what was asked, or when there was
 nothing to take back; 1 when it was refused, because the person is not an
@@ -690,7 +1114,31 @@ _/system/live/diskhealth/_
 	What *hardware sensors* reads of the disks (*diskhealth*(8)).
 
 _/kernel/class/dmi/id_, _/kernel/cpus_
-	What *hardware show* reads of the firmware and the processors.
+	What *hardware show* reads of the firmware and the processors, and
+	*hardware server* and *hardware firmware* of the machine and the
+	BIOS.
+
+_/system/live/metrics/bmc_
+	What the BMC last said, which *metricsd*(8) writes and *hardware
+	server* and *hardware firmware* read.
+
+_/system/settings/server.toml_
+	The rack location and the electricity rate that *hardware server
+	set* writes and *hardware server* shows (*server.toml*(5)).
+
+_/kernel/raid_, _/kernel/firmware/slots_, _/kernel/firmware/microcode_,
+_/kernel/bus/pci/devices_
+	The disks in their bays, the slots, the microcode and the labels of
+	the onboard devices that *hardware server* and *hardware firmware*
+	read (*radix-sysfs*(5)).
+
+_/devices/ipmi0_
+	The BMC's interface, which *hardware show* and *hardware sensors* ask
+	for the BMC's name and sensors when the caller may open it, and which
+	only root may (*bmc*(8), *radix-ipmi*(4)).
+
+_/kernel/ras/errors_, _/kernel/ras/counts_
+	What *hardware errors* and the errors area read (*radix-sysfs*(5)).
 
 _/kernel/devices/system/edac_, _/kernel/class/hwmon_,
 _/kernel/class/power_supply_, _/kernel/class/net_, _/kernel/block_
@@ -748,6 +1196,30 @@ hardware sensors
 hardware devices
 ```
 
+The hardware errors of the last hour:
+
+```
+hardware errors --since 3600
+```
+
+What a server is: its power supplies, fans, bays and ports, for a script
+and for a person, and the firmware it runs:
+
+```
+hardware server --json
+hardware server
+hardware firmware
+```
+
+Say where the server stands, and what its electricity costs a kilowatt
+hour:
+
+```
+elevate hardware server set rack "Rack B4, U12"
+elevate hardware server set rate 0.25 EUR
+elevate hardware server set rate --none
+```
+
 The memory tested at the next start, and the restart that takes it:
 
 ```
@@ -761,4 +1233,5 @@ hardware memtest --status
 *diskhealth*(8), *sensors*(1), *nic*(8), *netcheck*(8), *dmesg*(1),
 *elevate*(8), *hwinfo*(8), *lscpu*(1), *lspci*(8), *lsusb*(8),
 *radix-block*(2), *radix-sysfs*(5), *log*(1), *metrics*(1), *metricsd*(8),
-*changes*(1), *alertd*(8), *shutdown*(8), *systools*(1)
+*changes*(1), *alertd*(8), *shutdown*(8), *systools*(1), *bmc*(8),
+*radix-ipmi*(4), *server.toml*(5), *storage*(8)

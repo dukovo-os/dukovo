@@ -12,7 +12,7 @@
 
 import { h, uniqueId } from '../dom.js';
 import {
-  labelOf, shapes, statOf, tableOf, VIEW, xOf,
+  FORMATS, labelOf, shapes, statOf, tableOf, VIEW, xOf, yOf as y,
 } from './chart-model.js';
 import {
   indexOfTime, markPlaces, PICK_HINT, pickAt, pickLabel, pickWords, sliderName, step, timeAt, timesOf,
@@ -195,9 +195,9 @@ function makePicker(id, picture, choose, first) {
  * chosen from; `marks` is the journal's rows `[{at, label}]` to mark on it,
  * and it also gives `setMarks(list)` for rows that come later and
  * `setPicked(at)` for a moment already chosen (null for none). Without
- * `pick` the chart is the Usage card's.
+ * `pick` the chart is the Usage card's. `stat: false` has no big number.
  */
-export function makeChart(id, { pick = null, marks = [] } = {}) {
+export function makeChart(id, { pick = null, marks = [], stat = true, limitClass = null } = {}) {
   const tableId = uniqueId(`numbers-${id}`);
   const big = h('b', {});
   const note = h('span', {});
@@ -216,7 +216,7 @@ export function makeChart(id, { pick = null, marks = [] } = {}) {
 
   const picker = pick ? makePicker(id, picture, pick, marks) : null;
   const element = h('div', { class: 'usage-chart', 'data-chart': id },
-    h('div', { class: 'stat' }, big, note), picker ? picker.frame : picture, ...(picker ? [picker.hint] : []), legend, ...(picker ? [picker.marks] : []), toggle, box);
+    stat && h('div', { class: 'stat' }, big, note), picker ? picker.frame : picture, ...(picker ? [picker.hint] : []), legend, ...(picker ? [picker.marks] : []), toggle, box);
 
   function update(model, time) {
     const words = statOf(model, time);
@@ -231,15 +231,16 @@ export function makeChart(id, { pick = null, marks = [] } = {}) {
     const under = shapes(model, first);
     picture.replaceChildren(
       svg('line', { class: 'grid-line', x1: 0, y1: VIEW.height / 2, x2: VIEW.width, y2: VIEW.height / 2 }),
-      // The first line has the fill under it; the others are lines only, so that two fills do not hide each other.
+      // Only the first line has a fill, so that two fills do not hide each other.
       ...under.map((shape) => svg('polygon', { class: 'area', points: shape.area })),
       ...under.map((shape) => svg('polyline', { class: 'line', points: shape.points })),
-      ...others.flatMap((line) => shapes(model, line).map((shape) => svg('polyline', { class: 'line second', points: shape.points }))));
+      ...others.flatMap((line) => shapes(model, line).map((shape) => svg('polyline', { class: 'line second', points: shape.points }))),
+      ...(model.limit ? [svg('line', { class: limitClass, x1: 0, x2: VIEW.width, y1: y(model, model.limit.value), y2: y(model, model.limit.value) })] : []));
 
     legend.replaceChildren(...(model.lines.length > 1
       ? model.lines.map((line, at) => h('li', {}, h('span', { class: at === 0 ? 'key' : 'key second', 'aria-hidden': 'true' }), `${line.label}${at === 0 ? '' : ' (dashed)'}`))
-      : []));
-    legend.hidden = model.lines.length < 2;
+      : []), ...(model.limit ? [h('li', {}, h('span', { class: `key ${limitClass}`, 'aria-hidden': 'true' }), `${model.limit.label}, ${FORMATS[model.chart.kind](model.limit.value)}`)] : []));
+    legend.hidden = model.lines.length < 2 && !model.limit;
 
     box.setAttribute('aria-label', `Numbers of ${model.chart.name} over ${model.range.words}`);
     const { head, rows } = tableOf(model, time);

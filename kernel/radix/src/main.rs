@@ -52,6 +52,7 @@
 extern crate alloc;
 
 mod acpi;
+mod apei;
 mod audio;
 mod caps;
 mod captest;
@@ -69,6 +70,7 @@ mod hyperv;
 mod i2c;
 mod iommutest;
 mod ioports;
+mod ipmi;
 mod join;
 mod kdb;
 mod mce;
@@ -76,8 +78,10 @@ mod memtest;
 mod net;
 mod oom;
 mod panic;
+mod pcie;
 mod percpu;
 mod pstate;
+mod ras;
 mod report;
 mod sched;
 mod schedtest;
@@ -307,6 +311,9 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     // After the PCI scan, which the AML's PCI regions reach through, and
     // before the power button.
     acpi::start(flags.value("aml") == Some("off"));
+    // After uACPI, whose namespace may say where the BMC is (SMBIOS
+    // otherwise), and before the watchdog, which prefers the BMC's.
+    ipmi::find();
     console::progress(400);
     user::power::start();
     // After the power thread, which the host's buttons wake.
@@ -319,6 +326,11 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     i2c::find();
     crosec::find();
     mce::start(flags.value("mce-poll"));
+    // After uACPI asked the host bridges who handles PCIe errors, and
+    // before the firmware's error sources are read, which count them.
+    pcie::start();
+    // After the machine checks, whose banks the firmware may take.
+    apei::start();
     // The idle states, before the speeds: both read the processor objects.
     acpi::processor::start();
     pstate::start(flags.value("pstate") == Some("off"), flags.value("epp"));

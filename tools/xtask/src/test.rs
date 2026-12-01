@@ -132,6 +132,10 @@ pub const HYPERV: &str = "<hyperv>";
 /// In a case's `qemu`, its [`Bus::Scsi`] disks are on VMware's PVSCSI
 /// adapter (QEMU's `pvscsi`, ADR 0424) instead of a virtio SCSI one.
 pub const PVSCSI: &str = "<pvscsi>";
+/// In a case's `qemu`, its [`Bus::Scsi`] disks are volumes of QEMU's
+/// MegaRAID SAS 2108 model (`megasas-gen2`, ADR 0664) instead of disks of
+/// a virtio SCSI adapter.
+pub const MEGARAID: &str = "<megaraid>";
 /// The CPU of a [`HYPERV`] case: the host's, with Hyper-V's CPUID leaves,
 /// its hypercalls, reference counter, frequency registers and SynIC.
 const HYPERV_CPU: &str =
@@ -142,6 +146,10 @@ const HYPERV_DEVICES: [&str; 4] = ["-device", "vmbus-bridge", "-device", "hv-bal
 /// The SMBIOS memory device of the `smbus` case, which QEMU gives in place
 /// of its own ([`ddr4_device`]).
 const DDR4_DEVICE: &str = "file=ddr4.smbios";
+/// The BMC of the `ipmi` and `ipmi-watchdog` cases, as `-device`'s argument:
+/// QEMU's `ipmi-bmc-sim` with the sensor data repository and FRU data
+/// `run_case` makes ([`cases::ipmi`]).
+const IPMI_BMC: &str = "<ipmi bmc>";
 /// The release's name, which the kernel's banner gives after its version
 /// (`BANNER` in kernel/radix/src/main.rs) and the console's greeting
 /// begins with (userspace/defaults/issue), as the welcome banner's version line
@@ -189,6 +197,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-input",
     "radix-intel-net",
     "radix-iopt",
+    "radix-ipmi",
     "radix-ipc",
     "radix-iso9660",
     "radix-kdb",
@@ -198,6 +207,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-ksyms",
     "radix-mana",
     "radix-mca",
+    "radix-megaraid",
     "radix-microcode",
     "radix-mm",
     "radix-net",
@@ -5251,6 +5261,8 @@ fn run_case(
             *arg = format!("stream,id=cable,server=off,addr.type=unix,addr.path={cable}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
+        } else if *arg == IPMI_BMC {
+            *arg = ipmi_bmc_device(dir)?;
         }
     }
     let hyperv = extra.iter().any(|arg| arg == HYPERV);
@@ -5268,6 +5280,18 @@ fn run_case(
         args
     });
     for arg in &mut extra {
+        // The `apei` case's tables, and the files its `loader` devices put
+        // in memory.
+        if let Some((name, bytes, address)) = cases::apei::file_for(arg) {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            let file = qemu::option_value(&path);
+            *arg = match address {
+                Some(address) => format!("loader,file={file},addr={address:#x},force-raw=on"),
+                None => format!("file={file}"),
+            };
+            continue;
+        }
         let (name, bytes) = match arg.as_str() {
             POWER_TABLE => ("power.aml", POWER_AML.to_vec()),
             THERMAL_TABLE => ("thermal.aml", THERMAL_AML.to_vec()),
@@ -5290,9 +5314,14 @@ fn run_case(
         extra.extend(["-device".into(), "piix3-ide,id=pata".into()]);
     }
     let pvscsi = extra.iter().any(|arg| arg == PVSCSI);
-    extra.retain(|arg| arg != PVSCSI);
+    let megaraid = extra.iter().any(|arg| arg == MEGARAID);
+    extra.retain(|arg| arg != PVSCSI && arg != MEGARAID);
     if case.disks.iter().any(|disk| matches!(disk.bus, Bus::Scsi(_))) {
-        let adapter = if pvscsi { "pvscsi,id=scsi0" } else { "virtio-scsi-pci,id=scsi0" };
+        let adapter = match (pvscsi, megaraid) {
+            (true, _) => "pvscsi,id=scsi0",
+            (_, true) => "megasas-gen2,id=scsi0",
+            _ => "virtio-scsi-pci,id=scsi0",
+        };
         extra.extend(["-device".into(), adapter.into()]);
     }
     // First, so that a drive of the case's own arguments has its
@@ -8531,9 +8560,12 @@ fn machine_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&[&format!("{RELEASE} {VERSION} (tty1)"), "# "])?;
     vm.type_text(
         "cd /kernel/devices/system/edac/mc/mc0; echo edac $(cat ce_count ce_noinfo_count \
-         ue_count dimm0/dimm_ce_count dimm0/dimm_label) $(ls | wc -l) $(ls -d dimm*)\n",
+         ue_count dimm1/dimm_ce_count dimm1/dimm_label dimm0/dimm_label) $(ls | wc -l) \
+         $(ls -d dimm*)\n",
     )?;
-    vm.expect_screen(&["edac 3 1 0 2 bank 3 channel 1 7 dimm0"])?;
+    // dimm0 is QEMU's one memory device in its SMBIOS tables; the bank and
+    // channel that had errors come after it.
+    vm.expect_screen(&["edac 3 1 0 2 bank 3 channel 1 DIMM 0 8 dimm0 dimm1"])?;
     // CPU 0, bank 1: VAL, UC, EN, ADDRV and PCC, a memory read error, with
     // only MCIP in MCG_STATUS: the interrupted code cannot restart.
     let fatal = "bank 1: uncorrected memory read error, address 0x9876000; the processor's \
@@ -8785,6 +8817,21 @@ fn smbus(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     // QEMU ends when the guest enters ACPI's S5.
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// QEMU's BMC simulator with the sensor data repository and the FRU data
+/// of [`cases::ipmi`], which it writes to files in `dir`.
+fn ipmi_bmc_device(dir: &Path) -> Result<String, String> {
+    let mut device = String::from("ipmi-bmc-sim,id=bmc0");
+    for (option, name, bytes) in [
+        ("sdrfile", "ipmi.sdr", cases::ipmi::sdr_file()),
+        ("frudatafile", "ipmi.fru", cases::ipmi::fru_file()),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        device.push_str(&format!(",{option}={}", qemu::option_value(&path)));
+    }
+    Ok(device)
 }
 
 /// An SMBIOS memory device (type 17, of SMBIOS 2.8's 40 bytes): a 1 GiB
@@ -9497,6 +9544,17 @@ fn posix(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// The kernel's lines for a case's disks, up to the end of the boot.
 /// The disks are found while the other CPUs start, so their lines come
 /// among those `boot_report` checks: looked for anywhere before here.
+/// The failure of a boot whose kernel never said a line with `start`,
+/// with the last lines it said of disks: a run on CI shows those without
+/// the serial log, which only the job's artifacts keep.
+fn never_said_of_disks(log: &str, start: &str) -> String {
+    const MOST: usize = 16;
+    let said: Vec<&str> =
+        log.lines().filter_map(|line| line.find("Disk: ").map(|at| &line[at..])).collect();
+    let last = &said[said.len().saturating_sub(MOST)..];
+    format!("the kernel never said \"{start}...\"; of disks it said: {}", last.join(" | "))
+}
+
 fn disks_found(vm: &mut Vm, case: &Case) -> Result<(), String> {
     boot_report(vm, case)?;
     vm.expect("Boot complete.")?;
@@ -9504,7 +9562,7 @@ fn disks_found(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let line_of = |start: &str| {
         log.lines()
             .find_map(|line| line.find(start).map(|at| &line[at..]))
-            .ok_or_else(|| format!("the kernel never said \"{start}...\""))
+            .ok_or_else(|| never_said_of_disks(&log, start))
     };
     let lanes = case.cpus.clamp(1, 16);
     for n in nvme_controllers(case.disks) {
@@ -9655,6 +9713,14 @@ fn disks_found(vm: &mut Vm, case: &Case) -> Result<(), String> {
                      block{sectors}{ro}, write cache, MSI",
                     disk.sector
                 ),
+            ),
+            // A volume of the controller's: QEMU's MFI models keep no cache
+            // the host flushes.
+            Bus::Scsi(target) if case.qemu.contains(&MEGARAID) => (
+                line_of(&format!(
+                    "Disk: {name} is volume {target} of {size} on the MegaRAID controller at "
+                ))?,
+                format!(": QEMU QEMU HARDDISK, {} bytes a block{sectors}{ro}, MSI", disk.sector),
             ),
             Bus::Scsi(target) => (
                 line_of(&format!(
