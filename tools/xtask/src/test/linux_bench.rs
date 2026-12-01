@@ -10,10 +10,13 @@
 //! boots a test image the way the `linux-view` test does: Dukovo's root on
 //! a disk with room for the Linux base's bundle, which alice installs from a
 //! second disk that also holds `linux-bench`, built by [`bench::linux_bench_static`]
-//! as it is built for Linux's side. She copies it to her home and runs it
-//! with `linux run`, which gives it a /proc, a /sys and linuxd to answer
-//! its calls. Its `BENCH` lines are what the screen shows once it ends, and
-//! [`radix_numbers`] reads them from the file the test saves them to.
+//! as it is built for Linux's side. She copies it to a folder of her home
+//! and runs it with `linux run`, which gives it a /proc, a /sys and linuxd
+//! to answer its calls. Not to the home itself: `linux run` gives the
+//! program's folder read-only, and the program's data folder, which it may
+//! change, is in the home. Its `BENCH` lines are what the screen shows
+//! once it ends, and [`radix_numbers`] reads them from the file the test
+//! saves them to.
 //!
 //! The machine is set up as the other Radix measurements are, with the CPUs
 //! and memory of the Linux virtual machine ([`bench::VM_MEMORY`]) and no
@@ -28,8 +31,11 @@ use crate::bench::{self, Measurement};
 const LABEL: &str = "LINUXBENCH";
 const VOLUME: &str = "/volumes/vdb";
 
-/// The program's name on the disk and in alice's home.
+/// The program's name on the disk and in the folder it runs from.
 const PROGRAM: &str = "linux-bench";
+
+/// The folder of alice's home that the program runs from.
+const FOLDER: &str = "bench";
 
 /// The file `ob bench` reads the lines from, in the folder of the run's
 /// logs.
@@ -107,13 +113,14 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     host_tool(&mut copy).map(drop)
 }
 
-/// The command that runs the program: from alice's home, where it has been
-/// copied and made executable, under `linux run`, and only its `BENCH`
-/// lines are left on the screen.
+/// The command that runs the program: from a folder of alice's home, where
+/// it has been copied and made executable, under `linux run`, and only its
+/// `BENCH` lines are left on the screen.
 fn run_command() -> String {
     format!(
-        "clear; cd; cp {VOLUME}/{PROGRAM} {PROGRAM}; chmod 755 {PROGRAM}; \
-         linux run -- ~/{PROGRAM} --only linux 2>&1 | grep BENCH"
+        "clear; cd; mkdir -p {FOLDER}; cp {VOLUME}/{PROGRAM} {FOLDER}/{PROGRAM}; \
+         chmod 755 {FOLDER}/{PROGRAM}; \
+         linux run -- ~/{FOLDER}/{PROGRAM} --only linux 2>&1 | grep BENCH"
     )
 }
 
@@ -159,9 +166,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_program_runs_from_the_home_under_linux_run_with_its_linux_rows() {
+    fn the_program_runs_from_a_folder_of_the_home_under_linux_run_with_its_linux_rows() {
         let command = run_command();
-        assert!(command.contains("linux run -- ~/linux-bench --only linux"), "{command}");
+        // Not from the home itself, which would be given read-only with
+        // the program's data folder inside it.
+        assert!(command.contains("linux run -- ~/bench/linux-bench --only linux"), "{command}");
         assert!(command.contains("chmod 755"), "{command}");
         // The lines the test keeps are the ones ob bench parses.
         assert!(command.ends_with("grep BENCH"));
