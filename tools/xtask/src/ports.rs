@@ -2390,7 +2390,12 @@ fn fetch_archive(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
     for url in std::iter::once(&source.url).chain(&source.mirrors) {
         step(&format!("Fetching {name} from {url}"));
         let mut cmd = Command::new("curl");
-        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
+        // GitHub's release downloads fail now and then with an HTTP error
+        // that curl does not take as passing (618 on 2026-11-30), so every
+        // error is tried again, a little apart: the checksum still decides
+        // what is kept.
+        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3"])
+            .args(["--retry-all-errors", "--retry-delay", "5", "-o"])
             .arg(&file)
             .arg(url);
         if let Err(err) = process::run(ctx, &mut cmd) {
