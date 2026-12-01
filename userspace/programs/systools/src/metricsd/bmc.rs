@@ -150,6 +150,8 @@ pub(crate) struct Event {
     /// What happened, in the log's words: `upper critical going high,
     /// asserted`.
     pub text: String,
+    /// What happened in a plain sentence, for the events that have one.
+    pub said: Option<String>,
     /// When the BMC logged it: RFC 3339 in UTC to the second, `start
     /// +00:01:40` for a BMC whose clock was not set, or `no time`.
     pub when: String,
@@ -507,7 +509,14 @@ fn event_of(entry: &Entry, sensors: &[Sensor]) -> Event {
     };
     let Some(event) = &entry.event else {
         let text = format!("OEM record, type 0x{:02X}", entry.kind);
-        return Event { id: entry.id, severity: Severity::Info, sensor: None, text, when };
+        return Event {
+            id: entry.id,
+            severity: Severity::Info,
+            sensor: None,
+            text,
+            said: None,
+            when,
+        };
     };
     let (words, severity) = event.describe();
     let direction = if event.asserted { "asserted" } else { "deasserted" };
@@ -517,7 +526,8 @@ fn event_of(entry: &Entry, sensors: &[Sensor]) -> Event {
             sensor.number == event.sensor_number && sensor.sensor_type == event.sensor_type
         })
         .map(|sensor| sensor.name.clone());
-    Event { id: entry.id, severity, sensor, text: format!("{words}, {direction}"), when }
+    let said = event.said(sensor.as_deref());
+    Event { id: entry.id, severity, sensor, text: format!("{words}, {direction}"), said, when }
 }
 
 /// metricsd's side of the BMC: opens it at each step, writes the events
@@ -699,11 +709,13 @@ impl Bmc {
     /// Writes `event` to the log, at the priority its severity has, and
     /// tells alertd if it is critical.
     fn report(&mut self, event: &Event) {
-        let what = match &event.sensor {
-            Some(sensor) => format!("{sensor}: {}", event.text),
-            None => event.text.clone(),
+        let what = match (&event.said, &event.sensor) {
+            (Some(said), _) => said.clone(),
+            (None, Some(sensor)) => format!("{sensor}: {}", event.text),
+            (None, None) => event.text.clone(),
         };
-        let line = format!("metricsd: BMC event log, record {}, {}: {what}", event.id, event.when);
+        // The form logd tells the BMC's source by (ADR 0667).
+        let line = format!("metricsd: {}{}, {}: {what}", logd::BMC_LINE, event.id, event.when);
         match event.severity {
             Severity::Info => println!("{line}"),
             Severity::Warning => eprintln!("<4>{line}"),
@@ -998,12 +1010,20 @@ mod tests {
         // The warning is only logged.
         assert_eq!(told.len(), 2, "{told:?}");
         assert_eq!(told[0].key, "bmc-event:4");
-        assert_eq!(told[0].title, "BMC: Inlet Temp: upper critical going high, asserted");
+        // The title is the event's plain sentence.
+        assert_eq!(
+            told[0].title,
+            "BMC: The temperature is above its critical limit (Inlet Temp)."
+        );
         assert_eq!(told[0].kind(), Some(About::Hardware));
         assert_eq!(told[0].severity, AlertSeverity::Critical);
         assert!(told[0].detail.contains("record 4"), "{}", told[0].detail);
         assert_eq!(told[1].key, "bmc-event:5");
-        assert!(told[1].title.contains("upper non-recoverable going high"), "{}", told[1].title);
+        assert!(
+            told[1].title.contains("past which the hardware may be damaged"),
+            "{}",
+            told[1].title
+        );
     }
 
     #[test]

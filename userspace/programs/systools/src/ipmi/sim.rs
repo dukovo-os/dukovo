@@ -6,9 +6,10 @@
 //! SEL ask for, and refuses what the specification refuses (a partial SDR
 //! read with a reservation that is no longer the current one, a Clear SEL
 //! without "CLR", parts over 16 bytes, a DCMI request that does not start
-//! with the group number). It also records what it was asked to change.
+//! with the group number, a password of the wrong form). It also records
+//! what it was asked to change.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 
 use super::{
@@ -121,6 +122,32 @@ pub(crate) struct Sim {
     pub asset_tag: Vec<u8>,
     /// Each DCMI command with its request, group number included.
     pub dcmi_requests: Vec<(u8, Vec<u8>)>,
+    /// The accounts by number; the anonymous one is not among them.
+    pub users: BTreeMap<u8, SimUser>,
+    /// The most accounts the BMC keeps, the anonymous one too.
+    pub most_users: u8,
+    /// The account whose name Get User Name refuses, as a BMC refuses a
+    /// number it does not keep.
+    pub refuse_user_name: Option<u8>,
+    /// The accounts whose password is kept in the 20-byte form.
+    pub long_passwords: BTreeSet<u8>,
+    /// Whether Set User Password's test is refused.
+    pub no_password_test: bool,
+    /// Whether setting a password is refused.
+    pub refuse_password_set: bool,
+    /// Each Set User Password: its first byte, and the rest.
+    pub password_requests: Vec<(u8, Vec<u8>)>,
+}
+
+/// An account of the simulated BMC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SimUser {
+    pub name: String,
+    /// The privilege limit on the LAN channel.
+    pub level: u8,
+    pub enabled: Option<bool>,
+    pub password: Vec<u8>,
+    pub messaging: bool,
 }
 
 impl Sim {
@@ -193,7 +220,106 @@ impl Sim {
             activations: Vec::new(),
             asset_tag: Vec::new(),
             dcmi_requests: Vec::new(),
+            users: BTreeMap::new(),
+            most_users: 10,
+            refuse_user_name: None,
+            long_passwords: BTreeSet::new(),
+            no_password_test: false,
+            refuse_password_set: false,
+            password_requests: Vec::new(),
         }
+    }
+
+    /// Adds account `id`, with messaging on.
+    pub(crate) fn add_user(
+        &mut self,
+        id: u8,
+        name: &str,
+        level: u8,
+        enabled: Option<bool>,
+        password: &[u8],
+    ) {
+        let user = SimUser {
+            name: name.into(),
+            level,
+            enabled,
+            password: password.to_vec(),
+            messaging: true,
+        };
+        self.users.insert(id, user);
+    }
+
+    /// The account `id`, made free with no name when it is not there.
+    fn user(&mut self, id: u8) -> &mut SimUser {
+        self.users.entry(id).or_insert_with(|| SimUser {
+            name: String::new(),
+            level: 0x0F,
+            enabled: Some(false),
+            password: Vec::new(),
+            messaging: false,
+        })
+    }
+
+    /// Get User Access (table 22-28) of account `id`.
+    fn user_access(&self, id: u8) -> Vec<u8> {
+        if id == 0 || id > self.most_users {
+            return vec![0xCC];
+        }
+        let enabled = self.users.values().filter(|user| user.enabled == Some(true)).count();
+        let (status, limits) = match self.users.get(&id) {
+            Some(user) => {
+                let status = match user.enabled {
+                    Some(true) => 0b01,
+                    Some(false) => 0b10,
+                    None => 0b00,
+                };
+                (status, u8::from(user.messaging) << 4 | user.level)
+            }
+            None => (0b10, 0x0F),
+        };
+        ok(&[self.most_users, status << 6 | enabled as u8, 1, limits])
+    }
+
+    /// Get User Name (table 22-30) of account `id`.
+    fn user_name(&self, id: u8) -> Vec<u8> {
+        if id == 0 || id > self.most_users || self.refuse_user_name == Some(id) {
+            return vec![0xCC];
+        }
+        let mut name = [0u8; 16];
+        if let Some(user) = self.users.get(&id) {
+            name[..user.name.len()].copy_from_slice(user.name.as_bytes());
+        }
+        ok(&name)
+    }
+
+    /// Set User Password (table 22-30).
+    fn user_password(&mut self, data: &[u8]) -> Vec<u8> {
+        let [first, operation, password @ ..] = data else { return vec![0xC7] };
+        self.password_requests.push((*first, data[1..].to_vec()));
+        let (id, long) = (first & 0x3F, first & 0x80 != 0);
+        if password.len() != if long { 20 } else { 16 } {
+            return vec![0xC7];
+        }
+        let end = password.iter().position(|&byte| byte == 0).unwrap_or(password.len());
+        let given = password[..end].to_vec();
+        match operation & 0x03 {
+            0b00 => self.user(id).enabled = Some(false),
+            0b01 => self.user(id).enabled = Some(true),
+            0b10 if self.refuse_password_set => return vec![0xCC],
+            0b10 => {
+                if long {
+                    self.long_passwords.insert(id);
+                } else {
+                    self.long_passwords.remove(&id);
+                }
+                self.user(id).password = given;
+            }
+            _ if self.no_password_test => return vec![0xCC],
+            _ if self.long_passwords.contains(&id) != long => return vec![0x81],
+            _ if self.users.get(&id).is_some_and(|user| user.password == given) => {}
+            _ => return vec![0x80],
+        }
+        ok(&[])
     }
 
     fn app(&mut self, cmd: u8, data: &[u8]) -> Vec<u8> {
@@ -207,6 +333,34 @@ impl Sim {
             0x02 => ok(&[]),
             0x25 if self.watchdog.is_empty() => vec![0xC1],
             0x25 => ok(&self.watchdog),
+            0x43 => match data {
+                [flags, id, level, ..] => {
+                    let user = self.user(id & 0x3F);
+                    if flags & 0x80 != 0 {
+                        user.messaging = flags & 0x10 != 0;
+                    }
+                    user.level = level & 0x0F;
+                    ok(&[])
+                }
+                _ => vec![0xC7],
+            },
+            0x44 => match data {
+                [_, id] => self.user_access(id & 0x3F),
+                _ => vec![0xC7],
+            },
+            0x45 => match data {
+                [id, name @ ..] if name.len() == 16 => {
+                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(16);
+                    self.user(id & 0x3F).name = String::from_utf8_lossy(&name[..end]).into();
+                    ok(&[])
+                }
+                _ => vec![0xC7],
+            },
+            0x46 => match data {
+                [id] => self.user_name(id & 0x3F),
+                _ => vec![0xC7],
+            },
+            0x47 => self.user_password(data),
             0x42 => {
                 let channel = data.first().copied().unwrap_or(0) & 0x0F;
                 match self.channels.iter().find(|(number, _)| *number == channel) {

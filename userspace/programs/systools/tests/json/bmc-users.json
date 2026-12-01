@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "channel": 1,
+  "users": [
+    {
+      "id": 2,
+      "name": "root",
+      "privilege": "administer",
+      "enabled": true,
+      "factory_password": true
+    },
+    {
+      "id": 3,
+      "name": "ops",
+      "privilege": "operate",
+      "enabled": false,
+      "factory_password": null
+    }
+  ]
+}

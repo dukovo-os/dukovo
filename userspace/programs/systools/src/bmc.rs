@@ -5,7 +5,9 @@
 //! the kernel's IPMI interface at `/devices/ipmi0`: its sensors, its event
 //! log, its inventory, its network settings, its clock and watchdog, the
 //! chassis power and what the next start boots from, the power the machine
-//! draws and its cap, and the identify light, which it also changes.
+//! draws and its cap, its accounts, and the identify light, which it also
+//! changes. An account's password is read from the standard input or
+//! typed at the terminal, never given as an argument (ADR 0561).
 //!
 //! The commands are in the `ipmi` module; `views` holds the text and the
 //! JSON of each answer, and `waits` the two commands that wait for
@@ -30,12 +32,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::args::{Arg, Args};
-use crate::ipmi::{self, BootDevice, Identify, Limit, PowerLimit, Transport};
+use crate::ipmi::{self, BootDevice, Identify, Limit, PowerLimit, Privilege, Transport};
 use crate::ping::{self, Echo};
+use crate::prompt;
 use crate::util::{Fail, fail, usage};
 use views::{
     AssetTagView, BootView, ClockView, EventList, FruView, IdentifyView, LanChangeView, LanView,
-    PowerView, Report, ResetView, SensorList, StatusView, Summary, WatchdogView,
+    PowerView, Report, ResetView, SensorList, StatusView, Summary, UsersView, WatchdogView,
 };
 
 const USAGE: &str = "usage: bmc [--json]\n       bmc sensors [--json]\n       bmc events \
@@ -47,7 +50,10 @@ const USAGE: &str = "usage: bmc [--json]\n       bmc sensors [--json]\n       bm
                      [--json]\n       bmc power cap WATTS|off [--json]\n       bmc asset-tag \
                      [TEXT | --none] [--json]\n       bmc lan [--json]\n       bmc lan set \
                      address ADDRESS/PREFIX [gateway GATEWAY] [--check] [--json]\n       bmc lan \
-                     set dhcp [--check] [--json]";
+                     set dhcp [--check] [--json]\n       bmc users [--json]\n       bmc users add \
+                     NAME --may administer|operate|look [--json]\n       bmc users password NAME \
+                     [--json]\n       bmc users on|off NAME [--json]\n       bmc users may NAME \
+                     administer|operate|look [--json]";
 
 /// Seconds the identify light is on when none are given, as the
 /// specification's default.
@@ -114,6 +120,12 @@ enum Command {
     Lan,
     LanStatic { address: Ipv4Addr, mask: Ipv4Addr, gateway: Option<Ipv4Addr>, check: bool },
     LanDhcp { check: bool },
+    Users,
+    UserAdd { name: String, may: Privilege },
+    UserPassword { name: String },
+    UserOn { name: String },
+    UserOff { name: String },
+    UserMay { name: String, may: Privilege },
 }
 
 /// The command line.
@@ -142,6 +154,8 @@ struct World {
     reset_wait: Duration,
     /// How long a new address is pinged for.
     check_wait: Duration,
+    /// The new password of the account it names.
+    password: Box<dyn FnMut(&str) -> Result<Vec<u8>, ipmi::Error>>,
 }
 
 impl World {
@@ -166,12 +180,51 @@ impl World {
             settle: Duration::from_secs(5),
             reset_wait: RESET_WAIT,
             check_wait: CHECK_WAIT,
+            password: Box::new(new_password),
         }
     }
 
     fn say(&mut self, line: &str) {
         (self.progress)(line);
     }
+}
+
+/// The new password of the account `name`: typed twice at the terminal,
+/// not shown, or the standard input's one line.
+fn new_password(name: &str) -> Result<Vec<u8>, ipmi::Error> {
+    let typed = |question: &str| match prompt::ask(question, false) {
+        Ok(prompt::Answer::Line(line)) => Ok(line),
+        Ok(prompt::Answer::Stopped) => Err(ipmi::Error::Refused("stopped; nothing changed".into())),
+        Err(error) => Err(ipmi::Error::Transport(error)),
+    };
+    if !prompt::interactive() {
+        return read_password();
+    }
+    let mut first = typed(&format!("New password of {name} on the BMC: "))?;
+    let mut again = typed("Again: ")?;
+    let same = first == again;
+    accounts::wipe(&mut again);
+    if !same {
+        accounts::wipe(&mut first);
+        return Err(ipmi::Error::Refused("the two passwords differ; nothing changed".into()));
+    }
+    Ok(first)
+}
+
+/// The password on the standard input: one line, without its newline.
+fn read_password() -> Result<Vec<u8>, ipmi::Error> {
+    use std::io::Read;
+    let mut password = Vec::new();
+    // Past the most and its newline, to tell a password too long.
+    let limit = ipmi::USER_PASSWORD_MAX as u64 + 2;
+    if let Err(error) = io::stdin().lock().take(limit).read_to_end(&mut password) {
+        accounts::wipe(&mut password);
+        return Err(ipmi::Error::Transport(error));
+    }
+    if password.ends_with(b"\n") {
+        password.pop();
+    }
+    Ok(password)
 }
 
 /// The seconds since 1970 on this machine's clock.
@@ -232,6 +285,12 @@ impl Command {
             Command::AssetTag(_) => "asset-tag",
             Command::Lan => "lan",
             Command::LanStatic { .. } | Command::LanDhcp { .. } => "lan set",
+            Command::Users => "users",
+            Command::UserAdd { .. } => "users add",
+            Command::UserPassword { .. } => "users password",
+            Command::UserOn { .. } => "users on",
+            Command::UserOff { .. } => "users off",
+            Command::UserMay { .. } => "users may",
         }
     }
 }
@@ -244,6 +303,7 @@ struct Flags {
     keep: Option<PathBuf>,
     check: bool,
     none: bool,
+    may: Option<String>,
 }
 
 fn parse(args: &mut Args) -> Result<Options, Fail> {
@@ -256,6 +316,7 @@ fn parse(args: &mut Args) -> Result<Options, Fail> {
             Arg::Long(name) if name == "keep" => flags.keep = Some(PathBuf::from(args.value()?)),
             Arg::Long(name) if name == "check" => flags.check = true,
             Arg::Long(name) if name == "none" => flags.none = true,
+            Arg::Long(name) if name == "may" => flags.may = Some(text(args.value()?)?),
             Arg::Operand(word) => words.push(text(word)?),
             other => return Err(args.unknown(&other)),
         }
@@ -280,6 +341,7 @@ fn parse(args: &mut Args) -> Result<Options, Fail> {
         Some("power") => power_command(&rest)?,
         Some("asset-tag") => asset_tag_command(&rest, flags.none)?,
         Some("lan") => lan_command(&rest, flags.check)?,
+        Some("users") => users_command(&rest, flags.may.as_deref())?,
         Some(other) => {
             return Err(usage(format!("no command named {other}\n{USAGE}")));
         }
@@ -300,6 +362,11 @@ fn refuse_misplaced(flags: &Flags, name: Option<&str>, rest: &[String]) -> Resul
     }
     if flags.none && name != Some("asset-tag") {
         return Err(usage("--none is for bmc asset-tag".into()));
+    }
+    if flags.may.is_some()
+        && !(name == Some("users") && rest.first().map(String::as_str) == Some("add"))
+    {
+        return Err(usage("--may is for bmc users add".into()));
     }
     Ok(())
 }
@@ -394,6 +461,30 @@ fn asset_tag_command(rest: &[String], none: bool) -> Result<Command, Fail> {
     Ok(Command::AssetTag(tag))
 }
 
+fn users_command(rest: &[String], may: Option<&str>) -> Result<Command, Fail> {
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let level = |word: &str| {
+        Privilege::named(word).ok_or_else(|| {
+            usage(format!("an account may administer, operate or look, not '{word}'"))
+        })
+    };
+    let named = |name: &str| {
+        ipmi::check_user_name(name).map(|()| name.to_string()).map_err(|why| usage(why.to_string()))
+    };
+    match words[..] {
+        [] => Ok(Command::Users),
+        ["add", name] => {
+            let may = may.ok_or_else(|| usage(format!("bmc users add needs --may\n{USAGE}")))?;
+            Ok(Command::UserAdd { name: named(name)?, may: level(may)? })
+        }
+        ["password", name] => Ok(Command::UserPassword { name: named(name)? }),
+        ["on", name] => Ok(Command::UserOn { name: named(name)? }),
+        ["off", name] => Ok(Command::UserOff { name: named(name)? }),
+        ["may", name, may] => Ok(Command::UserMay { name: named(name)?, may: level(may)? }),
+        _ => Err(usage(format!("bmc users takes nothing, add, password, on, off or may\n{USAGE}"))),
+    }
+}
+
 fn lan_command(rest: &[String], check: bool) -> Result<Command, Fail> {
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words[..] {
@@ -482,7 +573,64 @@ fn run_ipmi(
             let expected = check.then_some(None);
             Report::LanChange(lan_changed(link, channel, &old, expected, world)?)
         }
+        Command::Users => users(link)?,
+        Command::UserAdd { name, may } => {
+            let channel = lan_channel(link)?;
+            with_password(name, world, |password| {
+                ipmi::add_user(link, channel, name, *may, password).map(|_| ())
+            })?;
+            users(link)?
+        }
+        Command::UserPassword { name } => {
+            let channel = lan_channel(link)?;
+            let id = ipmi::find_user(link, channel, name)?;
+            with_password(name, world, |password| ipmi::set_user_password(link, id, password))?;
+            users(link)?
+        }
+        Command::UserOn { name } | Command::UserOff { name } => {
+            let channel = lan_channel(link)?;
+            let id = ipmi::find_user(link, channel, name)?;
+            ipmi::enable_user(link, id, matches!(command, Command::UserOn { .. }))?;
+            users(link)?
+        }
+        Command::UserMay { name, may } => {
+            let channel = lan_channel(link)?;
+            let id = ipmi::find_user(link, channel, name)?;
+            ipmi::set_user_privilege(link, channel, id, *may)?;
+            users(link)?
+        }
     })
+}
+
+/// Does `change` with the new password of the account `name`, checked
+/// before anything is sent, and wipes it after.
+fn with_password(
+    name: &str,
+    world: &mut World,
+    change: impl FnOnce(&[u8]) -> Result<(), ipmi::Error>,
+) -> Result<(), ipmi::Error> {
+    let mut password = (world.password)(name)?;
+    let done = ipmi::check_user_password(&password).and_then(|()| change(&password));
+    accounts::wipe(&mut password);
+    done
+}
+
+/// The accounts of the network channel, with whether the maker's account
+/// still has the maker's password: one test, which changes nothing.
+fn users(link: &mut dyn Transport) -> Result<Report, ipmi::Error> {
+    let channel = lan_channel(link)?;
+    let users = ipmi::users(link, channel)?;
+    let maker = ipmi::device_id(link)?.manufacturer;
+    let factory = match ipmi::factory_account(maker) {
+        Some((name, password)) => match users.iter().find(|user| user.name == name) {
+            Some(user) => {
+                Some((user.id, ipmi::test_user_password(link, user.id, password.as_bytes())?))
+            }
+            None => None,
+        },
+        None => None,
+    };
+    Ok(Report::Users(UsersView::new(channel, &users, factory)))
 }
 
 /// The summary: the BMC, and its clock and watchdog when it has them.

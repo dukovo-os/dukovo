@@ -35,6 +35,7 @@ fn world(name: &str) -> World {
         settle: Duration::ZERO,
         reset_wait: Duration::from_millis(50),
         check_wait: Duration::from_millis(50),
+        password: Box::new(|_| Ok(b"lab-bmc-pass-1".to_vec())),
     }
 }
 
@@ -997,4 +998,119 @@ fn old_settings_that_cannot_be_put_back_are_said_with_the_address() {
         error.message
     );
     assert!(error.message.contains("invalid data field in request"), "{}", error.message);
+}
+
+/// A Dell's BMC with `root` on its maker's password and `ops`, off.
+fn accounts_bmc() -> Sim {
+    let mut bmc = Sim::new();
+    bmc.add_user(2, "root", 4, Some(true), b"calvin");
+    bmc.add_user(3, "ops", 3, Some(false), b"ops-pass");
+    bmc
+}
+
+#[test]
+fn the_users_commands_are_read_with_their_names_and_levels() {
+    let command = |items: &[&str]| parsed(items).command;
+    assert_eq!(command(&["users"]), Command::Users);
+    assert_eq!(
+        command(&["users", "add", "lab-ops", "--may", "operate"]),
+        Command::UserAdd { name: "lab-ops".into(), may: Privilege::Operate }
+    );
+    assert_eq!(
+        command(&["users", "add", "--may", "look", "lab-ops"]),
+        Command::UserAdd { name: "lab-ops".into(), may: Privilege::Look }
+    );
+    assert_eq!(
+        command(&["users", "password", "root"]),
+        Command::UserPassword { name: "root".into() }
+    );
+    assert_eq!(command(&["users", "on", "ops"]), Command::UserOn { name: "ops".into() });
+    assert_eq!(command(&["users", "off", "ops"]), Command::UserOff { name: "ops".into() });
+    assert_eq!(
+        command(&["users", "may", "ops", "administer"]),
+        Command::UserMay { name: "ops".into(), may: Privilege::Administer }
+    );
+    for (items, words) in [
+        (&["users", "add", "lab-ops"][..], "needs --may"),
+        (&["users", "add", "lab-ops", "--may", "root"], "administer, operate or look"),
+        (&["users", "may", "ops", "none"], "administer, operate or look"),
+        (&["users", "on", "seventeen-letters"], "1 to 16"),
+        (&["users", "on", "lab ops"], "with no space"),
+        (&["users", "--may", "look"], "--may is for bmc users add"),
+        (&["users", "password"], "bmc users takes"),
+        (&["users", "password", "root", "hunter2"], "bmc users takes"),
+        (&["users", "remove", "ops"], "bmc users takes"),
+    ] {
+        let error = parse(&mut args(items)).unwrap_err();
+        assert!(error.message.contains(words), "{items:?}: {}", error.message);
+    }
+}
+
+#[test]
+fn the_accounts_say_who_may_do_what_and_whether_the_maker_s_password_is_still_there() {
+    let mut bmc = accounts_bmc();
+    let report = run(&mut bmc, &Command::Users).unwrap();
+    json::assert_golden(&report.json().unwrap(), include_str!("../../tests/json/bmc-users.json"));
+    assert_eq!(
+        report.text(),
+        "ID  NAME  MAY         STATE\n\
+         2   root  administer  on\n\
+         3   ops   operate     off\n\
+         root still has the maker's password: anyone who reaches the BMC can sign in with it. \
+         Change it with: elevate bmc users password root\n"
+    );
+    // The test changed nothing.
+    assert_eq!(bmc.users[&2].password, b"calvin");
+    // Another password, and another maker, are not the maker's.
+    bmc.users.get_mut(&2).unwrap().password = b"changed".to_vec();
+    assert!(json_of(&mut bmc, &Command::Users).contains(
+        r#""name":"root","privilege":"administer","enabled":true,"factory_password":false"#
+    ));
+    bmc.device_id[6] = 0x7C;
+    assert!(json_of(&mut bmc, &Command::Users).contains(r#""factory_password":null"#));
+}
+
+#[test]
+fn an_account_is_added_with_the_password_it_was_given_and_listed() {
+    let mut bmc = accounts_bmc();
+    let command = Command::UserAdd { name: "lab-ops".into(), may: Privilege::Operate };
+    let line = json_of(&mut bmc, &command);
+    assert!(line.contains(r#"{"id":4,"name":"lab-ops","privilege":"operate","enabled":true,"factory_password":null}"#), "{line}");
+    assert_eq!(bmc.users[&4].password, b"lab-bmc-pass-1");
+    // The password is in no word of the answer.
+    assert!(!line.contains("lab-bmc-pass"));
+}
+
+#[test]
+fn a_password_the_bmc_cannot_keep_is_refused_before_anything_is_sent() {
+    let mut bmc = accounts_bmc();
+    for given in [&b"twenty-one bytes long"[..], b"", b"caf\xc3\xa9", b"two\nlines"] {
+        let mut world = world("password");
+        let password = given.to_vec();
+        world.password = Box::new(move |_| Ok(password.clone()));
+        for command in [
+            Command::UserAdd { name: "lab".into(), may: Privilege::Look },
+            Command::UserPassword { name: "root".into() },
+        ] {
+            let error = super::run(&mut bmc, &command, &mut world).err().unwrap();
+            assert!(error.message.contains("1 to 20"), "{}", error.message);
+        }
+    }
+    assert!(bmc.password_requests.iter().all(|(_, request)| request[0] == 0b11), "only tests");
+    assert_eq!(bmc.users.len(), 2);
+}
+
+#[test]
+fn an_account_s_password_is_changed_and_it_is_turned_on_off_and_given_a_level() {
+    let mut bmc = accounts_bmc();
+    run(&mut bmc, &Command::UserPassword { name: "root".into() }).unwrap();
+    assert_eq!(bmc.users[&2].password, b"lab-bmc-pass-1");
+    run(&mut bmc, &Command::UserOn { name: "ops".into() }).unwrap();
+    assert_eq!(bmc.users[&3].enabled, Some(true));
+    run(&mut bmc, &Command::UserOff { name: "ops".into() }).unwrap();
+    assert_eq!(bmc.users[&3].enabled, Some(false));
+    run(&mut bmc, &Command::UserMay { name: "ops".into(), may: Privilege::Look }).unwrap();
+    assert_eq!(bmc.users[&3].level, 2);
+    let error = run(&mut bmc, &Command::UserOn { name: "nobody".into() }).err().unwrap();
+    assert_eq!(error.message, "the BMC has no account named nobody");
 }

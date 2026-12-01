@@ -91,6 +91,13 @@ impl Event {
         )
     }
 
+    /// The event in a plain sentence, with the name of its sensor when
+    /// the repository has one; None for an event with no sentence of its
+    /// own ([`said`](super::said)).
+    pub(crate) fn said(&self, sensor: Option<&str>) -> Option<String> {
+        super::said::said(self.sensor_type, self.event_type, self.asserted, self.data[0], sensor)
+    }
+
     /// For a threshold event, the raw reading that crossed the threshold
     /// and the threshold, when event data 1 says that data 2 and 3 hold
     /// them (bits 7:6 and 5:4 are 01b).

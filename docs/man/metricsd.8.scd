@@ -186,7 +186,8 @@ Each step also asks the BMC whether its event log changed, and reads it
 only when it did. Each entry that is new since the last look is written to
 the log (*log*(1)) as *BMC event log, record* _id_, _when_*:* _what_. The
 id is decimal. _When_ is the entry's time as RFC 3339 in UTC to the second
-(*2026-12-01T16:14:01Z*), *start +*_H:MM:SS_ for an entry stamped before the
+(*2026-12-01T16:14:01Z*), *start +*_HH:MM:SS_ (with _D-_ before it past a
+day) for an entry stamped before the
 BMC's clock was set, or *no time*. _What_ is the plain sentence the entry has,
 else the sensor and the event, *SENSOR: EVENT*. It is said at the priority its
 severity has: informational,

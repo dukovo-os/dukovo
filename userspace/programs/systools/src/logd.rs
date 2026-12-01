@@ -748,7 +748,7 @@ fn wait_readable(file: &File, wait: Duration) {
 /// What metricsd's lines of the BMC's event log start with (ADR 0661).
 /// The source `bmc` is these. A line is `BMC event log, record ID, WHEN:
 /// WHAT`: the record's number in the BMC's log, when the BMC logged it
-/// (RFC 3339 in UTC, `start +H:MM:SS` when its clock was not set, or `no
+/// (RFC 3339 in UTC, `start +HH:MM:SS` when its clock was not set, or `no
 /// time`), and what happened. The console reads the three back.
 pub const BMC_LINE: &str = "BMC event log, record ";
 

@@ -9,10 +9,10 @@
 //! beside the sentence; an event this module has no sentence for has none,
 //! and is shown in those words.
 //!
-//! The sentence names the part by its sensor's name, as the BMC's sensor
-//! repository gives it (`PS2 Status`, `Drive 4`, `Fan1A`), since only the
-//! maker knows which part a sensor watches; a sentence that needs a name
-//! has none without one.
+//! The sentence says the kind of part, and ends with the sensor's name in
+//! brackets as the BMC's sensor repository gives it (`PS2 Status`, `Drive
+//! 4`, `Fan1A`), since only the maker knows which part a sensor watches:
+//! "A power supply failed (PS2 Status)."
 //!
 //! [`events`]: super::events
 
@@ -50,22 +50,31 @@ pub(super) fn said(
     let offset = data1 & 0x0F;
     let name = sensor.map(str::trim).filter(|name| !name.is_empty());
     match event_type {
-        THRESHOLD => threshold(sensor_type, offset, asserted, name?),
+        THRESHOLD => threshold(sensor_type, offset, asserted, name),
         REDUNDANCY => redundancy(sensor_type, offset, asserted, name),
         SENSOR_SPECIFIC => specific(sensor_type, offset, asserted, name),
         _ => None,
     }
 }
 
-/// What a reading is, as a sentence says it: "PSU1 Temp is above ...".
-/// None for a sensor type whose limits mean nothing to a person in words.
+/// What a reading is, as a sentence says it. None for a sensor type whose
+/// limits mean nothing to a person in words.
 fn reading_noun(sensor_type: u8) -> Option<&'static str> {
     match sensor_type {
         TEMPERATURE => Some("temperature"),
         VOLTAGE => Some("voltage"),
         CURRENT => Some("current"),
-        FAN => Some("speed"),
+        FAN => Some("fan speed"),
         _ => None,
+    }
+}
+
+/// `words` as a sentence, with the sensor's name in brackets at its end
+/// when there is one.
+fn ending(words: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{words} ({name})."),
+        None => format!("{words}."),
     }
 }
 
@@ -73,7 +82,7 @@ fn reading_noun(sensor_type: u8) -> Option<&'static str> {
 /// one of its limits, going the way that matters (low for a lower limit,
 /// high for an upper). The other way, the reading coming back past a
 /// limit it had not crossed, has no sentence.
-fn threshold(sensor_type: u8, offset: u8, asserted: bool, name: &str) -> Option<String> {
+fn threshold(sensor_type: u8, offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
     const WARNING: &str = "its warning limit";
     const CRITICAL: &str = "its critical limit";
     const DAMAGE: &str = "the limit past which the hardware may be damaged";
@@ -87,11 +96,13 @@ fn threshold(sensor_type: u8, offset: u8, asserted: bool, name: &str) -> Option<
         11 => ("above", DAMAGE),
         _ => return None,
     };
-    Some(if asserted {
-        format!("The {noun} of {name} is {side} {limit}.")
+    let the = if name.is_some() { "The" } else { "A" };
+    let words = if asserted {
+        format!("{the} {noun} is {side} {limit}")
     } else {
-        format!("The {noun} of {name} is no longer {side} {limit}.")
-    })
+        format!("{the} {noun} is no longer {side} {limit}")
+    };
+    Some(ending(&words, name))
 }
 
 /// What a redundancy sensor keeps redundant, as a sentence names it.
@@ -107,19 +118,18 @@ fn redundant_parts(sensor_type: u8) -> Option<&'static str> {
 /// three a person acts on: redundant again, redundancy lost, and the
 /// parts left with too little to carry the machine.
 fn redundancy(sensor_type: u8, offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
-    let parts = match (redundant_parts(sensor_type), name) {
-        (Some(parts), _) => format!("The {parts}"),
-        (None, Some(name)) => format!("The parts {name} watches"),
-        (None, None) => return None,
+    let parts = match redundant_parts(sensor_type) {
+        Some(parts) => format!("The {parts}"),
+        None => "Some parts".into(),
     };
-    let sentence = match (offset, asserted) {
-        (0, true) => format!("{parts} are redundant again."),
-        (1, true) => format!("{parts} are no longer redundant."),
-        (2 | 6 | 7, true) => format!("{parts} have less redundancy than they should."),
-        (5, true) => format!("{parts} can no longer carry the machine."),
+    let words = match (offset, asserted) {
+        (0, true) => format!("{parts} are redundant again"),
+        (1, true) => format!("{parts} are no longer redundant"),
+        (2 | 6 | 7, true) => format!("{parts} have less redundancy than they should"),
+        (5, true) => format!("{parts} can no longer carry the machine"),
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(&words, name))
 }
 
 /// A sensor-specific event (table 42-3).
@@ -138,91 +148,71 @@ fn specific(sensor_type: u8, offset: u8, asserted: bool, name: Option<&str>) -> 
     }
 }
 
-/// `name`, or the words that start a sentence about a part of its kind
-/// with no name: "A power supply".
-fn part(name: Option<&str>, kind: &str) -> String {
-    match name {
-        Some(name) => name.to_string(),
-        None if kind.starts_with(['a', 'e', 'i', 'o', 'u']) => format!("An {kind}"),
-        None => format!("A {kind}"),
-    }
-}
-
 fn power_supply(offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
-    let supply = part(name, "power supply");
-    let sentence = match (offset, asserted) {
-        (0, false) => format!("{supply} was removed."),
-        (1, true) => format!("{supply} failed."),
-        (1, false) => format!("{supply} works again."),
-        (2, true) => format!("{supply} says it is about to fail."),
-        (3, true) => format!("{supply} lost its input power."),
-        (3 | 4, false) => format!("{supply} has its input power again."),
-        (4, true) => format!("{supply} lost its input power, or the input is out of range."),
-        (5, true) => format!("The input power of {supply} is out of range."),
-        (6, true) => format!("{supply} does not match the others, or is not set up right."),
+    let words = match (offset, asserted) {
+        (0, false) => "A power supply was removed",
+        (1, true) => "A power supply failed",
+        (1, false) => "A power supply works again",
+        (2, true) => "A power supply says it is about to fail",
+        (3, true) => "A power supply lost its input power",
+        (3 | 4, false) => "A power supply has its input power again",
+        (4, true) => "A power supply lost its input power, or the input is out of range",
+        (5, true) => "The input power of a power supply is out of range",
+        (6, true) => "A power supply does not match the others, or is not set up right",
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(words, name))
 }
 
 fn processor(offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
     if !asserted {
         return None;
     }
-    let processor = part(name, "processor");
-    let sentence = match offset {
-        0 => format!("{processor} had an internal error."),
-        1 => format!("{processor} overheated, and the machine stopped to protect it."),
-        2..=4 => format!("{processor} failed its self-test at start."),
-        6 | 11 => format!("{processor} had an error that could not be corrected."),
-        10 => format!("{processor} slowed down to keep cool."),
-        12 => format!("{processor} corrected an error."),
+    let words = match offset {
+        0 => "A processor had an internal error",
+        1 => "A processor overheated, and the machine stopped to protect it",
+        2..=4 => "A processor failed its self-test at start",
+        6 | 11 => "A processor had an error that could not be corrected",
+        10 => "A processor slowed down to keep cool",
+        12 => "A processor corrected an error",
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(words, name))
 }
 
 fn memory(offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
     if !asserted {
         return None;
     }
-    let module = part(name, "memory module");
-    let sentence = match offset {
-        0 => format!("{module} had a memory error that was corrected."),
-        1 => format!("{module} had a memory error that could not be corrected."),
-        2 => format!("{module} had a parity error."),
-        4 => format!("{module} was turned off."),
-        5 => format!(
-            "{module} had so many corrected memory errors that the BMC stopped logging them."
-        ),
-        7 => format!("{module} is not set up right, or is in the wrong slot."),
-        10 => format!("{module} is too hot."),
+    let words = match offset {
+        0 => "A memory module had a memory error that was corrected",
+        1 => "A memory module had a memory error that could not be corrected",
+        2 => "A memory module had a parity error",
+        4 => "A memory module was turned off",
+        5 => "A memory module had so many corrected errors that the BMC stopped logging them",
+        7 => "A memory module is not set up right, or is in the wrong slot",
+        10 => "A memory module is too hot",
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(words, name))
 }
 
-/// A drive slot's event. The slot is the part the sensor watches, so a
-/// sentence speaks of the drive in it: "The drive in Drive 4 failed", or
-/// "A drive failed" with no name.
+/// A drive slot's event: the slot is the part the sensor watches, so a
+/// sentence speaks of the drive in it.
 fn drive(offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
-    let (the, a, slot) = match name {
-        Some(name) => ("The drive", "the drive", format!(" in {name}")),
-        None => ("A drive", "a drive", String::new()),
-    };
-    let sentence = match (offset, asserted) {
-        (0, true) => format!("A drive was put in {}.", name.unwrap_or("a slot")),
-        (0, false) => format!("{the}{slot} was taken out."),
-        (1, true) => format!("{the}{slot} failed."),
-        (1, false) => format!("{the}{slot} no longer reports a fault."),
-        (2, true) => format!("{the}{slot} says it is about to fail."),
-        (5, true) => format!("{the}{slot} is in an array that has lost its redundancy."),
-        (6, true) => format!("{the}{slot} is in an array that failed."),
-        (7, true) => format!("The array of {a}{slot} is being rebuilt."),
-        (8, true) => format!("The rebuild of {a}{slot} stopped before it ended."),
+    let words = match (offset, asserted) {
+        (0, true) => "A drive was put in its slot",
+        (0, false) => "A drive was taken out",
+        (1, true) => "A drive failed",
+        (1, false) => "A drive no longer reports a fault",
+        (2, true) => "A drive says it is about to fail",
+        (5, true) => "A drive is in an array that has lost its redundancy",
+        (6, true) => "A drive is in an array that failed",
+        (7, true) => "A drive's array is being rebuilt",
+        (8, true) => "The rebuild of a drive's array stopped before it ended",
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(words, name))
 }
 
 fn power_unit(offset: u8, asserted: bool) -> Option<String> {
@@ -256,16 +246,15 @@ fn interrupt(offset: u8, asserted: bool, name: Option<&str>) -> Option<String> {
     if !asserted {
         return None;
     }
-    let at = name.map_or(String::new(), |name| format!(" ({name})"));
-    let sentence = match offset {
-        4 => format!("A PCI device reported a parity error{at}."),
-        5 => format!("A PCI device reported a system error{at}."),
-        7 => format!("A bus error was corrected{at}."),
-        8 | 10 => format!("A bus error could not be corrected{at}."),
-        9 => format!("The machine stopped on a fatal error{at}."),
+    let words = match offset {
+        4 => "A PCI device reported a parity error",
+        5 => "A PCI device reported a system error",
+        7 => "A bus error was corrected",
+        8 | 10 => "A bus error could not be corrected",
+        9 => "The machine stopped on a fatal error",
         _ => return None,
     };
-    Some(sentence)
+    Some(ending(words, name))
 }
 
 fn watchdog(offset: u8, asserted: bool) -> Option<String> {
@@ -297,22 +286,29 @@ mod tests {
     fn a_supply_a_drive_and_redundancy_say_what_happened_to_the_part() {
         assert_eq!(
             sentence(0x08, 0x6F, ON, 0x03, "PS2 Status"),
-            "PS2 Status lost its input power."
+            "A power supply lost its input power (PS2 Status)."
         );
-        assert_eq!(sentence(0x08, 0x6F, ON, 0x01, "PS1 Status"), "PS1 Status failed.");
-        assert_eq!(sentence(0x08, 0x6F, OFF, 0x01, "PS1 Status"), "PS1 Status works again.");
-        assert_eq!(sentence(0x0D, 0x6F, ON, 0x01, "Drive 4"), "The drive in Drive 4 failed.");
+        assert_eq!(
+            sentence(0x08, 0x6F, ON, 0x01, "PS1 Status"),
+            "A power supply failed (PS1 Status)."
+        );
+        assert_eq!(
+            sentence(0x08, 0x6F, OFF, 0x01, "PS1 Status"),
+            "A power supply works again (PS1 Status)."
+        );
+        assert_eq!(sentence(0x0D, 0x6F, ON, 0x01, "Drive 4"), "A drive failed (Drive 4).");
         assert_eq!(
             sentence(0x08, 0x0B, ON, 0x01, "PS Redundancy"),
-            "The power supplies are no longer redundant."
+            "The power supplies are no longer redundant (PS Redundancy)."
         );
         assert_eq!(
             sentence(0x04, 0x0B, ON, 0x00, "Fan Redundancy"),
-            "The fans are redundant again."
+            "The fans are redundant again (Fan Redundancy)."
         );
         assert_eq!(
             sentence(0x0C, 0x6F, ON, 0x05, "DIMM A1"),
-            "DIMM A1 had so many corrected memory errors that the BMC stopped logging them."
+            "A memory module had so many corrected errors that the BMC stopped logging them \
+             (DIMM A1)."
         );
     }
 
@@ -320,20 +316,20 @@ mod tests {
     fn a_reading_past_its_limit_says_which_limit_and_the_way_back() {
         assert_eq!(
             sentence(0x01, 0x01, ON, 0x09, "Inlet Temp"),
-            "The temperature of Inlet Temp is above its critical limit."
+            "The temperature is above its critical limit (Inlet Temp)."
         );
         assert_eq!(
             sentence(0x01, 0x01, OFF, 0x07, "Inlet Temp"),
-            "The temperature of Inlet Temp is no longer above its warning limit."
+            "The temperature is no longer above its warning limit (Inlet Temp)."
         );
         assert_eq!(
             sentence(0x04, 0x01, ON, 0x02, "Fan1A"),
-            "The speed of Fan1A is below its critical limit."
+            "The fan speed is below its critical limit (Fan1A)."
         );
         assert_eq!(
             sentence(0x02, 0x01, ON, 0x0B, "PS1 Voltage 1"),
-            "The voltage of PS1 Voltage 1 is above the limit past which the hardware may be \
-             damaged."
+            "The voltage is above the limit past which the hardware may be damaged (PS1 Voltage \
+             1)."
         );
         // Event data 1's high bits say what data 2 and 3 hold; the offset
         // is the low nibble.
@@ -341,12 +337,13 @@ mod tests {
             said(0x01, 0x01, ON, 0x59, Some("Inlet Temp")),
             said(0x01, 0x01, ON, 0x09, Some("Inlet Temp"))
         );
-        // The way that does not matter, a sensor with no name, and a kind
-        // of reading with no words have none.
+        // The way that does not matter and a kind of reading with no words
+        // have none; a sensor with no name, or a blank one, is left out.
         assert_eq!(said(0x01, 0x01, ON, 0x01, Some("Inlet Temp")), None);
-        assert_eq!(said(0x01, 0x01, ON, 0x09, None), None);
-        assert_eq!(said(0x01, 0x01, ON, 0x09, Some("  ")), None);
         assert_eq!(said(0x0B, 0x01, ON, 0x09, Some("Other Units")), None);
+        let unnamed = "A temperature is above its critical limit.";
+        assert_eq!(said(0x01, 0x01, ON, 0x09, None).as_deref(), Some(unnamed));
+        assert_eq!(said(0x01, 0x01, ON, 0x09, Some("  ")).as_deref(), Some(unnamed));
     }
 
     #[test]
@@ -354,19 +351,19 @@ mod tests {
         assert_eq!(said(0x08, 0x6F, ON, 0x01, None).unwrap(), "A power supply failed.");
         assert_eq!(said(0x07, 0x6F, ON, 0x00, None).unwrap(), "A processor had an internal error.");
         assert_eq!(said(0x0D, 0x6F, ON, 0x01, None).unwrap(), "A drive failed.");
-        assert_eq!(
-            said(0x0D, 0x6F, ON, 0x07, None).unwrap(),
-            "The array of a drive is being rebuilt."
-        );
-        assert_eq!(said(0x0D, 0x6F, ON, 0x00, None).unwrap(), "A drive was put in a slot.");
+        assert_eq!(said(0x0D, 0x6F, ON, 0x07, None).unwrap(), "A drive's array is being rebuilt.");
+        assert_eq!(said(0x0D, 0x6F, ON, 0x00, None).unwrap(), "A drive was put in its slot.");
         assert_eq!(
             said(0x0C, 0x6F, ON, 0x01, None).unwrap(),
             "A memory module had a memory error that could not be corrected."
         );
-        assert_eq!(said(0x0B, 0x0B, ON, 0x01, None), None);
+        assert_eq!(
+            said(0x0B, 0x0B, ON, 0x01, None).unwrap(),
+            "Some parts are no longer redundant."
+        );
         assert_eq!(
             said(0x0B, 0x0B, ON, 0x01, Some("Redundancy 3")).unwrap(),
-            "The parts Redundancy 3 watches are no longer redundant."
+            "Some parts are no longer redundant (Redundancy 3)."
         );
     }
 

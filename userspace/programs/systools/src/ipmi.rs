@@ -16,8 +16,9 @@
 //! event log and the text of an event), `fru` and `text` (the inventory
 //! and its type/length strings), `lan` (the first LAN channel's settings)
 //! and `chassis` (the identify light, the chassis status and the boot
-//! options), `watchdog` (the BMC's watchdog timer) and `dcmi` (the power
-//! reading and limit and the asset tag, where the BMC has DCMI). `measure`
+//! options), `watchdog` (the BMC's watchdog timer), `users` (its accounts)
+//! and `dcmi` (the power reading and limit and the asset tag, where the
+//! BMC has DCMI). `measure`
 //! sorts the numeric sensors by what they measure, for `hardware sensors`
 //! and metricsd(8).
 //!
@@ -33,14 +34,15 @@ mod events;
 mod fru;
 mod lan;
 mod measure;
-mod sdr;
 mod said;
+mod sdr;
 mod sel;
 mod sensor;
 #[cfg(test)]
 pub(crate) mod sim;
 mod text;
 mod transport;
+mod users;
 mod watchdog;
 
 use std::fmt;
@@ -67,6 +69,12 @@ pub(crate) use sel::{
 };
 pub(crate) use sensor::{Reading, Sensor, read_sensor, type_name as sensor_type_name};
 pub(crate) use transport::Device;
+pub(crate) use users::{
+    PASSWORD_MAX as USER_PASSWORD_MAX, Privilege, User, add as add_user,
+    check_name as check_user_name, check_password as check_user_password, enable as enable_user,
+    factory_account, find as find_user, set_password as set_user_password,
+    set_privilege as set_user_privilege, test_password as test_user_password, users,
+};
 pub(crate) use watchdog::{Watchdog, watchdog};
 
 /// The network function of the chassis commands (table 5-1).

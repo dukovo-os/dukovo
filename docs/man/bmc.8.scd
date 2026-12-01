@@ -8,8 +8,8 @@ bmc(8) "Dukovo" "Dukovo Manual"
 bmc - show a server's baseboard management controller: its sensors, its
 event log, its inventory and its network settings, its clock and watchdog,
 the power the machine draws, and change what it can: blink its identify
-light, set what the next start boots from, restart it, cap the power and
-change its address
+light, set what the next start boots from, restart it, cap the power,
+change its address and manage its accounts
 
 # SYNOPSIS
 
@@ -48,6 +48,16 @@ change its address
 *bmc lan set address* _address_*/*_prefix_ [*gateway* _gateway_] [*--check*] [*--json*]
 
 *bmc lan set dhcp* [*--check*] [*--json*]
+
+*bmc users* [*--json*]
+
+*bmc users add* _name_ *--may* *administer* | *operate* | *look* [*--json*]
+
+*bmc users password* _name_ [*--json*]
+
+*bmc users on* | *off* _name_ [*--json*]
+
+*bmc users may* _name_ *administer* | *operate* | *look* [*--json*]
 
 # DESCRIPTION
 
@@ -169,6 +179,27 @@ as it gets one. The check needs the management network to be reachable from
 this machine, which many sites do not allow; without *--check* the change is
 kept as it is made.
 
+*bmc users* lists the accounts that may sign in to the BMC over its network
+port: each one's number, name, what it may do there (*administer*,
+*operate*, *look*, or *none*) and whether it is turned on. A BMC made by
+Dell, Supermicro or Lenovo comes with an account of its maker's, with a
+password printed in the maker's manuals (root, ADMIN and USERID). bmc tests
+whether that account still has that password, once, with the
+specification's test of a password, which changes nothing, and says so in a
+line under the list, with the command that changes it. A BMC that counts
+failed tests toward locking an account counts this one test.
+
+*bmc users add* makes an account in the first free number, with what it may
+do, and turns it on. It asks for the password twice on a terminal, and
+otherwise reads it as one line of its input; it is never an argument. A
+name is 1 to 16 characters, letters, digits and the signs of a US keyboard
+but a space; a password is 1 to 20 of the same and the space. A name the BMC
+has already, or a BMC with no free number, is refused, and an account whose
+password or rights the BMC refuses is taken away again. *bmc users password*
+gives an account a new password, read the same way. *bmc users on* and
+*off* turn an account on and off, and *bmc users may* changes what it may
+do. Each then lists the accounts as *bmc users* does.
+
 # OPTIONS
 
 *--json*
@@ -185,6 +216,11 @@ kept as it is made.
 
 *--none*
 	With *asset-tag*, clear the tag.
+
+*--may* *administer* | *operate* | *look*
+	With *users add*, what the new account may do over the network:
+	change anything, run the machine (power, sensors, the event log)
+	without changing the BMC's settings, or only look.
 
 # JSON
 
@@ -216,7 +252,9 @@ _record_type_ (2 for a system event; the others are the maker's own),
 _time_, _since_start_ (seconds, for a BMC whose clock was not set),
 _sensor_type_, _sensor_number_, _sensor_ (its name in the repository),
 _direction_ (*asserted* or *deasserted*), _event_ (the words), _severity_
-(*info*, *warning*, *critical* or *non-recoverable*), and for a threshold
+(*info*, *warning*, *critical* or *non-recoverable*), _said_ (what happened
+in a sentence, as _A power supply failed (PS2 Status)._, or _null_ for an
+event the specification gives no words for), and for a threshold
 event _reading_ and _threshold_ with _reading_raw_ and _threshold_raw_; and
 _cleared_, true when *--clear* erased the log. The file *--keep* writes has
 the same line, with _cleared_ false, since it is written first.
@@ -272,6 +310,14 @@ _vlan_ (the VLAN's number, or _null_ when the BMC's traffic is not tagged).
 answered, false when it did not, _null_ without *--check*) and _kept_ (false
 when the old settings were put back). While *--check* waits, its progress
 lines go to standard error when the answer is JSON.
+
+*bmc users --json*, and each *bmc users* change after it is made, has
+_channel_ (the network channel's number) and _users_, a list of objects with
+_id_, _name_, _privilege_ (*administer*, *operate*, *look*, *none* or *other
+N*), _enabled_ (_null_ for a BMC that does not tell, as one of IPMI 1.5) and
+_factory_password_ (true when the maker's account still has the maker's
+password, false when it does not, _null_ for every other account and when
+the BMC does not say).
 
 # EXIT STATUS
 
@@ -381,6 +427,14 @@ old address back when the new one does not answer:
 ```
 elevate bmc lan set address 10.0.5.20/24 gateway 10.0.5.1 --check
 elevate bmc lan set dhcp
+```
+
+The accounts, and a new password for the maker's:
+
+```
+elevate bmc users
+elevate bmc users password root
+elevate bmc users add ops --may operate
 ```
 
 # SEE ALSO

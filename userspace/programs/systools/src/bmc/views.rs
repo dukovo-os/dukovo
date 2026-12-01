@@ -32,6 +32,7 @@ pub(super) enum Report {
     AssetTag(AssetTagView),
     Lan(LanView),
     LanChange(LanChangeView),
+    Users(UsersView),
 }
 
 impl Report {
@@ -52,6 +53,7 @@ impl Report {
             Report::AssetTag(view) => view.text(),
             Report::Lan(view) => view.text(),
             Report::LanChange(view) => view.text(),
+            Report::Users(view) => view.text(),
         }
     }
 
@@ -83,6 +85,7 @@ impl Report {
             Report::AssetTag(view) => json::line(view),
             Report::Lan(view) => json::line(view),
             Report::LanChange(view) => json::line(view),
+            Report::Users(view) => json::line(view),
         }
     }
 }
@@ -435,6 +438,9 @@ pub(crate) struct EventView {
     /// `asserted` or `deasserted`.
     pub direction: Option<&'static str>,
     pub event: String,
+    /// The event in a plain sentence, for the events that have one:
+    /// `A power supply failed (PS2 Status).`
+    pub said: Option<String>,
     pub severity: Option<&'static str>,
     /// For a threshold event, the reading that crossed the threshold and
     /// the threshold, in the sensor's unit when the repository tells how.
@@ -480,6 +486,7 @@ impl EventView {
             sensor: None,
             direction: None,
             event: format!("OEM record, type 0x{:02X}", entry.kind),
+            said: None,
             severity: None,
             reading: None,
             threshold: None,
@@ -497,6 +504,7 @@ impl EventView {
         view.sensor = sensor.map(|sensor| sensor.name.clone());
         view.direction = Some(if event.asserted { "asserted" } else { "deasserted" });
         view.event = text;
+        view.said = event.said(view.sensor.as_deref());
         view.severity = Some(severity.name());
         if let Some((reading, threshold)) = event.threshold_readings() {
             view.reading_raw = Some(reading);
@@ -1103,6 +1111,82 @@ impl LanChangeView {
                 text.push_str("The new address did not answer: the old settings are back.\n");
             }
             None => {}
+        }
+        text
+    }
+}
+
+/// The accounts of the BMC's network channel.
+#[derive(Serialize)]
+pub(super) struct UsersView {
+    /// The channel they are listed for.
+    pub channel: u8,
+    pub users: Vec<UserView>,
+}
+
+/// One account.
+#[derive(Serialize)]
+pub(super) struct UserView {
+    pub id: u8,
+    pub name: String,
+    /// `administer`, `operate`, `look`, `none`, or `other N` for a level
+    /// with no word.
+    pub privilege: String,
+    /// Whether it may sign in; `null` when the BMC does not say.
+    pub enabled: Option<bool>,
+    /// Whether it still has its maker's password: told for the maker's
+    /// own account only, and `null` for the others and when the BMC does
+    /// not say.
+    pub factory_password: Option<bool>,
+}
+
+impl UsersView {
+    /// The view of `users`, with what the test of the maker's password
+    /// said of the account `factory` names.
+    pub(super) fn new(
+        channel: u8,
+        users: &[ipmi::User],
+        factory: Option<(u8, Option<bool>)>,
+    ) -> UsersView {
+        let users = users
+            .iter()
+            .map(|user| UserView {
+                id: user.id,
+                name: user.name.clone(),
+                privilege: user.privilege.name(),
+                enabled: user.enabled,
+                factory_password: factory
+                    .and_then(|(id, matched)| (id == user.id).then_some(matched).flatten()),
+            })
+            .collect();
+        UsersView { channel, users }
+    }
+
+    fn text(&self) -> String {
+        if self.users.is_empty() {
+            return "The BMC has no accounts on its network channel.\n".into();
+        }
+        let table: Vec<[String; 4]> = self
+            .users
+            .iter()
+            .map(|user| {
+                let state = match user.enabled {
+                    Some(true) => "on",
+                    Some(false) => "off",
+                    None => "not told",
+                };
+                [user.id.to_string(), user.name.clone(), user.privilege.clone(), state.into()]
+            })
+            .collect();
+        let mut text = columns(&["ID", "NAME", "MAY", "STATE"], &table);
+        for user in &self.users {
+            if user.factory_password == Some(true) && user.enabled != Some(false) {
+                text.push_str(&format!(
+                    "{} still has the maker's password: anyone who reaches the BMC can sign in \
+                     with it. Change it with: elevate bmc users password {}\n",
+                    user.name, user.name
+                ));
+            }
         }
         text
     }
