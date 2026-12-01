@@ -53,10 +53,6 @@ use super::plan::{CAPABILITIES, IdRange, Limits, Namespaces, Network, Plan, Proc
 /// its filter, as `process.noNewPrivileges` asks.
 pub const NO_NEW_PRIVS: ExecFilterFlags = ExecFilterFlags::NO_NEW_PRIVS;
 
-/// CAP_SYS_ADMIN's bit, which a filtered process without `no_new_privs`
-/// must hold in its map at its exec.
-const CAP_SYS_ADMIN: u64 = 1 << 21;
-
 /// To read and change, and to copy and pass on, as `fork` and `exec`
 /// need; never the bypass right, and never control.
 pub const GIVEN: Rights = Rights(
@@ -438,34 +434,15 @@ pub fn credentials(process: &ProcessPlan) -> Result<Vec<u8>, String> {
     Ok(block)
 }
 
-/// The flags of a process's `exec_filter`: `no_new_privs` as
-/// `process.noNewPrivileges` asks, and also for a process that would hold
-/// no CAP_SYS_ADMIN at its exec, which the kernel refuses a filter to
-/// otherwise (Podman's default: a profile, no `noNewPrivileges` and no
-/// CAP_SYS_ADMIN). The second is said in the log ([`filter_note`]).
+/// The flags of a process's `exec_filter`: `no_new_privs` only when
+/// `process.noNewPrivileges` asks for it. The kernel asks a filtered
+/// process for neither `no_new_privs` nor CAP_SYS_ADMIN when it is in a
+/// user map, as a container's processes are (ADR 0634), so a set-ID
+/// program in a container whose `noNewPrivileges` is false, Podman's
+/// default, gains its ids as on Linux.
 #[must_use]
 pub fn filter_flags(process: &ProcessPlan) -> ExecFilterFlags {
-    if process.no_new_privileges || !holds_sys_admin(process) {
-        NO_NEW_PRIVS
-    } else {
-        ExecFilterFlags::NONE
-    }
-}
-
-/// What the log says when a filtered process takes `no_new_privs` that
-/// `config.json` did not ask for.
-#[must_use]
-pub fn filter_note(process: &ProcessPlan) -> Option<&'static str> {
-    (!process.no_new_privileges && !holds_sys_admin(process)).then_some(
-        "process.noNewPrivileges is false, but a seccomp filter needs no_new_privs or \
-         CAP_SYS_ADMIN, and the process has no CAP_SYS_ADMIN: it is given no_new_privs",
-    )
-}
-
-/// Whether the process holds CAP_SYS_ADMIN, effective, once its
-/// credentials are set.
-fn holds_sys_admin(process: &ProcessPlan) -> bool {
-    sets(process).is_ok_and(|sets| sets.effective & CAP_SYS_ADMIN != 0)
+    if process.no_new_privileges { NO_NEW_PRIVS } else { ExecFilterFlags::NONE }
 }
 
 /// Sets up a process that has joined a container's spaces and has not

@@ -14,10 +14,13 @@
 // record; that the record's name is hidden; that a device a record shows
 // does not open; that a process the test made joins the map and takes
 // credentials in it; and that a process may be given an exec filter,
-// which its exec checks and its end drops (ADR 0634). The map's own
-// refusals and `info` come first.
+// which its exec checks and its end drops, and which a Linux program the
+// process runs takes, in no map with no_new_privs alone and in the map
+// without it (ADR 0634). The map's own refusals and `info` come first.
 
+#include <elf.h>
 #include <radix/radix.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -333,6 +336,63 @@ static size_t bare_block(char *block, const char *path) {
 // How many processes may have an exec filter waiting at once.
 #define EXEC_FILTERS_MAX 64
 
+// A static Linux program that exits at once with LINUX_EXIT_STATUS: an
+// ELF header and one segment, the whole file, that ends in its code.
+#define LINUX_EXIT "linux-exit"
+#define LINUX_EXIT_STATUS 7
+
+// Writes the program LINUX_EXIT in the tree. With no note of Dukovo's and
+// no interpreter, the kernel runs it as a Linux program.
+static void make_linux_exit(void) {
+	// mov edi, LINUX_EXIT_STATUS; mov eax, 231 (exit_group); syscall
+	static const uint8_t code[] = {0xbf, LINUX_EXIT_STATUS, 0, 0, 0, 0xb8, 231, 0, 0, 0,
+			0x0f, 0x05};
+	const uint64_t base = 0x400000;
+	struct linux_exit {
+		Elf64_Ehdr header;
+		Elf64_Phdr segment;
+		uint8_t code[sizeof(code)];
+	} image = {0};
+	memcpy(image.header.e_ident, ELFMAG, SELFMAG);
+	image.header.e_ident[EI_CLASS] = ELFCLASS64;
+	image.header.e_ident[EI_DATA] = ELFDATA2LSB;
+	image.header.e_ident[EI_VERSION] = EV_CURRENT;
+	image.header.e_type = ET_EXEC;
+	image.header.e_machine = EM_X86_64;
+	image.header.e_version = EV_CURRENT;
+	image.header.e_entry = base + offsetof(struct linux_exit, code);
+	image.header.e_phoff = offsetof(struct linux_exit, segment);
+	image.header.e_ehsize = sizeof(image.header);
+	image.header.e_phentsize = sizeof(image.segment);
+	image.header.e_phnum = 1;
+	image.segment.p_type = PT_LOAD;
+	image.segment.p_flags = PF_R | PF_X;
+	image.segment.p_vaddr = base;
+	image.segment.p_paddr = base;
+	image.segment.p_filesz = sizeof(image);
+	image.segment.p_memsz = sizeof(image);
+	image.segment.p_align = 0x1000;
+	memcpy(image.code, code, sizeof(code));
+	int fd = open(TREE "/" LINUX_EXIT, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+	CHECK(fd >= 0);
+	CHECK(write(fd, &image, sizeof(image)) == (ssize_t)sizeof(image));
+	close(fd);
+}
+
+// Execs LINUX_EXIT, open in `file`, in `child`, a process the test made
+// with an exec filter that allows every call waiting, and checks that it
+// ran under it to its end.
+static void run_linux_exit(uint32_t child, uint32_t file) {
+	static char block[RADIX_PROCESS_EXEC_MAX];
+	const char *path = TREE_REL "/" LINUX_EXIT;
+	struct radix_process_info_results info;
+	CHECK(radix_process_info(child, &info) == 0);
+	CHECK(radix_process_exec(child, file, block, bare_block(block, path)) == 0);
+	int status = 0;
+	CHECK(waitpid((pid_t)info.number, &status, 0) == (pid_t)info.number);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == LINUX_EXIT_STATUS);
+}
+
 // The exec filter (ADR 0634): refused for the test's own process, which
 // has run; set for a process the test made, in no map, as the process's
 // exec is what checks it, and set again with each flag; refused for a
@@ -398,6 +458,50 @@ static void exec_filters(void) {
 	radix_capability_delete(child);
 }
 
+// The exec of a Linux program takes the waiting filter (ADR 0634). In no
+// map it needs no_new_privs, as seccomp(2) asks of a thread without
+// CAP_SYS_ADMIN: refused without it, which leaves the filter waiting, and
+// run with the flag that gives it. In the map it needs neither, run by a
+// process that holds no capability there, as a set-ID program it ran
+// could change only ids that the test could set itself.
+static void filtered_linux(void) {
+	static const uint8_t allow[8] = {0x06, 0, 0, 0, 0x00, 0x00, 0xff, 0x7f};
+	static char block[RADIX_PROCESS_EXEC_MAX];
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	uint32_t s[2];
+	spare(s, 2);
+	uint32_t child = s[0], file = s[1];
+	make_linux_exit();
+	const char *path = TREE_REL "/" LINUX_EXIT;
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(RADIX_STARTUP_SLOT_ROOT, path, strlen(path), 0,
+			      RADIX_RIGHTS_READ, file, 0, &opened) == 0);
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow), 0) == 0);
+	CHECK_STATUS(radix_process_exec(child, file, block, bare_block(block, path)), EACCES);
+	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow),
+			      RADIX_EXEC_FILTER_FLAGS_NO_NEW_PRIVS) == 0);
+	run_linux_exit(child, file);
+	radix_capability_delete(child);
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+	CHECK(radix_process_join(me, child, map_slot) == 0);
+	struct radix_credentials credentials = {
+			.user = 33,
+			.effective_user = 33,
+			.saved_user = 33,
+			.fs_user = 33,
+			.group = 33,
+			.effective_group = 33,
+			.saved_group = 33,
+			.fs_group = 33,
+	};
+	CHECK(radix_process_set_credentials(me, child, &credentials, sizeof(credentials)) == 0);
+	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow), 0) == 0);
+	run_linux_exit(child, file);
+	radix_capability_delete(child);
+	radix_capability_delete(file);
+}
+
 int main(void) {
 	check_start("users");
 	uint32_t slots[3];
@@ -424,10 +528,12 @@ int main(void) {
 	RUN(devices);
 	RUN(joined);
 	RUN(exec_filters);
+	RUN(filtered_linux);
 	radix_capability_delete(mapped_slot);
 	radix_capability_delete(tree_slot);
 	radix_capability_delete(map_slot);
-	const char *names[] = {"plain", "recorded", "theirs", "device", "garbled", "made"};
+	const char *names[] = {"plain", "recorded", "theirs", "device", "garbled", "made",
+			LINUX_EXIT};
 	for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		char path[64];
 		snprintf(path, sizeof(path), TREE "/%s", names[i]);

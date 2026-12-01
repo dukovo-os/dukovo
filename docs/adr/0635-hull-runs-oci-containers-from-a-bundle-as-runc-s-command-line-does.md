@@ -68,10 +68,15 @@ In this order, each a kernel call through the systools module
    (`attach_names`), as an open of them makes one anew.
 7. Process 1, `resource_domain create_process`, joined to the number
    space, the user map and, with a uts namespace, the host name; then
-   `exec_filter` of the compiled `linux.seccomp`, `set_credentials` from
-   `process.user` and `process.capabilities`, `start_limit` for each
-   rlimit, and `share` of the view as its root, its descriptors and
-   linuxd's endpoint. It is not run.
+   `exec_filter` of the compiled `linux.seccomp`, with the flag
+   `no_new_privs` when `process.noNewPrivileges` is true and without it
+   otherwise, `set_credentials` from `process.user` and
+   `process.capabilities`, `start_limit` for each rlimit, and `share` of
+   the view as its root, its descriptors and linuxd's endpoint. It is
+   not run. The kernel asks a process in a user map for neither
+   `no_new_privs` nor CAP_SYS_ADMIN to take a filter (ADR 0634), so a
+   set-ID program runs as on Linux in a container whose
+   `noNewPrivileges` is false, Podman's default.
 8. The keeper, last, as a process can be given capabilities only before
    it runs.
 
@@ -119,10 +124,6 @@ domain, as a Linux namespace's processes end with its init.
   `exec` the view but not the domain or linuxd's endpoint. The process
   runs in the domain of whoever runs `exec`, and the calls linuxd would
   answer fail in it with ENOSYS, as without linuxd.
-- **The filter's `no_new_privs`.** `exec_filter`'s `no_new_privs` flag
-  follows `process.noNewPrivileges` through one constant, and is set too
-  for a process whose capabilities lack CAP_SYS_ADMIN, which the exec
-  would otherwise refuse; the log says so.
 - **linuxd** is started by `create`, and by the keeper only again.
 - **createContainer and startContainer hooks** run in the person's own
   root and numbers, which runc runs in the container's.

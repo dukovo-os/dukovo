@@ -129,6 +129,22 @@ pub fn filter_flags(flags: u32) -> Result<FilterFlags, i32> {
 /// the call is would_block until one is taken.
 pub const EXEC_FILTERS_MAX: usize = 64;
 
+/// Whether the exec of a process whose filter `exec_filter` set may
+/// install it (ADR 0634), where `in_map` says the process is in a user
+/// map and `no_new_privs` that it has `no_new_privs`, from the flag or
+/// from the thread that calls `exec`.
+///
+/// Outside any map it is Linux's rule, `no_new_privs` or CAP_SYS_ADMIN,
+/// and no process outside a map holds CAP_SYS_ADMIN, so it needs
+/// `no_new_privs`. In a map it needs neither: Linux asks for one so that
+/// a set-ID program cannot be run under a filter that misleads it, but a
+/// set-ID program run in a map changes only ids inside the map, which
+/// the filter's setter could give the process itself with
+/// `set_credentials`, as it holds the control right on the process.
+pub fn exec_filter_permitted(no_new_privs: bool, in_map: bool) -> bool {
+    no_new_privs || in_map
+}
+
 /// A filter `exec_filter` set, waiting for the exec of its process.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WaitingFilter<T> {

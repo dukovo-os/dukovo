@@ -997,17 +997,20 @@ interface process = 0x000a version 15 {
     /// process in slot `target`, one the caller made that has not run,
     /// installs on its Linux program's first thread before its first
     /// instruction, as a container runtime installs a profile. A second
-    /// call replaces it. The exec checks it, as seccomp(2) checks a filter:
-    /// the program must be a Linux one, and the process must have
-    /// `no_new_privs`, from the flag `no_new_privs` or the thread that
-    /// calls `exec`, or CAP_SYS_ADMIN inside its user map (missing_rights,
-    /// EACCES, otherwise). A process's end drops its filter. Fails with
-    /// invalid_argument for a target that has run, a flag it does not
-    /// know, or a program that radix-bpf refuses as seccomp(2) does, that
-    /// is empty, longer than 4096 instructions or not whole instructions;
-    /// and with would_block while 64 other processes have a filter
-    /// waiting. Needs the control right on the caller's own process and
-    /// on `target`. (Since version 15, ADR 0634.)
+    /// call replaces it. The exec checks it: the program must be a Linux
+    /// one, and a process in no user map must have `no_new_privs`, from the
+    /// flag `no_new_privs` or the thread that calls `exec`, as seccomp(2)
+    /// asks of a thread without CAP_SYS_ADMIN (missing_rights, EACCES,
+    /// otherwise). A process in a map needs neither: a set-ID program it
+    /// runs changes only ids inside the map, which the caller, holding the
+    /// control right on it, could set with `set_credentials`. A process's
+    /// end drops its filter. Fails with invalid_argument for a target that
+    /// has run, a flag it does not know, or a program that radix-bpf
+    /// refuses as seccomp(2) does, that is empty, longer than 4096
+    /// instructions or not whole instructions; and with would_block while
+    /// 64 other processes have a filter waiting. Needs the control right on
+    /// the caller's own process and on `target`. (Since version 15, ADR
+    /// 0634.)
     method exec_filter = 72 (target: slot, program: in bytes, flags: ExecFilterFlags) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 would_block, no_memory, bad_address];

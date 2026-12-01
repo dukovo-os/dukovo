@@ -2047,3 +2047,14 @@ fn exec_filters_wait_one_a_process_and_go_when_taken() {
     assert_eq!(filters.get(1000).map(|w| w.no_new_privs), Some(true));
     assert_eq!(filters.len(), EXEC_FILTERS_MAX);
 }
+
+#[test]
+fn an_exec_filter_needs_no_new_privs_outside_a_user_map_alone() {
+    use crate::seccomp::exec_filter_permitted;
+    assert!(!exec_filter_permitted(false, false));
+    assert!(exec_filter_permitted(true, false));
+    // In a map, a set-ID program changes only ids the map holds, which
+    // the filter's setter controls already.
+    assert!(exec_filter_permitted(false, true));
+    assert!(exec_filter_permitted(true, true));
+}

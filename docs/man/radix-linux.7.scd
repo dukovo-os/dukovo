@@ -322,11 +322,13 @@ may not *execve* a Dukovo program (EACCES), as the filter would not
 follow it. A Dukovo program that starts a Linux one, such as a container
 runtime's helper, gives it a filter with *radix-process*(2)'s
 *exec_filter* (ADR 0634): the program's first thread starts under it,
-before its first instruction. The exec checks it as *seccomp*(2) checks
-a filter: it is EACCES unless the process has *no_new_privs*, which
-*exec_filter* can give it, or CAP_SYS_ADMIN inside its user map, and for
-a Dukovo program. Refusals are logged on the kernel log's *seccomp:*
-lines, at most ten in five seconds.
+before its first instruction. The exec is EACCES for a Dukovo program,
+and for a process in no user map without *no_new_privs*, which
+*exec_filter* can give it, as *seccomp*(2) asks. A process in a user map
+needs neither *no_new_privs* nor CAP_SYS_ADMIN: a set-ID program it runs
+changes only its ids inside the map, which the process's maker could set
+itself with *set_credentials*. Refusals are logged on the kernel log's
+*seccomp:* lines, at most ten in five seconds.
 
 # NOT YET
 

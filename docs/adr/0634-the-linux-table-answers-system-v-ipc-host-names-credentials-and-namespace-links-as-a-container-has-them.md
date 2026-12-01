@@ -74,14 +74,23 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   and ignored, as on a Linux machine with no speculation controls; and
   `no_new_privs`, which gives the process `no_new_privs` with the filter,
   as OCI's `process.noNewPrivileges` asks.
-- **The exec checks it.** Linux asks `no_new_privs` or CAP_SYS_ADMIN of
-  the thread that installs a filter, and here that is the process that
-  takes it: its `exec` is EACCES (missing_rights) unless the process has
-  `no_new_privs`, from the flag or from the thread that calls `exec`, or
-  CAP_SYS_ADMIN inside its own user map as it is before the exec, and
-  unless the program is a Linux one, as a filter speaks Linux's numbers.
-  With the flag, the exec gives no program's set-ID bits, as Linux's
-  with `no_new_privs`. A refused exec leaves the filter waiting.
+- **The exec checks it.** Its `exec` is EACCES (missing_rights) unless
+  the program is a Linux one, as a filter speaks Linux's numbers. Linux
+  asks `no_new_privs` or CAP_SYS_ADMIN of the thread that installs a
+  filter, so that a set-ID program cannot be run under a filter that
+  misleads it into keeping privileges it should drop. A process in no
+  user map, which holds no CAP_SYS_ADMIN, keeps that rule: its `exec` is
+  EACCES unless it has `no_new_privs`, from the flag or from the thread
+  that calls `exec`. A process in a map needs neither: a set-ID program
+  it runs changes only its ids inside the map, and the caller of
+  `exec_filter`, which holds the control right on the unstarted process,
+  could give it those ids itself with `set_credentials`. So a container
+  whose `process.noNewPrivileges` is false, Podman's default, runs its
+  set-ID programs under its profile, as on Linux, where runc installs
+  such a profile before its init drops the capabilities it holds as the
+  user namespace's root (`standard_init_linux.go`). With the flag, the
+  exec gives no program's set-ID bits, as Linux's with `no_new_privs`. A
+  refused exec leaves the filter waiting.
 - **Waiting.** A second call replaces the waiting filter. The waiting
   filters are kept beside the processes, by machine number, not in them,
   as a process object has no room left on the stack it is built on (ADR
@@ -198,9 +207,8 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
 - The design asks for `no_new_privs` on the target. Dukovo keeps it per
   thread, as Linux does, and a process that has not run has no thread:
   `exec_filter`'s `no_new_privs` flag gives it to the target's first
-  thread, and the target's exec checks it, or CAP_SYS_ADMIN inside the
-  target's map, as it would be checked when the target installed the
-  filter itself.
+  thread when the caller asks, and the target's exec asks for it only of
+  a process in no user map, as above.
 - The design names `/dev/shm` alone. A Linux program run by its name has
   no `/dev`, so the machine's `/devices/shm` answers for it, as it does
   for Dukovo's C library.
@@ -243,12 +251,15 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   `join`, now runs its process 1 case.
 - A container's first program starts under its profile, with nothing
   unfiltered run in between. radix-linux's host tests check the table of
-  waiting filters: one a process, replaced, taken, and at most 64.
-  users.c checks `exec_filter`'s refusals, its flags, an exec of a Dukovo
-  program refused while one waits, and the table filled and emptied by
-  its processes' ends; linux-core's `exec_filter` case, run only when
-  named, with `--no-files`, under a profile that refuses `mkdir`, checks
-  it on Dukovo and passes on Linux.
+  waiting filters (one a process, replaced, taken, and at most 64) and
+  the rule of who may take one. users.c checks `exec_filter`'s refusals,
+  its flags, an exec of a Dukovo program refused while one waits, the
+  exec of a Linux program refused in no map without `no_new_privs` and
+  run with it, and run in a map without it by a process with no
+  capabilities, and the table filled and emptied by its processes' ends;
+  linux-core's `exec_filter` case, run only when named, with
+  `--no-files`, under a profile that refuses `mkdir`, checks it on
+  Dukovo and passes on Linux.
 - Linux programs have System V shared memory and semaphores, which
   PostgreSQL needs; a container's and a `linux run`'s keys are their own.
   linux-core's `sysv` case checks segments, attachments, undo and

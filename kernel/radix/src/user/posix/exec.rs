@@ -472,9 +472,8 @@ pub fn exec_from(
     let linux = abi_of(&program_file, &program, interpreter_path.as_deref())? == Abi::Linux;
     // A seccomp filter speaks Linux's numbers: a filtered thread may not
     // leave it behind by running a Dukovo program (ADR 0623), nor may a
-    // process whose filter waits; and the process takes it only with
-    // `no_new_privs` or CAP_SYS_ADMIN inside its user map, as it is now,
-    // as seccomp(2) asks (ADR 0634).
+    // process whose filter waits; and a process in no user map takes it
+    // only with `no_new_privs`, as seccomp(2) asks (ADR 0634).
     if !linux && (user.linux.seccomp.is_on() || filter.is_some()) {
         return Err(Kernel::MissingRights.status(0));
     }

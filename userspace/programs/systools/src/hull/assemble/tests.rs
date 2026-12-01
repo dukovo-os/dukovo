@@ -536,21 +536,39 @@ fn sets_the_kernel_would_refuse_are_named() {
 }
 
 #[test]
-fn the_filter_takes_no_new_privs_when_asked_or_without_cap_sys_admin() {
-    let mut root = plan().process;
-    // Root of the map holds every capability, CAP_SYS_ADMIN among them.
-    assert_eq!(filter_flags(&root), ExecFilterFlags::NONE);
-    assert_eq!(filter_note(&root), None);
-    root.no_new_privileges = true;
-    assert_eq!(filter_flags(&root), NO_NEW_PRIVS);
+fn the_filter_takes_no_new_privs_only_when_the_process_asks() {
+    // Root of the map, with every capability, and a user with none: the
+    // kernel asks neither for no_new_privs in a map.
     let user = r#"{"cwd": "/", "args": ["sh"], "user": {"uid": 5}}"#;
-    let mut user = plan_of(user, ALL, "").process;
-    assert_eq!(filter_flags(&user), NO_NEW_PRIVS);
-    assert!(filter_note(&user).is_some());
-    user.no_new_privileges = true;
-    assert_eq!(filter_note(&user), None);
+    for mut process in [plan().process, plan_of(user, ALL, "").process] {
+        assert_eq!(filter_flags(&process), ExecFilterFlags::NONE);
+        process.no_new_privileges = true;
+        assert_eq!(filter_flags(&process), NO_NEW_PRIVS);
+    }
     // radix-process(2)'s flag `no_new_privs = 2` is its bit 2.
     assert_eq!(NO_NEW_PRIVS.0, 1 << 2);
+}
+
+#[test]
+fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
+    let filter = [0u8; 16];
+    for (asked, flags) in [("false", 0), ("true", NO_NEW_PRIVS.0)] {
+        let process = format!(
+            r#"{{"cwd": "/", "args": ["sh"], "user": {{"uid": 5}},
+                "noNewPrivileges": {asked}}}"#
+        );
+        let plan = plan_of(&process, ALL, "");
+        let (result, fake) = assembled(&plan, Some(&filter), None);
+        result.unwrap();
+        let (_, first) = processes(&fake);
+        assert!(fake.has(&format!("exec_filter {first} 16 {flags}")), "{:#?}", fake.calls);
+        let mut fake = Fake::new();
+        fake.programs.insert("/bin/sh".into());
+        let joined = Joined { view: 90, numbers: 91, users: 92, host: None };
+        exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[], Network::None).unwrap();
+        let child = fake.made("create_process");
+        assert!(fake.has(&format!("exec_filter {child} 16 {flags}")), "{:#?}", fake.calls);
+    }
 }
 
 #[test]

@@ -592,9 +592,9 @@ pub fn exec_filter(
 /// Whether a filter `exec_filter` set waits for the exec of process
 /// `number`, and if one does, whether it gives the process
 /// `no_new_privs`. The exec checks it: the program must be a Linux one,
-/// whose numbers the filter speaks, and the process must have
-/// `no_new_privs` or CAP_SYS_ADMIN inside its user map
-/// ([`exec_filter_permitted`]), as seccomp(2) asks; EACCES otherwise.
+/// whose numbers the filter speaks, and a process in no user map must have
+/// `no_new_privs` ([`exec_filter_permitted`]), as seccomp(2) asks; EACCES
+/// otherwise.
 pub fn exec_filter_waiting(number: u64) -> Option<bool> {
     if EXEC_FILTERS_WAITING.load(Ordering::Relaxed) == 0 {
         return None;
@@ -602,14 +602,12 @@ pub fn exec_filter_waiting(number: u64) -> Option<bool> {
     EXEC_FILTERS.lock().get(number).map(|waiting| waiting.no_new_privs)
 }
 
-/// Whether `process`, as it is before its exec, may take a filter: with
-/// `no_new_privs`, which it has if `no_new_privs`, or CAP_SYS_ADMIN inside
-/// its own user map, as seccomp(2) asks of the thread that installs one.
+/// Whether `process`, as it is before its exec, may take a filter: in a
+/// user map always, and in none with `no_new_privs`, which it has if
+/// `no_new_privs` (radix-linux's `exec_filter_permitted` says why).
 pub fn exec_filter_permitted(process: &ProcessObject, no_new_privs: bool) -> bool {
-    no_new_privs
-        || process.credentials().inside.as_ref().is_some_and(|inside| {
-            inside.credentials.capable(radix_linux::credentials::CAP_SYS_ADMIN)
-        })
+    let in_map = process.credentials().inside.is_some();
+    radix_linux::seccomp::exec_filter_permitted(no_new_privs, in_map)
 }
 
 /// The filter `exec_filter` set for `process`, taken for the first thread

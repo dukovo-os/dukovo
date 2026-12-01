@@ -317,8 +317,7 @@ impl Context {
         if self.systemd_cgroup {
             self.log.warn("--systemd-cgroup is ignored: a resource domain has no systemd slice");
         }
-        let filter_note = filter.as_ref().and(assemble::filter_note(&plan.process));
-        for note in plan.notes.iter().chain(&layout.notes).map(String::as_str).chain(filter_note) {
+        for note in plan.notes.iter().chain(&layout.notes) {
             self.log.warn(note);
         }
         Ok(built.pid)
