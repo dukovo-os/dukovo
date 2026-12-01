@@ -78,7 +78,7 @@ impl Sources {
     }
 
     /// The machine's `path`, here.
-    fn at(&self, path: impl AsRef<Path>) -> PathBuf {
+    pub(crate) fn at(&self, path: impl AsRef<Path>) -> PathBuf {
         let path = path.as_ref();
         self.root.join(path.strip_prefix("/").unwrap_or(path))
     }
@@ -251,7 +251,7 @@ pub(crate) fn dmi(sources: &Sources, name: &str) -> Option<String> {
 }
 
 /// The seconds up that `/processes/uptime` says in `uptime_ns`.
-fn uptime(text: &str) -> Option<u64> {
+pub(crate) fn uptime(text: &str) -> Option<u64> {
     let line = text.lines().find_map(|line| line.strip_prefix("uptime_ns:"))?;
     Some(line.trim().parse::<u64>().ok()? / 1_000_000_000)
 }

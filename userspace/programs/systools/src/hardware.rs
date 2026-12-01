@@ -5,7 +5,8 @@
 //! `hardware last` shows what the last check found (ADR 0488), `hardware
 //! history` lists the checks that were kept, `hardware show` says what
 //! the machine is, `hardware power` its batteries and UPSes (ADR 0741),
-//! and `hardware memtest` asks for the memory to be
+//! `hardware server` and `hardware firmware` a server's parts and their
+//! firmware (ADR 0666), and `hardware memtest` asks for the memory to be
 //! tested at the next start.
 //!
 //! A check looks at eight areas: the memory (the errors the memory
@@ -38,6 +39,7 @@ mod devices;
 mod disks;
 mod drivetest;
 pub(crate) mod errors;
+mod firmware;
 mod history;
 mod memory;
 pub(crate) mod memtest;
@@ -51,6 +53,7 @@ mod run;
 pub(crate) mod saved;
 mod scan;
 mod sensors;
+mod server;
 mod show;
 
 use std::io::{self, BufRead, Write};
@@ -72,7 +75,10 @@ const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--t
                      hardware history [--json]\n       hardware show [--json]\n       hardware \
                      sensors [--json]\n       hardware devices [--json]\n       hardware errors \
                      [--json] [--since SECONDS]\n       hardware power [--json]\n       hardware \
-                     memtest --next-start | --cancel | --status [--json]";
+                     server [--json]\n       hardware server set rack TEXT|--none\n       \
+                     hardware server set rate N CURRENCY|--none\n       hardware firmware \
+                     [--json]\n       hardware memtest --next-start | --cancel | --status \
+                     [--json]";
 
 /// Set by SIGINT, SIGTERM or SIGHUP: the check stops, and aborts the
 /// self-tests it started.
@@ -90,6 +96,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(command) if command == "devices" => devices_command(args),
         Some(command) if command == "errors" => errors::command(args),
         Some(command) if command == "power" => power_command(args),
+        Some(command) if command == "server" => server::command(args),
+        Some(command) if command == "firmware" => firmware::command(args),
         // A refusal of memtest is a status 1 of its own, as `changes bisect`'s.
         Some(command) if command == "memtest" => {
             return memtest::main(args)
@@ -415,6 +423,13 @@ mod tests {
         assert_eq!(ended(&["errors", "--now"]), Err(3));
         assert_eq!(ended(&["errors", "--since", "soon"]), Err(3));
         assert_eq!(ended(&["errors", "memory"]), Err(3));
+        assert_eq!(ended(&["server", "--now"]), Err(3));
+        assert_eq!(ended(&["server", "fly"]), Err(3));
+        assert_eq!(ended(&["server", "set"]), Err(3));
+        assert_eq!(ended(&["server", "set", "rack"]), Err(3));
+        assert_eq!(ended(&["server", "set", "rate", "free", "EUR"]), Err(3));
+        assert_eq!(ended(&["firmware", "--now"]), Err(3));
+        assert_eq!(ended(&["firmware", "bios"]), Err(3));
     }
 
     fn folder(call: &str) -> std::path::PathBuf {

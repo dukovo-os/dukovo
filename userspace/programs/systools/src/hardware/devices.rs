@@ -261,6 +261,14 @@ struct Known {
     usb_disks: bool,
 }
 
+/// What a PCI function is called: the vendor's and the device's names, or
+/// their numbers when the databases do not know them.
+pub(crate) fn pci_name(f: &Function, names: &lspci::Names) -> String {
+    let vendor = names.vendors.get(&f.vendor).map(String::as_str);
+    let device = names.devices.get(&(f.vendor, f.device)).map(String::as_str);
+    vendor_device(vendor, device, (f.vendor, f.device), Ids::Names)
+}
+
 /// The device a PCI function is.
 fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
     let address = f.address();
@@ -274,11 +282,9 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
         (DISPLAY, _) => Group::Display,
         _ => Group::Other,
     };
-    let vendor = names.vendors.get(&f.vendor).map(String::as_str);
-    let device = names.devices.get(&(f.vendor, f.device)).map(String::as_str);
     let mut found = Device {
         group,
-        name: vendor_device(vendor, device, (f.vendor, f.device), Ids::Names),
+        name: pci_name(f, names),
         ids: format!("{:04x}:{:04x}", f.vendor, f.device),
         class: names.class(f).map(str::to_string),
         system: Vec::new(),

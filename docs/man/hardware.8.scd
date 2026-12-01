@@ -27,6 +27,14 @@ for faults, and say what the machine is and has
 
 *hardware power* [*--json*]
 
+*hardware server* [*--json*]
+
+*hardware server set rack* _text_ | *--none*
+
+*hardware server set rate* _number_ _currency_ | *--none*
+
+*hardware firmware* [*--json*]
+
 *hardware memtest* *--next-start*
 
 *hardware memtest* *--cancel*
@@ -142,6 +150,22 @@ there, what its battery is doing, its charge, how long the charge lasts,
 and for a UPS the load and the charge and run time at which the machine
 shuts down cleanly. A UPS that says its battery should be replaced is
 said so. It needs no rights. See *POWER*.
+
+*hardware server* says what the console's Server page draws of a server:
+the machine and how long it has been up, the BMC and what it last said,
+the power supplies and whether they are redundant, the power now, the air
+and the fans, the voltages, the BMC's event log, the disks in their bays,
+the slots with the card in each, the onboard network cards and every
+network port with its link. It runs as the person, and reads only what
+anyone may: the BMC's snapshot, which *metricsd*(8) writes, the firmware's
+tables and the kernel's files. A part the machine does not have is left
+out: a virtual machine says its machine, and its BMC if it has one. *hardware
+server set* changes the rack location and the electricity rate that
+*server.toml*(5) holds, as root. See *SERVER*.
+
+*hardware firmware* lists the firmware the machine runs, a line for each
+part: the BIOS, the BMC, each RAID controller, the disks, and the
+processors' microcode. It needs no rights. See *FIRMWARE*.
 
 *hardware memtest* asks the kernel to test the free memory at the next
 start only, before it starts the first program. *--next-start* asks, and
@@ -291,8 +315,13 @@ those: *memory*, *disks*, *cpu*, *sensors*, *battery*, *network*,
 *--json*
 	With *check*, print the result when the check ends, as the JSON
 	that is saved, instead of a line for each check as it ends. See
-	*RESULT*. With *last*, *history* and *show*, print JSON instead of
-	text. See *HISTORY* and *WHAT THE MACHINE IS*.
+	*RESULT*. With *last*, *history*, *show*, *server* and *firmware*,
+	print JSON instead of text. See *HISTORY*, *WHAT THE MACHINE IS*,
+	*SERVER* and *FIRMWARE*.
+
+*--none*
+	With *server set*, take the rack location, or the rate and its
+	currency, away.
 
 # RESULT
 
@@ -665,6 +694,187 @@ AC: AC adapter
   powering the machine
 ```
 
+# SERVER
+
+*hardware server --json* prints one line of JSON, with the version of
+the document, _format_ 1. A part the machine does not say is _null_, or a
+list with nothing in it.
+
+```
+{"format":1,
+ "bmc":{"maker":"Dell","firmware":"3.40","ipmi_version":"2.0","lan_address":"10.0.30.41","read":"2026-11-30T14:05:00Z"},
+ "machine":{"maker":"Dell Inc.","model":"PowerEdge R740","up_seconds":1036800,"rack":"Rack B4, U12","rate":{"per_kwh":0.25,"currency":"EUR"}},
+ "identify":"off",
+ "bays":[{"bay":"Bay 4","slot":4,"state":"failed","volume":"data","level":"RAID 5","size":1200243695616,"media":"hdd","interface":"sas","model":"ST1200MM0099","rebuild":null}],
+ "slots":[{"name":"Slot 2","usage":"in-use","width":"x8","device":"Mellanox ConnectX-4 Lx","address":"0000:3b:00.0","ports":["net4","net5"]}],
+ "onboard":[{"name":"Integrated NIC 1","device":"Broadcom BCM5720","ports":["net0","net1","net2","net3"]}],
+ "ports":[{"name":"net0","label":"Integrated NIC 1, port 1","link":true,"speed_mbps":1000,"most_mbps":null}],
+ "supplies":[{"name":"PSU 1","series":"Pwr Consumption 1","state":"on","words":"Presence detected","watts_in":null,"watts_out":312.0,"volts_in":229.0}],
+ "supplies_redundant":"not-redundant",
+ "power":{"watts":312.0,"from":"dcmi","cap":{"watts":null,"active":false}},
+ "cooling":{"inlet":23.0,"exhaust":38.0,"inlet_limit":42.0,"inlet_sensor":"Inlet Temp","exhaust_sensor":"Exhaust Temp",
+            "fans":[{"name":"Fan 1","series":"Fan 1","rpm":5520.0,"state":"ok"}],"fans_redundant":"redundant"},
+ "log":{"entries":348,"capacity":1024,"overflow":false},
+ "events":[],
+ "voltages":[{"name":"PS1 Voltage 1","volts":229.0,"state":"ok"}]}
+```
+
+*bmc*
+	The BMC and when its snapshot was written, _read_, in RFC 3339; it
+	is _null_ on a machine with no snapshot, which is a machine with no
+	BMC that *metricsd*(8) reaches. A BMC that has stopped answering
+	leaves the last snapshot, and so the time it was read.
+
+*machine*
+	_maker_ and _model_ as the firmware's tables say them
+	(_/kernel/class/dmi/id_), _up_seconds_, and _rack_ and _rate_ from
+	*server.toml*(5): the price of a kilowatt hour and its currency,
+	each _null_ without them.
+
+*identify*
+	What the BMC's identify light is doing: *off*, *on* or *timed*;
+	_null_ when the BMC does not say.
+
+*bays*
+	A bay for each disk behind a RAID controller that has a slot, from
+	_/kernel/raid/\*/disks_ (*radix-sysfs*(5)), as *storage raid*
+	(*storage*(8)) reads it: its _bay_ name, _slot_ number, the
+	controller's _state_ (*online*, *failed*, *rebuilding*, *copyback*,
+	*hot-spare*, *offline*, *jbod*, *unconfigured-good* or
+	*unconfigured-bad*), the _volume_ it is in, by its name or as *volume
+	N*, and the volume's _level_, its _size_ in bytes, _media_ (*hdd* or
+	*ssd*), _interface_ (*sas*, *sata* or *nvme*), _model_, and how far
+	a rebuild or a copy back is in _rebuild_, in percent. A machine with
+	no controller has none.
+
+*slots*
+	A slot for each of the firmware's system slots, from
+	_/kernel/firmware/slots_: its _name_ as the case says it, its
+	_usage_ (*available*, *in-use*, *unavailable* or *unknown*), its
+	_width_, the _device_ in it as *hardware devices* names it, the
+	_address_ the firmware gives the slot, and the network _ports_ of
+	the card in it. A card is in a slot when a function of it has the
+	slot's PCI segment, bus and device. A card behind a PCIe switch of
+	its own has other bus numbers and is not placed.
+
+*onboard*
+	The devices built onto the board that have network ports, or are
+	network controllers: _name_ from the _label_ file of the PCI
+	function the firmware names (_/kernel/bus/pci/devices_), without the
+	port number the maker adds to it (*Integrated NIC 1 Port 1-1* is the
+	card *Integrated NIC 1*), its _device_ and its _ports_. The
+	functions of one device are one card.
+
+*ports*
+	Each network port that is in a slot or onboard, by name: its _label_,
+	_Slot 2, port 1_ or _Integrated NIC 1, port 3_, numbered in the
+	order of its card's functions, whether it has a _link_, its
+	_speed_mbps_, and _most_mbps_, the most its card does. No file the
+	kernel shows says the most, so it is _null_.
+
+*supplies*
+	A power supply for each instance of the BMC's power supply sensors,
+	named *PSU 1* in the order of the instances. _state_ is *on*,
+	*failed* (the BMC says the supply failed), *no-power* (its input is
+	lost), *warning* (a predictive failure, an input out of range, a
+	configuration error) or *absent* (it says nothing of being there);
+	_words_ is what the BMC says, and _watts_out_, _watts_in_ and
+	_volts_in_ are the numeric sensors of the same supply. _series_ is
+	the name of the history of the output sensor, *bmc.power{series}*
+	(*metricsd*(8)).
+
+*supplies_redundant*
+	*redundant*, *not-redundant* or *degraded*, from the redundancy
+	sensors of the power supplies and power units (IPMI's event/reading
+	type 0x0B), the worst when there are more than one; _null_ when no
+	sensor says.
+
+*power*
+	_watts_ is the BMC's DCMI reading, with _from_ *dcmi*; without DCMI
+	a power sensor of the machine, or what the supplies deliver
+	together, with _from_ *sensor*; the whole is _null_ when nothing
+	says. _cap_ is the power cap, which is not set when _watts_ is
+	_null_.
+
+*cooling*
+	_inlet_ and _exhaust_ are the first temperature sensors of the air
+	inlet (IPMI's entity 0x37 and 0x40) or named *Inlet*, and of one
+	named *Exhaust*, in degrees Celsius; _inlet_limit_ is the inlet
+	sensor's upper non-critical limit, or its critical one; _inlet_sensor_
+	and _exhaust_sensor_ are the names of their histories,
+	*bmc.temp{sensor}*. _fans_ are the sensors that read in RPM, with
+	_state_ *ok*, *warning*, *critical*, *absent* or *unknown*, and
+	_fans_redundant_ is as _supplies_redundant_, from the redundancy
+	sensors of the fans.
+
+*log*, *events*
+	How many entries the BMC's event log holds and how many it has room
+	for, and whether it is full, and the newest events of the snapshot,
+	oldest first, as *bmc events --json* has them (*bmc*(8)).
+
+*voltages*
+	The voltage sensors that read something, with _state_ as for a fan.
+
+The text says the same in lines, a part after another, and leaves out a
+part the machine does not have:
+
+```
+Machine: Dell Inc. PowerEdge R740
+Up: 12 days
+Rack: Rack B4, U12
+Electricity: 0.25 EUR per kWh
+BMC: Dell, firmware 3.40, IPMI 2.0, address 10.0.30.41, read 2026-11-30T14:05:00Z
+Identify light: off
+Power: 312 W, from the BMC's power reading; no cap
+Power supplies: not redundant
+  PSU 1: on, 312 W out, 229 V in
+  PSU 2: no-power, 0 W out, 0 V in
+Air: inlet 23 °C, exhaust 38 °C (the inlet alerts at 42 °C)
+Bays
+  Bay 4: failed, RAID 5 data, 1.2 TB HDD SAS ST1200MM0099
+```
+
+*hardware server set rack* _text_ writes the rack location: 1 to 64
+characters with no control character. *hardware server set rate*
+_number_ _currency_ writes the price of a kilowatt hour and its currency:
+_number_ is 0.001 to 100, written with up to 3 digits, and a point and 1
+to 6 digits if it needs them; _currency_ is three capital letters
+(*EUR*). *--none* in place of the value takes the rack, or the rate and
+its currency, away. Both need an administrator, as the file is root's:
+run them with *elevate*(8). The other key stays. See *server.toml*(5).
+
+# FIRMWARE
+
+*hardware firmware --json* prints one line of JSON, with _format_ 1 and
+the list _firmware_, a row for each part:
+
+```
+{"format":1,"firmware":[
+ {"part":"BIOS","version":"2.19.1","date":"2023-06-12","from":"firmware-tables"},
+ {"part":"BMC, Dell","version":"3.40","date":null,"from":"bmc"},
+ {"part":"RAID controller, PERC H740P Mini","version":"51.16.0-5150","date":null,"from":"controller"},
+ {"part":"Bays 2 to 7, SEAGATE ST1200MM0099","version":"ST31","date":null,"from":"disk"},
+ {"part":"Processor microcode","version":"0x2007006","date":null,"from":"kernel"}]}
+```
+
+_part_ says what it is, _version_ what it runs, _date_ when it says as
+*YYYY-MM-DD*, and _from_ who said it, which is how far to trust it:
+*firmware-tables* for the BIOS (_bios_version_ and _bios_date_ of
+_/kernel/class/dmi/id_), *bmc* for the BMC (its snapshot), *controller*
+for a RAID controller (its firmware package, else its application
+version, from _/kernel/raid/_*n*_/controller_), *disk* for the disks, and
+*kernel* for the microcode the processor runs
+(_/kernel/firmware/microcode_). A disk behind a RAID controller says its
+revision to the controller; the others say it themselves
+(_/kernel/block/_*name*_/device/firmware_rev_). Disks of one model with
+one revision are one row: *Bays 0 and 1, INTEL SSDSC2KB48* or *Bays 2 to
+7, SEAGATE ST1200MM0099*, and *Disks sda and sdb, Samsung SSD 860*. With
+more than one RAID controller, each is named by its number. A network
+card's firmware is told by no driver yet, so it has no row.
+
+The text has a line for each part: the part, the version and date, and in
+brackets who said it.
+
 # THE MEMORY TEST AT THE START
 
 *hardware memtest --next-start* writes the file _/system/state/hardware/memtest-asked.json_
@@ -862,8 +1072,11 @@ support center says what it means and what to do.
 
 *hardware last* gives the status the saved check ended with, or 3 when
 none is saved. *hardware history*, *hardware show*, *hardware sensors*,
-*hardware devices* and *hardware errors* give 0, or 3 when the command line is wrong or
-what they read cannot be read.
+*hardware devices*, *hardware errors*, *hardware power*, *hardware server*
+and *hardware firmware* give 0, or 3 when the command line is wrong or
+what they read cannot be read. *hardware server set* gives 0 when it wrote
+the file; 3 for a mistake in the command line, for a person who is not an
+administrator, and for a file it cannot read or write.
 
 *hardware memtest*: 0 when it did what was asked, or when there was
 nothing to take back; 1 when it was refused, because the person is not an
@@ -901,7 +1114,23 @@ _/system/live/diskhealth/_
 	What *hardware sensors* reads of the disks (*diskhealth*(8)).
 
 _/kernel/class/dmi/id_, _/kernel/cpus_
-	What *hardware show* reads of the firmware and the processors.
+	What *hardware show* reads of the firmware and the processors, and
+	*hardware server* and *hardware firmware* of the machine and the
+	BIOS.
+
+_/system/live/metrics/bmc_
+	What the BMC last said, which *metricsd*(8) writes and *hardware
+	server* and *hardware firmware* read.
+
+_/system/settings/server.toml_
+	The rack location and the electricity rate that *hardware server
+	set* writes and *hardware server* shows (*server.toml*(5)).
+
+_/kernel/raid_, _/kernel/firmware/slots_, _/kernel/firmware/microcode_,
+_/kernel/bus/pci/devices_
+	The disks in their bays, the slots, the microcode and the labels of
+	the onboard devices that *hardware server* and *hardware firmware*
+	read (*radix-sysfs*(5)).
 
 _/devices/ipmi0_
 	The BMC's interface, which *hardware show* and *hardware sensors* ask
@@ -973,6 +1202,24 @@ The hardware errors of the last hour:
 hardware errors --since 3600
 ```
 
+What a server is: its power supplies, fans, bays and ports, for a script
+and for a person, and the firmware it runs:
+
+```
+hardware server --json
+hardware server
+hardware firmware
+```
+
+Say where the server stands, and what its electricity costs a kilowatt
+hour:
+
+```
+elevate hardware server set rack "Rack B4, U12"
+elevate hardware server set rate 0.25 EUR
+elevate hardware server set rate --none
+```
+
 The memory tested at the next start, and the restart that takes it:
 
 ```
@@ -987,4 +1234,4 @@ hardware memtest --status
 *elevate*(8), *hwinfo*(8), *lscpu*(1), *lspci*(8), *lsusb*(8),
 *radix-block*(2), *radix-sysfs*(5), *log*(1), *metrics*(1), *metricsd*(8),
 *changes*(1), *alertd*(8), *shutdown*(8), *systools*(1), *bmc*(8),
-*radix-ipmi*(4)
+*radix-ipmi*(4), *server.toml*(5), *storage*(8)

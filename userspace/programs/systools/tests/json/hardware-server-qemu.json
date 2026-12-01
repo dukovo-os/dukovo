@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "bays": [],
+  "bmc": {
+    "firmware": "0.1",
+    "ipmi_version": "2.0",
+    "lan_address": null,
+    "maker": "Unknown",
+    "read": "2026-11-30T14:05:00Z"
+  },
+  "cooling": {
+    "exhaust": null,
+    "exhaust_sensor": null,
+    "fans": [],
+    "fans_redundant": null,
+    "inlet": null,
+    "inlet_limit": null,
+    "inlet_sensor": null
+  },
+  "events": [
+    {
+      "direction": "asserted",
+      "event": "system powered on",
+      "id": 1,
+      "reading": null,
+      "reading_raw": null,
+      "record_type": 2,
+      "sensor": "System Event",
+      "sensor_number": 22,
+      "sensor_type": "power supply",
+      "severity": "info",
+      "since_start": null,
+      "threshold": null,
+      "threshold_raw": null,
+      "time": "2026-11-30T08:00:00Z"
+    }
+  ],
+  "identify": null,
+  "log": {
+    "capacity": 1024,
+    "entries": 3,
+    "overflow": false
+  },
+  "machine": {
+    "maker": "QEMU",
+    "model": "Standard PC (Q35 + ICH9, 2009)",
+    "rack": null,
+    "rate": null,
+    "up_seconds": 7200
+  },
+  "onboard": [],
+  "ports": [],
+  "power": null,
+  "slots": [],
+  "supplies": [],
+  "supplies_redundant": null,
+  "voltages": []
+}
