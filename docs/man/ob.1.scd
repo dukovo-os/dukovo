@@ -156,6 +156,14 @@ _target/userspace/_).
 	cargo-audit --locked*). A vulnerability fails it; crates that are only
 	unmaintained or unsound are shown. CI runs it each day.
 
+*ports stamps*
+	Print each port's name and the stamp a build of it would have, a
+	port a line, without fetching or building anything. A stamp counts
+	what *ports* compares to decide whether to build a port again: its
+	directory, the toolchain, the system call headers and the stamps of
+	the ports it needs. CI names its cache of the built ports by them
+	(ADR 0920).
+
 *crates*
 	Fetch each crate from crates.io that _kernel/patches/crates.toml_
 	lists, check the SHA-256 of its _.crate_ file, apply its patch from

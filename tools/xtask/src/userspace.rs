@@ -680,6 +680,12 @@ pub fn abi(ctx: &Ctx) -> Result<ridlc::Abi> {
 /// `out/sysroot/system/include/radix/`, where the system's headers are.
 pub fn install_headers(ctx: &Ctx) -> Result<PathBuf> {
     let include = ctx.out.join("sysroot/system/include");
+    // Every port's stamp counts these headers, so one whose module abi/
+    // no longer has must go too (ADR 0920).
+    let radix = include.join("radix");
+    if radix.exists() {
+        std::fs::remove_dir_all(&radix).context(|| format!("removing {}", radix.display()))?;
+    }
     for (name, text) in ridlc::c_headers(&abi(ctx)?) {
         let path = include.join(name);
         if let Some(parent) = path.parent() {

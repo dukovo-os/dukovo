@@ -118,9 +118,7 @@ fn download(ctx: &Ctx, name: &str, sha256: &str, deb: &Path) -> Result<()> {
         let url = format!("{archive}/{POOL}/{}", deb_name(name));
         step(&format!("Fetching {name} {RELEASE}, the Linux baseline, from {url}"));
         let mut cmd = Command::new("curl");
-        cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
-            .arg(&partial)
-            .arg(&url);
+        cmd.args(process::CURL_DOWNLOAD).arg("-o").arg(&partial).arg(&url);
         if let Err(err) = process::run(ctx, &mut cmd) {
             failed.push(format!("{url}: {err}"));
             continue;
