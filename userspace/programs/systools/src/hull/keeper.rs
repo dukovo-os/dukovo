@@ -248,9 +248,9 @@ pub fn ask(dir: &Path, request: &Request) -> Result<(), Option<String>> {
 #[derive(Debug)]
 pub struct Session {
     stream: UnixStream,
-    /// Its number in the container's number space.
-    pub local: u64,
-    /// Its machine number, which the person may signal.
+    /// Its machine number, which the person may signal. The keeper also
+    /// says its number in the container's number space, which nothing
+    /// outside the container needs.
     pub machine: u64,
 }
 
@@ -271,12 +271,12 @@ pub fn exec(
     send_exec(&stream, request, fds)
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
     let said = answer_of(&stream)?;
-    let numbers = said
+    let machine = said
         .split_once(' ')
-        .and_then(|(local, machine)| Some((local.parse().ok()?, machine.parse().ok()?)));
-    let (local, machine) =
-        numbers.ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
-    Ok(Session { stream, local, machine })
+        .filter(|(local, _)| local.parse::<u64>().is_ok())
+        .and_then(|(_, machine)| machine.parse().ok());
+    let machine = machine.ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
+    Ok(Session { stream, machine })
 }
 
 /// Sends `exec`'s request and its descriptors, [`FDS_MAX`] to a record.
@@ -938,7 +938,7 @@ mod tests {
         let ends: Vec<BorrowedFd<'_>> = pipes.iter().map(|(_, write)| write.as_fd()).collect();
         let request = exec_request((3..).take(count).collect());
         let session = exec(&dir, &request, &ends).unwrap();
-        assert_eq!((session.local, session.machine), (7, 5007));
+        assert_eq!(session.machine, 5007);
         assert_eq!(session.wait().unwrap(), 768);
         for (n, (read, _)) in (0u8..).zip(&pipes) {
             let mut byte = [0u8; 1];
