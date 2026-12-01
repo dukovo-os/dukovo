@@ -1657,11 +1657,12 @@ mod tests {
             "gateway": "10.0.30.1",
             "check": true,
         });
-        for (key, value) in fields.as_object().unwrap() {
+        let Value::Object(fields) = fields else { panic!("the fields are an object: {fields}") };
+        for (key, value) in fields {
             if value.is_null() {
-                args.as_object_mut().unwrap().remove(key);
+                args.as_object_mut().unwrap().remove(&key);
             } else {
-                args[key] = value.clone();
+                args[key.as_str()] = value;
             }
         }
         args
