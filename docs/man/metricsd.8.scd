@@ -170,7 +170,9 @@ _lan_address_, asked at the start and every 60th step, or _null_), _identify_
 _minimum_, _maximum_, _average_ and _period_seconds_, or _null_ without DCMI or
 when the BMC does not measure), _power_cap_ (_watts_, or _null_ for none, and
 _active_, asked every 10th step, _null_ without DCMI), _sensors_ (every sensor
-as *bmc sensors --json* has it), _log_ (_entries_, _free_bytes_, _capacity_,
+as *bmc sensors --json* has it), _series_ (a list beside _sensors_: for each,
+the instance its series is kept under, as *Inlet Temp* of *bmc.temp{Inlet
+Temp}*, or _null_ for one that has none), _log_ (_entries_, _free_bytes_, _capacity_,
 which is the entries and the room for more at 16 bytes each, and _overflow_)
 and _events_ (the newest 200 entries of the log as *bmc events --json* has
 them, oldest first). Their _time_ is RFC 3339 in UTC, as in the log lines.

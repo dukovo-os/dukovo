@@ -222,6 +222,10 @@ pub(crate) struct Watch {
     log_state: Option<LogState>,
     /// Every sensor as `bmc sensors --json` has it, as of the last look.
     views: Vec<SensorView>,
+    /// The instance each of `views` is kept under (`Inlet Temp` of
+    /// `bmc.temp{Inlet Temp}`), none for one that has no series: the
+    /// snapshot says it, so that `hardware server` asks for the same.
+    series: Vec<Option<String>>,
     /// The newest entries of the log, oldest first.
     recent: Vec<EventView>,
 }
@@ -252,6 +256,15 @@ fn safe(name: &str) -> String {
 /// current. Two sensors of one kind with one name are told apart by their
 /// numbers: `bmc.temp{Temp #4}`.
 pub(crate) fn series_names(measured: &[Measured]) -> Vec<Option<String>> {
+    instances(measured)
+        .into_iter()
+        .map(|kept| kept.map(|(metric, instance)| named(metric, &instance)))
+        .collect()
+}
+
+/// The metric and the instance of each of `measured`, as
+/// [`series_names`] joins them.
+fn instances(measured: &[Measured]) -> Vec<Option<(&'static str, String)>> {
     let name_of = |sensor: &Measured| {
         let name = safe(&sensor.name);
         if name.is_empty() { format!("sensor {}", sensor.number) } else { name }
@@ -270,7 +283,7 @@ pub(crate) fn series_names(measured: &[Measured]) -> Vec<Option<String>> {
                 measured.iter().filter(|other| other.kind == sensor.kind && name_of(other) == name);
             let instance =
                 if twins.count() > 1 { format!("{name} #{}", sensor.number) } else { name };
-            Some(named(metric, &instance))
+            Some((metric, instance))
         })
         .collect()
 }
@@ -291,6 +304,7 @@ impl Watch {
             cap: None,
             log_state: None,
             views: Vec::new(),
+            series: Vec::new(),
             recent: Vec::new(),
         }
     }
@@ -341,6 +355,8 @@ impl Watch {
         let sensors = self.sensors.as_deref().unwrap_or_default();
         let mut views = Vec::new();
         let mut measured = Vec::new();
+        // Which of `measured` each view is, if it is one.
+        let mut measures: Vec<Option<usize>> = Vec::new();
         for sensor in sensors {
             let reading = if sensor.readable_here() {
                 // A sensor the BMC will not read is unavailable, not a
@@ -354,11 +370,21 @@ impl Watch {
                 None
             };
             views.push(SensorView::new(link, sensor, reading.as_ref())?);
+            let mut at = None;
             if matches!(sensor.kind(), Some(Kind::Temperature | Kind::Fan | Kind::Power)) {
-                measured.extend(ipmi::measured_by(sensor, reading.as_ref()));
+                if let Some(one) = ipmi::measured_by(sensor, reading.as_ref()) {
+                    at = Some(measured.len());
+                    measured.push(one);
+                }
             }
+            measures.push(at);
         }
         self.views = views;
+        let kept = instances(&measured);
+        self.series = measures
+            .iter()
+            .map(|at| at.and_then(|at| kept[at].as_ref().map(|(_, instance)| instance.clone())))
+            .collect();
         let names = series_names(&measured);
         Ok(measured
             .iter()
@@ -419,6 +445,7 @@ impl Watch {
             power: Option<&'a Power>,
             power_cap: Option<&'a Cap>,
             sensors: &'a [SensorView],
+            series: &'a [Option<String>],
             log: Option<&'a LogState>,
             events: &'a [EventView],
         }
@@ -429,6 +456,7 @@ impl Watch {
             power: self.power.as_ref(),
             power_cap: self.cap.as_ref(),
             sensors: &self.views,
+            series: &self.series,
             log: self.log_state.as_ref(),
             events: &self.recent,
         })
@@ -1011,10 +1039,7 @@ mod tests {
         assert_eq!(told.len(), 2, "{told:?}");
         assert_eq!(told[0].key, "bmc-event:4");
         // The title is the event's plain sentence.
-        assert_eq!(
-            told[0].title,
-            "BMC: The temperature is above its critical limit (Inlet Temp)."
-        );
+        assert_eq!(told[0].title, "BMC: The temperature is above its critical limit (Inlet Temp).");
         assert_eq!(told[0].kind(), Some(About::Hardware));
         assert_eq!(told[0].severity, AlertSeverity::Critical);
         assert!(told[0].detail.contains("record 4"), "{}", told[0].detail);
@@ -1183,6 +1208,19 @@ mod tests {
         assert_eq!(found["power_cap"], serde_json::json!({"watts":350,"active":true}));
         assert_eq!(found["sensors"].as_array().unwrap().len(), 5);
         assert_eq!(found["sensors"][0]["name"], "Inlet Temp");
+        // Beside each sensor, the instance its series is kept under: each
+        // one a series of the step, and every sensor's series one of them.
+        let kept: Vec<&str> =
+            found["series"].as_array().unwrap().iter().filter_map(|one| one.as_str()).collect();
+        assert_eq!(found["series"].as_array().unwrap().len(), 5);
+        assert_eq!(kept[0], "Inlet Temp");
+        let sensors: Vec<&String> =
+            series.iter().map(|(name, _)| name).filter(|name| *name != "bmc.watts").collect();
+        assert_eq!(kept.len(), sensors.len(), "{kept:?} {sensors:?}");
+        for instance in kept {
+            let wanted = format!("{{{instance}}}");
+            assert!(sensors.iter().any(|name| name.ends_with(&wanted)), "{instance}");
+        }
         // Two entries of 16 bytes in a log of 0x0F00.
         assert_eq!(
             found["log"],

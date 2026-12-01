@@ -133,6 +133,19 @@ pub(crate) fn event(id: u16, time: &str, sensor: &str, text: &str, severity: &st
     })
 }
 
+/// The series metricsd keeps of `sensors`, beside them: the name of each
+/// temperature, fan and power sensor, which the fixture's sensors do not
+/// share.
+pub(crate) fn series(sensors: &[Value]) -> Vec<Option<String>> {
+    sensors
+        .iter()
+        .map(|sensor| {
+            let kept = matches!(sensor["unit"].as_str(), Some("°C" | "RPM" | "W"));
+            kept.then(|| sensor["name"].as_str().unwrap_or_default().to_string())
+        })
+        .collect()
+}
+
 /// A snapshot with `sensors` and `events` around them.
 pub(crate) fn snapshot(sensors: &[Value], events: &[Value], dcmi: bool) -> Value {
     json!({
@@ -145,6 +158,7 @@ pub(crate) fn snapshot(sensors: &[Value], events: &[Value], dcmi: bool) -> Value
         })),
         "power_cap": dcmi.then(|| json!({"watts": null, "active": false})),
         "sensors": sensors,
+        "series": series(sensors),
         "log": {"entries": 348, "free_bytes": 10704, "capacity": 1024, "overflow": false},
         "events": events
     })

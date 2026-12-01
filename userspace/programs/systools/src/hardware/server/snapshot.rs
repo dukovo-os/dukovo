@@ -15,8 +15,9 @@
 //! states it asserts: "fully redundant", "redundancy lost" and the rest.
 //!
 //! A sensor the snapshot does not give leaves its part `null` or empty.
-//! The series names are the ones metricsd keeps the history under
-//! (`bmc.temp{name}`), so that the page asks for the right ones.
+//! The series of each sensor is the instance metricsd keeps its history
+//! under (`Inlet Temp` of `bmc.temp{Inlet Temp}`), which the snapshot gives
+//! beside the sensors, so that the page asks for the right ones.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,6 +37,8 @@ pub(crate) struct Snapshot {
     power: Option<Draw>,
     power_cap: Option<Cap>,
     sensors: Vec<Sensor>,
+    /// Beside `sensors`: the instance of each one's series, if it has one.
+    series: Vec<Option<String>>,
     log: Option<Log>,
     events: Vec<Value>,
 }
@@ -347,32 +350,15 @@ impl Snapshot {
         (who.and_then(|who| who.maker.as_deref()), who.and_then(|who| who.firmware.as_deref()))
     }
 
-    /// The series name of each sensor, in order: `bmc.temp{name}` is kept
-    /// by metricsd as `name`, or `name #number` where two sensors of one
-    /// kind have one name. None for a sensor whose readings are not kept.
-    fn series_names(&self) -> Vec<Option<String>> {
-        let named = |sensor: &Sensor| {
-            let flat: String = sensor
-                .name
-                .chars()
-                .map(|c| if c.is_control() || c == '{' || c == '}' { '_' } else { c })
-                .collect();
-            let name = flat.trim();
-            if name.is_empty() { format!("sensor {}", sensor.number) } else { name.to_string() }
-        };
-        self.sensors
-            .iter()
-            .map(|sensor| {
-                let measure = sensor.measure()?;
-                let name = named(sensor);
-                let twins = self
-                    .sensors
-                    .iter()
-                    .filter(|other| other.measure() == Some(measure) && named(other) == name)
-                    .count();
-                Some(if twins > 1 { format!("{name} #{}", sensor.number) } else { name })
-            })
-            .collect()
+    /// The series of each sensor, in order, as metricsd wrote them beside
+    /// the sensors; none for each when the two lists do not match, as a
+    /// snapshot that does not give them.
+    fn series(&self) -> Vec<Option<String>> {
+        if self.series.len() == self.sensors.len() {
+            self.series.clone()
+        } else {
+            vec![None; self.sensors.len()]
+        }
     }
 
     /// The most redundant-ness that the sensors of these types say.
@@ -496,7 +482,7 @@ impl Snapshot {
 
     /// What the snapshot says of the machine's parts.
     pub(crate) fn picture(&self) -> Picture {
-        let series = self.series_names();
+        let series = self.series();
         let supplies = self.supplies(&series);
         Picture {
             supplies_redundant: self.redundancy(&["power supply", "power unit"]),
@@ -657,8 +643,10 @@ mod tests {
     use super::super::fixture::{reading, states};
     use super::*;
 
+    /// A snapshot of `sensors`, with their series as metricsd writes them.
     fn snapshot(sensors: &[Value]) -> Snapshot {
-        serde_json::from_value(json!({"sensors": sensors})).unwrap()
+        let series = super::super::fixture::series(sensors);
+        serde_json::from_value(json!({"sensors": sensors, "series": series})).unwrap()
     }
 
     fn supply(asserted: &[&str]) -> &'static str {
@@ -830,28 +818,26 @@ mod tests {
     }
 
     #[test]
-    fn series_are_named_as_metricsd_names_them() {
+    fn the_series_are_the_ones_the_snapshot_gives_beside_its_sensors() {
         let sensors = vec![
             reading(1, "Temp", ("temperature", "°C"), ("processor", 1), 50.0),
-            reading(2, "Temp", ("temperature", "°C"), ("processor", 2), 51.0),
-            reading(3, "Temp", ("fan", "RPM"), ("fan or cooling device", 1), 5000.0),
-            reading(4, "  {Odd}\u{7}Name ", ("fan", "RPM"), ("fan or cooling device", 2), 5000.0),
-            reading(5, " ", ("current", "W"), ("power supply", 1), 5.0),
-            reading(6, "Volts", ("voltage", "V"), ("power supply", 1), 5.0),
+            reading(2, "Fan1", ("fan", "RPM"), ("fan or cooling device", 1), 5000.0),
+            reading(3, "Volts", ("voltage", "V"), ("power supply", 1), 5.0),
         ];
-        let found = snapshot(&sensors).series_names();
-        let found: Vec<Option<&str>> = found.iter().map(Option::as_deref).collect();
-        assert_eq!(
-            found,
-            [
-                Some("Temp #1"),
-                Some("Temp #2"),
-                Some("Temp"),
-                Some("_Odd__Name"),
-                Some("sensor 5"),
-                None
-            ]
-        );
+        let given: Snapshot = serde_json::from_value(json!({
+            "sensors": sensors,
+            "series": ["Temp #1", "Fan1", null],
+        }))
+        .unwrap();
+        let picture = given.picture();
+        assert_eq!(picture.cooling.fans[0].series.as_deref(), Some("Fan1"));
+        assert_eq!(given.series(), [Some("Temp #1".into()), Some("Fan1".into()), None]);
+        // A snapshot whose series are not one for each sensor has none.
+        let none: Snapshot = serde_json::from_value(json!({"sensors": sensors})).unwrap();
+        assert_eq!(none.series(), [None, None, None]);
+        let short: Snapshot =
+            serde_json::from_value(json!({"sensors": sensors, "series": ["Temp"]})).unwrap();
+        assert_eq!(short.series(), [None, None, None]);
     }
 
     #[test]
