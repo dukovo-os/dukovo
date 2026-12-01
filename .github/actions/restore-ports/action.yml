@@ -13,6 +13,10 @@
 # that the jobs whose downloads were refused together do not ask again
 # together. The paths are those ports.yml saves, in the same order, as a
 # cache is found only by the paths it was saved with.
+#
+# It first drops what the Rust cache brought back of the ports' sources
+# (ADR 0923), so that every job builds and packs the ports on what this
+# action restores.
 
 name: Restore the built ports
 description: actions/cache/restore of the ports' cache, tried once more when it restores nothing
@@ -35,6 +39,23 @@ outputs:
 runs:
   using: composite
   steps:
+    # Swatinem/rust-cache saves all of target/, after a cleanup that
+    # deletes what is not Cargo's and goes on past what it cannot delete
+    # (Go's read-only module trees), so parts of the ports' sources come
+    # back with it: a crate ob fetched, without the notice its bundle is
+    # packed with, or a Go module folder that Go then takes for the whole
+    # module. The cache below holds the whole of them.
+    - name: Drop what the Rust cache kept of the ports' sources
+      shell: bash
+      env:
+        SOURCES: ${{ inputs.sources }}
+      run: |
+        dir=$(dirname "$SOURCES")
+        if [ -e "$dir" ]; then
+          chmod -R u+w "$dir"
+          rm -rf "$dir"
+        fi
+
     - name: Restore the built ports
       id: first
       uses: actions/cache/restore@v4
