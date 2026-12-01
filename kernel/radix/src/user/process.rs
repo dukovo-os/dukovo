@@ -46,10 +46,11 @@
 //! state, then its state, then a thread's signals, then a thread's
 //! scheduler state (`sched::wake`, `sched::interrupt`).
 
+use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::endpoint::NO_SLOT;
 use radix_abi::startup;
@@ -75,6 +76,7 @@ use super::methods::{Answer, answer};
 use super::names::Identity;
 use super::notify::{Notification, NotificationRef};
 use super::objects::{self, Found, Object};
+use super::posix::poll::Polled;
 use super::posix::{self, PosixState, ThreadSignals};
 use super::queue::EventQueue;
 use super::{
@@ -88,6 +90,11 @@ use crate::sched::{self, Name, Options, SpawnError, ThreadRef, wait};
 
 /// A process, shared.
 pub type ProcessRef = Arc<ProcessObject, Kmalloc>;
+
+/// What `ProcessObject::exited` holds once the process has exited.
+const EXITED: u8 = 1;
+/// What it holds besides, once its parent has waited for it.
+const REAPED: u8 = 2;
 
 /// How a thread of a process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,10 +142,15 @@ pub struct ProcessObject {
     /// Set, with the state locked, once its phase has left created and
     /// running: what a signal's sender looks at without the lock.
     ending: AtomicBool,
-    /// Set, with the state locked, once it has exited: what a waiter for
-    /// its end looks at, with the wait table's lock held, which interrupt
-    /// handlers take and the state's lock must not be taken under.
-    exited: AtomicBool,
+    /// [`EXITED`], set with the state locked, once it has exited: what a
+    /// waiter for its end looks at, with the wait table's lock held, which
+    /// interrupt handlers take and the state's lock must not be taken
+    /// under. With [`REAPED`] once its parent has waited for it (it is no
+    /// zombie any more), set before `polled` is changed for that: a process
+    /// file for it holds a weak reference, which keeps finding the process
+    /// while anything else holds it. One byte for both: the object is built
+    /// on the stack (ADR 0058), where each field costs its size twice.
+    exited: AtomicU8,
     /// How many of its threads have not exited, set with the state locked
     /// whenever it changes, for the same reason: `exec` waits on it.
     live_threads: AtomicUsize,
@@ -194,6 +206,14 @@ pub struct ProcessObject {
     /// How many of its threads are in `signal_wait`: a signal sent while
     /// none is wakes no one.
     pub signal_waiters: AtomicU32,
+    /// What polls of a signal file (`fs::signal_file`) made by this
+    /// process's threads, and of a process file (`fs::process_file`) for
+    /// it, look at: changed whenever a signal is queued for the process or
+    /// one of its threads, once it has exited, and once its parent has
+    /// waited for it. One for both, which costs a poll that looks again
+    /// for nothing, and on the heap: the object is built on the stack (ADR
+    /// 0058), where each field costs its size twice.
+    pub polled: Box<Polled, Kmalloc>,
     /// Whether a signal has stopped it: what its stopped threads wait on.
     pub stopped: AtomicBool,
     /// Whether it is a POSIX child: `exec` started it after `create`, so
@@ -209,6 +229,18 @@ pub struct ProcessObject {
     trace: SpinLock<Option<TraceRef>>,
     /// Whether one does: what each of its system calls looks at first.
     traced: AtomicBool,
+    /// Whether it may make its private anonymous memory writable and
+    /// executable at once (memory.jit, ADR 0624): set by radix-jit(2)'s
+    /// `allow`, copied by `fork`, kept by `exec`, and never cleared.
+    jit: AtomicBool,
+    /// Whether it asked for writable and executable memory without
+    /// memory.jit and was refused, which `/processes/<n>/status` and
+    /// radix-jit(2)'s `state` tell, so that a launcher can say why.
+    jit_refused: AtomicBool,
+    /// Its Linux side: whether its program is a Linux program, which each
+    /// of its system calls looks at as it looks at `traced`, and that
+    /// program's break (ADR 0611).
+    pub linux: super::linux::LinuxProcess,
 }
 
 struct State {
@@ -330,6 +362,7 @@ fn allocate(
     posix: PosixState,
     identity: Identity,
 ) -> Result<ProcessRef> {
+    let polled = Box::try_new_in(Polled::new(), kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
     let process = ProcessObject {
         number: if FIRST_MADE.swap(true, Ordering::Relaxed) { sched::take_number() } else { 1 },
         numbered: AtomicBool::new(false),
@@ -347,7 +380,7 @@ fn allocate(
             finishing: false,
         }),
         ending: AtomicBool::new(false),
-        exited: AtomicBool::new(false),
+        exited: AtomicU8::new(0),
         live_threads: AtomicUsize::new(0),
         on_exit,
         pending: SpinLock::new(None),
@@ -370,12 +403,16 @@ fn allocate(
         child_notify: SpinLock::new(None),
         signal_events: AtomicU64::new(0),
         signal_waiters: AtomicU32::new(0),
+        polled,
         stopped: AtomicBool::new(false),
         posix_child: AtomicBool::new(false),
         record_locks: AtomicBool::new(false),
         sem_undo: AtomicBool::new(false),
         trace: SpinLock::new(None),
         traced: AtomicBool::new(false),
+        jit: AtomicBool::new(false),
+        jit_refused: AtomicBool::new(false),
+        linux: super::linux::LinuxProcess::new(),
     };
     Arc::try_new_in(process, kmalloc()).map_err(|_| error(Kernel::NoMemory))
 }
@@ -511,6 +548,13 @@ impl ProcessObject {
         }
     }
 
+    /// Runs `f` on its threads, with their list locked: no thread starts
+    /// or leaves the process meanwhile. A Linux thread's TSYNC (ADR 0623)
+    /// checks and changes every thread's seccomp at once this way.
+    pub fn with_threads(&self, f: &mut dyn FnMut(&[ThreadRef])) {
+        f(&self.state.lock().threads);
+    }
+
     /// How many of its threads have not exited, read without a lock: as
     /// of a moment ago.
     pub fn thread_count(&self) -> usize {
@@ -621,6 +665,35 @@ impl ProcessObject {
     /// Sets its I/O class and level.
     pub fn set_io_priority(&self, class: u32, level: u32) {
         self.io_priority.store((class << 8) | (level & 0xff), Ordering::Relaxed);
+    }
+
+    /// Whether it has memory.jit (ADR 0624).
+    #[inline]
+    pub fn jit(&self) -> bool {
+        self.jit.load(Ordering::Acquire)
+    }
+
+    /// Gives it memory.jit, which it keeps until it ends.
+    pub fn allow_jit(&self) {
+        self.jit.store(true, Ordering::Release);
+    }
+
+    /// Whether it was refused writable and executable memory for want of
+    /// memory.jit.
+    pub fn jit_refused(&self) -> bool {
+        self.jit_refused.load(Ordering::Relaxed)
+    }
+
+    /// Notes that it asked for writable and executable memory without
+    /// memory.jit, which the caller refuses; the first time, in the log.
+    pub fn refuse_jit(&self) {
+        if !self.jit_refused.swap(true, Ordering::Relaxed) {
+            info!(
+                "Jit: process {} asked for memory that is writable and executable, which it may \
+                 not have without memory.jit",
+                self.number()
+            );
+        }
     }
 
     /// Keeps `args`, the arguments its new program starts with, each
@@ -745,6 +818,23 @@ impl ProcessObject {
         self.ending.load(Ordering::Acquire)
     }
 
+    /// Whether it has exited, read without a lock.
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire) != 0
+    }
+
+    /// Whether its parent has waited for it, or it never had one to: a
+    /// process file for it is hung up.
+    pub fn is_reaped(&self) -> bool {
+        self.exited.load(Ordering::Acquire) & REAPED != 0
+    }
+
+    /// Its parent has waited for it: the process files for it are hung up.
+    pub fn reaped(&self) {
+        self.exited.fetch_or(REAPED, Ordering::SeqCst);
+        self.polled.changed();
+    }
+
     /// Where it is in its life, and its exit code once it has exited.
     pub fn state(&self) -> (ProcessState, Option<u64>) {
         let state = self.state.lock();
@@ -760,7 +850,7 @@ impl ProcessObject {
     /// `deadline_ns`. Returns whether it exited.
     pub fn wait_until(&self, deadline_ns: u64) -> bool {
         wait::wait_until_or_timeout(self.key(), "process", deadline_ns, || {
-            self.exited.load(Ordering::Acquire)
+            self.exited.load(Ordering::Acquire) != 0
         })
     }
 
@@ -798,9 +888,11 @@ impl ProcessObject {
             window: AtomicU64::new(default_window()),
             process: process.clone(),
             signals: SpinLock::new(signals),
+            futex_bucket: AtomicUsize::new(0),
             poll_changed: AtomicBool::new(false),
             scheduling: Mutex::new(scheduling),
             stock: super::account::Stock::new(),
+            linux: super::linux::LinuxThread::new(),
         };
         let user: UserRef =
             Arc::try_new_in(user, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
@@ -861,6 +953,14 @@ impl ProcessObject {
                 return Err(fail(error(Kernel::NoMemory)));
             }
             let joins = !state.threads.is_empty();
+            // A program's thread passes its seccomp on to the thread it
+            // starts, as `clone`, `fork` and `execve` keep it on Linux:
+            // under this lock, which a TSYNC holds too, so that the new
+            // thread gets the chain the TSYNC gives or is in the list it
+            // gives it to (ADR 0623).
+            if let Some(starter) = sched::current().and_then(|me| me.user().cloned()) {
+                user.linux.seccomp.inherit(&starter.linux.seccomp);
+            }
             // Room was reserved above.
             let _ = state.threads.push_within_capacity(thread.clone());
             process.live_threads.store(state.threads.len(), Ordering::Release);
@@ -1024,7 +1124,7 @@ impl ProcessObject {
         let (code, notify) = {
             let mut state = self.state.lock();
             state.phase = ProcessState::Exited;
-            self.exited.store(true, Ordering::Release);
+            self.exited.fetch_or(EXITED, Ordering::Release);
             (state.code, state.notify.take())
         };
         if let Some((notification, badge)) = notify {
@@ -1036,6 +1136,7 @@ impl ProcessObject {
             info!("User: process {} ({name}) exited with code {code:#x}", self.number);
         }
         wait::wake_all(self.key());
+        self.polled.changed();
         if let Some(on_exit) = self.on_exit {
             on_exit(self, code);
         }
@@ -1160,6 +1261,27 @@ fn target<'a>(user: &'a UserRef, found: &'a Found, needs: Rights) -> Result<&'a 
 /// The process interface, on the process `found` in slot `slot`, kept
 /// out of line, as [`super::methods::call`] says.
 #[inline(never)]
+/// The caller's own process, if `found` is a capability to it with the
+/// rights `needs`, as the process methods that act on their caller check
+/// it: for the Linux table (ADR 0610), which does such a method's work
+/// with its records in the kernel's memory.
+pub(super) fn own_process<'a>(
+    user: &'a UserRef,
+    found: &Found,
+    needs: Rights,
+) -> Result<&'a ProcessRef> {
+    found.cap.check(ObjectKind::Process, needs).map_err(cap_error)?;
+    let own = match &found.object {
+        Some(Object::Process(target)) => ProcessRef::ptr_eq(target, &user.process),
+        None => found.held,
+        _ => false,
+    };
+    if !own {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    Ok(&user.process)
+}
+
 pub fn method(
     user: &UserRef,
     slot: u32,

@@ -10,12 +10,13 @@ with without a system call
 
 # DESCRIPTION
 
-*exec* maps two things into every program it starts: the *clock page*,
-read-only, and right above it the *vDSO*, a small shared object that
-reads the page (ADR 0616). The auxiliary vector gives the vDSO's address
-as *AT_SYSINFO_EHDR* (33). Dukovo's C library finds it there, as glibc,
-musl and Go's runtime find Linux's, and reads *CLOCK_REALTIME*,
-*CLOCK_MONOTONIC* and *CLOCK_BOOTTIME* without entering the kernel.
+*exec* maps two things into every program it starts, Linux's and
+Dukovo's alike: the *clock page*, read-only, and right above it the
+*vDSO*, a small shared object that reads the page (ADR 0616). The
+auxiliary vector gives the vDSO's address as *AT_SYSINFO_EHDR* (33).
+glibc, musl, Go's runtime and Dukovo's C library find it there and read
+*CLOCK_REALTIME*, *CLOCK_MONOTONIC* and *CLOCK_BOOTTIME* without entering
+the kernel.
 
 Nothing is mapped, and no *AT_SYSINFO_EHDR* given, where programs may not
 read the clock's counter: on a machine whose clock the kernel has not
@@ -100,4 +101,5 @@ shares both, as every process does.
 
 # SEE ALSO
 
-*radix-posix*(7), *radix-clock*(2), *radix-address-space*(2)
+*radix-linux*(7), *radix-posix*(7), *radix-clock*(2),
+*radix-address-space*(2)

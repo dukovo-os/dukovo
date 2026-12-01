@@ -31,12 +31,20 @@ updates.dukovo.org.
   the guided layout, the machine's name, UTC, and the lab's account with
   the hash of the lab's password. It boots the installed disk, signs in
   on the serial console, and runs `sysupdate channel beta` and
-  `sysupdate canary enrol NAME`. The lab then writes that disk to the
-  machine, as it writes a lab image, and waits on the machine's serial
-  console until the canary has reported to the update server, which it
-  first does once its updater has asked beta for updates. Its last line
-  is the `./ob release canary add NAME KEY` that puts the canary on the
-  server's list; Dukovo Ops' Add a canary runs both.
+  `sysupdate canary enrol NAME`. It puts the canary on the update
+  server's list with the key that prints, as `./ob release canary add
+  NAME KEY` does, in place of the entry an earlier install left, because
+  the server refuses a report signed by a key that is not listed. The
+  lab then writes that disk to the machine, as it writes a lab image,
+  and waits until its sign-in shows on the machine's serial console.
+  `ob lab canary` then asks the update server until it has the canary's
+  first report, which the canary sends once its updater has asked beta
+  for updates, and counts it green. It updates dukovo-lab first, as
+  `ob lab` does, and stops when the update fails, since the write comes
+  last. When this PC has no /dev/kvm, it loads the CPU's KVM module with
+  sudo.
+  Dukovo Ops' Add a canary runs it in a terminal, where the lab PC's
+  sudo and the update server's ask for their passwords.
 - **A canary is its machine file's role.** `ob lab canary` sets `role =
   "canary"` and takes the machine out of its pool. dukovo-lab refuses
   every run on a canary but the one `ob lab canary` makes, and leaves
@@ -58,10 +66,16 @@ updates.dukovo.org.
 - A canary runs the release as published, installed by its installer,
   and takes each beta release as any computer online does.
 - The lab reads a canary over its serial console alone: it has the lab's
-  account for a person at that console, and no SSH key.
+  account for a person at that console, and no SSH key. The sign-in is
+  the last the lab sees there, since a port that holds a sign-in carries
+  no log, so whether the canary reports is the update server's to say.
 - Making a canary again is the same command; the new enrollment has a
-  new key, so the old one is taken off the server's list with `./ob
-  release canary remove NAME` first.
+  new key, which takes the old one's place on the server's list.
+- From the listing to the first report, about half an hour, the canary
+  is not green, and the server holds the waves as it does for any
+  canary with no report. A write that fails leaves it so until `./ob
+  lab canary NAME` runs again or `./ob release canary remove NAME`
+  takes it off.
 - The lab PC forwards packets while a canary is enrolled, and the
   canaries' traffic leaves as the lab PC's. The rest of the lab network
   stays closed: no other machine is offered a router, and the table

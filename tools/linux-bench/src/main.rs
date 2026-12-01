@@ -6,12 +6,27 @@
 //!
 //! ```text
 //! linux-bench [--rounds <count>] [--posix-bench <program>] [--git <program>]
-//!             [--disc <device>] [--sd <device>] [--only scaling]
+//!             [--disc <device>] [--sd <device>] [--only scaling|linux]
+//! linux-bench --exit <code>
 //! ```
 //!
 //! With `--only scaling` it runs only the POSIX benchmarks' open/close
 //! scaling benchmark (`ob bench --scaling`); as process 1 it gets that
 //! from the kernel command line, after `--`.
+//!
+//! The rows of a static Linux program's own system calls,
+//! `lx_syscall_null`, `lx_clone_thread`, `lx_fork_exec_wait`,
+//! `lx_epoll_wait`, `lx_futex_wake`, `lx_clock_gettime`,
+//! `lx_forwarded_null`, `lx_seccomp_null` and `lx_seccomp_filtered`,
+//! touch nothing but what such a program is given (no `/proc`, `/sys` or
+//! `/dev`, no other program), so that this one static binary runs the same
+//! rows on Linux and, under the Linux personality (ADR 0610), on Dukovo,
+//! where `--only linux` runs them alone. `lx_fork_exec_wait` runs this
+//! program again with `--exit 0`, which ends at once and does nothing else.
+//! `lx_clock_gettime` is answered by the vDSO on both (ADR 0616) and
+//! enters no system call. `lx_forwarded_null` is a call that Dukovo's
+//! kernel hands to linuxd (ADR 0618), and the two seccomp rows run in a
+//! child process under Podman's default profile (ADR 0623).
 //!
 //! It prints one line per benchmark, in the format of the Radix benchmark
 //! programs:
@@ -157,7 +172,17 @@ fn main() {
     let mut disc = None;
     let mut sd = None;
     let mut scaling = false;
-    let mut args = std::env::args().skip(1);
+    let mut linux = false;
+    // `--exit <code>` is what `lx_fork_exec_wait` runs this program as: it
+    // ends before anything else is set up, so that the row times the
+    // system's fork, exec and wait and not this program's start.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, code] = argv.as_slice()
+        && flag == "--exit"
+    {
+        std::process::exit(code.parse().unwrap_or(2));
+    }
+    let mut args = argv.into_iter();
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
@@ -169,6 +194,7 @@ fn main() {
             ("--disc", Some(device)) => disc = Some(PathBuf::from(device)),
             ("--sd", Some(device)) => sd = Some(PathBuf::from(device)),
             ("--only", Some(what)) if what == "scaling" => scaling = true,
+            ("--only", Some(what)) if what == "linux" => linux = true,
             ("--btrfs-log", Some(mode)) if mode == "make" || mode == "list" => {
                 btrfs_log = Some(mode);
             }
@@ -176,7 +202,7 @@ fn main() {
                 eprintln!(
                     "usage: linux-bench [--rounds <count>] [--posix-bench <program>] \
                      [--git <program>] [--disc <device>] [--sd <device>] \
-                     [--btrfs-log make|list] [--only scaling]"
+                     [--btrfs-log make|list] [--only scaling|linux] | --exit <code>"
                 );
                 std::process::exit(2);
             }
@@ -224,6 +250,16 @@ fn main() {
         }
         return;
     }
+    if linux {
+        // `--only linux`: a static program's own calls, as run on Dukovo too.
+        pin(first);
+        linux_rows(rounds);
+        if std::process::id() == 1 {
+            println!("linux-bench: done");
+            power_off();
+        }
+        return;
+    }
     pin(first);
 
     let calls = rounds * 2;
@@ -234,6 +270,7 @@ fn main() {
     report("fresh_page", rounds / 2, fresh_page);
     memory_copy();
     files(rounds / 2);
+    linux_rows(rounds);
 
     for (place, other) in [("same_cpu", Some(first)), ("cross_cpu", cpus.get(1).copied())] {
         let Some(other) = other else {
@@ -340,6 +377,86 @@ fn getppid() {
     let _ = linux::parent_through_system_call();
 }
 
+/// The rows of `--only linux`: the costs a static Linux program pays on
+/// its own, each the same code on Linux and on Dukovo. A thread made and
+/// joined and a program run and waited for take far longer than a call, so
+/// they run fewer times than the rounds the calls do.
+fn linux_rows(rounds: u64) {
+    report("lx_syscall_null", rounds * 2, getppid);
+    report("lx_clone_thread", rounds / 20, || {
+        std::thread::spawn(|| {}).join().expect("a thread that does nothing ends");
+    });
+    if let Some(program) = own_path() {
+        report("lx_fork_exec_wait", rounds / 100, || fork_exec_wait(&program));
+    } else {
+        eprintln!("linux-bench: no path to run this program again, so no lx_fork_exec_wait");
+    }
+    report("lx_epoll_wait", rounds, epoll_idle());
+    let nobody = AtomicU32::new(0);
+    report("lx_futex_wake", rounds * 2, || linux::futex_wake(&nobody, 1));
+    report("lx_clock_gettime", rounds * 2, clock_gettime);
+    // Dukovo's kernel hands this call to linuxd and back.
+    report("lx_forwarded_null", rounds / 10, || {
+        let _ = linux::persona();
+    });
+    seccomp_rows(rounds);
+}
+
+/// Podman's default seccomp profile, as libseccomp compiles it for x86-64:
+/// the filter that radix-bpf's tests read (kernel/lib/bpf/src/fixtures).
+const PODMAN_PROFILE: &[u8] =
+    include_bytes!("../../../kernel/lib/bpf/src/fixtures/podman-default.bpf");
+
+/// The cost of a call under a container's seccomp filter, in a child
+/// process, as a filter holds for good: getppid, which the profile allows
+/// whatever its arguments, so that Linux's cache of such calls (and
+/// Dukovo's, ADR 0623) answers without running the filter, and
+/// personality(0xffffffff), whose argument the filter checks, so that it
+/// runs each time; less `lx_forwarded_null`, that is the filter's cost.
+fn seccomp_rows(rounds: u64) {
+    std::io::stdout().flush().ok();
+    // The process has one thread here: every thread has been joined.
+    let child = match process::fork().expect("fork") {
+        Fork::Parent(child) => child,
+        Fork::Child => {
+            match linux::install_seccomp_filter(PODMAN_PROFILE) {
+                Ok(()) => {
+                    report("lx_seccomp_null", rounds * 2, getppid);
+                    report("lx_seccomp_filtered", rounds / 10, || {
+                        let _ = linux::persona();
+                    });
+                }
+                Err(err) => eprintln!("linux-bench: cannot install the seccomp filter: {err}"),
+            }
+            std::io::stdout().flush().ok();
+            // The child ends here, without unwinding the parent's state.
+            process::exit_now(0);
+        }
+    };
+    process::wait(child).expect("cannot wait for the process of the seccomp rows");
+}
+
+/// The path this program can be run by again: where the system says it is,
+/// else the absolute path it was started with, as a system with no `/proc`
+/// gives it.
+fn own_path() -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStringExt;
+    let path = std::env::current_exe().ok().or_else(|| {
+        std::env::args_os().next().map(PathBuf::from).filter(|path| path.is_absolute())
+    })?;
+    std::ffi::CString::new(path.into_os_string().into_vec()).ok()
+}
+
+/// Makes a process, has it run `program --exit 0` and waits for it: one
+/// round of `lx_fork_exec_wait`.
+fn fork_exec_wait(program: &std::ffi::CStr) {
+    let status = linux::fork_exec_wait(program, &[program, c"--exit", c"0"]).expect("fork");
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "the program run again ended with status {status}"
+    );
+}
+
 /// A descriptor to look up: an eventfd, which every Linux has.
 fn some_fd() -> BorrowedFd<'static> {
     static FD: std::sync::OnceLock<OwnedFd> = std::sync::OnceLock::new();
@@ -355,6 +472,48 @@ fn fcntl_getfd() {
 fn getrandom_64() {
     let mut bytes = [0u8; 64];
     random::fill(&mut bytes).expect("getrandom");
+}
+
+/// How many idle pipes `lx_epoll_wait` watches beside the one that is made
+/// ready, as the POSIX benchmarks' `posix_events_idle` does.
+const IDLE_PIPES: usize = 1000;
+
+/// An epoll instance watching the read ends of 1,001 pipes for reading,
+/// edge-triggered, and a round that writes a byte to the last pipe, asks
+/// without waiting for the one event that makes, and reads the byte back:
+/// `posix_events_idle`'s round, as a static Linux program makes it. The
+/// pipes take 2,002 descriptors, more than the 1,024 a process may hold at
+/// first, so the limit goes up to the hard one.
+fn epoll_idle() -> impl FnMut() {
+    // RLIMIT_NOFILE is 7, which glibc's headers type as unsigned.
+    #[allow(clippy::cast_possible_wrap, reason = "7 fits")]
+    let files = libc::RLIMIT_NOFILE as libc::c_int;
+    let (_, hard) = process::limit(files).expect("getrlimit");
+    process::set_limit(files, hard, hard).expect("setrlimit");
+    let epoll = linux::epoll().expect("epoll_create1");
+    let events = (libc::EPOLLIN | libc::EPOLLET).cast_unsigned();
+    let pipes: Vec<_> = (0..=IDLE_PIPES)
+        .map(|_| {
+            let (reader, writer) = std::io::pipe().expect("cannot make a pipe");
+            linux::epoll_watch(&epoll, &reader, events).expect("epoll_ctl");
+            (reader, writer)
+        })
+        .collect();
+    let mut ready = [libc::epoll_event { events: 0, u64: 0 }; 64];
+    move || {
+        let (reader, writer) = &pipes[IDLE_PIPES];
+        let mut byte = [0u8];
+        (&*writer).write_all(b"x").expect("a write to a pipe with room");
+        let count = linux::epoll_ready_now(&epoll, &mut ready).expect("epoll_wait");
+        assert_eq!(count, 1, "epoll_wait returned {count}");
+        (&*reader).read_exact(&mut byte).expect("the byte just written");
+    }
+}
+
+/// The time of the monotonic clock through the C library, which reads the
+/// vDSO's page, on Linux and on Dukovo alike, and enters no system call.
+fn clock_gettime() {
+    std::hint::black_box(sysapi::time::monotonic_ns());
 }
 
 const PAGE: usize = 4096;

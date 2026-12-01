@@ -1083,6 +1083,10 @@ impl UserMode for Arch {
         from.space().copy_into(to.space(), start, end, &mut decide)
     }
 
+    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64) -> Result<(), MapPageError> {
+        space.space().move_entries(from, to, pages.saturating_mul(memory::PAGE))
+    }
+
     fn free_page_tables(space: &Self::Space) {
         space.space().free_empty_tables();
     }
@@ -1115,6 +1119,10 @@ impl UserMode for Arch {
         regs.set_results(results);
     }
 
+    fn set_stack_pointer(regs: &mut Self::UserRegisters, sp: u64) {
+        regs.rsp = sp;
+    }
+
     fn thread_pointer(regs: &Self::UserRegisters) -> u64 {
         regs.fs_base
     }
@@ -1139,6 +1147,14 @@ impl UserMode for Arch {
         user::push_signal_frame(frame)
     }
 
+    fn signal_frame_size() -> u64 {
+        user::signal_frame_size()
+    }
+
+    fn hardware_capabilities() -> u64 {
+        u64::from(cpu::cpuid(1, 0).edx)
+    }
+
     fn pop_signal_frame(context: u64, regs: &mut SyscallRegs) -> Option<u64> {
         user::pop_signal_frame(context, regs)
     }
@@ -1153,6 +1169,10 @@ impl UserMode for Arch {
 
     fn copy_to_user(dst: u64, src: &[u8]) -> bool {
         user::copy_to_user(dst, src)
+    }
+
+    fn user_compare_exchange(address: u64, expected: u32, new: u32) -> Option<u32> {
+        user::compare_exchange(address, expected, new)
     }
 
     fn new_shared(pages: usize) -> Option<Self::Shared> {

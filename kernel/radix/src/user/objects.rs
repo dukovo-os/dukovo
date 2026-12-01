@@ -60,6 +60,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use super::account::Charge;
 use super::device::{DeviceObject, DeviceRef};
 use super::ipc::{Endpoint, EndpointRef};
+use super::linux::forward::{CallRef, LinuxCall};
 use super::memory::{FrameObject, FrameRef, SpaceObject, SpaceRef};
 use super::notify::{Notification, NotificationRef};
 use super::process::{ProcessObject, ProcessRef};
@@ -115,6 +116,10 @@ pub enum Object {
     KernelSettings,
     /// An event queue (radix-event-queue(2)).
     EventQueue(QueueRef),
+    /// A Linux call forwarded to linuxd (radix-linux-call(2)).
+    LinuxCall(CallRef),
+    /// The authority to give processes memory.jit (radix-jit(2)).
+    Jit,
 }
 
 impl Object {
@@ -140,6 +145,8 @@ impl Object {
             Object::Firewall => ObjectKind::Firewall,
             Object::KernelSettings => ObjectKind::KernelSettings,
             Object::EventQueue(_) => ObjectKind::EventQueue,
+            Object::LinuxCall(_) => ObjectKind::LinuxCall,
+            Object::Jit => ObjectKind::Jit,
         }
     }
 }
@@ -322,6 +329,8 @@ enum Kept {
     Firewall,
     KernelSettings,
     EventQueue(Weak<EventQueue, Kmalloc>),
+    LinuxCall(Weak<LinuxCall, Kmalloc>),
+    Jit,
 }
 
 impl Kept {
@@ -347,6 +356,8 @@ impl Kept {
             Object::Firewall => Kept::Firewall,
             Object::KernelSettings => Kept::KernelSettings,
             Object::EventQueue(queue) => Kept::EventQueue(Arc::downgrade(queue)),
+            Object::LinuxCall(call) => Kept::LinuxCall(Arc::downgrade(call)),
+            Object::Jit => Kept::Jit,
         }
     }
 
@@ -373,6 +384,8 @@ impl Kept {
             Kept::Firewall => Object::Firewall,
             Kept::KernelSettings => Object::KernelSettings,
             Kept::EventQueue(queue) => Object::EventQueue(queue.upgrade()?),
+            Kept::LinuxCall(call) => Object::LinuxCall(call.upgrade()?),
+            Kept::Jit => Object::Jit,
         })
     }
 }
@@ -908,6 +921,9 @@ pub fn released(kept: Option<Recorded>, by: Option<&super::UserThread>) {
         // Its watches go with its last reference (`queue::EventQueue`'s
         // drop), which frees only memory.
         Object::EventQueue(_) => {}
+        // The call goes on until its answer; the capability's end ends
+        // nothing but the reach of its holder.
+        Object::LinuxCall(_) => {}
         Object::Space(_)
         | Object::Random
         | Object::KernelLog
@@ -917,7 +933,8 @@ pub fn released(kept: Option<Recorded>, by: Option<&super::UserThread>) {
         | Object::Clock
         | Object::Devices
         | Object::Firewall
-        | Object::KernelSettings => {}
+        | Object::KernelSettings
+        | Object::Jit => {}
     }
     // What it was charged is given back once it has closed.
     match (charge, by) {

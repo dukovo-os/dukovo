@@ -46,15 +46,16 @@ The same from a terminal, a command at a time:
 ./ob lab canary NAME                # make a real lab machine a canary of the beta channel
 ```
 
-`./ob lab canary NAME` takes 20 to 40 minutes and prints `./ob release
-canary add NAME KEY` last, the line that puts the canary on the update
-server's list. It installs the release that the beta channel serves in
-QEMU from its signed install stick, enrolls the system as a canary, sets
-`role = "canary"` in the machine's file, and has the lab write the disk
-to the machine and wait until it has reported to the update server as
-the canary (`updates/canary-start`, which only this command runs). The
-machine's file needs a driver that boots it from the lab network and its
-MAC address.
+`./ob lab canary NAME` takes 20 to 40 minutes. It installs the release
+that the beta channel serves in QEMU from its signed install stick,
+enrolls the system as a canary, sets `role = "canary"` in the machine's
+file, puts the canary on the update server's list with its key, has the
+lab write the disk to the machine and wait for its sign-in on the serial
+console (`updates/canary-start`, which only this command runs), and asks
+the update server until it has the canary's first report. It asks for this PC's sudo password and the update
+server's, and loads the KVM module (`kvm_amd` or `kvm_intel`) when this
+PC has not loaded it. The machine's file needs a driver that boots it
+from the lab network and its MAC address.
 
 `./ob lab run` and `./ob lab ui` build the lab image,
 `out/dukovo-1.0.0-alpha.1-x86_64-lab.img`, first; `--no-build` tests the one
@@ -329,6 +330,26 @@ a machine with no internet; it leaves out the commands that need the
 grant "runs with your access", which no console in a test can give. With an image given by `--image`, `./ob lab` packs no
 bundles but names the ones this tree packed already, if any. Without the
 bundles or the ports' builds those tests are skipped too.
+
+`processes/linux-view` is of the same kind: it installs the Linux base
+bundle, which `./ob lab` packs from `ports/linux-base` with the others,
+builds `userspace/linux/view.c` on the lab PC with its own `cc` and glibc,
+as a program on a Linux machine is built (`lab/tests/processes/linux-view.sh`
+copies it over), and runs it from a folder that is not its own, then again
+with `--restart`, which ends `linuxd` in the middle of the run.
+
+`processes/linux-seccomp` and `processes/linux-jit` build the boot
+tests' own programs, `userspace/posix/linux/seccomp.c` and `jit.c`, on
+the lab PC with its `cc` and static glibc (`lab/tests/processes/linux-static.sh`,
+which skips the test on a PC without them), and run them on the machine's
+own processor through `linux run`: seccomp's filters, actions and
+inheritance (ADR 0623), and machine code written into private memory and
+run, with memory.jit given by `linux run --allow-jit` and refused without
+it (ADR 0624). `processes/linux-node` installs the Linux base and the
+Node.js bundles, which `./ob lab` packs from `ports/node-24` and
+`ports/node-26`, and runs line 26's `node`, `npm` and `npx` through
+`linux run --allow-jit`, since a command that runs with your access asks
+at a console the first time, which a test has none of.
 
 Removable media go in and out with steps of their own: `usb` plugs and
 pulls a USB stick, `card` puts a memory card in a card reader, `disc` a

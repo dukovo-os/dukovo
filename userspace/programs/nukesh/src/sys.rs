@@ -12,9 +12,10 @@
 //! it.
 
 use std::ffi::{CStr, CString};
-use std::io::{Error, IsTerminal, Result, SeekFrom};
+use std::io::{Error, IsTerminal, Read, Result, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::Duration;
@@ -23,6 +24,8 @@ use sysapi::numbered;
 use sysapi::poll::PollFd;
 use sysapi::process::Fork;
 use sysapi::terminal::When;
+
+use crate::personality;
 
 /// Descriptors the shell keeps for itself (saved descriptors, the script
 /// it reads) are at or above this, out of the way of the 0 to 9 that
@@ -60,9 +63,40 @@ pub fn fork() -> Result<i32> {
 
 /// Runs `path` in place of this process; it returns only on failure. The
 /// program keeps the signals the shell ignores, its signal mask, and the
-/// descriptors redirections put at their numbers.
+/// descriptors redirections put at their numbers. A dynamic program
+/// written for Linux, which the kernel cannot start for want of its
+/// dynamic linker, runs through `linux run`, which builds the view its
+/// libraries and `/proc` are in (ADR 0622). The shell looks at the file
+/// only then, so that other programs cost nothing more. A shell that is
+/// in a Linux view already, as `/bin/sh` there (ADR 0626), has no `linux
+/// run` to start: what the kernel cannot start there does not run.
 pub fn execve(path: &CStr, argv: &[CString], envp: &[CString]) -> Error {
-    sysapi::process::exec(path, argv, envp)
+    let error = sysapi::process::exec(path, argv, envp);
+    if cfg!(target_os = "radix")
+        && error.raw_os_error() == Some(libc::ENOENT)
+        && !personality::in_linux_view()
+        && is_linux_view_program(path)
+    {
+        let command = personality::linux_command(path, argv);
+        return sysapi::process::exec(personality::LINUX, &command, envp);
+    }
+    error
+}
+
+/// Whether the file at `path` is a dynamic program for Linux, from its
+/// first bytes and its size; not if it cannot be read.
+fn is_linux_view_program(path: &CStr) -> bool {
+    // Not blocking: a pipe by that name has nothing to read, and is no program.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())));
+    let Ok(mut file) = opened else { return false };
+    let mut head = vec![0u8; personality::HEAD];
+    let n = file.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    let size = file.metadata().map_or(head.len() as u64, |metadata| metadata.len());
+    personality::runs_in_linux_view(&head, size)
 }
 
 /// A pipe, both ends closed on exec: (read end, write end).

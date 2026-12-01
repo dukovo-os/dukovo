@@ -45,6 +45,7 @@ mod manuals;
 mod memtest;
 mod npm;
 mod patched;
+mod personality;
 mod pin;
 mod ports;
 mod process;
@@ -298,9 +299,9 @@ press Ctrl-A then X to quit QEMU. KVM is used when /dev/kvm is accessible.
                        as ./ob image takes them"
         }
         "test" => {
-            "Usage: ./ob test [unit | boot | kani | tla | tuf | corpus | riscv | lab-writer | go-suite]
-                 [--case <name>]... [--shard <part>/<parts>] [--timeout <seconds>]
-                 [--retry] [--debug | --release]
+            "Usage: ./ob test [unit | boot | kani | tla | tuf | corpus | riscv | lab-writer | go-suite
+                 | linux-suite] [--case <name>]... [--shard <part>/<parts>]
+                 [--timeout <seconds>] [--retry] [--debug | --release]
        ./ob test boot --affected <commit> [--shard <part>/<parts> | --list | --plan] [--retry]
        ./ob test boot --case <name>... --image-only
        ./ob test replay [--case <name>] [--points all|<n>] [--part <k>/<m>] [--seed <n>]
@@ -329,7 +330,11 @@ checks what it writes (a minute or two with KVM). `go-suite` runs Go's own
 tests of its standard library on Dukovo, with the Go bundle's `go`: an
 hour or more with KVM, which is why plain `ob test` leaves it out; --timeout
 is how long the machine may run (3 hours 32 minutes without it), and the
-log is out/test/go-suite.log. `boot --shard 2/5`
+log is out/test/go-suite.log. `linux-suite` builds LTP's system call tests,
+runs them on this machine's Linux as an ordinary user, and runs the ones that
+pass there in Dukovo's Linux view, with the seccomp differential: about 8
+minutes on Linux and up to 2 hours on Dukovo, and the report is
+out/test/linux-suite.txt. `boot --shard 2/5`
 runs the second of five shares of the boot tests, as CI's parallel jobs
 do; the shares take about as long by the times in
 tools/xtask/src/test/times.txt. `boot --affected
@@ -620,11 +625,13 @@ lab/actions.toml names a test (host, boot or lab) that is not in the tree.
 40 minutes, in a terminal on the lab PC (KVM, QEMU, OVMF, gh and dukovo-lab).
 The machine's file needs a driver that boots it from the lab network (amt,
 plug or redfish) and its MAC address. It installs the release beta serves in
-QEMU from its signed install stick, enrols it with sysupdate canary enrol,
-sets role = \"canary\" in the machine's file, has the lab write the disk to
-the machine and wait for its updater to check in with beta, and prints
-./ob release canary add <name> <key> last. sudo is asked once, for the lab
-network's route out for canaries.
+QEMU from its signed install stick, enrolls it with sysupdate canary enrol,
+sets role = \"canary\" in the machine's file, puts it on the update server's
+list with its key, has the lab write the disk to the machine, and waits
+until the update server has the canary's first report. It updates
+dukovo-lab first, and loads the KVM module when /dev/kvm is missing.
+sudo is asked once for the lab network's route out for canaries, and the
+update server asks for its own password.
 
   --no-build         Test the lab image already in out/
   --image <file>     Test this image instead of building one

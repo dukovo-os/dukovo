@@ -37,21 +37,40 @@
 //! A waiter on shared memory holds what it waits on until it is off its
 //! list, so that its key names nothing else while it waits, even if every
 //! space unmaps it.
+//!
+//! Since version 4 of the interface (ADR 0617) a waiter has a bit set, and
+//! a wake passes over the waiters whose sets share no bit with its own
+//! ([`wake`]); a requeue wakes some waiters of one word and moves others
+//! to wait on another, where a wake of that word finds them, without
+//! waking them ([`requeue`]); a wake-op changes one word in one atomic step
+//! and wakes waiters of two ([`wake_op`]). The calls that work on two
+//! words lock both lists, the one first in [`LISTS`] first, so that no two
+//! of them wait for each other, and do all their work in one step: a
+//! waiter that checked either word before cannot sleep through it. A
+//! waiter's list is the one its thread's `futex_bucket` names, set when it
+//! begins to wait and changed only by a requeue that holds both lists, so
+//! a waiter that stops waiting for a timeout or a signal looks for itself
+//! in the list it is in now ([`leave`]). A requeue moves a waiter only to
+//! a word of the memory it waits in, which is what it holds; one whose
+//! new word is in other memory is woken instead ([`move_waiters`]).
 
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use core::sync::atomic::Ordering;
 
+use radix_abi::address_space::{FUTEX_ALL, FutexWaitFlags};
 use radix_abi::errors::Kernel;
-use radix_hal::UserMode;
+use radix_hal::{Timer, UserMode};
+use radix_linux::futex::WakeOp;
 use radix_mm::Kmalloc;
-use radix_sync::Mutex;
+use radix_sync::{Mutex, MutexGuard};
 
 use super::anon::SharedRef;
 use super::{FrameRef, RingRef, SpaceObject, kmalloc};
 use crate::Arch;
 use crate::sched::{self, ThinRef, ThreadRef, wait};
 use crate::user::posix::signal::{Restart, interrupted};
-use crate::user::{Result, error};
+use crate::user::{Result, UserRef, error};
 
 /// How many lists waiters are spread over.
 const BUCKETS: usize = 64;
@@ -71,6 +90,18 @@ pub struct Key {
     pub(super) hold: Option<Held>,
 }
 
+impl Key {
+    /// Whether `waiter` waits on the word this names.
+    fn names(&self, waiter: &Waiter) -> bool {
+        waiter.owner == self.owner && waiter.offset == self.offset
+    }
+
+    /// The place in [`LISTS`] of the list for the word this names.
+    fn list(&self) -> usize {
+        list(self.owner, self.offset)
+    }
+}
+
 /// Memory several spaces may map, held by a waiter on a word of it: a
 /// pointer each, so that a key stays small enough to move cheaply.
 #[expect(dead_code, reason = "held only to keep the memory alive")]
@@ -87,8 +118,20 @@ pub enum Held {
 struct Waiter {
     owner: usize,
     offset: u64,
+    /// Its bit set, never empty: a wake whose set shares no bit with it
+    /// passes it over. Its niche keeps the oldest waiter, with the list's
+    /// lock, in one line.
+    bits: NonZeroU32,
     /// Its thread, whose flag the waker sets, in one word.
     thread: ThinRef,
+}
+
+impl Waiter {
+    /// Whether a wake of the word `key` names with the bit set `bits`
+    /// wakes it.
+    fn woken_by(&self, key: &Key, bits: u32) -> bool {
+        key.names(self) && self.bits.get() & bits != 0
+    }
 }
 
 /// One list of waiters, with its lock and its oldest waiter in one cache
@@ -159,6 +202,131 @@ impl Waiters {
         self.more -= 1;
         Some(rest.remove(at))
     }
+
+    /// Makes up to `count` of the waiters of list `index` on the word
+    /// `from` names, oldest first, wait on the word at `offset` of the
+    /// same memory instead, where they are: for a requeue whose two words
+    /// share a list. Returns how many.
+    fn rename(&mut self, index: usize, from: &Key, offset: u64, count: u32) -> u32 {
+        let mut moved = 0;
+        if let Some(first) = self.first.as_mut().filter(|w| count > 0 && from.names(w)) {
+            first.offset = offset;
+            moved += 1;
+        }
+        if self.more == 0 || moved == count {
+            return moved;
+        }
+        let mut more = MORE[index].lock();
+        let left = (count - moved) as usize;
+        for waiter in more.iter_mut().flatten().filter(|w| from.names(w)).take(left) {
+            waiter.offset = offset;
+            moved += 1;
+        }
+        moved
+    }
+}
+
+/// The lists of two words, locked: the one first in [`LISTS`] first, so
+/// that two calls that each lock two lists cannot each hold one the other
+/// waits for; one lock, and no second, when they share a list.
+struct Pair {
+    first: MutexGuard<'static, Waiters>,
+    second: Option<MutexGuard<'static, Waiters>>,
+    /// Whether the second word's list comes first in [`LISTS`].
+    swapped: bool,
+}
+
+impl Pair {
+    /// Locks the lists of the words `one` and `two` name.
+    fn lock(one: &Key, two: &Key) -> Pair {
+        let (a, b) = (one.list(), two.list());
+        if a == b {
+            return Pair { first: LISTS[a].0.lock(), second: None, swapped: false };
+        }
+        let (low, high) = (a.min(b), a.max(b));
+        let first = LISTS[low].0.lock();
+        // Lock order: the list first in LISTS, then the other.
+        let second = Some(LISTS[high].0.lock_nested(1));
+        Pair { first, second, swapped: b < a }
+    }
+
+    /// The first word's list and the second's: the same list twice is
+    /// given as one, with `None` for the second.
+    fn lists(&mut self) -> (&mut Waiters, Option<&mut Waiters>) {
+        match (&mut self.second, self.swapped) {
+            (None, _) => (&mut *self.first, None),
+            (Some(second), false) => (&mut *self.first, Some(&mut **second)),
+            (Some(second), true) => (&mut **second, Some(&mut *self.first)),
+        }
+    }
+}
+
+/// Threads taken off their lists as woken, to be woken once the lists
+/// are unlocked: [`WAKE_BATCH`] of them at most.
+struct Woken {
+    threads: [Option<ThinRef>; WAKE_BATCH],
+    count: usize,
+}
+
+impl Woken {
+    fn new() -> Woken {
+        Woken { threads: [const { None }; WAKE_BATCH], count: 0 }
+    }
+
+    /// Whether it holds as many threads as it can.
+    fn is_full(&self) -> bool {
+        self.count == WAKE_BATCH
+    }
+
+    /// Takes `waiter`, just taken off its list, as woken: its flag is set
+    /// now, with the list locked, and its thread wakes in [`Woken::wake`].
+    fn take(&mut self, waiter: Waiter) {
+        debug_assert!(!self.is_full());
+        waiter.thread.futex_woken.store(true, Ordering::Release);
+        self.threads[self.count] = Some(waiter.thread);
+        self.count += 1;
+    }
+
+    /// Wakes the threads it holds, giving each its waiter's reference
+    /// ([`sched::wake_given`]), and holds none.
+    fn wake(&mut self) {
+        for thread in &mut self.threads[..self.count] {
+            if let Some(thread) = thread.take() {
+                sched::wake_given(thread.into_ref());
+            }
+        }
+        self.count = 0;
+    }
+}
+
+/// Takes the waiters on the word `key` names whose bit sets share a bit
+/// with `bits` off `waiters`, its list, into `woken`, first come first,
+/// until `count` are taken or `woken` is full; returns how many it took.
+fn take(waiters: &mut Waiters, key: &Key, bits: u32, count: u32, woken: &mut Woken) -> u32 {
+    let index = key.list();
+    let mut taken = 0;
+    while taken < count && !woken.is_full() {
+        let Some(waiter) = waiters.take(index, |w| w.woken_by(key, bits)) else { break };
+        woken.take(waiter);
+        taken += 1;
+    }
+    taken
+}
+
+/// [`take`], until `count` are taken or none is left, for a call that
+/// does its work in one step: each time `woken` fills, its threads wake
+/// with the lists still locked.
+fn take_all(waiters: &mut Waiters, key: &Key, bits: u32, count: u32, woken: &mut Woken) -> u32 {
+    let mut taken = take(waiters, key, bits, count, woken);
+    while taken < count && woken.is_full() {
+        woken.wake();
+        let more = take(waiters, key, bits, count - taken, woken);
+        if more == 0 {
+            break;
+        }
+        taken += more;
+    }
+    taken
 }
 
 /// What a waiter with a deadline waits on in the scheduler's table: its
@@ -167,18 +335,47 @@ fn key_of(thread: &ThreadRef) -> usize {
     &raw const thread.futex_woken as usize
 }
 
+/// When a wait of radix-address-space(2)'s `futex_wait_set` with
+/// `timeout_ns` and `flags` ends, on the kernel's clock: `None` for no
+/// end. A time on the wall clock is made a time on the kernel's clock
+/// once, as the wait begins: a change of the wall clock while it waits
+/// does not move its end, as it does Linux's (ADR 0617). `realtime`
+/// without `absolute` is invalid_argument.
+pub fn deadline(timeout_ns: u64, flags: FutexWaitFlags) -> Result<Option<u64>> {
+    let absolute = flags.contains(FutexWaitFlags::ABSOLUTE);
+    let realtime = flags.contains(FutexWaitFlags::REALTIME);
+    if realtime && !absolute {
+        return Err(Kernel::InvalidArgument.status(0));
+    }
+    if flags.contains(FutexWaitFlags::FOREVER) {
+        return Ok(None);
+    }
+    let now = sched::now_ns();
+    Ok(Some(match (absolute, realtime) {
+        (false, _) => now.saturating_add(timeout_ns),
+        (true, false) => timeout_ns,
+        (true, true) => {
+            let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
+            now.saturating_add(timeout_ns.saturating_sub(wall))
+        }
+    }))
+}
+
 /// Waits while the word at `address` of `space`, the running thread's,
-/// holds `expected`, until a wake, `deadline_ns` (on the kernel's clock)
-/// or a signal.
+/// holds `expected`, until a wake whose bit set shares a bit with `bits`
+/// (not 0), `deadline_ns` (on the kernel's clock) or a signal. `user` is
+/// the running thread's program side.
 pub fn wait(
     space: &SpaceObject,
     address: u64,
     expected: u32,
+    bits: u32,
     deadline_ns: Option<u64>,
+    user: &UserRef,
 ) -> Result<()> {
-    if !address.is_multiple_of(4) {
+    let Some(bits) = NonZeroU32::new(bits).filter(|_| address.is_multiple_of(4)) else {
         return Err(Kernel::InvalidArgument.status(0));
-    }
+    };
     // Borrowed: the waiter's reference is the one counted.
     let me = sched::running().ok_or(error(Kernel::Gone))?;
     // What the key holds stays held here until the waiter is off its list,
@@ -197,7 +394,9 @@ pub fn wait(
             return Err(error(Kernel::WouldBlock));
         }
         me.futex_woken.store(false, Ordering::Relaxed);
-        let waiter = Waiter { owner, offset, thread: ThinRef::new(ThreadRef::clone(&me)) };
+        // Read and changed only with the list it names locked.
+        user.futex_bucket.store(index, Ordering::Relaxed);
+        let waiter = Waiter { owner, offset, bits, thread: ThinRef::new(ThreadRef::clone(&me)) };
         if waiters.push(index, waiter).is_err() {
             return Err(error(Kernel::NoMemory));
         }
@@ -217,13 +416,9 @@ pub fn wait(
     if me.futex_woken.load(Ordering::Acquire) {
         return Ok(());
     }
-    // Off the list, unless a waker took it off just now: then the wake-up
-    // is this wait's. Its reference goes with the list unlocked.
-    let mine =
-        LISTS[index].0.lock().take(index, |w| core::ptr::eq(&raw const *w.thread, &raw const **me));
-    if mine.is_none() {
-        return Ok(());
-    }
+    // Off its list, unless a waker took it off just now: then the
+    // wake-up is this wait's. Its reference goes with the list unlocked.
+    let Some(mine) = leave(user, &me) else { return Ok(()) };
     drop(mine);
     if !in_time {
         return Err(error(Kernel::TimedOut));
@@ -235,35 +430,195 @@ pub fn wait(
     Err(interrupted(restart))
 }
 
+/// Takes the running thread, `me`, whose program side is `user`, off the
+/// list it waits in, unless a waker took it off first: then `None`. A
+/// requeue may have moved it to another list since it began to wait; as
+/// only a requeue that holds both lists changes `futex_bucket`, once the
+/// list it names is locked, and it still names that list, the thread is
+/// in that list or in none.
+fn leave(user: &UserRef, me: &ThreadRef) -> Option<Waiter> {
+    loop {
+        let index = user.futex_bucket.load(Ordering::Relaxed);
+        let mut waiters = LISTS[index].0.lock();
+        if user.futex_bucket.load(Ordering::Relaxed) != index {
+            continue;
+        }
+        return waiters.take(index, |w| core::ptr::eq(&raw const *w.thread, &raw const **me));
+    }
+}
+
 /// Wakes up to `count` of the threads waiting on the word at `address` of
-/// `space`, first come first woken; returns how many.
-pub fn wake(space: &SpaceObject, address: u64, count: u32) -> Result<u32> {
-    if !address.is_multiple_of(4) {
+/// `space` whose bit sets share a bit with `bits` (not 0), first come
+/// first woken; returns how many. The threads wake a batch at a time,
+/// each once the list is unlocked.
+pub fn wake(space: &SpaceObject, address: u64, count: u32, bits: u32) -> Result<u32> {
+    if !address.is_multiple_of(4) || bits == 0 {
         return Err(Kernel::InvalidArgument.status(0));
     }
     let key = space.futex_key(address);
-    let index = list(key.owner, key.offset);
+    let list = &LISTS[key.list()].0;
     let mut woken = 0;
+    let mut batch = Woken::new();
     loop {
-        let mut batch: [Option<ThinRef>; WAKE_BATCH] = [const { None }; WAKE_BATCH];
-        let mut taken = 0;
         let more = {
-            let mut waiters = LISTS[index].0.lock();
-            while woken < count && taken < WAKE_BATCH {
-                let on_word = |w: &Waiter| w.owner == key.owner && w.offset == key.offset;
-                let Some(waiter) = waiters.take(index, on_word) else { break };
-                waiter.thread.futex_woken.store(true, Ordering::Release);
-                batch[taken] = Some(waiter.thread);
-                taken += 1;
-                woken += 1;
-            }
-            taken == WAKE_BATCH && woken < count
+            let mut waiters = list.lock();
+            woken += take(&mut waiters, &key, bits, count - woken, &mut batch);
+            batch.is_full() && woken < count
         };
-        for thread in batch.into_iter().flatten() {
-            sched::wake_given(thread.into_ref());
-        }
+        batch.wake();
         if !more {
             return Ok(woken);
+        }
+    }
+}
+
+/// Wakes up to `count` of the threads waiting on the word at `address` of
+/// `space`, and moves up to `moved` of the others on it to wait on the
+/// word at `to` instead, as radix-address-space(2)'s `futex_requeue`;
+/// with `expected`, first checks that the word at `address` holds it
+/// (would_block if not), which needs `space` to be the running thread's.
+/// Returns how many it woke and how many it moved. The two may be the
+/// same word: then the moved threads stay where they are, and are counted.
+/// A thread that cannot be moved, for want of memory in the list of `to`
+/// or as `to` is in other memory than it waits in ([`move_waiters`]), is
+/// woken instead, which a waiter allows for as it allows for any early
+/// wake-up, and counted as moved: the move cannot fail halfway.
+pub fn requeue(
+    space: &SpaceObject,
+    address: u64,
+    count: u32,
+    to: u64,
+    moved: u32,
+    expected: Option<u32>,
+) -> Result<(u32, u32)> {
+    if !address.is_multiple_of(4) || !to.is_multiple_of(4) {
+        return Err(Kernel::InvalidArgument.status(0));
+    }
+    let from = space.futex_key(address);
+    let into = space.futex_key(to);
+    let mut batch = Woken::new();
+    let result = {
+        let mut pair = Pair::lock(&from, &into);
+        if let Some(expected) = expected {
+            // Read with both lists locked: a waiter that saw another value
+            // has been woken by whoever changed it, or will be.
+            let mut word = [0u8; 4];
+            if !Arch::copy_from_user(&mut word, address) {
+                return Err(error(Kernel::BadAddress));
+            }
+            if u32::from_le_bytes(word) != expected {
+                return Err(error(Kernel::WouldBlock));
+            }
+        }
+        let (source, target) = pair.lists();
+        let woken = take_all(source, &from, FUTEX_ALL, count, &mut batch);
+        let moving = move_waiters(source, target, &from, &into, moved, &mut batch);
+        (woken, moving)
+    };
+    batch.wake();
+    Ok(result)
+}
+
+/// The move of [`requeue`]: up to `count` waiters on the word `from`
+/// names in `source` now wait on the word `into` names, in `target`, or in
+/// `source` if that is its list too (`None`); returns how many.
+///
+/// A waiter holds, in its own frame, the memory of the word it began to
+/// wait on (ADR 0798), and `owner` names that memory while it is held. So
+/// a waiter moves only to a word of the same memory, which keeps its key
+/// naming nothing else while it waits: with `into` in other memory, each
+/// waiter is woken instead.
+fn move_waiters(
+    source: &mut Waiters,
+    target: Option<&mut Waiters>,
+    from: &Key,
+    into: &Key,
+    count: u32,
+    woken: &mut Woken,
+) -> u32 {
+    if into.owner != from.owner {
+        return take_all(source, from, FUTEX_ALL, count, woken);
+    }
+    let from_index = from.list();
+    let Some(target) = target else {
+        // One list: the waiters change their word where they are.
+        return source.rename(from_index, from, into.offset, count);
+    };
+    let into_index = into.list();
+    let mut moved = 0;
+    while moved < count {
+        let Some(mut waiter) = source.take(from_index, |w| from.names(w)) else { break };
+        moved += 1;
+        waiter.offset = into.offset;
+        // Its list changes with both lists locked (`leave`). A futex
+        // waiter is always a program's thread.
+        if let Some(user) = waiter.thread.user() {
+            user.futex_bucket.store(into_index, Ordering::Relaxed);
+        }
+        if let Err(waiter) = target.push(into_index, waiter) {
+            // No memory to move it: it wakes instead.
+            if woken.is_full() {
+                woken.wake();
+            }
+            woken.take(waiter);
+        }
+    }
+    moved
+}
+
+/// Changes the word at `to` of `space`, the running thread's, by
+/// `operation` in one atomic step, wakes up to `count` of the threads
+/// waiting on the word at `address`, and, if `operation`'s comparison
+/// holds of the changed word's old value, up to `count_to` of those
+/// waiting on `to`, as radix-address-space(2)'s `futex_wake_op`; returns
+/// how many it woke in all. The change is made with both lists locked, so
+/// that a waiter on either word that read it before cannot miss the wake.
+pub fn wake_op(
+    space: &SpaceObject,
+    address: u64,
+    count: u32,
+    to: u64,
+    count_to: u32,
+    operation: WakeOp,
+) -> Result<u32> {
+    if !address.is_multiple_of(4) || !to.is_multiple_of(4) {
+        return Err(Kernel::InvalidArgument.status(0));
+    }
+    let first = space.futex_key(address);
+    let second = space.futex_key(to);
+    let mut batch = Woken::new();
+    let woken = {
+        let mut pair = Pair::lock(&first, &second);
+        let old = change(to, operation)?;
+        let (one, two) = pair.lists();
+        let mut woken = take_all(one, &first, FUTEX_ALL, count, &mut batch);
+        if operation.holds(old) {
+            let list = match two {
+                Some(two) => two,
+                None => one,
+            };
+            woken += take_all(list, &second, FUTEX_ALL, count_to, &mut batch);
+        }
+        woken
+    };
+    batch.wake();
+    Ok(woken)
+}
+
+/// Changes the word at `address` of the running thread's memory by
+/// `operation`, in one atomic step; returns its old value.
+fn change(address: u64, operation: WakeOp) -> Result<u32> {
+    let mut word = [0u8; 4];
+    if !Arch::copy_from_user(&mut word, address) {
+        return Err(error(Kernel::BadAddress));
+    }
+    let mut old = u32::from_le_bytes(word);
+    loop {
+        match Arch::user_compare_exchange(address, old, operation.apply(old)) {
+            None => return Err(error(Kernel::BadAddress)),
+            Some(seen) if seen == old => return Ok(old),
+            // Changed since it was read: again, from what it holds now.
+            Some(seen) => old = seen,
         }
     }
 }

@@ -12,18 +12,21 @@
 //! written to the machine by the lab's net-booted writer, as a lab image
 //! is, and the machine starts from it.
 //!
-//! The steps: the release beta serves, its images checked as a tester
-//! checks them; QEMU installs the stick onto a blank disk, driven over the
-//! serial port (the stick's serial console entry, then root's shell in the
-//! live system, where `dukovo-install --answers` reads answers typed in);
-//! QEMU boots the disk alone, where the `lab` account signs in and runs
-//! `sysupdate channel beta` and `sysupdate canary enrol`; the machine's
-//! file in dukovo-lab's configuration gets `role = "canary"`; and a
-//! `dukovo-lab run --canary` of `updates/canary-start` writes the disk
-//! and waits until the machine has reported to the update server as the
-//! canary. The last line on the standard output is `./ob release canary
-//! add NAME KEY`, which Dukovo Ops reads; everything else goes to the
-//! standard error.
+//! The steps: dukovo-lab updated to the newest; the release beta serves,
+//! its images checked as a tester checks them; QEMU installs the stick
+//! onto a blank disk, driven over the serial port (the stick's serial
+//! console entry, then root's shell in the live system, where
+//! `dukovo-install --answers` reads answers typed in); QEMU boots the disk
+//! alone, where the `lab` account signs in and runs `sysupdate channel
+//! beta` and `sysupdate canary enrol`; the machine's file in dukovo-lab's
+//! configuration gets `role = "canary"`; the canary goes on the update
+//! server's list with its key, as `ob release canary add` puts it there,
+//! because the server refuses a report from a key that is not listed; a
+//! `dukovo-lab run --canary` of `updates/canary-start` writes the disk and
+//! waits until the machine's sign-in shows on its serial console; and the
+//! update server is asked until it has the canary's first report. The one
+//! line on the standard output says it is done; everything else goes to
+//! the standard error.
 //!
 //! When it stops in a VM, `out/lab-canary/NAME` holds `boot-install.log`
 //! and `boot-enrol.log`, the serial port's bytes. When it stops at the
@@ -43,7 +46,7 @@ use crate::process::{self, step};
 use crate::qemu::{self, Machine, Serial};
 use crate::test::{QEMU_EXIT_POWER_OFF, Vm};
 use crate::{Context as _, Ctx, Error, Result, account, bail, lab, lab_net, release_publish};
-use crate::{catalog_pr, identity, release_status};
+use crate::{catalog_pr, identity, release, release_status};
 
 /// The blank disk's size, in bytes: 8 GiB, which the guided layout fills
 /// with the root.
@@ -107,16 +110,19 @@ pub fn command(ctx: &Ctx, words: &[String], password_file: Option<&str>) -> Resu
     let words = read_words(words)?;
     let name = words.name.as_str();
     check_name(name)?;
-    let tool = lab::find_tool()?;
-    let config = lab::config_dir(words.config.as_deref())?;
     qemu::require_qemu()?;
-    if !qemu::kvm_available() {
+    if !qemu::load_kvm(ctx)? {
         return Err(Error::new(
             "a canary is installed in a virtual machine, which takes hours without KVM, and \
              /dev/kvm is not usable here",
         )
-        .hint("on Linux Mint: `sudo adduser $USER kvm`, then sign in again"));
+        .hint(qemu::kvm_fix()));
     }
+    // The write at the end needs the newest dukovo-lab, and it comes after
+    // a long install, so an update that fails stops it here.
+    lab::update_tool(ctx, false)?;
+    let tool = lab::find_tool()?;
+    let config = lab::config_dir(words.config.as_deref())?;
     let file = machine_file(&machines_json(ctx, &tool, &config)?, name)?;
     let password_path = password_file.map_or_else(|| config.join(lab::PASSWORD), PathBuf::from);
     let password = lab::read_password(&password_path)
@@ -148,10 +154,106 @@ pub fn command(ctx: &Ctx, words: &[String], password_file: Option<&str>) -> Resu
     }
     lab_net::set_up(ctx, &tool, &config)?;
 
+    // Listed last before the write, so that nothing earlier that stops
+    // leaves the server waiting for a canary that is not running.
+    step(&format!("Putting {name} on the update server's list of canaries"));
+    if release::list_canary(ctx, name, &key)? {
+        eprintln!("    note: {name} was listed with the key of an earlier install, now replaced");
+    }
     step(&format!("Writing the canary's disk to {name} through the lab"));
     write_to_machine(ctx, &tool, &config, &words, &disk)?;
-    println!("./ob release canary add {name} {key}");
+    wait_for_report(ctx, name)?;
+    println!("{name} is a canary of the beta channel, and has reported to the update server");
     Ok(())
+}
+
+/// How long the canary's first report may take once its system shows its
+/// sign-in: updated checks for updates ten minutes after the system
+/// starts, and the report follows that check.
+const REPORT_SECONDS: u64 = 30 * 60;
+
+/// How often the update server is asked for the canary's standing.
+const REPORT_EVERY: Duration = Duration::from_secs(30);
+
+/// What a canary's standing on the update server says of its first report.
+#[derive(Debug, PartialEq, Eq)]
+enum FirstReport {
+    /// None since it was listed.
+    Waiting,
+    /// One, and the canary is green.
+    Green,
+    /// One, and the canary is not green, for these reasons.
+    NotGreen(Vec<String>),
+}
+
+/// What `standing`, as [`release::canary_standing`] reads it, says of the
+/// canary's first report: one made after it was listed, since a report
+/// the server kept from an earlier listing does not count.
+fn first_report(standing: &Value) -> FirstReport {
+    let added = standing["added"].as_i64().unwrap_or(i64::MAX);
+    if standing["reported"].as_i64().is_none_or(|at| at < added) {
+        return FirstReport::Waiting;
+    }
+    if standing["green"] == true {
+        return FirstReport::Green;
+    }
+    let reasons = standing["reasons"].as_array().map_or_else(Vec::new, |reasons| {
+        reasons.iter().filter_map(Value::as_str).map(String::from).collect()
+    });
+    FirstReport::NotGreen(reasons)
+}
+
+/// Waits until the update server has canary `name`'s first report, and
+/// counts it green. The update server is asked, not the machine: once
+/// a sign-in holds a serial port, the system's log does not go out on it,
+/// so the report's line never reaches the lab. A read that fails is tried
+/// again until the time is up.
+fn wait_for_report(ctx: &Ctx, name: &str) -> Result<()> {
+    step(&format!(
+        "Waiting for {name}'s first report to the update server, about ten minutes after it \
+         starts"
+    ));
+    let start = Instant::now();
+    let mut minutes_said = 0;
+    loop {
+        let last_error = match release::canary_standing(ctx, name) {
+            Ok(Some(standing)) => match first_report(&standing) {
+                FirstReport::Green => return Ok(()),
+                FirstReport::NotGreen(reasons) => {
+                    return Err(Error::new(format!(
+                        "{name} has reported, but the update server does not count it green: {}",
+                        reasons.join("; ")
+                    ))
+                    .hint(
+                        "while it is not green it holds the waves: Dukovo Ops' Canaries page \
+                         shows it, and its serial console's sign-in, as lab, has \
+                         `log dukovo-canary-report`",
+                    ));
+                }
+                FirstReport::Waiting => None,
+            },
+            Ok(None) => bail!("{name} is no longer on the update server's list of canaries"),
+            Err(err) => Some(err.to_string()),
+        };
+        let minutes = start.elapsed().as_secs() / 60;
+        if minutes * 60 >= REPORT_SECONDS {
+            let read = last_error.map_or_else(String::new, |err| format!("; its last read: {err}"));
+            return Err(Error::new(format!(
+                "{name} started, but the update server has no report from it after {minutes} \
+                 minutes{read}"
+            ))
+            .hint(
+                "a canary reaches the update server through this PC: `systemctl status \
+                 dukovo-lab-canaries`; its serial console's sign-in, as lab, has \
+                 `log dukovo-canary-report`",
+            ));
+        }
+        if minutes >= minutes_said + 5 {
+            minutes_said = minutes;
+            eprintln!("    still waiting for {name}'s first report ({minutes} minutes)");
+        }
+        std::thread::sleep(REPORT_EVERY);
+    }
 }
 
 /// The canary's name and the options in the words `ob lab` was given,
@@ -587,8 +689,8 @@ fn write_atomically(path: &Path, text: &str) -> Result<()> {
 
 /// Writes `disk` to the canary through the lab: `dukovo-lab run --canary`
 /// of `updates/canary-start`, which writes the image as it does for a
-/// test and waits until the system has reported as the canary. Its
-/// progress goes to the standard error.
+/// test and waits until the system's sign-in shows on the serial console.
+/// Its progress goes to the standard error.
 fn write_to_machine(
     ctx: &Ctx,
     tool: &Path,
@@ -607,15 +709,16 @@ fn write_to_machine(
         .stdout(Stdio::from(std::io::stderr()));
     let status = process::status(ctx, &mut run)?;
     if !status.success() {
+        let name = &words.name;
         return Err(Error::new(format!(
-            "dukovo-lab's run of {CANARY_TEST} on {} ended with {status}: the canary is not \
-             started",
-            words.name
+            "dukovo-lab's run of {CANARY_TEST} on {name} ended with {status}: the canary is not \
+             started, and the update server holds the waves until it reports"
         ))
-        .hint(
+        .hint(format!(
             "the run is the newest in `dukovo-lab runs`, and its bundle says why; \
-             ./ob lab canary again installs it all again",
-        ));
+             ./ob lab canary {name} again installs it all again, and \
+             ./ob release canary remove {name} lets the waves go on without it"
+        )));
     }
     Ok(())
 }
@@ -822,6 +925,27 @@ mod tests {
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!dir.join("bird.toml.new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_first_report_counts_only_when_made_after_the_canary_was_listed() {
+        let standing = |reported: Option<i64>, green: bool, reasons: &[&str]| {
+            let mut standing = json!({"name": "bird", "green": green, "reasons": reasons,
+                "added": 1_000});
+            if let Some(at) = reported {
+                standing["reported"] = json!(at);
+            }
+            standing
+        };
+        let none = &["no report since it was added"];
+        assert_eq!(first_report(&standing(None, false, none)), FirstReport::Waiting);
+        assert_eq!(first_report(&standing(Some(999), true, &[])), FirstReport::Waiting);
+        assert_eq!(first_report(&standing(Some(1_000), true, &[])), FirstReport::Green);
+        assert_eq!(
+            first_report(&standing(Some(1_600), false, &["a service has failed: cupsd"])),
+            FirstReport::NotGreen(vec!["a service has failed: cupsd".into()])
+        );
+        assert_eq!(first_report(&json!({"name": "bird", "reported": 5})), FirstReport::Waiting);
     }
 
     #[test]

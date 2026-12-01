@@ -576,7 +576,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 13 {
+interface directory = 0x000b version 15 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1295,4 +1295,45 @@ interface directory = 0x000b version 13 {
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, not_directory, name_too_long, bad_name, outside, io,
                 corrupt, too_many_links, denied];
+    /// Makes the file at `path` `size` bytes long, cut or grown with zeros,
+    /// as radix-file(2)'s `set_size` does, without opening it: truncate(2),
+    /// which watches hear as a change of the file alone (ADR 0615). A
+    /// symbolic link is followed. A directory fails with is_directory, any
+    /// other file but a regular one with invalid_argument, a file the
+    /// caller may not write with denied, and one whose pages programs
+    /// share with text_busy, as an open to cut it does (ADR 0658). Needs
+    /// the write right. (Since Phase 18, ADR 0615.)
+    method set_size = 57 (path: in bytes, size: u64) -> ()
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
+                bad_address, not_found, not_directory, is_directory, name_too_long, bad_name,
+                outside, read_only, no_space, quota_exceeded, too_big, io, corrupt,
+                too_many_links, denied, text_busy];
+    /// Makes the filesystem a program serves through the connection in
+    /// slot `connection` (a file capability to a description of
+    /// `/devices/fuse`, with the read and write rights) on a mount of its
+    /// own in no tree, and puts a capability to its root in slot `to`,
+    /// acting for this capability's name, with the read, write, copy and
+    /// transfer rights and never the control right: a view attaches it,
+    /// or a directory opened in it (ADR 0619). ADR 0226's rules hold for
+    /// it as for a mount: device nodes on it are denied, its set-ID bits
+    /// are never shown, and the owners and modes it gives are checked. The
+    /// kernel queues FUSE's `INIT` and returns; calls wait for the
+    /// program's answer. A connection is served once: a second time fails
+    /// with in_use, and one whose program has gone with not_connected.
+    /// Needs no right: only the capability reaches it. (Since Phase 18.)
+    method serve_fuse = 58 (connection: u32, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
+                in_use, not_connected];
+    /// Makes a memory filesystem of its own, as `/devices/shm` is, on a
+    /// mount in no tree, and puts a capability to its root in slot `to`,
+    /// acting for this capability's name, with the read, write, copy and
+    /// transfer rights and never the control right: a view attaches it,
+    /// as `linux run` does at a Linux program's `/dev/shm`. Its root has
+    /// mode 1777 and root as its owner. Its files and segments take their
+    /// pages from the room memory files share, half of memory, and it may
+    /// hold a file for every two pages of memory. It goes with the last
+    /// capability to it or to anything in it. Needs no right: only the
+    /// capability reaches it. (Since Phase 18, ADR 0628.)
+    method memory_filesystem = 59 (to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
 }
