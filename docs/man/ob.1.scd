@@ -65,8 +65,7 @@ _target/userspace/_).
 	Check every host tool the build needs: rustup, the pinned toolchain
 	with its sources and AArch64 target, QEMU, OVMF, the tools that build
 	GRUB (GCC, flex and gawk), musl's *musl-gcc* (for the Linux programs the
-	*linux-programs* boot test runs), Go (which builds runtime-tools' tests
-	for the *containers-validation* boot test), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
+	*linux-programs* boot test runs), xorriso, mtools, dosfstools, exfatprogs, gdisk, fdisk, The
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
@@ -505,8 +504,8 @@ _target/userspace/_).
 
 	The *containers-validation* boot test makes its disk from what *ob*
 	fetches and builds on this machine: runtime-tools at its v0.9.0
-	commit, whose _validation/_ tests and *runtimetest* *go build* makes
-	as static Linux programs (with no cgo, in a build folder of their own
+	commit, whose _validation/_ tests and *runtimetest* the go port's
+	toolchain builds as static Linux programs (with no cgo, in a build folder of their own
 	in _target/containers-validation_), and busybox's 1.38.0 and
 	alpine's 3.24.4 images, each as an OCI image layout that *ob* writes
 	around the layer it fetches from Docker Hub by its pinned digest and

@@ -290,13 +290,6 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
-            name: "Go",
-            purpose: "builds runtime-tools' validation tests, the static Linux programs the containers-validation boot test runs",
-            found: |_| program_version("go", "version"),
-            packages: Packages { apt: Some("golang-go"), dnf: Some("golang"), pacman: Some("go") },
-            fallback: None,
-        },
-        Requirement {
             name: "flex",
             purpose: "builds GRUB's lexer",
             found: |_| program_version("flex", "--version"),

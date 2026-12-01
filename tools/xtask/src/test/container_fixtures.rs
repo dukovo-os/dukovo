@@ -16,9 +16,9 @@
 //! (credits/oci-fixtures.md).
 //!
 //! runtime-tools is fetched at the commit of its v0.9.0 and built on the
-//! build machine with Go, as `linux-suite`'s programs are built with its
-//! C compiler: [`build_runtime_tools`] makes `runtimetest` and a static
-//! Linux program for each test that
+//! build machine with the Go toolchain the go port installs, which builds
+//! for Linux as well as for Radix: [`build_runtime_tools`] makes
+//! `runtimetest` and a static Linux program for each test that
 //! `tools/xtask/src/test/containers-validation.txt` runs ([`Tests`]). A
 //! release of runtime-tools that adds or drops a test fails the build
 //! until the list says what to do with it. They are Apache-2.0 code, run
@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::golang;
 use crate::ports::{self, Source};
 use crate::process::{self, step};
 use crate::{Context as _, Ctx, Error, Result};
@@ -321,9 +322,16 @@ impl Tests {
 ///
 /// # Errors
 ///
-/// If runtime-tools cannot be fetched, its tests are not the list's, `go` is
-/// missing or a build fails.
+/// If runtime-tools cannot be fetched, its tests are not the list's, the go
+/// port's toolchain is not built or a build fails.
 pub(super) fn build_runtime_tools(ctx: &Ctx, tests: &Tests, into: &Path) -> Result<()> {
+    let toolchain = ports::find_toolchain(ctx)?;
+    let root = golang::go_root(&toolchain);
+    let program = root.join("bin/go");
+    if !program.is_file() {
+        return Err(Error::new(format!("the Go toolchain is not in {}", ctx.display(&root)))
+            .hint("run `./ob ports`, which builds it"));
+    }
     let source = ports::fetch(ctx, "runtime-tools", RUNTIME_TOOLS_GIT, RUNTIME_TOOLS_COMMIT, &[])?;
     tests.check_against(&test_folders(&source.join("validation"))?)?;
     let work = ctx.target.join("containers-validation");
@@ -331,15 +339,19 @@ pub(super) fn build_runtime_tools(ctx: &Ctx, tests: &Tests, into: &Path) -> Resu
     let package = gopath.join(GOPATH_PACKAGE);
     link_package(&source, &package)?;
     let go = |args: &[&str], from: &Path| {
-        let mut cmd = std::process::Command::new("go");
-        // GOFLAGS and GOTOOLCHAIN are set so that the person's settings
-        // do not change what is built; a program with no cgo links no
+        let mut cmd = std::process::Command::new(&program);
+        // GOROOT, GOFLAGS, GOTOOLCHAIN and GOENV are set so that the
+        // person's settings and Go trees do not change what is built, as in
+        // ob's other Go builds (src/golang.rs); a program with no cgo links no
         // library, which is what runs on any Linux and on Dukovo's view.
         // Go finds the package's import path from the working folder as
         // the shell names it, with the link in it, which PWD says.
         cmd.current_dir(from)
             .env("PWD", from)
             .args(args)
+            .env("GOROOT", &root)
+            .env("GOENV", "off")
+            .env("GOTELEMETRY", "off")
             .env("GOPATH", &gopath)
             .env("GOCACHE", work.join("gocache"))
             .env("GO111MODULE", "off")
@@ -366,7 +378,7 @@ pub(super) fn build_runtime_tools(ctx: &Ctx, tests: &Tests, into: &Path) -> Resu
     build.arg("./cmd/runtimetest");
     build.args(tests.run.iter().map(|name| format!("./validation/{name}")));
     process::run(ctx, &mut build).map_err(|err| {
-        err.hint("`./ob doctor` lists Go, which builds runtime-tools' tests for this test")
+        err.hint("the go port's toolchain builds runtime-tools' tests; `./ob ports` rebuilds it")
     })?;
     let programs = into.join("validation");
     process::create_dir(&programs)?;
