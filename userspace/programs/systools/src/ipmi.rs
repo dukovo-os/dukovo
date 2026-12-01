@@ -29,6 +29,7 @@ mod fru;
 mod lan;
 mod measure;
 mod sdr;
+mod said;
 mod sel;
 mod sensor;
 #[cfg(test)]
