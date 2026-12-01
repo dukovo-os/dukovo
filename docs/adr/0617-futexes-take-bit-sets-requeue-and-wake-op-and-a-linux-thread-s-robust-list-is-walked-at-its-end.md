@@ -33,7 +33,10 @@ this step, with the robust list kept but never walked.
   up to `moved` others to wait on a second, where a wake of that word
   finds them; with `compare` it first checks that the first word holds
   `expected` (would_block, EAGAIN, if not). Both words may be private or
-  shared, each named as `futex_wake` names it. It locks both waiter lists,
+  shared, each named as `futex_wake` names it. A waiter moves only to a
+  word of the memory it waits in, which its frame holds (ADR 0798); one
+  whose second word is in other memory is woken instead, as for want of
+  memory, and counted as moved. It locks both waiter lists,
   the lower one in the table first, and does all its work under them, so
   a waiter that checked either word before cannot sleep through it. A
   waiter's list is the one its thread names, which only a requeue
@@ -72,7 +75,8 @@ this step, with the robust list kept but never walked.
   does not move when the wall clock is set during the wait; an unknown
   wake-op comparison is refused before the word is changed, where Linux
   changes the word first; private and shared waits of the same word are
-  not told apart; an entry of a robust list marked for priority
+  not told apart; a requeue onto a word of other memory wakes the
+  waiters it would move; an entry of a robust list marked for priority
   inheritance has its word marked but wakes no one.
 - Dukovo's C library has no robust mutexes, so natively nothing walks a
   list.

@@ -176,6 +176,7 @@ pub fn call(
         }
         (ObjectKind::AddressSpace, _) => address_space_method(user, slot, info.label, &args),
         (ObjectKind::Thread, _) => thread_method(me, user, slot, info.label, &args),
+        (ObjectKind::Process, radix_abi::process::POLL) => super::process::poll(user, found, &args),
         (ObjectKind::Process, _) => super::process::method(user, slot, found, info.label, &args),
         (ObjectKind::ResourceDomain, _) => super::domain::method(user, slot, info.label, &args),
         (ObjectKind::Power, _) => super::power::method(user, cap, info.label, &args),
@@ -450,6 +451,9 @@ fn pages_of(size: u64) -> Result<u64> {
 /// line, as [`call`] says.
 #[inline(never)]
 fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    if matches!(label, address_space::FUTEX_WAIT | address_space::FUTEX_WAKE) {
+        return futex_method(user, slot, label, args);
+    }
     let (_, space) = objects::space(user.cspace, slot, Rights::CONTROL)?;
     let aligned = |address: u64| address.is_multiple_of(address_space::PAGE_SIZE);
     match label {
@@ -572,20 +576,6 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
             segment.detached(user.process.number());
             answer(label, 0, [0; 8])
         }
-        address_space::FUTEX_WAIT => {
-            let a = address_space::FutexWaitArgs::decode(args)?;
-            callers(&space, user)?;
-            let deadline =
-                (a.timeout_ns != 0).then(|| crate::sched::now_ns().saturating_add(a.timeout_ns));
-            futex::wait(&space, a.address, a.expected, address_space::FUTEX_ALL, deadline, user)?;
-            answer(label, 0, [0; 8])
-        }
-        address_space::FUTEX_WAKE => {
-            let a = address_space::FutexWakeArgs::decode(args)?;
-            let woken = futex::wake(&space, a.address, a.count, address_space::FUTEX_ALL)?;
-            let results = address_space::FutexWakeResults { woken };
-            answer(label, address_space::FutexWakeResults::WORDS, results.encode())
-        }
         address_space::FUTEX_WAIT_SET => {
             let a = address_space::FutexWaitSetArgs::decode(args)?;
             callers(&space, user)?;
@@ -653,6 +643,28 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
 /// caller runs.
 fn callers(space: &SpaceObject, user: &UserRef) -> Result<()> {
     if core::ptr::eq(space, user.space()) { Ok(()) } else { Err(Kernel::InvalidArgument.status(0)) }
+}
+
+/// The futex methods of an address space, which a C library's locks call
+/// on the caller's own space: found without counting a reference to it
+/// when they are ([`objects::own_space`]). They wait and wake with every
+/// bit (ADR 0617).
+fn futex_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let other = objects::own_space(user.cspace, slot, Rights::CONTROL, user.space())?;
+    let space = other.as_deref().unwrap_or(user.space());
+    if label == address_space::FUTEX_WAIT {
+        let a = address_space::FutexWaitArgs::decode(args)?;
+        callers(space, user)?;
+        let deadline =
+            (a.timeout_ns != 0).then(|| crate::sched::now_ns().saturating_add(a.timeout_ns));
+        futex::wait(space, a.address, a.expected, address_space::FUTEX_ALL, deadline, user)?;
+        answer(label, 0, [0; 8])
+    } else {
+        let a = address_space::FutexWakeArgs::decode(args)?;
+        let woken = futex::wake(space, a.address, a.count, address_space::FUTEX_ALL)?;
+        let results = address_space::FutexWakeResults { woken };
+        answer(label, address_space::FutexWakeResults::WORDS, results.encode())
+    }
 }
 
 /// The thread interface, kept out of line, as [`call`] says.

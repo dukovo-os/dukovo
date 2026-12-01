@@ -43,6 +43,12 @@ sha256 = "d67b2c36c662751309fd2ec351df3651584bea840bd27be9a90702c3a238b43f"
 license = "BSD-3-Clause"
 
 [[module]]
+path = "github.com/charmbracelet/bubbletea"
+version = "v1.3.10"
+sha256 = "8afc524c11d18878b0ac3426fd3318fdf05ad576e65883c597996296c1b27117"
+license = "MIT"
+
+[[module]]
 path = "github.com/chzyer/readline"
 version = "v1.5.1"
 sha256 = "ce25854a8beae5c20bdde840d5142e6fbd1f86f0e58442705b8fb21dfce48501"
@@ -52,6 +58,12 @@ license = "MIT"
 path = "github.com/cloudfoundry/jibber_jabber"
 version = "v0.0.0-20151120183258-bcc4c8345a21"
 sha256 = "ccdd12db6e21484997c713ec6a62ce3b12d4ff5df59fd0a3ad94d32836ca883a"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/containerd/console"
+version = "v1.0.3"
+sha256 = "b7fdc4f70431cae45c8b89cbc604e993c0b9d7575e689ae8ee817630daaef3c4"
 license = "Apache-2.0"
 
 [[module]]

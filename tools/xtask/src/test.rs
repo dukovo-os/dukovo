@@ -36,7 +36,7 @@ const QEMU_EXIT_PANIC: i32 = 35;
 /// QEMU's exit status when the guest restarts under `-no-reboot`.
 const QEMU_EXIT_RESET: i32 = 0;
 /// QEMU's exit status when the guest powers the machine off.
-const QEMU_EXIT_POWER_OFF: i32 = 0;
+pub(crate) const QEMU_EXIT_POWER_OFF: i32 = 0;
 
 /// The SSDT `acpi-power` gives QEMU (`src/acpi/power.asl`), and the
 /// argument `run_case` replaces with the file it writes it to.
@@ -167,6 +167,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-broadcom-net",
     "radix-btrfs",
     "radix-cap",
+    "radix-cpuflaws",
     "radix-crosec",
     "radix-elf",
     "radix-ena",
@@ -219,6 +220,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-smbus",
     "radix-spd",
     "radix-sync",
+    "radix-thunks",
     "radix-tty",
     "radix-uacpi",
     "radix-uart",
@@ -578,29 +580,39 @@ const CADDY_FILES: u8 = 45;
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
 const ZEROS: u8 = 46;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Ollama's bundle
+/// alone, about 30 MiB, with the tiny model the `ollama` test runs and the
+/// test's script ([`cases::ollama::make_disk`]).
+const OLLAMA_FILES: u8 = 47;
+
 /// [`Disk::fat`] for a FAT32 disk that holds the static Linux programs of
 /// the `linux-programs` test, which `ob` builds with the host's C compiler
 /// and with musl: linux-core twice and the C test programs of
 /// userspace/posix, each as a Linux program
 /// ([`cases::linux_programs::make_disk`]).
-const LINUX_FILES: u8 = 47;
+const LINUX_FILES: u8 = 48;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the Linux base's bundle and the
 /// dynamic Linux program of the `linux-view` test, which `ob` builds with
 /// the host's C compiler ([`cases::linux_view::make_disk`]).
-const LINUX_VIEW_FILES: u8 = 48;
+const LINUX_VIEW_FILES: u8 = 49;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the Linux base's bundle, both
 /// lines of Node.js's and the project of the `linux-node` test, with the
 /// npm cache and the sums its work makes, which `ob` makes on the build
 /// machine with Node.js's releases ([`cases::linux_node::make_disk`]).
-const LINUX_NODE_FILES: u8 = 49;
+const LINUX_NODE_FILES: u8 = 50;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the Linux base's bundle, LTP's
 /// system call tests that pass on the build machine's Linux, the runner and
 /// seccomp-diff, and the script of `ob test linux-suite`
 /// ([`linux_suite::make_disk`]).
-const LINUX_SUITE_FILES: u8 = 50;
+const LINUX_SUITE_FILES: u8 = 51;
+
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds Ollama's and
+/// Hollama's bundles alone, about 39 MiB, with the tiny model and the
+/// `hollama` test's script ([`cases::hollama::make_disk`]).
+const HOLLAMA_FILES: u8 = 52;
 
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
@@ -1902,6 +1914,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 mod affected;
 mod console_client;
 mod fuzz;
+mod gguf;
 mod go_suite;
 mod linux_suite;
 mod matrix;
@@ -2008,9 +2021,11 @@ fn needs_packing(case: &Case) -> bool {
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
+                | HOLLAMA_FILES
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
+                | OLLAMA_FILES
                 | PHP_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
@@ -5765,6 +5780,16 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == OLLAMA_FILES {
+            cases::ollama::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == HOLLAMA_FILES {
+            cases::hollama::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == PHP_FILES {
             cases::php::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6462,18 +6487,22 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 }
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
-/// out/bundles but Go's and those of the programs built with it, copied in
-/// with mtools. Go's bundle, about 72 MiB, is on the disks of the two runs
-/// that install it ([`GO_TOOLCHAIN_FILES`]), and the programs' on the disks
-/// of theirs ([`GO_APPS_FILES`]), so that the disks of the others stay
-/// small; the Linux base's and Node.js's, Linux bundles, on the disks of the
-/// tests that run Linux programs ([`LINUX_VIEW_FILES`],
-/// [`LINUX_NODE_FILES`]).
+/// out/bundles but Go's, those of the programs built with it, Ollama's,
+/// Hollama's, and the Linux bundles, copied in with mtools. Go's bundle,
+/// about 72 MiB, is on the disks of the two runs that install it
+/// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
+/// ([`GO_APPS_FILES`]), Ollama's and Hollama's on their tests'
+/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`]), and the Linux base's and
+/// Node.js's on the disks of the tests that run Linux programs
+/// ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), so that the disks of the
+/// others stay small.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
         !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
+            && !name.starts_with(cases::ollama::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)
+            && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
             && !is_go_app_bundle(name)
     })
 }
@@ -6525,9 +6554,9 @@ fn make_bundle_files_with(
     add_disk_files(path, files)
 }
 
-/// Adds `files`, each a name and its text, to the FAT32 disk image at
+/// Adds `files`, each a name and its contents, to the FAT32 disk image at
 /// `path`, with mtools.
-fn add_disk_files(path: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+fn add_disk_files<T: AsRef<[u8]>>(path: &Path, files: &[(&str, T)]) -> Result<(), String> {
     let image = path.display().to_string();
     for (name, text) in files {
         let source = path.with_extension(name);
@@ -12521,7 +12550,8 @@ fn microcode(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // come before the kernel's banner.
     let module = test_microcode().len();
     vm.expect(&format!(
-        "microcode: module of {module} bytes with 2 updates; CPU signature {MICROCODE_SIGNATURE:#x}"
+        "microcode: module of {module} bytes with 2 Intel updates and 0 AMD patches; CPU \
+         signature {MICROCODE_SIGNATURE:#x}"
     ))?;
     // QEMU accepts the update but cannot apply it, so the revision stays.
     vm.expect(&format!("microcode: revision {MICROCODE_REVISION:#x} did not take effect"))?;

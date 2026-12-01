@@ -51,6 +51,13 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# A release's notes (ADR 0783), which its GitHub page shows as they are
+# written.
+[[annotations]]
+path = "releases/notes/*.md"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Spleen 2.1.0 by Frederic Cambus, https://github.com/fcambus/spleen, unmodified
 # (ADR 0015). Its license file is fonts/LICENSE-spleen.
 [[annotations]]
@@ -71,6 +78,20 @@ SPDX-License-Identifier = "LicenseRef-DCO"
 path = "ports/mlibc/musl/COPYRIGHT"
 SPDX-FileCopyrightText = "2005-2020 Rich Felker, et al."
 SPDX-License-Identifier = "MIT"
+
+# The copyright notices of the fonts Hollama's page carries, Inter 4.000
+# (https://github.com/rsms/inter) and JetBrains Mono 2.304
+# (https://github.com/JetBrains/JetBrainsMono), as the fonts' own name
+# tables state them, which its bundle carries with the license (ADR 0905).
+[[annotations]]
+path = "ports/hollama/notices/Inter-COPYRIGHT"
+SPDX-FileCopyrightText = "2016 The Inter Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = "ports/hollama/notices/JetBrainsMono-COPYRIGHT"
+SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
 
 # xkeyboard-config 2.48's COPYING file, https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config,
 # verbatim: the notices of the layouts the consoles' keymaps are made from
@@ -194,6 +215,14 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 path = "lab/tests/storage/floppy.img"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# npm's lock of the packages Hollama's page is built from, which npm
+# writes from Hollama's package.json as ports/hollama/update-lock.sh
+# patches it (ADR 0905). JSON has no comments.
+[[annotations]]
+path = "ports/hollama/package-lock.json"
+SPDX-FileCopyrightText = "2023 Fernando Maclen"
+SPDX-License-Identifier = "MIT"
 
 # The packages the lab's browser steps drive web pages with, and npm's lock
 # of them (lab/browsers). JSON has no comments, and npm writes the lock

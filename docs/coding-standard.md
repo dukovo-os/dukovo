@@ -143,6 +143,28 @@ Wherever `unsafe` is used:
   without a Multiboot2 boot loader.
 - Resources are released by `Drop` (RAII), not by hand on each exit path.
 
+## Indices a program chooses
+
+- An index a program chooses (a system call's number, a capability slot, a
+  method's argument, a signal, a timer or a request number, an entry read
+  from memory shared with the kernel) goes through
+  `radix_sync::nospec::index` after its bounds check, before it indexes
+  anything: the processor may run ahead of the check and read past the end
+  of the table (Spectre v1, ADR 0790). Indices the kernel computes, loop
+  counters and values masked to the table's size need nothing.
+- In the same way, a range of a program's memory that the kernel copies
+  from or to goes through `radix_sync::nospec::range` after the check that
+  it lies in the program's half, and the copy takes the range it gives
+  (ADR 0803). `copy_from_user` and `copy_to_user` do; code that reaches a
+  program's memory some other way must too.
+
+  ```rust
+  if slot as usize >= slots.len() {
+      return Err(CapError::NoSuchSlot);
+  }
+  let slot = &slots[nospec::index(slot as usize, slots.len())];
+  ```
+
 ## Documentation
 
 - Every crate and module starts with a `//!` comment saying what it is for.

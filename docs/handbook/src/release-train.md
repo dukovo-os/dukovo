@@ -338,7 +338,8 @@ Both builds run `./ob release build`. The first is made in the runner's
 own checkout with the ports that `ci.yml` cached. The second is made on
 another runner in `/srv/dukovo-second`, by another user with a home of
 its own, under `umask 0002`, in the time zone of Auckland, with
-`LC_ALL=C.UTF-8` and one processor fewer, and builds every port from its
+`LC_ALL=C.UTF-8` and one processor fewer, in a terminal 137 columns
+wide, as Dukovo Ops builds in one, and builds every port from its
 source. It takes about two hours. A third job compares the lists of
 files, and when they differ it names each path that does, runs diffoscope
 on the first twenty that differ in content, uploads the reports as the
@@ -361,7 +362,10 @@ SHA-256, size and time, sorted, so that `diff` of two of them shows what
 differs. The tree itself stays in `out/release-build-tree`, and CI's are
 the artifacts `reproducible-first-tree` and `reproducible-second-tree`.
 `./ob release sign` makes this comparison itself before it signs
-(`releases/README.md`).
+(`releases/README.md`), and `./ob release status` once the run passed.
+Each build also writes `toolchain.txt`, the version of rustc, Clang, LLD
+and each LLVM tool it built with: when a build of one's own differs,
+the first line of the two that differs is the usual cause.
 
 The build trusts the repository's own root, not the machine's release
 keys, and signs nothing; `releases/README.md` says which root.

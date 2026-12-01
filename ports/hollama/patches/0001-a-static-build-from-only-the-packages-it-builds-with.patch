@@ -1,0 +1,133 @@
+SPDX-FileCopyrightText: 2023 Fernando Maclen
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A static build, from only the packages it builds with
+
+Hollama is built for Cloudflare or for Node. Dukovo's bundle serves it as
+files, with a server of its own (ADR 0905): SvelteKit's static adapter
+writes every route as the fallback page, index.html, which server
+rendering being off makes the whole app, and /api/metadata, the page's
+version, as a file at build time. package.json keeps the packages the
+build uses and drops Electron, the release, test, lint and Cloudflare
+tools, which the build does not need, and adds the static adapter and the
+translations' plugin (patch 0002). dotenv went with them: the build takes
+its settings from its environment.
+
+diff --git a/package.json b/package.json
+index 63fea13..9f30f82 100644
+--- a/package.json
++++ b/package.json
+@@ -18,35 +18,16 @@
+ 		"i18n:check": "inlang check --project ./project.inlang --missing-translations --no-fail"
+ 	},
+ 	"devDependencies": {
+-		"@eslint/js": "^10.0.1",
+-		"@ianvs/prettier-plugin-sort-imports": "^4.7.1",
+-		"@inlang/cli": "^3.4.5",
+ 		"@inlang/paraglide-js": "^2.29.3",
++		"@inlang/plugin-message-format": "4.5.0",
+ 		"@lucide/svelte": "^1.52.0",
+-		"@playwright/test": "^1.63.0",
+-		"@semantic-release/commit-analyzer": "^13.0.1",
+-		"@semantic-release/git": "^11.0.1",
+-		"@semantic-release/github": "^12.0.10",
+-		"@semantic-release/npm": "^13.2.0",
+-		"@semantic-release/release-notes-generator": "^14.1.1",
+-		"@sveltejs/adapter-cloudflare": "^8.0.0",
+-		"@sveltejs/adapter-node": "^6.0.0",
++		"@sveltejs/adapter-static": "^4.0.1",
+ 		"@sveltejs/kit": "^3.0.0",
+-		"@sveltejs/load-config": "^0.2.3",
+ 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+ 		"@tailwindcss/nesting": "^0.0.0-insiders.565cd3e",
+-		"@types/semver": "^7.8.0",
+ 		"autoprefixer": "^10.6.1",
+ 		"bits-ui": "^0.22.0",
+ 		"codemirror": "^6.0.2",
+-		"cross-env": "^10.1.0",
+-		"dotenv": "^18.0.5",
+-		"electron": "^44.5.1",
+-		"electron-builder": "^26.15.3",
+-		"eslint": "^10.12.0",
+-		"eslint-config-prettier": "^10.1.8",
+-		"eslint-plugin-svelte": "^3.23.0",
+-		"globals": "^17.13.0",
+ 		"highlight.js": "^11.12.0",
+ 		"katex": "^0.19.0",
+ 		"markdown-it": "^15.0.2",
+@@ -54,22 +35,14 @@
+ 		"ollama": "^0.6.4",
+ 		"openai": "^7.28.0",
+ 		"postcss": "^8.5.29",
+-		"prettier": "^3.9.9",
+-		"prettier-plugin-svelte": "^4.1.1",
+-		"prettier-plugin-tailwindcss": "^0.8.1",
+-		"semantic-release": "^25.0.9",
+ 		"semver": "^7.8.5",
+ 		"svelte": "^5.57.1",
+-		"svelte-check": "^4.7.6",
+ 		"svelte-sonner": "^1.2.1",
+ 		"tailwind-scrollbar": "^3.1.0",
+ 		"tailwindcss": "^3.4.19",
+ 		"thememirror": "^2.0.1",
+ 		"typescript": "~6.0.3",
+-		"typescript-eslint": "^8.71.0",
+-		"vite": "^8.3.2",
+-		"vite-node": "^6.0.0",
+-		"wrangler": "^4.147.0"
++		"vite": "^8.3.2"
+ 	},
+ 	"type": "module",
+ 	"author": {
+diff --git a/src/routes/api/metadata/+server.ts b/src/routes/api/metadata/+server.ts
+index 2d11575..65d4545 100644
+--- a/src/routes/api/metadata/+server.ts
++++ b/src/routes/api/metadata/+server.ts
+@@ -1,6 +1,9 @@
+ import { version } from '$app/env';
+ import { PUBLIC_ADAPTER } from '$app/env/public';
+ 
++// Written as a file at build time, as a static build has no server.
++export const prerender = true;
++
+ export interface HollamaMetadata {
+ 	currentVersion: string;
+ 	isDocker: boolean;
+diff --git a/vite.config.ts b/vite.config.ts
+index fe26947..7a27802 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -1,20 +1,11 @@
+ import { paraglideVitePlugin } from '@inlang/paraglide-js';
+-import adapterCloudflare from '@sveltejs/adapter-cloudflare';
+-import adapterNode from '@sveltejs/adapter-node';
++import adapterStatic from '@sveltejs/adapter-static';
+ import { sveltekit } from '@sveltejs/kit/vite';
+ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+-import dotenv from 'dotenv';
+ import { defineConfig } from 'vite';
+ 
+-dotenv.config({ quiet: true });
+-
+ const isNodeAdapter = ['docker-node', 'electron-node'].includes(process.env.PUBLIC_ADAPTER ?? '');
+ 
+-const adapterConfig = {
+-	// See below for an explanation of these options
+-	routes: { include: ['/*'], exclude: ['<all>'] }
+-};
+-
+ export default defineConfig({
+ 	plugins: [
+ 		sveltekit({
+@@ -25,7 +16,9 @@ export default defineConfig({
+ 			// adapter-auto only supports some environments, see https://kit.svelte.dev/docs/adapter-auto for a list.
+ 			// If your environment is not supported or you settled on a specific environment, switch out the adapter.
+ 			// See https://kit.svelte.dev/docs/adapters for more information about adapters.
+-			adapter: isNodeAdapter ? adapterNode() : adapterCloudflare(adapterConfig),
++			// Dukovo's bundle serves the build as files: every route is the
++			// fallback page, as server rendering is off.
++			adapter: adapterStatic({ fallback: 'index.html' }),
+ 			version: { name: process.env.npm_package_version }
+ 		}),
+ 		// Compiler options live in project.inlang/paraglide.config.ts, shared with the CLI

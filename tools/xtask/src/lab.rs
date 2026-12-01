@@ -45,6 +45,9 @@
 //! console's tests drive pages with ([`browser_kit`], ADR 0510) and pass
 //! it on with `--browsers`, with the same effect when it will not build.
 //!
+//! `ob lab canary` is ob's own too: it makes a real lab machine a canary of
+//! the beta channel ([`crate::lab_canary`]).
+//!
 //! `ob lab coverage` is ob's own, not dukovo-lab's: it holds Phase 16's
 //! commands, services, pages and routes to the tests that cover them
 //! ([`coverage`]).
@@ -71,7 +74,7 @@ pub const ACCOUNT: &str = "lab";
 const DUKOVO_CATALOG: &str = "dukovo";
 
 /// Its full name, as `user list` shows it.
-const FULL_NAME: &str = "Dukovo Lab";
+pub(crate) const FULL_NAME: &str = "Dukovo Lab";
 
 /// dukovo-lab's configuration folder, under the home folder, when its
 /// `--config` does not name another.
@@ -82,7 +85,7 @@ const PUBLIC_KEY: &str = "lab_ed25519.pub";
 
 /// The lab password in that folder (`dukovo-lab key` makes it too):
 /// the lab account's, which tests that run as root give elevate (ADR 0408).
-const PASSWORD: &str = "lab_password";
+pub(crate) const PASSWORD: &str = "lab_password";
 
 /// What a lab image's console says before signing in, after the default
 /// banner.
@@ -188,26 +191,30 @@ impl Access {
             return Ok(Access { key, password_hash: None });
         }
         // The hash is all the image holds; the password stays on this PC.
-        let mut text = std::fs::read(&path)
-            .context(|| format!("reading the lab password {}", path.display()))?;
-        let end = text.iter().position(|&b| b == b'\n').unwrap_or(text.len());
-        let line = text[..end].strip_suffix(b"\r").unwrap_or(&text[..end]);
-        let hashed = if line.is_empty() {
-            Err(Error::new(format!(
-                "{} is empty: remove it, and `dukovo-lab key` makes a new one",
-                path.display()
-            )))
-        } else {
-            account::hash_password(line)
-        };
-        accounts::wipe(&mut text);
+        let mut line = read_password(&path)?;
+        let hashed = account::hash_password(&line);
+        accounts::wipe(&mut line);
         Ok(Access { key, password_hash: Some(hashed?) })
     }
 }
 
+/// The lab password in `path`: the file's first line, which the caller
+/// wipes once it has used it.
+pub(crate) fn read_password(path: &Path) -> Result<Vec<u8>> {
+    let mut text =
+        std::fs::read(path).context(|| format!("reading the lab password {}", path.display()))?;
+    let end = text.iter().position(|&b| b == b'\n').unwrap_or(text.len());
+    let line = text[..end].strip_suffix(b"\r").unwrap_or(&text[..end]).to_vec();
+    accounts::wipe(&mut text);
+    if line.is_empty() {
+        bail!("{} is empty: remove it, and `dukovo-lab key` makes a new one", path.display());
+    }
+    Ok(line)
+}
+
 /// dukovo-lab's configuration folder: `config` (its `--config`), or the
 /// one it uses when given none.
-fn config_dir(config: Option<&str>) -> Result<PathBuf> {
+pub(crate) fn config_dir(config: Option<&str>) -> Result<PathBuf> {
     match config {
         Some(config) => Ok(PathBuf::from(config)),
         None => {
@@ -401,6 +408,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             ),
         };
         return coverage::command(ctx, check);
+    }
+    if lab_command(&rest) == Some("canary") {
+        return crate::lab_canary::command(ctx, &rest, password_file.as_deref());
     }
     let tool = find_tool()?;
 
@@ -1114,7 +1124,7 @@ fn home() -> Result<PathBuf> {
 
 /// The value `args` give the dukovo-lab option `name`, if any; the last
 /// one, as dukovo-lab takes the last.
-fn option_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+pub(crate) fn option_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2).rev().find(|pair| pair[0] == name).map(|pair| pair[1].as_str())
 }
 
@@ -1175,7 +1185,7 @@ fn lab_command(args: &[String]) -> Option<&str> {
 
 /// dukovo-lab: `OB_LAB`, or the first on PATH, or where `cargo install`
 /// puts it (which is not on every PC's PATH).
-fn find_tool() -> Result<PathBuf> {
+pub(crate) fn find_tool() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("OB_LAB") {
         return Ok(PathBuf::from(path));
     }

@@ -576,7 +576,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 14 {
+interface directory = 0x000b version 15 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1280,6 +1280,21 @@ interface directory = 0x000b version 14 {
                 outside, io, corrupt, too_many_links, not_socket, not_supported, connected,
                 refused, wrong_type, not_permitted, message_too_long, too_many, would_block,
                 gone, interrupted, denied];
+    /// Goes into the directory at `path`, as chdir(2) does with this
+    /// directory as the root, in one call where it took four: `path`
+    /// must lead to a directory (not_directory otherwise) that the name
+    /// this capability acts for may search (denied otherwise, as
+    /// `check_access` says for EXECUTE_OK). Writes where it is into
+    /// `buffer`, as `real_path` does, and returns its length; one that
+    /// `buffer` cannot hold, or that is longer than PATH_MAX, fails with
+    /// name_too_long. Then notes `/` and that path (`/` alone for `.`) as
+    /// the caller's working directory, as radix-process(2)'s
+    /// `set_directory` does, so that /processes shows it (radix-proc(5)).
+    /// Needs the read right. (Since version 13, ADR 0800.)
+    method enter = 56 (path: in bytes, buffer: out bytes) -> (len: u64)
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
+                bad_address, not_found, not_directory, name_too_long, bad_name, outside, io,
+                corrupt, too_many_links, denied];
     /// Makes the file at `path` `size` bytes long, cut or grown with zeros,
     /// as radix-file(2)'s `set_size` does, without opening it: truncate(2),
     /// which watches hear as a change of the file alone (ADR 0615). A
@@ -1288,7 +1303,7 @@ interface directory = 0x000b version 14 {
     /// caller may not write with denied, and one whose pages programs
     /// share with text_busy, as an open to cut it does (ADR 0658). Needs
     /// the write right. (Since Phase 18, ADR 0615.)
-    method set_size = 56 (path: in bytes, size: u64) -> ()
+    method set_size = 57 (path: in bytes, size: u64) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, not_directory, is_directory, name_too_long, bad_name,
                 outside, read_only, no_space, quota_exceeded, too_big, io, corrupt,
@@ -1306,7 +1321,7 @@ interface directory = 0x000b version 14 {
     /// program's answer. A connection is served once: a second time fails
     /// with in_use, and one whose program has gone with not_connected.
     /// Needs no right: only the capability reaches it. (Since Phase 18.)
-    method serve_fuse = 57 (connection: u32, to: slot) -> ()
+    method serve_fuse = 58 (connection: u32, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
                 in_use, not_connected];
     /// Makes a memory filesystem of its own, as `/devices/shm` is, on a
@@ -1319,6 +1334,6 @@ interface directory = 0x000b version 14 {
     /// hold a file for every two pages of memory. It goes with the last
     /// capability to it or to anything in it. Needs no right: only the
     /// capability reaches it. (Since Phase 18, ADR 0628.)
-    method memory_filesystem = 58 (to: slot) -> ()
+    method memory_filesystem = 59 (to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
 }

@@ -45,9 +45,10 @@ RUN if ! curl --proto '=https' --tlsv1.2 -sSfL --retry 3 --retry-all-errors --re
     fi \
     && mdbook --version
 
-# Node runs the tests of the web console's scripts in `./ob test unit`;
-# Ubuntu's own is 18, older than the 20 they need. The release is pinned
-# with its checksums, for the two machines the container runs on.
+# Node runs the tests of the web console's scripts in `./ob test unit`
+# and npm for the ports built with it; Ubuntu's own is 18, older than the
+# 22.17 they need. The release is pinned with its checksums, for the two
+# machines the container runs on, and CI pins the same.
 ARG NODE_VERSION=22.23.4
 RUN case "$(dpkg --print-architecture)" in \
       amd64) machine=x64; sum=1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce ;; \

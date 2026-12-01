@@ -1,0 +1,107 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Ollama's service (ADR 0902): runs as the account ollama, in its data
+# folder ($HOME), and keeps ollama serve in the foreground, as Spark's
+# services are, its log on its standard error, which the system's log
+# keeps. With "health" it is the service's health check: it asks the
+# server what models are loaded, which fails when nothing answers.
+#
+# Its settings are in $HOME/conf/ollama.conf, lines of OLLAMA_NAME=value,
+# Ollama's own settings, which are read as they are, with nothing in them
+# expanded; its models are in $HOME/models. The first start copies there
+# the settings the bundle brings. After that, a file the administrator
+# has not changed takes the bundle's new version on an update; a changed
+# one stays, and the bundle's version is written beside it as
+# NAME.default, as the service files' are (ADR 0386).
+set -eu
+
+bundle=$(cd "$(dirname "$0")/.." && pwd)
+conf="$HOME/conf/ollama.conf"
+
+# Ends the start with what is wrong with the settings.
+refuse() {
+	echo "ollama-service: $*" >&2
+	exit 1
+}
+
+# Takes the settings of ollama.conf into the environment: each line is
+# empty, a comment, or OLLAMA_NAME=value. The models' folder is the
+# service's, as nothing else is the account's to write.
+settings() {
+	n=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		n=$((n + 1))
+		case $line in
+		'' | '#'*) continue ;;
+		OLLAMA_*=*) ;;
+		*) refuse "$conf line $n: not a comment or OLLAMA_NAME=value" ;;
+		esac
+		name=${line%%=*}
+		case ${name#OLLAMA_} in
+		'' | *[!A-Z0-9_]*) refuse "$conf line $n: $name is not a name of Ollama's settings" ;;
+		esac
+		if [ "$name" = OLLAMA_MODELS ]; then
+			refuse "$conf line $n: the models are in $HOME/models, which the service may write"
+		fi
+		export "$name=${line#*=}"
+	done <"$conf"
+	export OLLAMA_MODELS="$HOME/models"
+	# The address the API listens on, with the port the service may
+	# listen on: Ollama's own default, the machine itself, unless set.
+	OLLAMA_HOST=${OLLAMA_HOST:-127.0.0.1:11434}
+	case $OLLAMA_HOST in
+	*/*) refuse "OLLAMA_HOST is $OLLAMA_HOST: give an address and the port, such as 0.0.0.0:11434" ;;
+	*:11434) ;;
+	*) refuse "OLLAMA_HOST is $OLLAMA_HOST: the service may listen on port 11434 only, as ADDRESS:11434" ;;
+	esac
+	export OLLAMA_HOST
+}
+
+if [ "${1:-}" = health ]; then
+	settings
+	# Asked on the machine itself, an address of every interface is the
+	# machine's own.
+	case ${OLLAMA_HOST%:11434} in
+	'' | 0.0.0.0) OLLAMA_HOST=127.0.0.1:11434 ;;
+	'[::]') OLLAMA_HOST='[::1]:11434' ;;
+	esac
+	exec "$bundle/bin/ollama" ps >/dev/null
+fi
+
+mkdir -p "$HOME/conf" "$HOME/models"
+
+# Copies $1 to $2 as a file of the account's, which it may change: the
+# bundle's files are read-only, and so would a copy of one be.
+copy() {
+	rm -f "$2"
+	cp "$1" "$2"
+	chmod 0600 "$2"
+}
+
+# What the bundle brought last time, to tell an administrator's change
+# from an older version of the bundle's file.
+mkdir -p "$HOME/conf/.bundle"
+for shipped in "$bundle"/conf/*; do
+	name=${shipped##*/}
+	file="$HOME/conf/$name"
+	last="$HOME/conf/.bundle/$name"
+	if [ ! -e "$file" ]; then
+		copy "$shipped" "$file"
+		rm -f "$file.default"
+	elif cmp -s "$shipped" "$file"; then
+		rm -f "$file.default"
+	elif [ -e "$last" ] && cmp -s "$last" "$file"; then
+		# Unchanged since the bundle wrote it: the new version.
+		copy "$shipped" "$file"
+		rm -f "$file.default"
+	else
+		copy "$shipped" "$file.default"
+	fi
+	copy "$shipped" "$last"
+done
+
+settings
+cd "$HOME"
+exec "$bundle/bin/ollama" serve

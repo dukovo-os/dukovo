@@ -97,9 +97,9 @@ remove another's.
 	Console port     9090
 	Fingerprint      SHA-256 3A:9F:0C:...:71:E2
 	Release          Dukovo Server 0.16.0
-	Machine          Dell Inc. OptiPlex 7040
-	Processor        Intel Core i5-6500 CPU @ 3.20GHz
-	Memory           7.7 GiB
+	Machine          Supermicro X11SCH-F
+	Processor        Intel Xeon E-2236 CPU @ 3.40GHz
+	Memory           31.2 GiB
 	Up               3 days 4 hours 5 minutes
 	Time zone        Europe/Prague, clock synchronized
 	SSH host key     SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA

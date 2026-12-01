@@ -20,7 +20,7 @@ A view needs only a capability to a directory, as it attaches anything else
 
 ## Decision
 
-- radix-directory(2) `serve_fuse` (57, version 14) takes a FUSE connection's
+- radix-directory(2) `serve_fuse` (58, version 15) takes a FUSE connection's
   slot and a `to` slot. It makes the filesystem the connection serves on a
   mount that is in no tree, as a resource domain's `/processes` is, queues
   `INIT` at once as `mount_fuse` does, and puts a capability to its root in

@@ -49,7 +49,7 @@ a change but to look.
   `IN_ONESHOT` watches once they fire. A directory's events carry
   `IN_ISDIR` but for `IN_DELETE_SELF` and `IN_MOVE_SELF`, as on Linux.
 - **`truncate` opens nothing.** radix-directory(2)'s `set_size` (version
-  13) sets the size of the file at a path, so that `truncate(2)`, in the
+  14) sets the size of the file at a path, so that `truncate(2)`, in the
   C library and in the Linux table, is heard as `IN_MODIFY` alone, as on
   Linux, and not as an open, a change and a close.
 - **Every hook costs one load while nothing is watched** (`WATCHED`). The

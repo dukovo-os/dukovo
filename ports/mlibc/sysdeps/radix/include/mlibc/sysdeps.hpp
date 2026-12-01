@@ -134,7 +134,6 @@ struct RadixSysdepTags :
 	PidfdOpen,
 	PidfdSendSignal,
 	Pipe,
-	Poll,
 	PosixMadvise,
 	Ppoll,
 	Pread,

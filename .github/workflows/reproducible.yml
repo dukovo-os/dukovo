@@ -11,9 +11,10 @@
 # puts it, with the ports ci.yml's ports job cached. The second is made to
 # differ in everything a build might take from where it runs: another
 # runner, another folder for the checkout, another user and home, another
-# umask, time zone and locale, one job fewer, and every port built from
-# its source. A third job compares what each left, names every file that
-# differs, and runs diffoscope on the first twenty that differ in content.
+# umask, time zone and locale, one job fewer, a terminal, and every port
+# built from its source. A third job compares what each left, names every
+# file that differs, and runs diffoscope on the first twenty that differ in
+# content.
 #
 # The second build takes about 1.5 hours, the ports being most of it. Should
 # it ever near the 6 hours a job may take, the ports that no image holds
@@ -219,13 +220,17 @@ jobs:
           # One processor fewer than the first build uses, so that the
           # order the jobs of a build finish in is not the same.
           jobs=$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))
+          # In a terminal 137 columns wide, as Dukovo Ops builds in one:
+          # Cargo shows its messages in color and to the terminal's width
+          # there, and the first build has no terminal. The terminal ends
+          # its lines with CR LF.
           sudo -u builder -H env -i HOME=/home/builder USER=builder LOGNAME=builder \
               PATH=/home/builder/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-              TZ=Pacific/Auckland LC_ALL=C.UTF-8 "CARGO_BUILD_JOBS=$jobs" \
-              bash -c 'umask 0002 && cd /srv/dukovo-second &&
-                exec taskset -c "0-$(($1 - 1))" ./ob release build --out /srv/repro/out' \
-              bash "$jobs" | tee "$RUNNER_TEMP/second.stdout"
-          echo "digest=$(tail -n 1 "$RUNNER_TEMP/second.stdout")" >> "$GITHUB_OUTPUT"
+              TZ=Pacific/Auckland LC_ALL=C.UTF-8 TERM=xterm-256color "CARGO_BUILD_JOBS=$jobs" \
+              script -qefc "stty cols 137 rows 40 && umask 0002 && cd /srv/dukovo-second &&
+                exec taskset -c 0-$((jobs - 1)) ./ob release build --out /srv/repro/out" /dev/null \
+              | tee "$RUNNER_TEMP/second.stdout"
+          echo "digest=$(tail -n 1 "$RUNNER_TEMP/second.stdout" | tr -d '\r')" >> "$GITHUB_OUTPUT"
           sudo mkdir /srv/repro/tree
           sudo tar -C /srv/dukovo-second/out -I 'zstd -T0 -3' \
             -cf /srv/repro/tree/tree.tar.zst release-build-tree

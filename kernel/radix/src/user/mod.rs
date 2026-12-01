@@ -121,8 +121,6 @@ pub struct UserThread {
     /// Its signal mask, the signals sent to it alone, and the rest of its
     /// signal state (Phase 8).
     pub(crate) signals: SpinLock<ThreadSignals>,
-    /// Set by the `futex_wake` that takes it off a futex's waiters.
-    pub(crate) futex_woken: AtomicBool,
     /// The list of futex waiters it is in while it waits, which a requeue
     /// may change (`memory::futex`).
     pub(crate) futex_bucket: AtomicUsize,

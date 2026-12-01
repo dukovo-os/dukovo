@@ -35,7 +35,7 @@ pub const KERNEL_POLICY: &str = "kernel/deny.toml";
 const BOOTLOADER_ALLOW: &[&str] = &["GPL-2.0-only", "GPL-3.0-or-later"];
 
 /// Licenses of closed firmware, which only a local build adds (ADR 0007).
-const FIRMWARE_ALLOW: &[&str] = &["LicenseRef-Intel-Microcode"];
+const FIRMWARE_ALLOW: &[&str] = &["LicenseRef-Intel-Microcode", "LicenseRef-AMD-Microcode"];
 
 /// Licenses a ported program, and what is built into it, may use beyond
 /// the kernel area's: it runs as a process of its own, so its terms reach
@@ -204,11 +204,17 @@ impl Package {
     }
 
     /// Its package URL, by which advisories name it (ADR 0389): a crate's
-    /// from crates.io, and none for other components.
+    /// from crates.io, an npm package's from npm's registry (a scope's `@`
+    /// written `%40`), and none for other components.
     fn purl(&self) -> Option<String> {
-        self.download
-            .starts_with(CRATES_DOWNLOAD)
-            .then(|| format!("pkg:cargo/{}@{}", self.name, self.version.replace('+', "%2B")))
+        let version = self.version.replace('+', "%2B");
+        if self.download.starts_with(CRATES_DOWNLOAD) {
+            Some(format!("pkg:cargo/{}@{version}", self.name))
+        } else if self.download.starts_with(crate::npm::REGISTRY) {
+            Some(format!("pkg:npm/{}@{version}", self.name.replacen('@', "%40", 1)))
+        } else {
+            None
+        }
     }
 }
 
@@ -216,14 +222,37 @@ impl Package {
 /// [`Package::download`].
 const CRATES_DOWNLOAD: &str = "https://crates.io/api/v1/crates/";
 
+/// The processor makers whose microcode an image carries, each listed in
+/// its manifest under its own license.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Microcode {
+    pub intel: bool,
+    pub amd: bool,
+}
+
+impl Microcode {
+    /// The makers of the updates in `data`, the boot module of
+    /// [`crate::image::read_microcode`]; none for no module.
+    pub fn of(data: Option<&[u8]>) -> Self {
+        let mut found = Self::default();
+        for piece in data.map(radix_microcode::pieces).into_iter().flatten().flatten() {
+            match piece {
+                radix_microcode::Piece::Intel(_) => found.intel = true,
+                radix_microcode::Piece::Amd(_) => found.amd = true,
+            }
+        }
+        found
+    }
+}
+
 /// What besides the kernel's crates goes into an image.
 pub struct Extras<'a> {
     /// The GRUB the image boots with, built from its pinned source.
     pub grub: &'a crate::grub::Grub,
     /// The memory test on its start menu, built from its pinned source.
     pub memtest: &'a crate::memtest::Memtest,
-    /// Whether the image carries Intel microcode.
-    pub microcode: bool,
+    /// The processor makers whose microcode the image carries.
+    pub microcode: Microcode,
     /// The ports, when the image carries the user programs: the test
     /// image and the boot archive, with the C programs and what the
     /// ports put there.
@@ -263,8 +292,11 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
     }
     packages.push(grub(extras.grub));
     packages.push(memtest(extras.memtest));
-    if extras.microcode {
-        packages.push(microcode());
+    if extras.microcode.intel {
+        packages.push(intel_microcode());
+    }
+    if extras.microcode.amd {
+        packages.push(amd_microcode());
     }
     let kernel_allow = kernel_allow_list(ctx)?;
     check(&packages, &kernel_allow)?;
@@ -327,7 +359,14 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
 /// is under the Artistic License 2.0, a permissive license that asks a
 /// changed copy to be marked as changed and is passed on unchanged here,
 /// and npm's modules of Isaac Z. Schlueter's under the Blue Oak Model
-/// License 1.0.0, a permissive license that asks for its notice.
+/// License 1.0.0, a permissive license that asks for its notice. Ollama's
+/// bundle (ADR 0902) builds in llama.cpp's SHA-1 and SHA-256, which are in
+/// the public domain, a notice SPDX has no identifier for, and sheredom's
+/// subprocess.h, under the Unlicense.
+/// Hollama's bundle (ADR 0905) serves its page's fonts, Inter and
+/// JetBrains Mono, under the SIL Open Font License 1.1, which lets them
+/// be bundled with software as long as their notices and the license go
+/// with them and they are not sold alone.
 const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "Artistic-2.0",
     "BlueOak-1.0.0",
@@ -348,6 +387,8 @@ const BUNDLE_EXTRA_ALLOW: &[&str] = &[
     "LicenseRef-pg-dump-Warner",
     "LicenseRef-geqo-Whitley",
     "Unlicense",
+    "LicenseRef-llama-cpp-hash-public-domain",
+    "OFL-1.1",
 ];
 
 /// What a bundle says of its licenses (ADR 0370): every component of the
@@ -1390,7 +1431,73 @@ fn port_packages(ctx: &Ctx, ports: &Ports, port: &Port, packages: &mut Vec<Packa
             packages.push(package);
         }
     }
-    go_packages(ctx, ports, port, packages)
+    go_packages(ctx, ports, port, packages)?;
+    npm_packages(ctx, port, packages)
+}
+
+/// A port whose build runs npm, which lists the packages its output holds
+/// in `npm-packages.json`: each of them, with the license its
+/// `package.json` gives or the recipe's `[npm-licenses]` states, and the
+/// license and notice files at the top of its tarball; each added to
+/// `packages` unless it is there already (ADR 0904).
+fn npm_packages(ctx: &Ctx, port: &Port, packages: &mut Vec<Package>) -> Result<()> {
+    let recipe = &port.recipe;
+    let Some(npm) = &recipe.npm else {
+        if let Some(name) = recipe.npm_licenses.keys().next() {
+            crate::bail!("port {}: [npm-licenses] names {name}, and it has no [npm]", recipe.name);
+        }
+        return Ok(());
+    };
+    let locked = crate::npm::read_lock(&port.dir.join(&npm.lock))?;
+    let info = ports::info_dir(ctx, &recipe.name);
+    let Some(shipped) = crate::npm::shipped(&info, npm, &locked, &recipe.name)? else {
+        return Ok(());
+    };
+    let mut unread = Vec::new();
+    for package in &shipped {
+        let tarball = crate::npm::sources(ctx).join(package.file_name());
+        let (license, notices) = crate::npm::license_and_notices(ctx, &tarball, NOTICE_PREFIXES)?;
+        let Some(license) = recipe.npm_licenses.get(&package.name).cloned().or(license) else {
+            unread.push(format!("{} {}", package.name, package.version));
+            continue;
+        };
+        if packages.iter().any(|p| p.name == package.name && p.version == package.version) {
+            continue;
+        }
+        packages.push(Package {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            license,
+            area: Area::Port,
+            download: package.resolved.clone(),
+            sha256: Some(process::sha256(ctx, &tarball)?),
+            notices,
+            comment: format!(
+                "An npm package, built into {} {} by ports/{} of Dukovo.",
+                recipe.name, recipe.version, recipe.name
+            ),
+        });
+    }
+    if !unread.is_empty() {
+        return Err(Error::new(format!(
+            "port {}: the license of an npm package its output holds is not known:\n  {}",
+            recipe.name,
+            unread.join("\n  ")
+        ))
+        .hint(
+            "a recipe gives the license of a package whose package.json names none under \
+             [npm-licenses], with a comment saying where it is stated",
+        ));
+    }
+    if let Some(name) =
+        recipe.npm_licenses.keys().find(|name| !shipped.iter().any(|p| &p.name == *name))
+    {
+        crate::bail!(
+            "port {}: [npm-licenses] gives a license for {name}, which its output does not hold",
+            recipe.name
+        );
+    }
+    Ok(())
 }
 
 /// A port in Go, which lists the modules its programs link in
@@ -1607,7 +1714,7 @@ fn memtest(memtest: &crate::memtest::Memtest) -> Package {
     }
 }
 
-fn microcode() -> Package {
+fn intel_microcode() -> Package {
     Package {
         name: "intel-microcode".into(),
         version: "NOASSERTION".into(),
@@ -1619,6 +1726,24 @@ fn microcode() -> Package {
         comment: "Closed Intel CPU microcode, added to this local build with \
                   image.microcode or --microcode. It may be redistributed only unmodified; \
                   release images never carry it (ADR 0007)."
+            .into(),
+    }
+}
+
+fn amd_microcode() -> Package {
+    Package {
+        name: "amd-microcode".into(),
+        version: "NOASSERTION".into(),
+        license: "LicenseRef-AMD-Microcode".into(),
+        area: Area::Firmware,
+        download: "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/amd-ucode"
+            .into(),
+        sha256: None,
+        notices: Vec::new(),
+        comment: "Closed AMD CPU microcode, added to this local build with \
+                  image.microcode or --microcode. It may be redistributed only in binary \
+                  form, with its copyright notice and license; release images never carry \
+                  it (ADR 0007)."
             .into(),
     }
 }
@@ -2576,6 +2701,101 @@ mod tests {
             .iter()
             .map(|n| n.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// A port whose build ran npm, `web`, whose lock has two packages,
+    /// both fetched: `a`, MIT, with its license file, and `@s/b`, whose
+    /// package.json names no license. Its build listed both as shipped.
+    fn npm_bundle(root: &Path) -> (Ctx, Ports) {
+        let ctx = context(root);
+        let fetched = crate::npm::sources(&ctx);
+        std::fs::create_dir_all(&fetched).unwrap();
+        let tarball = |file: &str, manifest: &str, license: Option<&str>| {
+            let dir = root.join("pack").join(file);
+            std::fs::create_dir_all(dir.join("package/lib")).unwrap();
+            std::fs::write(dir.join("package/package.json"), manifest).unwrap();
+            std::fs::write(dir.join("package/lib/index.js"), "export {}\n").unwrap();
+            if let Some(text) = license {
+                std::fs::write(dir.join("package/LICENSE"), text).unwrap();
+            }
+            let status = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(fetched.join(file))
+                .arg("-C")
+                .arg(&dir)
+                .arg("package")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        tarball(
+            "a-1.0.0.tgz",
+            r#"{"name": "a", "version": "1.0.0", "license": "MIT"}"#,
+            Some(&text_of("MIT")),
+        );
+        tarball("@s+b-2.0.0.tgz", r#"{"name": "@s/b", "version": "2.0.0"}"#, None);
+        let web = recipe(
+            "web",
+            "3.0",
+            "MIT",
+            "[npm]\nlock = \"package-lock.json\"\n\
+             [npm-licenses]\n\"@s/b\" = \"ISC\"\n",
+        );
+        let dir = root.join("ports/web");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package-lock.json"),
+            r#"{"lockfileVersion": 3, "packages": {
+                "": {"name": "web"},
+                "node_modules/a": {"version": "1.0.0",
+                    "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+                    "integrity": "sha512-AAAA"},
+                "node_modules/a/node_modules/@s/b": {"version": "2.0.0",
+                    "resolved": "https://registry.npmjs.org/@s/b/-/b-2.0.0.tgz",
+                    "integrity": "sha512-BBBB"}
+            }}"#,
+        )
+        .unwrap();
+        let info = ports::info_dir(&ctx, "web");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(
+            info.join(crate::npm::SHIPPED_LIST),
+            r#"[{"path": "node_modules/a", "name": "a", "version": "1.0.0"},
+                {"path": "node_modules/a/node_modules/@s/b", "name": "@s/b", "version": "2.0.0"}]"#,
+        )
+        .unwrap();
+        let ports = Ports {
+            toolchain: Toolchain::bare(root.join("out/toolchain")),
+            ports: vec![port(web, root, None, vec![])],
+        };
+        (ctx, ports)
+    }
+
+    #[test]
+    fn a_port_built_with_npm_has_a_package_for_each_package_its_output_holds() {
+        let root = scratch("npm-packages");
+        let (ctx, mut ports) = npm_bundle(&root);
+        let packages = listed(&ctx, &ports, "web").unwrap();
+        assert_eq!(named(&packages), [("a", "1.0.0", "MIT"), ("@s/b", "2.0.0", "ISC")]);
+        assert_eq!(notice_names_of(&packages[0]), ["LICENSE"]);
+        assert!(packages[1].notices.is_empty());
+        assert_eq!(packages[0].download, "https://registry.npmjs.org/a/-/a-1.0.0.tgz");
+        assert!(packages[0].comment.contains("built into web 3.0"), "{}", packages[0].comment);
+        assert_eq!(packages[0].purl().as_deref(), Some("pkg:npm/a@1.0.0"));
+        assert_eq!(packages[1].purl().as_deref(), Some("pkg:npm/%40s/b@2.0.0"));
+
+        // A package whose license is stated nowhere fails the bundle.
+        let web = &mut ports.ports[0].recipe;
+        web.npm_licenses.clear();
+        let err = listed(&ctx, &ports, "web").unwrap_err().to_string();
+        assert!(err.contains("not known:\n  @s/b 2.0.0"), "{err}");
+
+        // As does a license for a package the output does not hold.
+        let web = &mut ports.ports[0].recipe;
+        web.npm_licenses.insert("@s/b".into(), "ISC".into());
+        web.npm_licenses.insert("c".into(), "MIT".into());
+        let err = listed(&ctx, &ports, "web").unwrap_err().to_string();
+        assert!(err.contains("gives a license for c, which its output does not hold"), "{err}");
     }
 
     #[test]

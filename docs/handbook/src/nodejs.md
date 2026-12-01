@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
+<!-- guide: org.nodejs.node -->
+
 # Node.js
 
 Node.js comes from the catalog as Node.js's own build for Linux, with

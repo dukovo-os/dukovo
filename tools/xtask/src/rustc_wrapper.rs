@@ -56,7 +56,7 @@ const NEXT: &str = "OB_REPRO_NEXT_WRAPPER";
 
 /// What the identity's format is called. A change to what goes into an
 /// identity changes this, and with it every hash.
-pub const FORMAT: &str = "dukovo rustc identity 2";
+pub const FORMAT: &str = "dukovo rustc identity 3";
 
 /// The name a build script's output folder is written under, followed
 /// by the package's name.
@@ -284,12 +284,27 @@ fn identity(
         let next = args.get(i + 1).map(String::as_str);
         // Flags whose value is the next argument.
         let (flag, value, taken) = match arg {
-            "-C" | "--codegen" | "--extern" | "-L" | "--out-dir" | "-o" | "--remap-path-prefix" => {
-                (arg, next.unwrap_or_default(), 2)
-            }
+            "-C"
+            | "--codegen"
+            | "--extern"
+            | "-L"
+            | "--out-dir"
+            | "-o"
+            | "--remap-path-prefix"
+            | "--color"
+            | "--error-format"
+            | "--json"
+            | "--diagnostic-width" => (arg, next.unwrap_or_default(), 2),
             _ => match arg.split_once('=') {
                 Some((
-                    flag @ ("--codegen" | "--extern" | "--out-dir" | "--remap-path-prefix"),
+                    flag @ ("--codegen"
+                    | "--extern"
+                    | "--out-dir"
+                    | "--remap-path-prefix"
+                    | "--color"
+                    | "--error-format"
+                    | "--json"
+                    | "--diagnostic-width"),
                     value,
                 )) => (flag, value, 1),
                 _ if arg.starts_with("-C") && arg.len() > 2 => ("-C", &arg[2..], 1),
@@ -302,6 +317,10 @@ fn identity(
             // Where the outputs go and where libraries are looked for:
             // folders Cargo names by its own hashes.
             "-L" | "--out-dir" | "-o" | "--remap-path-prefix" => {}
+            // How messages are shown, which Cargo chooses by whether its
+            // output is a terminal and how wide it is: they change no
+            // output file, and a build in a terminal is CI's build.
+            "--color" | "--error-format" | "--json" | "--diagnostic-width" => {}
             "-C" | "--codegen" => {
                 let skipped = ["metadata=", "extra-filename=", "incremental="];
                 if !skipped.iter().any(|option| value.starts_with(option)) {
@@ -498,6 +517,45 @@ mod tests {
         assert_ne!(plain, other_feature);
         assert_ne!(plain, other_dep);
         assert_eq!(plain, again);
+    }
+
+    /// Cargo adds these when its output is a terminal, with the
+    /// terminal's width, and leaves them out in CI.
+    #[test]
+    fn a_crate_built_in_a_terminal_has_the_identity_it_has_in_ci() {
+        let base = temp("terminal");
+        let root = base.join("dukovo").display().to_string();
+        let maps = maps(&root, "/home/x/.cargo");
+        let identity_with = |extra: &[&str]| {
+            let mut args = compile(&root, "1111222233334444", "/nowhere/libdep-aaaa.rlib", "std");
+            args.extend(strings(extra));
+            rewrite(&mut args, &maps, &env(&root)).unwrap();
+            metadata(&args)
+        };
+        let ci = identity_with(&["--error-format=json", "--json=artifacts,future-incompat"]);
+        let terminals = [
+            identity_with(&[
+                "--error-format=json",
+                "--json=diagnostic-rendered-ansi,artifacts,future-incompat",
+                "--diagnostic-width=200",
+            ]),
+            identity_with(&["--diagnostic-width=137", "--color=always"]),
+            identity_with(&[
+                "--diagnostic-width",
+                "80",
+                "--color",
+                "always",
+                "--json",
+                "artifacts",
+            ]),
+            identity_with(&["--error-format", "human"]),
+        ];
+        let other = identity_with(&["--cfg", "feature=\"alloc\""]);
+        let _ = std::fs::remove_dir_all(&base);
+        for terminal in terminals {
+            assert_eq!(terminal, ci);
+        }
+        assert_ne!(other, ci);
     }
 
     #[test]

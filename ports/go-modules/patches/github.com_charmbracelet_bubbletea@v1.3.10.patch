@@ -1,0 +1,29 @@
+SPDX-FileCopyrightText: 2020-2025 Charmbracelet, Inc
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+A terminal program on Radix opens its terminal and hears SIGWINCH as on
+the other Unix systems.
+
+diff -ruN a/github.com_charmbracelet_bubbletea@v1.3.10/signals_unix.go b/github.com_charmbracelet_bubbletea@v1.3.10/signals_unix.go
+--- a/github.com_charmbracelet_bubbletea@v1.3.10/signals_unix.go
++++ b/github.com_charmbracelet_bubbletea@v1.3.10/signals_unix.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos
+-// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix zos
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos || radix
++// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix zos radix
+ 
+ package tea
+ 
+diff -ruN a/github.com_charmbracelet_bubbletea@v1.3.10/tty_unix.go b/github.com_charmbracelet_bubbletea@v1.3.10/tty_unix.go
+--- a/github.com_charmbracelet_bubbletea@v1.3.10/tty_unix.go
++++ b/github.com_charmbracelet_bubbletea@v1.3.10/tty_unix.go
+@@ -1,5 +1,5 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos
+-// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix zos
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || aix || zos || radix
++// +build darwin dragonfly freebsd linux netbsd openbsd solaris aix zos radix
+ 
+ package tea
+ 

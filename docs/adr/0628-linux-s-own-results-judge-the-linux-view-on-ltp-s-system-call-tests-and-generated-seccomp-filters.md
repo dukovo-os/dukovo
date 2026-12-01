@@ -64,7 +64,7 @@ rules as written; they cannot show that the rules were read right.
   programs. The kernel shares the pages of a memory filesystem's files
   alone (ADR 0490), and the view's `/dev/shm` was a folder of the
   person's `/tmp`, so every such mapping failed with ENODEV.
-  radix-directory(2)'s `memory_filesystem` (58) makes a memory filesystem
+  radix-directory(2)'s `memory_filesystem` (59) makes a memory filesystem
   on a mount in no tree and gives a capability to its root, as
   `serve_fuse` does (ADR 0619), and `linux run` attaches it at
   `/dev/shm`: private to the run, as ADR 0622 has it, and what a

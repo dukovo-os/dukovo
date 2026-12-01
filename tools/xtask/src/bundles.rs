@@ -12,6 +12,11 @@
 //! once, or the minisign secret key the file in `OB_BUNDLE_KEY` holds.
 //! Dukovo trusts neither until someone says so; the catalog signs what it
 //! publishes with its own keys (13e).
+//!
+//! Before it packs one, ob checks that ld.so will find every library its
+//! programs and libraries need ([`libraries`], ADR 0900).
+
+mod libraries;
 
 use std::fmt::Write as _;
 use std::io::Read as _;
@@ -142,11 +147,15 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
     crate::ports::copy_tree(ctx, &built, &folder)?;
     // A bundle's programs run as Linux programs unless they say they are
     // Dukovo's (ADR 0610), and a Linux bundle's must be Linux's (ADR 0625).
+    // A Linux bundle's libraries are found by Linux's ld.so, in its view's
+    // /usr, so only a Dukovo bundle's are checked against Dukovo's
+    // (ADR 0900).
     let what = format!("the bundle of port {}", recipe.name);
     if spec.is_linux() {
         crate::personality::check_linux_folder(&what, &folder)?;
     } else {
         crate::personality::check_folder(&what, &folder)?;
+        check_libraries(ports, port, &folder)?;
     }
     let manifest = manifest(port, version);
     // The reader bundle(1) installs with must take it.
@@ -179,6 +188,33 @@ fn pack(ctx: &Ctx, ports: &Ports, port: &Port, key: &SecretKey, version: &str) -
         checked.key.encoded()
     ));
     Ok(out)
+}
+
+/// Refuses `port`'s bundle, copied into `folder`, if ld.so would not
+/// find a library one of its files needs (ADR 0900), or if a folder its
+/// recipe names as test data is not one of the bundle's.
+fn check_libraries(ports: &Ports, port: &Port, folder: &Path) -> Result<()> {
+    let spec = port.recipe.bundle.as_ref().expect("a bundle's port");
+    if let Some(data) = libraries::stray_test_data(folder, &spec.test_data) {
+        return Err(Error::new(format!(
+            "port {}: its test-data names {data:?}, which is no folder of its bundle",
+            port.recipe.name
+        )));
+    }
+    let system = libraries::system_libraries(ports);
+    let missing = libraries::missing_in(folder, &spec.test_data, &system)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut message =
+        format!("port {}: ld.so would not find what its bundle's files need:", port.recipe.name);
+    for item in &missing {
+        let _ = write!(message, "\n  {item}");
+    }
+    Err(Error::new(message).hint(
+        "copy each library into the bundle, and link the file that needs it with a run path of \
+         $ORIGIN or $ORIGIN/<folder> (ADR 0900)",
+    ))
 }
 
 /// Removes from `dir` the files of bundle `id` but `kept`: `ID-V.dkv` for

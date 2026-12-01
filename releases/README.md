@@ -77,72 +77,91 @@ that times out fails with `SW=0x6982`; run the step again. Touching the
 wrong YubiKey types a one-time code into the terminal instead of
 signing; clear the line and touch the one that asked.
 
+## Making a release
+
+A release is made in Dukovo Ops' release card, on its System releases
+page, on the maintainer's computer with one YubiKey, from the dukovo
+checkout on main (ADR 0783). Each button runs `./ob release` commands,
+which also run by hand in the same order; `./ob release status` says
+which comes next, and with `--json` it is what the card reads.
+
+The pull request that bumps the version holds the release's notes,
+`releases/notes/VERSION.md`: what is new, the known limits and how to
+report a problem, with no title of its own, and the line `<!-- dukovo:
+download -->` where the download section goes, which is made from the
+release's files. `./ob docs --check` checks them, and `./ob release notes
+VERSION` shows them as the release's page will.
+
+1. **Start the release** (`./ob release start VERSION`, then `./ob
+   release build`). It pulls main, checks the notes and that this
+   computer's LLD and LLVM tools are its Clang's version, starts each
+   gate that has not run on the commit, and builds the release here
+   while they run. The gates are CI, a full run of the update test
+   matrix and the reproducible workflow, whose builds are kept for seven
+   days.
+2. **The checks.** The card shows each gate and how long it has run. A
+   gate that failed runs again with **Re-run the failed jobs** (`./ob
+   release rerun VERSION`). Once the reproducible run passed, the card
+   compares this computer's build with CI's two. When they differ, it
+   names the first line of the two `toolchain.txt` that differs, or the
+   files that do: install what CI builds with, and **Build again**.
+3. **Review and sign** (`./ob release sign VERSION --preview`), with a
+   YubiKey plugged in. It reads what updates.dukovo.org serves and writes
+   `out/release-sign/plan.json`, which the review window shows: the
+   release, its channel and the release it replaces, the list's SHA-256,
+   its files and size, the advisories, the YubiKey, the tag, the four
+   files of the release's page and the notes as the page will show them.
+4. **Sign and publish** runs, in order:
+   - `./ob release sign VERSION --expect DIGEST`, which signs only what
+     was reviewed, and nothing if the server serves anything new since:
+     the YubiKey asks for its PIN and a touch, and the signature goes to
+     Sigstore's Rekor log;
+   - `./ob release deploy out/release-sign/VERSION` and `./ob release
+     check`;
+   - `./ob release images VERSION --expect LIST`, which builds the
+     install stick and the ISO of that release, which trust
+     `metadata/1.root.json` and carry the release as the server serves
+     it, and signs their `SHA256SUMS`: the PIN and a touch again;
+   - `./ob release publish VERSION`, which checks the images as a tester
+     does, pushes the tag `vVERSION` on the signed commit, and makes the
+     GitHub release with the notes and the four files. A version with a
+     pre-release part, such as 1.0.0-alpha.2, is a GitHub pre-release.
+
+When a step stops, the card says why and offers the button that goes on
+from there: **Deploy and finish**, **Make the images and finish** or
+**Publish on GitHub**. `publish` run again does only what is missing,
+and a tag is never moved. A fix of the notes that merged after the tag
+goes on the page with **Update the notes from main** (`./ob release
+publish VERSION --notes-from main`). A signature the Rekor log could not
+take is sent again by `publish`, or by `./ob release record VERSION`.
+
+Everything is in `out/`: the signed repository in
+`out/release-sign/VERSION`, and in `out/release-images/VERSION` the
+stick `dukovo-VERSION-x86_64.img`, the ISO `dukovo-VERSION-x86_64.iso`,
+`SHA256SUMS`, its signature `SHA256SUMS.yubikey-SERIAL.sig`, and the
+Rekor entry and the log's answer.
+
+## By hand
+
+`./ob release sign VERSION` without `--preview` or `--expect` builds the
+release a third time, shows what it will sign and asks for the version
+to be typed; `./ob release images VERSION` without `--expect` does the
+same. `--channel stable` puts a release on stable, and with both
+YubiKeys plugged in, `--serial` names one. When `sign` stops, it says
+which gate or build it was; CI's lists are in
+`out/release-sign/ci-COMMIT/`.
+
 ## Building a release twice
 
 `./ob release build` builds the system as the commit makes it and prints
-the SHA-256 of its release list, unsigned; CI's `reproducible.yml` runs it
-twice in different places and compares (ADR 0535), and `ob release sign`
-compares its own third build with the last line it printed (ADR 0457).
-Two builds of one commit make the same list, so the keys sign it only
-when they do.
+the SHA-256 of its release list, unsigned, beside `files.txt` and
+`toolchain.txt`; CI's `reproducible.yml` runs it twice in different
+places, one of them in a terminal, and compares (ADR 0535), and `ob
+release sign` compares its own third build with CI's two (ADR 0457). Two
+builds of one commit make the same list, so the keys sign it only when
+they do.
 
-## Signing a release
-
-On the maintainer's computer, with one YubiKey, from a checkout of the
-commit the release is built from, once the version is bumped and the
-commit has merged (ADR 0778). It takes about as long as `./ob build`,
-and `gh` must be signed in.
-
-1. Check on GitHub that the commit has its gates: `CI passed`; a run of
-   the reproducible workflow, whose builds are kept for seven days; and a
-   full run of the update test matrix, started on the branch while it is
-   at the commit: `gh workflow run update-matrix.yml -R dukovo-os/dukovo
-   --ref main -f full=true`.
-2. Check that `git status` shows nothing changed and `git log -1` is the
-   commit.
-3. Plug in a YubiKey and run `./ob release sign VERSION`. A release goes
-   on the beta channel unless `--channel stable` names stable; with both
-   YubiKeys plugged in, `--serial` names one. It checks the gates,
-   downloads CI's two builds, builds the release, and stops unless the
-   three are the same.
-4. It reads what updates.dukovo.org serves into
-   `out/release-sign/VERSION`, shows what it will sign, and asks for the
-   version to be typed. The YubiKey then asks for its PIN and a touch.
-5. It sends the signature to Sigstore's Rekor log and prints the entry's
-   address. If the log could not be reached, `./ob release record
-   VERSION` sends it again.
-6. `./ob release deploy out/release-sign/VERSION`. The server signs the
-   snapshot and timestamp, and the deploy reads the release back.
-
-When it stops, it says which gate or build it was. A build that is not
-CI's is read with `diff` of the two `files.txt` it names, which are in
-`out/release-sign/ci-COMMIT/`.
-
-## Making the install images
-
-Once the release is deployed, on the same computer, from the same
-checkout, with one YubiKey (ADR 0779). It takes about as long as `./ob
-build`, and the PIN and a touch once more.
-
-1. Plug in a YubiKey and run `./ob release images VERSION`; with both
-   plugged in, `--serial` names one. It builds the release again, reads
-   it as updates.dukovo.org serves it, and stops unless the two are the
-   same.
-2. It builds the install stick and the ISO, which trust
-   `metadata/1.root.json` and carry the release as the server serves
-   it, so that a system installed from one updates from the server.
-3. It shows their `SHA256SUMS` and the YubiKey that will sign, and asks
-   for the version to be typed. The YubiKey then asks for its PIN and a
-   touch.
-4. It sends the signature to the Rekor log, as `sign` does; `./ob
-   release record VERSION` sends it again.
-
-Everything is in `out/release-images/VERSION`: the stick
-`dukovo-VERSION-x86_64.img`, the ISO `dukovo-VERSION-x86_64.iso`,
-`SHA256SUMS`, its signature `SHA256SUMS.yubikey-SERIAL.sig`, and the
-Rekor entry and the log's answer. Publish the first four beside the
-release notes. When it stops at the server's release, the release is
-not deployed yet or the checkout is not its commit.
+## Checking a download
 
 A download is checked with two common tools, on any system that has
 them, the key's PEM taken from this folder:
@@ -150,7 +169,7 @@ them, the key's PEM taken from this folder:
 ```
 openssl dgst -sha256 -verify releases/keys/yubikey-SERIAL.pem \
   -signature SHA256SUMS.yubikey-SERIAL.sig SHA256SUMS
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 ## Changing a channel by hand
@@ -236,7 +255,7 @@ has not taken a release its channel has offered for more than six hours.
 The list of canaries is root's on the server, and `ob` changes it:
 
 ```
-./ob release canaries                         # colour, why, last report of each
+./ob release canaries                         # color, why, last report of each
 ./ob release canaries --json
 ./ob release canary add NAME KEY              # KEY is what `sysupdate canary enrol` prints
 ./ob release canary NAME red REASON           # by hand; wins over its reports
@@ -244,6 +263,10 @@ The list of canaries is root's on the server, and `ob` changes it:
 ./ob release canary NAME auto                 # back to its reports
 ./ob release canary remove NAME
 ```
+
+`./ob lab canary NAME`, or Add a canary in Dukovo Ops, installs the
+release beta serves on a lab machine from its signed install stick,
+enrolls it and prints its `canary add` line (ADR 0784).
 
 The server signs the rollouts again only when the set of canaries that
 are not green changes. With no canary enrolled, nothing is held for

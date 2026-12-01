@@ -5,7 +5,9 @@
 # libc++abi, its exceptions and run-time type information; and
 # libunwind, which unwinds the stack for exceptions. Static libraries and
 # libc++'s headers, in the sysroot, which x86_64-radix-c++ compiles and
-# links C++ programs with (ob(1), PORTS). Only the directories of LLVM's
+# links C++ programs with (ob(1), PORTS), and libc++.so.1, the three in
+# one shared library, kept out of the sysroot for the catalog's bundles
+# that need one (ADR 0900). Only the directories of LLVM's
 # repository the runtimes build from are fetched: the rest is the
 # compiler, which the host's Clang is. libc++ takes some of LLVM's C
 # library's number formatting code into std::to_chars and from_chars,

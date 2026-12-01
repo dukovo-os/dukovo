@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 
+<!-- guide: org.postgresql.postgresql -->
+
 # PostgreSQL
 
 PostgreSQL, the relational database server, comes from the catalog as a

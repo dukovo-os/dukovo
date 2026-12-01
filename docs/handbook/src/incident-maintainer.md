@@ -75,7 +75,7 @@ days before.
    root runs out within 30 days, `./ob catalog root` first. Commit what
    each writes, through a pull request.
 3. **Answer security reports** within the times SECURITY.md gives. A fix
-   is released as `releases/README.md`'s *Signing a release* says, as a
+   is released as `releases/README.md`'s *Making a release* says, as a
    fix release of the newest one.
 4. **Keep the bills paid**: the hosting account, and dukovo.org's
    registration.

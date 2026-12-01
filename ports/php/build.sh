@@ -127,6 +127,10 @@ cd "$PORT_BUILD/radix"
 # pgsql and pdo_pgsql are given the whole of them, with the folder of
 # OpenSSL's libraries, which the sysroot has none of. libpq then links the
 # one OpenSSL of the openssl extension, and the program has no second copy.
+#
+# The programs are static, and with --disable-rpath configure gives them
+# no run path: it would name each folder it links a library from, the
+# build machine's sysroot and OpenSSL's, which packing refuses (ADR 0900).
 pgsql_cflags=$(pkg-config --cflags libpq)
 pgsql_libs="$(pkg-config --static --libs libpq) -L$openssl/libraries"
 OPENSSL_CFLAGS="-I$openssl/include" OPENSSL_LIBS="-L$openssl/libraries -lssl -lcrypto" \
@@ -144,7 +148,7 @@ OPENSSL_CFLAGS="-I$openssl/include" OPENSSL_LIBS="-L$openssl/libraries -lssl -lc
 	--with-libdir=libraries --with-config-file-path="$prefix/etc" --with-config-file-scan-dir= \
 	--disable-all --disable-shared --enable-static --enable-cli --enable-fpm \
 	--with-fpm-user=php --with-fpm-group=php --disable-cgi \
-	--disable-phpdbg --without-pear --disable-debug \
+	--disable-phpdbg --without-pear --disable-debug --disable-rpath \
 	--without-pcre-jit --disable-opcache-jit --disable-mbregex \
 	--enable-bcmath --with-bz2="$SYSROOT/system" --enable-calendar --enable-ctype \
 	--with-curl --enable-dom --enable-exif --enable-fileinfo --enable-filter --enable-ftp \

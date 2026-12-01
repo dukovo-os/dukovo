@@ -6,17 +6,21 @@
 //!
 //! A program enters the kernel with `syscall`. The CPU masks interrupts
 //! (FMASK also clears DF, AC, TF, NT and IOPL), and the entry stub swaps GS
-//! to this CPU's data, parks the program's stack pointer in a scratch word,
-//! switches to the running thread's kernel stack (`gs:[24]`, set at every
-//! context switch) and saves the program's registers there as a
+//! to this CPU's data, parks the program's stack pointer in a scratch word
+//! of its entry area, loads the kernel's page tables where the kernel
+//! isolates itself (`crate::pti`), switches to the running thread's kernel
+//! stack (`gs:[24]`, set at every context switch) and saves the program's
+//! registers there as a
 //! [`SyscallFrame`], whose first eleven words are the HAL's
 //! [`SyscallRegs`]. The kernel's handler reads its arguments from them and
 //! writes its results back; the stub then restores every register from
 //! the frame, so nothing of the kernel's leaks out, and returns with
-//! `sysretq`. Before that, [`radix_syscall_dispatch`] makes sure the
-//! return address is a user address, since SYSRET with a non-canonical one
-//! would fault in kernel mode on Intel CPUs with the program's stack, and
-//! that the flags the program gets back are ones it may have.
+//! `sysretq`, from the entry stack and with the program's page tables where
+//! the kernel isolates itself. Before that, [`radix_syscall_dispatch`]
+//! makes sure the return address is a user address, since SYSRET with a
+//! non-canonical one would fault in kernel mode on Intel CPUs with the
+//! program's stack, and that the flags the program gets back are ones it
+//! may have.
 //!
 //! A call that must give a program back every register, RCX and R11
 //! among them (returning from a signal handler, which may have interrupted
@@ -63,7 +67,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use radix_hal::{SignalFrame, SyscallRegs, UserFault, UserFaultKind};
-use radix_sync::Once;
+use radix_sync::{Once, nospec};
 
 use crate::cpu::{self, msr};
 use crate::fpu;
@@ -71,8 +75,8 @@ use crate::interrupts::TrapFrame;
 use crate::memory::{self, PAGE};
 use crate::paging;
 use crate::percpu::{
-    self, FULL_R11_OFFSET, FULL_RCX_OFFSET, KERNEL_CS, KERNEL_RSP_OFFSET, SCRATCH_OFFSET,
-    USER_BASE, USER_CS, USER_DS,
+    self, FULL_R11_OFFSET, FULL_RCX_OFFSET, KERNEL_CS, KERNEL_RSP_OFFSET, USER_BASE, USER_CS,
+    USER_DS,
 };
 use crate::space::USER_END;
 use crate::thread::{self, UserEntry};
@@ -241,18 +245,24 @@ mod layout {
 /// moving the stack pointer.
 const RED_ZONE: u64 = 128;
 
-// The system call entry and the copies to and from user memory. The
-// block starts a cache line, as every kernel function does (ADR 0411).
+// The system call entry and the exits to user mode, in the entry text,
+// which programs' page tables map under page-table isolation
+// (`crate::pti`), and the copies to and from user memory. Each block starts
+// a cache line, as every kernel function does (ADR 0411).
 core::arch::global_asm!(
+    crate::thunks::asm_begin!(),
     r#"
-    .section .text
+    .section .text.entry, "ax"
     .balign 64
     .global radix_syscall_entry
 radix_syscall_entry:
     swapgs
-    mov gs:[{scratch}], rsp
+    mov gs:[{entry_scratch}], rsp
+"#,
+    crate::speculation::pti_enter_syscall!(),
+    r#"
     mov rsp, gs:[{kernel_rsp}]
-    push qword ptr gs:[{scratch}]
+    push qword ptr gs:[{entry_scratch}]
     push r11
     push rcx
     push rbp
@@ -270,10 +280,20 @@ radix_syscall_entry:
     push rax
     /* A zero frame pointer ends kernel backtraces here. */
     xor ebp, ebp
+"#,
+    crate::speculation::entry_sites!(),
+    crate::speculation::site!("site_bhb_clear", "call radix_clear_bhb"),
+    r#"
     mov rdi, rsp
     call radix_syscall_dispatch
     cli
-    test eax, eax
+    /* ESI keeps the result while the exit sites use EAX, ECX and EDX;
+       both ways out load RSI from the saved registers. */
+    mov esi, eax
+"#,
+    crate::speculation::exit_sites!(),
+    r#"
+    test esi, esi
     jnz 1f
     pop rax
     pop rdi
@@ -290,8 +310,14 @@ radix_syscall_entry:
     pop rbp
     pop rcx
     pop r11
+"#,
+    crate::speculation::pti_exit_sysret!(),
+    r#"
     pop rsp
     swapgs
+"#,
+    crate::speculation::verw_site!(),
+    r#"
     sysretq
 
 1:
@@ -318,13 +344,22 @@ radix_syscall_entry:
     mov rbp, [rsp + 40 + 96]
     mov rcx, gs:[{full_rcx}]
     mov r11, gs:[{full_r11}]
+"#,
+    crate::speculation::pti_exit_iret!(),
+    r#"
     swapgs
+"#,
+    crate::speculation::verw_site!(),
+    r#"
     iretq
 
     .global radix_enter_user_registers
 radix_enter_user_registers:
     /* RDI points at a UserRegisters. */
     cli
+"#,
+    crate::speculation::exit_sites!(),
+    r#"
     push {user_ds}
     push qword ptr [rdi + 15 * 8]
     push qword ptr [rdi + 17 * 8]
@@ -345,16 +380,31 @@ radix_enter_user_registers:
     mov rax, [rdi + 104]
     mov rcx, [rdi + 112]
     mov rdi, [rdi + 64]
+"#,
+    crate::speculation::pti_exit_iret!(),
+    r#"
     swapgs
+"#,
+    crate::speculation::verw_site!(),
+    r#"
     iretq
 
     .global radix_enter_user
 radix_enter_user:
     cli
+    /* R8 keeps the third argument while the exit sites use EDX. */
+    mov r8, rdx
+"#,
+    crate::speculation::exit_sites!(),
+    r#"
+    mov rdx, r8
     mov rcx, rdi
     mov r11, {initial_flags}
-    mov rsp, rsi
     mov rdi, rdx
+"#,
+    crate::speculation::pti_exit_plain!(),
+    r#"
+    mov rsp, rsi
     xor eax, eax
     xor ebx, ebx
     xor edx, edx
@@ -368,8 +418,13 @@ radix_enter_user:
     xor r14d, r14d
     xor r15d, r15d
     swapgs
+"#,
+    crate::speculation::verw_site!(),
+    r#"
     sysretq
 
+    .section .text
+    .balign 64
     .global radix_user_copy
 radix_user_copy:
     mov rcx, rdx
@@ -377,6 +432,9 @@ radix_user_copy:
     je 2f
     stac
 2:
+    /* The caller checked that the program's range is its own, and passes
+       it through radix_sync::nospec::range, so that a CPU that guessed
+       the check wrong copies nothing (Spectre variant 1, ADR 0803). */
     // Short copies go by bytes and words, from the end (SHORT_MAX).
     cmp rcx, {short_max}
     jbe 5f
@@ -401,7 +459,7 @@ radix_user_copy_done:
     clac
 3:
     mov rax, rcx
-    ret
+    radix_ret
     // From the end: single bytes until a multiple of 8 is left, then 32
     // bytes at a time, then 8. RCX is always what is left to copy, at
     // the start, so that every load and store here may fault and go
@@ -442,8 +500,14 @@ radix_user_copy_back:
 radix_user_copy_back_end:
     jmp radix_user_copy_done
     "#,
-    scratch = const SCRATCH_OFFSET,
+    crate::thunks::asm_end!(),
     kernel_rsp = const KERNEL_RSP_OFFSET,
+    pti_views = const crate::pti::USER_VIEW | crate::pti::USER_PCID,
+    entry_scratch = const percpu::ENTRY_SCRATCH,
+    entry_noflush = const percpu::ENTRY_NOFLUSH,
+    entry_user_view = const percpu::ENTRY_USER_VIEW,
+    entry_user_flush = const percpu::ENTRY_USER_FLUSH,
+    entry_stack_top = const percpu::ENTRY_STACK_TOP,
     full_rcx = const FULL_RCX_OFFSET,
     full_r11 = const FULL_R11_OFFSET,
     user_ds = const USER_DS,
@@ -453,6 +517,16 @@ radix_user_copy_back_end:
     backward_min = const BACKWARD_MIN,
     backward_window = const BACKWARD_WINDOW,
     short_max = const SHORT_MAX,
+    spec_ctrl_kernel = sym crate::speculation::SPEC_CTRL_KERNEL,
+    spec_ctrl_user = sym crate::speculation::SPEC_CTRL_USER,
+    site_spec_ctrl_entry = const crate::speculation::Site::SpecCtrlEntry as u8,
+    site_spec_ctrl_exit = const crate::speculation::Site::SpecCtrlExit as u8,
+    site_ibpb_entry = const crate::speculation::Site::IbpbEntry as u8,
+    site_untrain_entry = const crate::speculation::Site::UntrainEntry as u8,
+    site_bhb_clear = const crate::speculation::Site::BhbClear as u8,
+    site_verw_exit = const crate::speculation::Site::VerwExit as u8,
+    site_div0_exit = const crate::speculation::Site::Div0Exit as u8,
+    site_pti = const crate::speculation::Site::Pti as u8,
 );
 
 // A compare-exchange of a 32-bit word of user memory: RDI the address,
@@ -461,6 +535,7 @@ radix_user_copy_back_end:
 // (`fixup` resumes at `radix_user_cmpxchg_fault`). The `lock cmpxchg`
 // faults before it writes, so after a page is made it runs again whole.
 core::arch::global_asm!(
+    crate::thunks::asm_begin!(),
     r#"
     .global radix_user_cmpxchg
 radix_user_cmpxchg:
@@ -483,8 +558,9 @@ radix_user_cmpxchg_fault:
     je 4f
     clac
 4:
-    ret
+    radix_ret
     "#,
+    crate::thunks::asm_end!(),
     smap = sym paging::SMAP,
 );
 /// The longest copy made by loads and stores from the end rather than
@@ -1088,11 +1164,14 @@ pub fn copy_from_user(dst: &mut [u8], src: u64) -> bool {
     if !user_range(src, dst.len()) {
         return false;
     }
-    // SAFETY: `dst` is kernel memory the caller lent for its whole length;
-    // `src..src + len` is in the user half (checked above), where a fault
-    // ends the copy early instead of stopping the kernel (`fixup`), so
-    // whatever the program mapped there, or did not, the copy is sound.
-    unsafe { radix_user_copy(dst.as_mut_ptr(), src as *const u8, dst.len()) == 0 }
+    let (src, len) = nospec::range(src, dst.len() as u64, USER_TOP);
+    // SAFETY: `dst` is kernel memory the caller lent for its whole length,
+    // and `len` is that length (checked above; `range` changes it only
+    // for a CPU running ahead of the check, to 0). `src..src + len` is in
+    // the user half, where a fault ends the copy early instead of stopping
+    // the kernel (`fixup`), so whatever the program mapped there, or did
+    // not, the copy is sound.
+    unsafe { radix_user_copy(dst.as_mut_ptr(), src as *const u8, len as usize) == 0 }
 }
 
 /// Copies `src` into user memory at `dst`; see the HAL.
@@ -1100,9 +1179,10 @@ pub fn copy_to_user(dst: u64, src: &[u8]) -> bool {
     if !user_range(dst, src.len()) {
         return false;
     }
+    let (dst, len) = nospec::range(dst, src.len() as u64, USER_TOP);
     // SAFETY: as in `copy_from_user`, the other way round: the kernel side
     // is `src`, which is only read.
-    unsafe { radix_user_copy(dst as *mut u8, src.as_ptr(), src.len()) == 0 }
+    unsafe { radix_user_copy(dst as *mut u8, src.as_ptr(), len as usize) == 0 }
 }
 
 /// Compares and exchanges the 32-bit word of user memory at `address`;
@@ -1111,6 +1191,9 @@ pub fn compare_exchange(address: u64, expected: u32, new: u32) -> Option<u32> {
     if !address.is_multiple_of(4) || !user_range(address, 4) {
         return None;
     }
+    // Clamped as a copy is (ADR 0803): a CPU running ahead of the check
+    // reaches `USER_TOP`, where nothing is mapped, not the kernel.
+    let (address, _) = nospec::range(address, 4, USER_TOP);
     // SAFETY: the word is aligned and in the user half (checked above),
     // where a fault ends the instruction's routine instead of stopping the
     // kernel (`fixup`); it touches no kernel memory.

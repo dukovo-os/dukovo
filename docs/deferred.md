@@ -40,7 +40,6 @@ list is kept current instead.
 | Post-Phase-13 code audit (audit 10) | Planned and scoped; starts only on approval | Decision |
 | `ob keys ceremony`: the yearly root signed from a Dukovo stick with networking off, both YubiKeys checked, and one replaced every other year (ADRs 0457, 0780) | `./ob release root` signs the next root on the maintainer's computer, from the keys in `releases/keys/` (ADR 0780) | Before 1.0.0, as the first root expires on 2027-11-17 |
 | The handbook's key and incident runbooks followed once, end to end, against a test server and test YubiKeys | The `ob`, system-release and catalog-repo commands they give are tested with stand-in YubiKeys and servers; no one has yet followed a whole page | Before 1.0.0 |
-| The install images of a release published for download, beside its notes: the stick, the ISO, `SHA256SUMS` and its signature (ADR 0779) | `./ob release images` leaves them in `out/release-images/VERSION`, and nothing uploads them yet | Before 1.0.0-alpha.1 |
 | `ob` commands for a channel's move, a withdrawal and the advisories alone on a YubiKey (ADR 0778) | `system-release fetch`, then `channel`, `pull` or `advisories` with `--yubikey-helper`, then `./ob release deploy` do each by hand | Before 1.0.0 |
 | The release train is off: `.github/release-train.json` says `"enabled": false`, so the release-train bot writes what it would do into its job summary and cuts no branch and opens no issue (ADRs 0458, 0534) | The first release branch is cut at 1.0.0, and the backport bot has no release branch to copy to until then | 1.0.0, when a maintainer sets `"enabled": true` |
 | The daily scan cannot ask OSV about db1, mandoc, netcat and zip, whose recipes say `[upstream] none`: db1 is Berkeley DB 1.85 as glibc 2.1.3 carried it and only Debian keeps it, mandoc keeps its source in CVS, OpenBSD does not release nc by itself, and Info-ZIP publishes archives alone; `./ob security scan` lists them as not asked about, with their reasons (ADR 0534) | OSV answers for a git commit or a package of an ecosystem, and these projects have no public git repository to take the commit of a release from | A project that publishes git, or a decision by the maintainers to ask by a distribution's source package |
@@ -112,8 +111,9 @@ machine with AMT, an AMD machine and a laptop; see
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
 | The fixed ACPI power button on both reference machines (ADR 0142) | Firmware differs | Dell, Framework |
-| MWAIT idle on real CPUs (scheduler design note) | QEMU does not offer MWAIT, so boot tests exercise HLT | Dell, Framework |
+| MWAIT idle on real CPUs (scheduler design note), and the deeper C-states the firmware's `_CST` gives: MWAIT states on Intel, I/O-port states on AMD's Zen, the C1E promotion turned off, and the idle governor's choices (ADR 0795) | QEMU does not offer MWAIT or `_CST`, so boot tests exercise HLT alone | OptiPlex 7040, Lenovo M75q, Dell, Framework |
 | HWP and CPPC frequency control, thermal zones, embedded controller events, batteries and lids (ADRs 0201 to 0203) | QEMU emulates none of them | Dell, Framework |
+| Speed control through the firmware's P-states (ADR 0796) | QEMU offers neither Enhanced SpeedStep nor hardware P-states, and the lab's desktops have HWP or CPPC | The R740 with its BIOS's power management set to the operating system and HWP off |
 | The Framework Desktop's embedded controller, fans and ARGB header (ADRs 0207, 0208) | Tested against a simulated EC | Framework |
 | Corrected-error interrupts (CMCI on the Dell, Zen 5's counters) and Zen's scalable machine-check banks (ADRs 0169, 0204) | QEMU's CPUs have neither | Dell, Framework |
 | The chipset watchdogs: the Dell's TCO timer behind its SMBus controller, and the AMD FCH's (ADR 0167), and an update that hangs falling back through them (ADR 0453; the boot test `update-hang` proves it on QEMU's i6300esb, and the lab's QEMU machines have no watchdog) | Phase 15's rollback relies on them; not proven on hardware | Dell, Framework, AMD lab machine |
@@ -134,9 +134,8 @@ machine with AMT, an AMD machine and a laptop; see
 | USB repair, which also rewrites GRUB and the EFI system partition, and the installer's reinstall that keeps data (ADRs 0459, 0460) | Rescue covers a machine whose EFI system partition still starts | The installer's next changes |
 | Rescue resetting the settings to their defaults (ADR 0460) | Putting back the settings from before the last update covers a bad update | A need |
 | Each slot's release list kept beside it, so that `sysupdate check` reads none of the slot's files (ADR 0466) | A check reads the running slot's files whose size matches a wanted one, as a stage does | A need |
-| The three cloud canaries (ADRs 0456, 0533) | The reference machine and the lab machines are the canaries: each reports every hour, and one that fails or goes quiet holds the waves | Buying the cloud machines, before 1.0.0-alpha.1 |
+| The three cloud canaries (ADRs 0456, 0533) | The reference machine and the lab machines are the canaries: each reports every hour, and one that fails or goes quiet holds the waves | Buying the cloud machines, before 1.0.0-beta.1 |
 | Firmware that drivers load for their cards, in firmware sets, with a per-device check that the driver loaded it (ADR 0468) | Sets hold CPU microcode only; no driver Dukovo has loads firmware yet | A port: the first driver that needs firmware (Wi-Fi, release 1.11) |
-| AMD CPU microcode in firmware sets (ADRs 0014, 0468) | The kernel's loader is Intel's; AMD's patches have their own format and loader | A need |
 | Disks other than the root's in the health check's device record (ADR 0468) | Data disks, USB disks and discs come and go with their owner, so a missing one says nothing of the update | A need |
 | A summary of the last starts on the EFI system partition, for a root Rescue cannot mount (ADRs 0500, 0501) | Rescue reads the root's records, and says how many starts the boot menu counted as not seen through | A need |
 | A boot test that starts Repair startup from the install stick's menu entry, on the hotkey R, and one of a repair that finds the partition readable, with only GRUB or its menu gone (ADR 0503) | The `repair-startup` boot test runs the repair from the live system's shell, on a partition whose FAT is overwritten with zeros, and restarts from the stick in place; the entry and the readable case have unit tests, and the lab test waits too (Lab machines and harness) | When the boot tests gain a third boot |
@@ -207,6 +206,7 @@ machine with AMT, an AMD machine and a laptop; see
 | A check-in from a second Dukovo server, which alerts when this one stops checking in (ADR 0485) | A machine that stops sends nothing: alertd runs on the machine it watches, and nothing outside it notices | The web console managing more than one server; a lab test with two machines |
 | DNS providers' APIs, so that a certificate proved by DNS-01 (a wildcard, or a name on a machine no router forwards port 80 to) renews by itself (ADR 0513) | `cert get --dns` has a person add the TXT records, and certd does not renew a certificate proved that way: each provider has its own API and credentials | A later phase, which picks the providers most people use |
 | External Account Binding, which ZeroSSL and Google Trust Services ask for before they make an account (ADR 0513) | `cert get --directory` reaches any other ACME authority that makes an account without it | A later phase |
+| `cert get` answering Let's Encrypt's check over HTTP through Caddy (ADRs 0513, 0601) | It binds a free port 80 or writes the answers where nginx serves them, and refuses when another service holds the port; Caddy's settings serve that folder, but its handbook section has it prove names by DNS until `cert get` knows Caddy as it knows nginx | A need |
 | TLS-ALPN-01, the check of a name made over port 443 (ADR 0513) | It needs port 443 free or a TLS hook in nginx; HTTP-01 and DNS-01 cover the cases | A later phase, if an authority comes to ask for it |
 | Certificates for IP addresses (ADR 0513) | Let's Encrypt gives them only on its short-lived profile; `cert get` asks for DNS names | A later phase, with `--profile` |
 | A service's choice of being restarted instead of sent SIGHUP when its certificates change (ADR 0512) | Every server Dukovo ships reads its certificates again on SIGHUP: nginx, PostgreSQL and admind | Zero-downtime restarts (A4) |
@@ -280,7 +280,7 @@ machine with AMT, an AMD machine and a laptop; see
 | Linux programs: `mremap` with `MREMAP_DONTUNMAP` of shared memory or a file's shared mapping is EINVAL, as before Linux 5.13, and the old range must lie in one mapping, though adjacent ones Linux would merge into one (ADR 0629) | userfaultfd, which `MREMAP_DONTUNMAP` serves, needs only private memory; C libraries move the blocks they mapped themselves | A need: a program that moves shared memory so |
 | gVisor's system call tests (`test/syscalls`) in `ob test linux-suite`, beside LTP's: their Bazel build fetches its toolchains and libraries from the network as it goes (ADR 0628) | LTP's tests and the seccomp differential judge the Linux view meanwhile; gVisor's would need their dependencies pinned and fetched by ob, or the built tests kept | Phase 18 PR 5, the container runtime |
 | Dukovo's C library's `realloc` of a block it mapped copies it, where the address space's `remap` would move its pages (ADR 0629) | An mlibc patch, measured on a benchmark of large reallocations | A need: a native program that grows large blocks often |
-| Linux programs: the priority-inheritance futex operations (`FUTEX_LOCK_PI`, `FUTEX_UNLOCK_PI`, `FUTEX_TRYLOCK_PI`, `FUTEX_WAIT_REQUEUE_PI`, `FUTEX_CMP_REQUEUE_PI`) are ENOSYS, as on a Linux built without them, and a robust list's entry marked for priority inheritance has its word marked `FUTEX_OWNER_DIED` but wakes no one; a `FUTEX_CLOCK_REALTIME` deadline is taken as a monotonic time once, as the wait begins, so setting the clock does not move it; an unknown `FUTEX_WAKE_OP` comparison is refused before the word is changed, where Linux changes it first; private and shared waits of one word are not told apart (ADR 0617) | The C libraries use priority inheritance only for `PTHREAD_PRIO_INHERIT` mutexes, which fall back to plain ones; the rest no program depends on | A need: a program that asks for priority inheritance |
+| Linux programs: the priority-inheritance futex operations (`FUTEX_LOCK_PI`, `FUTEX_UNLOCK_PI`, `FUTEX_TRYLOCK_PI`, `FUTEX_WAIT_REQUEUE_PI`, `FUTEX_CMP_REQUEUE_PI`) are ENOSYS, as on a Linux built without them, and a robust list's entry marked for priority inheritance has its word marked `FUTEX_OWNER_DIED` but wakes no one; a `FUTEX_CLOCK_REALTIME` deadline is taken as a monotonic time once, as the wait begins, so setting the clock does not move it; an unknown `FUTEX_WAKE_OP` comparison is refused before the word is changed, where Linux changes it first; private and shared waits of one word are not told apart; a requeue onto a word of other memory than the waiters' wakes them instead of moving them, as their frames hold their own word's memory (ADRs 0617, 0798) | The C libraries use priority inheritance only for `PTHREAD_PRIO_INHERIT` mutexes, which fall back to plain ones; the rest no program depends on | A need: a program that asks for priority inheritance |
 | Linux programs: `dup2` and `dup3` close the old descriptor and make the new one as two steps, so another thread that opens a file between them can take the number, and after 8 such races the call fails with EBUSY, as Linux's can; `lseek` with `SEEK_DATA` or `SEEK_HOLE` is two seeks, and a directory's cursor takes only `SEEK_SET` and a `SEEK_CUR` of 0 | A slot method that replaces what a slot holds in one step | A need: a program that races them |
 | Linux programs: signal-driven I/O, `fcntl`'s `F_SETSIG` and `O_ASYNC`, is EINVAL: the owner `F_SETOWN` names is kept for `F_GETOWN` and sent nothing | Programs that use it fall back to `poll` or epoll, which servers wait with | A need: a program that asks for it |
 | Linux programs: `close_range` with `CLOSE_RANGE_UNSHARE` in a process of more than one thread, whose threads share one table, and `pipe2` with `O_DIRECT` (a pipe of packets) are EINVAL; `renameat2` with any flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) is EINVAL, as the directory's `rename` has no flags and each filesystem would take them under its own lock; `faccessat2` with `AT_EMPTY_PATH` on a file is ENOTDIR, as a file has no `check_access` | The C libraries, coreutils and Node fall back on EINVAL, and no program Dukovo runs asks the others; a `rename` with flags in tmpfs, Btrfs and ext4, and a file's `check_access` | Phase 19, with the Linux suites' results |
@@ -350,6 +350,12 @@ machine with AMT, an AMD machine and a laptop; see
 | Machine-check counts by DIMM slot | The kernel counts errors by bank, and names no memory module | Phase 19 step 4 |
 | SFP+ modules: their information, and fiber ports | No driver reads a module's EEPROM, and the cards with cages are the server cards | Phase 19 step 12 |
 
+### Speculation flaws before 1.0.0-beta.1
+
+| Item | Why it waits | Waits on |
+| --- | --- | --- |
+| A program's own speculation controls, `prctl(PR_SET_SPECULATION_CTRL)` and seccomp's, for Speculative Store Bypass and IBPB between programs (ADR 0790) | Speculative Store Bypass is closed only for every program at once (`spec_store_bypass_disable=on`), and IBPB between programs only with `spectre_v2_user=on` | Phase 18's `prctl` |
+
 ### Releases after 1.0
 
 These come from finished work; the releases themselves are in the
@@ -407,6 +413,13 @@ These come from finished work; the releases themselves are in the
 | PostgreSQL's TAP tests, `src/test/*/t` and the contrib modules' (ADR 0521): recovery, replication, authentication, `pg_upgrade`, `pg_basebackup` and the programs' own | They are Perl scripts, and there is no Perl port | A Perl port |
 | PostgreSQL's messages in languages other than English, `--enable-nls` (ADR 0521) | The ports are built without native language support | A need |
 | What PostgreSQL's build works around (ADR 0521, `ports/postgresql/build.sh`): the processes' titles in `ps`, such as `postgres: checkpointer`, which Radix has no way to set; `sync_file_range(2)`, without which the `*_flush_after` settings are 0; and `backtrace(3)`, which looks for a `libgcc_s` that a bundle does not have, so backtraces are off | Found by the build, not by a program that needs them yet | Kernel and C library work, each removing its workaround |
+| Ollama on a GPU: ggml's CUDA, ROCm and Vulkan backends, and Ollama's MLX engine (ADR 0902) | The bundle builds the CPU backends only: Radix has no compute drivers for GPUs | GPU compute drivers |
+| A folder for a service's cache, the manifest's `data.cache`, which backups and the copy an update keeps for going back leave out (ADR 0902) | The manifest takes `cache`, but nothing makes the folder, so Ollama keeps its models, which `ollama pull` downloads again, in its data folder, which both copy | A decision on where a service's cache lives |
+| A service's memory limit as programs see it, as Linux's cgroup `memory.max` (ADR 0902) | Ollama fits models to the machine's free memory, from `/processes/meminfo`; a limit in the service's file is not there for it to read | A place in `/processes` for a program's own limits |
+| Hollama's chats kept on the server, with accounts, documents and web search, as Open WebUI has them (ADR 0905) | Hollama keeps chats in each browser; Open WebUI is a Python server with compiled packages, which Dukovo's Python cannot load yet | Python that loads compiled packages, then an Open WebUI port |
+| A web page of a bundle behind the web console's sign-in, with Dukovo's accounts, instead of a password of its own (ADR 0906) | hollama-server asks for one password for everyone; admind serves only the console | A way for admind to put a bundle's page behind its sign-in |
+| A bundle's service naming the certificate it serves, as `certificates` in its manifest (ADR 0906) | The administrator adds `certificates = ["this-machine"]` with `service edit`, for Hollama as for nginx and Caddy | A manifest field, and a decision on which certificate a bundle may ask for |
+| ggml's NUMA placement on machines of two sockets, `llama-server --numa` (ADR 0902) | ggml reads the nodes from Linux's `/sys/devices/system/node`; Ollama does not ask for it on Linux either | Nodes in sysfs, and a measurement on a two-socket machine |
 | A cap on the memory a user's pipes hold (Linux's `pipe-user-pages-soft`) (ADR 0497) | Pipe buffers are kernel memory, not yet charged to a resource domain | Charging kernel memory to resource domains |
 | The RTS5260 card reader; UHS-I, MultiMediaCards and Memory Sticks on Realtek readers (ADR 0448) | Only GPL drivers describe them | Realtek's documentation or a BSD driver |
 | The RTL8127ATF, the RTL8127 with an SFP+ cage (ADR 0581) | rge(4) refuses it: OpenBSD's driver sets up no SerDes for the cage, and Linux's setup is under the GPL | A BSD-licensed description of its SerDes setup |
@@ -424,6 +437,9 @@ machine asks for them.
 | --- | --- |
 | Spark's pet of the hardware watchdog came more than 10 s late while nginx served the lab PC's load on the OptiPlex 7040: what holds Spark's loop up (nginx's access log copied into the system's log is the first suspect) | Lab, services/nginx on the OptiPlex, 2026-11-13 |
 | Transparent huge pages for anonymous memory | ADR 0121 |
+| Idle states for Intel processors whose firmware gives no `_CST`, or a poor one, from the kernel's own table of each model's states | ADR 0795 |
+| Turning an idle state off while the system runs, through `cpuidle/state*/disable`, and a latency limit that programs ask for, as Linux's PM QoS | ADR 0795 |
+| The firmware's P-states where `_PCT` names I/O ports rather than the processor's registers, `_PSD`'s software coordination of a domain's CPUs, a `_PPC` that changes while the system runs (its Notify 0x80), AMD's Core Performance Boost under `cpu.boost`, and CPPC through `_CPC`'s shared memory | ADR 0796 |
 | Batched and lazy TLB shootdowns | ADR 0020 |
 | `getrusage`'s `ru_maxrss`, a process's peak resident memory in KiB, as on Linux and the BSDs: the C library leaves it 0, as the kernel keeps no peak, so Go's `runtime/pprof` heap profiles say `MaxRSS = 0` | Go's test suite, ADR 0358 |
 | `/devices/shm`'s directory keeps its names in one array in the order they were made, with an index sorted by name, as tmpfs did before ADR 0367 kept its entries in pieces: it holds at most 32,768 shared memory objects, and removing one moves every one after it | ADR 0367 |
@@ -594,9 +610,13 @@ machine asks for them.
 | An alert when an administrator signs in from a new place or device, and Sign-ins as a kind of alert: no program raises an alert for a sign-in, since authd blocks an address that fails too often but keeps no record of where each administrator signs in from; it waits on a record in authd of the places and devices each administrator signs in from, with its own privacy note | ADR 0485, ADR 0566 |
 | Ops' catalog prepare does not see a lab round reading out/: the lab tool keeps its run lock in its own store, which Ops does not read, so the prepare window warns instead | ADR 0594 |
 
-### Language runtimes
+### Not scheduled
 
 The roadmap lists these as [not scheduled](roadmap.md#not-scheduled).
+Each waits on programs or users asking for it.
+
+#### Language runtimes
+
 Each waits on programs or users asking for more than the Linux builds
 give.
 
@@ -604,6 +624,12 @@ give.
 | --- | --- |
 | A native OpenJDK port (Java and the JVM languages), with HotSpot's own operating-system layer for Dukovo and its JIT within W^X, for speed and DukUI integration. Until then the official Linux builds run through the Linux compatibility layer, once Phase 18 lets a program ask for JIT memory | Roadmap, not scheduled |
 | A native .NET port (C# and F#), with the runtime's platform layer and native shims for Dukovo and its JIT within W^X, for speed and DukUI integration. Until then the official Linux builds run through the Linux compatibility layer, once Phase 18 lets a program ask for JIT memory | Roadmap, not scheduled |
+
+#### Device classes
+
+| Item | Source |
+| --- | --- |
+| Dukovo as a tablet operating system in place of Android: a touch-first shell on DukUI, touchscreen and pen input, and the AArch64 port; an x86-64 tablet such as a Surface Pro first, phones (modem, carrier, telephony) later | Roadmap, not scheduled |
 
 ### Benchmarks
 
@@ -622,7 +648,7 @@ give.
 | TLS rows of the server benchmarks (nginx over HTTPS, PostgreSQL over TLS): the handshake and record costs are OpenSSL's arithmetic, the same code on both systems, and the Linux kit's servers are built without OpenSSL | ADR 0546 |
 | The server benchmarks over the network card: they run client and server on the machine, over the loopback or a Unix socket, so that they need no peer; the card's path is measured by its own rows | ADR 0546 |
 | In QEMU on the lab PC (an AMD Zen 5 host, which gives the virtual machine no PCIDs), some server rows take longer than Linux's in the same virtual machine: PostgreSQL's select 2.0 to 2.6 times Linux's time, TPC-B 2.0 to 2.1, and serverbench's wait for one ready pipe among idle ones 1.9, where PHP-FPM is level with Linux and on the OptiPlex 7040 every server row is at or under Linux's time. The profiles put the extra time in switching between programs and in the return from interrupts, each of which costs more in the virtual machine. 1.0.0-alpha.1 holds the server rows to Linux's time on the OptiPlex; 1.0.0-beta.1 holds them in QEMU too | Lab, performance/server-profile, php and postgresql on QEMU; ADR 0770 |
-| At the CPUs' default clocks, Dukovo's and Linux's differ on real hardware: Dukovo idles in C1 with the firmware's C1E promotion left on and no deeper state, so idle cores count as active and the busy core reaches the four-core turbo level (3.3 GHz on the OptiPlex 7040) where Linux, whose intel_idle turns the promotion off and uses deeper states, can reach 3.6 GHz. The lab's performance tests hold both systems at the base frequency instead; what the default clocks cost is measured with `cpu_cycle_cold`, `cpu_cycle` and `cpu_cycle_end` once that run is in, and deep idle states come with laptop power | ADR 0557; the first OptiPlex run with the clocks held |
+| At the CPUs' default clocks, Dukovo's and Linux's differed on real hardware: Dukovo idled in C1 with the firmware's C1E promotion left on and no deeper state, so idle cores counted as active and the busy core reached the four-core turbo level (3.3 GHz on the OptiPlex 7040) where Linux, whose intel_idle turns the promotion off and uses deeper states, can reach 3.6 GHz. ADR 0795 brings the firmware's deeper states and turns the promotion off where the firmware lists C1E; whether the busy core now reaches 3.6 GHz, and what the default clocks cost, is measured with `cpu_cycle_cold`, `cpu_cycle` and `cpu_cycle_end`. The lab's performance tests hold both systems at the base frequency meanwhile | ADR 0557, ADR 0795; an OptiPlex run with the default clocks |
 
 ## Lab findings to confirm
 

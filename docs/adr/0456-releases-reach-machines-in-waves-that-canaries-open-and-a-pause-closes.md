@@ -99,4 +99,6 @@ whether to trust them (ADR 0380).
   offline update file in the sixth (ADR 0466), with the server side in
   `tools/update-server/` beside the catalog's; the waves, the rollout role, the canaries, pause and pull
   in the seventh; and the reports with the unified updater in the
-  eighth. The canary cloud machines come before 1.0.0-alpha.1.
+  eighth. The canary cloud machines come before 1.0.0-beta.1; until
+  then the reference machine and the lab machines are the canaries (ADR
+  0533).

@@ -18,9 +18,21 @@ pub const KANI_VERSION: &str = "0.68.0";
 /// cargo-fuzz release the fuzz targets are run with (ADR 0536).
 pub const CARGO_FUZZ_VERSION: &str = "0.13.2";
 
-/// The oldest Node the tests of the web console's scripts run on: they are
-/// ES modules that Node's own test runner (`node --test`) runs.
-pub const NODE_MINIMUM: u32 = 20;
+/// The oldest Node, as major and minor release, that runs the tests of
+/// the web console's scripts, ES modules that Node's own test runner
+/// (`node --test`) runs, and the build tools of the catalog's ports built
+/// with npm: SvelteKit 3 needs 22.17 (ADR 0904).
+pub const NODE_MINIMUM: (u32, u32) = (22, 17);
+
+/// Where to get a Node new enough: some distributions' own package is
+/// older (Ubuntu 24.04's is 18).
+pub const NODE_HINT: &str = "install Node 22.17 or later, from the nodejs package where it is new \
+     enough or from https://nodejs.org/, then run ./ob doctor";
+
+/// [`NODE_MINIMUM`] as a release is written: "22.17".
+pub fn node_minimum() -> String {
+    format!("{}.{}", NODE_MINIMUM.0, NODE_MINIMUM.1)
+}
 
 /// What `node --version` says, if Node is installed.
 pub fn node_installed() -> Option<String> {
@@ -30,8 +42,13 @@ pub fn node_installed() -> Option<String> {
 /// Whether `version`, as `node --version` writes it ("v22.1.0"), is
 /// [`NODE_MINIMUM`] or later.
 pub fn node_is_new_enough(version: &str) -> bool {
-    let major = version.trim().trim_start_matches('v').split('.').next();
-    major.and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= NODE_MINIMUM)
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let (Some(Ok(major)), Some(Ok(minor))) =
+        (parts.next().map(str::parse::<u32>), parts.next().map(str::parse::<u32>))
+    else {
+        return false;
+    };
+    (major, minor) >= NODE_MINIMUM
 }
 
 /// The installed Kani's version, if any.
@@ -517,16 +534,17 @@ fn requirements() -> Vec<Requirement> {
         },
         Requirement {
             name: "LLD",
-            purpose: "links the C library and the ports",
-            found: |_| ports::find_llvm("ld.lld").map(|path| path.display().to_string()),
+            purpose: "links the C library and the ports (Clang's own version, as CI's builds are linked)",
+            found: |_| ports::find_clangs_tool("ld.lld").map(|path| path.display().to_string()),
             packages: Packages { apt: Some("lld-20"), dnf: Some("lld"), pacman: Some("lld") },
             fallback: None,
         },
         Requirement {
             name: "LLVM tools",
-            purpose: "llvm-ar, which archives the kernel's AML interpreter, llvm-nm and the other tools the ports' toolchain wraps",
+            purpose: "llvm-ar, which archives the kernel's AML interpreter, llvm-nm and the other tools the ports' toolchain wraps (Clang's own version)",
             found: |_| {
-                let mut found = ports::TOOLS.iter().map(|(_, program)| ports::find_llvm(program));
+                let mut found =
+                    ports::TOOLS.iter().map(|(_, program)| ports::find_clangs_tool(program));
                 let first = found.next()??;
                 found.all(|path| path.is_some()).then(|| first.display().to_string())
             },
@@ -665,10 +683,14 @@ fn requirements() -> Vec<Requirement> {
         },
         Requirement {
             name: "Node.js",
-            purpose: "runs the tests of the web console's scripts (version 20 or later)",
+            purpose: "runs the tests of the web console's scripts, and npm for the ports built \
+                      with it (version 22.17 or later)",
             found: |_| node_installed().filter(|version| node_is_new_enough(version)),
             packages: all("nodejs"),
-            fallback: Some("install Node 20 or later from https://nodejs.org/".into()),
+            fallback: Some(format!(
+                "install Node {} or later from https://nodejs.org/",
+                node_minimum()
+            )),
         },
         Requirement {
             name: "mdBook",
@@ -913,9 +935,12 @@ mod tests {
     }
 
     #[test]
-    fn node_must_be_version_20_or_later() {
-        assert!(node_is_new_enough("v20.0.0"));
-        assert!(node_is_new_enough("v22.12.0\n"));
+    fn node_must_be_version_22_17_or_later() {
+        assert!(node_is_new_enough("v22.17.0"));
+        assert!(node_is_new_enough("v22.23.4\n"));
+        assert!(node_is_new_enough("v24.1.0"));
+        assert!(!node_is_new_enough("v22.12.0"));
+        assert!(!node_is_new_enough("v20.19.5"));
         assert!(!node_is_new_enough("v18.19.1"));
         assert!(!node_is_new_enough("v9.11.2"));
         // What `program_version` falls back to when node prints nothing.
@@ -939,7 +964,25 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("ARG NODE_VERSION="))
             .expect("tools/container/Containerfile pins no Node");
-        assert!(node_is_new_enough(pin), "the container's Node {pin} is older than {NODE_MINIMUM}");
+        assert!(
+            node_is_new_enough(pin),
+            "the container's Node {pin} is older than {}",
+            node_minimum()
+        );
+    }
+
+    #[test]
+    fn container_and_ci_pin_the_same_node() {
+        let containerfile = include_str!("../../container/Containerfile");
+        let pin = containerfile
+            .lines()
+            .find_map(|line| line.strip_prefix("ARG NODE_VERSION="))
+            .expect("tools/container/Containerfile pins no Node");
+        let ci = include_str!("../../../.github/workflows/ci.yml").replace(": ", "=");
+        assert!(
+            ci.contains(&format!("NODE_VERSION={pin}\n")),
+            ".github/workflows/ci.yml pins another Node than the container's {pin}"
+        );
     }
 
     #[test]

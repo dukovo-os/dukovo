@@ -197,9 +197,11 @@ interface address_space = 0x0003 version 5 {
     /// many it moved. `address` and `to` may be in this address space or
     /// in shared memory, each as `futex_wake` takes it, and may be the
     /// same word, whose moved threads stay where they are. A thread there
-    /// is no memory to move is woken instead, and counted as moved: a
-    /// waiter allows for an early wake-up anyway. With `compare`, this
-    /// must be the caller's own address space (invalid_argument
+    /// is no memory to move is woken instead, and so is one whose word
+    /// is in other memory than `to` (one in this address space and one in
+    /// shared memory, or two shared mappings), and each is counted as
+    /// moved: a waiter allows for an early wake-up anyway. With `compare`,
+    /// this must be the caller's own address space (invalid_argument
     /// otherwise). (Since version 4, ADR 0617.)
     method futex_requeue = 12 (address: addr, count: u32, to: addr, moved: u32,
                                expected: u32, compare: bool) -> (woken: u32, moved: u32)
