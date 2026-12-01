@@ -93,6 +93,9 @@ at a step, or no value yet, is missing for it.
 |  bmc.power
 :  the BMC's sensor
 :  watts, or the unit the sensor has
+|  bmc.watts
+:  none
+:  watts the whole machine draws, from the BMC's DCMI power reading
 |  service.cpu
 :  the service
 :  percent of one processor
@@ -147,18 +150,46 @@ A server's baseboard management controller (*bmc*(8)) is asked through
 _/devices/ipmi0_ at each step, when the machine has one and the service file
 gives it. The sensor data repository is read when metricsd starts, and again
 when the BMC says its repository changed; each step after that sends
-only Get Sensor Reading for the temperatures, fans and power sensors, which
-are the series *bmc.temp{name}*, *bmc.fan{name}* and *bmc.power{name}*. A
+Get Sensor Reading for every sensor. The temperatures, fans and power
+sensors are the series *bmc.temp{name}*, *bmc.fan{name}* and *bmc.power{name}*. A
 sensor's name is as the BMC gives it, with braces and control characters
 made underscores, and two sensors of one kind with one name are told apart
 by their numbers: *bmc.temp{Temp #4}*. A sensor the BMC has no reading for
 at a step, or that another controller owns, has no value for it. Voltages and
-currents are not kept.
+currents are not kept as series, but are in the snapshot. A BMC with DCMI
+power management also gives the series *bmc.watts*, the machine's draw.
+
+metricsd is the one regular reader of the BMC, which is slow and for an
+administrator. Each step it writes what it read to _/system/live/metrics/bmc_,
+which anyone may read (mode 0644): one line of JSON, written beside the file and
+renamed. A machine with no BMC has no such file, and a BMC that stops answering
+leaves the last one, whose _time_ says how old it is. It has _format_ (1),
+_time_ (RFC 3339 in UTC), _bmc_ (_maker_, _firmware_, _ipmi_version_ and
+_lan_address_, asked at the start and every 60th step, or _null_), _identify_
+(*off*, *timed*, *on*, or _null_ when the BMC does not tell), _power_ (_watts_,
+_minimum_, _maximum_, _average_ and _period_seconds_, or _null_ without DCMI or
+when the BMC does not measure), _power_cap_ (_watts_, or _null_ for none, and
+_active_, asked every 10th step, _null_ without DCMI), _sensors_ (every sensor
+as *bmc sensors --json* has it), _log_ (_entries_, _free_bytes_, _capacity_,
+which is the entries and the room for more at 16 bytes each, and _overflow_)
+and _events_ (the newest 200 entries of the log as *bmc events --json* has
+them, oldest first). Their _time_ is RFC 3339 in UTC, as in the log lines.
+
+A blink of the identify light longer than the 255 seconds IPMI counts is kept
+by metricsd: *bmc identify* turns the light on until it is turned off and writes
+when it is due, as RFC 3339 in UTC, to _/system/live/metrics/identify-until_;
+at each step metricsd sends the BMC the seconds that are left, 255 at most, and
+when it is due turns the light off and removes the file. With a step longer than
+255 seconds the light goes out between steps.
 
 Each step also asks the BMC whether its event log changed, and reads it
 only when it did. Each entry that is new since the last look is written to
-the log (*log*(1)) as *BMC event log, record* _id_, with its time, its
-sensor and what happened, at the priority its severity has: informational,
+the log (*log*(1)) as *BMC event log, record* _id_, _when_*:* _what_. The
+id is decimal. _When_ is the entry's time as RFC 3339 in UTC to the second
+(*2026-12-01T16:14:01Z*), *start +*_H:MM:SS_ for an entry stamped before the
+BMC's clock was set, or *no time*. _What_ is the plain sentence the entry has,
+else the sensor and the event, *SENSOR: EVENT*. It is said at the priority its
+severity has: informational,
 warning, error for a critical one and critical for a non-recoverable one. An
 entry that is critical or non-recoverable is also told to *alertd*(8), once,
 as an alert about hardware, whose key is *bmc-event:*_id_. The place the log
@@ -393,6 +424,12 @@ _/system/live/diskhealth/_
 _/system/state/metrics/bmc-events_
 	The last entry of the BMC's event log that was looked at: its number
 	and time, or *empty*.
+
+_/system/live/metrics/bmc_
+	The snapshot of the BMC.
+
+_/system/live/metrics/identify-until_
+	When a long blink of the identify light is due.
 
 _/devices/ipmi0_
 	The BMC's interface (*radix-ipmi*(4)).

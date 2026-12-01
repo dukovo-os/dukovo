@@ -237,6 +237,7 @@ impl Daemon {
         let mut warnings = Warnings::new(Thresholds::default(), &places.ssl);
         let bmc = bmc::Bmc::system(
             &places.state,
+            &places.live,
             Box::new(|alert| client::event(alert, client::Screen::Tell)),
         );
         // The line of a filesystem's filling goes on from the history.

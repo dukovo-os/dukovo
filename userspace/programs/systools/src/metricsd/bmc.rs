@@ -3,15 +3,31 @@
 
 //! What metricsd reads of the machine's baseboard management controller
 //! (ADR 0661): the temperatures, fans and power it measures, as the series
-//! `bmc.temp{name}`, `bmc.fan{name}` and `bmc.power{name}`, and the entries
+//! `bmc.temp{name}`, `bmc.fan{name}` and `bmc.power{name}`, and, where the
+//! BMC has DCMI, the whole machine's draw as `bmc.watts`; and the entries
 //! its event log gained since the last look, which go to the log and, when
 //! they are critical, to alertd.
+//!
+//! metricsd is the one regular reader of the BMC: the interface is root's
+//! and slow, and each step writes what it read to `/system/live/metrics/bmc`
+//! as one JSON document that anyone may read (the snapshot, written to a
+//! file beside it and renamed, mode 0644; `metricsd(8)` has its members).
+//! A machine with no BMC has no such file, and one that stops answering
+//! leaves the last, whose `time` says how old it is.
 //!
 //! The BMC is asked through the `ipmi` module, over `/devices/ipmi0`. The
 //! sensor data repository is read when metricsd starts and again when
 //! Get SDR Repository Info says it changed; each step after that sends
-//! Get Sensor Reading for the sensors it keeps, and Get SEL Info to see
-//! whether the log moved. The log is read only when it did.
+//! Get Sensor Reading for every sensor, and Get SEL Info to see whether the
+//! log moved. The log is read only when it did. Get Chassis Status and,
+//! where there is DCMI, Get Power Reading go at each step, Get Power Limit
+//! at every tenth, and Get Device ID with the LAN address at the first and
+//! every sixtieth.
+//!
+//! A blink of the identify light longer than the 255 seconds IPMI counts is
+//! kept here: `bmc identify` writes when it is due to `identify-until` of
+//! the same folder, and each step sends the BMC the seconds that are left
+//! (255 at most) until then, and turns the light off when it is due.
 //!
 //! The last entry looked at is kept in `bmc-events` of the history's folder,
 //! so that a restart tells only of what came after it. With no such file,
@@ -23,11 +39,18 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
 
 use super::sample::named;
 use crate::alerts::protocol::{About, Alert, Severity as AlertSeverity};
-use crate::ipmi::{self, Changed, Entry, Kind, Measured, Sensor, Severity, Transport, When};
-use crate::util;
+use crate::bmc::{EventView, SensorView};
+use crate::ipmi::{
+    self, Changed, Entry, Identify, Kind, Limit, Measured, Reading, Sensor, Severity, Transport,
+    When,
+};
+use crate::{json, logd, util};
 
 /// A way to open the BMC's interface.
 pub(crate) type Open = Box<dyn FnMut() -> io::Result<Box<dyn Transport>>>;
@@ -37,6 +60,31 @@ pub(crate) type Tell = Box<dyn FnMut(&Alert) -> Result<(), String>>;
 
 /// The file of the history's folder that holds the last entry looked at.
 const REMEMBERED: &str = "bmc-events";
+
+/// The snapshot, in the folder of the newest row.
+const SNAPSHOT: &str = "bmc";
+
+/// Where `bmc identify` writes the end of a blink longer than the BMC
+/// counts, in the same folder.
+const IDENTIFY_UNTIL: &str = "identify-until";
+
+/// The series of the machine's draw, from DCMI.
+const WATTS: &str = "bmc.watts";
+
+/// The entries of the log the snapshot holds, the newest.
+const SNAPSHOT_EVENTS: usize = 200;
+
+/// The most seconds the BMC counts an identify interval for.
+const IDENTIFY_INTERVAL_MAX: i64 = 255;
+
+/// Every how many steps Get Power Limit is asked.
+const CAP_EVERY: u64 = 10;
+
+/// Every how many steps Get Device ID and the LAN address are asked.
+const IDENTITY_EVERY: u64 = 60;
+
+/// Bytes of the log's room that one entry takes.
+const ENTRY_BYTES: u32 = 16;
 
 /// The last entry of the log that was looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +150,8 @@ pub(crate) struct Event {
     /// What happened, in the log's words: `upper critical going high,
     /// asserted`.
     pub text: String,
-    /// When the BMC logged it.
+    /// When the BMC logged it: RFC 3339 in UTC to the second, `start
+    /// +00:01:40` for a BMC whose clock was not set, or `no time`.
     pub when: String,
 }
 
@@ -113,8 +162,44 @@ pub(crate) struct Look {
     pub events: Vec<Event>,
 }
 
-/// What metricsd has learned of one BMC: its sensors, and how far its log
-/// was read.
+/// Who the BMC is, for the snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Identity {
+    maker: String,
+    firmware: String,
+    ipmi_version: String,
+    lan_address: Option<String>,
+}
+
+/// The machine's draw and the range it was over, for the snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct Power {
+    watts: u16,
+    minimum: u16,
+    maximum: u16,
+    average: u16,
+    period_seconds: u32,
+}
+
+/// The power cap, for the snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct Cap {
+    watts: Option<u16>,
+    active: bool,
+}
+
+/// How full the BMC's event log is, for the snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct LogState {
+    entries: u16,
+    free_bytes: u16,
+    /// The entries it holds now and the room for more.
+    capacity: u32,
+    overflow: bool,
+}
+
+/// What metricsd has learned of one BMC: its sensors, how far its log
+/// was read, and what the snapshot says of it.
 pub(crate) struct Watch {
     /// The sensors of the repository; `None` before it was read.
     sensors: Option<Vec<Sensor>>,
@@ -123,6 +208,30 @@ pub(crate) struct Watch {
     remembered: Remembered,
     /// What Get SEL Info said when the log was last read.
     log: Option<(u16, u32, u32)>,
+    /// The steps taken, which says when the rarer questions are asked.
+    steps: u64,
+    /// Whether the BMC has DCMI power management; `None` before it was
+    /// asked.
+    dcmi: Option<bool>,
+    identity: Option<Identity>,
+    identify: Option<&'static str>,
+    power: Option<Power>,
+    cap: Option<Cap>,
+    log_state: Option<LogState>,
+    /// Every sensor as `bmc sensors --json` has it, as of the last look.
+    views: Vec<SensorView>,
+    /// The newest entries of the log, oldest first.
+    recent: Vec<EventView>,
+}
+
+/// `None` for what the BMC refuses: a question it cannot answer leaves out
+/// that part of the snapshot and is no failure of the look.
+fn answered<T>(result: ipmi::Result<T>) -> ipmi::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(ipmi::Error::Completion(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The name of a sensor made safe for a series: braces and control
@@ -167,7 +276,21 @@ pub(crate) fn series_names(measured: &[Measured]) -> Vec<Option<String>> {
 impl Watch {
     /// A watch that goes on from `remembered`.
     pub(crate) fn new(remembered: Remembered) -> Watch {
-        Watch { sensors: None, changed: None, remembered, log: None }
+        Watch {
+            sensors: None,
+            changed: None,
+            remembered,
+            log: None,
+            steps: 0,
+            dcmi: None,
+            identity: None,
+            identify: None,
+            power: None,
+            cap: None,
+            log_state: None,
+            views: Vec::new(),
+            recent: Vec::new(),
+        }
     }
 
     /// How far the log was looked at.
@@ -175,16 +298,19 @@ impl Watch {
         self.remembered
     }
 
-    /// Looks at the BMC: what its sensors read, and the entries its log
-    /// gained.
+    /// Looks at the BMC: what its sensors read, the entries its log
+    /// gained, and the rest of what the snapshot says.
     ///
     /// # Errors
     ///
     /// If the BMC does not answer.
     pub(crate) fn look(&mut self, link: &mut dyn Transport) -> ipmi::Result<Look> {
         self.refresh_sensors(link)?;
-        let series = self.series(link)?;
+        let mut series = self.read_sensors(link)?;
         let events = self.new_events(link)?;
+        self.read_state(link)?;
+        series.extend(self.power.map(|power| (WATTS.to_string(), f32::from(power.watts))));
+        self.steps += 1;
         Ok(Look { series, events })
     }
 
@@ -205,19 +331,32 @@ impl Watch {
         Ok(())
     }
 
-    /// The series of the sensors that have a value now.
-    fn series(&self, link: &mut dyn Transport) -> ipmi::Result<Vec<(String, f32)>> {
+    /// Reads every sensor once: the snapshot has each, and the series are
+    /// the temperatures, fans and power among them. The voltages and
+    /// currents are in the snapshot only: a series is kept for what the
+    /// history is for.
+    fn read_sensors(&mut self, link: &mut dyn Transport) -> ipmi::Result<Vec<(String, f32)>> {
         let sensors = self.sensors.as_deref().unwrap_or_default();
-        // The voltages and currents are left out: a series is kept only
-        // for what the history is for.
-        let kept: Vec<Sensor> = sensors
-            .iter()
-            .filter(|sensor| {
-                matches!(sensor.kind(), Some(Kind::Temperature | Kind::Fan | Kind::Power))
-            })
-            .cloned()
-            .collect();
-        let measured = ipmi::measure(link, &kept)?;
+        let mut views = Vec::new();
+        let mut measured = Vec::new();
+        for sensor in sensors {
+            let reading = if sensor.readable_here() {
+                // A sensor the BMC will not read is unavailable, not a
+                // failure of the BMC.
+                match ipmi::read_sensor(link, sensor) {
+                    Ok(reading) => Some(reading),
+                    Err(ipmi::Error::Completion(_)) => Some(Reading::Unavailable),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            views.push(SensorView::new(link, sensor, reading.as_ref())?);
+            if matches!(sensor.kind(), Some(Kind::Temperature | Kind::Fan | Kind::Power)) {
+                measured.extend(ipmi::measured_by(sensor, reading.as_ref()));
+            }
+        }
+        self.views = views;
         let names = series_names(&measured);
         Ok(measured
             .iter()
@@ -226,16 +365,90 @@ impl Watch {
             .collect())
     }
 
+    /// Asks the rest of what the snapshot has: the chassis, the power and
+    /// the BMC itself.
+    fn read_state(&mut self, link: &mut dyn Transport) -> ipmi::Result<()> {
+        if self.dcmi.is_none() {
+            let found = answered(ipmi::dcmi_capabilities(link))?.flatten();
+            self.dcmi = Some(found.is_some_and(|found| found.power_management));
+        }
+        self.identify = answered(ipmi::chassis_status(link))?
+            .and_then(|status| status.identify)
+            .map(ipmi::IdentifyState::name);
+        if self.dcmi == Some(true) {
+            self.read_power(link)?;
+        }
+        if self.steps.is_multiple_of(IDENTITY_EVERY) {
+            self.identity = identity(link)?;
+        }
+        Ok(())
+    }
+
+    /// The draw each step, and the cap at every [`CAP_EVERY`]th.
+    fn read_power(&mut self, link: &mut dyn Transport) -> ipmi::Result<()> {
+        // A reading the BMC does not measure says nothing.
+        self.power = answered(ipmi::power_reading(link))?
+            .flatten()
+            .filter(|reading| reading.active)
+            .map(|reading| Power {
+                watts: reading.watts,
+                minimum: reading.minimum,
+                maximum: reading.maximum,
+                average: reading.average,
+                period_seconds: reading.period_ms / 1000,
+            });
+        if self.steps.is_multiple_of(CAP_EVERY) {
+            self.cap = answered(ipmi::power_limit(link))?.flatten().map(|limit| match limit {
+                Limit::NotSet => Cap { watts: None, active: false },
+                Limit::Set(limit) => Cap { watts: Some(limit.watts), active: true },
+            });
+        }
+        Ok(())
+    }
+
+    /// The snapshot as a document, for the time `now` in seconds since
+    /// 1970.
+    fn document(&self, now: i64) -> Result<String, util::Fail> {
+        #[derive(Serialize)]
+        struct Document<'a> {
+            time: String,
+            bmc: Option<&'a Identity>,
+            identify: Option<&'static str>,
+            power: Option<&'a Power>,
+            power_cap: Option<&'a Cap>,
+            sensors: &'a [SensorView],
+            log: Option<&'a LogState>,
+            events: &'a [EventView],
+        }
+        json::line(&Document {
+            time: json::time(now),
+            bmc: self.identity.as_ref(),
+            identify: self.identify,
+            power: self.power.as_ref(),
+            power_cap: self.cap.as_ref(),
+            sensors: &self.views,
+            log: self.log_state.as_ref(),
+            events: &self.recent,
+        })
+    }
+
     /// The entries of the log after the one that was last looked at. The
     /// first look takes what is there as seen.
     fn new_events(&mut self, link: &mut dyn Transport) -> ipmi::Result<Vec<Event>> {
         let info = ipmi::log_info(link)?;
+        self.log_state = Some(LogState {
+            entries: info.entries,
+            free_bytes: info.free,
+            capacity: u32::from(info.entries) + u32::from(info.free) / ENTRY_BYTES,
+            overflow: info.overflow,
+        });
         let moved = (info.entries, info.added, info.erased);
         if self.log == Some(moved) && self.remembered != Remembered::Never {
             return Ok(Vec::new());
         }
         let entries = ipmi::read_log(link)?;
         self.log = Some(moved);
+        self.recent = recent_events(link, &entries, self.sensors.as_deref().unwrap_or_default())?;
         let after = match self.remembered {
             Remembered::Never => entries.len(),
             Remembered::Empty => 0,
@@ -253,10 +466,40 @@ impl Watch {
     }
 }
 
+/// Who the BMC is: Get Device ID and the address of its network port.
+/// `None` for a BMC that refuses Get Device ID.
+fn identity(link: &mut dyn Transport) -> ipmi::Result<Option<Identity>> {
+    let Some(id) = answered(ipmi::device_id(link))? else { return Ok(None) };
+    let lan_address = match answered(ipmi::find_lan_channel(link))?.flatten() {
+        Some(channel) => answered(ipmi::read_lan(link, channel))?
+            .and_then(|lan| lan.address)
+            .filter(|address| !address.is_unspecified())
+            .map(|address| address.to_string()),
+        None => None,
+    };
+    Ok(Some(Identity {
+        maker: id.manufacturer_name(),
+        firmware: id.firmware,
+        ipmi_version: id.ipmi_version,
+        lan_address,
+    }))
+}
+
+/// The newest [`SNAPSHOT_EVENTS`] of `entries` as `bmc events --json` has
+/// them.
+fn recent_events(
+    link: &mut dyn Transport,
+    entries: &[Entry],
+    sensors: &[Sensor],
+) -> ipmi::Result<Vec<EventView>> {
+    let newest = &entries[entries.len().saturating_sub(SNAPSHOT_EVENTS)..];
+    newest.iter().map(|entry| EventView::new(link, entry, sensors)).collect()
+}
+
 /// `entry` as an event, with the sensor of the repository it names.
 fn event_of(entry: &Entry, sensors: &[Sensor]) -> Event {
     let when = match entry.when {
-        Some(When::Clock(seconds)) => util::local_time(i64::from(seconds), "%Y-%m-%d %H:%M:%S"),
+        Some(When::Clock(seconds)) => json::time(i64::from(seconds)),
         Some(When::SinceStart(seconds)) => {
             format!("start +{}", util::clock_time(u64::from(seconds)))
         }
@@ -278,13 +521,17 @@ fn event_of(entry: &Entry, sensors: &[Sensor]) -> Event {
 }
 
 /// metricsd's side of the BMC: opens it at each step, writes the events
-/// to the log, tells alertd of the critical ones and keeps the place the
-/// log was read to.
+/// to the log, tells alertd of the critical ones, keeps the place the
+/// log was read to, writes the snapshot and keeps a long blink going.
 pub(crate) struct Bmc {
     open: Open,
     tell: Tell,
     /// Where the last entry looked at is kept.
     file: PathBuf,
+    /// The folder of the snapshot and of the end of a long blink.
+    live: PathBuf,
+    /// The seconds since 1970, now.
+    clock: Box<dyn Fn() -> i64>,
     /// Made when the BMC first opened, from what the file says.
     watch: Option<Watch>,
     /// What the file holds, so that it is written when that changes.
@@ -293,35 +540,42 @@ pub(crate) struct Bmc {
     said_look: bool,
     said_tell: bool,
     said_save: bool,
+    said_snapshot: bool,
+    said_keep: bool,
 }
 
 impl Bmc {
-    /// The BMC as this machine has it, with the file kept in `state`.
-    pub(crate) fn system(state: &Path, tell: Tell) -> Bmc {
+    /// The BMC as this machine has it, with the file kept in `state` and
+    /// the snapshot written to `live`.
+    pub(crate) fn system(state: &Path, live: &Path, tell: Tell) -> Bmc {
         let open: Open = Box::new(|| {
             let device = ipmi::Device::open()?;
             Ok(Box::new(device) as Box<dyn Transport>)
         });
-        Bmc::new(open, tell, state)
+        Bmc::new(open, tell, state, live)
     }
 
-    pub(crate) fn new(open: Open, tell: Tell, state: &Path) -> Bmc {
+    pub(crate) fn new(open: Open, tell: Tell, state: &Path, live: &Path) -> Bmc {
         Bmc {
             open,
             tell,
             file: state.join(REMEMBERED),
+            live: live.to_path_buf(),
+            clock: Box::new(unix_seconds),
             watch: None,
             saved: Remembered::Never,
             said_open: false,
             said_look: false,
             said_tell: false,
             said_save: false,
+            said_snapshot: false,
+            said_keep: false,
         }
     }
 
     /// One step: the series the BMC gives now, with its new events
-    /// written to the log and the critical ones told to alertd. A machine
-    /// with no BMC gives nothing.
+    /// written to the log and the critical ones told to alertd, and the
+    /// snapshot written. A machine with no BMC gives nothing.
     pub(crate) fn step(&mut self) -> Vec<(String, f32)> {
         let mut link = match (self.open)() {
             Ok(link) => link,
@@ -340,6 +594,7 @@ impl Bmc {
         if std::mem::replace(&mut self.said_open, false) {
             println!("metricsd: the BMC opens again");
         }
+        self.keep_identify(&mut *link);
         let file = &self.file;
         let watch = self.watch.get_or_insert_with(|| Watch::new(Remembered::read(file)));
         let look = match watch.look(&mut *link) {
@@ -360,7 +615,85 @@ impl Bmc {
             self.report(event);
         }
         self.save();
+        self.write_snapshot();
         look.series
+    }
+
+    /// Sends the BMC the seconds that are left of a long blink, at most
+    /// what its interval byte holds, and when the blink is due turns the
+    /// light off and takes the end away. The BMC counts the interval it was
+    /// sent, so that a light that metricsd stops keeping goes off by itself.
+    fn keep_identify(&mut self, link: &mut dyn Transport) {
+        let file = self.live.join(IDENTIFY_UNTIL);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => return self.say_keep(&file, &util::strip_os_error(&error)),
+        };
+        let Some(end) = logd::parse_rfc3339(text.trim()) else {
+            return self.say_keep(&file, "it does not hold a time");
+        };
+        let left = i64::try_from(end / 1_000_000_000).unwrap_or(i64::MAX) - (self.clock)();
+        let what = match u8::try_from(left.min(IDENTIFY_INTERVAL_MAX)) {
+            Ok(seconds @ 1..) => Identify::Seconds(seconds),
+            _ => Identify::Off,
+        };
+        if let Err(error) = ipmi::identify(link, what) {
+            return self.say_keep(&file, &format!("the BMC refused the light: {error}"));
+        }
+        if what == Identify::Off {
+            match fs::remove_file(&file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    self.say_keep(&file, &util::strip_os_error(&error));
+                }
+                _ => {}
+            }
+        }
+        if std::mem::replace(&mut self.said_keep, false) {
+            println!("metricsd: the identify light is kept again");
+        }
+    }
+
+    /// Says once that the end of a blink cannot be kept.
+    fn say_keep(&mut self, file: &Path, why: &str) {
+        if !std::mem::replace(&mut self.said_keep, true) {
+            eprintln!(
+                "<4>metricsd: cannot keep the identify light by {}: {why}; trying again at each \
+                 step",
+                file.display()
+            );
+        }
+    }
+
+    /// Writes what the BMC was found to be, for whoever reads the
+    /// snapshot: beside the file and renamed, so that a reader never has
+    /// half of it.
+    fn write_snapshot(&mut self) {
+        let Some(watch) = &self.watch else { return };
+        let file = self.live.join(SNAPSHOT);
+        let written = watch
+            .document((self.clock)())
+            .map_err(|why| io::Error::other(why.message))
+            .and_then(|text| {
+                fs::create_dir_all(&self.live)?;
+                util::replace_whole(&file, &text, 0o644)
+            });
+        match written {
+            Ok(()) => {
+                if std::mem::replace(&mut self.said_snapshot, false) {
+                    println!("metricsd: {} is written again", file.display());
+                }
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut self.said_snapshot, true) {
+                    eprintln!(
+                        "<4>metricsd: cannot write {}: {}",
+                        file.display(),
+                        util::strip_os_error(&error)
+                    );
+                }
+            }
+        }
     }
 
     /// Writes `event` to the log, at the priority its severity has, and
@@ -442,9 +775,15 @@ impl Bmc {
     }
 }
 
+/// The seconds since 1970, now.
+fn unix_seconds() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
     use super::*;
@@ -643,7 +982,7 @@ mod tests {
         let bmc = bmc();
         let dir = folder("alert");
         let (tell, told) = alerts();
-        let mut daemon = Bmc::new(open(&bmc), tell, &dir);
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &dir.join("live"));
         let series = daemon.step();
         assert_eq!(series.len(), 3);
         assert!(told.borrow().is_empty());
@@ -672,7 +1011,7 @@ mod tests {
         let bmc = bmc();
         let dir = folder("restart");
         let (tell, told) = alerts();
-        let mut first = Bmc::new(open(&bmc), tell, &dir);
+        let mut first = Bmc::new(open(&bmc), tell, &dir, &dir.join("live"));
         first.step();
         assert_eq!(fs::read_to_string(dir.join("bmc-events")).unwrap(), "2 1794000000\n");
         // metricsd restarts; the log has gained a critical entry while it
@@ -683,7 +1022,7 @@ mod tests {
             sim.sel_added = 3;
         }
         let (tell, told_again) = alerts();
-        let mut second = Bmc::new(open(&bmc), tell, &dir);
+        let mut second = Bmc::new(open(&bmc), tell, &dir, &dir.join("live"));
         second.step();
         assert!(told.borrow().is_empty());
         assert_eq!(told_again.borrow().len(), 1);
@@ -691,7 +1030,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("bmc-events")).unwrap(), "3 1794000100\n");
         // A third start with the log as it is tells nothing.
         let (tell, told_third) = alerts();
-        Bmc::new(open(&bmc), tell, &dir).step();
+        Bmc::new(open(&bmc), tell, &dir, &dir.join("live")).step();
         assert!(told_third.borrow().is_empty());
     }
 
@@ -700,7 +1039,7 @@ mod tests {
         let dir = folder("none");
         let (tell, told) = alerts();
         let open: Open = Box::new(|| Err(io::Error::from(io::ErrorKind::NotFound)));
-        let mut daemon = Bmc::new(open, tell, &dir);
+        let mut daemon = Bmc::new(open, tell, &dir, &dir.join("live"));
         assert!(daemon.step().is_empty());
         assert!(daemon.step().is_empty());
         assert!(!dir.join("bmc-events").exists());
@@ -723,7 +1062,7 @@ mod tests {
                 Err(io::Error::from(io::ErrorKind::PermissionDenied))
             }
         });
-        let mut daemon = Bmc::new(open, tell, &dir);
+        let mut daemon = Bmc::new(open, tell, &dir, &dir.join("live"));
         assert!(daemon.step().is_empty());
         assert!(daemon.said_open);
         *allowed.borrow_mut() = true;
@@ -747,7 +1086,7 @@ mod tests {
             }
             Ok(Box::new(link) as Box<dyn Transport>)
         });
-        let mut daemon = Bmc::new(open, tell, &dir);
+        let mut daemon = Bmc::new(open, tell, &dir, &dir.join("live"));
         assert_eq!(daemon.step().len(), 3);
         assert!(daemon.step().is_empty());
         assert!(daemon.said_look);
@@ -780,5 +1119,227 @@ mod tests {
             fs::write(&path, wrong).unwrap();
             assert_eq!(Remembered::read(&path), Remembered::Never, "{wrong:?}");
         }
+    }
+
+    fn live(dir: &Path) -> PathBuf {
+        dir.join("live")
+    }
+
+    fn document(dir: &Path) -> serde_json::Value {
+        let text = fs::read_to_string(live(dir).join("bmc")).unwrap();
+        assert!(text.ends_with('\n') || !text.contains('\n'), "one line");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn with_dcmi(bmc: &Shared) {
+        let mut sim = bmc.0.borrow_mut();
+        sim.dcmi = true;
+        sim.readings.insert(9, vec![0, 0xC0, 0x03, 0x00]);
+    }
+
+    #[test]
+    fn the_snapshot_has_the_bmc_its_power_sensors_log_and_events() {
+        let bmc = bmc();
+        with_dcmi(&bmc);
+        bmc.0.borrow_mut().power_limit = Some((0x11, 350, 1000, 1));
+        let dir = folder("snapshot");
+        let (tell, _) = alerts();
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &live(&dir));
+        daemon.clock = Box::new(|| 1_794_000_000);
+        let series = daemon.step();
+        assert!(series.contains(&("bmc.watts".to_string(), 312.0)), "{series:?}");
+        let found = document(&dir);
+        assert_eq!(found["format"], 1);
+        assert_eq!(found["time"], "2026-11-06T21:20:00Z");
+        assert_eq!(
+            found["bmc"],
+            serde_json::json!({"maker":"Dell","firmware":"3.20","ipmi_version":"2.0","lan_address":"10.1.2.3"})
+        );
+        assert_eq!(found["identify"], "off");
+        assert_eq!(
+            found["power"],
+            serde_json::json!({"watts":312,"minimum":288,"maximum":388,"average":319,"period_seconds":86400})
+        );
+        assert_eq!(found["power_cap"], serde_json::json!({"watts":350,"active":true}));
+        assert_eq!(found["sensors"].as_array().unwrap().len(), 5);
+        assert_eq!(found["sensors"][0]["name"], "Inlet Temp");
+        // Two entries of 16 bytes in a log of 0x0F00.
+        assert_eq!(
+            found["log"],
+            serde_json::json!({"entries":2,"free_bytes":3808,"capacity":240,"overflow":false})
+        );
+        let ids: Vec<u64> =
+            found["events"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(found["events"][1]["time"], "2026-11-06T21:20:00Z");
+    }
+
+    #[test]
+    fn a_bmc_without_dcmi_has_no_power_and_no_watts_series() {
+        let bmc = bmc();
+        let dir = folder("no-dcmi");
+        let (tell, _) = alerts();
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &live(&dir));
+        let series = daemon.step();
+        assert!(series.iter().all(|(name, _)| name != "bmc.watts"));
+        let found = document(&dir);
+        assert!(found["power"].is_null() && found["power_cap"].is_null());
+        assert_eq!(live(&dir).join("bmc").metadata().unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(!live(&dir).join("bmc.partial").exists());
+    }
+
+    #[test]
+    fn a_bmc_that_refuses_chassis_status_still_has_a_snapshot() {
+        let bmc = bmc();
+        bmc.0.borrow_mut().chassis_status = None;
+        let dir = folder("no-status");
+        let (tell, _) = alerts();
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &live(&dir));
+        assert_eq!(daemon.step().len(), 3);
+        assert!(document(&dir)["identify"].is_null());
+    }
+
+    #[test]
+    fn only_the_newest_200_events_are_in_the_snapshot_oldest_first() {
+        let bmc = bmc();
+        {
+            let mut sim = bmc.0.borrow_mut();
+            sim.sel =
+                (1..=230).map(|id| sim::sel_entry(id, 100, 0x08, 9, 0x6F, [0, 0, 0])).collect();
+        }
+        let dir = folder("many");
+        let (tell, _) = alerts();
+        Bmc::new(open(&bmc), tell, &dir, &live(&dir)).step();
+        let found = document(&dir);
+        let events = found["events"].as_array().unwrap();
+        assert_eq!(
+            (events.len(), events[0]["id"].as_u64(), events[199]["id"].as_u64()),
+            (200, Some(31), Some(230))
+        );
+    }
+
+    #[test]
+    fn the_cap_is_asked_every_tenth_step_and_the_bmc_itself_every_sixtieth() {
+        let bmc = bmc();
+        with_dcmi(&bmc);
+        let dir = folder("rare");
+        let (tell, _) = alerts();
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &live(&dir));
+        daemon.step();
+        assert_eq!(document(&dir)["power_cap"]["watts"], serde_json::Value::Null);
+        {
+            let mut sim = bmc.0.borrow_mut();
+            sim.power_limit = Some((0x11, 350, 1000, 1));
+            sim.device_id[2] = 0x04;
+        }
+        for _ in 1..10 {
+            daemon.step();
+        }
+        let found = document(&dir);
+        assert_eq!(found["power_cap"]["watts"], serde_json::Value::Null);
+        daemon.step();
+        assert_eq!(document(&dir)["power_cap"]["watts"], 350);
+        assert_eq!(document(&dir)["bmc"]["firmware"], "3.20");
+        for _ in 11..60 {
+            daemon.step();
+        }
+        assert_eq!(document(&dir)["bmc"]["firmware"], "3.20");
+        daemon.step();
+        assert_eq!(document(&dir)["bmc"]["firmware"], "4.20");
+    }
+
+    #[test]
+    fn a_bmc_that_stops_answering_leaves_the_last_snapshot_with_its_time() {
+        let bmc = bmc();
+        let dir = folder("stale");
+        let (tell, _) = alerts();
+        let calls = Rc::new(RefCell::new(0));
+        let counted = calls.clone();
+        let shared = bmc.clone();
+        let open: Open = Box::new(move || {
+            *counted.borrow_mut() += 1;
+            if *counted.borrow() == 2 {
+                return Ok(Box::new(Refuses) as Box<dyn Transport>);
+            }
+            Ok(Box::new(shared.clone()) as Box<dyn Transport>)
+        });
+        let mut daemon = Bmc::new(open, tell, &dir, &live(&dir));
+        daemon.clock = Box::new(|| 1_794_000_000);
+        daemon.step();
+        daemon.clock = Box::new(|| 1_794_000_600);
+        assert!(daemon.step().is_empty());
+        assert_eq!(document(&dir)["time"], "2026-11-06T21:20:00Z");
+    }
+
+    #[test]
+    fn a_machine_with_no_bmc_has_no_snapshot() {
+        let dir = folder("no-file");
+        let (tell, _) = alerts();
+        let open: Open = Box::new(|| Err(io::Error::from(io::ErrorKind::NotFound)));
+        Bmc::new(open, tell, &dir, &live(&dir)).step();
+        assert!(!live(&dir).join("bmc").exists());
+    }
+
+    /// A daemon whose clock a test sets, and the identify requests the
+    /// BMC got.
+    fn keeper(name: &str) -> (Bmc, Shared, PathBuf, Rc<RefCell<i64>>) {
+        let bmc = bmc();
+        let dir = folder(name);
+        let (tell, _) = alerts();
+        let mut daemon = Bmc::new(open(&bmc), tell, &dir, &live(&dir));
+        let now = Rc::new(RefCell::new(1_794_000_000));
+        let clock = now.clone();
+        daemon.clock = Box::new(move || *clock.borrow());
+        let until = live(&dir).join("identify-until");
+        fs::create_dir_all(live(&dir)).unwrap();
+        (daemon, bmc, until, now)
+    }
+
+    #[test]
+    fn a_blink_of_300_seconds_is_sent_as_255_then_45_and_then_ends() {
+        let (mut daemon, bmc, until, now) = keeper("keeper");
+        fs::write(&until, "2026-11-06T21:25:00Z\n").unwrap();
+        daemon.step();
+        *now.borrow_mut() += 255;
+        daemon.step();
+        assert!(until.exists());
+        *now.borrow_mut() += 45;
+        daemon.step();
+        assert!(!until.exists());
+        // The last is the light turned off, which the 45 seconds had done.
+        assert_eq!(bmc.0.borrow().identifies, [vec![255], vec![45], vec![0]]);
+        daemon.step();
+        assert_eq!(bmc.0.borrow().identifies.len(), 3);
+    }
+
+    #[test]
+    fn a_blink_the_bmc_refuses_is_kept_for_the_next_step_and_a_bad_file_is_left() {
+        let (mut daemon, bmc, until, _) = keeper("keeper-refused");
+        fs::write(&until, "2026-11-06T21:25:00Z\n").unwrap();
+        bmc.0.borrow_mut().identify_refused = true;
+        daemon.step();
+        assert!(until.exists() && daemon.said_keep);
+        bmc.0.borrow_mut().identify_refused = false;
+        daemon.step();
+        assert!(!daemon.said_keep);
+        assert_eq!(bmc.0.borrow().identifies, [vec![255]]);
+        fs::write(&until, "soon").unwrap();
+        daemon.step();
+        assert!(until.exists() && daemon.said_keep);
+        assert_eq!(bmc.0.borrow().identifies.len(), 1);
+    }
+
+    #[test]
+    fn the_when_of_an_event_is_utc_to_the_second_or_the_time_since_start_or_none() {
+        let entry = |stamp: u32, kind: u8| {
+            let mut bytes = sim::sel_entry(7, stamp, 0x08, 9, 0x6F, [0, 0, 0]);
+            bytes[2] = kind;
+            let mut bmc = Sim::new();
+            bmc.sel = vec![bytes];
+            ipmi::read_log(&mut bmc).unwrap().remove(0)
+        };
+        assert_eq!(event_of(&entry(1_794_000_000, 0x02), &[]).when, "2026-11-06T21:20:00Z");
+        assert_eq!(event_of(&entry(100, 0x02), &[]).when, "start +00:01:40");
+        assert_eq!(event_of(&entry(0, 0xF0), &[]).when, "no time");
     }
 }
