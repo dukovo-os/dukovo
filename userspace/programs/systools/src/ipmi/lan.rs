@@ -61,6 +61,16 @@ impl IpSource {
         }
     }
 
+    fn code(self) -> u8 {
+        match self {
+            IpSource::Unspecified => 0,
+            IpSource::Static => 1,
+            IpSource::Dhcp => 2,
+            IpSource::Bios => 3,
+            IpSource::Other(code) => code,
+        }
+    }
+
     /// The word for the source, as the JSON has it.
     pub(crate) fn name(self) -> String {
         match self {
@@ -224,6 +234,30 @@ pub(crate) fn set_dhcp(link: &mut dyn Transport, channel: u8) -> Result<()> {
     in_progress(link, channel, |link| set_parameter(link, channel, IP_ADDRESS_SOURCE, &[0x02]))
 }
 
+/// Puts back the settings `old` that [`read_lan`] gave before a change:
+/// the way the address is had and, for a static one, the address, mask
+/// and gateway.
+///
+/// # Errors
+///
+/// If another change is in progress or the BMC refuses a value.
+pub(crate) fn restore_lan(link: &mut dyn Transport, channel: u8, old: &Lan) -> Result<()> {
+    in_progress(link, channel, |link| {
+        set_parameter(link, channel, IP_ADDRESS_SOURCE, &[old.source.code()])?;
+        if old.source != IpSource::Static {
+            return Ok(());
+        }
+        for (number, value) in
+            [(IP_ADDRESS, old.address), (SUBNET_MASK, old.mask), (DEFAULT_GATEWAY, old.gateway)]
+        {
+            if let Some(value) = value {
+                set_parameter(link, channel, number, &value.octets())?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::sim::Sim;
@@ -333,5 +367,28 @@ mod tests {
         bmc.no_commit_write = true;
         set_dhcp(&mut bmc, 1).unwrap();
         assert_eq!(read_lan(&mut bmc, 1).unwrap().source, IpSource::Dhcp);
+    }
+
+    #[test]
+    fn the_old_settings_are_put_back_as_they_were_read() {
+        let mut bmc = Sim::new();
+        let old = read_lan(&mut bmc, 1).unwrap();
+        set_dhcp(&mut bmc, 1).unwrap();
+        bmc.lan_sets.clear();
+        restore_lan(&mut bmc, 1, &old).unwrap();
+        let sets: Vec<u8> = bmc.lan_sets.iter().map(|(number, _)| *number).collect();
+        assert_eq!(sets, [0, 4, 3, 6, 12, 0, 0]);
+        assert_eq!(read_lan(&mut bmc, 1).unwrap(), old);
+    }
+
+    #[test]
+    fn an_address_by_dhcp_is_put_back_as_the_source_alone() {
+        let mut bmc = Sim::new();
+        bmc.lan.insert(4, vec![0x02]);
+        let old = read_lan(&mut bmc, 1).unwrap();
+        bmc.lan_sets.clear();
+        restore_lan(&mut bmc, 1, &old).unwrap();
+        assert_eq!(bmc.lan_sets[1], (4, vec![2]));
+        assert_eq!(bmc.lan_sets.len(), 4);
     }
 }

@@ -3,8 +3,9 @@
 
 //! The IPMI commands bmc(8) sends the machine's baseboard management
 //! controller, and the decoding of its answers, from the IPMI 2.0
-//! specification (revision 1.1, 2019) and the Platform Management FRU
-//! Information Storage Definition 1.0.
+//! specification (revision 1.1, 2019), the Platform Management FRU
+//! Information Storage Definition 1.0 and the Data Center Manageability
+//! Interface specification 1.5.
 //!
 //! Everything goes through [`Transport`], one request and its response, so
 //! that the tests answer as a simulated BMC (`sim`) and `transport` is the
@@ -14,8 +15,11 @@
 //! a sensor's reading and its conversion), `sel` and `events` (the system
 //! event log and the text of an event), `fru` and `text` (the inventory
 //! and its type/length strings), `lan` (the first LAN channel's settings)
-//! and `chassis` (the identify light). `measure` sorts the numeric sensors
-//! by what they measure, for `hardware sensors` and metricsd(8).
+//! and `chassis` (the identify light, the chassis status and the boot
+//! options), `watchdog` (the BMC's watchdog timer) and `dcmi` (the power
+//! reading and limit and the asset tag, where the BMC has DCMI). `measure`
+//! sorts the numeric sensors by what they measure, for `hardware sensors`
+//! and metricsd(8).
 //!
 //! Where to look when it misbehaves: `bmc sensors --json` shows each
 //! sensor's raw byte beside its value, and a completion code the BMC
@@ -23,6 +27,7 @@
 //! specification's table 5-2 lists.
 
 mod chassis;
+mod dcmi;
 mod device;
 mod events;
 mod fru;
@@ -36,22 +41,33 @@ mod sensor;
 pub(crate) mod sim;
 mod text;
 mod transport;
+mod watchdog;
 
 use std::fmt;
 use std::io;
 
-pub(crate) use chassis::{Identify, identify};
-pub(crate) use device::{DeviceId, device_id, system_guid};
+pub(crate) use chassis::{
+    Boot, BootDevice, ChassisStatus, Identify, IdentifyState, chassis_status, identify, read_boot,
+    set_boot_next,
+};
+pub(crate) use dcmi::{
+    ASSET_TAG_MAX, Limit, PowerLimit, PowerReading, activate_power_limit, asset_tag,
+    capabilities as dcmi_capabilities, power_limit, power_reading, set_asset_tag, set_power_limit,
+};
+pub(crate) use device::{DeviceId, Reset, cold_reset, device_id, system_guid};
 pub(crate) use events::Severity;
 pub(crate) use fru::{Fru, read_fru};
-pub(crate) use lan::{Lan, find_lan_channel, read_lan, set_dhcp, set_static};
+pub(crate) use lan::{Lan, find_lan_channel, read_lan, restore_lan, set_dhcp, set_static};
 #[cfg(test)]
 pub(crate) use measure::Status;
-pub(crate) use measure::{Kind, Measured, measure};
+pub(crate) use measure::{Kind, Measured, measure, measured_by};
 pub(crate) use sdr::{Changed, entity_name, repository_changed, sensors};
-pub(crate) use sel::{Entry, When, clear_log, info as log_info, read_log};
+pub(crate) use sel::{
+    Entry, When, clear_log, info as log_info, read_log, set_time as set_log_time, time as log_time,
+};
 pub(crate) use sensor::{Reading, Sensor, read_sensor, type_name as sensor_type_name};
 pub(crate) use transport::Device;
+pub(crate) use watchdog::{Watchdog, watchdog};
 
 /// The network function of the chassis commands (table 5-1).
 const NETFN_CHASSIS: u8 = 0x00;
@@ -63,6 +79,8 @@ const NETFN_APP: u8 = 0x06;
 const NETFN_STORAGE: u8 = 0x0A;
 /// The network function of the transport commands: the LAN settings.
 const NETFN_TRANSPORT: u8 = 0x0C;
+/// The network function of the group extension commands, which DCMI is.
+const NETFN_GROUP_EXTENSION: u8 = 0x2C;
 
 /// One request to the BMC and its response.
 pub(crate) trait Transport {

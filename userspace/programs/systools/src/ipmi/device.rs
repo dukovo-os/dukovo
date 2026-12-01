@@ -3,12 +3,17 @@
 
 //! Get Device ID (IPMI 2.0 section 20.1) and Get System GUID (section
 //! 22.14): what the BMC is, which firmware it runs and which parts of the
-//! specification it offers.
+//! specification it offers; and Cold Reset (section 20.2), which restarts
+//! it.
+
+use std::io;
 
 use super::{Error, NETFN_APP, Result, Transport, command};
 
 /// Get Device ID.
 const GET_DEVICE_ID: u8 = 0x01;
+/// Cold Reset.
+const COLD_RESET: u8 = 0x02;
 /// Get System GUID.
 const GET_SYSTEM_GUID: u8 = 0x37;
 
@@ -114,6 +119,34 @@ pub(crate) fn system_guid(link: &mut dyn Transport) -> Result<Option<String>> {
     )))
 }
 
+/// What came of a Cold Reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reset {
+    /// The BMC answered the command and restarted after it.
+    Answered,
+    /// The BMC restarted before it answered, which the specification
+    /// allows.
+    NoAnswer,
+}
+
+/// Restarts the BMC. Its sensors, its log and the system keep going: only
+/// the controller restarts, and it answers nothing for a while.
+///
+/// # Errors
+///
+/// If the BMC refuses the command, or the request cannot be sent. No
+/// answer after the request was sent is not an error: see
+/// [`Reset::NoAnswer`].
+pub(crate) fn cold_reset(link: &mut dyn Transport) -> Result<Reset> {
+    match command(link, NETFN_APP, COLD_RESET, &[]) {
+        Ok(_) => Ok(Reset::Answered),
+        Err(Error::Transport(error)) if error.kind() == io::ErrorKind::TimedOut => {
+            Ok(Reset::NoAnswer)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::sim::Sim;
@@ -159,5 +192,23 @@ mod tests {
         assert_eq!(guid.as_deref(), Some("00112233-4455-6677-8899-aabbccddeeff"));
         bmc.guid = None;
         assert_eq!(system_guid(&mut bmc).unwrap(), None);
+    }
+
+    #[test]
+    fn a_cold_reset_is_sent_and_a_bmc_that_resets_first_is_not_a_failure() {
+        let mut bmc = Sim::new();
+        assert_eq!(cold_reset(&mut bmc).unwrap(), Reset::Answered);
+        assert_eq!(bmc.resets, 1);
+        bmc.reset_silent = true;
+        assert_eq!(cold_reset(&mut bmc).unwrap(), Reset::NoAnswer);
+        assert_eq!(bmc.resets, 2);
+    }
+
+    #[test]
+    fn a_cold_reset_the_bmc_refuses_is_an_error() {
+        let mut bmc = Sim::new();
+        bmc.reset_refused = true;
+        let error = cold_reset(&mut bmc).unwrap_err();
+        assert!(error.to_string().contains("invalid command"), "{error}");
     }
 }

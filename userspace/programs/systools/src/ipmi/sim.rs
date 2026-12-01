@@ -5,13 +5,16 @@
 //! from the data a test puts in it, keeps the reservations the SDR and the
 //! SEL ask for, and refuses what the specification refuses (a partial SDR
 //! read with a reservation that is no longer the current one, a Clear SEL
-//! without "CLR", parts over 16 bytes). It also records what it was
-//! asked to change.
+//! without "CLR", parts over 16 bytes, a DCMI request that does not start
+//! with the group number). It also records what it was asked to change.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
-use super::{NETFN_APP, NETFN_CHASSIS, NETFN_SENSOR, NETFN_STORAGE, NETFN_TRANSPORT, Transport};
+use super::{
+    NETFN_APP, NETFN_CHASSIS, NETFN_GROUP_EXTENSION, NETFN_SENSOR, NETFN_STORAGE, NETFN_TRANSPORT,
+    Transport,
+};
 
 /// The most bytes the simulated BMC gives in one Get SDR or Read FRU Data.
 const PART_MAX: usize = 16;
@@ -71,6 +74,53 @@ pub(crate) struct Sim {
     /// The data of each Chassis Identify.
     pub identifies: Vec<Vec<u8>>,
     pub identify_refused: bool,
+    /// The answer to Get Chassis Status, after the completion code;
+    /// `None` makes the command invalid.
+    pub chassis_status: Option<Vec<u8>>,
+    /// The boot option parameters, as Get System Boot Options gives them
+    /// after the two header bytes. A parameter taken out is one the BMC
+    /// does not have.
+    pub boot: BTreeMap<u8, Vec<u8>>,
+    /// The parameters set, in order, with their data.
+    pub boot_sets: Vec<(u8, Vec<u8>)>,
+    pub refuse_boot_parameter: Option<u8>,
+    /// The Cold Resets sent. With `reset_silent` the BMC resets before it
+    /// answers, which a request sees as a time out.
+    pub resets: usize,
+    pub reset_silent: bool,
+    pub reset_refused: bool,
+    /// The requests the BMC lets time out after a reset, while it
+    /// restarts.
+    pub down_for: usize,
+    /// The requests the BMC lets time out before it answers again.
+    pub unanswered: usize,
+    /// The answer to Get Watchdog Timer after the completion code; empty
+    /// makes the command invalid.
+    pub watchdog: Vec<u8>,
+    /// The BMC's clock, as Get SEL Time says it, and the times it was
+    /// set to.
+    pub sel_time: u32,
+    pub sel_time_sets: Vec<u32>,
+    pub sel_time_refused: bool,
+    /// Whether the BMC has DCMI, and what it says of it.
+    pub dcmi: bool,
+    pub power_management: bool,
+    /// The group number DCMI answers start with.
+    pub dcmi_group: u8,
+    /// The current, minimum, maximum and average watts, the period they
+    /// are over and whether the power is measured.
+    pub power: [u16; 4],
+    pub period_ms: u32,
+    pub measuring: bool,
+    /// The limit as Set Power Limit gave it: the action, the watts, the
+    /// correction time and the sampling period.
+    pub power_limit: Option<(u8, u16, u32, u16)>,
+    pub power_limit_refused: Option<u8>,
+    /// Each Activate/Deactivate Power Limit, as on or off.
+    pub activations: Vec<bool>,
+    pub asset_tag: Vec<u8>,
+    /// Each DCMI command with its request, group number included.
+    pub dcmi_requests: Vec<(u8, Vec<u8>)>,
 }
 
 impl Sim {
@@ -119,6 +169,30 @@ impl Sim {
             no_commit_write: false,
             identifies: Vec::new(),
             identify_refused: false,
+            chassis_status: Some(vec![0x01, 0x00, 0x40]),
+            boot: BTreeMap::from([(0, vec![0x00]), (3, vec![0x00]), (5, vec![0; 5])]),
+            boot_sets: Vec::new(),
+            refuse_boot_parameter: None,
+            resets: 0,
+            reset_silent: false,
+            reset_refused: false,
+            down_for: 0,
+            unanswered: 0,
+            watchdog: Vec::new(),
+            sel_time: 0x0100,
+            sel_time_sets: Vec::new(),
+            sel_time_refused: false,
+            dcmi: false,
+            power_management: true,
+            dcmi_group: 0xDC,
+            power: [312, 288, 388, 319],
+            period_ms: 86_400_000,
+            measuring: true,
+            power_limit: None,
+            power_limit_refused: None,
+            activations: Vec::new(),
+            asset_tag: Vec::new(),
+            dcmi_requests: Vec::new(),
         }
     }
 
@@ -129,6 +203,10 @@ impl Sim {
                 Some(guid) => ok(&guid),
                 None => vec![0xC1],
             },
+            0x02 if self.reset_refused => vec![0xC1],
+            0x02 => ok(&[]),
+            0x25 if self.watchdog.is_empty() => vec![0xC1],
+            0x25 => ok(&self.watchdog),
             0x42 => {
                 let channel = data.first().copied().unwrap_or(0) & 0x0F;
                 match self.channels.iter().find(|(number, _)| *number == channel) {
@@ -170,6 +248,9 @@ impl Sim {
             }
             0x43 => self.get_sel_entry(data),
             0x47 => self.clear_sel(data),
+            0x48 if self.sel_time_refused => vec![0xC9],
+            0x48 => ok(&self.sel_time.to_le_bytes()),
+            0x49 => self.set_sel_time(data),
             0x10 => self.fru_info(),
             0x11 => self.read_fru(data),
             _ => vec![0xC1],
@@ -282,6 +363,16 @@ impl Sim {
         }
     }
 
+    fn set_sel_time(&mut self, data: &[u8]) -> Vec<u8> {
+        let &[a, b, c, d] = data else { return vec![0xC7] };
+        if self.sel_time_refused {
+            return vec![0xC9];
+        }
+        self.sel_time = u32::from_le_bytes([a, b, c, d]);
+        self.sel_time_sets.push(self.sel_time);
+        ok(&[])
+    }
+
     fn fru_info(&self) -> Vec<u8> {
         if self.fru.is_empty() {
             return vec![0xCB];
@@ -303,6 +394,137 @@ impl Sim {
             Some(bytes) => ok(&[&[count][..], bytes].concat()),
             None => vec![0xC9],
         }
+    }
+
+    fn chassis(&mut self, cmd: u8, data: &[u8]) -> Vec<u8> {
+        match (cmd, data) {
+            (0x04, _) if self.identify_refused => vec![0xC1],
+            (0x04, _) => {
+                self.identifies.push(data.to_vec());
+                ok(&[])
+            }
+            (0x01, _) => match &self.chassis_status {
+                Some(status) => ok(status),
+                None => vec![0xC1],
+            },
+            (0x09, &[number, 0, 0]) => match self.boot.get(&number) {
+                Some(bytes) => ok(&[&[0x01, number][..], bytes].concat()),
+                None => vec![0x80],
+            },
+            (0x08, [number, value @ ..]) => self.set_boot(*number, value),
+            _ => vec![0xC1],
+        }
+    }
+
+    fn set_boot(&mut self, number: u8, value: &[u8]) -> Vec<u8> {
+        if self.refuse_boot_parameter == Some(number) {
+            return vec![0xCC];
+        }
+        if !self.boot.contains_key(&number) || (number == 0 && value == [2] && self.no_commit_write)
+        {
+            return vec![0x80];
+        }
+        // The flags are five bytes, the other parameters one.
+        if value.len() != if number == 5 { 5 } else { 1 } {
+            return vec![0xC7];
+        }
+        self.boot_sets.push((number, value.to_vec()));
+        self.boot.insert(number, value.to_vec());
+        ok(&[])
+    }
+
+    fn group_extension(&mut self, cmd: u8, data: &[u8]) -> Vec<u8> {
+        if !self.dcmi || data.first() != Some(&0xDC) {
+            return vec![0xC1];
+        }
+        self.dcmi_requests.push((cmd, data.to_vec()));
+        let group = self.dcmi_group;
+        let reply = match (cmd, &data[1..]) {
+            (0x01, [1]) => {
+                let capabilities = [1, 5, 2, 0x0F, u8::from(self.power_management), 0x01];
+                Some(capabilities.to_vec())
+            }
+            (0x02, [1, 0, 0]) => Some(self.power_reading_bytes()),
+            (0x03, [0, 0]) => match self.power_limit {
+                None => return vec![0x80],
+                Some((action, watts, correction, sampling)) => {
+                    let mut bytes = vec![0, 0, action];
+                    bytes.extend_from_slice(&watts.to_le_bytes());
+                    bytes.extend_from_slice(&correction.to_le_bytes());
+                    bytes.extend_from_slice(&[0, 0]);
+                    bytes.extend_from_slice(&sampling.to_le_bytes());
+                    Some(bytes)
+                }
+            },
+            (0x04, rest) => return self.set_power_limit(rest),
+            (0x05, &[on, 0, 0]) => {
+                self.activations.push(on != 0);
+                Some(Vec::new())
+            }
+            (0x06, &[offset, count]) => return self.get_asset_tag(offset, count),
+            (0x08, [offset, count, bytes @ ..]) => {
+                return self.set_asset_tag(*offset, *count, bytes);
+            }
+            _ => None,
+        };
+        match reply {
+            Some(bytes) => ok(&[&[group][..], &bytes].concat()),
+            None => vec![0xC7],
+        }
+    }
+
+    fn power_reading_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for watts in self.power {
+            bytes.extend_from_slice(&watts.to_le_bytes());
+        }
+        bytes.extend_from_slice(&1_794_000_000u32.to_le_bytes());
+        bytes.extend_from_slice(&self.period_ms.to_le_bytes());
+        bytes.push(if self.measuring { 0x40 } else { 0x00 });
+        bytes
+    }
+
+    fn set_power_limit(&mut self, data: &[u8]) -> Vec<u8> {
+        let &[0, 0, action, w0, w1, c0, c1, c2, c3, 0, 0, s0, s1] = data else {
+            return vec![0xC7];
+        };
+        if let Some(code) = self.power_limit_refused {
+            return vec![code];
+        }
+        self.power_limit = Some((
+            action,
+            u16::from_le_bytes([w0, w1]),
+            u32::from_le_bytes([c0, c1, c2, c3]),
+            u16::from_le_bytes([s0, s1]),
+        ));
+        ok(&[self.dcmi_group])
+    }
+
+    fn get_asset_tag(&self, offset: u8, count: u8) -> Vec<u8> {
+        let (offset, count) = (usize::from(offset), usize::from(count));
+        if count > PART_MAX {
+            return vec![0xCA];
+        }
+        let Some(rest) = self.asset_tag.get(offset..) else { return vec![0xC9] };
+        let length = u8::try_from(self.asset_tag.len()).unwrap();
+        let part = &rest[..rest.len().min(count)];
+        ok(&[&[self.dcmi_group, length][..], part].concat())
+    }
+
+    fn set_asset_tag(&mut self, offset: u8, count: u8, bytes: &[u8]) -> Vec<u8> {
+        let offset = usize::from(offset);
+        if usize::from(count) != bytes.len() {
+            return vec![0xC7];
+        }
+        if bytes.len() > PART_MAX {
+            return vec![0xCA];
+        }
+        if offset > self.asset_tag.len() {
+            return vec![0xC9];
+        }
+        self.asset_tag.truncate(offset);
+        self.asset_tag.extend_from_slice(bytes);
+        ok(&[self.dcmi_group, u8::try_from(self.asset_tag.len()).unwrap()])
     }
 
     fn transport(&mut self, cmd: u8, data: &[u8]) -> Vec<u8> {
@@ -334,15 +556,24 @@ fn ok(data: &[u8]) -> Vec<u8> {
 
 impl Transport for Sim {
     fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {
+        if self.unanswered > 0 {
+            self.unanswered -= 1;
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        if netfn == NETFN_APP && cmd == 0x02 && !self.reset_refused {
+            self.resets += 1;
+            self.unanswered = self.down_for;
+            if self.reset_silent {
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
+        }
         Ok(match netfn {
             NETFN_APP => self.app(cmd, data),
             NETFN_SENSOR => self.sensor(cmd, data),
             NETFN_STORAGE => self.storage(cmd, data),
             NETFN_TRANSPORT => self.transport(cmd, data),
-            NETFN_CHASSIS if cmd == 0x04 && !self.identify_refused => {
-                self.identifies.push(data.to_vec());
-                ok(&[])
-            }
+            NETFN_CHASSIS => self.chassis(cmd, data),
+            NETFN_GROUP_EXTENSION => self.group_extension(cmd, data),
             _ => vec![0xC1],
         })
     }

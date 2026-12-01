@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The system event log (IPMI 2.0 section 31, commands in section 31):
-//! its entries, and Clear SEL. The 16-byte records are decoded as system
-//! event records (table 32-1).
+//! its entries, Clear SEL, and the log's clock, Get and Set SEL Time. The
+//! 16-byte records are decoded as system event records (table 32-1).
 
 use std::collections::HashSet;
 use std::thread;
@@ -20,6 +20,10 @@ const RESERVE_SEL: u8 = 0x42;
 const GET_SEL_ENTRY: u8 = 0x43;
 /// Clear SEL.
 const CLEAR_SEL: u8 = 0x47;
+/// Get SEL Time.
+const GET_SEL_TIME: u8 = 0x48;
+/// Set SEL Time.
+const SET_SEL_TIME: u8 = 0x49;
 
 /// The "next entry" that ends the log.
 const LAST_ENTRY: u16 = 0xFFFF;
@@ -233,6 +237,30 @@ pub(crate) fn clear_log(link: &mut dyn Transport) -> Result<()> {
     Err(Error::Refused("the BMC did not finish erasing the event log".into()))
 }
 
+/// The BMC's clock, which stamps the log's entries (section 31.10): seconds
+/// since 1970, or, for a BMC whose clock was not set, since it started.
+///
+/// # Errors
+///
+/// If the BMC refuses the command or its answer is shorter than 4 bytes.
+pub(crate) fn time(link: &mut dyn Transport) -> Result<When> {
+    let reply = command(link, NETFN_STORAGE, GET_SEL_TIME, &[])?;
+    let Some(&[a, b, c, d]) = reply.get(..4) else {
+        return Err(Error::Malformed("the SEL time is cut short"));
+    };
+    let seconds = u32::from_le_bytes([a, b, c, d]);
+    Ok(if seconds <= SINCE_START_MAX { When::SinceStart(seconds) } else { When::Clock(seconds) })
+}
+
+/// Sets the BMC's clock to `seconds` since 1970 (section 31.11).
+///
+/// # Errors
+///
+/// If the BMC refuses the time.
+pub(crate) fn set_time(link: &mut dyn Transport, seconds: u32) -> Result<()> {
+    command(link, NETFN_STORAGE, SET_SEL_TIME, &seconds.to_le_bytes()).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::sim::{self, Sim};
@@ -320,5 +348,22 @@ mod tests {
         bmc.sel_erased = 9;
         let found = info(&mut bmc).unwrap();
         assert_eq!((found.added, found.erased), (0x0A0B_0C0D, 9));
+    }
+
+    #[test]
+    fn the_clock_is_read_and_set_in_seconds_since_1970() {
+        let mut bmc = Sim::new();
+        assert_eq!(time(&mut bmc).unwrap(), When::SinceStart(0x0100));
+        set_time(&mut bmc, 1_794_000_000).unwrap();
+        assert_eq!(time(&mut bmc).unwrap(), When::Clock(1_794_000_000));
+        assert_eq!(bmc.sel_time_sets, [1_794_000_000]);
+    }
+
+    #[test]
+    fn a_time_the_bmc_refuses_is_the_commands_failure() {
+        let mut bmc = Sim::new();
+        bmc.sel_time_refused = true;
+        assert!(matches!(set_time(&mut bmc, 1_794_000_000), Err(Error::Completion(0xC9))));
+        assert!(matches!(time(&mut bmc), Err(Error::Completion(0xC9))));
     }
 }

@@ -120,30 +120,31 @@ fn celsius(value: f64, unit: u8) -> f64 {
 pub(crate) fn measure(link: &mut dyn Transport, sensors: &[Sensor]) -> Result<Vec<Measured>> {
     let mut measured = Vec::new();
     for sensor in sensors {
-        let Some(kind) = sensor.kind() else { continue };
-        let (value, status) = if sensor.readable_here() {
-            match read_sensor(link, sensor)? {
-                Reading::Threshold { value, crossed, .. } => (value, Status::of_crossed(crossed)),
-                _ => (None, Status::Unavailable),
-            }
-        } else {
-            (None, Status::NotReachable)
-        };
-        let (value, unit) = if kind == Kind::Temperature {
-            (value.map(|reading| celsius(reading, sensor.unit.base)), "°C".to_string())
-        } else {
-            (value, sensor.unit.text())
-        };
-        measured.push(Measured {
-            number: sensor.number,
-            name: sensor.name.clone(),
-            kind,
-            unit,
-            value,
-            status,
-        });
+        if sensor.kind().is_none() {
+            continue;
+        }
+        let reading = if sensor.readable_here() { Some(read_sensor(link, sensor)?) } else { None };
+        measured.extend(measured_by(sensor, reading.as_ref()));
     }
     Ok(measured)
+}
+
+/// `sensor` as a numeric sensor of what it measures, with `reading`, or
+/// `None` for a sensor that is not numeric. No reading means the sensor
+/// belongs to another controller: [`Status::NotReachable`].
+pub(crate) fn measured_by(sensor: &Sensor, reading: Option<&Reading>) -> Option<Measured> {
+    let kind = sensor.kind()?;
+    let (value, status) = match reading {
+        Some(Reading::Threshold { value, crossed, .. }) => (*value, Status::of_crossed(*crossed)),
+        Some(_) => (None, Status::Unavailable),
+        None => (None, Status::NotReachable),
+    };
+    let (value, unit) = if kind == Kind::Temperature {
+        (value.map(|reading| celsius(reading, sensor.unit.base)), "°C".to_string())
+    } else {
+        (value, sensor.unit.text())
+    };
+    Some(Measured { number: sensor.number, name: sensor.name.clone(), kind, unit, value, status })
 }
 
 #[cfg(test)]
