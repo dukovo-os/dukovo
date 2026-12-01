@@ -93,7 +93,10 @@ One that ends within 2 seconds five times in a row waits 10 seconds
 before the next. While a session's programs have the line open, the
 kernel's log stays off it, as it would draw over them; *dmesg*(1) and
 *log*(1) show it meanwhile, and a panic report and *kdb* still go out
-on the line. Between sessions the log goes out on it again. The kernel
+on the line. On a port other than COM1, which the kernel sends its log
+to at the port's own pace, what the log wrote before the line was
+opened goes out first, its newest 4 KiB at most, and the session's
+output follows it (*uart*(4)). Between sessions the log goes out on it again. The kernel
 flag *serial-log=* keeps the log, *kdb* and panic reports off a port
 altogether, as *serial-log=ttyS0* sends them to COM1 alone.
 
