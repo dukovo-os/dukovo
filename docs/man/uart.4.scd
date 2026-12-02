@@ -96,10 +96,12 @@ takes bytes again, when it picks up at the last screenful, about 2 KiB,
 so that a session opened long after boot shows what is happening now.
 While a program has a port open, the log stays off it; a panic report
 and *kdb* still go out on it. What the log wrote before the program
-opened the port that the port had not sent yet, its newest 4 KiB at
-most, still goes out first, and the program's output waits for it, so
-the end of the boot log reaches a slow port such as a BMC's
-Serial-over-LAN before the sign-in does (ADR 0908).
+opened the port that the port had not sent yet still goes out first,
+all the ring holds of it, and the program's output waits for it, as
+does the program's *tcdrain*(3), so the end of the boot log reaches a
+slow port such as a BMC's Serial-over-LAN before the sign-in does (ADRs
+0908 and 0909). At 115200 baud a full ring takes under 6 seconds; at
+9600 baud over a minute.
 
 # TYPING
 

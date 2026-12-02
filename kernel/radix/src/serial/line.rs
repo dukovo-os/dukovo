@@ -11,9 +11,10 @@
 //!   before, as Linux's 8250 driver does, and its receive interrupt comes
 //!   on; the kernel log stays off the line, which the program draws on.
 //!   What the log wrote before the opening that a log port has not sent
-//!   yet still goes out first, its newest 4 KiB at most, and the
-//!   program's output waits for it. Once the last program closes it, the
-//!   interrupt goes off and the log comes back, from its newest line.
+//!   yet still goes out first, all the ring holds of it, and the
+//!   program's output waits for it, as does a drain (`tcdrain`) of the
+//!   program's (ADR 0909). Once the last program closes it, the interrupt
+//!   goes off and the log comes back, from its newest line.
 //! - The speed and the character format follow the terminal's settings,
 //!   through the 16550's divisor and line control register
 //!   (`radix_uart::line_registers`).
@@ -336,6 +337,8 @@ impl Carrier {
             }
             self.sending_at += sent;
             self.sending_len -= sent;
+            // A drain waits for them.
+            self.terminal.line_sent(sent);
         }
     }
 

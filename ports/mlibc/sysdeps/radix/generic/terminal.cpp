@@ -216,11 +216,11 @@ int Sysdeps<Tcflush>::operator()(int fd, int queue) {
 }
 
 int Sysdeps<Tcdrain>::operator()(int fd) {
-	// A terminal's output is in its master's ring as soon as it is
-	// written: there is nothing to wait for, but it is a cancellation
-	// point all the same.
+	// A cancellation point. A pseudo-terminal's output is its master's as
+	// soon as it is written, so the kernel waits only on a serial line's,
+	// until its driver has handed it all to the port.
 	thread_testcancel();
-	return sysdep<Isatty>(fd);
+	return control(fd, RADIX_TERMINAL_DRAIN, 0, nullptr, 0);
 }
 
 int Sysdeps<Tcsendbreak>::operator()(int fd, int dur) {
@@ -268,7 +268,12 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *re
 		return 0;
 	}
 	case TCSBRK:
-		return sysdep<Isatty>(fd);
+		// tcdrain's, or a break, which no line here sends: the output
+		// drains either way.
+		if(int e = control(fd, RADIX_TERMINAL_DRAIN, 0, nullptr, 0); e)
+			return e;
+		*result = 0;
+		return 0;
 	case RADIX_FILE_CLONE: {
 		// Linux's FICLONE, whose argument is the source's descriptor: the
 		// kernel takes its slot (ADR 0139).

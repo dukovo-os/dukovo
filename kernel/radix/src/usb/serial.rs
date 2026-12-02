@@ -64,6 +64,9 @@ pub(super) struct Serial {
     /// The transfers in flight on them, 0 for none.
     reading: u64,
     writing: u64,
+    /// The bytes the write in flight carries, which a drain of the
+    /// terminal waits for.
+    writing_len: usize,
     /// The bytes each read asks for: whole packets.
     read_length: usize,
     /// What came that the terminal has not taken yet.
@@ -135,6 +138,7 @@ impl Controller {
             output: endpoint_index(port.bulk_out.address),
             reading: 0,
             writing: 0,
+            writing_len: 0,
             read_length: READ_LENGTH / packet * packet,
             held,
             generation: 0,
@@ -294,12 +298,13 @@ impl Controller {
             return false;
         }
         match attached.device.submit_out(xhci, serial.output, &buffer[..n]) {
-            Ok(trb) => serial.writing = trb,
+            Ok(trb) => (serial.writing, serial.writing_len) = (trb, n),
             Err(err) => {
                 warn!(
                     "USB: {}: what a serial port was to send is lost: {err}",
                     Name(*bus, attached.path)
                 );
+                serial.tty.line_sent(n);
             }
         }
         true
@@ -397,6 +402,8 @@ impl Controller {
         let path = attached.path;
         let Some(serial) = attached.serials.get_mut(index) else { return };
         serial.writing = 0;
+        // Sent, or lost: either way a drain no longer waits for it.
+        serial.tty.line_sent(core::mem::take(&mut serial.writing_len));
         match code {
             code::SUCCESS | code::SHORT_PACKET => serial.errors = 0,
             code::STOPPED => {}

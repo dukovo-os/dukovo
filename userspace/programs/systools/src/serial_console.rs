@@ -123,8 +123,9 @@ const FALLBACK_SIZE: (u16, u16) = (24, 80);
 /// back. The report is `ESC [ rows ; columns R`.
 const ASK_SIZE: &[u8] = b"\x1b7\x1b[999;999H\x1b[6n\x1b8";
 
-/// How long the answer may take: a line at 115200 baud carries it in a
-/// millisecond, and a terminal program answers at once.
+/// How long the answer may take once the question has gone out: a line at
+/// 115200 baud carries it in a millisecond, and a terminal program answers
+/// at once.
 const ANSWER_WAIT: Duration = Duration::from_millis(500);
 
 /// A size smaller than this is no answer: a terminal that did not move
@@ -745,6 +746,10 @@ fn ask_size(line: impl AsFd) -> Option<(u16, u16)> {
     let _ = terminal::set_attributes(&line, When::Now, &quiet);
     let _ = terminal::drop_input(&line);
     write_all(&line, ASK_SIZE);
+    // The wait starts once the question is on the line: the boot log the
+    // kernel still owed the port goes out before it (ADR 0909), which on
+    // a server's Serial-over-LAN can take longer than the wait.
+    let _ = terminal::drain(&line);
     let answer = read_answer(&line, Instant::now() + ANSWER_WAIT);
     // What else came, or an answer that came late, is not typing.
     let _ = terminal::set_attributes(&line, When::Now, &saved);

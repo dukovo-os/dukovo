@@ -36,11 +36,19 @@ const GET_ATTRIBUTES: u32 = 0x5401;
 /// special characters past the 19th stay, and both speeds become the one
 /// `cflag` names.
 const SET_ATTRIBUTES: u32 = 0x5402;
-/// As SET_ATTRIBUTES, once what was written has been sent.
+/// As SET_ATTRIBUTES, once what was written has been sent (as DRAIN
+/// waits).
 const SET_ATTRIBUTES_DRAIN: u32 = 0x5403;
 /// As SET_ATTRIBUTES, once what was written has been sent, dropping the
 /// input not read yet.
 const SET_ATTRIBUTES_FLUSH: u32 = 0x5404;
+/// Waits until what was written has been sent: POSIX's `tcdrain`, and
+/// Linux's TCSBRK, whose break it does not send; `argument` is ignored.
+/// On a serial line, until its driver has handed all of it to the port,
+/// after the kernel log the port still owed from before the terminal was
+/// opened (ADR 0909); on a pseudo-terminal at once, as what is written is
+/// the master's to read from then on. A signal ends the wait.
+const DRAIN: u32 = 0x5409;
 /// Starts (`argument` 1 or 3) or stops (0 or 2) output or input: POSIX's
 /// `tcflow`.
 const FLOW: u32 = 0x540a;

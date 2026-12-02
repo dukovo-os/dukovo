@@ -431,7 +431,11 @@ pub fn terminal_request_size(request: u32) -> Option<usize> {
         | terminal::GET_PTY_NUMBER
         | terminal::SET_PTY_LOCK => Some(4),
         // These take their argument by value.
-        terminal::FLOW | terminal::FLUSH | terminal::SET_CONTROLLING | terminal::DETACH => Some(0),
+        terminal::FLOW
+        | terminal::FLUSH
+        | terminal::DRAIN
+        | terminal::SET_CONTROLLING
+        | terminal::DETACH => Some(0),
         _ => None,
     }
 }

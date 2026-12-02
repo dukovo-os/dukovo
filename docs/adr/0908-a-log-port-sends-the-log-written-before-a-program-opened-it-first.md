@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0908. A log port sends the log written before a program opened it first
 
-- Status: Accepted
+- Status: Accepted; all the backlog the ring holds, not its newest 4 KiB, with the program's drain waiting for it, since [0909](0909-a-log-port-sends-all-its-unsent-log-first-and-a-serial-line-drains.md)
 - Date: 2026-12-01
 
 ## Context

@@ -38,10 +38,11 @@
 //! - While a program has a port open, the kernel log stays off it, as on
 //!   COM1; `kdb`'s words and a panic report still go out on it if it is a
 //!   log port. The log written before the program opened it that the
-//!   port had not sent yet, its newest 4 KiB at most, still goes out
-//!   first, and the program's output waits for it: COM1 sends the log as
-//!   it is written, but the other ports from [`OUTPUT`], at their own
-//!   pace, which a server's many CPUs can outrun at boot.
+//!   port had not sent yet, all [`OUTPUT`] still holds of it, goes out
+//!   first, and the program's output and its drains wait for it (ADR
+//!   0909): COM1 sends the log as it is written, but the other ports from
+//!   [`OUTPUT`], at their own pace, which a server's many CPUs can outrun
+//!   at boot.
 //! - `kdb` and the panic path, which cannot wait for the thread, send at
 //!   once ([`write`], [`flush`]) through `crate::debug_console`, which
 //!   also reads what is typed on a log port ([`read`]).
