@@ -18,6 +18,11 @@
 //!
 //! A hook that fails says so as runc says it, `error running <kind> hook
 //! #N: ...`, with what it wrote, so the line Podman shows names the hook.
+//!
+//! A hook need not read its input, and one that does not may have ended
+//! before Hull writes it: SIGPIPE is ignored for that write, which then
+//! fails and is let go, as Go's runc has it for a pipe that is not its
+//! standard output, so that the hook's end is not Hull's.
 
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -75,8 +80,15 @@ fn run_one(hook: &Hook, state: &str) -> Result<(), String> {
     command.process_group(0);
     let mut child = command.spawn().map_err(|error| format!("{}: {error}", hook.path))?;
     if let Some(mut input) = child.stdin.take() {
-        // A hook that does not read its input may have ended already.
+        // A hook that does not read its input may have ended already: the
+        // write then fails, rather than end Hull with SIGPIPE.
+        let pipe = sysapi::signal::save(libc::SIGPIPE).ok();
+        let _ = sysapi::signal::ignore(libc::SIGPIPE);
         let _ = input.write_all(state.as_bytes());
+        drop(input);
+        if let Some(pipe) = pipe {
+            let _ = pipe.restore();
+        }
     }
     // A hook writes little; what it writes is read once it has ended, or
     // read now in threads, so that a full pipe does not hold it.
@@ -176,6 +188,15 @@ mod tests {
         let warned = run_warning("poststop", &[hook("exit 1"), hook("exit 2")], "{}");
         assert_eq!(warned.len(), 2);
         assert!(warned[1].starts_with("error running poststop hook #1"));
+    }
+
+    #[test]
+    fn a_hook_that_reads_none_of_its_input_ends_well_and_the_next_runs() {
+        // More than a pipe holds, so the write finds the hook gone.
+        let state = format!(r#"{{"id":"{}"}}"#, "x".repeat(1 << 20));
+        let quick = hook("exec 0<&-; exit 0");
+        let after = hook("read -r line; [ ${#line} -gt 1000 ]");
+        run("poststart", &[quick, after], &state).unwrap();
     }
 
     #[test]
