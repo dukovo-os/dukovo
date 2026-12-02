@@ -486,7 +486,9 @@ impl Layout {
                     }
                 })
                 .collect();
-            layout.placed.push(Placed { id, place, cards, fanned: false });
+            // Fanned, so that the turned cards peeking out above the pile
+            // are drawn and not only its top three.
+            layout.placed.push(Placed { id, place, cards, fanned: true });
             layout.marked.push(id);
             ring.push(id);
         }

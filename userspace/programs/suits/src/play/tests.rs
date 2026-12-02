@@ -284,6 +284,28 @@ fn a_click_on_the_held_card_puts_it_down_and_a_click_on_nothing_does_too() {
 }
 
 #[test]
+fn a_dropped_card_lands_where_it_is_let_go_and_a_clicked_one_slides() {
+    let mut records = records();
+    records.last.animations = true;
+    let mut play = Play::new(records.clone(), None, Random::seeded(1), None, (960.0, 680.0));
+    play.start_with(session_of(two_targets()));
+    let from = at(&play, column(0), 0);
+    let to = at(&play, column(1), 0);
+    play.pointer_pressed(from.0, from.1);
+    play.pointer_moved(to.0, to.1 + 20.0);
+    play.pointer_released(to.0, to.1 + 20.0);
+    assert_eq!(board(&play).session.done_moves().len(), 1);
+    assert!(board(&play).motion.is_none(), "a drop does not slide the card again");
+
+    let mut play = Play::new(records, None, Random::seeded(1), None, (960.0, 680.0));
+    play.start_with(session_of(two_targets()));
+    click(&mut play, from);
+    click(&mut play, to);
+    assert_eq!(board(&play).session.done_moves().len(), 1);
+    assert!(board(&play).motion.is_some(), "a card moved by clicks slides to its place");
+}
+
+#[test]
 fn a_drop_that_cannot_land_slides_back_and_changes_nothing() {
     let mut records = records();
     records.last.animations = true;
@@ -664,7 +686,7 @@ fn a_deal_that_must_be_winnable_is_found_on_a_thread_of_its_own() {
 }
 
 #[test]
-fn clock_turns_a_card_for_a_space_or_a_click_on_the_glowing_pile_and_can_play_itself() {
+fn clock_turns_a_card_for_a_space_or_a_click_on_the_table_and_can_play_itself() {
     let mut records = records();
     records.last.game = Kind::Clock;
     let mut play = Play::new(records, None, Random::seeded(1), Some(2), (960.0, 680.0));
@@ -676,11 +698,14 @@ fn clock_turns_a_card_for_a_space_or_a_click_on_the_glowing_pile_and_can_play_it
     let point = at(&play, next, board(&play).session.table().pile(next).len() - 1);
     click(&mut play, point);
     assert_eq!(board(&play).session.game().moves_made(), 2);
-    // A click on a pile that is not the glowing one does nothing.
+    // Every move is forced, so a click on another pile, or on the table
+    // between them, turns the next card too.
     let other = PileId::new(PileKind::Clock, (next.number + 3) % 12);
     let point = at(&play, other, board(&play).session.table().pile(other).len() - 1);
     click(&mut play, point);
-    assert_eq!(board(&play).session.game().moves_made(), 2);
+    assert_eq!(board(&play).session.game().moves_made(), 3);
+    click(&mut play, (12.0, 660.0));
+    assert_eq!(board(&play).session.game().moves_made(), 4);
     if board(&play).session.game().status() == Status::Playing {
         press(&mut play, Key::A);
         assert!(board(&play).auto);
