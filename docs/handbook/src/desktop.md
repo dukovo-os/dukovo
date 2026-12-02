@@ -507,15 +507,13 @@ the terminal answers a program.
 
 ## Games
 
-The catalog has two games for the desktop, each a bundle of its own
+The catalog has five games for the desktop, each a bundle of its own
 ([Bundles and permissions](bundles.md)). Each asks to show windows and
 for nothing else: it has no network and no files but its own folder.
 
 ```
 $ bundle install meander
 $ desktop meander
-$ bundle install rubble
-$ desktop rubble
 ```
 
 *Meander* is a snake game: the snake grows with each piece of food and
@@ -524,17 +522,25 @@ or edges that wrap around, and three sizes of board; Mazes is a run
 through ten mazes. The arrow keys, W A S D and the number pad turn the
 snake. *Rubble Rebound* is a brick-breaker: a paddle, a ball and twenty
 levels of bricks, played with the mouse, the arrow keys or A and D, with
-Space to launch the ball. Both open on a menu, and both follow the
-desktop's look, light, dark or high contrast.
+Space to launch the ball. *Zenith Zappers* is a shooter: a ship at the
+bottom, twenty stages of drones that dive at it and four bosses, played
+with the mouse, the arrow keys or A and D, with Space to fire. *Mine
+Mosaic* finds the mines on a board of tiles by the numbers the open
+tiles show; its No-guess boards, the default, can always be cleared by
+reasoning alone. *Suit Yourself* is four games of solitaire, Klondike,
+Spider, FreeCell and Clock, with undo, hints and statistics, and
+Klondike deals that can always be won unless that is turned off. Each
+follows the desktop's look, light, dark or high contrast.
 
 A game pauses by itself when its window loses the keyboard, is
 minimized, or the window server is started again, and goes on from its
 card. Each keeps its best scores and the choices of its menu in its own
-folder, `~/app-data/org.dukovo.meander` or `~/app-data/org.dukovo.rubble`.
-Both tell the screen reader ([The screen reader and
-braille](#the-screen-reader-and-braille)) what happens, and read their
-menus as groups of choices. meander(6) and rubble(6) have every key, the
-rules and the files.
+folder, `~/app-data/` and the bundle's ID, such as
+`~/app-data/org.dukovo.meander`; Suit Yourself keeps the game under way
+there too. Each tells the screen reader ([The screen reader and
+braille](#the-screen-reader-and-braille)) what happens, and reads its
+menu as groups of choices. meander(6), rubble(6), zappers(6), mosaic(6)
+and suits(6) have every key, the rules and the files.
 
 ## Apps
 

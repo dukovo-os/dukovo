@@ -1,0 +1,7 @@
+Wings
+DD......DD
+.DD....DD.
+..DD..DD..
+
+arch plain 00 01 08 09 11 12
+spiral mirror 17 18 22 23 26 27

@@ -22,6 +22,12 @@ impl Key {
     pub const Q: Key = Key(16);
     /// The key that types W on a US layout.
     pub const W: Key = Key(17);
+    /// The key that types R on a US layout.
+    pub const R: Key = Key(19);
+    /// The key that types T on a US layout.
+    pub const T: Key = Key(20);
+    /// The key that types Y on a US layout.
+    pub const Y: Key = Key(21);
     /// The key that types P on a US layout.
     pub const P: Key = Key(25);
     /// The Enter key of the main block.
@@ -32,8 +38,20 @@ impl Key {
     pub const S: Key = Key(31);
     /// The key that types D on a US layout.
     pub const D: Key = Key(32);
+    /// The key that types F on a US layout.
+    pub const F: Key = Key(33);
+    /// The key that types H on a US layout.
+    pub const H: Key = Key(35);
     /// The key that types L on a US layout.
     pub const L: Key = Key(38);
+    /// The key that types Z on a US layout.
+    pub const Z: Key = Key(44);
+    /// The key that types N on a US layout.
+    pub const N: Key = Key(49);
+    /// The Control key at the left of the bottom row.
+    pub const LEFT_CTRL: Key = Key(29);
+    /// The Control key at the right of the bottom row.
+    pub const RIGHT_CTRL: Key = Key(97);
     /// The Shift key at the left of the bottom letter row.
     pub const LEFT_SHIFT: Key = Key(42);
     /// The Shift key at the right of the bottom letter row.
@@ -44,12 +62,16 @@ impl Key {
     pub const F11: Key = Key(87);
     /// The Enter key of the number pad.
     pub const KEYPAD_ENTER: Key = Key(96);
+    /// The Home key.
+    pub const HOME: Key = Key(102);
     /// The Up arrow key.
     pub const UP: Key = Key(103);
     /// The Left arrow key.
     pub const LEFT: Key = Key(105);
     /// The Right arrow key.
     pub const RIGHT: Key = Key(106);
+    /// The End key.
+    pub const END: Key = Key(107);
     /// The Down arrow key.
     pub const DOWN: Key = Key(108);
     /// The number pad's 8 key, which turns Meander's snake up.
@@ -70,22 +92,34 @@ mod tests {
     fn every_key_has_a_place_of_its_own() {
         let keys = [
             Key::ESCAPE,
+            Key::TAB,
             Key::Q,
             Key::W,
+            Key::R,
+            Key::T,
+            Key::Y,
             Key::P,
             Key::ENTER,
             Key::A,
             Key::S,
             Key::D,
+            Key::F,
+            Key::H,
             Key::L,
+            Key::Z,
+            Key::N,
+            Key::LEFT_CTRL,
+            Key::RIGHT_CTRL,
             Key::LEFT_SHIFT,
             Key::RIGHT_SHIFT,
             Key::SPACE,
             Key::F11,
             Key::KEYPAD_ENTER,
+            Key::HOME,
             Key::UP,
             Key::LEFT,
             Key::RIGHT,
+            Key::END,
             Key::DOWN,
             Key::KEYPAD_8,
             Key::KEYPAD_4,

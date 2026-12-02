@@ -582,6 +582,10 @@ const TERMINAL_FILES: u8 = 47;
 /// two desktop games alone ([`cases::desktop_games::make_disk`]).
 const GAMES_FILES: u8 = 48;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
+const MORE_GAMES_FILES: u8 = 49;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -1967,6 +1971,7 @@ fn needs_packing(case: &Case) -> bool {
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
+                | MORE_GAMES_FILES
                 | PHP_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
@@ -5746,6 +5751,11 @@ fn make_disks(
         }
         if disk.fat == GAMES_FILES {
             cases::desktop_games::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == MORE_GAMES_FILES {
+            cases::desktop_more_games::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

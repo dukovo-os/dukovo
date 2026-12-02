@@ -44,7 +44,7 @@
 use super::super::*;
 use crate::screen::Image;
 
-/// The version of both bundles, as their recipes have it.
+/// The version of the games' bundles, as their recipes have it.
 const VERSION: &str = "1.0.0";
 
 /// The bundles of the two games: their IDs, which start the names of
@@ -54,8 +54,8 @@ const GAMES: [(&str, &str); 2] =
     [("org.dukovo.meander", "meander"), ("org.dukovo.rubble", "rubble")];
 
 /// The bundles' disk and where Spark mounts it.
-const LABEL: &str = "BUNDLES";
-const VOLUME: &str = "/volumes/vdb";
+pub(super) const LABEL: &str = "BUNDLES";
+pub(super) const VOLUME: &str = "/volumes/vdb";
 
 pub(super) const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
@@ -64,7 +64,7 @@ pub(super) const DISKS: &[Disk] = &[
 
 /// The machine's graphics card with its tablet, as the desktop's other
 /// tests have it, and the sound card readerd plays on.
-const MACHINE: &[&str] = &[
+pub(super) const MACHINE: &[&str] = &[
     "-vga",
     "none",
     "-device",
@@ -148,7 +148,7 @@ const RUBBLE_PADDLE_PIXELS: usize = 300;
 /// `look`) are the color of a card's title, which nothing else draws;
 /// the least of its pixels that show a card: the title is in letters of
 /// about 21 pixels in a heavy face, whose strokes are whole pixels.
-const CARD_TITLE: [u8; 3] = [0x9c, 0xd0, 0xff];
+pub(super) const CARD_TITLE: [u8; 3] = [0x9c, 0xd0, 0xff];
 const CARD_PIXELS: usize = 40;
 
 /// How long the screen may take to show what a key or a line brought: a
@@ -156,13 +156,13 @@ const CARD_PIXELS: usize = 40;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How many pixels of `image` have `color`.
-fn pixels_of(image: &Image, color: [u8; 3]) -> usize {
+pub(super) fn pixels_of(image: &Image, color: [u8; 3]) -> usize {
     pixels_in(image, (color, color))
 }
 
 /// How many pixels of `image` have each part between the least and the
 /// greatest of `range`, as a color that goes through the two does.
-fn pixels_in(image: &Image, (least, greatest): ([u8; 3], [u8; 3])) -> usize {
+pub(super) fn pixels_in(image: &Image, (least, greatest): ([u8; 3], [u8; 3])) -> usize {
     (0..image.height)
         .flat_map(|y| (0..image.width).map(move |x| (x, y)))
         .filter(|&(x, y)| {
@@ -197,12 +197,12 @@ fn rubble_field(image: &Image) -> bool {
 
 /// Whether the screen shows a card: the title's color is on it. Rubble
 /// Rebound's field is dimmed under it as well.
-fn card(image: &Image) -> bool {
+pub(super) fn card(image: &Image) -> bool {
     pixels_of(image, CARD_TITLE) >= CARD_PIXELS
 }
 
 /// Looks at the screen until `shows` is true of it.
-fn shown(vm: &mut Vm, what: &str, shows: impl Fn(&Image) -> bool) -> Result<(), String> {
+pub(super) fn shown(vm: &mut Vm, what: &str, shows: impl Fn(&Image) -> bool) -> Result<(), String> {
     let until = Instant::now() + PATIENCE;
     loop {
         if shows(&vm.screenshot()?) {
@@ -217,7 +217,7 @@ fn shown(vm: &mut Vm, what: &str, shows: impl Fn(&Image) -> bool) -> Result<(), 
 
 /// Waits until readerd says something with `words` in it, and gives all
 /// it said then. What it says in between is passed over.
-fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
+pub(super) fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
     loop {
         let waited = |error| format!("the reader did not say `{words}`: {error}");
         vm.expect(SAYS).map_err(waited)?;
@@ -230,13 +230,18 @@ fn said(vm: &mut Vm, words: &str) -> Result<String, String> {
     }
 }
 
-/// Alice signs in at the console as the owner and installs the games'
-/// bundles from the second of [`DISKS`]; each prints its version.
-fn alice_installs_games(vm: &mut Vm, case: &Case) -> Result<(), String> {
+/// Alice signs in at the console as the owner and installs the bundles of
+/// `games`, their IDs and commands, from the case's second disk, which
+/// Spark mounts at [`VOLUME`]; each prints its version.
+pub(super) fn alice_installs_games(
+    vm: &mut Vm,
+    case: &Case,
+    games: &[(&str, &str)],
+) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
-    for (id, command) in GAMES {
+    for &(id, command) in games {
         answer_prompt(
             vm,
             "$",
@@ -384,7 +389,7 @@ fn rubble(vm: &mut Vm) -> Result<(), String> {
 }
 
 fn desktop_games(vm: &mut Vm, case: &Case) -> Result<(), String> {
-    alice_installs_games(vm, case)?;
+    alice_installs_games(vm, case, &GAMES)?;
     meander(vm)?;
     rubble(vm)
 }

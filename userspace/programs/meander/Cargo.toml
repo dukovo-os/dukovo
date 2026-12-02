@@ -16,7 +16,6 @@ publish.workspace = true
 [dependencies]
 game-kit = { path = "../game-kit" }
 serde = { version = "1.0.229", features = ["derive"] }
-sysapi = { path = "../sysapi" }
 window-frame = { path = "../window-frame" }
 
 [lints]

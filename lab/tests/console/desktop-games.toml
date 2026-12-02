@@ -1,18 +1,19 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The desktop's two games on a machine in the lab (ADR 0950): the
-# catalog's bundles org.dukovo.meander and org.dukovo.rubble, each
+# The desktop's five games on a machine in the lab (ADRs 0950, 0951):
+# the catalog's bundles org.dukovo.meander, org.dukovo.rubble,
+# org.dukovo.zappers, org.dukovo.mosaic and org.dukovo.suits, each
 # installed for everyone and run by its path, as a script runs it. A
 # person signed in at the console starts `desktop` with a game in it, on
-# the machine's own card, keyboard and screen; Enter in the menu starts
-# a game, and Alt+F4 closes the window, which ends the game and the
-# desktop with the game's status. What needs someone to look at the
-# picture, the colors of the board, the field and the cards, the pause
-# when the window server is started again, and what the screen reader
-# says, is the boot test's: desktop-games.
-about = "Meander and Rubble Rebound, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter in the menu starts a game, Alt+F4 closes the window, and the desktop ends with the game's status (ADR 0950)"
-time = "8m"
+# the machine's own card, keyboard and screen; Enter starts a game, deals
+# or uncovers a tile, and Alt+F4 closes the window, which ends the game
+# and the desktop with the game's status. What needs someone to look at
+# the picture, the colors of the boards, the fields and the cards, the
+# pause when the window server is started again, and what the screen
+# reader says, is the boot tests': desktop-games and desktop-more-games.
+about = "Meander, Rubble Rebound, Zenith Zappers, Mine Mosaic and Suit Yourself, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter starts a game, deals or uncovers a tile, Alt+F4 closes the window, and the desktop ends with the game's status (ADRs 0950, 0951)"
+time = "16m"
 host_needs = ["scp"]
 
 [[step]]
@@ -21,6 +22,15 @@ expect = "copied: org.dukovo.meander"
 [[step]]
 host = "sh {here}/../services/copy-bundle.sh org.dukovo.rubble {machine} {machine-port:22}"
 expect = "copied: org.dukovo.rubble"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.zappers {machine} {machine-port:22}"
+expect = "copied: org.dukovo.zappers"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.mosaic {machine} {machine-port:22}"
+expect = "copied: org.dukovo.mosaic"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.suits {machine} {machine-port:22}"
+expect = "copied: org.dukovo.suits"
 # From nothing: a run before may have left them installed.
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.meander > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.meander.dkv | tail -1'"
@@ -31,11 +41,32 @@ run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.rubble > /dev/null
 root = true
 expect = "installed org.dukovo.rubble"
 [[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.zappers > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.zappers.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.zappers"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.mosaic > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.mosaic.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.mosaic"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.suits > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.suits.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.suits"
+[[step]]
 run = "/applications/org.dukovo.meander/bin/meander --version"
 expect = "meander 1.0.0"
 [[step]]
 run = "/applications/org.dukovo.rubble/bin/rubble --version"
 expect = "rubble 1.0.0"
+[[step]]
+run = "/applications/org.dukovo.zappers/bin/zappers --version"
+expect = "zappers 1.0.0"
+[[step]]
+run = "/applications/org.dukovo.mosaic/bin/mosaic --version"
+expect = "mosaic 1.0.0"
+[[step]]
+run = "/applications/org.dukovo.suits/bin/suits --version"
+expect = "suits 1.0.0"
 
 [[step]]
 screen = "Name:"
@@ -73,6 +104,56 @@ screen = "desktop ended: 0"
 # Rubble Rebound, in the same way: Enter in the menu starts level 1.
 [[step]]
 type = "clear; desktop /applications/org.dukovo.rubble/bin/rubble; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+
+# Zenith Zappers: Enter in the menu starts stage 1.
+[[step]]
+type = "clear; desktop /applications/org.dukovo.zappers/bin/zappers; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+
+# Mine Mosaic opens on a board: Enter uncovers the tile in its middle,
+# which opens a region.
+[[step]]
+type = "clear; desktop /applications/org.dukovo.mosaic/bin/mosaic; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+
+# Suit Yourself: Enter in the menu deals the game it opens on, Klondike
+# the first time.
+[[step]]
+type = "clear; desktop /applications/org.dukovo.suits/bin/suits; echo \"desktop ended\"\": $?\"\n"
 [[step]]
 serial = "consoled: the screens are lent to another program"
 [[step]]

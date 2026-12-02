@@ -424,6 +424,16 @@ desktop-looks kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ ke
 desktop-looks kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
 desktop-looks tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
 desktop-looks userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/game-kit/ userspace/programs/zappers/ userspace/programs/mosaic/ userspace/programs/suits/ ports/zappers/ ports/mosaic/ ports/suits/
+desktop-more-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-more-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+desktop-more-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-more-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-more-games tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/screen.rs
+desktop-more-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-more-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-more-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-more-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-reader userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/terminal/ ports/jetbrains-mono/
 desktop-reader userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 desktop-reader userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/

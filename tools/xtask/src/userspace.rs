@@ -584,6 +584,7 @@ pub const HOST_TESTED: &[&str] = &[
     "keymap",
     "manifest",
     "meander",
+    "mosaic",
     "netproto",
     "nfs",
     "nfsd",
@@ -595,6 +596,7 @@ pub const HOST_TESTED: &[&str] = &[
     "smb",
     "smbd",
     "spark-api",
+    "suits",
     "sysapi",
     "system-release",
     "systools",
@@ -604,6 +606,7 @@ pub const HOST_TESTED: &[&str] = &[
     "window-protocols",
     "window-test",
     "windowd",
+    "zappers",
 ];
 
 /// The Cargo.lock of the host builds of the programs on Rust's standard

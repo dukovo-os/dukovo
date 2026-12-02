@@ -3196,7 +3196,6 @@ version = "1.0.0"
 dependencies = [
  "game-kit",
  "serde",
- "sysapi",
  "window-frame",
 ]
 
@@ -3307,6 +3306,15 @@ name = "monitoring-test"
 version = "1.0.0-alpha.1"
 dependencies = [
  "rustls",
+]
+
+[[package]]
+name = "mosaic"
+version = "1.0.0"
+dependencies = [
+ "game-kit",
+ "serde",
+ "window-frame",
 ]
 
 [[package]]
@@ -4617,7 +4625,6 @@ version = "1.0.0"
 dependencies = [
  "game-kit",
  "serde",
- "sysapi",
  "window-frame",
 ]
 
@@ -5782,6 +5789,15 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suits"
+version = "1.0.0"
+dependencies = [
+ "game-kit",
+ "serde",
+ "window-frame",
+]
 
 [[package]]
 name = "svgtypes"
@@ -7088,6 +7104,15 @@ name = "yazi"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
+
+[[package]]
+name = "zappers"
+version = "1.0.0"
+dependencies = [
+ "game-kit",
+ "serde",
+ "window-frame",
+]
 
 [[package]]
 name = "zeno"

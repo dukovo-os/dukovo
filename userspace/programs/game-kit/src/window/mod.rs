@@ -231,6 +231,12 @@ pub struct Button(pub u32);
 impl Button {
     /// The left button, `BTN_LEFT`.
     pub const LEFT: Button = Button(0x110);
+    /// The right button, `BTN_RIGHT`, which a touchpad gives for a tap
+    /// of two fingers.
+    pub const RIGHT: Button = Button(0x111);
+    /// The middle button, `BTN_MIDDLE`: on most mice a press of the
+    /// wheel.
+    pub const MIDDLE: Button = Button(0x112);
 }
 
 /// What the window and the desktop tell the game.

@@ -224,4 +224,4 @@ rubble --seed 7
 
 # SEE ALSO
 
-*meander*(6), *desktop*(1), *bundle*(1), *dukovo-accessibility*(7)
+*meander*(6), *zappers*(6), *mosaic*(6), *suits*(6), *desktop*(1), *bundle*(1), *dukovo-accessibility*(7)
