@@ -57,7 +57,9 @@ const RUN_SECONDS: u64 = TEST_SECONDS * 20 + 60;
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
 /// in a folder of alice's with her copies of `runtimetest` and the root
 /// file system's tarball, which the tests read, alone and for at most
-/// `@SECONDS@` seconds, with `RUNTIME=hull` and `PATH=/system/commands`.
+/// `@SECONDS@` seconds, with `PATH=/system/commands` and `RUNTIME` a
+/// script that runs Hull and keeps each call, what Hull and the keeper it
+/// started said, and its status, in a numbered file of /tmp.
 /// A test passes when it ends with status 0, says no `not ok`, skips
 /// nothing but the skips of `@KNOWN_SKIPS@` (a TAP skip is a check the
 /// runtime was not held to), and says at least one `ok`; or, as the tests
@@ -68,9 +70,10 @@ const RUN_SECONDS: u64 = TEST_SECONDS * 20 + 60;
 /// came and ends with status 1 when it did not. Each skip is read to the end of
 /// its message, which in runtimetest's output nested in a test's own ends
 /// at an escaped newline. The script says a line for each test that did not
-/// pass, with the first four lines of its output that say why, each cut to
-/// fit the screen, and then either that every test passed or how many did
-/// not. Each test's line is also in /tmp/containers-validation.txt.
+/// pass, with the first four lines of its output that say why and the last
+/// lines of its calls of Hull, each cut to fit the screen, and then either
+/// that every test passed or how many did not. Each test's line is also in
+/// /tmp/containers-validation.txt.
 const SCRIPT: &str = r#"#!/bin/sh
 dir=$(cd "$(dirname "$0")" && pwd)/@RUNTIME_TOOLS@
 # The tests copy runtimetest into each bundle and give the copy the
@@ -80,7 +83,19 @@ work=/tmp/runtime-tools
 rm -rf "$work"
 mkdir -p "$work" && cp "$dir/runtimetest" "$dir/rootfs-amd64.tar.gz" "$work/" || exit 1
 cd "$work" || exit 1
-export RUNTIME=hull PATH=/system/commands
+# Hull through a script that keeps each call with what Hull, and the
+# keeper a create starts, said and its status, for a test that fails.
+printf '%s\n' '#!/bin/sh' \
+	'count=$(($(cat /tmp/containers-hull.count 2>/dev/null || echo 0) + 1))' \
+	'echo "$count" >/tmp/containers-hull.count' \
+	'said=$(printf /tmp/containers-hull.%03d "$count")' \
+	'echo "hull $*" >"$said"' \
+	'/system/commands/hull "$@" 2>>"$said"' \
+	'status=$?' \
+	'sed 1d "$said" >&2' \
+	'echo "hull: status $status" >>"$said"' \
+	'exit $status' >"$work/hull" && chmod +x "$work/hull" || exit 1
+export RUNTIME="$work/hull" PATH=/system/commands
 summary=/tmp/containers-validation.txt
 : > "$summary"
 count=0
@@ -88,6 +103,7 @@ failed=0
 for name in @TESTS@; do
 	count=$((count + 1))
 	log=/tmp/containers-$name.log
+	rm -f /tmp/containers-hull.*
 	timeout -k 5 @SECONDS@ "$dir/validation/$name.t" >"$log" 2>&1 </dev/null
 	status=$?
 	said=fail
@@ -106,9 +122,10 @@ for name in @TESTS@; do
 		failed=$((failed + 1))
 		echo "containers-validation: $name FAILED, status $status" | tee -a "$summary"
 		{
-			grep -i -e '^not ok' -e 'error' "$log"
+			grep -i -e '^not ok' -e 'error' -e '^failed to' "$log"
 			grep -o -i -e '# skip[^\\]*' "$log" @KNOWN_SKIPS@
 		} | head -n 4 | cut -c 1-78
+		cat /tmp/containers-hull.[0-9]* 2>/dev/null | tail -n 12 | cut -c 1-78
 	fi
 done
 if [ "$failed" -eq 0 ]; then
@@ -227,7 +244,12 @@ mod tests {
     fn the_script_runs_each_test_that_5a_runs_and_no_other() {
         let tests = Tests::listed().unwrap();
         let script = script(&tests);
-        assert!(!script.contains('@'), "a placeholder is left in the script");
+        // A placeholder is `@NAME@`; the script's own `"$@"` is not one.
+        let parts: Vec<&str> = script.split('@').collect();
+        let placeholder = parts[1..parts.len() - 1].iter().find(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        });
+        assert_eq!(placeholder, None, "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
         assert_eq!(named.len(), 20);
@@ -235,7 +257,8 @@ mod tests {
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
         }
-        assert!(script.contains("export RUNTIME=hull"));
+        assert!(script.contains("'/system/commands/hull \"$@\" 2>>\"$said\"'"));
+        assert!(script.contains("export RUNTIME=\"$work/hull\""));
     }
 
     #[test]
