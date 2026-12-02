@@ -121,7 +121,9 @@ _target/userspace/_).
 	beside the port's stamp. A build that fails is listed too. The files
 	of a port that _ports/_ no longer has, as one that only another branch
 	has, are removed the same way; when there were any, so is its stamp,
-	and the port is built again if it comes back (ADR 0924).
+	and the port is built again if it comes back (ADR 0924). Of a build
+	that no list names, as one an older *ob* made, *ob* cannot tell the
+	files, so it stops before building until *ob clean* has removed them.
 	After Rust's standard library is built, its *libc* crate is checked
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no

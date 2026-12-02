@@ -194,7 +194,8 @@ recipe pins, and checked to be that commit; a port is built again only
 when its directory, the toolchain or a port it needs changed. Before it
 is, the files its last build wrote into out/sysroot, which ob lists in
 out/ports/<name>.files, are removed, as are those of a port that ports/
-no longer has (ADR 0924). The toolchain is the host's Clang (20 or
+no longer has (ADR 0924). A build that no list names, as an older ob's,
+stops this until `./ob clean`. The toolchain is the host's Clang (20 or
 later) and LLD, wrapped by out/toolchain/bin/x86_64-radix-cc and the
 Meson cross files in out/toolchain/meson. `./ob build` runs this first.
 
