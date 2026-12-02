@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The desktop's two games on a machine in the lab (ADR 0950): the
+# catalog's bundles org.dukovo.meander and org.dukovo.rubble, each
+# installed for everyone and run by its path, as a script runs it. A
+# person signed in at the console starts `desktop` with a game in it, on
+# the machine's own card, keyboard and screen; Enter in the menu starts
+# a game, and Alt+F4 closes the window, which ends the game and the
+# desktop with the game's status. What needs someone to look at the
+# picture, the colors of the board, the field and the cards, the pause
+# when the window server is started again, and what the screen reader
+# says, is the boot test's: desktop-games.
+about = "Meander and Rubble Rebound, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter in the menu starts a game, Alt+F4 closes the window, and the desktop ends with the game's status (ADR 0950)"
+time = "8m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.meander {machine} {machine-port:22}"
+expect = "copied: org.dukovo.meander"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh org.dukovo.rubble {machine} {machine-port:22}"
+expect = "copied: org.dukovo.rubble"
+# From nothing: a run before may have left them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.meander > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.meander.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.meander"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.rubble > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.rubble.dkv | tail -1'"
+root = true
+expect = "installed org.dukovo.rubble"
+[[step]]
+run = "/applications/org.dukovo.meander/bin/meander --version"
+expect = "meander 1.0.0"
+[[step]]
+run = "/applications/org.dukovo.rubble/bin/rubble --version"
+expect = "rubble 1.0.0"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+
+# Meander. The words after the command are written so that the typed
+# line does not hold what the screen is read for, and the screen is
+# cleared so that the first game's words are not read for the second's.
+[[step]]
+type = "clear; desktop /applications/org.dukovo.meander/bin/meander; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+# The window shows and has the keyboard a moment after the desktop has
+# the screens.
+[[step]]
+wait = "10s"
+# Enter in the menu starts a Classic game.
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "3s"
+# Alt+F4 closes the window, and the desktop ends with the game.
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+
+# Rubble Rebound, in the same way: Enter in the menu starts level 1.
+[[step]]
+type = "clear; desktop /applications/org.dukovo.rubble/bin/rubble; echo \"desktop ended\"\": $?\"\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

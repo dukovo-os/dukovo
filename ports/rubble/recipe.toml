@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Rubble Rebound, a brick-breaker in a window of the desktop. A bundle
+# of the Dukovo catalog, not of the image (ADR 0950), built from this
+# repository's own code where it lies: the crate
+# userspace/programs/rubble, a member of the programs' workspace, and
+# the crates of the repository it links, game-kit among them. Its
+# command runs in the bundle's sandbox with one permission, to show
+# windows (ADR 0841): no network, and no files but its own folder,
+# where it keeps its best scores.
+#
+# The version is the bundle's own, and the crate's (a unit test of ob
+# holds the two together).
+name = "rubble"
+version = "1.0.0"
+summary = "a brick-breaker with 20 levels and power-ups"
+license = "Apache-2.0 OR MIT"
+homepage = "https://github.com/dukovo-os/dukovo"
+depends = ["rust-crates"]
+
+# What the build reads of the repository. The workspace's manifest and
+# lock say which crates and which versions; the folders are the crates
+# of the repository the program links, sysapi's from the kernel among
+# them.
+[source]
+tree = [
+	"userspace/programs/Cargo.toml",
+	"userspace/programs/Cargo.lock",
+	"userspace/programs/rubble",
+	"userspace/programs/game-kit",
+	"userspace/programs/sysapi",
+	"userspace/programs/window-frame",
+	"userspace/programs/window-protocols",
+	"kernel/abi",
+	"kernel/hal",
+	"kernel/lib/fbcon",
+	"kernel/lib/hw",
+	"kernel/lib/klog",
+	"kernel/lib/pstate",
+	"kernel/lib/sensors",
+	"kernel/lib/sync",
+	"kernel/drivers/vmware",
+]
+
+[bundle]
+id = "org.dukovo.rubble"
+name = "Rubble Rebound"
+description = "A brick-breaker in a window of the desktop. Keep the ball in play with the paddle and break the wall of bricks across 20 levels in four sets, with tough bricks, steel that never breaks, and capsules that widen the paddle, slow the ball, split it in three, catch it or give a life. It plays with a mouse, a keyboard or both, has three speeds and a best score and furthest level for each, pauses when you look away, and tells a screen reader what happens. It needs no network and keeps only its best scores, in its own folder."
+commands = ["rubble"]
+links = ["mlibc", "rust-std"]
+
+[bundle.permissions."display"]
+need = "required"
+why = "Opens its own window on the desktop"
+
+[bundle.data]
+data = true

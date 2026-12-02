@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What Dukovo's two desktop games, Meander and Rubble Rebound, share
+//! (ADR 0950): seeded random numbers, best scores kept in the game's own
+//! folder, keys named by their place on the keyboard, and the window on
+//! the desktop.
+//!
+//! Each game keeps its rules and its drawing; this crate holds the parts
+//! that must behave the same in both. [`random`] makes a seed replay the
+//! same game on every machine, [`scores`] merges and saves records so two
+//! copies of a game lose nothing, and [`keys`] names the evdev key codes
+//! the window server sends. [`window`] opens the game's window on the
+//! desktop and tells the game what happens to it. When a record goes
+//! missing, look for the `.bad` file beside it in
+//! `~/app-data/<bundle id>`.
+
+#![forbid(unsafe_code)]
+
+pub mod keys;
+pub mod random;
+pub mod scores;
+pub mod window;
