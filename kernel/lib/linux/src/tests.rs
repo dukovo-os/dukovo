@@ -1811,15 +1811,23 @@ fn terminal_requests_move_the_bytes_linux_moves() {
     ] {
         assert_eq!(terminal_request_size(request), Some(4), "{request:#x}");
     }
-    for request in [terminal::FLOW, terminal::FLUSH, terminal::SET_CONTROLLING, terminal::DETACH] {
+    for request in [
+        terminal::FLOW,
+        terminal::FLUSH,
+        terminal::DRAIN,
+        terminal::SET_CONTROLLING,
+        terminal::DETACH,
+    ] {
         assert_eq!(terminal_request_size(request), Some(0), "{request:#x}");
     }
+    // tcdrain's TCSBRK is the native drain.
+    assert_eq!(TCSBRK, terminal::DRAIN);
 }
 
 #[test]
 fn a_request_no_native_terminal_takes_has_no_size() {
-    // TCSBRK, FIONBIO, the native line name request and an arbitrary one.
-    for request in [TCSBRK, FIONBIO, terminal::GET_LINE_NAME, 0x1234_5678, 0] {
+    // FIONBIO, the native line name request and an arbitrary one.
+    for request in [FIONBIO, terminal::GET_LINE_NAME, 0x1234_5678, 0] {
         assert_eq!(terminal_request_size(request), None, "{request:#x}");
     }
 }

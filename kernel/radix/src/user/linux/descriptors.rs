@@ -773,8 +773,9 @@ pub fn ioctl(me: &ThreadRef, user: &UserRef, fd: u64, request: u64, argument: u6
             close_on_exec(me, user, slot, request == flags::FIOCLEX)?;
             Ok(0)
         }
-        // A terminal is told by a request that asks it to do nothing.
-        flags::TCSBRK => control(me, user, slot, radix_abi::terminal::FLOW, 3, 0, 0),
+        // tcdrain's, or a break, which none of Radix's lines sends: either
+        // way the output drains first.
+        flags::TCSBRK => control(me, user, slot, radix_abi::terminal::DRAIN, 0, 0, 0),
         file::CLONE => {
             let source = paths::slot_of(argument)?;
             control(me, user, slot, request, u64::from(source), 0, 0)

@@ -657,17 +657,41 @@ fn an_open_port_still_gets_the_log_written_before_it_opened_first() {
 }
 
 #[test]
-fn an_open_port_gets_only_the_newest_of_a_long_backlog_from_a_line_start() {
+fn an_open_port_gets_all_of_a_long_backlog() {
     let terminal = Fake::new(Tx::Held);
     let mut console: Console<Fake, 1> = console(&[&terminal]);
-    let mut output: Output<{ 4 * OPEN_BACKLOG_BYTES }> = Output::new();
+    let mut output: Output<{ 16 * 1024 }> = Output::new();
     output.push("first\n");
     console.send_some(&mut output, 0);
-    // Lines of 63 bytes, and their `\r`, more than the port is kept.
+    // "Boot complete." and more than 4 KiB after it, as a server with
+    // 88 CPUs logs before serial-console opens its port.
+    output.push("Boot complete.\n");
     let line = format!("{}\n", "x".repeat(62));
-    for _ in 0..2 * OPEN_BACKLOG_BYTES / line.len() {
+    for _ in 0..128 {
         output.push(&line);
     }
+    terminal.drain();
+    console.set_open(0, true, &mut output);
+    output.push("a line after the opening\n");
+    let mut round = 1;
+    while console.owes_log(0) {
+        terminal.drain();
+        console.send_some(&mut output, round * 1_000_000);
+        round += 1;
+    }
+    let crlf = line.replace('\n', "\r\n");
+    assert_eq!(terminal.sent(), format!("first\r\nBoot complete.\r\n{}", crlf.repeat(128)));
+}
+
+#[test]
+fn an_open_port_far_behind_gets_the_backlog_the_ring_still_holds() {
+    let terminal = Fake::new(Tx::Held);
+    let mut console: Console<Fake, 1> = console(&[&terminal]);
+    let mut output: Output<64> = Output::new();
+    output.push("0123456789abcdef");
+    console.send_some(&mut output, 0);
+    // Gives way in the ring before the port takes it.
+    output.push(&"y".repeat(100));
     output.push("Boot complete.\n");
     terminal.drain();
     console.set_open(0, true, &mut output);
@@ -677,13 +701,9 @@ fn an_open_port_gets_only_the_newest_of_a_long_backlog_from_a_line_start() {
         console.send_some(&mut output, round * 1_000_000);
         round += 1;
     }
-    let sent = terminal.sent();
-    let after_first = &sent["first\r\n".len()..];
-    assert!(after_first.len() <= OPEN_BACKLOG_BYTES, "{} bytes", after_first.len());
-    assert!(after_first.len() > OPEN_BACKLOG_BYTES - 64, "{} bytes", after_first.len());
-    // Whole lines, the newest last.
-    assert!(after_first.starts_with('x'), "{after_first:?}");
-    assert!(after_first.ends_with("x\r\nBoot complete.\r\n"));
+    // The oldest 64 bytes held, after the first FIFO's worth.
+    let held = format!("{}Boot complete.\r\n", "y".repeat(64 - "Boot complete.\r\n".len()));
+    assert_eq!(terminal.sent(), format!("0123456789abcdef{held}"));
 }
 
 #[test]

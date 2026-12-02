@@ -376,6 +376,8 @@ impl Carrier {
             }
             let sent = line.port.write(&line.sending[line.sending_at..line.sending_len]);
             line.sending_at += sent;
+            // A drain waits for them.
+            tty.line_sent(sent);
             if sent == 0 {
                 break;
             }

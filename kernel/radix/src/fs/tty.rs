@@ -32,8 +32,10 @@
 //! A serial line (Phase 11g, ADR 0246) is a terminal whose master is its
 //! driver in the kernel ([`make_line`]): a USB serial port's, which gives
 //! what the line received as typing ([`Tty::line_give`]), takes what
-//! programs wrote to send it ([`Tty::line_take`]), and sets the line as
-//! the terminal's settings say ([`Tty::line_settings`]). Its node is
+//! programs wrote to send it ([`Tty::line_take`]) and says when it has
+//! handed that to the line ([`Tty::line_sent`]), which a drain
+//! (`tcdrain`) waits for (ADR 0909), and sets the line as the terminal's
+//! settings say ([`Tty::line_settings`]). Its node is
 //! `/devices/ttyACM0` or `/devices/ttyUSB0`, as Linux names it, and it
 //! starts at 9600 baud with CLOCAL, as Linux's serial ports do. A PC's own
 //! serial ports are `/devices/ttyS0` and on (ADRs 0318 and 0480,
@@ -126,6 +128,9 @@ struct LineSide {
     argument: usize,
     /// Counts the changes of the settings.
     generation: AtomicU64,
+    /// Bytes the driver took ([`Tty::line_take`]) and has not handed to
+    /// the line yet ([`Tty::line_sent`]), which a drain waits for.
+    unsent: AtomicUsize,
 }
 
 /// A terminal's state.
@@ -640,6 +645,9 @@ impl Tty {
                 if !master {
                     this.job_control(user, SIGTTOU)?;
                 }
+                if request != abi::SET_ATTRIBUTES {
+                    this.drain(Restart::Always)?;
+                }
                 let mut state = this.state.lock();
                 let settings = state.ldisc.settings.with(&bytes[..length]);
                 state.ldisc.set(settings);
@@ -666,6 +674,13 @@ impl Tty {
                 drop(state);
                 this.changed();
                 Ok(0)
+            }
+            abi::DRAIN => {
+                if !master {
+                    this.job_control(user, SIGTTOU)?;
+                }
+                // As Linux's TCSBRK, which a signal ends for good.
+                this.drain(Restart::Never).map(|()| 0)
             }
             abi::FLUSH => {
                 let mut state = this.state.lock();
@@ -1122,7 +1137,13 @@ fn make_line_with(
         session: AtomicU64::new(0),
         foreground: AtomicU64::new(0),
         polled: Polled::new(),
-        line: Some(LineSide { name: text, wake, argument, generation: AtomicU64::new(1) }),
+        line: Some(LineSide {
+            name: text,
+            wake,
+            argument,
+            generation: AtomicU64::new(1),
+            unsent: AtomicUsize::new(0),
+        }),
     })?;
     let entry: NodeRef = mem::arc(Entry { tty: tty.clone() })?;
     super::devfs::add(name, entry)?;
@@ -1131,16 +1152,65 @@ fn make_line_with(
 
 impl Tty {
     /// A serial line's driver: copies what programs wrote, processed for
-    /// the line, to `out`, taking it from the terminal; says how much.
+    /// the line, to `out`, taking it from the terminal; says how much. The
+    /// driver says with [`Tty::line_sent`] when it has handed those bytes
+    /// to the line, which a drain waits for.
     pub fn line_take(&self, out: &mut [u8]) -> usize {
         let mut state = self.state.lock();
         let n = state.output.pop(out);
+        if let Some(line) = &self.line {
+            // Counted before the output shows them gone, so that a drain
+            // never finds them in neither.
+            line.unsent.fetch_add(n, Ordering::AcqRel);
+        }
         self.mirror(&state);
         drop(state);
         if n > 0 {
             self.changed_here();
         }
         n
+    }
+
+    /// A serial line's driver: `count` of the bytes it took have gone to
+    /// the line, or are lost with it; a drain waits until all have.
+    pub fn line_sent(&self, count: usize) {
+        let Some(line) = &self.line else { return };
+        if count == 0 {
+            return;
+        }
+        // Never fails: the update always gives a value.
+        let Ok(before) = line.unsent.try_update(Ordering::AcqRel, Ordering::Acquire, |unsent| {
+            Some(unsent.saturating_sub(count))
+        }) else {
+            return;
+        };
+        if before <= count {
+            self.changed_here();
+        }
+    }
+
+    /// Waits until what was written has been sent (DRAIN, and the
+    /// SET_ATTRIBUTES requests that wait for it): on a serial line, until
+    /// its output is empty and its driver has handed all it took to the
+    /// line, as a PC's serial port does only once the kernel log it owed
+    /// from before the opening has gone (ADR 0909); on a pseudo-terminal
+    /// at once, as its output is the master's to read. Fails with io once
+    /// the line is gone, and with interrupted, to run again as `restart`
+    /// says, when a signal came.
+    fn drain(&self, restart: Restart) -> Result<(), Status> {
+        let Some(line) = &self.line else { return Ok(()) };
+        let sent = || {
+            self.output_len.load(Ordering::Acquire) == 0 && line.unsent.load(Ordering::Acquire) == 0
+        };
+        let gone = || self.masters.load(Ordering::Acquire) == 0;
+        wait::wait_until(self.key(), "terminal drain", || sent() || gone() || sched::interrupted());
+        if sent() {
+            Ok(())
+        } else if gone() {
+            Err(hung_up())
+        } else {
+            Err(interrupted(restart))
+        }
     }
 
     /// A serial line's driver: `data` came on the line, and is typed;

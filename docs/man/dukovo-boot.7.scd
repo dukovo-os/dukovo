@@ -515,8 +515,8 @@ The kernel writes every message to all of these at once:
 	management console open, is skipped until it takes them again,
 	when it resumes at the last screenful (about 2 KiB). While a program
 	has a port open, as *serial-console*(8) does, the log stays off it
-	(ADR 0318), once the newest 4 KiB of what it had not sent before
-	the opening have gone out (ADR 0908). The log names each port as it is found:
+	(ADR 0318), once all of what it had not sent before the opening
+	that the ring still holds has gone out (ADRs 0908 and 0909). The log names each port as it is found:
 
 ```
 Serial: COM2 at I/O port 0x2f8 is the terminal /devices/ttyS1, at 57600 baud, 8N1; the kernel log is not on it; typing by ISA interrupt 3
