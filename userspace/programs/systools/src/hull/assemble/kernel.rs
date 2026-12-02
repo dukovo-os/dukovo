@@ -240,6 +240,12 @@ impl System for Kernel {
             .map_err(failed(&format!("attaching /{at}")))
     }
 
+    fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
+        let shown = if at == "." { "" } else { at };
+        directory::attach_under(&SYS, view, at.as_bytes(), what)
+            .map_err(failed(&format!("putting a folder under /{shown}")))
+    }
+
     fn attach_names(
         &mut self,
         view: u32,

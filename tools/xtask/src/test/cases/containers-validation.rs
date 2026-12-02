@@ -24,8 +24,8 @@
 //! console and runs the tests one at a time, each under a time limit.
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
-//! tests: 20 that 5a runs, each of which must pass (a test that skips is
-//! not a pass, but for the skips the list names, each with why), and 38
+//! tests: 24 that run, each of which must pass (a test that skips is not a
+//! pass, but for the skips the list names, each with why), and 34
 //! that wait, each with what Hull or Dukovo lacks or what keeps the test
 //! from passing. The test ends when every test has run, so that one run
 //! shows all that failed, each with the lines of its TAP output that say
@@ -51,7 +51,7 @@ const TEST_SECONDS: u64 = 120;
 
 /// How long the run may take together, in seconds: each test at its limit,
 /// and the script's start.
-const RUN_SECONDS: u64 = TEST_SECONDS * 20 + 60;
+const RUN_SECONDS: u64 = TEST_SECONDS * 23 + 60;
 
 /// The script that runs the tests, `run-validation.sh`, from the folder of
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
@@ -156,7 +156,7 @@ const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-validation",
-    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 20 of its 58 tests, which create, start, query, kill and delete containers; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts and a read-only root; map users and install a seccomp filter; and stop a container, or carry on, as the specification asks when its prestart, poststart or poststop hook fails; each must pass, and a skip is not a pass but for those the list names with why: runtimetest's skips of what it checks for no runtime, and the root that takes no new files; the other 38 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 23 of its 58 tests, which create, start, query, kill and delete containers, and run a program that writes at the top of the root, with a signal it traps; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts and a read-only root; map users and install a seccomp filter; and stop a container, or carry on, as the specification asks when its prestart, poststart or poststop hook fails, and run its poststart and poststop hooks; each must pass, and a skip is not a pass but for those the list names with why: runtimetest's skips of what it checks for no runtime; the other 35 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Not lockdep: each test makes several containers, and the limit of a
@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_script_runs_each_test_that_5a_runs_and_no_other() {
+    fn the_script_runs_each_listed_test_and_no_other() {
         let tests = Tests::listed().unwrap();
         let script = script(&tests);
         // A placeholder is `@NAME@`; the script's own `"$@"` is not one.
@@ -252,8 +252,9 @@ mod tests {
         assert_eq!(placeholder, None, "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
-        assert_eq!(named.len(), 20);
+        assert_eq!(named.len(), 23);
         assert!(named.contains(&"prestart_fail") && named.contains(&"linux_uid_mappings"));
+        assert!(named.contains(&"killsig") && named.contains(&"poststop"));
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
         }
