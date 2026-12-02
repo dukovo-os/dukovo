@@ -259,9 +259,10 @@ fn suits(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; desktop suits --seed 7; echo \"desktop $?\"")?;
     vm.expect("consoled: the screens are lent to another program")?;
 
-    // The window as it takes the keyboard, and the item that has it: the
+    // The window as it takes the keyboard, named with its command since
+    // the title does not hold `suits`, and the item that has it: the
     // chosen game of the menu's first row.
-    said(vm, "Suit Yourself, window")?;
+    said(vm, "Suit Yourself, suits, window")?;
     said(vm, "Klondike, radio button")?;
     shown(vm, "Suit Yourself's menu", suits_menu)?;
 
