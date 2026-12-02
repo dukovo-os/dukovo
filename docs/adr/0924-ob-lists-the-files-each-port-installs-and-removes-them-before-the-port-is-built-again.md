@@ -26,16 +26,19 @@ script takes a function as there when a header declares it, so the os
 module was built with `timerfd_create` and `eventfd_write`, and linking
 `_testembed` failed on the functions the C library does not have. CI
 meets the same files whenever a run restores a ports cache that another
-branch built, which it does when there is none of its own.
+branch built, which it does when there is none of its own. A check of
+the branch with the lists below restored one of `main`'s from before
+them, and failed the same way: no list named that cache's builds, so
+nothing removed their files.
 
 ## Decision
 
 - **Each port's build is listed.** Beside its stamp, in
-  `out/ports/NAME.files`, ob keeps the files that the port's last build
-  wrote into the sysroot, one path beneath it a line: those whose inodes
-  changed after the build started. Only the kernel sets the time an
-  inode changed; a file's modification time is often its source's, which
-  install programs copy, as Meson's does.
+  `out/ports/NAME.files`, ob keeps the stamp of the port's last build,
+  then the files that build wrote into the sysroot, one path beneath it a
+  line: those whose inodes changed after the build started. Only the
+  kernel sets the time an inode changed; a file's modification time is
+  often its source's, which install programs copy, as Meson's does.
 - **What a port's last build installed is removed before it is built
   again.** ob removes the port's stamp, then each file of its list, and
   the folders that leaves empty. A file that another port's
@@ -54,9 +57,16 @@ branch built, which it does when there is none of its own.
 - **A list names paths beneath the sysroot only.** ob removes what a
   list names, and lists come back with a restored cache, so a list that
   names any other path stops the build.
-- **Every port's stamp counts that its files are listed.** A port that
-  an ob without lists built has another stamp, so it is built again, and
-  listed.
+- **ob stops at a build that no list names.** A port's stamp that its
+  list does not name is that of a build an ob without lists made: one
+  from before this change, as a checkout of an older commit runs. ob
+  cannot tell which files that build installed, so it stops before
+  building, and asks for `./ob clean`. Every port's stamp counts that
+  its files are listed, so that no stamp an ob without lists writes is
+  one that a list names.
+- **CI restores only caches of listed builds.** The names of the ports'
+  caches start `ports-listed-`, which no cache that an ob without lists
+  built has, so a run never restores one that ob would stop at.
 
 ## Consequences
 
@@ -64,12 +74,12 @@ branch built, which it does when there is none of its own.
   ports that differ, as before, and keeps nothing of the other branch's
   builds of them: a configure script finds only what this checkout's
   ports installed.
-- Every port is built once more after this change, on every computer and
-  in CI, where every ports cache's name or contents change with the
-  stamps.
-- Files that an ob without lists left in a sysroot stay, as no list
-  names them. `./ob clean` removes them, with the rest of the build
-  output.
+- Every port is built once more after this change. A checkout that
+  built its ports before it stops at its next build until `./ob clean`;
+  in CI, the first run of each workflow builds every port, as no cache
+  of the new names is there yet.
+- After a checkout of an older commit has built ports in a sysroot, ob
+  stops there in the same way, as that build's files are unknown.
 - After each port it builds, ob reads the inode of every file in the
   sysroot.
 - A file that two ports' builds write stays while either port's list

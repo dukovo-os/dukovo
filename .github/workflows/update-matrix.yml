@@ -283,8 +283,8 @@ jobs:
         if: ${{ steps.kind.outputs.kind == 'boot' }}
         uses: ./.github/actions/restore-ports
         with:
-          key: ${{ format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
-          restore-keys: ${{ format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
+          key: ${{ format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
+          restore-keys: ${{ format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
 
       - name: ./ob setup
         if: ${{ steps.kind.outputs.kind == 'boot' }}

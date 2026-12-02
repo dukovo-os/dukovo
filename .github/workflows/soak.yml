@@ -70,8 +70,8 @@ jobs:
       - name: Restore the built ports
         uses: ./.github/actions/restore-ports
         with:
-          key: ports-host-${{ steps.ports-key.outputs.clang }}-${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
-          restore-keys: ports-host-${{ steps.ports-key.outputs.clang }}-
+          key: ports-listed-host-${{ steps.ports-key.outputs.clang }}-${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
+          restore-keys: ports-listed-host-${{ steps.ports-key.outputs.clang }}-
 
       # The ports on their own, so that building them again, after a
       # change every port builds on, does not eat into the soak's time.
