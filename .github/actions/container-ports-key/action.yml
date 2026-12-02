@@ -3,7 +3,8 @@
 
 # The name of the cache of the ports the build container builds (ADRs
 # 0330 and 0560): its definition, which holds its Clang, then the ports,
-# abi/, tools/ and the Rust toolchain. ci.yml's container job and the
+# abi/, tools/ and the Rust toolchain, after "listed" as the runner's
+# ports are named (ports-key, ADR 0924). ci.yml's container job and the
 # phase branches' ports workflow (ports.yml) share it, so that each finds
 # what the other saved.
 
@@ -25,5 +26,5 @@ runs:
       env:
         PORTS: ${{ hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml') }}
       run: |
-        prefix="ports-container-$(sha256sum tools/container/Containerfile | cut -c1-12)-"
+        prefix="ports-listed-container-$(sha256sum tools/container/Containerfile | cut -c1-12)-"
         printf 'prefix=%s\nkey=%s%s\n' "$prefix" "$prefix" "$PORTS" | tee -a "$GITHUB_OUTPUT"

@@ -67,8 +67,8 @@ runs:
     - name: Restore the built ports
       uses: ./.github/actions/restore-ports
       with:
-        key: ${{ inputs.ports-key || format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
-        restore-keys: ${{ inputs.ports-prefix || format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
+        key: ${{ inputs.ports-key || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
+        restore-keys: ${{ inputs.ports-prefix || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
 
     # The baseline Radix is held to is Linux in the same kind of virtual
     # machine (ADR 0039): one release of Ubuntu's kernel, pinned in
