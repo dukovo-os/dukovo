@@ -206,7 +206,13 @@ impl MemoryFile {
     /// open.
     #[cfg(not(target_os = "radix"))]
     pub fn new() -> io::Result<MemoryFile> {
-        let folder = std::env::temp_dir();
+        Self::new_in(&std::env::temp_dir())
+    }
+
+    /// A new, empty memory file made as [`MemoryFile::new`] makes one on
+    /// the build machine, in `folder`.
+    #[cfg(not(target_os = "radix"))]
+    fn new_in(folder: &std::path::Path) -> io::Result<MemoryFile> {
         let mut taken = None;
         for _ in 0..NAMES_TRIED {
             let number = MADE.fetch_add(1, Ordering::Relaxed);
@@ -511,12 +517,15 @@ mod tests {
         // The mapping outlives the file's descriptor.
         drop(file);
         assert_eq!(mapping.bytes()[5000], 9);
-        // Each file is another, and none is left in the folder.
-        let second = MemoryFile::new().unwrap();
+        // Each file is another, and none is left in the folder it was made
+        // in: a folder of the test's own, as the other tests make memory
+        // files in the temporary folder while it runs.
+        let folder = std::env::temp_dir().join(format!("memory-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let second = MemoryFile::new_in(&folder).unwrap();
         assert!(second.is_empty().unwrap());
-        let ours = format!("memory-{}-", std::process::id());
-        let mut left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
-        assert!(!left.any(|entry| entry.file_name().to_string_lossy().starts_with(&ours)));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir(&folder).unwrap();
     }
 
     #[test]
