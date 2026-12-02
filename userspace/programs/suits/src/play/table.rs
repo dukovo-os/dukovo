@@ -196,6 +196,15 @@ impl Motion {
         Motion { start, flights }
     }
 
+    /// Whether card `index` of `pile` waits at `now` to start on its way,
+    /// as the cards of a deal do in the stock.
+    #[must_use]
+    pub fn waiting(&self, pile: PileId, index: usize, now: Duration) -> bool {
+        self.flights.iter().any(|flight| {
+            flight.pile == pile && flight.index == index && now < self.start + flight.delay
+        })
+    }
+
     /// Whether any card is still on its way at `now`.
     #[must_use]
     pub fn active(&self, now: Duration) -> bool {
@@ -1168,6 +1177,14 @@ impl Board {
             self.toggle_pause(ctx);
             return None;
         }
+        if self.kind() == Kind::Clock {
+            // Every move of Clock is forced, so a click anywhere on the
+            // table turns the next card.
+            if y >= STRIP_HEIGHT {
+                self.turn(ctx);
+            }
+            return None;
+        }
         let layout = self.layout(ctx.size);
         let hit = layout.card_at(x, y);
         if let (Some(held), Some((pile, _))) = (self.held, hit)
@@ -1186,11 +1203,6 @@ impl Board {
         };
         self.cursor = pile;
         match pile.kind {
-            PileKind::Clock => {
-                if self.session.game().clock().is_some_and(|clock| clock.next_pile() == pile) {
-                    self.turn(ctx);
-                }
-            }
             PileKind::Stock => self.stock_move(ctx),
             _ => self.press_card_at(pile, index, (x, y), &layout, ctx),
         }
@@ -1291,6 +1303,9 @@ impl Board {
         if let Some(to) = layout.drop_target(&dropped, &targets) {
             let count = u8::try_from(held.count).unwrap_or(u8::MAX);
             self.play(Move::Carry { from: held.from, to, count }, ctx);
+            // The cards are where the player let them go: they do not
+            // slide there again from where they were picked up.
+            self.motion = None;
             return;
         }
         if ctx.records.last.animations {

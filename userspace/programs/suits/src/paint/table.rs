@@ -363,17 +363,21 @@ fn draw_lifted(
     let lift = |on: bool| (on && high).then_some(true);
     if let Some(motion) = &board.motion {
         for flight in &motion.flights {
-            let Some((dx, dy, up)) = motion.offset(flight.pile, flight.index, at) else { continue };
+            let Some((dx, dy, height)) = motion.offset(flight.pile, flight.index, at) else {
+                continue;
+            };
             let Some(pile) = table.get(flight.pile) else { continue };
             let Some(slot) = pile.cards().get(flight.index) else { continue };
             let Some(frame) = layout.card_frame(flight.pile, flight.index) else { continue };
+            // A card of a deal still in the stock shows its back.
+            let face_up = slot.up && !motion.waiting(flight.pile, flight.index, at);
             draw_card_at(
                 scene,
                 sprites,
                 slot.card,
-                slot.up,
+                face_up,
                 (frame.x + dx, frame.y + dy),
-                lift(up > 0.1),
+                lift(height > 0.1),
             );
         }
     }

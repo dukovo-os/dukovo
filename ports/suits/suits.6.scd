@@ -89,8 +89,9 @@ windows. It has no network and no files but its own folder.
 	*Enter*, a double click, or the right button.
 
 *Turn the stock, or deal a row*
-	*S*, or a click on the stock. In Clock, *Space* or a click on the
-	glowing pile turns the next card, and *A* plays on by itself.
+	*S*, or a click on the stock. In Clock, *Space* or a click anywhere
+	on the table turns the next card from the glowing pile, and *A* plays
+	on by itself.
 
 *Undo and redo*
 	*Ctrl+Z* and *Ctrl+Y*, or the strip's buttons.
