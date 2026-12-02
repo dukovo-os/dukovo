@@ -213,7 +213,8 @@ fn mosaic(vm: &mut Vm) -> Result<(), String> {
 
     // The window as it takes the keyboard, and the item that has it: the
     // tile under the cursor, which starts in the middle of the board
-    // (`said::tile`).
+    // (`said::tile`) even though the window opens under the pointer, which
+    // takes the cursor only once it moves (`Play::pointer_moved`).
     said(vm, "Mine Mosaic, window")?;
     said(vm, "Row 9, column 9, hidden")?;
     shown(vm, "Mine Mosaic's board", mosaic_board)?;

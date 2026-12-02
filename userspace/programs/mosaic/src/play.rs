@@ -180,6 +180,11 @@ pub struct Play {
     pair: usize,
     cursor: Tile,
     pointed: Option<Tile>,
+    /// Whether the pointer has been seen in the window since it last came
+    /// in: the place it comes in at is where it already was, perhaps
+    /// before the window opened under it, so only a move after that
+    /// takes the cursor.
+    pointer_seen: bool,
     window: (i32, i32),
     now: Instant,
     day: u32,
@@ -239,6 +244,7 @@ impl Play {
             pair: 0,
             cursor: Tile { x: 0, y: 0 },
             pointed: None,
+            pointer_seen: false,
             window,
             now,
             day,
@@ -993,8 +999,11 @@ impl Play {
         }
     }
 
-    /// The pointer moved to (`x`, `y`) in window units.
+    /// The pointer is at (`x`, `y`) in window units. Its first place
+    /// after it comes in only marks the tile under it; a move from there
+    /// takes the cursor too.
     pub fn pointer_moved(&mut self, x: f64, y: f64) {
+        let moved = std::mem::replace(&mut self.pointer_seen, true);
         if self.screen != Screen::Playing {
             return;
         }
@@ -1003,13 +1012,14 @@ impl Play {
             self.pointed = over;
             self.redraw = true;
         }
-        if let Some(tile) = over {
+        if let Some(tile) = over.filter(|_| moved) {
             self.move_cursor(tile);
         }
     }
 
     /// The pointer left the window.
     pub fn pointer_left(&mut self) {
+        self.pointer_seen = false;
         if self.pointed.take().is_some() {
             self.redraw = true;
         }
@@ -1224,8 +1234,22 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_where_the_window_opens_only_marks_its_tile() {
+        let mut play = small(1);
+        let start = play.cursor();
+        let (x, y) = center(&play, Tile { x: 1, y: 7 });
+        play.pointer_moved(x, y);
+        assert_eq!(play.pointed(), Some(Tile { x: 1, y: 7 }));
+        assert_eq!(play.cursor(), start, "a pointer that has not moved leaves the cursor");
+        play.pointer_left();
+        play.pointer_moved(x, y);
+        assert_eq!(play.cursor(), start, "nor does one that just came back in");
+    }
+
+    #[test]
     fn the_mouse_moves_the_cursor_and_the_keys_carry_on_from_there() {
         let mut play = small(1);
+        play.pointer_moved(1.0, 1.0);
         let (x, y) = center(&play, Tile { x: 1, y: 7 });
         play.pointer_moved(x, y);
         assert_eq!(play.cursor(), Tile { x: 1, y: 7 });
