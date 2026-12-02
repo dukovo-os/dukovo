@@ -21,6 +21,8 @@
 //! the `never_through` tests at the bottom of this file, which throw
 //! seeded balls at thin rows and corners.
 
+use game_kit::angles::{self, cosine, sine};
+
 /// Position units in one field unit.
 pub const UNIT: i32 = 256;
 /// How many steps of the rules run in a second.
@@ -70,8 +72,8 @@ pub const END_ANGLE: i32 = 60;
 const EVERYWHERE: i64 = 1 << 40;
 /// The unit of a fraction of a step: a whole step is this many.
 const WHOLE: i64 = 1 << 16;
-/// The sine and cosine tables are scaled by this.
-const TRIG: i64 = 1 << 14;
+/// What game-kit's sines and cosines are scaled by.
+const TRIG: i64 = angles::ONE;
 const UNIT_WIDE: i64 = UNIT as i64;
 const RADIUS: i64 = BALL_RADIUS as i64 * UNIT_WIDE;
 const FIELD_RIGHT: i64 = FIELD_WIDTH as i64 * UNIT_WIDE;
@@ -82,33 +84,6 @@ const PADDLE_BOTTOM_AT: i64 = (PADDLE_TOP + PADDLE_HEIGHT) as i64 * UNIT_WIDE;
 const PADDLE_REACH: i64 = PADDLE_HEIGHT as i64 * UNIT_WIDE / 2;
 /// A ball whose middle is lower than this has passed the paddle.
 const LOST_BELOW: i32 = (PADDLE_TOP + PADDLE_HEIGHT + BALL_RADIUS) * UNIT;
-
-/// The sine of whole degrees from 0 to 90, scaled by 2^14.
-const SINES: [i64; 91] = [
-    0, 286, 572, 857, 1143, 1428, 1713, 1997, 2280, 2563, 2845, 3126, 3406, 3686, 3964, 4240, 4516,
-    4790, 5063, 5334, 5604, 5872, 6138, 6402, 6664, 6924, 7182, 7438, 7692, 7943, 8192, 8438, 8682,
-    8923, 9162, 9397, 9630, 9860, 10087, 10311, 10531, 10749, 10963, 11174, 11381, 11585, 11786,
-    11982, 12176, 12365, 12551, 12733, 12911, 13085, 13255, 13421, 13583, 13741, 13894, 14044,
-    14189, 14330, 14466, 14598, 14726, 14849, 14968, 15082, 15191, 15296, 15396, 15491, 15582,
-    15668, 15749, 15826, 15897, 15964, 16026, 16083, 16135, 16182, 16225, 16262, 16294, 16322,
-    16344, 16362, 16374, 16382, 16384,
-];
-
-/// The sine of `degrees`, scaled by 2^14.
-fn sine(degrees: i32) -> i64 {
-    let turn = degrees.rem_euclid(360);
-    match turn {
-        0..=90 => SINES[turn as usize],
-        91..=180 => SINES[(180 - turn) as usize],
-        181..=270 => -SINES[(turn - 180) as usize],
-        _ => -SINES[(360 - turn) as usize],
-    }
-}
-
-/// The cosine of `degrees`, scaled by 2^14.
-fn cosine(degrees: i32) -> i64 {
-    sine(degrees + 90)
-}
 
 /// What a capsule gives the player when the paddle catches it.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -946,19 +921,6 @@ mod tests {
 
     fn speed_of(ball: &Ball) -> i64 {
         magnitude(i64::from(ball.vx), i64::from(ball.vy))
-    }
-
-    #[test]
-    fn the_tables_give_whole_degrees_in_every_quarter() {
-        assert_eq!(sine(0), 0);
-        assert_eq!(sine(30), 8192);
-        assert_eq!(sine(90), 16384);
-        assert_eq!(sine(150), 8192);
-        assert_eq!(sine(210), -8192);
-        assert_eq!(sine(-30), -8192);
-        assert_eq!(cosine(60), 8192);
-        assert_eq!(cosine(180), -16384);
-        assert_eq!(cosine(360), 16384);
     }
 
     #[test]

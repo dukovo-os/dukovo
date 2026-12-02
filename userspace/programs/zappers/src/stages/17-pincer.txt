@@ -1,0 +1,12 @@
+Pincer
+PS......SP
+KKS....SKK
+DKKK..KKKD
+DDDDDDDDDD
+.D.DDDD.D.
+
+crest mirror 00 01 08 09 10 11 12
+swoop plain 17 18 19 20 21 22 23
+fall mirror 26 27 28 29 30 31 32
+arch plain 33 34 35 36 37 38 39
+spiral mirror 41 43 44 45 46 48

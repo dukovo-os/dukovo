@@ -29,10 +29,15 @@ path = "userspace/programs/fuzz/corpus/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
-# The drawings of Meander's mazes and Rubble Rebound's levels (ADR 0950):
-# text the games read whole, which has no comments to hold a header.
+# The drawings of Meander's mazes, Rubble Rebound's levels and Zenith
+# Zappers' stages (ADRs 0950, 0951): text the games read whole, which has
+# no comments to hold a header.
 [[annotations]]
-path = ["userspace/programs/meander/src/mazes/*.txt", "userspace/programs/rubble/src/levels/*.txt"]
+path = [
+    "userspace/programs/meander/src/mazes/*.txt",
+    "userspace/programs/rubble/src/levels/*.txt",
+    "userspace/programs/zappers/src/stages/*.txt",
+]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

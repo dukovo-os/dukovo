@@ -81,6 +81,10 @@ pub struct Window {
     keys: Vec<u32>,
     keyboard: bool,
     minimized: bool,
+    /// Whether the window server gave the window a size of its own, as it
+    /// does when the window is maximized, full screen or sized by the
+    /// person; otherwise the size is the game's.
+    sized: bool,
     /// Where the pointer last was, in window units.
     at: (f64, f64),
     pointer: Pointer,
@@ -114,6 +118,7 @@ impl Window {
             keys: Vec::new(),
             keyboard: false,
             minimized: false,
+            sized: false,
             at: (0.0, 0.0),
             pointer: Pointer::default(),
             redraw: false,
@@ -143,6 +148,24 @@ impl Window {
             shown.toplevel.set_fullscreen(None);
         } else {
             shown.toplevel.unset_fullscreen();
+        }
+    }
+
+    /// Asks for the window to be `units` wide and high, at least the
+    /// setup's least size, as a game does when its board takes another
+    /// size. A window the window server gave a size of its own, as when
+    /// it is maximized, full screen or sized by the person, keeps it. The
+    /// game hears [`Heard::Changed`] when the size does change.
+    pub fn resize(&mut self, units: (i32, i32)) {
+        let units = (units.0.max(self.setup.least.0), units.1.max(self.setup.least.1));
+        if self.sized || units == self.view.units {
+            return;
+        }
+        self.view.units = units;
+        // Before its first configure the window takes its size from the
+        // view, and fits its picture to it then.
+        if self.shown.as_ref().is_some_and(|shown| shown.configured) {
+            self.fit();
         }
     }
 
@@ -305,6 +328,7 @@ impl Window {
         // A size left to the game is the one the window has.
         let pick = |asked: i32, own: i32| if asked > 0 { asked } else { own };
         let units = (pick(asked.size.0, self.view.units.0), pick(asked.size.1, self.view.units.1));
+        self.sized = asked.size.0 > 0 || asked.size.1 > 0;
         let moved = first || units != self.view.units || asked.full != self.view.full;
         self.view.units = units;
         self.view.full = asked.full;
@@ -602,15 +626,17 @@ mod tests {
                 Heard::Moved { at: (10.5, 20.0) },
                 Heard::Moved { at: (30.25, 40.5) },
                 Heard::Button { button: Button::LEFT, at: (30.25, 40.5), down: true },
-                Heard::Button { button: Button(0x111), at: (30.25, 40.5), down: false },
+                Heard::Button { button: Button::RIGHT, at: (30.25, 40.5), down: false },
                 Heard::PointerLeft,
             ]
         );
     }
 
     #[test]
-    fn the_left_button_is_btn_left() {
+    fn the_buttons_are_their_evdev_codes() {
         assert_eq!(Button::LEFT, Button(0x110));
+        assert_eq!(Button::RIGHT, Button(0x111));
+        assert_eq!(Button::MIDDLE, Button(0x112));
     }
 
     #[test]
@@ -666,6 +692,16 @@ mod tests {
         assert_eq!(window.view().scale, Scale(150));
         // Nothing changed for the game: the window has not been shown.
         assert_eq!(heard(&mut window), []);
+    }
+
+    #[test]
+    fn a_game_sizes_its_window_unless_the_window_server_did() {
+        let (mut window, _desktop) = window();
+        window.resize((640, 100));
+        assert_eq!(window.view().units, (640, 150), "never below the least size");
+        window.sized = true;
+        window.resize((300, 200));
+        assert_eq!(window.view().units, (640, 150));
     }
 
     #[test]

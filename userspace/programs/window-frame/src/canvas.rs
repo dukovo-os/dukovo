@@ -633,6 +633,11 @@ impl<'a> Canvas<'a> {
     pub fn picture(&mut self, rect: Rect, picture: &[u8]) {
         assert_eq!(picture.len(), Canvas::bytes_of(&rect), "a picture of {rect:?}");
         let seen = rect.shared(&self.rect);
+        // A picture wholly beside the canvas shares its rows but none of
+        // its columns, and has no row to take pixels from.
+        if seen.is_empty() {
+            return;
+        }
         for y in seen.y..seen.bottom() {
             let row = ((y - rect.y) * rect.w + (seen.x - rect.x)) as usize * PIXEL;
             let own = picture[row..row + seen.w as usize * PIXEL].as_chunks::<PIXEL>().0;
@@ -870,6 +875,20 @@ mod tests {
         });
         assert_eq!(at(&pixels, rect, 0, 0), [0, 255, 0, 255]);
         assert_eq!(at(&pixels, rect, 1, 0), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_picture_beside_the_canvas_or_half_off_it_shows_only_what_is_on_it() {
+        let rect = Rect::new(0, 0, 2, 2);
+        let picture: Vec<u8> = [[9, 9, 9, 255]; 6].concat();
+        let pixels = drawn(rect, |canvas| {
+            canvas.picture(Rect::new(-3, 0, 3, 2), &picture);
+            canvas.picture(Rect::new(2, 0, 3, 2), &picture);
+            canvas.picture(Rect::new(-2, 1, 3, 2), &picture);
+        });
+        assert_eq!(at(&pixels, rect, 0, 0), [0, 0, 0, 0]);
+        assert_eq!(at(&pixels, rect, 0, 1), [9, 9, 9, 255]);
+        assert_eq!(at(&pixels, rect, 1, 1), [0, 0, 0, 0]);
     }
 
     #[test]
