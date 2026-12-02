@@ -115,6 +115,13 @@ _target/userspace/_).
 	libc-test, which the *posix* boot test runs. A port is built again only when something that went into
 	its last build changed: its directory, the toolchain (and the pinned
 	Rust toolchain, for Rust's standard library) or a port it needs.
+	Before it is, the files its last build wrote into the sysroot are
+	removed, with the folders that leaves empty, unless another port's
+	build wrote them too: *ob* lists them in _out/ports/NAME.files_,
+	beside the port's stamp. A build that fails is listed too. The files
+	of a port that _ports/_ no longer has, as one that only another branch
+	has, are removed the same way; when there were any, so is its stamp,
+	and the port is built again if it comes back (ADR 0924).
 	After Rust's standard library is built, its *libc* crate is checked
 	against the C library (see *PORTS*). *build* runs this first.
 	The ports of the catalog's bundles, ripgrep and bat, go into no

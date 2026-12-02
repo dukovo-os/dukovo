@@ -191,10 +191,12 @@ Builds the ports in ports/, each after those it needs: the C library
 (mlibc), the C++ headers it is built with, and programs from elsewhere.
 Each source is fetched with git into target/ports once, by the commit its
 recipe pins, and checked to be that commit; a port is built again only
-when its directory, the toolchain or a port it needs changed. The
-toolchain is the host's Clang (20 or later) and LLD, wrapped by
-out/toolchain/bin/x86_64-radix-cc and the Meson cross files in
-out/toolchain/meson. `./ob build` runs this first.
+when its directory, the toolchain or a port it needs changed. Before it
+is, the files its last build wrote into out/sysroot, which ob lists in
+out/ports/<name>.files, are removed, as are those of a port that ports/
+no longer has (ADR 0924). The toolchain is the host's Clang (20 or
+later) and LLD, wrapped by out/toolchain/bin/x86_64-radix-cc and the
+Meson cross files in out/toolchain/meson. `./ob build` runs this first.
 
 A port whose recipe has a [bundle] table is the catalog's, not the
 image's: its build.sh installs into $PORT_BUNDLE, and ob packs that into a
