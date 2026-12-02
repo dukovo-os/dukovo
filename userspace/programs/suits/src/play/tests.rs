@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
 //! Tests of the game's state machine: the menu, the cursor, the pointer,
 //! the end of a game, pausing and saving.
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
 //! Tests of the drawing: the table at three sizes and in three schemes,
 //! high contrast in whole colors, and the rectangles that tell what
 //! changed.
