@@ -3046,6 +3046,145 @@ fn a_view_takes_only_its_own_names_places() {
     assert_eq!(vfs.stat(&ALICE, &view, "a/closed/x").err(), Some(Error::Denied));
 }
 
+/// A view's folder may lie over a directory, as a container's root lies
+/// over its root filesystem (ADR 0640): the view's names come first, the
+/// rest are the directory's, new names are made in it, and the folder
+/// shows its status.
+#[test]
+fn a_view_s_folder_lies_over_a_directory() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "rootfs", owned(&ALICE, 0o750)).unwrap();
+    for dir in ["rootfs/bin", "rootfs/etc", "rootfs/usr", "rootfs/proc", "proc"] {
+        vfs.make_directory(&K, &root, dir, owned(&ALICE, 0o755)).unwrap();
+    }
+    write(&vfs, &root, "rootfs/bin/sh", b"sh").unwrap();
+    write(&vfs, &root, "rootfs/etc/passwd", b"root").unwrap();
+    write(&vfs, &root, "rootfs/etc/hosts", b"theirs").unwrap();
+    write(&vfs, &root, "hosts", b"mine").unwrap();
+    vfs.mount(&K, &root, "proc", tmpfs(1 << 16), "proc", false).unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let rootfs = place("rootfs");
+
+    let view = vfs.make_view(&ALICE, 1).unwrap();
+    assert!(view.under().is_none());
+    vfs.attach_under(&view, ".", &rootfs, &ALICE, false).unwrap();
+    vfs.attach(&view, "etc/hosts", &place("hosts"), &ALICE, true).unwrap();
+    vfs.attach(&view, "proc", &place("proc"), &ALICE, false).unwrap();
+    vfs.attach_link(&view, "lib", "usr").unwrap();
+    assert!(view.under().is_some_and(|under| under.same(&rootfs)));
+
+    // The directory's names the view does not have, then the view's own.
+    let listed = |at: &Location| names(&vfs, at).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(listed(&view), ["bin", "usr", "etc", "proc", "lib"]);
+    let etc = vfs.open(&ALICE, &view, "etc", OpenFlags::default()).unwrap();
+    assert!(etc.in_view());
+    assert_eq!(listed(&etc), ["passwd", "hosts"]);
+    // A listing goes on from each cursor it gave, across both.
+    let mut cursor = 0;
+    let mut one_by_one = Vec::new();
+    loop {
+        let mut next = None;
+        vfs.list(&K, &view, cursor, &mut |after, name, _| {
+            next = Some(after);
+            one_by_one.push(String::from(name));
+            false
+        })
+        .unwrap();
+        let Some(after) = next else { break };
+        cursor = after;
+    }
+    assert_eq!(one_by_one, listed(&view));
+    // The view's own names come first; the rest are the directory's.
+    let read =
+        |path: &str| read_all(&vfs.open(&ALICE, &view, path, OpenFlags::default()).unwrap().node);
+    assert_eq!(read("etc/hosts"), b"mine");
+    assert_eq!(read("etc/passwd"), b"root");
+    assert_eq!(read("bin/sh"), b"sh");
+    assert_eq!(read("lib/../bin/sh"), b"sh");
+    assert!(
+        vfs.open(&ALICE, &view, "bin", OpenFlags::default()).unwrap().same(&place("rootfs/bin"))
+    );
+    // `..` goes back along the walk; real paths are the view's.
+    assert_eq!(read("usr/../etc/hosts"), b"mine");
+    assert_eq!(real(&vfs, &view, "usr/.."), ".");
+    assert_eq!(real(&vfs, &view, "etc/passwd"), "etc/passwd");
+    // The folders show the directory's status.
+    let id = |at: &Location, path: &str| vfs.stat(&K, at, path).unwrap().id;
+    assert_eq!(id(&view, "."), id(&root, "rootfs"));
+    assert_eq!(id(&view, "etc"), id(&root, "rootfs/etc"));
+    let access = vfs.look_at(&ALICE, &view, ".", true, |_, node| node.access()).unwrap();
+    assert_eq!((access.owner, access.mode & 0o7777), (ALICE.user, 0o750));
+    // New names are made in the directory, with its checks.
+    vfs.open(&ALICE, &view, "new", makes(owned(&ALICE, 0o644))).unwrap();
+    vfs.make_directory(&ALICE, &view, "made", DIR).unwrap();
+    vfs.make_link(&ALICE, &view, "etc/link", "passwd", LINK).unwrap();
+    assert_eq!(vfs.stat(&K, &root, "rootfs/new").unwrap().kind, Kind::File);
+    assert_eq!(vfs.stat(&K, &root, "rootfs/made").unwrap().kind, Kind::Directory);
+    assert_eq!(read("etc/link"), b"root");
+    assert_eq!(vfs.open(&BOB, &view, "bobs", makes(owned(&BOB, 0o644))).err(), Some(Error::Denied));
+    // The view's own names stay: taken, and neither removed nor replaced.
+    assert_eq!(vfs.make_directory(&ALICE, &view, "proc", DIR), Err(Error::Exists));
+    assert_eq!(vfs.make_directory(&ALICE, &view, "etc", DIR), Err(Error::Exists));
+    assert_eq!(vfs.remove(&ALICE, &view, "proc"), Err(Error::ReadOnly));
+    assert_eq!(vfs.remove(&ALICE, &view, "etc/hosts"), Err(Error::ReadOnly));
+    assert!(vfs.rename(&ALICE, &view, "made", &ALICE, &view, "proc").is_err());
+    assert_eq!(vfs.stat(&K, &root, "rootfs/etc/hosts").unwrap().size, 6);
+    // The directory's are removed and renamed there, across its folders.
+    vfs.rename(&ALICE, &view, "bin/sh", &ALICE, &view, "usr/sh").unwrap();
+    assert_eq!(read("usr/sh"), b"sh");
+    assert_eq!(vfs.stat(&K, &root, "rootfs/usr/sh").unwrap().size, 2);
+    vfs.remove(&ALICE, &view, "new").unwrap();
+    assert_eq!(vfs.stat(&K, &root, "rootfs/new").err(), Some(Error::NotFound));
+    // Onto another filesystem's place, a rename crosses mounts.
+    assert_eq!(
+        vfs.rename(&ALICE, &view, "made", &ALICE, &view, "proc/made"),
+        Err(Error::CrossMount)
+    );
+    // A folder has one directory under it; what goes under is a directory
+    // of the tree.
+    assert_eq!(vfs.attach_under(&view, ".", &rootfs, &ALICE, false), Err(Error::Exists));
+    assert_eq!(vfs.attach_under(&view, "etc", &rootfs, &ALICE, false), Err(Error::Exists));
+    assert_eq!(vfs.attach_under(&view, "proc/x", &rootfs, &ALICE, false), Err(Error::InUse));
+    let file = place("hosts");
+    assert_eq!(vfs.attach_under(&view, "f", &file, &ALICE, false), Err(Error::NotDirectory));
+    assert_eq!(vfs.attach_under(&view, "v", &etc, &ALICE, false), Err(Error::NotSupported));
+    assert_eq!(vfs.attach_under(&view, "b", &rootfs, &BOB, false), Err(Error::NotPermitted));
+    assert_eq!(vfs.attach_under(&rootfs, ".", &rootfs, &ALICE, false), Err(Error::NotSupported));
+    // A folder of its own with a directory under it, read-only.
+    vfs.attach_under(&view, "srv/data", &place("rootfs/usr"), &ALICE, true).unwrap();
+    assert_eq!(read("srv/data/sh"), b"sh");
+    assert_eq!(write(&vfs, &view, "srv/data/x", b"x"), Err(Error::ReadOnly));
+    assert_eq!(vfs.stat(&K, &view, "srv/data").unwrap().id, id(&root, "rootfs/usr"));
+    assert_eq!(vfs.stat(&K, &view, "srv").unwrap().kind, Kind::Directory);
+    assert_eq!(write(&vfs, &view, "srv/x", b"x"), Err(Error::ReadOnly));
+}
+
+/// A read-only directory under a view's folder stays so, and every place
+/// beneath it; the view's own folders made on the way in it still take
+/// the directory's folder of their name.
+#[test]
+fn a_directory_under_a_view_s_folder_read_only_stays_so() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "rootfs", owned(&ALICE, 0o755)).unwrap();
+    vfs.make_directory(&K, &root, "rootfs/etc", owned(&ALICE, 0o755)).unwrap();
+    write(&vfs, &root, "rootfs/etc/passwd", b"root").unwrap();
+    write(&vfs, &root, "hostname", b"box").unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let view = vfs.make_view(&ALICE, 1).unwrap();
+    vfs.attach_under(&view, ".", &place("rootfs"), &ALICE, true).unwrap();
+    vfs.attach(&view, "etc/hostname", &place("hostname"), &ALICE, false).unwrap();
+    assert_eq!(vfs.stat(&ALICE, &view, "etc/passwd").unwrap().size, 4);
+    assert_eq!(write(&vfs, &view, "new", b"x"), Err(Error::ReadOnly));
+    assert_eq!(write(&vfs, &view, "etc/new", b"x"), Err(Error::ReadOnly));
+    assert_eq!(vfs.remove(&K, &view, "etc/passwd"), Err(Error::ReadOnly));
+    assert_eq!(vfs.make_directory(&K, &view, "d", DIR), Err(Error::ReadOnly));
+    // What is attached on top keeps its own rights.
+    write(&vfs, &view, "etc/hostname", b"box2").unwrap();
+    assert_eq!(read_all(&root.node.lookup("hostname").unwrap()), b"box2");
+}
+
 /// An access list's attribute value, from (tag, perm, id) entries.
 fn acl_value(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut value = 2u32.to_le_bytes().to_vec();

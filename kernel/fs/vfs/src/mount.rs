@@ -245,7 +245,7 @@ impl Location {
     }
 
     /// The node `node` beneath it, on its mount: read-only if it is.
-    fn beneath(&self, node: NodeRef) -> Location {
+    pub(crate) fn beneath(&self, node: NodeRef) -> Location {
         Location { mount: self.mount.clone(), node, read_only: self.read_only }
     }
 
@@ -264,6 +264,14 @@ impl Location {
     /// Whether it is a view's root.
     fn is_view_root(&self) -> bool {
         self.in_view() && address(&self.node) == address(&self.mount.root)
+    }
+
+    /// The directory under it when it is a view's folder with one (ADR
+    /// 0640): the folder shows its status, owner and times, and a change
+    /// of them is the directory's.
+    #[inline]
+    pub fn under(&self) -> Option<Location> {
+        crate::view::under(&self.mount, &self.node)
     }
 
     /// Whether it is the same place as `other`.
@@ -371,6 +379,70 @@ fn may_search(who: &Who, node: &dyn crate::Node) -> Result<()> {
         return Ok(());
     }
     who.check(node, want::EXECUTE)
+}
+
+/// The directory under `at`, a view's folder, for a name the folder does
+/// not have (ADR 0640), read-only if `at` is: [`Error::NotFound`] if it
+/// has none. `who` must be able to search it, as any directory a walk
+/// looks in.
+#[cold]
+fn under_of(who: &Who, at: &Location) -> Result<Location> {
+    let below = crate::view::under(&at.mount, &at.node).ok_or(Error::NotFound)?;
+    may_search(who, &*below.node)?;
+    Ok(Location { read_only: below.read_only || at.read_only, ..below })
+}
+
+/// Makes `at`, a view's folder that `name` is in, the directory under
+/// it, if it has one, when the folder does not have `name`: a name the
+/// directory's, or a new one, made there (ADR 0640). Out of line, as only
+/// a view's folder has one.
+#[cold]
+#[inline(never)]
+fn parent_in_view(who: &Who, at: &mut Location, name: &str) -> Result<()> {
+    if !matches!(at.node.lookup(name), Err(Error::NotFound)) {
+        return Ok(());
+    }
+    match under_of(who, at) {
+        Ok(below) => *at = below,
+        Err(Error::NotFound) => {}
+        Err(err) => return Err(err),
+    }
+    Ok(())
+}
+
+/// `name` in the directory under `here`, a view's folder that does not
+/// have it (ADR 0640), as a walk steps to it: [`Error::NotFound`] if
+/// `here` has none or the directory lacks it too.
+#[cold]
+#[inline(never)]
+fn step_under(who: &Who, here: &Location, name: &str) -> Result<Location> {
+    let below = under_of(who, here)?;
+    let node = below.node.lookup(name)?;
+    Ok(below.beneath(node))
+}
+
+/// `name` in the directory under `here` of `mount` (or `base` while it
+/// is none), a view's folder that does not have it (ADR 0640), as
+/// [`Vfs::reach`] steps to it: the walk goes on on the directory's
+/// mount, read-only if it is. [`Error::NotFound`] if `here` has none or
+/// the directory lacks it too.
+#[cold]
+#[inline(never)]
+fn lookup_under(
+    who: &Who,
+    mount: &mut Option<MountRef>,
+    base: &Mount,
+    here: &NodeRef,
+    name: &str,
+    read_only: &mut bool,
+) -> Result<NodeRef> {
+    let below =
+        crate::view::under(mount.as_deref().unwrap_or(base), here).ok_or(Error::NotFound)?;
+    may_search(who, &*below.node)?;
+    let found = below.node.lookup(name)?;
+    *read_only |= below.read_only;
+    *mount = Some(below.mount);
+    Ok(found)
 }
 
 /// Whether the place a walk is at, the last of `chain`, is a directory,
@@ -534,7 +606,7 @@ impl Vfs {
     }
 
     /// `at`, or what is on it ([`Vfs::over`]), read-only if `at` is.
-    fn cross(&self, at: Location) -> Location {
+    pub(crate) fn cross(&self, at: Location) -> Location {
         match self.over(&at.mount, &at.node) {
             Some(top) => Location { read_only: top.read_only || at.read_only, ..top },
             None => at,
@@ -596,16 +668,20 @@ impl Vfs {
                     }
                     Component::Name(name) => {
                         let Some((here, _)) = chain.last() else { return Err(Error::Outside) };
-                        let node = here.node.lookup(name)?;
+                        let next = match here.node.lookup(name) {
+                            Ok(node) => here.beneath(node),
+                            Err(Error::NotFound) => step_under(who, here, name)?,
+                            Err(err) => return Err(err),
+                        };
                         let last = components.at_end();
-                        if node.kind() == Kind::Symlink
+                        if next.node.kind() == Kind::Symlink
                             && (!last || follow || components.trailing_slash())
                         {
                             links += 1;
                             if links > MAX_LINKS {
                                 return Err(Error::Loop);
                             }
-                            let target = crate::link_target(&*node)?;
+                            let target = crate::link_target(&*next.node)?;
                             let rest = components.rest().as_bytes();
                             if target.len() + rest.len() > PATH_MAX {
                                 return Err(Error::NameTooLong);
@@ -623,7 +699,7 @@ impl Vfs {
                             owned = Some(next);
                             continue 'walk;
                         }
-                        let next = self.cross(here.beneath(node));
+                        let next = self.cross(next);
                         let start = names.len();
                         mem::extend(&mut names, name.as_bytes())?;
                         mem::push(&mut chain, (next, start..names.len()))?;
@@ -678,7 +754,14 @@ impl Vfs {
     ) -> Result<T> {
         self.reach(who, base, path, follow, |reached| {
             let mount = reached.mount.as_deref().unwrap_or(&base.mount);
-            f(mount, reached.node.as_ref().unwrap_or(&base.node))
+            let node = reached.node.as_ref().unwrap_or(&base.node);
+            // A view's folder shows the directory under it (ADR 0640).
+            let below = crate::view::under(mount, node);
+            let (mount, node) = match &below {
+                Some(below) => (&*below.mount, &below.node),
+                None => (mount, node),
+            };
+            f(mount, node)
         })
     }
 
@@ -723,7 +806,15 @@ impl Vfs {
                     return self.walk_to_end(who, base, path, follow).map(|at| end(at.into()));
                 }
                 Component::Name(name) => {
-                    let found = here.lookup(name)?;
+                    let found = match here.lookup(name) {
+                        // A view's folder may have a directory under it,
+                        // whose names it does not have (ADR 0640): off
+                        // the hot path, as only a view's mount has one.
+                        Err(Error::NotFound) => {
+                            lookup_under(who, &mut mount, &base.mount, here, name, &mut read_only)?
+                        }
+                        found => found?,
+                    };
                     if found.kind() == Kind::Symlink
                         && (!components.at_end() || follow || components.trailing_slash())
                     {
@@ -774,11 +865,14 @@ impl Vfs {
         path: &'p str,
     ) -> Result<(Location, &'p str)> {
         let (dir, name) = path::split_last(path)?;
-        let at = self.resolve(who, base, dir)?;
+        let mut at = self.resolve(who, base, dir)?;
         if at.node.kind() != Kind::Directory {
             return Err(Error::NotDirectory);
         }
         may_search(who, &*at.node)?;
+        if at.in_view() {
+            parent_in_view(who, &mut at, name)?;
+        }
         Ok((at, name))
     }
 
@@ -1341,6 +1435,9 @@ impl Vfs {
     /// Lists the directory at `at` from `cursor`, which `who` must be able
     /// to read.
     pub fn list(&self, who: &Who, at: &Location, cursor: u64, f: ListFn<'_>) -> Result<()> {
+        if let Some(below) = crate::view::under(&at.mount, &at.node) {
+            return crate::view::list_over(who, at, &below, cursor, f);
+        }
         who.check(&*at.node, want::READ)?;
         at.node.list(cursor, f)
     }
