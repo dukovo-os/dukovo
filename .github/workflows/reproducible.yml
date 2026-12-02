@@ -96,7 +96,7 @@ jobs:
           PORTS: ${{ hashFiles('ports/**', 'abi/**', 'rust-toolchain.toml') }}
           TOOLS: ${{ hashFiles('tools/**') }}
         run: |
-          prefix="ports-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
+          prefix="ports-listed-host-$(clang-20 --version | head -n1 | tr -c 'A-Za-z0-9.\n' -)-"
           {
             echo "prefix=$prefix"
             echo "ports=$prefix$PORTS-"

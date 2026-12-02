@@ -95,8 +95,8 @@ jobs:
             out/toolchain
             out/ports
             target/ports/sources
-          key: ${{ inputs.ports-key || format('ports-host-{0}-{1}', steps.ports-key.outputs.clang, hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml')) }}
-          restore-keys: ${{ inputs.ports-prefix || format('ports-host-{0}-', steps.ports-key.outputs.clang) }}
+          key: ${{ inputs.ports-key || format('ports-listed-host-{0}-{1}', steps.ports-key.outputs.clang, hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml')) }}
+          restore-keys: ${{ inputs.ports-prefix || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
 
       # The ports on their own, so that building them again, after a
       # change every port builds on, does not eat into the suite's time.

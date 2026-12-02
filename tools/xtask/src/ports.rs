@@ -33,7 +33,14 @@
 //! needs, and only their files are fetched. A port is
 //! built again only when something that went into its last build
 //! changed: its directory, the toolchain (and Rust's, for a port of
-//! rust-src), or a port it needs.
+//! rust-src), or a port it needs. Before it is, the files its last build
+//! wrote into the sysroot, which ob lists beside its stamp, are removed,
+//! as are those of a port that `ports/` no longer has (ADR 0924). The
+//! sysroot then holds only what the ports of this tree install: a header
+//! that another branch's C library installed, for calls this one does not
+//! have, would lead the configure scripts of the ports built after it to
+//! use them. Of a build that no list names, as an older ob's, ob cannot
+//! tell what it installed, so it stops until `./ob clean` has removed it.
 //!
 //! The toolchain is the host's Clang and LLD, [`CLANG_MIN`] or later,
 //! made to target Radix by the wrapper scripts and Meson cross files ob
@@ -45,9 +52,12 @@
 //! CMake toolchain file for ports that build with CMake (ADR 0090).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -1741,9 +1751,13 @@ pub fn build_and_pack(ctx: &Ctx, rebuild: &[String]) -> Result<Ports> {
 fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
     let toolchain = find_toolchain(ctx)?;
     toolchain.write(ctx)?;
+    let recipes = recipes(ctx)?;
+    let mut lists = install_lists(ctx)?;
+    check_listed(ctx, &lists)?;
+    uninstall_gone(ctx, &recipes, &mut lists)?;
     let mut stamps: BTreeMap<String, u64> = BTreeMap::new();
     let mut ports = Vec::new();
-    for (recipe, dir) in recipes(ctx)? {
+    for (recipe, dir) in recipes {
         let source = &recipe.source;
         let source = if source.rust_src {
             Some(rust_src(ctx)?.0)
@@ -1770,8 +1784,8 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         let port = Port { recipe, dir, source, extras, crates, modules };
         let recipe = &port.recipe;
         let stamp = inputs_hash(ctx, &port.dir, &toolchain, recipe, &stamps)?;
-        let stamp_file = ctx.out.join("ports").join(format!("{}.stamp", recipe.name));
-        let built = std::fs::read_to_string(&stamp_file).ok() == Some(format!("{stamp:016x}\n"));
+        let stamp_file = stamp_path(ctx, &recipe.name);
+        let built = std::fs::read_to_string(&stamp_file).ok() == Some(stamp_line(stamp));
         // A bundle's port is packed from the folder it installed into, and
         // its licenses from the sources of the crates it linked, in
         // Cargo's registry, and of the Go modules, in Go's module cache. A
@@ -1785,14 +1799,13 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool) -> Result<Ports> {
         if built && staged && !rebuild.contains(&recipe.name) {
             step(&format!("Port {} {} is up to date", recipe.name, recipe.version));
         } else {
-            build(ctx, &toolchain, &port)?;
+            build_listed(ctx, &toolchain, &port, stamp, &mut lists)?;
             // A port of Rust's standard library must agree with the C
             // library it calls.
             if recipe.source.rust_src {
                 crate::libc_check::check(ctx, &toolchain)?;
             }
-            process::create_dir(&ctx.out.join("ports"))?;
-            write_file(&stamp_file, &format!("{stamp:016x}\n"))?;
+            write_file(&stamp_file, &stamp_line(stamp))?;
         }
         stamps.insert(recipe.name.clone(), stamp);
         ports.push(port);
@@ -1836,13 +1849,22 @@ const BUILD_TOOLS: [(&str, &str); 7] = [
 /// ([`crate::userspace::std_cargo`]).
 pub const PORT_TIME: &str = "1767225600";
 
+/// What every port's stamp counts of how ob keeps the sysroot: that it
+/// lists the files each port's build writes there, under the build's
+/// stamp, and removes them before the port is built again
+/// ([`build_listed`]). No stamp that an ob without the lists writes, as an
+/// older commit's does, is then one that a list names, so its build is
+/// never taken for a listed one ([`check_listed`]).
+const INSTALL_LISTS: &str = "install lists 1";
+
 /// What went into a port's build: its directory's files, and those of a
 /// folder in it that is a link to another's, the toolchain
 /// (its version, and the wrappers, cross files and site file ob writes),
 /// what the environment ob gives build.sh names the toolchain's programs
 /// and how its Rust crates are named, the time it is built at
-/// ([`PORT_TIME`]), the kernel's system call headers, and the builds of
-/// the ports it needs.
+/// ([`PORT_TIME`]), that its files in the sysroot are listed
+/// ([`INSTALL_LISTS`]), the kernel's system call headers, and the builds
+/// of the ports it needs.
 fn inputs_hash(
     ctx: &Ctx,
     dir: &Path,
@@ -1865,6 +1887,7 @@ fn inputs_hash(
     BUILD_TOOLS.hash(&mut hasher);
     crate::rustc_wrapper::FORMAT.hash(&mut hasher);
     PORT_TIME.hash(&mut hasher);
+    INSTALL_LISTS.hash(&mut hasher);
     if recipe.source.rust_src {
         rust_src(ctx)?.1.hash(&mut hasher);
     }
@@ -2584,6 +2607,247 @@ pub fn copy_tree(ctx: &Ctx, from: &Path, to: &Path) -> Result<()> {
     let mut cmd = Command::new("cp");
     cmd.arg("-R").arg("-p").arg(from.join(".")).arg(to);
     process::run(ctx, &mut cmd)
+}
+
+/// What ob keeps of a port's last build: the stamp it was built at, and
+/// the files it wrote into the sysroot, as paths beneath it
+/// ([`build_listed`]).
+#[derive(Debug, PartialEq, Eq)]
+struct InstallList {
+    stamp: u64,
+    files: BTreeSet<PathBuf>,
+}
+
+/// The install list of each port that ob built, by the port's name
+/// ([`install_lists`]).
+type InstallLists = BTreeMap<String, InstallList>;
+
+/// Where the stamp of the port `name`'s last build is kept.
+fn stamp_path(ctx: &Ctx, name: &str) -> PathBuf {
+    ctx.out.join("ports").join(format!("{name}.stamp"))
+}
+
+/// A stamp as its file holds it, and as an install list's first line.
+fn stamp_line(stamp: u64) -> String {
+    format!("{stamp:016x}\n")
+}
+
+/// Where the install list of the port `name`'s last build is kept, beside
+/// its stamp: the build's stamp, then the files it wrote into the sysroot,
+/// one path beneath the sysroot a line.
+fn install_list_path(ctx: &Ctx, name: &str) -> PathBuf {
+    ctx.out.join("ports").join(format!("{name}.files"))
+}
+
+/// Every install list in `out/ports`: those of the ports in `ports/`, and
+/// of any that ob built before and `ports/` no longer has.
+///
+/// # Errors
+///
+/// When a list cannot be read, does not start with a stamp, or names a
+/// path that does not stay beneath the sysroot: ob removes what a list
+/// names, and a list comes back with a restored cache.
+fn install_lists(ctx: &Ctx) -> Result<InstallLists> {
+    let dir = ctx.out.join("ports");
+    let mut lists = InstallLists::new();
+    if !dir.is_dir() {
+        return Ok(lists);
+    }
+    for entry in std::fs::read_dir(&dir).context(|| format!("reading {}", dir.display()))? {
+        let path = entry.context(|| format!("reading {}", dir.display()))?.path();
+        let name = path.file_name().and_then(OsStr::to_str).and_then(|n| n.strip_suffix(".files"));
+        let Some(name) = name else { continue };
+        let text = std::fs::read(&path).context(|| format!("reading {}", path.display()))?;
+        let mut lines = text.split(|&byte| byte == b'\n');
+        let stamp = lines
+            .next()
+            .and_then(|line| std::str::from_utf8(line).ok())
+            .and_then(|line| u64::from_str_radix(line, 16).ok());
+        let Some(stamp) = stamp else {
+            return Err(Error::new(format!("{} does not start with a stamp", path.display()))
+                .hint("run `./ob clean`, and build again"));
+        };
+        let mut files = BTreeSet::new();
+        for line in lines.filter(|line| !line.is_empty()) {
+            let file = PathBuf::from(OsStr::from_bytes(line));
+            if !file.components().all(|part| matches!(part, Component::Normal(_))) {
+                return Err(Error::new(format!(
+                    "{} lists {}, which is not a path beneath the sysroot",
+                    path.display(),
+                    file.display()
+                ))
+                .hint("run `./ob clean`, and build again"));
+            }
+            files.insert(file);
+        }
+        lists.insert(name.to_owned(), InstallList { stamp, files });
+    }
+    Ok(lists)
+}
+
+/// Checks that each port with a stamp in `out/ports` has the install list
+/// of the build at that stamp. A stamp that no list names is that of a
+/// build an ob without the lists made, as an older commit's does
+/// ([`INSTALL_LISTS`]), and ob cannot tell which files in the sysroot that
+/// build installed, nor remove them.
+///
+/// # Errors
+///
+/// When a stamp cannot be read, or is not the one its port's list names.
+fn check_listed(ctx: &Ctx, lists: &InstallLists) -> Result<()> {
+    let dir = ctx.out.join("ports");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut unlisted = BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).context(|| format!("reading {}", dir.display()))? {
+        let path = entry.context(|| format!("reading {}", dir.display()))?.path();
+        let name = path.file_name().and_then(OsStr::to_str).and_then(|n| n.strip_suffix(".stamp"));
+        let Some(name) = name else { continue };
+        let stamp =
+            std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
+        if lists.get(name).is_none_or(|list| stamp_line(list.stamp) != stamp) {
+            unlisted.insert(name.to_owned());
+        }
+    }
+    let Some(first) = unlisted.first() else {
+        return Ok(());
+    };
+    Err(Error::new(format!(
+        "out/sysroot holds builds of ports that ob did not list, as {first}'s, so it cannot remove \
+         their files (ADR 0924)"
+    ))
+    .hint("an older ob, which does not list builds, built them; run `./ob clean`, and build again"))
+}
+
+/// Builds `port` as [`build`] does, after removing what its last build
+/// installed ([`uninstall`]), and lists the files this build writes into
+/// the sysroot under its `stamp`, whether it succeeds or not, so that the
+/// next build of the port removes them in turn.
+fn build_listed(
+    ctx: &Ctx,
+    toolchain: &Toolchain,
+    port: &Port,
+    stamp: u64,
+    lists: &mut InstallLists,
+) -> Result<()> {
+    let name = &port.recipe.name;
+    uninstall(ctx, name, lists)?;
+    let sysroot = ctx.out.join("sysroot");
+    process::create_dir(&sysroot)?;
+    process::create_dir(&ctx.out.join("ports"))?;
+    // The list is written with no files as the build starts: the files the
+    // build writes are those whose inodes change after its inode did.
+    let list = install_list_path(ctx, name);
+    write_file(&list, &stamp_line(stamp))?;
+    let meta = std::fs::metadata(&list).context(|| format!("reading {}", list.display()))?;
+    let started = (meta.ctime(), meta.ctime_nsec());
+    let built = build(ctx, toolchain, port);
+    let listed = changed_since(&sysroot, started).and_then(|files| {
+        let mut text = stamp_line(stamp).into_bytes();
+        for file in &files {
+            text.extend_from_slice(file.as_os_str().as_bytes());
+            text.push(b'\n');
+        }
+        std::fs::write(&list, text).context(|| format!("writing {}", list.display()))?;
+        lists.insert(name.clone(), InstallList { stamp, files });
+        Ok(())
+    });
+    built.and(listed)
+}
+
+/// The files beneath `sysroot` whose inodes changed at `since` or later,
+/// as paths beneath it: those that a build started then made, wrote over
+/// or changed the mode of. Only the kernel sets the time an inode changed;
+/// a file's modification time is often its source's, which install
+/// programs copy, as Meson's does.
+fn changed_since(sysroot: &Path, since: (i64, i64)) -> Result<BTreeSet<PathBuf>> {
+    let mut files = Vec::new();
+    list_files(sysroot, &mut files)?;
+    let mut changed = BTreeSet::new();
+    for file in &files {
+        let meta =
+            std::fs::symlink_metadata(file).context(|| format!("reading {}", file.display()))?;
+        if (meta.ctime(), meta.ctime_nsec()) >= since {
+            changed.insert(file.strip_prefix(sysroot).unwrap_or(file).to_path_buf());
+        }
+    }
+    Ok(changed)
+}
+
+/// The files of `name`'s install list that no other port's list holds. A
+/// file that two ports' builds wrote, as an index each adds its entries
+/// to, is the other's as well, and stays for it.
+fn own_files(name: &str, lists: &InstallLists) -> Vec<PathBuf> {
+    let Some(list) = lists.get(name) else {
+        return Vec::new();
+    };
+    list.files
+        .iter()
+        .filter(|file| {
+            !lists.iter().any(|(other, list)| other != name && list.files.contains(*file))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Removes what the port `name`'s last build installed: first its stamp,
+/// so that a build cut short after this is never taken for one that is up
+/// to date, then its own files in the sysroot ([`own_files`]), with the
+/// folders that leaves empty, and its install list.
+fn uninstall(ctx: &Ctx, name: &str, lists: &mut InstallLists) -> Result<()> {
+    remove_if_there(&stamp_path(ctx, name))?;
+    let sysroot = ctx.out.join("sysroot");
+    for file in own_files(name, lists) {
+        let path = sysroot.join(file);
+        remove_if_there(&path)?;
+        for folder in path.ancestors().skip(1).take_while(|folder| *folder != sysroot) {
+            match std::fs::remove_dir(folder) {
+                Ok(()) => {}
+                // A folder that is gone already may be in one left empty.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => break,
+                Err(err) => {
+                    return Err(Error::new(format!("removing {}: {err}", folder.display())));
+                }
+            }
+        }
+    }
+    lists.remove(name);
+    remove_if_there(&install_list_path(ctx, name))
+}
+
+/// Uninstalls each port that ob built before and `recipes` no longer has,
+/// as one that only another branch has, if it installed files no other
+/// port did: it then loses its stamp too, and is built again if it comes
+/// back. One that installed none, as a bundle's port, keeps its build.
+fn uninstall_gone(
+    ctx: &Ctx,
+    recipes: &[(Recipe, PathBuf)],
+    lists: &mut InstallLists,
+) -> Result<()> {
+    let gone: Vec<String> = lists
+        .keys()
+        .filter(|name| !recipes.iter().any(|(recipe, _)| recipe.name == **name))
+        .cloned()
+        .collect();
+    for name in gone {
+        if !own_files(&name, lists).is_empty() {
+            step(&format!("Removing the files of port {name}, which ports/ no longer has"));
+            uninstall(ctx, &name, lists)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the file `path`, if it is there.
+fn remove_if_there(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::new(format!("removing {}: {err}", path.display())))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Builds one port: a fresh copy of its sources with its patches applied,
@@ -3991,6 +4255,243 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fetch_bootstrap(&ctx, "go", &bootstrap).unwrap(), tree);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes `text` to `path` beneath `root`, making its folders.
+    fn put(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn listed(paths: &[&str]) -> BTreeSet<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    /// The install list of a build at `stamp` that wrote `paths`.
+    fn list(stamp: u64, paths: &[&str]) -> InstallList {
+        InstallList { stamp, files: listed(paths) }
+    }
+
+    #[test]
+    fn a_build_lists_the_files_it_made_wrote_over_or_linked() {
+        let dir = scratch("changed-since");
+        let sysroot = dir.join("sysroot");
+        put(&sysroot, "system/include/stdio.h", "old\n");
+        put(&sysroot, "system/include/sys/timerfd.h", "old\n");
+        // Long enough for the kernel's coarse clock, which inodes' change
+        // times come from, to move on.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        put(&dir, "mark", "");
+        let meta = std::fs::metadata(dir.join("mark")).unwrap();
+        let started = (meta.ctime(), meta.ctime_nsec());
+        put(&sysroot, "system/include/sys/epoll.h", "new\n");
+        // An install program that copies the source's time still changes
+        // the inode.
+        let over = sysroot.join("system/include/sys/timerfd.h");
+        let before = std::fs::metadata(&over).unwrap().modified().unwrap();
+        std::fs::write(&over, "new\n").unwrap();
+        std::fs::File::options().write(true).open(&over).unwrap().set_modified(before).unwrap();
+        std::os::unix::fs::symlink("epoll.h", sysroot.join("system/include/sys/poll.h")).unwrap();
+        assert_eq!(
+            changed_since(&sysroot, started).unwrap(),
+            listed(&[
+                "system/include/sys/epoll.h",
+                "system/include/sys/poll.h",
+                "system/include/sys/timerfd.h"
+            ])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_port_built_again_leaves_nothing_of_its_last_build_in_the_sysroot() {
+        let dir = scratch("build-listed");
+        let ctx = test_ctx(&dir);
+        let toolchain = Toolchain::bare(ctx.out.join("toolchain"));
+        let sysroot = ctx.out.join("sysroot");
+        let recipe: Recipe = toml::from_str(
+            r#"
+            name = "mlibc"
+            version = "1"
+            summary = "a C library"
+            license = "MIT"
+            homepage = "https://example.org"
+        "#,
+        )
+        .unwrap();
+        let port = Port {
+            recipe,
+            dir: dir.join("ports/mlibc"),
+            source: None,
+            extras: Vec::new(),
+            crates: Vec::new(),
+            modules: Vec::new(),
+        };
+        let install = |headers: &[&str], last: &str| {
+            let mut script = String::from("mkdir -p \"$SYSROOT/system/include/sys\"\n");
+            for header in headers {
+                let _ = writeln!(script, ": > \"$SYSROOT/system/include/{header}\"");
+            }
+            put(&port.dir, "build.sh", &(script + last));
+        };
+        let mut lists = InstallLists::new();
+        // One branch's C library has timerfd, and the next does not.
+        install(&["stdio.h", "sys/timerfd.h"], "");
+        build_listed(&ctx, &toolchain, &port, 1, &mut lists).unwrap();
+        assert_eq!(
+            lists["mlibc"],
+            list(1, &["system/include/stdio.h", "system/include/sys/timerfd.h"])
+        );
+        put(&ctx.out, "ports/mlibc.stamp", &stamp_line(1));
+        install(&["stdio.h"], "");
+        build_listed(&ctx, &toolchain, &port, 2, &mut lists).unwrap();
+        assert!(!sysroot.join("system/include/sys/timerfd.h").exists());
+        assert!(!ctx.out.join("ports/mlibc.stamp").exists());
+        assert_eq!(lists["mlibc"], list(2, &["system/include/stdio.h"]));
+        assert_eq!(
+            std::fs::read_to_string(ctx.out.join("ports/mlibc.files")).unwrap(),
+            "0000000000000002\nsystem/include/stdio.h\n"
+        );
+        // A build that fails lists what it wrote before it failed, which the
+        // next build removes in turn.
+        install(&["half.h"], "exit 1\n");
+        assert!(build_listed(&ctx, &toolchain, &port, 3, &mut lists).is_err());
+        assert!(!sysroot.join("system/include/stdio.h").exists());
+        assert_eq!(lists["mlibc"], list(3, &["system/include/half.h"]));
+        assert_eq!(install_lists(&ctx).unwrap(), lists);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_port_built_again_loses_the_files_it_alone_installed() {
+        let dir = scratch("uninstall");
+        let ctx = test_ctx(&dir);
+        let sysroot = ctx.out.join("sysroot");
+        for file in [
+            "system/include/stdio.h",
+            "system/include/sys/eventfd.h",
+            "system/include/sys/timerfd.h",
+            "system/share/info/dir",
+            "system/commands/grep",
+        ] {
+            put(&sysroot, file, "");
+        }
+        put(&ctx.out, "ports/mlibc.stamp", &stamp_line(1));
+        put(&ctx.out, "ports/mlibc.files", &stamp_line(1));
+        let mut lists = InstallLists::new();
+        lists.insert(
+            "mlibc".into(),
+            list(
+                1,
+                &[
+                    "system/include/sys/eventfd.h",
+                    "system/include/sys/timerfd.h",
+                    "system/share/info/dir",
+                ],
+            ),
+        );
+        lists.insert("grep".into(), list(2, &["system/commands/grep", "system/share/info/dir"]));
+        uninstall(&ctx, "mlibc", &mut lists).unwrap();
+        assert!(!sysroot.join("system/include/sys").exists());
+        assert!(sysroot.join("system/include/stdio.h").is_file());
+        // grep's build wrote the index too, and is not built again.
+        assert!(sysroot.join("system/share/info/dir").is_file());
+        assert!(!ctx.out.join("ports/mlibc.stamp").exists());
+        assert!(!ctx.out.join("ports/mlibc.files").exists());
+        assert_eq!(lists.keys().collect::<Vec<_>>(), ["grep"]);
+        assert!(sysroot.join("system/commands/grep").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_port_gone_from_ports_loses_its_build_only_if_it_installed_files() {
+        let dir = scratch("uninstall-gone");
+        let ctx = test_ctx(&dir);
+        let sysroot = ctx.out.join("sysroot");
+        put(&sysroot, "system/commands/ipmitool", "");
+        for port in ["ipmitool", "node-24", "grep"] {
+            put(&ctx.out, &format!("ports/{port}.stamp"), &stamp_line(1));
+        }
+        let mut lists = InstallLists::new();
+        lists.insert("ipmitool".into(), list(1, &["system/commands/ipmitool"]));
+        // A bundle's port installs into its bundle's folder, not the sysroot.
+        lists.insert("node-24".into(), list(1, &[]));
+        lists.insert("grep".into(), list(1, &["system/commands/grep"]));
+        let grep: Recipe = toml::from_str(
+            r#"
+            name = "grep"
+            version = "3.12"
+            summary = "GNU grep"
+            license = "GPL-3.0-or-later"
+            homepage = "https://www.gnu.org/software/grep/"
+        "#,
+        )
+        .unwrap();
+        uninstall_gone(&ctx, &[(grep, dir.join("ports/grep"))], &mut lists).unwrap();
+        assert!(!sysroot.join("system/commands/ipmitool").exists());
+        assert!(!ctx.out.join("ports/ipmitool.stamp").exists());
+        assert!(ctx.out.join("ports/node-24.stamp").exists());
+        assert!(ctx.out.join("ports/grep.stamp").exists());
+        assert_eq!(lists.keys().collect::<Vec<_>>(), ["grep", "node-24"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_lists_are_read_back_and_none_may_leave_the_sysroot() {
+        let dir = scratch("install-lists");
+        let ctx = test_ctx(&dir);
+        assert!(install_lists(&ctx).unwrap().is_empty());
+        put(
+            &ctx.out,
+            "ports/mlibc.files",
+            "0123456789abcdef\nsystem/include/stdio.h\nsystem/libraries/libc.a\n",
+        );
+        put(&ctx.out, "ports/mlibc.stamp", "0123456789abcdef\n");
+        put(&ctx.out, "ports/mlibc/image", "");
+        put(&ctx.out, "ports/node-24.files", "00000000000000ff\n");
+        let lists = install_lists(&ctx).unwrap();
+        assert_eq!(
+            lists["mlibc"],
+            list(0x0123_4567_89ab_cdef, &["system/include/stdio.h", "system/libraries/libc.a"])
+        );
+        assert_eq!(lists["node-24"], list(0xff, &[]));
+        assert_eq!(lists.len(), 2);
+        for path in ["../../etc/passwd", "/etc/passwd", "system/../../etc/passwd"] {
+            put(&ctx.out, "ports/bad.files", &format!("0000000000000001\n{path}\n"));
+            let err = install_lists(&ctx).unwrap_err();
+            assert!(err.to_string().contains("not a path beneath the sysroot"), "{err}");
+        }
+        for text in ["", "system/include/stdio.h\n"] {
+            put(&ctx.out, "ports/bad.files", text);
+            let err = install_lists(&ctx).unwrap_err();
+            assert!(err.to_string().contains("does not start with a stamp"), "{err}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_build_that_no_install_list_names_stops_the_ports_until_a_clean() {
+        let dir = scratch("check-listed");
+        let ctx = test_ctx(&dir);
+        let mut lists = InstallLists::new();
+        check_listed(&ctx, &lists).unwrap();
+        // A build that failed has a list and no stamp.
+        put(&ctx.out, "ports/mlibc.stamp", &stamp_line(1));
+        lists.insert("mlibc".into(), list(1, &["system/include/stdio.h"]));
+        lists.insert("zlib".into(), list(2, &[]));
+        check_listed(&ctx, &lists).unwrap();
+        // An ob from before the lists left a stamp and no list, and an older
+        // commit's ob wrote a stamp over a listed build's.
+        put(&ctx.out, "ports/grep.stamp", &stamp_line(3));
+        put(&ctx.out, "ports/mlibc.stamp", &stamp_line(4));
+        let err = check_listed(&ctx, &lists).unwrap_err();
+        assert!(err.to_string().contains("as grep's"), "{err}");
+        assert!(err.hint.unwrap().contains("./ob clean"));
+        std::fs::remove_file(ctx.out.join("ports/grep.stamp")).unwrap();
+        let err = check_listed(&ctx, &lists).unwrap_err();
+        assert!(err.to_string().contains("as mlibc's"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
