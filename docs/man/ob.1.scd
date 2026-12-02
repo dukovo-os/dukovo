@@ -2809,9 +2809,12 @@ _recipe.toml_
 	for a service bundle (ADR 0491) its other *programs*, the ports it
 	*links* (whose packages and licenses, with the compiler's runtime,
 	go into its SBOM), and its *services*, *permissions* and *data*, as
-	*manifest.json*(5) has them, written in TOML; and its *aliases*,
+	*manifest.json*(5) has them, written in TOML; its *aliases*,
 	commands that run another of its programs by their own name, as
-	_valkey-check-rdb = "valkey-server"_ (ADR 0492).
+	_valkey-check-rdb = "valkey-server"_ (ADR 0492); and *runs_with*,
+	_your-access_ (the default, as command-line tools run) or _sandbox_,
+	for commands that run in the bundle's sandbox with what its
+	permissions give, as the desktop's games do (ADR 0950).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

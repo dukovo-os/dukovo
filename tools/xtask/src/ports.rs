@@ -188,9 +188,14 @@ pub struct BundleRecipe {
     #[serde(default)]
     pub description: Option<String>,
     /// The commands it gives, each a program `bin/<command>` that runs
-    /// with the access of whoever runs it, as command-line tools do
-    /// (manifest.json(5)); the install sheet says so.
+    /// as `runs_with` says.
     pub commands: Vec<String>,
+    /// How its commands run (manifest.json(5)'s `runs_with`): with the
+    /// access of whoever runs them, as command-line tools do, which the
+    /// install sheet says, or in the bundle's sandbox with what its
+    /// permissions give, as the desktop's games do (ADR 0950).
+    #[serde(default)]
+    pub runs_with: RunsWith,
     /// Its commands that run another of its programs by their own name,
     /// each the program's: `valkey-check-aof = "valkey-server"`, say,
     /// whose program tells what to do by the name it is run by.
@@ -216,6 +221,27 @@ pub struct BundleRecipe {
     /// Which of its folders it keeps (manifest.json(5)'s `data`).
     #[serde(default)]
     pub data: Option<toml::Table>,
+}
+
+/// How a bundle's commands run, as manifest.json(5)'s `runs_with` says.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunsWith {
+    /// With everything the shell that starts them holds.
+    #[default]
+    YourAccess,
+    /// In the bundle's sandbox, with what its permissions give.
+    Sandbox,
+}
+
+impl RunsWith {
+    /// The word the manifest has for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            RunsWith::YourAccess => "your-access",
+            RunsWith::Sandbox => "sandbox",
+        }
+    }
 }
 
 /// Where a source comes from: a git repository and a commit in it, a

@@ -48,6 +48,7 @@ id = "org.dukovo.meander"
 name = "Meander"
 description = "A snake game in a window of the desktop. Classic has a speed, walls or wrap-around edges and three board sizes, with a best score for each set of choices; Mazes is a run through ten mazes with three tries. It pauses when you look away, reads its turning keys by their place on the keyboard, and tells a screen reader what happens. It needs no network and keeps only its best scores, in its own folder."
 commands = ["meander"]
+runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
 
 [bundle.permissions."display"]

@@ -437,9 +437,10 @@ pub fn manifest(port: &Port, version: &str) -> String {
         .chain(&spec.aliases)
         .map(|(name, program)| {
             format!(
-                "    {{ \"name\": {}, \"program\": {}, \"runs_with\": \"your-access\" }}",
+                "    {{ \"name\": {}, \"program\": {}, \"runs_with\": {} }}",
                 json(name),
-                json(program)
+                json(program),
+                json(spec.runs_with.word())
             )
         })
         .collect();
@@ -663,6 +664,28 @@ mod tests {
         assert!(text.contains("\"source\": \"https://github.com/BurntSushi/ripgrep\""));
         assert!(text.contains("\"runs_with\": \"your-access\""));
         let _: Option<&BundleRecipe> = port.recipe.bundle.as_ref();
+    }
+
+    /// A game's recipe, whose command runs in the bundle's sandbox with
+    /// the one permission it asks for: the manifest says so, and reads.
+    #[test]
+    fn a_sandboxed_bundles_command_runs_in_its_sandbox() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ports/meander");
+        let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
+        let recipe: Recipe = toml::from_str(&text).unwrap();
+        let port = Port {
+            recipe,
+            dir,
+            source: None,
+            extras: Vec::new(),
+            crates: Vec::new(),
+            modules: Vec::new(),
+        };
+        let text = manifest(&port, &port.recipe.version);
+        let manifest = dkv::signed::parse_manifest(text.as_bytes()).unwrap();
+        let command = &manifest.commands[0];
+        assert_eq!(command.runs_with, ::manifest::bundle::RunsWith::Sandbox, "{text}");
+        assert!(manifest.permissions.get("display").is_some());
     }
 
     /// A bundle's own paragraph reaches the manifest as its description,

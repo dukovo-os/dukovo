@@ -32,6 +32,9 @@ way back after the window server starts again (ADRs 0865, 0866).
   `userspace/programs/rubble`. Each asks for the `display` permission
   alone (ADR 0841): no network, and no files but its own folder,
   `~/app-data/org.dukovo.meander` and `~/app-data/org.dukovo.rubble`.
+  Its command runs in the bundle's sandbox: a recipe's commands run
+  with the caller's access unless the recipe says `runs_with =
+  "sandbox"`, which these are the first to say.
   Each has its manual page in section 6.
 - **They share one crate, `game-kit`, and nothing else uses it.** It
   holds what must behave the same in both: PCG32 random numbers

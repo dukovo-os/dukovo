@@ -48,6 +48,7 @@ id = "org.dukovo.rubble"
 name = "Rubble Rebound"
 description = "A brick-breaker in a window of the desktop. Keep the ball in play with the paddle and break the wall of bricks across 20 levels in four sets, with tough bricks, steel that never breaks, and capsules that widen the paddle, slow the ball, split it in three, catch it or give a life. It plays with a mouse, a keyboard or both, has three speeds and a best score and furthest level for each, pauses when you look away, and tells a screen reader what happens. It needs no network and keeps only its best scores, in its own folder."
 commands = ["rubble"]
+runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
 
 [bundle.permissions."display"]
