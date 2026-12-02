@@ -24,7 +24,7 @@ mod etc;
 mod private;
 mod sandbox;
 mod supervise;
-mod view;
+pub(crate) mod view;
 
 use std::ffi::OsString;
 use std::fs::{self, File};

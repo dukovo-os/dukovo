@@ -100,9 +100,24 @@ const SLOT_DOMAIN: u32 = 56;
 const SLOT_LINUX: u32 = 57;
 /// The slot of the program's jit capability (radix-jit(2)), if it was
 /// given one: what lets a launcher give a program it starts memory.jit
-/// (ADR 0624). It stays through `fork` and `exec`. The slots a program
-/// takes for its own use start after it.
+/// (ADR 0624). It stays through `fork` and `exec`.
 const SLOT_JIT: u32 = 58;
+/// The slot of a number space (radix-number-space(2)), if the program was
+/// given one: the space whose numbers a container's linuxd shows (ADR
+/// 0631). It stays through `fork` and `exec`.
+const SLOT_NUMBERS: u32 = 59;
+/// The slot of a user map (radix-user-map(2)), if the program was given
+/// one: the map of the container linuxd serves, whose ranges its
+/// `/proc/<n>/uid_map` and `gid_map` show (ADR 0632). It stays through
+/// `fork` and `exec`.
+const SLOT_USERS: u32 = 60;
+/// The slot of a host name (radix-host-name(2)), if the program was given
+/// one: the name and NIS domain a container's programs see, which the
+/// Linux table's `uname` gives and its `sethostname` and `setdomainname`
+/// change (ADR 0634). It stays through `fork` and `exec`. The slots a
+/// program takes for its own use start after it; slots 62 and 63 have no
+/// meaning here.
+const SLOT_HOST: u32 = 61;
 /// The number of slots of a program's capability space.
 const SLOTS: u32 = 256;
 /// The first slot of a POSIX program's file descriptors: descriptor `n`

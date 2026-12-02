@@ -12,6 +12,11 @@
 //! answers as a non-blocking one does, so that a worker is never held by
 //! one program. linuxd ends when the filesystem does: when the sandbox's
 //! last program has gone and the kernel lets go of the mount.
+//!
+//! A container's linuxd (`--container`) is in the container's resource
+//! domain and the machine's number space. Its workers' slots, 250 to 255,
+//! are clear of the number space, user map and host name in slots 59 to
+//! 61, and of the domain in slot 56.
 
 use std::sync::Arc;
 
@@ -20,6 +25,7 @@ use radix_abi::{startup, syscalls};
 
 use crate::call::{Answer, Call, Process};
 use crate::fs;
+use crate::fs::container::{Container, Inside};
 use crate::netlink::{self, Netlinks};
 use crate::sys::{SYS, errno_of};
 
@@ -27,11 +33,22 @@ use crate::sys::{SYS, errno_of};
 /// linuxd at once, and the calls it answers are short.
 const WORKERS: u32 = 3;
 /// The first of the workers' slots, two each (the call's capability, and
-/// one for the call's own use), empty between calls: the slots after
-/// SLOT_LINUX, which the C library never takes (linuxd is never given a
-/// jit capability, so SLOT_JIT is free too).
-const SLOTS_FIRST: u32 = startup::SLOT_LINUX + 1;
-const _: () = assert!(SLOTS_FIRST + 2 * WORKERS <= startup::SLOT_FD_BASE);
+/// one for the call's own use), empty between calls: the last of the
+/// SLOTS a program's capability space has by radix-startup(2). The slots
+/// after SLOT_LINUX and below the descriptors' are those a container's
+/// linuxd is given (SLOT_NUMBERS, SLOT_USERS, and slot 61, kept for the
+/// host name) or stay free, so the workers' are taken from the
+/// descriptors' end instead: linuxd grows its capability space to SLOTS
+/// and lowers its own descriptor limit to the descriptors below them
+/// ([`keep_slots`]), so that the C library never opens one there.
+const SLOTS_FIRST: u32 = startup::SLOTS - 2 * WORKERS;
+/// The most descriptors linuxd holds: those whose slots are below the
+/// workers'.
+const FILES: u32 = SLOTS_FIRST - startup::SLOT_FD_BASE;
+// The workers' slots must be past every slot radix-startup(2) gives a
+// meaning, and past the descriptors `linux run` hands linuxd, which
+// lowering the limit does not close.
+const _: () = assert!(SLOTS_FIRST > startup::SLOT_FD_BASE + ROOT.unsigned_abs());
 
 /// The descriptor of the `/devices/fuse` connection, from `linux run`.
 const CONNECTION: i32 = 3;
@@ -74,8 +91,15 @@ const AF_NETLINK: u64 = 16;
 /// `personality(0xffffffff)` asks for the persona without changing it.
 const PERSONALITY_QUERY: u64 = 0xffff_ffff;
 
-/// Serves until the filesystem ends; returns the exit status.
-pub fn run(again: bool) -> i32 {
+/// Serves until the filesystem ends; returns the exit status. `container`
+/// when linuxd serves a container (`linuxd serve --container`): its
+/// number space, user map, host name and resource domain are then in the
+/// startup slots radix-startup(2) names.
+pub fn run(again: bool, container: bool) -> i32 {
+    if let Err(error) = keep_slots() {
+        eprintln!("linuxd: cannot keep the workers' slots free: {error}");
+        return 1;
+    }
     let handed = sysapi::fd::handed_down(CONNECTION)
         .and_then(|connection| Ok((connection, sysapi::fd::handed_down(ROOT)?)));
     let (connection, root) = match handed {
@@ -85,18 +109,32 @@ pub fn run(again: bool) -> i32 {
             return 2;
         }
     };
+    let inside: Option<Box<dyn Container>> = if container {
+        match Inside::open() {
+            Ok(inside) => Some(Box::new(inside)),
+            Err(error) => {
+                eprintln!(
+                    "linuxd: the container's number space, user map, host name or resource \
+                     domain is not in its startup slots 59, 60, 61 and 56: {error}"
+                );
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
     let netlinks = Arc::new(Netlinks::new(Box::new(netlink::RootFiles::new(root))));
     for index in 0..WORKERS {
         let netlinks = Arc::clone(&netlinks);
         let spawned = std::thread::Builder::new()
             .name(format!("worker {index}"))
-            .spawn(move || work(SLOTS_FIRST + 2 * index, &netlinks));
+            .spawn(move || work(SLOTS_FIRST + 2 * index, container, &netlinks));
         if let Err(error) = spawned {
             eprintln!("linuxd: cannot start a worker: {error}");
             return 1;
         }
     }
-    match fs::serve(fs::LinuxFs::new(netlinks), connection, again) {
+    match fs::serve(fs::LinuxFs::new(netlinks, inside), connection, again) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("linuxd: the filesystem stopped: {error}");
@@ -105,12 +143,26 @@ pub fn run(again: bool) -> i32 {
     }
 }
 
+/// Keeps the workers' slots for them: lowers linuxd's descriptor limit,
+/// soft and hard, to [`FILES`], so that no descriptor it opens is in one,
+/// then grows its capability space to hold them, as `linux run` makes it
+/// smaller.
+fn keep_slots() -> std::io::Result<()> {
+    let (resource, most) = (libc::RLIMIT_NOFILE as libc::c_int, u64::from(FILES));
+    let (soft, hard) = sysapi::process::limit(resource)?;
+    sysapi::process::set_limit(resource, soft.min(most), hard.min(most))?;
+    radix_abi::process::grow(&SYS, startup::SLOT_PROCESS, startup::SLOTS)
+        .map_err(|status| std::io::Error::from_raw_os_error(errno_of(status)))?;
+    Ok(())
+}
+
 /// The info word of a reply with one word and no capabilities.
 const ANSWER_INFO: u64 = 1 << 32;
 
 /// A worker, whose slots are `slots` and the one after: receives calls
-/// and answers them, for as long as linuxd runs.
-fn work(slots: u32, netlinks: &Netlinks) -> ! {
+/// and answers them, for as long as linuxd runs. `container` as for
+/// [`Call::received`].
+fn work(slots: u32, container: bool, netlinks: &Netlinks) -> ! {
     let mut answer: Option<i64> = None;
     loop {
         let received = match answer.take() {
@@ -139,7 +191,7 @@ fn work(slots: u32, netlinks: &Netlinks) -> ! {
             continue;
         }
         let args: [u64; 6] = core::array::from_fn(|i| words[1 + i]);
-        answer = Some(match Call::received(slots, slots + 1) {
+        answer = Some(match Call::received(slots, slots + 1, container) {
             Ok((mut call, number)) => result(handle(&mut call, number, &args, netlinks)),
             Err(errno) => -i64::from(errno),
         });

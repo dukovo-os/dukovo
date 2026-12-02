@@ -313,6 +313,24 @@ impl<T, A: Allocator> Table<T, A> {
             slot.as_ref().map(|entry| (Self::id(index, entry.seq), entry.key, &entry.value))
         })
     }
+
+    /// The number of the object in place `place`, if one is there:
+    /// Linux's `SHM_STAT` and `SEM_STAT` name an object by its place,
+    /// which the program chose, so it is checked as [`Table::get`]'s is.
+    pub fn id_at(&self, place: usize) -> Option<u32> {
+        if place >= self.slots.len() {
+            return None;
+        }
+        let place = nospec::index(place, self.slots.len());
+        let entry = self.slots[place].as_ref()?;
+        Some(Self::id(place, entry.seq))
+    }
+
+    /// The highest place an object is in, if any: what Linux's `IPC_INFO`
+    /// returns. No empty place is kept past the last object.
+    pub fn highest(&self) -> Option<usize> {
+        self.slots.len().checked_sub(1)
+    }
 }
 
 /// One semaphore operation, as Linux's `struct sembuf`: six bytes, the

@@ -27,6 +27,7 @@ use radix_sync::{Mutex, Once};
 use radix_vfs::acl::{self, Acl, AclCell};
 use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
+use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat, now,
@@ -100,6 +101,8 @@ pub struct Ext4Node {
     acl: AclCell,
     /// A directory's default access list, once read.
     default_acl: AclCell,
+    /// Its owner record, once read (ADR 0632).
+    owner: OwnerCell,
 }
 
 /// Where a directory entry is.
@@ -172,6 +175,7 @@ impl Ext4Node {
             pinned: AtomicBool::new(false),
             acl: list(),
             default_acl: list(),
+            owner: if made { OwnerCell::none() } else { OwnerCell::unread() },
         })?;
         let _ = node.me.set(KArc::downgrade(&node));
         Ok(node)
@@ -344,6 +348,9 @@ impl Ext4Node {
             self.acl.forget();
         } else if xattr::is_default(index) {
             self.default_acl.forget();
+        } else {
+            // A `user.` name, which may be the owner record's.
+            self.owner.forget();
         }
         changed
     }
@@ -1223,6 +1230,10 @@ impl Node for Ext4Node {
 
     fn access_list(&self) -> Result<Option<KArc<Acl>>> {
         self.acl.get(|| self.get_attribute(acl::ACCESS))
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.owner.get(u64::from(self.ino), || self.get_attribute(owners::RECORD))
     }
 
     fn default_list(&self) -> Result<Option<KArc<Acl>>> {

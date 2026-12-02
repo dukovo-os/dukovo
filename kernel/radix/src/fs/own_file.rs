@@ -3,7 +3,8 @@
 
 //! What the kernel's own files share (ADR 0613): the event counter
 //! (`counter`), the timer file (`timer_file`), the signal file
-//! (`signal_file`) and the process file (`process_file`). Each is a node of
+//! (`signal_file`), the process file (`process_file`) and the namespace
+//! file (`namespace_file`, whose status is a regular file's). Each is a node of
 //! character device kind on the pipes' filesystem (`pipe::mount`), made by
 //! a method of the process, put in a slot, and recognised by
 //! `FileObject::opened_as`, so that reads, writes and polls reach it

@@ -59,13 +59,16 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 
 use super::account::Charge;
 use super::device::{DeviceObject, DeviceRef};
+use super::host::{HostName, HostNameRef};
 use super::ipc::{Endpoint, EndpointRef};
 use super::linux::forward::{CallRef, LinuxCall};
 use super::memory::{FrameObject, FrameRef, SpaceObject, SpaceRef};
 use super::notify::{Notification, NotificationRef};
+use super::numbers::{NumberSpace, NumbersRef};
 use super::process::{ProcessObject, ProcessRef};
 use super::queue::{EventQueue, QueueRef};
 use super::ring::{RingObject, RingRef};
+use super::users::{UserMap, UserMapRef};
 use super::{Result, cap_error, error};
 use crate::Arch;
 use crate::caps;
@@ -120,6 +123,12 @@ pub enum Object {
     LinuxCall(CallRef),
     /// The authority to give processes memory.jit (radix-jit(2)).
     Jit,
+    /// A number space (radix-number-space(2)).
+    NumberSpace(NumbersRef),
+    /// A user map (radix-user-map(2)).
+    UserMap(UserMapRef),
+    /// A host name (radix-host-name(2)).
+    HostName(HostNameRef),
 }
 
 impl Object {
@@ -147,6 +156,9 @@ impl Object {
             Object::EventQueue(_) => ObjectKind::EventQueue,
             Object::LinuxCall(_) => ObjectKind::LinuxCall,
             Object::Jit => ObjectKind::Jit,
+            Object::NumberSpace(_) => ObjectKind::NumberSpace,
+            Object::UserMap(_) => ObjectKind::UserMap,
+            Object::HostName(_) => ObjectKind::HostName,
         }
     }
 }
@@ -331,6 +343,9 @@ enum Kept {
     EventQueue(Weak<EventQueue, Kmalloc>),
     LinuxCall(Weak<LinuxCall, Kmalloc>),
     Jit,
+    NumberSpace(Weak<NumberSpace, &'static Kmalloc>),
+    UserMap(Weak<UserMap, Kmalloc>),
+    HostName(Weak<HostName, &'static Kmalloc>),
 }
 
 impl Kept {
@@ -358,6 +373,9 @@ impl Kept {
             Object::EventQueue(queue) => Kept::EventQueue(Arc::downgrade(queue)),
             Object::LinuxCall(call) => Kept::LinuxCall(Arc::downgrade(call)),
             Object::Jit => Kept::Jit,
+            Object::NumberSpace(space) => Kept::NumberSpace(Arc::downgrade(space)),
+            Object::UserMap(map) => Kept::UserMap(Arc::downgrade(map)),
+            Object::HostName(host) => Kept::HostName(Arc::downgrade(host)),
         }
     }
 
@@ -386,6 +404,9 @@ impl Kept {
             Kept::EventQueue(queue) => Object::EventQueue(queue.upgrade()?),
             Kept::LinuxCall(call) => Object::LinuxCall(call.upgrade()?),
             Kept::Jit => Object::Jit,
+            Kept::NumberSpace(space) => Object::NumberSpace(space.upgrade()?),
+            Kept::UserMap(map) => Object::UserMap(map.upgrade()?),
+            Kept::HostName(host) => Object::HostName(host.upgrade()?),
         })
     }
 }
@@ -924,6 +945,9 @@ pub fn released(kept: Option<Recorded>, by: Option<&super::UserThread>) {
         // The call goes on until its answer; the capability's end ends
         // nothing but the reach of its holder.
         Object::LinuxCall(_) => {}
+        // A space lasts while a process in it or a capability holds it;
+        // its numbers go with the processes that have them.
+        Object::NumberSpace(_) => {}
         Object::Space(_)
         | Object::Random
         | Object::KernelLog
@@ -934,7 +958,9 @@ pub fn released(kept: Option<Recorded>, by: Option<&super::UserThread>) {
         | Object::Devices
         | Object::Firewall
         | Object::KernelSettings
-        | Object::Jit => {}
+        | Object::Jit
+        | Object::UserMap(_)
+        | Object::HostName(_) => {}
     }
     // What it was charged is given back once it has closed.
     match (charge, by) {

@@ -21,6 +21,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -705,6 +706,53 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off,
 			bytes_written);
 }
 
+namespace {
+
+// One record of a socket that keeps the bounds of what is sent on it, read
+// into `iovs` in turn as recvmsg puts one in its buffers: a read for each
+// buffer would take a record for each, the rest of each one lost.
+int read_one_record(int fd, const struct iovec *iovs, int iovc, size_t sum,
+		ssize_t *bytes_read) {
+	char *buffer = static_cast<char *>(malloc(sum));
+	if(!buffer)
+		return ENOMEM;
+	ssize_t got;
+	int e = read_with(radix::cancellable, fd, RADIX_FILE_CURRENT, buffer, sum, &got);
+	if(!e) {
+		size_t at = 0;
+		for(int i = 0; i < iovc && at < static_cast<size_t>(got); i++) {
+			size_t n = static_cast<size_t>(got) - at;
+			if(n > iovs[i].iov_len)
+				n = iovs[i].iov_len;
+			memcpy(iovs[i].iov_base, buffer + at, n);
+			at += n;
+		}
+		*bytes_read = got;
+	}
+	free(buffer);
+	return e;
+}
+
+// One record of the buffers of `iovs`, sent in one write to a socket that
+// keeps the bounds of what is sent on it, as sendmsg sends them: a write
+// for each buffer would send a record for each.
+int write_one_record(int fd, const struct iovec *iovs, int iovc, size_t sum,
+		ssize_t *bytes_written) {
+	char *buffer = static_cast<char *>(malloc(sum));
+	if(!buffer)
+		return ENOMEM;
+	size_t at = 0;
+	for(int i = 0; i < iovc; i++) {
+		memcpy(buffer + at, iovs[i].iov_base, iovs[i].iov_len);
+		at += iovs[i].iov_len;
+	}
+	int e = write_with(radix::cancellable, fd, RADIX_FILE_CURRENT, buffer, sum, bytes_written);
+	free(buffer);
+	return e;
+}
+
+} // namespace
+
 // Only the first read of readv, and the first write of writev, can act on
 // a cancel: one that comes after it has taken bytes leaves them for the
 // call to return.
@@ -720,6 +768,8 @@ int Sysdeps<Readv>::operator()(int fd, const struct iovec *iovs, int iovc, ssize
 		char none;
 		return read_with(radix::cancellable, fd, RADIX_FILE_CURRENT, &none, 0, bytes_read);
 	}
+	if(iovc > 1 && radix::keeps_bounds(radix::slot_of(fd)))
+		return read_one_record(fd, iovs, iovc, sum, bytes_read);
 	ssize_t total = 0;
 	radix_syscall_fn *syscall = radix::cancellable;
 	for(int i = 0; i < iovc; i++) {
@@ -756,7 +806,9 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *iovs, int iovc,
 		return write_with(radix::cancellable, fd, RADIX_FILE_CURRENT, &none, 0, bytes_written);
 	}
 	// Up to PIPE_BUF bytes go in one write, which a pipe never mixes with
-	// another's.
+	// another's; and all of them to a socket that keeps records' bounds.
+	if(iovc > 1 && sum > PIPE_BUF && radix::keeps_bounds(radix::slot_of(fd)))
+		return write_one_record(fd, iovs, iovc, sum, bytes_written);
 	if(iovc > 1 && sum <= PIPE_BUF) {
 		char gathered[PIPE_BUF];
 		size_t at = 0;

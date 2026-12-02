@@ -171,6 +171,14 @@ path = "kernel/lib/bpf/src/fixtures/podman-default.bpf"
 SPDX-FileCopyrightText = "The Podman and Buildah authors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# Podman's default profile itself, which the tests of Hull's profile
+# compiler read (userspace/programs/systools/src/hull/seccomp.rs). JSON has
+# no comments.
+[[annotations]]
+path = "userspace/programs/systools/src/hull/podman-seccomp.json"
+SPDX-FileCopyrightText = "The Podman and Buildah authors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # The sectors of an exFAT volume exfat-fuse wrote, which the exFAT
 # driver's tests read (kernel/fs/exfat/src/tests.rs).
 [[annotations]]

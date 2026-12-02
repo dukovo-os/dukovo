@@ -237,9 +237,9 @@ pub fn get_to_cache<R>(
 /// widen the debugger's frame.
 #[inline(never)]
 pub fn write_census(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
-    let counted =
-        STORE.get().and_then(|store| Some((store.try_census()?, objects::census(store, false)?)));
-    let Some((census, registered)) = counted else {
+    let census = STORE.get().and_then(radix_cap::Capabilities::try_census);
+    let registered = STORE.get().and_then(|store| objects::census(store, false));
+    let (Some(census), Some(registered)) = (census, registered) else {
         line(format_args!("Capabilities: the store is not set up, or another CPU holds a lock"));
         return;
     };
@@ -254,6 +254,17 @@ pub fn write_census(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
         census.deepest,
         census.revoking
     ));
+    write_kinds(line, &census, &registered);
+}
+
+/// The lines of [`write_census`] for each kind there is any of, kept out
+/// of line so that the counts are not copied into its frame again.
+#[inline(never)]
+fn write_kinds(
+    line: &mut dyn FnMut(fmt::Arguments<'_>),
+    census: &radix_cap::Census,
+    registered: &[u32; radix_cap::KINDS],
+) {
     for kind in ObjectKind::ALL {
         let (caps, objects) = (census.caps[kind.index()], census.objects[kind.index()]);
         if caps > 0 || objects > 0 {

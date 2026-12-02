@@ -62,11 +62,13 @@ use radix_vfs::{NodeRef, SliceMut, want};
 use super::{kmalloc, with_tree};
 use crate::fs::{self, FileRef};
 use crate::sched::{self, Name, wait};
+use crate::user::files;
 use crate::user::memory::{Anon, FileSource, Placement, ProgramPages, SpaceObject, SpaceRef};
 use crate::user::methods::{Answer, answer};
 use crate::user::names::Identity;
 use crate::user::objects::{self, Object};
 use crate::user::process::{ARGS_KEPT, ProcessObject, ProcessRef, Start};
+use crate::user::users::{self, Caller};
 use crate::user::{Result, UserRef, cap_error, error};
 use crate::{Arch, caps};
 
@@ -206,7 +208,8 @@ fn open_from(process: &ProcessObject, path: &[u8]) -> Result<File> {
     let vfs = fs::vfs().ok_or(error(Kernel::Gone))?;
     let flags = OpenFlags { want: want::EXECUTE, ..OpenFlags::default() };
     // A root whose user was ended runs nothing more (ADR 0220).
-    let who = root.name.who(bypass).ok_or_else(|| fs::status(radix_vfs::Error::Denied))?;
+    let me = Caller::new();
+    let who = files::acting(&me, bypass, &root)?;
     let at = vfs.open(&who, &root.at, path, flags).map_err(fs::status)?;
     File::open(&at)
 }
@@ -224,7 +227,8 @@ pub(in crate::user) fn read_from_root(
     let (root, bypass) = root_of(process)?;
     let vfs = fs::vfs().ok_or(error(Kernel::Gone))?;
     let flags = OpenFlags { want: want::READ, ..OpenFlags::default() };
-    let who = root.name.who(bypass).ok_or_else(|| fs::status(radix_vfs::Error::Denied))?;
+    let me = Caller::new();
+    let who = files::acting(&me, bypass, &root)?;
     let at = vfs.open(&who, &root.at, path, flags).map_err(fs::status)?;
     // Only a regular file: a device or a pipe there could make the caller
     // wait.
@@ -412,10 +416,17 @@ pub fn exec_from(
         return Err(Kernel::InvalidArgument.status(0));
     }
     let (cap, file) = objects::file(user.process.cspace(), file, Rights::READ)?;
-    // The name the file was opened for must be able to run it.
-    let who = file.name.who(cap.rights().contains(Rights::BYPASS));
-    let who = who.ok_or_else(|| fs::status(radix_vfs::Error::Denied))?;
+    // The name the file was opened for must be able to run it, and
+    // through a user map, the caller as the file shows it.
+    let me = Caller::new();
+    let who = files::who(&me, cap.rights(), &file)?;
     who.check(&*file.at.node, want::EXECUTE).map_err(fs::status)?;
+    // A filter radix-process(2)'s `exec_filter` set waits for this exec,
+    // and may give the process `no_new_privs` (ADR 0634).
+    let filter = crate::user::linux::exec_filter_waiting(target.number());
+    // In a user map, the credentials it runs with (ADR 0632).
+    let no_new_privs = user.linux.seccomp.no_new_privs() || filter == Some(true);
+    let credentials = users::exec_credentials(target, &file, no_new_privs)?;
     let bytes = match block {
         Strings::Caller(buffer) => copy_block(buffer)?,
         Strings::Given(bytes) => bytes,
@@ -460,8 +471,13 @@ pub fn exec_from(
     };
     let linux = abi_of(&program_file, &program, interpreter_path.as_deref())? == Abi::Linux;
     // A seccomp filter speaks Linux's numbers: a filtered thread may not
-    // leave it behind by running a Dukovo program (ADR 0623).
-    if !linux && user.linux.seccomp.is_on() {
+    // leave it behind by running a Dukovo program (ADR 0623), nor may a
+    // process whose filter waits; and a process in no user map takes it
+    // only with `no_new_privs`, as seccomp(2) asks (ADR 0634).
+    if !linux && (user.linux.seccomp.is_on() || filter.is_some()) {
+        return Err(Kernel::MissingRights.status(0));
+    }
+    if filter.is_some() && !crate::user::linux::exec_filter_permitted(target, no_new_privs) {
         return Err(Kernel::MissingRights.status(0));
     }
     let interpreter = match &interpreter_path {
@@ -536,6 +552,10 @@ pub fn exec_from(
     drop(old_image);
     if let Some(cwd) = cwd {
         super::set_directory(target, cwd);
+    }
+
+    if let Some(credentials) = credentials {
+        target.set_credentials(credentials);
     }
 
     let start = Begin { space: &space, at: [entry, sp, 0], linux, brk };
@@ -880,6 +900,8 @@ fn start_created(
         super::join(tree, me)?;
         tree.insert_child(process.number(), me.number(), process.clone())
             .map_err(super::tree_error)?;
+        // Its own number space, which may be below its maker's (ADR 0631).
+        tree.set_space(process.number(), process.space_first());
         if let Some(member) = tree.get_mut(process.number()) {
             member.execed = true;
         }

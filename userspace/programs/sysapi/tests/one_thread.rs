@@ -19,10 +19,11 @@ fn main() {
     a_child_of_a_fork_ends_with_its_own_status();
     any_child_is_waited_for_and_a_stopped_one_is_seen();
     a_new_session_takes_control_of_a_terminal();
+    a_subreaper_adopts_the_orphans_of_its_descendants();
     the_environment_changes_while_there_is_one_thread();
     a_joined_thread_does_not_stop_a_fork();
     a_second_thread_stops_both();
-    println!("one_thread: 6 checks passed");
+    println!("one_thread: 7 checks passed");
 }
 
 fn a_child_of_a_fork_ends_with_its_own_status() {
@@ -67,6 +68,36 @@ fn a_new_session_takes_control_of_a_terminal() {
         }
         Fork::Parent(child) => assert_eq!(process::wait(child).unwrap().code(), Some(0)),
     }
+}
+
+fn a_subreaper_adopts_the_orphans_of_its_descendants() {
+    let subreaper = match process::fork().unwrap() {
+        Fork::Child => {
+            if process::become_subreaper().is_err() {
+                process::exit_now(1);
+            }
+            let middle = match process::fork() {
+                Ok(Fork::Child) => {
+                    // The orphan outlives its parent, which ends at once.
+                    if let Ok(Fork::Child) = process::fork() {
+                        std::thread::sleep(Duration::from_millis(200));
+                        process::exit_now(9);
+                    }
+                    process::exit_now(0)
+                }
+                Ok(Fork::Parent(middle)) => middle,
+                Err(_) => process::exit_now(2),
+            };
+            let _ = process::wait(middle);
+            match process::wait_any() {
+                Ok((_, status)) if status.code() == Some(9) => process::exit_now(0),
+                _ => process::exit_now(3),
+            }
+        }
+        Fork::Parent(child) => child,
+    };
+    assert_eq!(process::wait(subreaper).unwrap().code(), Some(0));
+    assert_eq!(process::group_of(0).unwrap(), process::process_group());
 }
 
 fn the_environment_changes_while_there_is_one_thread() {

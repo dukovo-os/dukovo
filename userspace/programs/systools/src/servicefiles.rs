@@ -227,9 +227,14 @@ fn read_bytes(path: &Path, bytes: Vec<u8>, brief: bool) -> Result<Checked, Stop>
     let over = read_over(path, &text, brief)?;
     match service::from_toml_over(&text, over.as_ref().map(|over| &over.read)) {
         // What Spark checks against the service's own name too: that it
-        // does not name itself, and that certd names no certificates.
+        // does not name itself, that certd names no certificates, and that
+        // only authd holds the people domain.
         Ok(service) => {
-            match service.check_links(name).and_then(|()| service.check_certificates(name)) {
+            let checked = service
+                .check_links(name)
+                .and_then(|()| service.check_certificates(name))
+                .and_then(|()| service.check_people(name));
+            match checked {
                 Ok(()) => Ok(Checked { name: name.into(), text, over, service }),
                 Err(err) => Err(Stop::Broken(format!("{shown}: {err}"))),
             }

@@ -170,6 +170,10 @@ mod hardware;
 mod help_session;
 mod hexdump;
 mod hostnamectl;
+// Parts of hull-monitor's protocol code are called by its loop, which only
+// Dukovo runs.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+mod hull;
 mod hwinfo;
 mod iostat;
 mod ip;
@@ -371,6 +375,8 @@ const TOOLS: &[(&str, Tool)] = &[
     ("hexdump", hexdump::main),
     ("host", dig::host),
     ("hostnamectl", hostnamectl::main),
+    ("hull", hull::main),
+    ("hull-monitor", hull::monitor::run::main),
     ("hwinfo", hwinfo::main),
     ("ionice", priority::ionice),
     ("iostat", iostat::main),

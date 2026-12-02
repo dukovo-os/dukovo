@@ -33,8 +33,16 @@
 //! sending one may end a process.
 //!
 //! Lock order: the capability store, then [`TREE`], then a process's
-//! POSIX state, then its state (its thread list), then a thread's signals,
-//! then a thread's scheduler state.
+//! POSIX state, then its state (its thread list and its number space),
+//! then a thread's signals, then a thread's scheduler state. A number
+//! space's map (ADR 0631) is taken after any of those before a thread's
+//! signals, and nothing is taken under it.
+//!
+//! In a number space, the tree gives orphans to the space's process 1
+//! ([`radix_posix::tree::Tree::reaper_in`]), whose end sends SIGKILL to
+//! the rest of the space once the tree is let go ([`exited`]); `kill`
+//! spares process 1 SIGKILL and SIGSTOP from inside its space, and its
+//! -1 reaches only the processes the sender's space has numbers for.
 
 pub(super) mod exec;
 pub(super) mod fork;
@@ -51,7 +59,7 @@ use core::sync::atomic::Ordering;
 use radix_abi::errors::Kernel;
 use radix_abi::file::OwnerKind;
 use radix_abi::process::{self, ChildWaitFlags, ClockKind};
-use radix_abi::signal::{SIGCHLD, SIGNALS};
+use radix_abi::signal::{SIGCHLD, SIGKILL, SIGNALS, SIGSTOP};
 use radix_abi::startup;
 use radix_cap::Rights;
 use radix_hal::UserMode;
@@ -64,6 +72,7 @@ use radix_sync::Mutex;
 pub use signal::ThreadSignals;
 
 use super::methods::{Answer, answer};
+use super::numbers::{self, NumbersRef};
 use super::objects;
 use super::process::{ProcessObject, ProcessRef};
 use super::{Result, UserRef, cap_error, error};
@@ -278,6 +287,7 @@ fn join(tree: &mut Tree<ProcessRef, Kmalloc>, process: &ProcessRef) -> Result<()
         return Ok(());
     }
     tree.insert_root(process.number(), process.clone()).map_err(tree_error)?;
+    tree.set_space(process.number(), process.space_first());
     process.posix.lock().in_tree = true;
     Ok(())
 }
@@ -414,6 +424,9 @@ pub fn cpu_ns(process: &ProcessObject) -> u64 {
 /// SIGHUP. Called from `ProcessObject::finish`, perhaps with the store
 /// locked.
 pub fn exited(process: &ProcessObject) {
+    // A number space's process 1 closes the space as it ends, and the rest
+    // of the space is killed once the tree is let go (ADR 0631).
+    let closing = process.numbers().filter(|space| process.is_space_first() && space.end());
     let (in_tree, ended, terminal) = {
         let mut posix = process.posix.lock();
         posix.timers = [timer::Timer::OFF; 3];
@@ -433,6 +446,9 @@ pub fn exited(process: &ProcessObject) {
         terminal.leader_exited(pid);
     }
     if !in_tree {
+        if let Some(space) = closing {
+            kill_space(pid, &space);
+        }
         return;
     }
     let times = {
@@ -449,7 +465,7 @@ pub fn exited(process: &ProcessObject) {
         let Some(me) = tree.get(pid) else { return (None, None, Vec::new_in(kmalloc())) };
         let session = me.session;
         let parent = find(tree, me.parent);
-        let reaper = find(tree, tree.reaper(me.parent));
+        let reaper = find(tree, tree.orphans_go_to(pid));
         let reaps = |process: &Option<ProcessRef>| {
             process.as_ref().is_some_and(|process| process.posix.lock().actions.reaps_children())
         };
@@ -526,6 +542,56 @@ pub fn exited(process: &ProcessObject) {
         signal::send_group(group, radix_abi::signal::SIGHUP, info);
         signal::send_group(group, radix_abi::signal::SIGCONT, info);
     }
+    if let Some(space) = closing {
+        kill_space(pid, &space);
+    }
+}
+
+/// Sends SIGKILL to every process of `space`, whose process 1, numbered
+/// `first`, has ended, and of the spaces below it, as Linux kills a PID
+/// namespace when its init ends. A few at a time, gathered with the tree
+/// locked and sent with it let go, so that nothing is allocated: a process
+/// sent SIGKILL is ending, and is not gathered again.
+fn kill_space(first: u64, space: &NumbersRef) {
+    const BATCH: usize = 16;
+    let info = radix_posix::signal::Info {
+        code: radix_posix::signal::SI_KERNEL,
+        errno: 0,
+        pid: 0,
+        status: 0,
+    };
+    let below = |member: &radix_posix::tree::Member<ProcessRef>| {
+        numbers::within(member.handle.numbers().as_ref(), space)
+    };
+    // At most one round for each member there was.
+    let rounds = with_tree(|tree| tree.len());
+    for _ in 0..=rounds {
+        let mut batch: [Option<ProcessRef>; BATCH] = [const { None }; BATCH];
+        let mut found = 0;
+        with_tree(|tree| {
+            tree.end_space(first, below, &mut |member| {
+                if found < BATCH && !member.handle.is_ending() {
+                    batch[found] = Some(member.handle.clone());
+                    found += 1;
+                }
+            });
+        });
+        if found == 0 {
+            break;
+        }
+        for member in batch.iter().flatten() {
+            signal::send_process(member, SIGKILL, info);
+        }
+    }
+}
+
+/// Whether `sig` from `sender` is dropped before it reaches `target`: SIGKILL
+/// and SIGSTOP to a number space's process 1 from inside the space, which
+/// Linux spares a PID namespace's init (ADR 0631).
+fn shielded(sender: &ProcessObject, target: &ProcessObject, sig: u32) -> bool {
+    (sig == SIGKILL || sig == SIGSTOP)
+        && target.is_space_first()
+        && target.numbers().is_some_and(|space| numbers::within(sender.numbers().as_ref(), &space))
 }
 
 /// Sends `parent` SIGCHLD for its child `pid`, which ended `ended`, and
@@ -592,7 +658,9 @@ pub fn method(
         }
         process::WAIT => {
             let a = process::WaitArgs::decode(args)?;
-            let (pid, status, user_ns, system_ns) = wait_child(me, a.pid, a.flags)?;
+            let found = wait_child(me, a.pid, a.flags)?;
+            let (pid, status) = (found.pid, found.status);
+            let (user_ns, system_ns) = (found.user_ns, found.system_ns);
             let results = process::WaitResults { pid, status, user_ns, system_ns };
             answer(label, process::WaitResults::WORDS, results.encode())
         }
@@ -888,14 +956,49 @@ pub fn method(
             super::linux::forward::claim(user, a.to)?;
             answer(label, 0, [0; 8])
         }
+        process::MAKE_NUMBER_SPACE => {
+            let a = process::MakeNumberSpaceArgs::decode(args)?;
+            numbers::make_in(user, a.to)?;
+            answer(label, 0, [0; 8])
+        }
+        process::MAKE_HOST_NAME => {
+            let a = process::MakeHostNameArgs::decode(args)?;
+            crate::user::host::make_in(user, &a)?;
+            answer(label, 0, [0; 8])
+        }
+        process::ADOPT_ORPHANS => {
+            let a = process::AdoptOrphansArgs::decode(args)?;
+            let (was, _) = orphan_settings(me, |reaper, _| *reaper = a.adopt)?;
+            let results = process::AdoptOrphansResults { was };
+            answer(label, process::AdoptOrphansResults::WORDS, results.encode())
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }
 
+/// What [`wait_child`] found: none if `pid` is 0 (a `NO_HANG` wait with
+/// nothing to report).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Waited {
+    /// The child's machine number.
+    pub pid: u64,
+    /// Its number as the waiter sees it, 0 for none: read before a child
+    /// that is reaped lets its numbers go, as it may as the wait returns
+    /// (ADR 0631), so the Linux table reads it here rather than after.
+    pub seen: u64,
+    /// Its wait status.
+    pub status: u32,
+    /// Its CPU time in user mode.
+    pub user_ns: u64,
+    /// Its CPU time in the kernel.
+    pub system_ns: u64,
+}
+
 /// `wait`: waits for a child of `me` that `pid` names to change as
-/// `flags` asks.
+/// `flags` asks. The Linux table's `wait4` and `waitid` call it directly,
+/// for the number the waiter sees.
 #[inline(never)]
-fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<(u64, u32, u64, u64)> {
+pub fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<Waited> {
     let for_ = WaitFor {
         stopped: flags.contains(ChildWaitFlags::STOPPED),
         continued: flags.contains(ChildWaitFlags::CONTINUED),
@@ -922,11 +1025,17 @@ fn wait_child(me: &ProcessRef, pid: i64, flags: ChildWaitFlags) -> Result<(u64, 
                 if let Some(process) = &reaped {
                     process.reaped();
                 }
+                // Before the reaped child goes: the last reference lets
+                // its numbers go.
+                let seen = numbers::seen_by(me, pid).unwrap_or(0);
                 drop(reaped);
-                return Ok((pid, status, times.0, times.1.saturating_sub(times.0)));
+                let (user_ns, system_ns) = (times.0, times.1.saturating_sub(times.0));
+                return Ok(Waited { pid, seen, status, user_ns, system_ns });
             }
             Found::NoChild => return Err(error(Kernel::NoChild)),
-            Found::NotYet if flags.contains(ChildWaitFlags::NO_HANG) => return Ok((0, 0, 0, 0)),
+            Found::NotYet if flags.contains(ChildWaitFlags::NO_HANG) => {
+                return Ok(Waited::default());
+            }
             Found::NotYet => {}
         }
         wait::wait_until(child_key(me), "wait", || {
@@ -951,6 +1060,7 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
     // whose lock every process shares, has nothing to add.
     if pid > 0 && pid.unsigned_abs() == me.number() {
         if sig != 0
+            && !shielded(me, me, sig)
             && signal::send_process(me, sig, info) == signal::Sent::Full
             && info.code == radix_posix::signal::SI_QUEUE
         {
@@ -969,13 +1079,26 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
         let group = tree.get(sender).map_or(0, |m| m.group);
         let mut allowed = 0;
         let mut failed = false;
-        let count = tree.targets(sender, group, pid, &mut |member| {
+        let mut count = 0;
+        tree.targets(sender, group, pid, &mut |member| {
+            // From inside a number space, -1 reaches only the processes it
+            // has numbers for, past its process 1, as on Linux.
+            if pid == -1
+                && me.in_space()
+                && numbers::seen_by(me, member.pid).is_none_or(|number| number <= 1)
+            {
+                return;
+            }
+            count += 1;
             if !tree.may_signal(sender, member.pid, same_user, same_domain) {
                 return;
             }
             allowed += 1;
             // A zombie counts as signalled, and nothing happens to it.
             if matches!(member.life, radix_posix::tree::Life::Zombie { .. }) {
+                return;
+            }
+            if shielded(me, &member.handle, sig) {
                 return;
             }
             if first.is_none() {

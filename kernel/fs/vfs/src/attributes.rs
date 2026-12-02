@@ -19,10 +19,16 @@
 //!
 //! Any other name is not supported. Filesystems keep the values; FAT and
 //! exFAT keep none.
+//!
+//! Through a capability with a user map, the owner record's name
+//! ([`owners::RECORD`]) is hidden: lists leave it out, reading or removing
+//! it finds none, and setting it is not permitted (ADR 0632). The checks
+//! of who owns a node are made against what it shows too.
 
 use crate::acl::{self, Acl};
 use crate::mem::{self, KArc, KVec};
 use crate::mount::Location;
+use crate::owners;
 use crate::{AccessChange, Error, Kind, Node, Result, Setting, Who, mode, want};
 
 /// The longest name, in bytes: Linux's XATTR_NAME_MAX.
@@ -76,7 +82,22 @@ fn space(name: &[u8]) -> Result<Space> {
 /// Whether `name` is shown to `who` in a list: a `trusted.` name only
 /// with the bypass right, as Linux shows them only to CAP_SYS_ADMIN.
 fn shown(who: &Who, name: &[u8]) -> bool {
-    who.bypass || !name.starts_with(b"trusted.")
+    (who.bypass || !name.starts_with(b"trusted."))
+        && !(who.inside.is_some() && name.strip_suffix(&[0]).unwrap_or(name) == owners::RECORD)
+}
+
+/// Whether `name` is the owner record's, hidden from `who` because it
+/// acts through a capability with a user map.
+fn hidden(who: &Who, name: &[u8]) -> bool {
+    who.inside.is_some() && name == owners::RECORD
+}
+
+/// Whether `who` owns `node` as Linux's `inode_owner_or_capable` has it:
+/// its real owner, and through a mapped capability, the owner it shows
+/// or one with CAP_FOWNER over it inside the map.
+fn owns(who: &Who, node: &dyn Node) -> bool {
+    who.owns(node.access())
+        && who.inside.as_ref().is_none_or(|inside| inside.owns(inside.checked(node)))
 }
 
 /// The value of `node`'s attribute `name`, as getxattr(2) reads it for
@@ -84,6 +105,9 @@ fn shown(who: &Who, name: &[u8]) -> bool {
 /// ([`acl::as_read`]).
 pub fn get(who: &Who, node: &dyn Node, name: &[u8]) -> Result<KVec<u8>> {
     let kind = node.kind();
+    if hidden(who, name) {
+        return Err(Error::NoAttribute);
+    }
     match space(name)? {
         Space::User => {
             if !matches!(kind, Kind::File | Kind::Directory) {
@@ -105,7 +129,8 @@ pub fn get(who: &Who, node: &dyn Node, name: &[u8]) -> Result<KVec<u8>> {
 /// after it, as listxattr(2) gives them.
 pub fn list(who: &Who, node: &dyn Node) -> Result<KVec<u8>> {
     let names = node.list_attributes()?;
-    if who.bypass || !names.windows(8).any(|w| w == b"trusted.") {
+    let trusted = !who.bypass && names.windows(8).any(|w| w == b"trusted.");
+    if !trusted && who.inside.is_none() {
         return Ok(names);
     }
     let mut shown_names = mem::vec_with_capacity(names.len())?;
@@ -132,6 +157,13 @@ fn may_change(who: &Who, at: &Location, space: Space) -> Result<()> {
             if kind == Kind::Directory && access.mode & mode::STICKY != 0 && !who.owns(access) {
                 return Err(Error::NotPermitted);
             }
+            if let Some(inside) = &who.inside {
+                let shown = inside.checked(node);
+                if kind == Kind::Directory && shown.mode & mode::STICKY != 0 && !inside.owns(shown)
+                {
+                    return Err(Error::NotPermitted);
+                }
+            }
             who.check(node, want::WRITE)
         }
         Space::Trusted | Space::Security if !who.bypass => Err(Error::NotPermitted),
@@ -140,7 +172,7 @@ fn may_change(who: &Who, at: &Location, space: Space) -> Result<()> {
             if kind == Kind::Symlink {
                 return Err(Error::NotSupported);
             }
-            if who.owns(node.access()) { Ok(()) } else { Err(Error::NotPermitted) }
+            if owns(who, node) { Ok(()) } else { Err(Error::NotPermitted) }
         }
     }
 }
@@ -156,6 +188,9 @@ pub fn set(who: &Who, at: &Location, name: &[u8], value: &[u8], how: Setting) ->
     let space = space(name)?;
     if value.len() > VALUE_MAX {
         return Err(Error::OutOfRange);
+    }
+    if hidden(who, name) {
+        return Err(Error::NotPermitted);
     }
     may_change(who, at, space)?;
     let node = &*at.node;
@@ -199,6 +234,9 @@ fn gone(node: &dyn Node, name: &[u8]) -> Result<()> {
 /// access list goes and leaves the mode as it is, as on Linux.
 pub fn remove(who: &Who, at: &Location, name: &[u8]) -> Result<()> {
     let space = space(name)?;
+    if hidden(who, name) {
+        return Err(Error::NoAttribute);
+    }
     may_change(who, at, space)?;
     at.node.remove_attribute(name)
 }

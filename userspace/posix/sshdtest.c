@@ -224,6 +224,36 @@ static int alice(void) {
 	return check_end();
 }
 
+// What the host runs in an SSH session of alice's, `sshdtest domain`:
+// the session runs in her own domain, people/alice, and holds it in
+// SLOT_DOMAIN with the read and write rights, so it makes a domain below
+// it but cannot raise its limit (ADR 0630).
+static int domain(void) {
+	check_start("sshdtest (domain)");
+	char line[128] = "", path[64];
+	snprintf(path, sizeof(path), "/processes/%d/status", (int)getpid());
+	FILE *status = fopen(path, "r");
+	CHECK(status != NULL);
+	while(status && fgets(line, sizeof(line), status) && strncmp(line, "domain: ", 8))
+		;
+	if(status)
+		fclose(status);
+	CHECK(!strcmp(line, "domain: people/alice\n"));
+	CHECK((rights_of(RADIX_STARTUP_SLOT_DOMAIN) & RADIX_RIGHTS_WRITE) != 0);
+	CHECK((rights_of(RADIX_STARTUP_SLOT_DOMAIN) & RADIX_RIGHTS_CONTROL) == 0);
+	CHECK_STATUS(radix_resource_domain_set_limit(RADIX_STARTUP_SLOT_DOMAIN, 1024), EACCES);
+	uint32_t below;
+	spare(&below, 1);
+	const char *name = "probe";
+	CHECK(radix_resource_domain_create(RADIX_STARTUP_SLOT_DOMAIN, name, strlen(name),
+			      RADIX_RESOURCE_DOMAIN_WEIGHT_DEFAULT, RADIX_RESOURCE_DOMAIN_NO_LIMIT,
+			      RADIX_OOM_CLASS_APP, below) == 0);
+	// A domain she makes is hers to limit.
+	CHECK(radix_resource_domain_set_limit(below, 1024) == 0);
+	radix_capability_delete(below);
+	return check_end();
+}
+
 // The keys: the host's two, from its port 80, and the guest's own, in
 // alice's authorized_keys; the first in bob's too, which others may
 // write.
@@ -435,6 +465,8 @@ static void off(void) {
 int main(int argc, char **argv) {
 	if(argc == 2 && !strcmp(argv[1], "alice"))
 		return alice();
+	if(argc == 2 && !strcmp(argv[1], "domain"))
+		return domain();
 	check_start("sshdtest");
 	authd_answers();
 	RUN(accounts);

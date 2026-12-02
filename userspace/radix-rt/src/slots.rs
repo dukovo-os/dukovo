@@ -3,24 +3,27 @@
 
 //! The program's free capability slots.
 //!
-//! The slots radix-startup(2) gives a meaning (up to SLOT_JIT) are
-//! the program's; the rest of its capability space is handed out here,
-//! one slot at a time, for the capabilities the runtime and the program
-//! make.
+//! The slots radix-startup(2) gives a meaning (up to SLOT_HOST) are the
+//! program's; the rest of its capability space is handed out here, one
+//! slot at a time, for the capabilities the runtime and the program make.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use radix_abi::startup;
 
-/// The first slot handed out: the one after the jit capability's, which
-/// comes after linuxd's endpoint's, the domain's, the kernel settings',
-/// the firewall's and the cards'.
-pub const FIRST: u32 = startup::SLOT_JIT + 1;
+/// The first slot handed out: the one after the host name's, which comes
+/// after the user map's, the number space's, the jit capability's,
+/// linuxd's endpoint's, the domain's, the kernel settings', the
+/// firewall's and the cards'.
+pub const FIRST: u32 = startup::SLOT_HOST + 1;
 const _: () = assert!(startup::SLOT_FIREWALL >= startup::SLOT_DEVICE + startup::DEVICE_SLOTS);
 const _: () = assert!(startup::SLOT_SETTINGS > startup::SLOT_FIREWALL);
 const _: () = assert!(startup::SLOT_DOMAIN > startup::SLOT_SETTINGS);
 const _: () = assert!(startup::SLOT_LINUX > startup::SLOT_DOMAIN);
 const _: () = assert!(startup::SLOT_JIT > startup::SLOT_LINUX);
+const _: () = assert!(startup::SLOT_NUMBERS > startup::SLOT_JIT);
+const _: () = assert!(startup::SLOT_USERS > startup::SLOT_NUMBERS);
+const _: () = assert!(startup::SLOT_HOST > startup::SLOT_USERS);
 const _: () = assert!(FIRST < startup::SLOT_FD_BASE);
 
 const WORDS: usize = startup::SLOTS as usize / 64;

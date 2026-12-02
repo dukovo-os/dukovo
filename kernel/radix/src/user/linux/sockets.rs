@@ -147,8 +147,15 @@ fn through_network<T>(mut call: impl FnMut(u32) -> Result<T>) -> Result<T> {
 enum Flavor {
     /// A network socket, a stream, a datagram or a ping socket.
     Inet(SocketType),
-    /// A Unix socket.
-    Unix { datagram: bool },
+    /// A Unix socket, a stream, a datagram or a sequenced packet socket.
+    Unix(SocketType),
+}
+
+/// Whether a Unix socket of `kind` keeps the bounds of what is sent on
+/// it, so that a receive takes one datagram or record whole: all but a
+/// stream socket.
+fn keeps_bounds(kind: SocketType) -> bool {
+    kind != SocketType::Stream
 }
 
 /// Reads, or with `set` writes, socket option `option` of `slot`: its
@@ -175,7 +182,7 @@ fn flavor(me: &ThreadRef, user: &UserRef, slot: u32) -> Result<Flavor> {
         Err(Error::Native(status)) if is(status, Kernel::NotSupported) => {
             let kind =
                 option(me, user, slot, SocketOption::UnixKind, None).map_err(socket_error)?;
-            Ok(Flavor::Unix { datagram: kind == u64::from(SocketType::Datagram.raw()) })
+            Ok(Flavor::Unix(SocketType::from_raw(kind as u32).unwrap_or(SocketType::Stream)))
         }
         Err(err) => Err(socket_error(err)),
     }
@@ -199,6 +206,17 @@ fn description_flags(non_blocking: bool, close_on_exec: bool) -> PipeFlags {
     flags
 }
 
+/// The process's method that makes an `AF_UNIX` socket, or a pair, of
+/// `kind`, and the flags it takes: `datagram` for a datagram socket, else
+/// `stream`, with records for a sequenced packet socket (ADR 0633).
+fn unix_maker(kind: SocketType, flags: PipeFlags, datagram: u32, stream: u32) -> (u32, PipeFlags) {
+    match kind {
+        SocketType::Datagram => (datagram, flags),
+        SocketType::SequencedPacket => (stream, flags.union(PipeFlags::RECORDS)),
+        _ => (stream, flags),
+    }
+}
+
 /// `socket(domain, type, protocol)`: the process's `socket` or
 /// `datagram_socket` for an `AF_UNIX` socket, a network capability's
 /// `socket` for a network one, into the lowest free descriptor.
@@ -212,11 +230,12 @@ pub fn socket(
     let make = lx::socket(domain as i32, kind as i32, protocol as i32).map_err(Error::Errno)?;
     let flags = description_flags(make.non_blocking, make.close_on_exec);
     into_free(user, 0, |slot| match make.kind {
-        lx::Kind::Unix { datagram } => {
-            let (label, words) = if datagram {
-                (process::DATAGRAM_SOCKET, process::DatagramSocketArgs { to: slot, flags }.encode())
+        lx::Kind::Unix { kind } => {
+            let (label, flags) = unix_maker(kind, flags, process::DATAGRAM_SOCKET, process::SOCKET);
+            let words = if label == process::DATAGRAM_SOCKET {
+                process::DatagramSocketArgs { to: slot, flags }.encode()
             } else {
-                (process::SOCKET, process::SocketArgs { to: slot, flags }.encode())
+                process::SocketArgs { to: slot, flags }.encode()
             };
             results(me, user, SLOT_PROCESS, label, words).map_err(socket_error)?;
             Ok(slot)
@@ -246,17 +265,15 @@ pub fn socketpair(
     sv: u64,
 ) -> Result<u64> {
     let make = lx::socketpair(domain as i32, kind as i32, protocol as i32).map_err(Error::Errno)?;
-    let lx::Kind::Unix { datagram } = make.kind else { return fail(EOPNOTSUPP) };
+    let lx::Kind::Unix { kind } = make.kind else { return fail(EOPNOTSUPP) };
     let flags = description_flags(make.non_blocking, make.close_on_exec);
+    let (label, flags) = unix_maker(kind, flags, process::DATAGRAM_PAIR, process::SOCKET_PAIR);
     let (first, second) = into_free(user, 0, |first| {
         into_free(user, first - SLOT_FD_BASE + 1, |second| {
-            let (label, words) = if datagram {
-                (
-                    process::DATAGRAM_PAIR,
-                    process::DatagramPairArgs { first, second, flags }.encode(),
-                )
+            let words = if label == process::DATAGRAM_PAIR {
+                process::DatagramPairArgs { first, second, flags }.encode()
             } else {
-                (process::SOCKET_PAIR, process::SocketPairArgs { first, second, flags }.encode())
+                process::SocketPairArgs { first, second, flags }.encode()
             };
             results(me, user, SLOT_PROCESS, label, words).map_err(socket_error)?;
             Ok((first, second))
@@ -442,7 +459,7 @@ pub fn bind(me: &ThreadRef, user: &UserRef, fd: u64, address: u64, length: u64) 
     let slot = paths::slot_of(fd)?;
     let name = read_sockaddr(address, length)?;
     match flavor(me, user, slot)? {
-        Flavor::Unix { .. } => bind_unix(user, slot, &name)?,
+        Flavor::Unix(_) => bind_unix(user, slot, &name)?,
         Flavor::Inet(kind) => {
             let bytes = lx::inet_address(&name).map_err(Error::Errno)?;
             // A stream socket bound to a port the kernel picks is likely to
@@ -519,7 +536,7 @@ pub fn connect(me: &ThreadRef, user: &UserRef, fd: u64, address: u64, length: u6
                 })
             })?;
         }
-        Flavor::Unix { .. } => connect_unix(me, user, slot, &name)?,
+        Flavor::Unix(_) => connect_unix(me, user, slot, &name)?,
     }
     Ok(0)
 }
@@ -688,7 +705,9 @@ fn send_inet(
 
 /// `sendto(fd, buf, len, flags, addr, addrlen)`, and `send` with no
 /// address: the native `send`, or with an address `send_to` for a network
-/// socket and the directory's `send_datagram` for a Unix one.
+/// socket and the directory's `send_datagram` for a Unix one. A
+/// sequenced packet socket sends on its connection, whatever address it
+/// is given, as Linux's does.
 pub fn sendto(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     let slot = paths::slot_of(a[0])?;
     let (flags, address, length) = (a[3], a[4], a[5]);
@@ -701,7 +720,8 @@ pub fn sendto(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
     let name = read_sockaddr(address, length)?;
     match flavor(me, user, slot)? {
         Flavor::Inet(_) => send_inet(user, slot, &data, flags, Some(&name)),
-        Flavor::Unix { .. } => send_to_name(user, slot, &data, flags, &name, &[]),
+        Flavor::Unix(SocketType::SequencedPacket) => send_bytes(user, slot, &data, flags, &[]),
+        Flavor::Unix(_) => send_to_name(user, slot, &data, flags, &name, &[]),
     }
 }
 
@@ -754,26 +774,29 @@ fn rights_of(me: &ThreadRef, user: &UserRef, control: &[u8]) -> Result<Vec<u32, 
     Ok(slots)
 }
 
-/// A `sendmsg` on Unix socket `slot`: a datagram, with or without a name,
-/// or a stream's bytes, with the descriptors `slots` riding on the first.
-/// The buffers go in one call, a datagram whole and a stream's as many
-/// bytes as the socket takes.
+/// A `sendmsg` on Unix socket `slot`, of `kind`: a datagram, with or
+/// without a name, a record, or a stream's bytes, with the descriptors
+/// `slots` riding on the first. The buffers go in one call, a datagram or
+/// a record whole and a stream's as many bytes as the socket takes.
 fn send_unix_message(
     me: &ThreadRef,
     user: &UserRef,
     slot: u32,
-    datagram: bool,
+    kind: SocketType,
     msg: &Message,
     flags: u32,
 ) -> Result<u64> {
     let slots = rights_of(me, user, &msg.control)?;
-    let named = !msg.name.is_empty();
-    if datagram && msg.iovs.total > file::DATAGRAM_MAX {
+    // A sequenced packet socket sends on its connection, whatever name it
+    // is given, as Linux's does.
+    let named = !msg.name.is_empty() && kind != SocketType::SequencedPacket;
+    if kind == SocketType::Datagram && msg.iovs.total > file::DATAGRAM_MAX {
         return fail(EMSGSIZE);
     }
     // A stream with no bytes sends none, as on Linux, whatever it carries;
-    // a stream given a name fails as Linux's does, whatever it sends.
-    if !datagram && !named && msg.iovs.total == 0 {
+    // a stream given a name fails as Linux's does, whatever it sends. An
+    // empty record is a record.
+    if kind == SocketType::Stream && !named && msg.iovs.total == 0 {
         return Ok(0);
     }
     let data = Buffers::new(&msg.iovs.parts)?;
@@ -806,7 +829,7 @@ fn send_message(
     let bits = lx::send_flags(flags).map_err(Error::Errno)?;
     match flavor(me, user, slot)? {
         Flavor::Inet(_) => send_inet_message(user, slot, msg, bits),
-        Flavor::Unix { datagram } => send_unix_message(me, user, slot, datagram, msg, bits),
+        Flavor::Unix(kind) => send_unix_message(me, user, slot, kind, msg, bits),
     }
 }
 
@@ -911,17 +934,18 @@ impl Receiving<'_> {
     /// some bytes (which are then what it returns). `step` is one native
     /// receive into what is left of `out`: how many bytes it took, and
     /// whether descriptors came with them, which end the receive, as on
-    /// Linux. A datagram socket takes one datagram, whatever `MSG_WAITALL`
-    /// says, and `MSG_PEEK` is one receive, as a second would see the same
-    /// bytes again. A cancellation point until bytes come.
+    /// Linux. A socket that keeps the `bounds` of what is sent on it takes
+    /// one datagram or record, whatever `MSG_WAITALL` says, and `MSG_PEEK`
+    /// is one receive, as a second would see the same bytes again. A
+    /// cancellation point until bytes come.
     fn vector(
         &self,
         out: &mut Buffers<'_>,
-        datagram: bool,
+        bounds: bool,
         mut step: impl FnMut(&mut Buffers<'_>) -> Result<(u64, bool)>,
     ) -> Result<u64> {
-        lx::check_receive_flags(self.flags, datagram).map_err(Error::Errno)?;
-        if datagram || self.flags & lx::MSG_PEEK != 0 {
+        lx::check_receive_flags(self.flags, bounds).map_err(Error::Errno)?;
+        if bounds || self.flags & lx::MSG_PEEK != 0 {
             return step(out).map(|(taken, _)| taken);
         }
         let wait_all = self.flags & lx::MSG_WAITALL != 0 && self.flags & lx::MSG_DONTWAIT == 0;
@@ -950,18 +974,20 @@ impl Receiving<'_> {
     }
 
     /// [`Receiving::vector`] on a Unix socket, with room for `room`
-    /// descriptors: the bytes, and what the last native receive gave besides
-    /// them, none if no receive was made.
+    /// descriptors, which keeps the `bounds` of what is sent on it if it
+    /// is a datagram or sequenced packet socket: the bytes, and what the
+    /// last native receive gave besides them, none if no receive was made.
     fn unix(
         &self,
         out: &mut Buffers<'_>,
         room: usize,
-        datagram: bool,
+        bounds: bool,
     ) -> Result<(u64, Option<UnixReceived>)> {
         let mut last = None;
-        let length = self.vector(out, datagram, |out| {
+        let length = self.vector(out, bounds, |out| {
             let got = self.unix_once(out, room)?;
-            // A datagram's count is its whole size, which `out` may have cut.
+            // A datagram's or a record's count is its whole size, which
+            // `out` may have cut.
             let taken = got.count.min(out.len() as u64);
             let came = !got.slots.is_empty() || got.lost != 0;
             last = Some(got);
@@ -1023,26 +1049,29 @@ fn receive_message(
     let receiving = Receiving { user, slot, flags };
     match kind {
         Flavor::Inet(kind) => inet_message(&receiving, kind, hdr, iovs.total, &mut out),
-        Flavor::Unix { datagram } => {
-            unix_message(me, &receiving, hdr, iovs.total, &mut out, datagram)
+        Flavor::Unix(kind) => {
+            unix_message(me, &receiving, hdr, iovs.total, &mut out, keeps_bounds(kind))
         }
     }
 }
 
-/// A `recvmsg` into `out`, `total` bytes of buffers, on a Unix socket.
+/// A `recvmsg` into `out`, `total` bytes of buffers, on a Unix socket,
+/// which keeps the `bounds` of what is sent on it if it is a datagram or
+/// sequenced packet socket: `MSG_TRUNC` in `msg_flags` says that the
+/// datagram or record was cut short.
 fn unix_message(
     me: &ThreadRef,
     receiving: &Receiving<'_>,
     hdr: &Msghdr,
     total: u64,
     out: &mut Buffers<'_>,
-    datagram: bool,
+    bounds: bool,
 ) -> Result<Received> {
     let user = receiving.user;
     let room = descriptor_room(me, user, receiving.slot, hdr);
-    let (length, last) = receiving.unix(out, room, datagram)?;
+    let (length, last) = receiving.unix(out, room, bounds)?;
     let Some(got) = last else { return Ok(Received::default()) };
-    let whole = receiving.flags & lx::MSG_TRUNC != 0 && datagram;
+    let whole = receiving.flags & lx::MSG_TRUNC != 0 && bounds;
     let mut received = Received {
         length: if whole { got.count } else { length },
         flags: if got.count > total { lx::MSG_TRUNC } else { 0 },
@@ -1228,9 +1257,10 @@ pub fn recvfrom(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
         }
         // A Unix socket says who sent what it received, which for a
         // datagram socket is not the socket it is connected to.
-        Flavor::Unix { datagram } => {
-            let (got, last) = receiving.unix(&mut out, 0, datagram)?;
-            let whole = last.as_ref().filter(|_| flags & lx::MSG_TRUNC != 0 && datagram);
+        Flavor::Unix(kind) => {
+            let bounds = keeps_bounds(kind);
+            let (got, last) = receiving.unix(&mut out, 0, bounds)?;
+            let whole = last.as_ref().filter(|_| flags & lx::MSG_TRUNC != 0 && bounds);
             let sender =
                 last.as_ref().map(|last| last.from.bytes()).filter(|name| !name.is_empty());
             (whole.map_or(got, |last| last.count), sender.map(Sockaddr::unix))
@@ -1286,13 +1316,11 @@ fn unix_getsockopt(
             out[..UCRED_SIZE].copy_from_slice(&peer_credentials(me, user, slot)?);
             return Ok((out, room.min(UCRED_SIZE)));
         }
-        lx::SO_TYPE => {
-            if kind()? == u64::from(SocketType::Datagram.raw()) {
-                lx::SOCK_DGRAM as i32
-            } else {
-                lx::SOCK_STREAM as i32
-            }
-        }
+        lx::SO_TYPE => match SocketType::from_raw(kind()? as u32) {
+            Some(SocketType::Datagram) => lx::SOCK_DGRAM as i32,
+            Some(SocketType::SequencedPacket) => lx::SOCK_SEQPACKET as i32,
+            _ => lx::SOCK_STREAM as i32,
+        },
         lx::SO_PASSCRED => i32::from(
             option(me, user, slot, SocketOption::PassCredentials, None).map_err(socket_error)? != 0,
         ),
@@ -1345,6 +1373,8 @@ fn inet_getsockopt(
                 (SocketType::Ping, false) => lx::IPPROTO_ICMP,
                 (SocketType::Datagram, _) => lx::IPPROTO_UDP,
                 (SocketType::Stream, _) => lx::IPPROTO_TCP,
+                // A Unix socket's type alone.
+                (SocketType::SequencedPacket, _) => 0,
             },
             _ => u32::from(state.listening),
         };
@@ -1378,8 +1408,8 @@ pub fn getsockopt(
     let Ok(room) = usize::try_from(i32::from_le_bytes(room)) else { return fail(EINVAL) };
     let (bytes, len) = match flavor(me, user, slot)? {
         Flavor::Inet(kind) => inet_getsockopt(me, user, slot, kind, level, name, room)?,
-        Flavor::Unix { .. } if level != lx::SOL_SOCKET => return fail(ENOPROTOOPT),
-        Flavor::Unix { .. } => unix_getsockopt(me, user, slot, name, room)?,
+        Flavor::Unix(_) if level != lx::SOL_SOCKET => return fail(ENOPROTOOPT),
+        Flavor::Unix(_) => unix_getsockopt(me, user, slot, name, room)?,
     };
     if len > 0 {
         copy_out(value, &bytes[..len])?;
@@ -1464,7 +1494,7 @@ pub fn setsockopt(
     let value = &bytes[..kept];
     match flavor(me, user, slot)? {
         Flavor::Inet(_) => inet_setsockopt(me, user, slot, level, name, value)?,
-        Flavor::Unix { .. } => unix_setsockopt(me, user, slot, level, name, value)?,
+        Flavor::Unix(_) => unix_setsockopt(me, user, slot, level, name, value)?,
     }
     Ok(0)
 }

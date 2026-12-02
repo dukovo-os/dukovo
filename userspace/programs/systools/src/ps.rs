@@ -604,7 +604,7 @@ impl Row<'_> {
                 (false, false) => "no",
             }
             .into(),
-            "domain" => p.domain.clone(),
+            "domain" => p.domain_path.clone(),
             _ => "?".into(),
         }
     }

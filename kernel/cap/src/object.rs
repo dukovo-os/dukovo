@@ -92,10 +92,20 @@ pub enum ObjectKind {
     LinuxCall = 26,
     /// What lets a launcher give a process memory.jit (ADR 0624).
     Jit = 27,
+    /// A number space: the numbers of the processes in it, as Linux's PID
+    /// namespaces give them (ADR 0631).
+    NumberSpace = 28,
+    /// A user map: the ids a container shows, every one of them its
+    /// maker's user (ADR 0632).
+    UserMap = 29,
+    /// A host name: the name and domain a container's programs see, as
+    /// Linux's UTS namespaces give them (ADR 0634).
+    HostName = 30,
 }
 
-/// How many kinds there are.
-pub const KINDS: usize = 28;
+/// One more than the highest kind's number: the size of a table with an
+/// entry for each kind, at its [`ObjectKind::index`].
+pub const KINDS: usize = 31;
 
 impl ObjectKind {
     /// Every kind, in the order of their numbers.
@@ -128,11 +138,21 @@ impl ObjectKind {
         ObjectKind::EventQueue,
         ObjectKind::LinuxCall,
         ObjectKind::Jit,
+        ObjectKind::NumberSpace,
+        ObjectKind::UserMap,
+        ObjectKind::HostName,
     ];
 
-    /// The kind numbered `n`.
+    /// The kind numbered `n`, if one is.
     pub const fn from_index(n: usize) -> Option<ObjectKind> {
-        if n < KINDS { Some(ObjectKind::ALL[n]) } else { None }
+        let mut at = 0;
+        while at < ObjectKind::ALL.len() {
+            if ObjectKind::ALL[at].index() == n {
+                return Some(ObjectKind::ALL[at]);
+            }
+            at += 1;
+        }
+        None
     }
 
     /// The kind's number.
@@ -149,9 +169,11 @@ impl ObjectKind {
                 Rights::READ.union(Rights::WRITE).union(Rights::EXECUTE).union(Rights::CONTROL)
             }
             ObjectKind::Frame => Rights::READ.union(Rights::WRITE).union(Rights::EXECUTE),
-            ObjectKind::AddressSpace | ObjectKind::Thread | ObjectKind::ResourceDomain => {
-                Rights::READ.union(Rights::CONTROL)
-            }
+            ObjectKind::AddressSpace | ObjectKind::Thread => Rights::READ.union(Rights::CONTROL),
+            // Writing divides a domain: makes domains and processes below
+            // it, which a person may do in their own (ADR 0630); control
+            // also changes its limits and stops it.
+            ObjectKind::ResourceDomain => Rights::READ.union(Rights::WRITE).union(Rights::CONTROL),
             ObjectKind::Process => Rights::READ.union(Rights::CONTROL).union(Rights::SIGNAL),
             ObjectKind::Endpoint => Rights::SEND
                 .union(Rights::RECEIVE)
@@ -204,6 +226,14 @@ impl ObjectKind {
             ObjectKind::LinuxCall => Rights::READ.union(Rights::WRITE).union(Rights::CONTROL),
             // Control gives a process memory.jit.
             ObjectKind::Jit => Rights::CONTROL,
+            // Read gives a space's numbers; write puts a process in it
+            // (radix-process(2)'s `join`).
+            ObjectKind::NumberSpace => Rights::READ.union(Rights::WRITE),
+            // Reading asks its ranges; writing gives it to a directory or
+            // a process.
+            ObjectKind::UserMap => Rights::READ.union(Rights::WRITE),
+            // Reading gives the names; writing changes them.
+            ObjectKind::HostName => Rights::READ.union(Rights::WRITE),
         };
         own.union(Rights::COPY).union(Rights::TRANSFER)
     }
@@ -272,6 +302,9 @@ impl ObjectKind {
             ObjectKind::EventQueue => "event queue",
             ObjectKind::LinuxCall => "Linux call",
             ObjectKind::Jit => "jit",
+            ObjectKind::NumberSpace => "number space",
+            ObjectKind::UserMap => "user map",
+            ObjectKind::HostName => "host name",
         }
     }
 }
@@ -367,9 +400,16 @@ mod tests {
 
     #[test]
     fn kinds_are_numbered_in_order() {
-        for (i, kind) in ObjectKind::ALL.iter().enumerate() {
-            assert_eq!(kind.index(), i);
-            assert_eq!(ObjectKind::from_index(i), Some(*kind));
+        for pair in ObjectKind::ALL.windows(2) {
+            assert!(pair[0].index() < pair[1].index(), "{} before {}", pair[0], pair[1]);
+        }
+        for kind in ObjectKind::ALL {
+            assert!(kind.index() < KINDS);
+            assert_eq!(ObjectKind::from_index(kind.index()), Some(kind));
+        }
+        let numbered = |n: usize| ObjectKind::ALL.iter().any(|kind| kind.index() == n);
+        for n in (0..=KINDS).filter(|&n| !numbered(n)) {
+            assert_eq!(ObjectKind::from_index(n), None);
         }
         assert_eq!(ObjectKind::from_index(KINDS), None);
     }

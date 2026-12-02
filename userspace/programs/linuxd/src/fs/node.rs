@@ -28,6 +28,7 @@
 
 use std::time::Duration;
 
+use super::cgroup::CgroupFile;
 use super::text::decimal;
 use crate::netlink::{self, NODE_BASE};
 
@@ -105,8 +106,13 @@ pub enum Generated {
     Somaxconn,
     /// `/proc/sys/net/ipv4/ip_local_port_range`.
     PortRange,
-    /// `/sys/fs/cgroup/memory.current`.
+    /// `/sys/fs/cgroup/memory.current` of the machine.
     MemoryCurrent,
+    /// `/proc/sys/kernel/domainname`.
+    Domainname,
+    /// A file of a container's cgroup, which only a container's linuxd
+    /// shows.
+    Cgroup(CgroupFile),
 }
 
 /// Declares the fixed nodes: each with its name, the node it is in and
@@ -175,7 +181,7 @@ fixed_nodes! {
     KernelOsrelease: "osrelease" in SysctlKernel is What::Generated(Generated::Osrelease);
     KernelVersion: "version" in SysctlKernel is What::Generated(Generated::KernelVersion);
     KernelHostname: "hostname" in SysctlKernel is What::Generated(Generated::Hostname);
-    KernelDomainname: "domainname" in SysctlKernel is What::Constant("(none)\n");
+    KernelDomainname: "domainname" in SysctlKernel is What::Generated(Generated::Domainname);
     KernelPidMax: "pid_max" in SysctlKernel is What::Constant("4194304\n");
     KernelThreadsMax: "threads-max" in SysctlKernel is What::Generated(Generated::ThreadsMax);
     KernelRandom: "random" in SysctlKernel is What::Directory;
@@ -213,9 +219,54 @@ fixed_nodes! {
     SysKernelMm: "mm" in SysKernel is What::Directory;
     SysKernelThp: "transparent_hugepage" in SysKernelMm is What::Directory;
     ThpEnabled: "enabled" in SysKernelThp is What::Constant("always [madvise] never\n");
+
+    CgroupSubtreeControl: "cgroup.subtree_control" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::SubtreeControl));
+    CgroupProcs: "cgroup.procs" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Procs));
+    CgroupThreads: "cgroup.threads" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Threads));
+    CgroupType: "cgroup.type" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Type));
+    CgroupEvents: "cgroup.events" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Events));
+    CgroupStat: "cgroup.stat" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::Stat));
+    CgroupMemoryPeak: "memory.peak" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::MemoryPeak));
+    CgroupMemoryEvents: "memory.events" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::MemoryEvents));
+    CgroupPidsCurrent: "pids.current" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::PidsCurrent));
+    CgroupCpuWeight: "cpu.weight" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuWeight));
+    CgroupCpuStat: "cpu.stat" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::CpuStat));
+    CgroupIoWeight: "io.weight" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::IoWeight));
+    CgroupIoMax: "io.max" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::IoMax));
+    CgroupIoStat: "io.stat" in SysFsCgroup
+        is What::Generated(Generated::Cgroup(CgroupFile::IoStat));
 }
 
 impl Fixed {
+    /// The cgroup file the node is, in a container, where the node is one
+    /// of `/sys/fs/cgroup`'s that a container's domain has figures for.
+    /// `cpu.max` is not: the kernel has no CPU quota.
+    pub fn cgroup_file(self) -> Option<CgroupFile> {
+        match self {
+            Fixed::CgroupControllers => Some(CgroupFile::Controllers),
+            Fixed::CgroupMemoryMax => Some(CgroupFile::MemoryMax),
+            Fixed::CgroupPidsMax => Some(CgroupFile::PidsMax),
+            Fixed::CgroupMemoryCurrent => Some(CgroupFile::MemoryCurrent),
+            fixed => match fixed.what() {
+                What::Generated(Generated::Cgroup(file)) => Some(file),
+                _ => None,
+            },
+        }
+    }
+
     /// The fixed nodes in this directory.
     pub fn children(self) -> impl Iterator<Item = Fixed> {
         Fixed::ALL
@@ -285,11 +336,42 @@ pub enum Entry {
     NetIfInet6 = 25,
     /// `net/ipv6_route`.
     NetIpv6Route = 26,
+    /// `uid_map`, which only a container's linuxd shows.
+    UidMap = 27,
+    /// `gid_map`, which only a container's linuxd shows.
+    GidMap = 28,
+    /// `setgroups`, which only a container's linuxd shows.
+    Setgroups = 29,
 }
+
+/// The entries of a process's directory, in the order they are listed.
+const PROCESS_CHILDREN: [Entry; 21] = [
+    Entry::Cmdline,
+    Entry::Comm,
+    Entry::Environ,
+    Entry::Status,
+    Entry::Stat,
+    Entry::Statm,
+    Entry::Maps,
+    Entry::Mounts,
+    Entry::Mountinfo,
+    Entry::Cgroup,
+    Entry::Limits,
+    Entry::OomScoreAdj,
+    Entry::Exe,
+    Entry::Cwd,
+    Entry::Root,
+    Entry::Fd,
+    Entry::Task,
+    Entry::Net,
+    Entry::UidMap,
+    Entry::GidMap,
+    Entry::Setgroups,
+];
 
 impl Entry {
     /// Every entry, in the order of their numbers.
-    const ALL: [Entry; 27] = [
+    const ALL: [Entry; 30] = [
         Entry::Dir,
         Entry::Cmdline,
         Entry::Comm,
@@ -317,6 +399,9 @@ impl Entry {
         Entry::NetUdp6,
         Entry::NetIfInet6,
         Entry::NetIpv6Route,
+        Entry::UidMap,
+        Entry::GidMap,
+        Entry::Setgroups,
     ];
 
     /// How many entries a thread's directory has: all but its own.
@@ -333,14 +418,26 @@ impl Entry {
         &Entry::ALL[1..Entry::THREAD_ENTRIES]
     }
 
-    /// What a process's directory holds, in the order it is listed.
+    /// What a process's directory holds, in the order it is listed: the
+    /// machine's files, then those only a container's linuxd shows.
     pub fn process_children() -> &'static [Entry] {
-        &Entry::ALL[1..=Entry::Net as usize]
+        &PROCESS_CHILDREN
     }
 
     /// The files of `net`.
     pub fn net_files() -> &'static [Entry] {
-        &Entry::ALL[Entry::NetDev as usize..]
+        &Entry::ALL[Entry::NetDev as usize..=Entry::NetIpv6Route as usize]
+    }
+
+    /// The files of a process that only a container's linuxd shows, which
+    /// are made from its user map.
+    pub fn container_files() -> &'static [Entry] {
+        &Entry::ALL[Entry::UidMap as usize..]
+    }
+
+    /// Whether only a container's linuxd shows the entry.
+    pub fn in_container_only(self) -> bool {
+        Entry::container_files().contains(&self)
     }
 
     /// The name in its directory.
@@ -373,6 +470,9 @@ impl Entry {
             Entry::NetUdp6 => "udp6",
             Entry::NetIfInet6 => "if_inet6",
             Entry::NetIpv6Route => "ipv6_route",
+            Entry::UidMap => "uid_map",
+            Entry::GidMap => "gid_map",
+            Entry::Setgroups => "setgroups",
         }
     }
 

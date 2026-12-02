@@ -412,10 +412,10 @@ wait, however many there are. Radix differs from the BSDs in these ways:
 
 # SOCKETS
 
-Sockets are *AF_UNIX* stream and datagram sockets and *AF_INET* stream
-(TCP) and datagram (UDP) sockets (*NETWORK SOCKETS*, below), as
-*socket*, *socketpair* and *accept* make them, with *SOCK_NONBLOCK* and
-*SOCK_CLOEXEC* if asked.
+Sockets are *AF_UNIX* stream, datagram and sequenced packet sockets and
+*AF_INET* stream (TCP) and datagram (UDP) sockets (*NETWORK SOCKETS*,
+below), as *socket*, *socketpair* and *accept* make them, with
+*SOCK_NONBLOCK* and *SOCK_CLOEXEC* if asked.
 Each connection is a pipe's buffer each way (*radix-process*(2)'s
 *socket_pair*). *read*, *write*, *send*, *recv*, *sendto*, *recvfrom*,
 *sendmsg* and *recvmsg* move bytes, with *MSG_DONTWAIT*, *MSG_NOSIGNAL*
@@ -476,6 +476,33 @@ gone, returns 0, or fails with EAGAIN if it does not wait. A datagram
 socket neither listens nor accepts (EOPNOTSUPP), and its peer closing
 does not end its receives.
 
+*AF_UNIX* sequenced packet sockets (*SOCK_SEQPACKET*, ADR 0633) are
+stream sockets that keep the bounds of each send: they are made, named,
+connected and accepted as stream sockets are, and give *SO_PEERCRED* as
+they do; *SO_TYPE* says *SOCK_SEQPACKET*. A stream socket and a
+sequenced packet socket do not connect to each other (EPROTOTYPE).
+Each send is one record of 0 bytes or more, which goes whole or waits:
+a send waits for room for the whole record, or fails with EAGAIN, and a
+record of more than 65,536 bytes, what each way of the connection holds,
+fails with EMSGSIZE (Linux takes up to 212,960). Each way holds at most
+512 records. A receive takes one record, whatever the buffers and
+*MSG_WAITALL* say: what they have no room for is lost, which *recvmsg*
+says with *MSG_TRUNC* in the message's flags, and a receive given
+*MSG_TRUNC* returns the record's whole size. *MSG_PEEK* leaves the
+record. A receive into no bytes takes a record; *read* of no bytes takes
+none. An empty record is received as 0 with the connection still open,
+and the end of the connection is 0 too, even without waiting, as on
+Linux: *POLLRDHUP* tells them apart. Descriptors passed with
+*SCM_RIGHTS* ride with their record, an empty one too, and come with it
+even when it is cut short. A send to an end that is gone or shut for
+reading fails with EPIPE and, as on Linux, raises no SIGPIPE; one with
+no connection fails with ENOTCONN. *sendto*'s address is not asked, and
+*MSG_EOR* changes nothing. *FIONREAD* is every byte that waits. *poll*
+says a socket is readable while a record waits, an empty one too, and
+writable while what waits for its peer is at most a quarter of 65,536
+bytes and fewer than 512 records, as Linux says while a socket has sent
+at most a quarter of its buffer. *SO_RCVBUF* and *SO_SNDBUF* are 65,536.
+
 *SO_PASSCRED*, on a socket of either kind, has each *recvmsg* put a
 *SCM_CREDENTIALS* message of a *struct ucred* first in its control
 buffer: the process that sent a datagram, and its user and group, as
@@ -505,10 +532,11 @@ of a connection over that connection. *MSG_PEEK* leaves the bytes it
 gets for the next receive, and the descriptors riding on them come to
 it as copies, as on Linux (ADR 0341).
 
-*AF_UNIX* sequenced-packet sockets fail with ESOCKTNOSUPPORT, Linux's
-abstract names and *MSG_OOB* with EOPNOTSUPP, and control messages other
-than *SCM_RIGHTS* and *SCM_CREDENTIALS* with EINVAL. Families other than
-*AF_UNIX*, *AF_INET* and *AF_INET6* fail with EAFNOSUPPORT.
+*AF_INET* sequenced packet sockets fail with ESOCKTNOSUPPORT, as Linux's
+do without SCTP, Linux's abstract names and *MSG_OOB* with EOPNOTSUPP,
+and control messages other than *SCM_RIGHTS* and *SCM_CREDENTIALS* with
+EINVAL. Families other than *AF_UNIX*, *AF_INET* and *AF_INET6* fail
+with EAFNOSUPPORT.
 
 ## NETWORK SOCKETS
 
@@ -622,7 +650,8 @@ off throws away the errors kept. *IP_TOS* and *IPV6_TCLASS* take only
 
 # TERMINALS
 
-Opening _/devices/ptmx_ makes a pseudo-terminal and gives the opener its
+Opening _/devices/ptmx_, or the same device at _/devices/pts/ptmx_, as
+Linux's devpts has it, makes a pseudo-terminal and gives the opener its
 master side; *grantpt*, *unlockpt* and *ptsname* give the terminal side,
 _/devices/pts/N_, which lasts until the master goes and hangs it up. Between
 the two is POSIX's general terminal interface as Linux's N_TTY line
@@ -935,7 +964,7 @@ a session of its own with the terminal as the controlling one and runs
 each test as a shell runs a job, in a process group of its own, in the
 foreground. The tests are:
 
-*hello*, *fork*, *exec*, *signal*, *pipe*, *socket*, *datagram*, *inet*, *poll*, *events*, *tty*, *job*, *time*, *files*, *locks*, *shm*, *thread*, *cancel*, *spawn*, *limits*, *format*, *strings*
+*hello*, *fork*, *exec*, *signal*, *pipe*, *socket*, *datagram*, *seqpacket*, *inet*, *poll*, *events*, *tty*, *job*, *time*, *files*, *locks*, *shm*, *thread*, *cancel*, *spawn*, *limits*, *format*, *strings*
 	C programs in _userspace/posix_, one per area. *inet* runs TCP and
 	UDP over the loopback interface, makes 300 connections in a row, more
 	than the interface has sockets, and checks that a child with no
@@ -947,7 +976,11 @@ foreground. The tests are:
 	datagram sockets as pairs and by name, checks their limits, how they
 	shut down, the descriptors, sockets and credentials that ride on a
 	datagram, and that sockets in flight leave nothing behind when
-	closed. *shm* shares memory across processes: files in _/dev/shm_
+	closed. *seqpacket* makes *AF_UNIX* sequenced packet sockets and
+	checks that each record is kept whole, cut short with *MSG_TRUNC*,
+	empty, or too large, the descriptors that ride with a record, a
+	named one that listens and accepts, the end, and *poll*. *shm*
+	shares memory across processes: files in _/dev/shm_
 	opened by name, their sizes and SIGBUS, process-shared and named
 	semaphores, and System V segments and semaphore sets with their
 	counts, waits, undos and removals. *events* makes event queues and

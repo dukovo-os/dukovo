@@ -357,6 +357,13 @@ enum class SocketKind : uint8_t {
 // What the C library knows of the socket descriptor `fd` holds.
 SocketKind socket_kind(int fd);
 
+// Whether socket `slot` is a Unix socket that keeps the bounds of what is
+// sent on it, a datagram or a sequenced packet socket, whose receive takes
+// one datagram or record whole and whose send sends one whole, whatever
+// the call and however many buffers it has. A network socket and what is
+// no socket are not (socket.cpp).
+bool keeps_bounds(uint32_t slot);
+
 // Notes what the socket descriptor `fd` holds is.
 void note_socket_kind(int fd, SocketKind kind);
 

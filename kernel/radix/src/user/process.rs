@@ -42,9 +42,17 @@
 //! [`finish_pending`] finished tells it after the rest of the store's
 //! change is finished ([`report_finished`]).
 //!
+//! A process's credentials (`super::credentials`) and the spaces it is a
+//! member of (`super::memberships`) are records on the heap, shared with
+//! the processes that have the same and replaced whole when they change,
+//! as Linux's `struct cred` and `nsproxy` are: the object itself is built
+//! on the stack (ADR 0058), and holds one pointer to each.
+//!
 //! Lock order: the capability store's locks, then a process's POSIX
 //! state, then its state, then a thread's signals, then a thread's
-//! scheduler state (`sched::wake`, `sched::interrupt`).
+//! scheduler state (`sched::wake`, `sched::interrupt`). The lock over a
+//! process's credentials is taken last of all, only to copy or replace
+//! the pointer.
 
 use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
@@ -70,11 +78,14 @@ use radix_sched::Split;
 use radix_sync::{Mutex, SpinLock};
 
 use super::account::{Account, AccountRef, Charge};
+use super::credentials::{Credentials, CredentialsRef};
 use super::ipc::{self, Endpoint};
+use super::memberships::MembershipsRef;
 use super::memory::{SpaceObject, SpaceRef};
 use super::methods::{Answer, answer};
 use super::names::Identity;
 use super::notify::{Notification, NotificationRef};
+use super::numbers::NumbersRef;
 use super::objects::{self, Found, Object};
 use super::posix::poll::Polled;
 use super::posix::{self, PosixState, ThreadSignals};
@@ -126,9 +137,10 @@ pub struct ProcessObject {
     numbered: AtomicBool,
     /// Its name, which its threads take when they start.
     name: SpinLock<Name>,
-    /// The name it acts for (ADR 0214), which only changes before it
-    /// starts (radix-names(2)).
-    identity: SpinLock<Identity>,
+    /// Its credentials: the name it acts for (ADR 0214), which only
+    /// changes before it starts (radix-names(2)), and its place in a user
+    /// map, with its Linux credentials there (ADR 0632).
+    credentials: SpinLock<CredentialsRef>,
     /// The capability space its threads use.
     cspace: SpaceId,
     /// The hidden capability space: its address space's original
@@ -241,6 +253,10 @@ pub struct ProcessObject {
     /// of its system calls looks at as it looks at `traced`, and that
     /// program's break (ADR 0611).
     pub linux: super::linux::LinuxProcess,
+    /// Its number in its number space, 0 in the machine's, where its
+    /// number is [`ProcessObject::number`]: what `getpid` gives a Linux
+    /// program, read without a lock.
+    local: AtomicU32,
 }
 
 struct State {
@@ -253,6 +269,10 @@ struct State {
     notify: Option<(NotificationRef, u64)>,
     /// Someone has taken on finishing it.
     finishing: bool,
+    /// The spaces it is a member of, `None` for the machine's of every
+    /// kind, set before it runs: with its threads, each of which after the
+    /// first is given numbers in its number space as it starts (ADR 0631).
+    memberships: Option<MembershipsRef>,
 }
 
 /// The most bytes of a program's arguments a process keeps for
@@ -325,13 +345,21 @@ pub fn create(
         let kind = ObjectKind::AddressSpace;
         let mut object = Some(Object::Space(space.clone()));
         objects::create(SlotRef::new(keep, 0), kind, kind.rights(), &mut object, None)?;
-        let identity = maker.map_or(Identity::ROOT, ProcessObject::identity);
+        let credentials = match maker {
+            Some(maker) => Credentials::of_made(&maker.credentials())?,
+            None => Credentials::record(Identity::ROOT, None)?,
+        };
         let process =
-            allocate(name, cspace, keep, space, account, threads, on_exit, posix, identity)?;
+            allocate(name, cspace, keep, space, account, threads, on_exit, posix, credentials)?;
         // Before its capability exists, so that a failure leaves nothing
         // to undo but the spaces.
         if let Some(maker) = maker {
             maker.made_one(&process)?;
+            // A process made for another is a member of its spaces too, as
+            // a Linux process's children share its namespaces (ADR 0631).
+            if let Some(memberships) = maker.memberships() {
+                process.join_memberships(&memberships)?;
+            }
         }
         let at = at.unwrap_or(SlotRef::new(cspace, startup::SLOT_PROCESS));
         let kind = ObjectKind::Process;
@@ -360,14 +388,39 @@ fn allocate(
     threads: Vec<ThreadRef, Kmalloc>,
     on_exit: Option<fn(&ProcessObject, u64)>,
     posix: PosixState,
-    identity: Identity,
+    credentials: CredentialsRef,
 ) -> Result<ProcessRef> {
     let polled = Box::try_new_in(Polled::new(), kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
-    let process = ProcessObject {
+    let process =
+        object(name, cspace, keep, space, account, threads, on_exit, posix, credentials, polled);
+    Arc::try_new_in(process, kmalloc()).map_err(|_| error(Kernel::NoMemory))
+}
+
+/// The object `allocate` puts on the heap. Built out of line, so that the
+/// temporaries its fields are made in are not in `allocate`'s frame as well
+/// as the object (ADR 0058).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn object(
+    name: &str,
+    cspace: SpaceId,
+    keep: SpaceId,
+    space: SpaceRef,
+    account: AccountRef,
+    threads: Vec<ThreadRef, Kmalloc>,
+    on_exit: Option<fn(&ProcessObject, u64)>,
+    posix: PosixState,
+    credentials: CredentialsRef,
+    polled: Box<Polled, Kmalloc>,
+) -> ProcessObject {
+    ProcessObject {
+        // First: made after the other fields, it cost the frame that holds
+        // the whole object 16 bytes more (ADR 0058).
+        posix: SpinLock::new(posix),
         number: if FIRST_MADE.swap(true, Ordering::Relaxed) { sched::take_number() } else { 1 },
         numbered: AtomicBool::new(false),
         name: SpinLock::new(Name::new(name)),
-        identity: SpinLock::new(identity),
+        credentials: SpinLock::new(credentials),
         cspace,
         keep,
         space: SpinLock::new(Some(space)),
@@ -378,6 +431,7 @@ fn allocate(
             threads,
             notify: None,
             finishing: false,
+            memberships: None,
         }),
         ending: AtomicBool::new(false),
         exited: AtomicU8::new(0),
@@ -398,7 +452,6 @@ fn allocate(
         file_size_limit: AtomicU64::new(UNLIMITED),
         io_priority: AtomicU32::new(0),
         args: SpinLock::new(None),
-        posix: SpinLock::new(posix),
         child_events: AtomicU64::new(0),
         child_notify: SpinLock::new(None),
         signal_events: AtomicU64::new(0),
@@ -413,8 +466,21 @@ fn allocate(
         jit: AtomicBool::new(false),
         jit_refused: AtomicBool::new(false),
         linux: super::linux::LinuxProcess::new(),
-    };
-    Arc::try_new_in(process, kmalloc()).map_err(|_| error(Kernel::NoMemory))
+        local: AtomicU32::new(0),
+    }
+}
+
+impl Drop for ProcessObject {
+    /// Lets go of its numbers in its number space and those above it,
+    /// once nothing holds it: a zombie keeps them until it is waited for.
+    fn drop(&mut self) {
+        let memberships = self.state.get_mut().memberships.take();
+        if let Some(space) =
+            memberships.as_ref().and_then(|memberships| memberships.numbers.as_ref())
+        {
+            space.release(self.number);
+        }
+    }
 }
 
 impl ProcessObject {
@@ -433,9 +499,108 @@ impl ProcessObject {
         result
     }
 
-    /// Its number.
+    /// Its number: its machine number, unique since boot, which the
+    /// native methods take and give.
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// Its number in its own number space: [`ProcessObject::number`] in
+    /// the machine's (ADR 0631).
+    pub fn local_number(&self) -> u64 {
+        match self.local.load(Ordering::Acquire) {
+            0 => self.number,
+            local => u64::from(local),
+        }
+    }
+
+    /// Whether it is in a number space other than the machine's.
+    pub fn in_space(&self) -> bool {
+        self.local.load(Ordering::Acquire) != 0
+    }
+
+    /// The spaces it is a member of, `None` for the machine's of every
+    /// kind. Takes its state's lock, which comes after the process tree's
+    /// and its POSIX state's.
+    pub fn memberships(&self) -> Option<MembershipsRef> {
+        self.state.lock().memberships.clone()
+    }
+
+    /// Its number space, `None` for the machine's. Takes its state's lock,
+    /// which comes after the process tree's and its POSIX state's.
+    pub fn numbers(&self) -> Option<NumbersRef> {
+        if !self.in_space() {
+            return None;
+        }
+        self.state.lock().memberships.as_ref()?.numbers.clone()
+    }
+
+    /// Whether it is the process 1 of a number space other than the
+    /// machine's, which takes signals as Linux's init of a PID namespace
+    /// does (`posix::signal`).
+    pub fn is_space_first(&self) -> bool {
+        self.local.load(Ordering::Acquire) == 1
+    }
+
+    /// The machine number of its number space's process 1, 0 in the
+    /// machine's space: what the process tree keeps of its space.
+    pub fn space_first(&self) -> u64 {
+        self.numbers().map_or(0, |space| space.first())
+    }
+
+    /// Makes it a member of the spaces `memberships` names before it has
+    /// run, in place of those it was in, giving it its numbers in the
+    /// number space and in those above it: `create` makes a process made
+    /// for another a member of that one's spaces and `fork` a child of its
+    /// parent's, as a Linux process's children share its namespaces, and
+    /// radix-process(2)'s `join` puts a process its caller made in a space
+    /// below the caller's (ADR 0631).
+    ///
+    /// # Errors
+    ///
+    /// invalid_argument if a thread of it has started; no_memory as
+    /// `NumberSpace::give` fails.
+    pub fn join_memberships(&self, memberships: &MembershipsRef) -> Result<()> {
+        let unstarted = |state: &State| {
+            state.phase == ProcessState::Created && !self.numbered.load(Ordering::Relaxed)
+        };
+        let old = {
+            let state = self.state.lock();
+            if !unstarted(&state) {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            state.memberships.clone()
+        };
+        let old_numbers = old.as_ref().and_then(|old| old.numbers.as_deref());
+        // A space it is in already is not joined again (radix-process(2)).
+        if let (Some(now), Some(new)) = (old_numbers, memberships.numbers.as_deref())
+            && core::ptr::eq(now, new)
+        {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        // The memory first, with no lock held; then the numbers with its
+        // state locked, so that it cannot start meanwhile. In the spaces
+        // the old one shares, its numbers stay.
+        let room = match &memberships.numbers {
+            Some(space) => Some((space, space.set_aside(old_numbers)?)),
+            None => None,
+        };
+        let mut state = self.state.lock();
+        let same = match (&state.memberships, &old) {
+            (Some(now), Some(old)) => Arc::ptr_eq(now, old),
+            (now, old) => now.is_none() && old.is_none(),
+        };
+        if !unstarted(&state) || !same {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        if let Some((space, room)) = room {
+            let local = space.take_from(room, self.number, old_numbers)?;
+            self.local.store(local, Ordering::Release);
+        }
+        let replaced = state.memberships.replace(memberships.clone());
+        drop(state);
+        drop(replaced);
+        Ok(())
     }
 
     /// Whether the system cannot go on without it: Spark, whose end stops
@@ -484,27 +649,89 @@ impl ProcessObject {
 
     /// The name it acts for (ADR 0214).
     pub fn identity(&self) -> Identity {
-        self.identity.lock().clone()
+        self.credentials.lock().identity.clone()
     }
 
     /// The number of the user it acts for.
     pub fn user(&self) -> u32 {
-        self.identity.lock().user
+        self.credentials.lock().identity.user
+    }
+
+    /// Its credentials as they are now: the name it acts for and its place
+    /// in a user map, which a change replaces whole, so that the caller
+    /// keeps these.
+    pub fn credentials(&self) -> CredentialsRef {
+        self.credentials.lock().clone()
+    }
+
+    /// Whether it has a place in a user map, which it keeps once it has
+    /// started (ADR 0632).
+    pub fn in_user_map(&self) -> bool {
+        self.credentials.lock().inside.is_some()
+    }
+
+    /// Puts `new` in place of its credentials if they are still `old`, the
+    /// ones `new` was made from; if another change came first, gives `new`
+    /// back, for the caller to let go of with no lock held.
+    pub fn replace_credentials(
+        &self,
+        old: &CredentialsRef,
+        new: CredentialsRef,
+    ) -> core::result::Result<(), CredentialsRef> {
+        let mut held = self.credentials.lock();
+        if !Arc::ptr_eq(&held, old) {
+            return Err(new);
+        }
+        let before = core::mem::replace(&mut *held, new);
+        drop(held);
+        drop(before);
+        Ok(())
+    }
+
+    /// Puts `new` in place of its credentials, whatever they are: `fork`
+    /// gives a child its parent's, and `exec` the ones its program runs
+    /// with.
+    pub fn set_credentials(&self, new: CredentialsRef) {
+        let before = core::mem::replace(&mut *self.credentials.lock(), new);
+        drop(before);
     }
 
     /// Has it act for `identity` if it has not started (radix-names(2)'s
-    /// `name_process`, and `fork` for the child it makes); whether it had
+    /// `name_process`), keeping its place in a user map; whether it had
     /// not.
-    pub fn name_before_start(&self, identity: Identity) -> bool {
-        // Its state's lock keeps it from starting meanwhile.
-        let state = self.state.lock();
-        if state.phase != ProcessState::Created {
-            return false;
+    ///
+    /// # Errors
+    ///
+    /// no_memory.
+    pub fn name_before_start(&self, identity: &Identity) -> Result<bool> {
+        self.change_before_start(|now| Credentials::record(identity.clone(), now.inside.clone()))
+    }
+
+    /// Puts the credentials `make` makes of its own in their place if it
+    /// has not started, made again if another change came first; whether
+    /// it had not.
+    ///
+    /// # Errors
+    ///
+    /// What `make` fails with.
+    pub fn change_before_start(
+        &self,
+        make: impl Fn(&Credentials) -> Result<CredentialsRef>,
+    ) -> Result<bool> {
+        loop {
+            let now = self.credentials();
+            let new = make(&now)?;
+            // Its state's lock keeps it from starting meanwhile.
+            let state = self.state.lock();
+            if state.phase != ProcessState::Created {
+                return Ok(false);
+            }
+            let replaced = self.replace_credentials(&now, new);
+            drop(state);
+            if replaced.is_ok() {
+                return Ok(true);
+            }
         }
-        let before = core::mem::replace(&mut *self.identity.lock(), identity);
-        drop(state);
-        drop(before);
-        true
     }
 
     /// Whether it has not started: made, with no thread of it run yet.
@@ -789,7 +1016,9 @@ impl ProcessObject {
         if let Some(space) = self.space() {
             writeln!(out, "anonymous_memory: {} pages", space.anon_pages())?;
         }
-        writeln!(out, "domain: {}", self.account.domain().name().as_str())?;
+        out.write_str("domain: ")?;
+        self.account.domain().write_path(out)?;
+        out.write_char('\n')?;
         writeln!(out, "kernel_memory: {} bytes", self.account.bytes())
     }
 
@@ -893,6 +1122,7 @@ impl ProcessObject {
             scheduling: Mutex::new(scheduling),
             stock: super::account::Stock::new(),
             linux: super::linux::LinuxThread::new(),
+            local: AtomicU32::new(0),
         };
         let user: UserRef =
             Arc::try_new_in(user, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
@@ -911,20 +1141,36 @@ impl ProcessObject {
             // (`sched_setaffinity`), through `fork`, `exec` and `start`.
             options = options.affinity(maker.cpu_mask());
         }
+        // Its machine number: the process's, for the first thread and the
+        // one `exec` starts, or a new one, which in a number space is taken
+        // here, so that its numbers there are given before it can run.
+        let numbers = process.numbers();
+        let mut given = None;
         if !process.numbered.swap(true, Ordering::Relaxed) {
             options = options.number(process.number);
+            user.local.store(process.local.load(Ordering::Acquire), Ordering::Release);
+        } else if let Some(space) = &numbers {
+            let machine = sched::take_number();
+            user.local.store(space.give(machine, false)?, Ordering::Release);
+            options = options.number(machine);
+            given = Some(machine);
         }
         if let Some(old) = replacing {
             options = options.replacing(old.clone());
         }
         let name = *process.name.lock();
-        let thread =
-            sched::spawn(name.as_str(), thread_main, 0, options).map_err(|err| match err {
+        let thread = sched::spawn(name.as_str(), thread_main, 0, options).map_err(|err| {
+            // Never made: its numbers go now.
+            if let (Some(space), Some(machine)) = (&numbers, given) {
+                space.release(machine);
+            }
+            match err {
                 SpawnError::Stopping => error(Kernel::Gone),
                 SpawnError::TooManyThreads => error(Kernel::TooManyThreads),
                 SpawnError::NoCpu | SpawnError::InvalidPolicy => Kernel::InvalidArgument.status(0),
                 _ => error(Kernel::NoMemory),
-            })?;
+            }
+        })?;
         // From here on the thread is the process's: on a failure it is let
         // go to stop at once.
         let fail = |err| {
@@ -934,6 +1180,9 @@ impl ProcessObject {
             err
         };
         prepare(&thread).map_err(fail)?;
+        // The filter `exec_filter` set, for the first thread of the Linux
+        // program the process has just begun to run (ADR 0634).
+        let exec_filter = super::linux::take_exec_filter(process);
         if to != NO_SLOT {
             install(
                 SlotRef::new(process.cspace, to),
@@ -960,6 +1209,9 @@ impl ProcessObject {
             // gives it to (ADR 0623).
             if let Some(starter) = sched::current().and_then(|me| me.user().cloned()) {
                 user.linux.seccomp.inherit(&starter.linux.seccomp);
+            }
+            if let Some(filter) = &exec_filter {
+                filter.install(&user.linux.seccomp);
             }
             // Room was reserved above.
             let _ = state.threads.push_within_capacity(thread.clone());
@@ -1025,6 +1277,13 @@ impl ProcessObject {
     /// fault ends it at once; the last thread of an ending process then
     /// finishes it. Called on the thread itself, which may sleep.
     pub fn thread_exited(&self, me: &ThreadRef, status: u64, how: Ending) {
+        // A thread after the first lets its numbers go; the process's own
+        // stay while it is held (ADR 0631).
+        if me.id() != self.number
+            && let Some(space) = self.numbers()
+        {
+            space.release(me.id());
+        }
         let (finish, gone) = {
             let mut state = self.state.lock();
             let Some(index) = state.threads.iter().position(|t| ThreadRef::ptr_eq(t, me)) else {
@@ -1080,6 +1339,8 @@ impl ProcessObject {
         if self.sem_undo.load(Ordering::Acquire) {
             crate::fs::shm::ipc::process_gone(self.number);
         }
+        // A filter set for an exec that never came goes with it.
+        drop(super::linux::forget_exec_filter(self.number));
         // The processes made for it end too. Those with no thread left are
         // finished through the pending list, as released ones are, so that
         // a long line of processes made for each other is finished one
@@ -1424,6 +1685,17 @@ pub fn method(
                 count: groups.len() as u32,
             };
             answer(label, process::IdentityResults::WORDS, results.encode())
+        }
+        process::SET_CREDENTIALS => super::users::set_credentials(user, label, args),
+        process::JOIN if ProcessRef::ptr_eq(target, &user.process) => {
+            super::memberships::join(user, label, args)
+        }
+        process::EXEC_FILTER if ProcessRef::ptr_eq(target, &user.process) => {
+            Ok(super::linux::exec_filter(user, label, args)?)
+        }
+        process::MAKE_USER_MAP => super::users::make_user_map(user, label, args),
+        process::NAMESPACE_OF if ProcessRef::ptr_eq(target, &user.process) => {
+            super::memberships::namespace_of(user, label, args)
         }
         _ if label >= process::FORK => posix::method(user, slot, target, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),

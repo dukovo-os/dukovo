@@ -4,8 +4,9 @@
 //! `/devices`: the devices.
 //!
 //! One tree of device nodes, which every `dev` mount shows: `null`,
-//! `zero`, `random` and `urandom` (both the kernel's generator, which
-//! never blocks once seeded at boot), a block device for each disk and
+//! `zero`, since Phase 18 `full`, `random` and `urandom` (both the
+//! kernel's generator, which never blocks once seeded at boot), each with
+//! Linux's device number, a block device for each disk and
 //! partition `disk` finds, the terminals (Phase 8, `tty`): `ptmx`, `tty`
 //! and `pts/N`, since Phase 9 the kernel log (`kmsg`), the keyboards
 //! (`kbd`, from `keyboard`) and the screen (`fb0`, from `framebuffer`),
@@ -33,7 +34,7 @@ use radix_klog::{error, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::Once;
 use radix_vfs::synthetic::{
-    BlockNode, FixedDir, Link, ListedDir, Listing, Null, Random, SyntheticFs, Zero,
+    BlockNode, FixedDir, Full, Link, ListedDir, Listing, Null, Random, SyntheticFs, Zero,
 };
 use radix_vfs::{FsKind, FsRef, KArc, Kind, Node, NodeRef, Result, mem, next_id};
 
@@ -55,9 +56,14 @@ pub fn init() {
         root.add("null", null)?;
         let zero: NodeRef = mem::arc(Zero(next_id()))?;
         root.add("zero", zero)?;
-        for name in ["random", "urandom"] {
-            let random: NodeRef =
-                mem::arc(Random { id: next_id(), fill: crate::user::random::fill })?;
+        let full: NodeRef = mem::arc(Full(next_id()))?;
+        root.add("full", full)?;
+        for (name, minor) in [("random", 8), ("urandom", 9)] {
+            let random: NodeRef = mem::arc(Random {
+                id: next_id(),
+                device: radix_vfs::device_number(1, minor),
+                fill: crate::user::random::fill,
+            })?;
             root.add(name, random)?;
         }
         let kmsg: NodeRef = mem::arc(super::kmsg::Kmsg(next_id()))?;
@@ -96,9 +102,10 @@ pub fn init() {
 
 /// The character devices of the tree that a device node made elsewhere
 /// opens, by Linux's numbers for them (ADR 0135).
-const NUMBERS: [((u32, u32), &str); 9] = [
+const NUMBERS: [((u32, u32), &str); 10] = [
     ((1, 3), "null"),
     ((1, 5), "zero"),
+    ((1, 7), "full"),
     ((1, 8), "random"),
     ((1, 9), "urandom"),
     ((1, 11), "kmsg"),

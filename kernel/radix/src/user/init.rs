@@ -14,9 +14,11 @@
 //! (Phase 9), a network capability for all of the network's ports
 //! (Phase 12, ADR 0183), the platform capability (Phase 11, ADR 0208),
 //! the names capability (Phase 13, ADR 0214), the clock capability
-//! (Phase 12, ADR 0194), the root device capability (Phase 12, ADR 0198)
-//! and the firewall capability (Phase 12, ADR 0334), and the words after
-//! a lone `--` on the command line as its arguments. From then on Spark
+//! (Phase 12, ADR 0194), the root device capability (Phase 12, ADR 0198),
+//! the firewall capability (Phase 12, ADR 0334), and a capability to
+//! `people`, the domain below the root that people's sessions run in
+//! (ADR 0630), and the words after a lone `--` on the command line as its
+//! arguments. From then on Spark
 //! starts every other program. The kernel keeps Spark's process
 //! capability, and Spark is the one program that must not end: if it
 //! does, the kernel stops.
@@ -57,6 +59,12 @@ const ARGS_MAX: usize = 32;
 
 /// The domain below the root that Spark makes its services' domains in.
 const SERVICES: &str = "services";
+
+/// The domain below the root that authd makes each person's domain in,
+/// through the capability Spark hands it (ADR 0630). Its class is App's,
+/// so that what people run is stopped before any service when the machine
+/// runs out of memory.
+const PEOPLE: &str = "people";
 
 static ARCHIVE: Once<&'static [u8]> = Once::new();
 
@@ -137,17 +145,20 @@ fn start_spark(path: &str, image: &[u8], args: impl Iterator<Item = &'static str
     // services' domains go below, the machine's power, the network, its
     // platform controls, the names (ADR 0214), the clock (ADR 0194), the
     // cards left for programs (ADR 0198), the firewall (ADR 0334), the
-    // kernel's settings (ADR 0476) and memory.jit's (ADR 0624). It is
-    // never destroyed.
-    let kept = caps::store().and_then(|store| store.create_space(12)).map_err(cap_error)?;
+    // kernel's settings (ADR 0476), memory.jit's (ADR 0624) and the domain
+    // people's sessions go below (ADR 0630). It is never destroyed.
+    let kept = caps::store().and_then(|store| store.create_space(13)).map_err(cap_error)?;
     let slot = |n| SlotRef::new(kept, n);
     let (at, pool, services, power, network, platform) =
         (slot(0), slot(1), slot(2), slot(3), slot(4), slot(5));
     let (names, clock, devices, firewall, kernel_settings, jit) =
         (slot(6), slot(7), slot(8), slot(9), slot(10), slot(11));
+    let people = slot(12);
     caps::create_memory(pool, MEMORY_ORDER).map_err(cap_error)?;
     let settings = Settings::new(OomClass::Service);
     caps::create_domain(services, &domains::root(), SERVICES, settings).map_err(cap_error)?;
+    let settings = Settings::new(OomClass::App);
+    caps::create_domain(people, &domains::root(), PEOPLE, settings).map_err(cap_error)?;
     process::install(power, ObjectKind::Power, Object::Power)?;
     process::install(platform, ObjectKind::Platform, Object::Platform)?;
     process::install(names, ObjectKind::Names, Object::Names)?;
@@ -179,6 +190,7 @@ fn start_spark(path: &str, image: &[u8], args: impl Iterator<Item = &'static str
             (firewall, ObjectKind::Firewall.rights(), 0),
             (kernel_settings, ObjectKind::KernelSettings.rights(), 0),
             (jit, ObjectKind::Jit.rights(), 0),
+            (people, ObjectKind::ResourceDomain.rights(), 0),
         ],
         root: true,
         domain: domains::root(),

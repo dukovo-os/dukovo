@@ -4,9 +4,11 @@
 //! The words of `seccomp(2)` and of `prctl`'s seccomp options
 //! (linux/seccomp.h, linux/prctl.h): the operations, the flags a filter
 //! is installed with, the modes, `struct sock_fprog`, and the `si_code`
-//! of the SIGSYS a filter's TRAP sends. The kernel's Linux table keeps
-//! the filters (`kernel/radix/src/user/linux/seccomp.rs`, ADR 0623);
-//! radix-bpf checks and runs them.
+//! of the SIGSYS a filter's TRAP sends, and the table of the filters
+//! radix-process(2)'s `exec_filter` keeps waiting ([`ExecFilters`], ADR
+//! 0634). The kernel's Linux table keeps the filters
+//! (`kernel/radix/src/user/linux/seccomp.rs`, ADR 0623); radix-bpf checks
+//! and runs them.
 
 use crate::errno::EINVAL;
 
@@ -120,4 +122,110 @@ pub fn filter_flags(flags: u32) -> Result<FilterFlags, i32> {
         log: flags & FLAG_LOG != 0,
         tsync_esrch: flags & FLAG_TSYNC_ESRCH != 0,
     })
+}
+
+/// The most filters radix-process(2)'s `exec_filter` keeps waiting at
+/// once (ADR 0634), each for the exec of a process being started: past it
+/// the call is would_block until one is taken.
+pub const EXEC_FILTERS_MAX: usize = 64;
+
+/// Whether the exec of a process whose filter `exec_filter` set may
+/// install it (ADR 0634), where `in_map` says the process is in a user
+/// map and `no_new_privs` that it has `no_new_privs`, from the flag or
+/// from the thread that calls `exec`.
+///
+/// Outside any map it is Linux's rule, `no_new_privs` or CAP_SYS_ADMIN,
+/// and no process outside a map holds CAP_SYS_ADMIN, so it needs
+/// `no_new_privs`. In a map it needs neither: Linux asks for one so that
+/// a set-ID program cannot be run under a filter that misleads it, but a
+/// set-ID program run in a map changes only ids inside the map, which
+/// the filter's setter could give the process itself with
+/// `set_credentials`, as it holds the control right on the process.
+pub fn exec_filter_permitted(no_new_privs: bool, in_map: bool) -> bool {
+    no_new_privs || in_map
+}
+
+/// A filter `exec_filter` set, waiting for the exec of its process.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WaitingFilter<T> {
+    /// The machine number of the process it waits for.
+    pub process: u64,
+    /// The filter.
+    pub filter: T,
+    /// Whether the process takes `no_new_privs` with it, as OCI's
+    /// `process.noNewPrivileges` asks.
+    pub no_new_privs: bool,
+}
+
+/// The filters waiting for their processes' exec: at most
+/// [`EXEC_FILTERS_MAX`], one a process, held in place so that keeping one
+/// takes no memory. The kernel takes a process's filter at its exec and
+/// drops it at its end.
+pub struct ExecFilters<T> {
+    waiting: [Option<WaitingFilter<T>>; EXEC_FILTERS_MAX],
+    count: usize,
+}
+
+impl<T> ExecFilters<T> {
+    /// None waiting.
+    pub const fn new() -> ExecFilters<T> {
+        ExecFilters { waiting: [const { None }; EXEC_FILTERS_MAX], count: 0 }
+    }
+
+    /// How many wait.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether none waits.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Keeps `filter` for its process, in place of the one it had, which
+    /// it returns.
+    ///
+    /// # Errors
+    ///
+    /// `filter`, given back, when [`EXEC_FILTERS_MAX`] other processes
+    /// have one waiting.
+    pub fn set(
+        &mut self,
+        filter: WaitingFilter<T>,
+    ) -> Result<Option<WaitingFilter<T>>, WaitingFilter<T>> {
+        if let Some(held) = self.waiting.iter_mut().flatten().find(|w| w.process == filter.process)
+        {
+            return Ok(Some(core::mem::replace(held, filter)));
+        }
+        match self.waiting.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => {
+                *slot = Some(filter);
+                self.count += 1;
+                Ok(None)
+            }
+            None => Err(filter),
+        }
+    }
+
+    /// The filter waiting for process `process`, if one is.
+    pub fn get(&self, process: u64) -> Option<&WaitingFilter<T>> {
+        self.waiting.iter().flatten().find(|w| w.process == process)
+    }
+
+    /// Takes out the filter waiting for process `process`, if one is: for
+    /// its exec, or as it ends.
+    pub fn take(&mut self, process: u64) -> Option<WaitingFilter<T>> {
+        let slot = self
+            .waiting
+            .iter_mut()
+            .find(|slot| slot.as_ref().is_some_and(|w| w.process == process))?;
+        self.count -= 1;
+        slot.take()
+    }
+}
+
+impl<T> Default for ExecFilters<T> {
+    fn default() -> ExecFilters<T> {
+        ExecFilters::new()
+    }
 }

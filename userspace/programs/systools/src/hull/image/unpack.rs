@@ -1,0 +1,410 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Unpacks one layer's tar archive into a snapshot of the layer below it,
+//! as containers/storage does when it may not chown, chmod or mknod
+//! (`ForceMask`): every file is made with the owner of whoever runs hull
+//! and a mode of 0700 for a directory, 0600 for a file, 0700 for a file
+//! that had any execute bit; the owner, group, true mode and true type go
+//! in `user.containers.override_stat` on regular files and directories.
+//! Devices and pipes become empty regular files that the record says
+//! are not. Each file and link gets the modification time of its entry
+//! as it is made; a folder gets its time when the archive ends, because
+//! making what is in it changes the folder's own.
+//!
+//! Every path goes through [`Unpacker::resolve`], which follows symbolic
+//! links inside the snapshot as the Go package `securejoin` does and
+//! refuses what would leave it, so a layer cannot reach the host's files.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::Error;
+use super::record::{Kind, OVERRIDE_STAT, Record};
+use super::store::Store;
+use super::tar::{
+    Archive, Header, TYPE_BLOCK, TYPE_CHAR, TYPE_DIR, TYPE_LINK, TYPE_PIPE, TYPE_SYMLINK,
+};
+
+/// The most symbolic links one path may go through, as `securejoin` has it.
+const MAX_LINKS: u32 = 255;
+
+const WHITEOUT: &[u8] = b".wh.";
+const OPAQUE: &[u8] = b".wh..wh..opq";
+/// The names that start like a whiteout but mean nothing to hull.
+const WHITEOUT_META: &[u8] = b".wh..wh.";
+
+/// The attribute SELinux sets, which containers/storage never copies.
+const SELINUX: &str = "security.selinux";
+
+/// What a whiteout entry asks for.
+enum Whiteout {
+    /// `.wh..wh..opq`: nothing the layers below put in this folder stays.
+    Opaque,
+    /// `.wh.NAME`: `NAME` does not stay.
+    Remove(OsString),
+    /// Other `.wh..wh.` names, which Docker's tools use for their own.
+    Ignored,
+}
+
+/// Unpacks the entries of `archive` into the folder `root`, a writable
+/// snapshot of the layer below, or an empty subvolume for the first layer.
+/// `first_layer` makes a record for the root folder when the archive has
+/// no entry for it: owner 0, group 0 and mode 0755.
+///
+/// # Errors
+///
+/// Fails on an archive that is damaged, an entry that would leave `root`
+/// and any file operation that fails.
+pub(crate) fn apply<R: Read>(
+    store: &dyn Store,
+    root: &Path,
+    archive: &mut Archive<R>,
+    first_layer: bool,
+) -> Result<(), Error> {
+    let mut unpacker = Unpacker {
+        store,
+        root,
+        seen: HashSet::new(),
+        root_record: None,
+        folder_times: BTreeMap::new(),
+    };
+    while let Some(header) =
+        archive.next_header().map_err(|why| Error::io("the layer's tar archive", why))?
+    {
+        unpacker.entry(&header, archive)?;
+    }
+    unpacker.set_folder_times()?;
+    let default = Record { uid: 0, gid: 0, mode: 0o755, kind: Kind::Dir };
+    let record = unpacker.root_record.or(first_layer.then_some(default));
+    match record {
+        Some(record) => unpacker.set_record(root, &record),
+        None => Ok(()),
+    }
+}
+
+struct Unpacker<'a> {
+    store: &'a dyn Store,
+    root: &'a Path,
+    /// What this layer has made, which an opaque folder keeps.
+    seen: HashSet<PathBuf>,
+    root_record: Option<Record>,
+    /// The time each folder of the archive is to have, by path.
+    folder_times: BTreeMap<PathBuf, Duration>,
+}
+
+/// The names of `name`, without `.` and empty ones, and with `..` taken
+/// out with the name before it, as Go's `filepath.Clean` does.
+///
+/// # Errors
+///
+/// Fails when a `..` has nothing before it: the path leaves the layer.
+fn clean(name: &OsStr) -> Result<Vec<OsString>, Error> {
+    let mut parts: Vec<OsString> = Vec::new();
+    for part in name.as_bytes().split(|&byte| byte == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                if parts.pop().is_none() {
+                    return Err(Error::Bad(format!(
+                        "{} is outside the layer's folder",
+                        name.to_string_lossy()
+                    )));
+                }
+            }
+            _ => parts.push(OsString::from_vec(part.to_vec())),
+        }
+    }
+    Ok(parts)
+}
+
+fn whiteout_of(base: &OsStr) -> Result<Option<Whiteout>, Error> {
+    let bytes = base.as_bytes();
+    if !bytes.starts_with(WHITEOUT) {
+        return Ok(None);
+    }
+    if bytes == OPAQUE {
+        return Ok(Some(Whiteout::Opaque));
+    }
+    if bytes.starts_with(WHITEOUT_META) {
+        return Ok(Some(Whiteout::Ignored));
+    }
+    let name = &bytes[WHITEOUT.len()..];
+    if name.is_empty() || name == b"." || name == b".." {
+        return Err(Error::Bad(format!("{} is not a whiteout of a name", base.to_string_lossy())));
+    }
+    Ok(Some(Whiteout::Remove(OsString::from_vec(name.to_vec()))))
+}
+
+/// The mode a file really has: 0700 if it had an execute bit, else 0600.
+fn real_file_mode(header: &Header) -> u32 {
+    if header.mode & 0o111 == 0 { 0o600 } else { 0o700 }
+}
+
+fn record_kind(header: &Header) -> Kind {
+    match header.kind {
+        TYPE_DIR => Kind::Dir,
+        TYPE_CHAR => Kind::Char { major: header.major, minor: header.minor },
+        TYPE_BLOCK => Kind::Block { major: header.major, minor: header.minor },
+        TYPE_PIPE => Kind::Pipe,
+        _ => Kind::File,
+    }
+}
+
+fn remove_all(path: &Path) -> Result<(), Error> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(why) => return Err(Error::io(path.display(), why)),
+    };
+    let removed = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+    removed.map_err(|why| Error::io(path.display(), why))
+}
+
+impl Unpacker<'_> {
+    fn entry<R: Read>(&mut self, header: &Header, archive: &mut Archive<R>) -> Result<(), Error> {
+        let parts = clean(&header.name)?;
+        let Some((base, parents)) = parts.split_last() else {
+            return self.root_entry(header);
+        };
+        let parent = self.resolve(parents)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&parent)
+            .map_err(|why| Error::io(parent.display(), why))?;
+        if let Some(whiteout) = whiteout_of(base)? {
+            return self.whiteout(&parent, whiteout);
+        }
+        let path = parent.join(base);
+        Self::make_room(&path, header)?;
+        self.create(&path, header, archive)?;
+        self.set_attributes(&path, header)?;
+        self.set_time(&path, header)?;
+        // A layer that makes `d/e/f` without an entry for `d/e` keeps it
+        // when `d` is opaque.
+        for made in path.ancestors().take_while(|made| *made != self.root) {
+            self.seen.insert(made.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// The entry for the folder itself. Its owner and mode are the
+    /// folder's; it is never replaced.
+    fn root_entry(&mut self, header: &Header) -> Result<(), Error> {
+        if header.kind != TYPE_DIR {
+            return Err(Error::Bad("the layer's first entry for its root is not a folder".into()));
+        }
+        self.root_record =
+            Some(Record { uid: header.uid, gid: header.gid, mode: header.mode, kind: Kind::Dir });
+        self.folder_times.insert(self.root.to_path_buf(), header.modified);
+        self.set_extended(self.root, header)
+    }
+
+    /// Gives the file or link at `path` the time of its entry, or keeps a
+    /// folder's for the archive's end. A hard link is another name of a
+    /// file whose own entry gave its time.
+    fn set_time(&mut self, path: &Path, header: &Header) -> Result<(), Error> {
+        match header.kind {
+            TYPE_LINK => Ok(()),
+            TYPE_DIR => {
+                self.folder_times.insert(path.to_path_buf(), header.modified);
+                Ok(())
+            }
+            _ => {
+                // A file that replaced a folder of this archive leaves the
+                // folder's time with nothing to apply to.
+                self.folder_times.remove(path);
+                self.store
+                    .set_modified(path, header.modified)
+                    .map_err(|why| Error::io(format!("{}, its time", path.display()), why))
+            }
+        }
+    }
+
+    /// Sets the folders' times, each folder after what is in it: a path
+    /// sorts before the paths below it, so the last come first.
+    fn set_folder_times(&self) -> Result<(), Error> {
+        for (path, modified) in self.folder_times.iter().rev() {
+            match self.store.set_modified(path, *modified) {
+                // A whiteout later in the archive may have removed it.
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                Err(why) => return Err(Error::io(format!("{}, its time", path.display()), why)),
+                Ok(()) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn whiteout(&mut self, parent: &Path, whiteout: Whiteout) -> Result<(), Error> {
+        match whiteout {
+            Whiteout::Ignored => Ok(()),
+            Whiteout::Remove(name) => remove_all(&parent.join(name)),
+            Whiteout::Opaque => {
+                let entries =
+                    fs::read_dir(parent).map_err(|why| Error::io(parent.display(), why))?;
+                for entry in entries {
+                    let path = entry.map_err(|why| Error::io(parent.display(), why))?.path();
+                    if !self.seen.contains(&path) {
+                        remove_all(&path)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Takes away what is at `path` unless it and the entry are both
+    /// folders, which merge.
+    fn make_room(path: &Path, header: &Header) -> Result<(), Error> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() && header.kind == TYPE_DIR => Ok(()),
+            Ok(_) => remove_all(path),
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn create<R: Read>(
+        &self,
+        path: &Path,
+        header: &Header,
+        archive: &mut Archive<R>,
+    ) -> Result<(), Error> {
+        let failed = |why| Error::io(path.display(), why);
+        match header.kind {
+            TYPE_DIR => {
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(path)
+                    .or_else(|why| if path.is_dir() { Ok(()) } else { Err(why) })
+                    .map_err(failed)?;
+                // The mode asked for is cut by the umask, and a folder
+                // that was already there may have had another.
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(failed)
+            }
+            TYPE_LINK => {
+                let target = self.link_target(&header.link)?;
+                fs::hard_link(&target, path).map_err(failed)
+            }
+            TYPE_SYMLINK => symlink(&header.link, path).map_err(failed),
+            _ => {
+                let mode = real_file_mode(header);
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(mode)
+                    .open(path)
+                    .map_err(failed)?;
+                archive.copy_body(&mut file).map_err(failed)?;
+                file.set_permissions(fs::Permissions::from_mode(mode)).map_err(failed)
+            }
+        }
+    }
+
+    /// Where the hard link to `name` points, which must be a name the
+    /// layer's folder holds.
+    fn link_target(&self, name: &OsStr) -> Result<PathBuf, Error> {
+        let parts = clean(name)?;
+        let Some((base, parents)) = parts.split_last() else {
+            return Err(Error::Bad("a hard link to the layer's root folder".into()));
+        };
+        let target = self.resolve(parents)?.join(base);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => Ok(target),
+            Err(_) => Err(Error::Bad(format!(
+                "a hard link to {}, which the layer's folder does not hold",
+                name.to_string_lossy()
+            ))),
+        }
+    }
+
+    /// Sets the extended attributes the archive gives and, for a regular
+    /// file or a folder, the record of what it was.
+    fn set_attributes(&self, path: &Path, header: &Header) -> Result<(), Error> {
+        self.set_extended(path, header)?;
+        if header.kind == TYPE_LINK || header.kind == TYPE_SYMLINK {
+            return Ok(());
+        }
+        let record = Record {
+            uid: header.uid,
+            gid: header.gid,
+            mode: header.mode,
+            kind: record_kind(header),
+        };
+        self.set_record(path, &record)
+    }
+
+    fn set_extended(&self, path: &Path, header: &Header) -> Result<(), Error> {
+        for (name, value) in &header.xattrs {
+            if name == SELINUX {
+                continue;
+            }
+            match self.store.set_attribute(path, name, value) {
+                Err(why) if why.raw_os_error() == Some(libc::ENOTSUP) => {}
+                Err(why) => return Err(Error::io(format!("{}, {name}", path.display()), why)),
+                Ok(()) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn set_record(&self, path: &Path, record: &Record) -> Result<(), Error> {
+        self.store
+            .set_attribute(path, OVERRIDE_STAT, record.text().as_bytes())
+            .map_err(|why| Error::io(format!("{}, {OVERRIDE_STAT}", path.display()), why))
+    }
+
+    /// The path in the snapshot of the folder that `parts` name, following
+    /// the symbolic links that are there, each as if the snapshot were the
+    /// whole system. A link that starts at the system's root or a `..` that
+    /// leaves the snapshot is refused. Names that are not there yet are
+    /// taken as they are.
+    fn resolve(&self, parts: &[OsString]) -> Result<PathBuf, Error> {
+        let mut done: Vec<OsString> = Vec::new();
+        let mut todo: VecDeque<OsString> = parts.iter().cloned().collect();
+        let mut links = 0;
+        while let Some(part) = todo.pop_front() {
+            match part.as_bytes() {
+                b"" | b"." => continue,
+                b".." => {
+                    if done.pop().is_none() {
+                        return Err(Error::Bad(
+                            "a symbolic link leads out of the layer's folder".into(),
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let path = self.root.join(done.iter().collect::<PathBuf>()).join(&part);
+            let is_link =
+                fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+            if !is_link {
+                done.push(part);
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(Error::Bad(format!("{}: too many symbolic links", path.display())));
+            }
+            let target = fs::read_link(&path).map_err(|why| Error::io(path.display(), why))?;
+            if target.is_absolute() {
+                return Err(Error::Bad(format!(
+                    "{} is a symbolic link to {}, which starts at the system's root",
+                    path.display(),
+                    target.display()
+                )));
+            }
+            for piece in target.as_os_str().as_bytes().rsplit(|&byte| byte == b'/') {
+                todo.push_front(OsString::from_vec(piece.to_vec()));
+            }
+        }
+        Ok(self.root.join(done.iter().collect::<PathBuf>()))
+    }
+}

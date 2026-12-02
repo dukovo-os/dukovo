@@ -13,8 +13,9 @@
 //! one the host's ssh-keyscan reads. A wrong code is refused. The right
 //! one signs the helper in as *help*: tty1 shows the event, and what the
 //! helper types, *echo helped > ~/proof*, runs in alice's own shell, so
-//! that the file is hers, in her home. The same code is refused a second
-//! time. *elevate* typed by the helper is refused with the words that
+//! that the file is hers, in her home. The shell's domain is the help
+//! session's, *people/alice/help-ID*, below alice's own (ADR 0630). The
+//! same code is refused a second time. *elevate* typed by the helper is refused with the words that
 //! name *help-session allow-elevate*; alice signs in a second time, over
 //! SSH with her key, and allows it, which asks her password there, and
 //! then elevate runs without one. A *sleep 999 &* the helper leaves runs
@@ -46,7 +47,7 @@ const FROM: &str = "10.0.2.2";
 
 pub const CASE: Case = Case {
     name: "help-session",
-    about: "help-session on an installed system, with the host's ssh as the helper through a forwarded port: start shows the address, a code and sshd's host key, which the host reads the same; a wrong code is refused, the right one signs the helper in as help, tty1 shows it and what the helper types, which runs as alice and leaves her file; the same code is refused again; elevate in the help screen is refused until alice, signed in again, allows it; a sleep left running is gone when Ctrl-] ends the session, the helper's ssh ends with sshd's words, help-session log lists it and prints what was typed, and authd's audit lines tell of each step (ADR 0540)",
+    about: "help-session on an installed system, with the host's ssh as the helper through a forwarded port: start shows the address, a code and sshd's host key, which the host reads the same; a wrong code is refused, the right one signs the helper in as help, tty1 shows it and what the helper types, which runs as alice and leaves her file, in a domain below hers; the same code is refused again; elevate in the help screen is refused until alice, signed in again, allows it; a sleep left running is gone when Ctrl-] ends the session, the helper's ssh ends with sshd's words, help-session log lists it and prints what was typed, and authd's audit lines tell of each step (ADRs 0540 and 0630)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "",
@@ -467,6 +468,10 @@ fn help(vm: &mut Vm, dir: &Path, port: u16, code: &str) -> Result<Session, Strin
     helper.send("echo \"mine $(stat -c %U ~/proof) $(cat ~/proof)\"\r")?;
     helper.wait_for("mine alice helped", 60)?;
     vm.expect_screen(&["echo helped > ~/proof", "mine alice helped"])?;
+
+    // The help screen's domain is below alice's own (ADR 0630).
+    helper.send("echo \"in $(grep '^domain:' /processes/$$/status)\"\r")?;
+    helper.wait_for("in domain: people/alice/help-", 60)?;
 
     // The code is spent.
     refused(dir, port, code, "the code a second time")?;

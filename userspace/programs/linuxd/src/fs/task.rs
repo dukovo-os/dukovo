@@ -24,7 +24,7 @@ use super::text::Page;
 const SIGNALS_PENDING_MAX: u64 = 1024;
 
 /// The capabilities Linux's `CapBnd` lists for a kernel with 41 of them.
-const CAPABILITIES_ALL: &str = "000001ffffffffff";
+const CAPABILITIES_ALL: u64 = 0x1ff_ffff_ffff;
 
 /// What `/proc/<n>/stat` counts a time in: Linux's `USER_HZ`, 100 a
 /// second.
@@ -159,8 +159,22 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
     let process = task.process;
     let rss = process.resident_kib;
     let file = rss.saturating_sub(process.anonymous_kib);
-    let (user, group) = (process.user, process.group);
-    let caps = if user == 0 { CAPABILITIES_ALL } else { "0000000000000000" };
+    // A process in a user map shows its credentials inside it; one in
+    // none, the name it acts for, with every capability for root.
+    let (users, groups, other_groups, sets) = match &process.linux {
+        Some(linux) => {
+            (linux.users, linux.groups, linux.other_groups.as_slice(), linux.capabilities)
+        }
+        None => {
+            let all = if process.user == 0 { CAPABILITIES_ALL } else { 0 };
+            (
+                [process.user; 4],
+                [process.group; 4],
+                [].as_slice(),
+                [0, all, all, CAPABILITIES_ALL, 0],
+            )
+        }
+    };
     let mut page = Page::new();
     page.line(format_args!("Name:\t{}", task.comm));
     page.line(format_args!("Umask:\t0022"));
@@ -170,13 +184,17 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
     page.line(format_args!("Pid:\t{}", task.id));
     page.line(format_args!("PPid:\t{}", process.parent));
     page.line(format_args!("TracerPid:\t0"));
-    page.line(format_args!("Uid:\t{user}\t{user}\t{user}\t{user}"));
-    page.line(format_args!("Gid:\t{group}\t{group}\t{group}\t{group}"));
+    let [u0, u1, u2, u3] = users;
+    let [g0, g1, g2, g3] = groups;
+    page.line(format_args!("Uid:\t{u0}\t{u1}\t{u2}\t{u3}"));
+    page.line(format_args!("Gid:\t{g0}\t{g1}\t{g2}\t{g3}"));
     // The kernel keeps no table size: Linux's smallest one after a
     // program has started is 256.
     page.line(format_args!("FDSize:\t256"));
-    // A name has its groups only where a program asks for them.
-    page.line(format_args!("Groups:\t"));
+    // A name has its groups only where a program asks for them; a
+    // process in a user map has its other groups there.
+    let listed: Vec<String> = other_groups.iter().map(u32::to_string).collect();
+    page.line(format_args!("Groups:\t{}", listed.join(" ")));
     page.line(format_args!("NStgid:\t{}", process.number));
     page.line(format_args!("NSpid:\t{}", task.id));
     page.line(format_args!("NSpgid:\t{}", process.process_group));
@@ -208,13 +226,12 @@ pub fn status(task: &Task<'_>, cpus: u32) -> String {
     page.line(format_args!("THP_enabled:\t1"));
     page.line(format_args!("Threads:\t{}", process.threads));
     page.line(format_args!("SigQ:\t0/{SIGNALS_PENDING_MAX}"));
-    for label in ["SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt", "CapInh"] {
+    for label in ["SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt"] {
         page.line(format_args!("{label}:\t0000000000000000"));
     }
-    page.line(format_args!("CapPrm:\t{caps}"));
-    page.line(format_args!("CapEff:\t{caps}"));
-    page.line(format_args!("CapBnd:\t{CAPABILITIES_ALL}"));
-    page.line(format_args!("CapAmb:\t0000000000000000"));
+    for (label, set) in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].iter().zip(sets) {
+        page.line(format_args!("{label}:\t{set:016x}"));
+    }
     page.line(format_args!("NoNewPrivs:\t{}", u8::from(task.no_new_privs)));
     page.line(format_args!("Seccomp:\t{}", task.seccomp.0));
     page.line(format_args!("Seccomp_filters:\t{}", task.seccomp.1));
@@ -466,6 +483,29 @@ voluntary_ctxt_switches:\t40
 nonvoluntary_ctxt_switches:\t5
 ";
         assert_eq!(status(&task, 4), golden);
+    }
+
+    #[test]
+    fn a_process_in_a_user_map_shows_its_credentials_there() {
+        let mut text = b"number: 7\nname: sh\nuser: 1000\nuser_group: 100\nrun: sleeping\n\
+            linux_users: 0 0 0 0\nlinux_groups: 10 10 10 10\nlinux_other_groups: 5 10\n\
+            linux_inheritable: 0000000000000000\nlinux_permitted: 00000000a80425fb\n\
+            linux_effective: 00000000a80425fb\nlinux_bounding: 00000000a80425fb\n\
+            linux_ambient: 0000000000000001\n"
+            .to_vec();
+        let process = Process::parse(&text);
+        let page = status(&Task::of_process(&process, &[]), 1);
+        let line =
+            |label: &str| page.lines().find(|line| line.starts_with(label)).unwrap().to_string();
+        assert_eq!(line("Uid:"), "Uid:\t0\t0\t0\t0");
+        assert_eq!(line("Gid:"), "Gid:\t10\t10\t10\t10");
+        assert_eq!(line("Groups:"), "Groups:\t5 10");
+        assert_eq!(line("CapPrm:"), "CapPrm:\t00000000a80425fb");
+        assert_eq!(line("CapBnd:"), "CapBnd:\t00000000a80425fb");
+        assert_eq!(line("CapAmb:"), "CapAmb:\t0000000000000001");
+        // A record that lacks a set is no record of credentials at all.
+        text.truncate(text.len() - "linux_ambient: 0000000000000001\n".len());
+        assert_eq!(Process::parse(&text).linux, None);
     }
 
     #[test]

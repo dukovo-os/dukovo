@@ -258,6 +258,10 @@ impl fmt::Display for DomainError {
 /// A resource domain.
 pub struct Domain {
     id: u32,
+    /// The id a Linux program in it sees as its cgroup namespace's (ADR
+    /// 0634), from the count of the spaces' ids; 0 for the root, whose
+    /// programs see Linux's fixed id of the machine's.
+    namespace: u64,
     name: Name,
     parent: Option<DomainRef>,
     depth: u8,
@@ -347,6 +351,12 @@ impl Domain {
         self.id
     }
 
+    /// The id a Linux program in it sees as its cgroup namespace's (ADR
+    /// 0634); none for the root.
+    pub fn namespace_id(&self) -> Option<u64> {
+        (self.namespace != 0).then_some(self.namespace)
+    }
+
     /// Its name.
     pub fn name(&self) -> &Name {
         &self.name
@@ -360,6 +370,29 @@ impl Domain {
     /// How far below the root it is.
     pub fn depth(&self) -> u8 {
         self.depth
+    }
+
+    /// Writes its path from the root, whose own name is left out:
+    /// `services/sshd`, `people/alice/linux-7`; `system` for the root
+    /// itself. A leaf's name alone says little once people's domains hold
+    /// domains of their own (ADR 0630).
+    pub fn write_path(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        if self.depth == 0 {
+            return out.write_str(self.name.as_str());
+        }
+        let mut chain: [Option<&Domain>; MAX_DEPTH as usize] = [None; MAX_DEPTH as usize];
+        let mut at = Some(self);
+        while let Some(domain) = at.filter(|d| d.depth > 0) {
+            chain[usize::from(domain.depth) - 1] = Some(domain);
+            at = domain.parent.as_deref();
+        }
+        for (i, domain) in chain.iter().flatten().enumerate() {
+            if i > 0 {
+                out.write_char('/')?;
+            }
+            out.write_str(domain.name.as_str())?;
+        }
+        Ok(())
     }
 
     /// Its out-of-memory class.
@@ -735,6 +768,7 @@ fn new_domain(
 ) -> Domain {
     Domain {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        namespace: if parent.is_some() { crate::user::memberships::next_id() } else { 0 },
         name,
         parent,
         depth,

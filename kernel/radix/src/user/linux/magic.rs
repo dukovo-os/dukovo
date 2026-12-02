@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The links in /proc that the kernel answers for a process's own (ADR
-//! 0620): `/proc/self/exe`, `cwd`, `root` and `fd/<n>`, the same beneath
+//! 0620): `/proc/self/exe`, `cwd`, `root`, `fd/<n>` and `ns/<name>` (ADR
+//! 0634, `super::namespaces`), the same beneath
 //! `/proc/thread-self` and `/proc/<its own number>`, and `/dev/fd/<n>`,
 //! `/dev/stdin`, `/dev/stdout` and `/dev/stderr`.
 //!
@@ -22,7 +23,7 @@ use alloc::vec::Vec;
 
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_linux::errno::{EFAULT, ENOENT, ENOMEM};
-use radix_linux::magic::{Magic, parse};
+use radix_linux::magic::{Magic, Namespace, parse};
 use radix_mm::Kmalloc;
 
 use super::{Error, Result, fail, kmalloc};
@@ -35,15 +36,18 @@ pub enum Lead {
     Path(Vec<u8, Kmalloc>),
     /// To the descriptor itself.
     Descriptor(u64),
+    /// To a file of the namespace.
+    Namespace(Namespace),
 }
 
 /// Where `path` leads `user`'s call that follows a last link, if it names
 /// one of [`Magic`]'s: ENOENT for a program whose path is unknown, as for
 /// a descriptor that is not open, which the call finds out.
 pub fn lead(user: &UserRef, path: &[u8]) -> Result<Option<Lead>> {
-    let Some(magic) = parse(path, user.process.number()) else { return Ok(None) };
+    let Some(magic) = parse(path, user.process.local_number()) else { return Ok(None) };
     Ok(Some(match magic {
-        Magic::Fd(fd) => Lead::Descriptor(u64::from(fd)),
+        Magic::Fd(fd) | Magic::Standard(fd) => Lead::Descriptor(u64::from(fd)),
+        Magic::Namespace(namespace) => Lead::Namespace(namespace),
         Magic::Exe => Lead::Path(program(user)?),
         Magic::Cwd => Lead::Path(directory(user)?),
         Magic::Root => Lead::Path(copied(b"/")?),
@@ -51,16 +55,26 @@ pub fn lead(user: &UserRef, path: &[u8]) -> Result<Option<Lead>> {
 }
 
 /// What `readlink` gives for `path`, if it names one of [`Magic`]'s: the
-/// program's path, the working directory, `/`, or for a descriptor the
+/// program's path, the working directory, `/`, `/proc/self/fd/<n>` for
+/// `/dev/stdin`, `/dev/stdout` and `/dev/stderr`, or for a descriptor the
 /// path it was opened by (`/memfd:NAME (deleted)` for a memory file),
-/// `pipe:[n]`, `socket:[n]` or `anon_inode:[kind]`.
+/// `pipe:[n]`, `socket:[n]` or `anon_inode:[kind]`, or for a namespace
+/// `kind:[id]`.
 pub fn target(user: &UserRef, path: &[u8]) -> Result<Option<Vec<u8, Kmalloc>>> {
-    let Some(magic) = parse(path, user.process.number()) else { return Ok(None) };
+    let Some(magic) = parse(path, user.process.local_number()) else { return Ok(None) };
     Ok(Some(match magic {
         Magic::Exe => program(user)?,
         Magic::Cwd => directory(user)?,
         Magic::Root => copied(b"/")?,
         Magic::Fd(fd) => descriptor(user, fd)?,
+        // A link to the descriptor's link, which readlink(2) does not
+        // follow, as Linux's `/dev/stdout` is.
+        Magic::Standard(fd) => copied(match fd {
+            0 => b"/proc/self/fd/0",
+            1 => b"/proc/self/fd/1",
+            _ => b"/proc/self/fd/2",
+        })?,
+        Magic::Namespace(namespace) => super::namespaces::target(user, namespace)?,
     }))
 }
 
@@ -115,6 +129,11 @@ fn descriptor(user: &UserRef, fd: u32) -> Result<Vec<u8, Kmalloc>> {
     }
     if crate::fs::watch_file::watch_file_of(node).is_some() {
         return copied(b"anon_inode:inotify");
+    }
+    if let Some(file) = crate::fs::namespace_file::namespace_file_of(node) {
+        let mut out = [0u8; radix_linux::magic::LINK_MAX];
+        let len = radix_linux::magic::link(file.kind(), file.id(), &mut out);
+        return copied(&out[..len]);
     }
     match file.opened.path() {
         Some((path, false)) if !path.is_empty() => absolute(path),

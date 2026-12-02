@@ -318,9 +318,6 @@ static void made(void) {
 	close(fd);
 	CHECK_ERROR(socket(AF_UNIX, SOCK_DGRAM, 99), EPROTONOSUPPORT);
 	CHECK_ERROR(socketpair(AF_UNIX, SOCK_DGRAM, 99, p), EPROTONOSUPPORT);
-	// Sequenced-packet sockets are not made.
-	CHECK_ERROR(socket(AF_UNIX, SOCK_SEQPACKET, 0), ESOCKTNOSUPPORT);
-	CHECK_ERROR(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, p), ESOCKTNOSUPPORT);
 }
 
 static void pair(void) {

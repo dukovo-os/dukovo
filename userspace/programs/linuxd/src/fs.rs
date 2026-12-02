@@ -13,6 +13,9 @@
 //! - [`tree`]: what is in each directory and what each file holds;
 //! - [`task`], [`system`], [`cpu`], [`mounts`]: the texts, made from
 //!   the kernel's, as Linux's proc(5) shows them;
+//! - [`container`], [`cgroup`]: what a container's linuxd adds: the
+//!   container's numbers, owners, host name and limits, and the cgroup
+//!   files made from them;
 //! - [`records`], [`text`]: the kernel's files, read;
 //! - [`handles`]: what each open handle reads;
 //! - [`kernel`]: the machine, which the host's tests replace.
@@ -25,6 +28,8 @@
 //! When a file shows something Linux's does not, find its node in
 //! [`node`], and follow it to the generator that makes its text.
 
+mod cgroup;
+pub mod container;
 mod cpu;
 mod handles;
 mod kernel;
@@ -47,6 +52,7 @@ use fuser::{
     ReplyOpen, ReplyStatfs, ReplyWrite, Request, Session, SessionACL, TimeOrNow,
 };
 
+use self::container::Container;
 use self::handles::Handles;
 use self::kernel::Machine;
 use self::node::{Kind, Node};
@@ -63,11 +69,18 @@ pub struct LinuxFs {
 }
 
 impl LinuxFs {
-    /// The filesystem, whose `.netlink` files are `netlinks`' sockets.
-    pub fn new(netlinks: Arc<Netlinks>) -> LinuxFs {
+    /// The filesystem, whose `.netlink` files are `netlinks`' sockets: the
+    /// machine's, or `container`'s when linuxd serves one.
+    pub fn new(netlinks: Arc<Netlinks>, container: Option<Box<dyn Container>>) -> LinuxFs {
         let owner = (sysapi::process::uid(), sysapi::process::gid());
         let mounts = std::env::var(mounts::VARIABLE).ok().filter(|path| !path.is_empty());
-        let tree = Tree::new(Machine, Arc::clone(&netlinks), mounts, owner);
+        let score = std::env::var(tree::OOM_SCORE_ADJ).ok().and_then(|score| score.parse().ok());
+        let tree = Tree::new(Machine, Arc::clone(&netlinks), mounts, owner)
+            .with_oom_score_adj(score.unwrap_or(0));
+        let tree = match container {
+            Some(container) => tree.in_container(container),
+            None => tree,
+        };
         let boot = tree.boot_time();
         // The time in seconds differs between one linuxd and the next.
         let seconds = SystemTime::now()

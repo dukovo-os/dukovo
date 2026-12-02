@@ -57,6 +57,7 @@ static const struct test TESTS[] = {
 		{"pipe", NULL, NULL},
 		{"socket", NULL, NULL},
 		{"datagram", NULL, NULL},
+		{"seqpacket", NULL, NULL},
 		{"inet", NULL, NULL},
 		{"poll", NULL, NULL},
 		{"events", NULL, NULL},
@@ -91,6 +92,10 @@ static const struct test TESTS[] = {
 		{"inotify", NULL, NULL},
 		// The kernel's own files: eventfd, timerfd, signalfd and pidfd (ADR 0613).
 		{"kernelfiles", NULL, NULL},
+		// Number spaces (ADR 0631).
+		{"numbers", NULL, NULL},
+		// User maps and the owner records they show (ADR 0632).
+		{"users", NULL, NULL},
 };
 
 enum { COUNT = sizeof(TESTS) / sizeof(TESTS[0]) };

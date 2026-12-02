@@ -79,7 +79,7 @@ pub const CGO_TEST_PACKAGES: [&str; 3] =
     ["cmd/cgo/internal/test", "cmd/cgo/internal/testtls", "runtime/cgo"];
 
 /// The folder of the toolchain's Go tree.
-fn go_root(toolchain: &Toolchain) -> PathBuf {
+pub fn go_root(toolchain: &Toolchain) -> PathBuf {
     toolchain.dir.join("go")
 }
 

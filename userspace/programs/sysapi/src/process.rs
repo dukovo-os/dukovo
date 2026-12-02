@@ -282,6 +282,53 @@ pub fn kill(pid: Pid, signal: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
+/// The process group of process `pid`, as getpgid(2) gives it: what a
+/// supervisor signals to reach a job's every process.
+///
+/// # Errors
+///
+/// ESRCH when there is no such process.
+pub fn group_of(pid: Pid) -> io::Result<Pid> {
+    // SAFETY: getpgid takes an integer and touches no memory.
+    checked(unsafe { libc::getpgid(pid) })
+}
+
+/// Makes this process the child subreaper of its descendants: a process
+/// that loses its parent is adopted by the nearest ancestor that is one,
+/// not by process 1, so that a supervisor sees the end of the
+/// grandchildren a program starts and abandons
+/// (`prctl(PR_SET_CHILD_SUBREAPER)`).
+///
+/// On Radix it is the process's `adopt_orphans` method, which sets the
+/// flag the Linux table's `prctl` sets.
+///
+/// # Errors
+///
+/// EINVAL where the system has no such setting.
+#[cfg(target_os = "radix")]
+pub fn become_subreaper() -> io::Result<()> {
+    use radix_abi::{process, startup};
+    process::adopt_orphans(&crate::kernel::SYS, startup::SLOT_PROCESS, true)
+        .map(|_| ())
+        .map_err(|status| io::Error::other(format!("adopting orphans: {status:?}")))
+}
+
+/// Makes this process the child subreaper of its descendants: a process
+/// that loses its parent is adopted by the nearest ancestor that is one,
+/// not by process 1, so that a supervisor sees the end of the
+/// grandchildren a program starts and abandons
+/// (`prctl(PR_SET_CHILD_SUBREAPER)`).
+///
+/// # Errors
+///
+/// EINVAL where the system has no such setting.
+#[cfg(not(target_os = "radix"))]
+pub fn become_subreaper() -> io::Result<()> {
+    // SAFETY: this option takes a flag and no pointer.
+    checked(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })?;
+    Ok(())
+}
+
 /// The number of this process's process group.
 #[must_use]
 pub fn process_group() -> Pid {

@@ -82,6 +82,12 @@ enum SocketType: u32 {
     /// has an identifier of its own, as a datagram socket has a port, and
     /// the Address's port is it. (Since version 5, Phase 12c.3.)
     ping = 3;
+    /// Records, each kept whole and in order, over a connection: POSIX's
+    /// SOCK_SEQPACKET. Only a Unix socket is of it (radix-process(2)'s
+    /// `socket` with records), whose radix-file(2) unix_kind option gives
+    /// it; `socket` here fails with not_supported for it, as Linux has no
+    /// network sockets of it. (Since Phase 18, ADR 0633.)
+    sequenced_packet = 4;
 }
 
 /// An address and port: where a socket is bound or connected, or where a

@@ -150,9 +150,48 @@ pub fn starting(thread: &crate::sched::ThreadRef, user: &crate::user::UserThread
     }
 }
 
-/// A thread's number as Linux gives it: a `pid_t`.
+/// A thread's number as Linux gives it: a `pid_t`, its number in its
+/// process's number space (ADR 0631), which outside one is its machine
+/// number.
 pub fn tid(thread: &crate::sched::ThreadRef) -> u32 {
+    if let Some(user) = thread.user() {
+        let local = user.local.load(Ordering::Acquire);
+        if local != 0 {
+            return local;
+        }
+    }
     // 32 bits, as Dukovo's own C library's `pid_t` takes the same
     // numbers (docs/deferred.md: numbers past 2^31).
     thread.id() as u32
+}
+
+/// The machine number of the process or thread the caller names `number`
+/// in its number space (ADR 0631), as the native methods take it: the same
+/// outside a space, ESRCH for a number its space has not given. 0 stays 0.
+pub fn machine_number(user: &crate::user::UserRef, number: u64) -> super::Result<u64> {
+    crate::user::numbers::named_by(&user.process, number)
+        .ok_or(super::Error::Errno(radix_linux::errno::ESRCH))
+}
+
+/// `machine`, a process's or thread's machine number, as the caller names
+/// it in its number space: the same outside a space, 0 for one outside the
+/// caller's space, as Linux's `getppid` gives for a parent there.
+pub fn own_number(user: &crate::user::UserRef, machine: u64) -> u64 {
+    crate::user::numbers::seen_by(&user.process, machine).unwrap_or(0)
+}
+
+/// A `pid_t` of `kill` or `wait` as the native methods take it: a process
+/// (above 0) or a process group (below -1) by its machine number, and 0
+/// and -1 as they are. ESRCH for a number the caller's space has not
+/// given.
+pub fn target_number(user: &crate::user::UserRef, pid: i64) -> super::Result<i64> {
+    match pid {
+        -1 | 0 => Ok(pid),
+        _ => {
+            let machine = machine_number(user, pid.unsigned_abs())?;
+            let machine = i64::try_from(machine)
+                .map_err(|_| super::Error::Errno(radix_linux::errno::ESRCH))?;
+            Ok(if pid < 0 { -machine } else { machine })
+        }
+    }
 }

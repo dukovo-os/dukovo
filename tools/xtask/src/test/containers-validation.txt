@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The validation tests of runtime-tools v0.9.0 (opencontainers/runtime-tools,
+# its validation/ folder, 58 tests) that the containers-validation boot test
+# runs with RUNTIME=hull, and those that wait. A line is
+# `run NAME`, a test that must pass, or `wait NAME REASON`, a test that is
+# not run and the reason, which says what Hull or Dukovo lacks. A test on
+# the run list that fails fails the case, and so does one that is skipped:
+# a test that a rootless runtime cannot pass goes on the waiting list with
+# its reason, never a quiet pass. The test names are the folders of
+# validation/: building the disk fails when the list leaves one out or names
+# one that is not there.
+#
+# 5a runs 20 of the 58 and 38 wait. linux_sysctl waits for the network
+# spaces of 5b, as the test sets network sysctls; 5b moves it and the four
+# linux_ns tests to the run list. The tests run from alice's shell, not
+# under `linux run`, so the eight that read Linux's control group files
+# on the machine itself, in /proc and /sys, wait for Linux programs
+# outside `linux run` to have them. Others wait for the root to take new
+# files, for a run as root, or for a fault of their own, each as it says.
+#
+# A line `skip "MESSAGE" REASON` lets a test pass whose runtimetest says
+# a skip holding that message, for the reason given: a check runtimetest
+# skips for any runtime, or one the runtime cannot meet in 5a, named here
+# rather than passed quietly.
+
+skip " not set" runtimetest skips the check of a setting the test's configuration leaves out, for any runtime
+skip " unconfigured " runtime-spec's default devices have no mode, owner or group, so runtimetest has none to check, for any runtime
+skip "syscall action " runtimetest checks only a seccomp rule that makes getcwd fail and skips each other rule, for any runtime
+skip " syscall returns errno" runtimetest checks only a seccomp rule that makes getcwd fail and skips each other rule, for any runtime
+skip "root.readonly is false but the root filesystem is still not writable" a container's view takes no new files at the top of its root, whose folder is the view's own (ADR 0635); it waits for views that make new files in the root filesystem
+
+run create
+run delete
+run default
+run kill
+run kill_no_effect
+run state
+run process
+run process_user
+run process_capabilities
+run process_capabilities_fail
+run process_rlimits_fail
+run process_oom_score_adj
+run hostname
+run mounts
+run root_readonly_true
+run linux_uid_mappings
+run linux_seccomp
+run prestart_fail
+run poststart_fail
+run poststop_fail
+
+wait poststart its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait poststop its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait prestart it holds runtime-spec 1.0.1's prestart hooks, which start calls, where runtime-spec 1.0.2 and later, runc and Hull call them in create; its program also writes a file at the top of the root
+wait hooks it compares what its hooks write with lines they never write ("post-start1" for "post-start1 called"), so no runtime can pass it
+wait linux_devices it asks for device nodes by numbers no machine has (10:666 and 8:666), which only root may make, as rootless runc cannot either, and for a fifo as a device, which Hull, attaching the devices of /devices, refuses
+wait config_updates_without_affect it sets net.ipv4.ip_forward, a sysctl of the network, which comes with the network spaces of 5b
+wait killsig its program's trap makes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait start its program writes a file at the top of the root, which a container's view takes no new files at; it waits for views that make new files in the root filesystem
+wait pidfile it kills its container after the program, `true`, has ended, which runtime-spec asks a runtime to refuse; it passes only when the kill wins the race
+wait hooks_stdin it reads the container's process number with `state` after its program, `true`, has ended, when Hull, as runc does, shows 0; it passes only when the read wins the race
+wait misc_props its first case runs /runtimetest in a bundle it never copies runtimetest into, which no runtime can run
+wait process_rlimits runtimetest, built with Go 1.19 or later, raises its own soft open-files limit to one below the hard one as it starts, so its check of the soft limit cannot pass whatever the runtime sets
+wait linux_masked_paths its last checks make block and character device nodes in the bundle, which only root may do; it waits for a run as root
+wait linux_readonly_paths its last checks make block and character device nodes in the bundle, which only root may do; it waits for a run as root
+wait linux_cgroups_cpus needs CPU quota or CPU sets, which Hull cannot give a container yet
+wait linux_cgroups_relative_cpus needs CPU quota or CPU sets, which Hull cannot give a container yet
+wait linux_cgroups_hugetlb needs huge pages, which a container's limits do not cover yet
+wait linux_cgroups_relative_hugetlb needs huge pages, which a container's limits do not cover yet
+wait linux_cgroups_devices device rules are the view's, not a control group's
+wait linux_cgroups_relative_devices device rules are the view's, not a control group's
+wait linux_cgroups_network needs net_cls, which Dukovo has no counterpart of
+wait linux_cgroups_relative_network needs net_cls, which Dukovo has no counterpart of
+wait linux_ns_path joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_path_type joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_itype joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_nopath joining a namespace by its path comes with 5b's network and other spaces
+wait linux_process_apparmor_profile AppArmor profiles are labels Dukovo has no counterpart of
+wait linux_mount_label SELinux mount labels are labels Dukovo has no counterpart of
+wait linux_rootfs_propagation Hull takes the propagation and ignores it, which the test sees as wrong
+wait linux_sysctl the sysctls the test sets include the network's, which come with the network spaces of 5b
+wait delete_only_create_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait delete_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_memory reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_pids reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_blkio reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_memory reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_pids reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
+wait linux_cgroups_relative_blkio reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have

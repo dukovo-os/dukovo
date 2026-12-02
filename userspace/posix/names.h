@@ -87,9 +87,10 @@ static size_t exec_block(char *block, const char *program, char *const argv[]) {
 // `group` and `groups`, as Spark starts a POSIX program, with the test's
 // descriptors 0 to 2, but with a root that acts for that name and has no
 // bypass right: made with `stamp`, then derived without it. Returns its
-// number.
-static pid_t start_as(const char *program, uint32_t user, uint32_t group, const uint32_t *groups,
-		size_t count, char *const argv[]) {
+// number. Inline, so that a test that takes only the helpers above need
+// not use it.
+static inline pid_t start_as(const char *program, uint32_t user, uint32_t group,
+		const uint32_t *groups, size_t count, char *const argv[]) {
 	uint32_t s[4];
 	spare(s, 4);
 	uint32_t stamped = s[0], root = s[1], file = s[2], child = s[3];

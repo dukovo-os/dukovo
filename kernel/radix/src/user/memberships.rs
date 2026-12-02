@@ -1,0 +1,184 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The spaces a process is a member of, as Linux's `nsproxy` holds a
+//! task's namespaces: its number space (ADR 0631).
+//!
+//! A process in the machine's space of every kind has no record. One that
+//! is a member of any other has one, which never changes once the process
+//! has it: it is shared by the processes that are members of the same
+//! spaces (a child `fork` makes shares its parent's, a process `create`
+//! makes its maker's), and a process put in another space before it runs
+//! gets a new record in place of the old one whole. The record is on the
+//! heap: the process object is built on the stack (ADR 0058), and holds a
+//! pointer to its record whatever the record comes to hold.
+//!
+//! A process keeps the pointer in its state, under its state's lock,
+//! beside its threads: a process is given its numbers in a space with
+//! that lock held, so that it cannot start meanwhile
+//! ([`super::process::ProcessObject::join_memberships`]).
+//!
+//! radix-process(2)'s `join` ([`join`], ADR 0634) puts a process its
+//! caller made, before it runs, in a number space, a user map, which is
+//! part of its credentials (`super::credentials`), or a host name, which
+//! it holds in its SLOT_HOST (`super::host`).
+
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use radix_abi::errors::Kernel;
+use radix_abi::process::{JoinArgs, NamespaceKind, NamespaceOfArgs};
+use radix_abi::startup::SLOT_HOST;
+use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
+use radix_klog::info;
+use radix_mm::{Flags, HEAP, Kmalloc};
+
+use super::methods::{Answer, answer};
+use super::numbers::{self, NumbersRef};
+use super::objects::{self, Object};
+use super::{Result, UserRef, cap_error, error};
+use crate::caps;
+
+/// A process's memberships, shared. Its allocator is a reference, so that
+/// the process object holds it in 16 bytes.
+pub type MembershipsRef = Arc<Memberships, &'static Kmalloc>;
+
+/// The heap records are made on.
+static RECORDS: Kmalloc = HEAP.with(Flags::MAY_SLEEP);
+
+/// The spaces a process is a member of, other than the machine's.
+pub struct Memberships {
+    /// Its number space; `None` for the machine's.
+    pub numbers: Option<NumbersRef>,
+}
+
+impl Memberships {
+    /// The memberships of a process in number space `space`, and in the
+    /// machine's spaces of every other kind.
+    ///
+    /// # Errors
+    ///
+    /// no_memory.
+    pub fn of_numbers(space: &NumbersRef) -> Result<MembershipsRef> {
+        Arc::try_new_in(Memberships { numbers: Some(space.clone()) }, &RECORDS)
+            .map_err(|_| error(Kernel::NoMemory))
+    }
+}
+
+/// The id the next space of any kind is given, which a Linux program's
+/// `/proc/self/ns` links show (ADR 0634): from Linux's first dynamic
+/// inode number of `nsfs` but the two a Linux machine's own `mnt` and
+/// `net` take, so that a space's id looks like a Linux namespace's, and
+/// one count for every kind, as Linux numbers them, so that no two links
+/// of different spaces show the same.
+static NEXT_ID: AtomicU64 = AtomicU64::new(radix_linux::magic::FIRST_DYNAMIC_ID + 2);
+
+/// A new space's id ([`NEXT_ID`]).
+pub fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// radix-process(2)'s `join`: puts the process in the caller's slot
+/// `child`, which it holds with the control right and which has not run,
+/// in the number space, user map or host name in its slot `what`.
+///
+/// - A number space, with the write right, must be the caller's own or
+///   below it: the child is given its numbers there ([`numbers::join`]).
+/// - A user map, with the write right, must be the caller's user's: the
+///   child gets the map's root with every capability inside it, as Linux
+///   gives the first process of a user namespace, which `set_credentials`
+///   then narrows.
+/// - A host name, with the read right, goes in the child's SLOT_HOST with
+///   the rights `what` has: occupied if that slot holds anything.
+///
+/// # Errors
+///
+/// invalid_argument if the child has run, or for a space or map it may
+/// not join; wrong_kind for anything else in `what`.
+#[inline(never)]
+pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = JoinArgs::decode(args)?;
+    let (_, Object::Process(child)) =
+        objects::lookup(user.cspace, a.child, ObjectKind::Process, Rights::CONTROL)?
+    else {
+        return Err(error(Kernel::Gone));
+    };
+    let kind = objects::capability(user.cspace, a.what)?.kind();
+    match kind {
+        ObjectKind::NumberSpace => {
+            let space = numbers::space_at(user, a.what, Rights::WRITE)?;
+            numbers::join(&user.process, &child, &space)?;
+        }
+        ObjectKind::UserMap => {
+            let map = super::users::map_in(user, a.what, Rights::WRITE)?;
+            if map.map.owner != user.process.user() {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            super::users::join(&child, &map)?;
+        }
+        ObjectKind::HostName => {
+            objects::lookup(user.cspace, a.what, ObjectKind::HostName, Rights::READ)?;
+            if !child.not_started() {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            let from = SlotRef::new(user.cspace, a.what);
+            let to = SlotRef::new(child.cspace(), SLOT_HOST);
+            caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
+        }
+        _ => return Err(error(Kernel::WrongKind)),
+    }
+    info!(
+        "Memberships: process {} put process {} in its {}",
+        user.process.number(),
+        child.number(),
+        kind.name()
+    );
+    answer(label, 0, [0; 8])
+}
+
+/// radix-process(2)'s `namespace_of`: puts in the caller's slot `to` a
+/// capability, with the read and write rights, to the number space, user
+/// map or host name that process `pid`, as the caller numbers it, is in:
+/// how a container runtime joins a running container (ADR 0634). The
+/// caller's user must be the process's real user, as Linux asks of an open
+/// of `/proc/<pid>/ns`; the method needs the control right on the caller's
+/// own process, which [`super::process`] checks.
+///
+/// # Errors
+///
+/// no_such_process if no process has that number; invalid_argument if it
+/// is in no space of that kind (the machine's); not_permitted.
+#[inline(never)]
+pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = NamespaceOfArgs::decode(args)?;
+    let machine = numbers::named_by(&user.process, a.pid).ok_or(error(Kernel::NoSuchProcess))?;
+    let process = super::posix::find_process(&user.process, machine)?;
+    if process.user() != user.process.user() {
+        return Err(error(Kernel::NotPermitted));
+    }
+    let (kind, mut object) = match a.kind {
+        NamespaceKind::Numbers => {
+            (ObjectKind::NumberSpace, process.numbers().map(Object::NumberSpace))
+        }
+        NamespaceKind::Users => {
+            let credentials = process.credentials();
+            let map = credentials.inside.as_ref().map(|inside| inside.map.clone());
+            (ObjectKind::UserMap, map.map(Object::UserMap))
+        }
+        NamespaceKind::Host => {
+            (ObjectKind::HostName, super::host::held(&process).map(Object::HostName))
+        }
+    };
+    if object.is_none() {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let rights = Rights::READ.union(Rights::WRITE);
+    objects::create(SlotRef::new(user.cspace, a.to), kind, rights, &mut object, None)?;
+    info!(
+        "Memberships: process {} took the {} of process {}",
+        user.process.number(),
+        kind.name(),
+        process.number()
+    );
+    answer(label, 0, [0; 8])
+}

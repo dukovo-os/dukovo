@@ -79,6 +79,9 @@ fn version(kind: ObjectKind) -> u32 {
         ObjectKind::EventQueue => radix_abi::event_queue::VERSION,
         ObjectKind::LinuxCall => radix_abi::linux_call::VERSION,
         ObjectKind::Jit => radix_abi::jit::VERSION,
+        ObjectKind::NumberSpace => radix_abi::number_space::VERSION,
+        ObjectKind::UserMap => radix_abi::user_map::VERSION,
+        ObjectKind::HostName => radix_abi::host_name::VERSION,
         _ => 0,
     }
 }
@@ -190,6 +193,9 @@ pub fn call(
         (ObjectKind::EventQueue, _) => super::queue::method(user, found, info.label, &args),
         (ObjectKind::LinuxCall, _) => super::linux::forward::method(user, slot, info.label, &args),
         (ObjectKind::Jit, _) => super::jit::method(user, cap, info.label, &args),
+        (ObjectKind::NumberSpace, _) => super::numbers::method(user, slot, info.label, &args),
+        (ObjectKind::UserMap, _) => super::users::method(cap, info.label, &args),
+        (ObjectKind::HostName, _) => super::host::method(user, slot, info.label, &args),
         (ObjectKind::Directory, _) => {
             super::files::directory_method(user, found, info.label, &args)
         }

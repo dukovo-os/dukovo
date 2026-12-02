@@ -36,17 +36,21 @@
 //! Calls Linux has that Dukovo will not give a program answer as Linux
 //! answers a program without the privilege: ENOSYS for io_uring, BPF,
 //! perf events, ptrace, kexec and modules, EPERM for mounts, reboot,
-//! swap and setting the clock or the host's name. A number the table
-//! does not know answers ENOSYS.
+//! swap and setting the clock, and for setting the host's name but in a
+//! container that may (ADR 0634). A number the table does not know
+//! answers ENOSYS.
 
+mod credentials;
 mod descriptors;
 mod events;
 mod files;
 pub(super) mod forward;
+mod ipc;
 mod kernel_files;
 mod magic;
 mod memory;
 mod names;
+mod namespaces;
 mod notify;
 mod paths;
 mod poll;
@@ -68,6 +72,9 @@ use radix_linux::nr;
 use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub use robust::ending;
+pub use seccomp::{
+    exec_filter, exec_filter_permitted, exec_filter_waiting, forget_exec_filter, take_exec_filter,
+};
 pub use state::{LinuxProcess, LinuxThread, starting};
 
 use super::methods::{self, Answer};
@@ -349,8 +356,8 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::SETRESGID => system::set_ids(me, user, &a[..3], true)?,
         nr::GETRESGID => system::get_res_ids(me, user, &a[..3], true)?,
         nr::GETPGID => system::getpgid(me, user, a[0])?,
-        nr::SETFSUID => system::get_fs_id(me, user, false)?,
-        nr::SETFSGID => system::get_fs_id(me, user, true)?,
+        nr::SETFSUID => system::set_fs_id(me, user, a[0], false)?,
+        nr::SETFSGID => system::set_fs_id(me, user, a[0], true)?,
         nr::GETSID => system::getsid(me, user, a[0])?,
         nr::RT_SIGPENDING => signals::rt_sigpending(me, user, a[0], a[1])?,
         nr::RT_SIGTIMEDWAIT => signals::rt_sigtimedwait(me, user, a[0], a[1], a[2], a[3])?,
@@ -419,7 +426,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::EXECVEAT => return process::execve(me, user, a[0], a[1], a[2], a[3], a[4]),
         nr::EXIT => return Ok(Done::ExitThread(a[0] & 0xff)),
         nr::EXIT_GROUP => return process::exit_group(me, user, a[0]),
-        nr::WAIT4 => process::wait4(me, user, a[0], a[1], a[2], a[3])?,
+        nr::WAIT4 => process::wait4(user, a[0], a[1], a[2], a[3])?,
         nr::KILL => process::kill(me, user, a[0], a[1])?,
         nr::RT_SIGQUEUEINFO => process::rt_sigqueueinfo(me, user, a[0], a[1], a[2])?,
         nr::TGKILL => process::tgkill(me, user, Some(a[0]), a[1], a[2])?,
@@ -430,8 +437,13 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::GET_ROBUST_LIST => process::get_robust_list(user, a[0], a[1], a[2])?,
         nr::FUTEX => time::futex(user, a)?,
         nr::UNAME => process::uname(user, a[0])?,
-        nr::GETUID | nr::GETEUID => u64::from(process::identity(me, user)?.0),
-        nr::GETGID | nr::GETEGID => u64::from(process::identity(me, user)?.1),
+        nr::SETNS => namespaces::setns(user, a[0], a[1])?,
+        nr::SETHOSTNAME => process::sethostname(user, a[0], a[1], false)?,
+        nr::SETDOMAINNAME => process::sethostname(user, a[0], a[1], true)?,
+        nr::GETUID => system::get_id(me, user, false, false)?,
+        nr::GETEUID => system::get_id(me, user, false, true)?,
+        nr::GETGID => system::get_id(me, user, true, false)?,
+        nr::GETEGID => system::get_id(me, user, true, true)?,
         // Memory.
         nr::MMAP => memory::mmap(me, user, a)?,
         nr::MUNMAP => memory::munmap(me, user, a[0], a[1])?,
@@ -439,6 +451,15 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::MADVISE => memory::madvise(me, user, a[0], a[1], a[2])?,
         nr::BRK => memory::brk(me, user, a[0]),
         nr::MREMAP => memory::mremap(me, user, a)?,
+        // System V shared memory and semaphores (ADR 0634).
+        nr::SHMGET => ipc::shmget(user, a[0], a[1], a[2])?,
+        nr::SHMAT => ipc::shmat(user, a[0], a[1], a[2])?,
+        nr::SHMDT => ipc::shmdt(me, user, a[0])?,
+        nr::SHMCTL => ipc::shmctl(user, a[0], a[1], a[2])?,
+        nr::SEMGET => ipc::semget(user, a[0], a[1], a[2])?,
+        nr::SEMOP => ipc::semtimedop(user, a[0], a[1], a[2], 0)?,
+        nr::SEMTIMEDOP => ipc::semtimedop(user, a[0], a[1], a[2], a[3])?,
+        nr::SEMCTL => ipc::semctl(user, a[0], a[1], a[2], a[3])?,
         // Signals.
         nr::RT_SIGACTION => signals::rt_sigaction(me, user, a[0], a[1], a[2], a[3])?,
         nr::RT_SIGPROCMASK => signals::rt_sigprocmask(me, user, a[0], a[1], a[2], a[3])?,
@@ -475,8 +496,6 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         | nr::PIVOT_ROOT
         | nr::SWAPON
         | nr::SWAPOFF
-        | nr::SETHOSTNAME
-        | nr::SETDOMAINNAME
         | nr::SETTIMEOFDAY
         | nr::CLOCK_SETTIME => return fail(EPERM),
         // Any other: linuxd's, if the program has it (ADR 0618).

@@ -76,7 +76,9 @@ rights listed, plus *copy* and *transfer*, which every kind has.
 	*radix-scheduling*(7)); and since ADR 0476 a limit on its threads
 	and a weight and rates for its disk I/O, with counts of what it has
 	used (see *radix-resource-domain*(2)). Rights: *read*, to ask what
-	it is and has used; *control*, to change it.
+	it is and has used; *write*, to make domains and processes below
+	it, which a person's sessions may (ADR 0630); *control*, to change
+	it and stop it, and to divide it too.
 
 *random*
 	The kernel's random number generator, which every program receives
@@ -187,6 +189,32 @@ rights listed, plus *copy* and *transfer*, which every kind has.
 	programs whose bundle asks for *memory.jit* (see *radix-jit*(2), ADR
 	0624). Rights: *control*, to give a process other than one's own
 	memory.jit, which it keeps through *fork* and *exec*.
+
+*number space*
+	The numbers the processes and threads in a space have there, as
+	Linux's PID namespaces give them: each has a number in its own space
+	and in each above it, besides its machine number (see
+	*radix-number-space*(2), ADR 0631). A process makes one below its own
+	with *make_number_space* (*radix-process*(2)). Rights: *read*, to read
+	the space's numbers and its process 1; *write*, to put a process in
+	it before the process runs.
+
+*user map*
+	The user and group ids a container's processes and files show, all of
+	which are in truth the user who made it, made by a process's
+	*make_user_map* (see *radix-user-map*(2), *radix-process*(2) and ADR
+	0632). Rights: *read*, to ask its ranges with *info*; *write*, to
+	give it to a directory capability with *map_owners*
+	(*radix-directory*(2)), whose files then show the owners and modes
+	their records keep, or to a process.
+
+*host name*
+	The name and NIS domain a container's Linux programs see, as a UTS
+	namespace holds them, made by a process's *make_host_name* (see
+	*radix-host-name*(2), *radix-process*(2) and ADR 0634). A program
+	holds it in *SLOT_HOST* (*radix-startup*(2)). Rights: *read*, to read
+	them with *get*; *write*, to change them with *set* or the Linux
+	table's *sethostname* and *setdomainname*.
 
 # RIGHTS
 
@@ -331,7 +359,7 @@ Operations on capabilities fail with one of these, and change nothing:
 At boot the kernel reports its store:
 
 ```
-Capabilities: ready; 28 object kinds, 15 rights, spaces of up to 65536 slots, derivations up to 64 deep
+Capabilities: ready; 31 object kinds, 15 rights, spaces of up to 65536 slots, derivations up to 64 deep
 ```
 
 The *kdb* command *caps* counts the spaces, capabilities and objects by

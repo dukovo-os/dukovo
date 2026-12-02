@@ -859,7 +859,7 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
 /// takes, each layer's digest a SHA-256 and its size is not 0, and the tag
 /// it was pinned from, which says which image the layers are, is there.
 /// Nothing but the layers goes with a registry and a repository.
-fn image_problem(source: &Source) -> Option<String> {
+pub(crate) fn image_problem(source: &Source) -> Option<String> {
     if !source.is_image() {
         return (!source.registry.is_empty() || !source.repository.is_empty())
             .then(|| "registry and repository go with layers".to_string());
@@ -2494,7 +2494,7 @@ fn fetch_archive(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
 /// files are never written. A blob is renamed to its name only once it has
 /// been checked, so a blob that is there with the pinned size is the one
 /// that was checked.
-fn fetch_image(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
+pub(crate) fn fetch_image(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
     let first = source.layers.first().and_then(Layer::sha256).unwrap_or_default();
     let dir = ctx.target.join("ports/sources").join(format!("{name}-{}", &first[..12]));
     let blobs: Vec<(PathBuf, &Layer)> = source

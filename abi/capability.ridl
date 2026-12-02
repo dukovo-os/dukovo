@@ -82,6 +82,18 @@ enum ObjectKind: u8 {
     /// What lets a launcher give a process memory.jit, writable and
     /// executable private memory (radix-jit(2); since Phase 18, ADR 0624).
     jit = 27;
+    /// A number space: the numbers of the processes in it, as Linux's PID
+    /// namespaces give them (radix-number-space(2); since Phase 18, ADR
+    /// 0631).
+    number_space = 28;
+    /// A user map: the ids a container's processes and files show, all of
+    /// which are its maker's user (radix-user-map(2); since Phase 18, ADR
+    /// 0632).
+    user_map = 29;
+    /// A host name: the name and NIS domain a container's programs see, as
+    /// Linux's UTS namespaces give them (radix-host-name(2); since Phase
+    /// 18, ADR 0634).
+    host_name = 30;
 }
 
 /// What a capability lets its holder do.

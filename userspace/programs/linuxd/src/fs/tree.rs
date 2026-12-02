@@ -21,6 +21,8 @@ use std::time::SystemTime;
 
 use radix_abi::{file, names, network};
 
+use super::cgroup::{self, CgroupFile, Members};
+use super::container::Container;
 use super::cpu::Processor;
 use super::kernel::{Kernel, errno_of};
 use super::mounts;
@@ -79,7 +81,19 @@ pub struct Tree<K: Kernel> {
     mounts: Option<String>,
     /// The user and group of linuxd, who owns the socket files.
     owner: (u32, u32),
+    /// The container linuxd serves, if it serves one: its processes by
+    /// their numbers there, its owners, its host name and its limits.
+    container: Option<Box<dyn Container>>,
+    /// What each process's `oom_score_adj` shows: a container's
+    /// `process.oomScoreAdj`, which Hull gives in [`OOM_SCORE_ADJ`], kept
+    /// and shown, as the kernel's out-of-memory policy is by domain (ADR
+    /// 0029); 0 otherwise.
+    oom_score_adj: i32,
 }
+
+/// The environment variable in which Hull gives a container's
+/// `process.oomScoreAdj`.
+pub const OOM_SCORE_ADJ: &str = "LINUXD_OOM_SCORE_ADJ";
 
 impl<K: Kernel> Tree<K> {
     /// The tree of a machine, whose sockets are `netlinks`' and whose
@@ -91,7 +105,64 @@ impl<K: Kernel> Tree<K> {
         mounts: Option<String>,
         owner: (u32, u32),
     ) -> Tree<K> {
-        Tree { kernel, netlinks, mounts, owner }
+        Tree { kernel, netlinks, mounts, owner, container: None, oom_score_adj: 0 }
+    }
+
+    /// The tree with `score` as each process's `oom_score_adj`.
+    #[must_use]
+    pub fn with_oom_score_adj(mut self, score: i32) -> Tree<K> {
+        self.oom_score_adj = score;
+        self
+    }
+
+    /// The tree of a container: only the processes that have a number in
+    /// its space, shown by those numbers, with the owners its user map
+    /// gives, and its host name and limits.
+    #[must_use]
+    pub fn in_container(mut self, container: Box<dyn Container>) -> Tree<K> {
+        let users = container.users();
+        self.owner = (users.user(self.owner.0), users.group(self.owner.1));
+        self.container = Some(container);
+        self
+    }
+
+    /// The number in the reader's space of the process or thread with
+    /// machine number `machine`: its own where linuxd serves no container.
+    fn local_of(&self, machine: u64) -> Option<u64> {
+        match &self.container {
+            Some(container) => container.local(machine),
+            None => Some(machine),
+        }
+    }
+
+    /// The machine number of the process or thread the reader's number
+    /// `local` names: ENOENT where the container's space has none, which
+    /// is the answer for a process of another container too.
+    fn machine_of(&self, local: u64) -> Result<u64, Errno> {
+        match &self.container {
+            Some(container) => container.machine(local).ok_or(libc::ENOENT),
+            None => Ok(local),
+        }
+    }
+
+    /// Whether this linuxd shows `node`: a container's files only in a
+    /// container, and the machine's CPU quota only outside one.
+    fn shown(&self, node: Node) -> bool {
+        let inside = self.container.is_some();
+        match node {
+            Node::Fixed(Fixed::CgroupCpuMax) => !inside,
+            Node::Fixed(fixed) => {
+                inside || !matches!(fixed.what(), What::Generated(Generated::Cgroup(_)))
+            }
+            Node::Process { entry, .. } => inside || !entry.in_container_only(),
+            _ => true,
+        }
+    }
+
+    /// The reader's number for the process that asks, from its machine
+    /// number; 0 where it has none in the container's space.
+    fn reader(&self, asker: u64) -> u64 {
+        self.local_of(asker).unwrap_or(0)
     }
 
     /// The bytes of the kernel's file `path`.
@@ -115,17 +186,62 @@ impl<K: Kernel> Tree<K> {
     /// The process `pid`, as the kernel describes it: ENOENT once it has
     /// gone.
     fn process(&self, pid: u32) -> Result<Process, Errno> {
-        self.read(&format!("/processes/{pid}/status")).map(|status| Process::parse(&status))
+        let machine = self.machine_of(u64::from(pid))?;
+        let status = self.read(&format!("/processes/{machine}/status"))?;
+        let mut process = Process::parse(&status);
+        if let Some(container) = &self.container {
+            let local = |machine: u64| container.local(machine);
+            process.number = u64::from(pid);
+            // A parent, group or session outside the container has no
+            // number in it: 0, as `getppid` answers.
+            process.parent = local(process.parent).unwrap_or(0);
+            process.process_group = local(process.process_group).unwrap_or(0);
+            process.session = local(process.session).unwrap_or(0);
+            process.terminal_group = process.terminal_group.and_then(local);
+            let users = container.users();
+            process.user = users.user(process.user);
+            process.group = users.group(process.group);
+        }
+        Ok(process)
     }
 
-    /// The threads of process `pid`.
+    /// The threads of process `pid`, by their numbers in the reader's
+    /// space.
     fn threads(&self, pid: u32) -> Result<Vec<Thread>, Errno> {
-        self.read(&format!("/processes/{pid}/threads")).map(|text| Thread::parse_all(&text))
+        let machine = self.machine_of(u64::from(pid))?;
+        let text = self.read(&format!("/processes/{machine}/threads"))?;
+        let mut threads = Thread::parse_all(&text);
+        if self.container.is_some() {
+            threads.retain_mut(|thread| match self.local_of(thread.number) {
+                Some(local) => {
+                    thread.number = local;
+                    true
+                }
+                None => false,
+            });
+        }
+        Ok(threads)
     }
 
     /// The file descriptors of process `pid`.
     fn descriptors(&self, pid: u32) -> Result<Vec<Descriptor>, Errno> {
-        self.read(&format!("/processes/{pid}/files")).map(|text| Descriptor::parse_all(&text))
+        let machine = self.machine_of(u64::from(pid))?;
+        self.read(&format!("/processes/{machine}/files")).map(|text| Descriptor::parse_all(&text))
+    }
+
+    /// The processes the reader sees, as pairs of their numbers there and
+    /// their machine numbers, in the order of the first: those of
+    /// `/processes` that have a number in the container's space, which
+    /// leaves out linuxd's own.
+    fn processes(&self) -> Result<Vec<(u64, u64)>, Errno> {
+        let mut found: Vec<(u64, u64)> = self
+            .names("/processes")?
+            .iter()
+            .filter_map(|name| decimal(name))
+            .filter_map(|machine| Some((self.local_of(machine)?, machine)))
+            .collect();
+        found.sort_unstable();
+        Ok(found)
     }
 
     /// How many CPUs the kernel runs.
@@ -174,6 +290,12 @@ impl<K: Kernel> Tree<K> {
     /// The node named `name` in directory `parent`, whether or not it is
     /// there.
     fn child_node(&self, parent: Node, name: &str) -> Result<Node, Errno> {
+        let node = self.named_node(parent, name)?;
+        if self.shown(node) { Ok(node) } else { Err(libc::ENOENT) }
+    }
+
+    /// The node named `name` in `parent`, shown or not.
+    fn named_node(&self, parent: Node, name: &str) -> Result<Node, Errno> {
         if parent == Node::Fixed(Fixed::SysClassNet) {
             let interfaces = self.interfaces()?;
             let (index, _) =
@@ -201,6 +323,10 @@ impl<K: Kernel> Tree<K> {
     /// process, thread, descriptor, CPU, interface or socket it belongs
     /// to is gone.
     pub fn attr(&self, node: Node, asker: u64) -> Result<Attr, Errno> {
+        if !self.shown(node) {
+            return Err(libc::ENOENT);
+        }
+        let asker = self.reader(asker);
         let kind = node.kind();
         let (user, group, size) = match node {
             Node::Fixed(fixed) => (0, 0, fixed_size(fixed, asker)),
@@ -254,9 +380,10 @@ impl<K: Kernel> Tree<K> {
 
     /// What the link `node` holds, for the process `asker`.
     pub fn readlink(&self, node: Node, asker: u64) -> Result<Vec<u8>, Errno> {
+        let asker = self.reader(asker);
         match node {
             Node::Fixed(fixed) => match fixed.what() {
-                What::Link(target) => Ok(target_of(target, asker)),
+                What::Link(target) => target_of(target, asker).ok_or(libc::ENOENT),
                 _ => Err(libc::EINVAL),
             },
             Node::Process { pid, entry } | Node::Thread { pid, entry, .. }
@@ -314,6 +441,7 @@ impl<K: Kernel> Tree<K> {
             // never listed, such as a socket's.
             _ => return Err(libc::ENOTDIR),
         };
+        children.retain(|child| self.shown(child.node));
         children.sort_by_key(|child| child.cookie);
         Ok(children)
     }
@@ -326,12 +454,11 @@ impl<K: Kernel> Tree<K> {
         );
         match dir {
             Fixed::Proc => {
-                for name in self.names("/processes")? {
-                    let pid = decimal(&name);
-                    let node = pid.and_then(|pid| Node::process(pid, Entry::Dir));
+                for (pid, _) in self.processes()? {
+                    let node = Node::process(pid, Entry::Dir);
                     children.extend(node.map(|node| Child {
-                        cookie: place(pid.unwrap_or(0)),
-                        name,
+                        cookie: place(pid),
+                        name: pid.to_string(),
                         node,
                     }));
                 }
@@ -409,6 +536,10 @@ impl<K: Kernel> Tree<K> {
             Kind::File => {}
         }
         match node {
+            Node::Fixed(fixed) if self.container.is_some() && fixed.cgroup_file().is_some() => {
+                let file = fixed.cgroup_file().ok_or(libc::EINVAL)?;
+                self.cgroup(file).map(String::into_bytes)
+            }
             Node::Fixed(fixed) => match fixed.what() {
                 What::Constant(text) => Ok(text.as_bytes().to_vec()),
                 What::Copy(path) => self.read(path),
@@ -429,11 +560,20 @@ impl<K: Kernel> Tree<K> {
     /// A file of process `pid`, or of its thread `tid`.
     fn process_file(&self, pid: u32, tid: Option<u32>, entry: Entry) -> Result<Vec<u8>, Errno> {
         match entry {
-            Entry::Cmdline => self.read(&format!("/processes/{pid}/cmdline")),
+            Entry::Cmdline => {
+                let machine = self.machine_of(u64::from(pid))?;
+                self.read(&format!("/processes/{machine}/cmdline"))
+            }
             // The kernel keeps no environment for a program once it has
             // started it, so there is none to show.
             Entry::Environ => Ok(Vec::new()),
-            Entry::Maps => self.read(&format!("/processes/{pid}/maps")),
+            Entry::Maps => {
+                let machine = self.machine_of(u64::from(pid))?;
+                self.read(&format!("/processes/{machine}/maps"))
+            }
+            Entry::UidMap => Ok(self.container()?.users().users.text().into_bytes()),
+            Entry::GidMap => Ok(self.container()?.users().groups.text().into_bytes()),
+            Entry::Setgroups => Ok(self.container()?.users().setgroups().as_bytes().to_vec()),
             Entry::Mounts => self.mounts_text(),
             Entry::Mountinfo => {
                 let text = self.mounts_text()?;
@@ -441,7 +581,7 @@ impl<K: Kernel> Tree<K> {
             }
             Entry::Cgroup => Ok(b"0::/\n".to_vec()),
             Entry::Limits => Ok(task::limits().into_bytes()),
-            Entry::OomScoreAdj => Ok(b"0\n".to_vec()),
+            Entry::OomScoreAdj => Ok(format!("{}\n", self.oom_score_adj).into_bytes()),
             Entry::Comm | Entry::Status | Entry::Stat | Entry::Statm => {
                 self.task_file(pid, tid, entry).map(String::into_bytes)
             }
@@ -486,12 +626,11 @@ impl<K: Kernel> Tree<K> {
 
     /// The text of a fixed file that is made when it is opened.
     fn generate(&self, generated: Generated) -> Result<String, Errno> {
-        let processes = || self.names("/processes");
         Ok(match generated {
             Generated::Cpuinfo => self.processor().cpuinfo(self.cpus()?),
             Generated::Meminfo => system::meminfo(&self.read("/processes/meminfo")?),
             Generated::Stat => {
-                let listed = processes()?.iter().filter(|name| decimal(name).is_some()).count();
+                let listed = self.processes()?.len();
                 system::stat(&self.read("/processes/stat")?, listed)
             }
             Generated::Loadavg => system::loadavg(
@@ -507,9 +646,20 @@ impl<K: Kernel> Tree<K> {
             Generated::Osrelease => format!("{}\n", system::RELEASE),
             Generated::KernelVersion => format!("{}\n", system::VERSION),
             Generated::Filesystems => system::filesystems(),
-            Generated::Hostname => {
-                system::hostname(self.kernel.read(HOSTNAME_FILE).ok().as_deref())
-            }
+            Generated::Hostname => match &self.container {
+                Some(container) => {
+                    let name = container.host_name().map_err(|error| errno_of(&error))?.name;
+                    system::hostname(Some(name.as_bytes()))
+                }
+                None => system::hostname(self.kernel.read(HOSTNAME_FILE).ok().as_deref()),
+            },
+            Generated::Domainname => match &self.container {
+                Some(container) => {
+                    let domain = container.host_name().map_err(|error| errno_of(&error))?.domain;
+                    format!("{domain}\n")
+                }
+                None => system::DEFAULT_DOMAINNAME.to_string(),
+            },
             Generated::ThreadsMax => system::threads_max(&self.read("/processes/meminfo")?),
             Generated::BootId => system::boot_id(&self.read("/processes/stat")?),
             Generated::Uuid => {
@@ -521,15 +671,49 @@ impl<K: Kernel> Tree<K> {
             Generated::Somaxconn => format!("{}\n", file::BACKLOG_MAX),
             Generated::PortRange => format!("{}\t65535\n", network::EPHEMERAL_FIRST),
             Generated::MemoryCurrent => system::memory_current(&self.read("/processes/meminfo")?),
+            Generated::Cgroup(file) => self.cgroup(file)?,
         })
+    }
+
+    /// The container linuxd serves: EINVAL for a file that only a
+    /// container has, which `shown` keeps from being asked for outside one.
+    fn container(&self) -> Result<&dyn Container, Errno> {
+        self.container.as_deref().ok_or(libc::EINVAL)
+    }
+
+    /// A file of the container's cgroup, made from its domain's figures
+    /// and the processes the reader sees.
+    fn cgroup(&self, file: CgroupFile) -> Result<String, Errno> {
+        let figures = self.container()?.figures().map_err(|error| errno_of(&error))?;
+        let members = if file.needs_members() { self.members()? } else { Members::default() };
+        Ok(cgroup::text(file, &figures, &members))
+    }
+
+    /// The container's processes and their threads, by their numbers in
+    /// its space, with their CPU times. A process that ends meanwhile is
+    /// left out.
+    fn members(&self) -> Result<Members, Errno> {
+        let mut members = Members::default();
+        for (pid, _) in self.processes()? {
+            let Ok(pid32) = u32::try_from(pid) else { continue };
+            let (Ok(process), Ok(threads)) = (self.process(pid32), self.threads(pid32)) else {
+                continue;
+            };
+            members.processes.push(pid);
+            members.threads.extend(threads.iter().map(|thread| thread.number));
+            members.user_ns += process.user_ns;
+            members.system_ns += process.system_ns;
+        }
+        members.threads.sort_unstable();
+        Ok(members)
     }
 
     /// The threads of every process, and the newest process, for
     /// `loadavg`. A process that ends meanwhile is left out.
     fn population(&self) -> Result<Population, Errno> {
         let mut population = Population::default();
-        for pid in self.names("/processes")?.iter().filter_map(|name| decimal(name)) {
-            let Ok(status) = self.read(&format!("/processes/{pid}/status")) else { continue };
+        for (pid, machine) in self.processes()? {
+            let Ok(status) = self.read(&format!("/processes/{machine}/status")) else { continue };
             population.threads += number(&status, "threads").unwrap_or(0);
             population.newest = population.newest.max(pid);
         }
@@ -559,7 +743,7 @@ fn place(number: u64) -> i64 {
 /// asker's number.
 fn fixed_size(fixed: Fixed, asker: u64) -> u64 {
     match fixed.what() {
-        What::Link(target) => target_of(target, asker).len() as u64,
+        What::Link(target) => target_of(target, asker).map_or(0, |target| target.len() as u64),
         _ => 0,
     }
 }
@@ -573,12 +757,16 @@ fn process_link_size(process: &Process, entry: Entry, kind: Kind) -> u64 {
     process_link(process, entry).map_or(0, |target| target.len() as u64)
 }
 
-/// The text of the link `target` for the process `asker`.
-fn target_of(target: Target, asker: u64) -> Vec<u8> {
+/// The text of the link `target` for the process `asker`, by its number
+/// in the reader's space; none for an asker that has no number there, as
+/// Linux's `/proc/self` has none for a process outside the reader's PID
+/// namespace.
+fn target_of(target: Target, asker: u64) -> Option<Vec<u8>> {
     match target {
-        Target::Path(path) => path.as_bytes().to_vec(),
-        Target::Requester => asker.to_string().into_bytes(),
-        Target::RequesterThread => format!("{asker}/task/{asker}").into_bytes(),
+        Target::Path(path) => Some(path.as_bytes().to_vec()),
+        _ if asker == 0 => None,
+        Target::Requester => Some(asker.to_string().into_bytes()),
+        Target::RequesterThread => Some(format!("{asker}/task/{asker}").into_bytes()),
     }
 }
 
@@ -611,6 +799,9 @@ fn mode_of(node: Node, kind: Kind) -> u16 {
         (_, Kind::Link) => 0o777,
     }
 }
+
+#[cfg(test)]
+mod container_tests;
 
 #[cfg(test)]
 mod tests {
@@ -831,6 +1022,9 @@ mod tests {
         assert_eq!(tree.open(process(Entry::Environ)).unwrap(), b"");
         assert_eq!(text(&tree, process(Entry::Cgroup)), "0::/\n");
         assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "0\n");
+        // A container's is the one Hull gives.
+        let tree = tree.with_oom_score_adj(500);
+        assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "500\n");
         assert_eq!(
             text(&tree, process(Entry::Maps)),
             "00400000-00401000 r-xp 00000000 00:00 0 /bin/sh\n"

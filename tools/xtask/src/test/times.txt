@@ -68,6 +68,9 @@ catalog-waves 70
 catalog-withdraw 120
 certificates 120
 consoles 38
+containers-monitor 300
+containers-runtime 600
+containers-validation 900
 copy 15
 crash-dump 140
 crash-log-bios 23

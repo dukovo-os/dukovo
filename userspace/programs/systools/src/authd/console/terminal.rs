@@ -296,7 +296,7 @@ impl Authd {
     /// Starts `user`'s own login shell on `tty`, as an SSH session's on a
     /// terminal, after showing them their last sign-in and their notices.
     fn start_own_shell(
-        &self,
+        &mut self,
         user: &accounts::User,
         files: &Files,
         tty: &OwnedFd,
@@ -313,7 +313,8 @@ impl Authd {
         let theirs = notices.of(&user.name);
         greet(tty, user, &theirs);
         let env = signin::web_terminal_environment(user, term, language);
-        let process = signin::start_web_terminal(names, user, &groups, tty, env)?;
+        let domain = self.people.of(user);
+        let process = signin::start_web_terminal(names, user, &groups, tty, env, domain)?;
         if !theirs.is_empty()
             && let Err(why) = notices.without(&user.name).write()
         {

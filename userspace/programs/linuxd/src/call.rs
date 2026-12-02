@@ -13,7 +13,7 @@
 use radix_abi::capability::{self, ObjectKind};
 use radix_abi::directory::FileStatus;
 use radix_abi::linux_call::{self, GiveFlags};
-use radix_abi::{file, process, startup};
+use radix_abi::{file, number_space, process, startup};
 
 use crate::sys::{SYS, errno_of};
 
@@ -22,12 +22,22 @@ pub type Answer = Result<i64, i32>;
 
 /// Who made a call: the process's and thread's numbers, and the user and
 /// group it acts for.
+///
+/// linuxd runs in the machine's number space, so `process` and `thread`
+/// are machine numbers. A container's linuxd shows and takes only the
+/// numbers of the container's space, `local_process` and `local_thread`
+/// (radix-number-space(2)); outside a container they are the same
+/// numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Who {
-    /// The process's number.
+    /// The process's machine number.
     pub process: u64,
-    /// The thread's number.
+    /// The thread's machine number.
     pub thread: u64,
+    /// The process's number in the container's space; 0 if it has none.
+    pub local_process: u64,
+    /// The thread's number in the container's space; 0 if it has none.
+    pub local_thread: u64,
     /// The user it acts for.
     pub user: u32,
     /// The group it acts for.
@@ -86,13 +96,31 @@ pub struct Call {
     who: Who,
 }
 
+impl Who {
+    /// Who a call's `info` describes, its machine numbers `process` and
+    /// `thread`, with the numbers `local` gives them in the container's
+    /// space (0 for a number it has none for).
+    pub fn of_info(call: &linux_call::InfoResults, local: impl Fn(u64) -> Option<u64>) -> Who {
+        Who {
+            process: call.machine_process,
+            thread: call.machine_thread,
+            local_process: local(call.machine_process).unwrap_or(0),
+            local_thread: local(call.machine_thread).unwrap_or(0),
+            user: call.user,
+            group: call.group,
+        }
+    }
+}
+
 impl Call {
     /// The call the running thread received and has not answered yet, its
     /// capability taken into `slot`: refused unless the kernel forwarded
     /// it, as a message someone else sent on the endpoint reaches no
     /// process. `scratch` is an empty slot the call may use while it
-    /// lasts. Returns the call and its number.
-    pub fn received(slot: u32, scratch: u32) -> Result<(Call, u64), i32> {
+    /// lasts. `container` is whether linuxd serves a container, whose
+    /// number space is in SLOT_NUMBERS: the caller's local numbers are its
+    /// numbers there. Returns the call and its number.
+    pub fn received(slot: u32, scratch: u32, container: bool) -> Result<(Call, u64), i32> {
         process::forwarded_call(&SYS, startup::SLOT_PROCESS, slot).map_err(errno_of)?;
         let call = match linux_call::info(&SYS, slot) {
             Ok(call) => call,
@@ -101,8 +129,13 @@ impl Call {
                 return Err(errno_of(status));
             }
         };
-        let who =
-            Who { process: call.process, thread: call.thread, user: call.user, group: call.group };
+        let who = Who::of_info(&call, |machine| {
+            if container {
+                number_space::local(&SYS, startup::SLOT_NUMBERS, machine).ok().map(|n| n.number)
+            } else {
+                Some(machine)
+            }
+        });
         Ok((Call { slot, scratch, who }, call.number))
     }
 }
@@ -276,5 +309,46 @@ impl Process for Fake {
             (ObjectKind::File, Some(node)) => Ok(node),
             _ => Err(libc::ENOTSOCK),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> linux_call::InfoResults {
+        linux_call::InfoResults {
+            process: 80001,
+            thread: 80003,
+            user: 0,
+            group: 0,
+            number: 39,
+            machine_process: 80001,
+            machine_thread: 80003,
+        }
+    }
+
+    #[test]
+    fn a_caller_has_its_machine_numbers_and_its_numbers_in_the_container() {
+        let local = |machine| match machine {
+            80001 => Some(1),
+            80003 => Some(3),
+            _ => None,
+        };
+        let who = Who::of_info(&info(), local);
+        assert_eq!((who.process, who.thread), (80001, 80003));
+        assert_eq!((who.local_process, who.local_thread), (1, 3));
+    }
+
+    #[test]
+    fn a_caller_outside_the_space_has_no_local_numbers() {
+        let who = Who::of_info(&info(), |_| None);
+        assert_eq!((who.process, who.local_process, who.local_thread), (80001, 0, 0));
+    }
+
+    #[test]
+    fn outside_a_container_the_local_numbers_are_the_machines() {
+        let who = Who::of_info(&info(), Some);
+        assert_eq!((who.local_process, who.local_thread), (80001, 80003));
     }
 }

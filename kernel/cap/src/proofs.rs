@@ -10,11 +10,11 @@
 
 use crate::cap::{Capability, Derivation, carve};
 use crate::error::CapError;
-use crate::object::{KINDS, Object, ObjectId, ObjectKind, Target};
+use crate::object::{Object, ObjectId, ObjectKind, Target};
 use crate::rights::Rights;
 
 pub(crate) fn any_kind() -> ObjectKind {
-    let index: usize = kani::any_where(|&n| n < KINDS);
+    let index: usize = kani::any_where(|&n| n < ObjectKind::ALL.len());
     ObjectKind::ALL[index]
 }
 

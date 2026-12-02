@@ -589,9 +589,8 @@ the owner watches and ends with one key (ADR 0540). *help-session*(1)
 asks for it with *help-start*, sending the help screen's terminal and the
 ends of two pipes for sshd.
 
-authd makes a resource domain *help-*_id_ below its own, which Spark gives
-it a capability to because its service file asks for one (*domain =
-true*, *service.toml*(5)), starts the owner's login shell on the terminal
+authd makes a resource domain *help-*_id_ below the owner's own,
+*people/*_name_ (see SESSIONS), starts the owner's login shell on the terminal
 in that domain, as the owner, with *HELP_SESSION*=_id_, and makes the
 transcript. The help screen's shell is a session as SESSIONS describes,
 but for its domain. A session waits for its helper with a code, made of 16
@@ -750,9 +749,20 @@ authd: alice signed in on pts/0: session process 63, for process 58 (user 0)
 authd: alice signed out on pts/0: session process 63 ended with status 0x0
 ```
 
-The sessions' processes run in authd's resource domain, as the shells
-ran in *consoled*(8)'s before sign-in, so its service file sets no
-memory limit. A process authd makes ends when authd does, so a restart
+Each person's sessions run in a resource domain of theirs,
+*people/*_name_, or *people/*_number_ for a name longer than 23 bytes
+(ADR 0630): authd makes it at their first session below the *people*
+domain, which Spark gives it for its file's *people = true*
+(*service.toml*(5)), and lets go of it once no thread runs in it or
+below it, so a program left running keeps it for the next session. Every
+session runs there: at a console or in the desktop, over SSH and its
+forwarder, in the web console, a person's jobs and share sessions. A
+session with a shell holds the domain in SLOT_DOMAIN with the read and
+write rights: it makes domains and processes below it, as *linux*(1)'s
+*run* does, but cannot change its limits or stop it
+(*radix-resource-domain*(2)). Without the *people* domain authd logs
+*it holds no people domain, so sessions run in its own* and runs them in
+its own domain. A process authd makes ends when authd does, so a restart
 of authd ends the sessions it started.
 
 Without the names capability authd logs *no names capability: sign-in

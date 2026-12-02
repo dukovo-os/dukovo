@@ -36,10 +36,12 @@ runs-with-your-access = true
 # The names capability: it starts each session as the person who signs
 # in (ADR 0250). No other service holds it.
 names = true
-# A capability to its own domain: it runs each help session in a domain
-# below its own, and stops the domain as the session ends, with all the
-# helper started (ADR 0540).
-domain = true
+# The capability to the people domain: it makes a domain below it for
+# each person who signs in and runs each of their sessions there, and
+# each help session in a domain below the owner's, which it stops as the
+# session ends, with all the helper started (ADRs 0540 and 0630). No
+# other service holds it.
+people = true
 # The platform capability, which it hands to an administrator's command
 # inside elevate (ADR 0219), so that ectool(8) works there as at root's
 # shell.

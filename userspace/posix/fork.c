@@ -5,7 +5,8 @@
 // see, except in shared memory, which both see and whose futexes wake
 // across them, and the parent waits for its children in every way
 // waitpid has. The child's descriptors are capabilities derived from the
-// parent's, which the parent can revoke while the child uses them. A
+// parent's, which the parent can revoke while the child uses them. An
+// orphan goes to the nearest ancestor that adopts orphans, if any. A
 // signal that reaches a child as it starts is the child's to take.
 
 #include <fcntl.h>
@@ -396,6 +397,44 @@ static void orphans(void) {
 	close(fds[0]);
 }
 
+// A process that adopts orphans (adopt_orphans, Linux's
+// PR_SET_CHILD_SUBREAPER) becomes the parent of a grandchild whose parent
+// ends, and waits for it: the method says what the flag was before.
+static void adopted(void) {
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		struct radix_process_adopt_orphans_results was;
+		if(radix_process_adopt_orphans(RADIX_STARTUP_SLOT_PROCESS, true, &was) != 0 || was.was)
+			_exit(1);
+		if(radix_process_adopt_orphans(RADIX_STARTUP_SLOT_PROCESS, true, &was) != 0 || !was.was)
+			_exit(2);
+		pid_t reaper = getpid();
+		pid_t middle = fork();
+		if(middle == 0) {
+			pid_t grandchild = fork();
+			if(grandchild == 0) {
+				// Until its parent has gone, and it is the reaper's.
+				while(getppid() != reaper)
+					check_sleep_ms(5);
+				_exit(9);
+			}
+			_exit(grandchild > 0 ? 0 : 1);
+		}
+		int status;
+		if(middle < 0 || waitpid(middle, &status, 0) != middle || !WIFEXITED(status) ||
+				WEXITSTATUS(status) != 0)
+			_exit(3);
+		// The grandchild is this process's child now.
+		pid_t ended = waitpid(-1, &status, 0);
+		if(ended <= 0 || ended == middle || !WIFEXITED(status) || WEXITSTATUS(status) != 9)
+			_exit(4);
+		if(radix_process_adopt_orphans(RADIX_STARTUP_SLOT_PROCESS, false, &was) != 0 || !was.was)
+			_exit(5);
+		_exit(0);
+	}
+	CHECK_CHILD(pid);
+}
+
 // What the handler of a round's child found, in memory the round's parent
 // sees: getpid() there, and what pthread_kill(pthread_self(), 0) gave.
 struct child_found {
@@ -526,6 +565,7 @@ int main(void) {
 	RUN(descriptors);
 	RUN(revoked_while_used);
 	RUN(orphans);
+	RUN(adopted);
 	RUN(signal_at_start);
 	RUN(many);
 	return check_end();

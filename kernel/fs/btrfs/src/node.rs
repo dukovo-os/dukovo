@@ -26,6 +26,7 @@ use radix_sync::{Mutex, Once};
 use radix_vfs::acl::{self, Acl, AclCell};
 use radix_vfs::cache::{Backing, FileCache, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
+use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::writes::WriteAccess;
 use radix_vfs::{
@@ -112,6 +113,8 @@ pub struct BtrfsNode {
     acl: AclCell,
     /// A directory's default access list, once read.
     default_acl: AclCell,
+    /// Its owner record, once read (ADR 0632).
+    owner: OwnerCell,
     /// A file's writers and kept pages ([`radix_vfs::writes`]).
     writes: WriteAccess,
     /// Itself, to be kept.
@@ -169,6 +172,7 @@ impl BtrfsNode {
             kept: AtomicBool::new(false),
             acl: AclCell::unread(),
             default_acl: AclCell::unread(),
+            owner: OwnerCell::unread(),
             writes: WriteAccess::new(),
             me: Once::new(),
             names: Names::new(),
@@ -1975,6 +1979,10 @@ impl Node for BtrfsNode {
         self.acl.get(|| self.get_attribute(acl::ACCESS))
     }
 
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.owner.get(self.ino, || self.get_attribute(owners::RECORD))
+    }
+
     fn default_list(&self) -> Result<Option<KArc<Acl>>> {
         if self.kind != Kind::Directory {
             return Ok(None);
@@ -2029,6 +2037,8 @@ impl BtrfsNode {
             self.acl.forget();
         } else if name == acl::DEFAULT {
             self.default_acl.forget();
+        } else if name == owners::RECORD {
+            self.owner.forget();
         }
         changed
     }

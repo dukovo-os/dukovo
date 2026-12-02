@@ -39,10 +39,11 @@ _/processes/net_ are the exception: they are in Linux's formats, which
 This page describes _/processes_ as of Phase 13 of the roadmap.
 
 Each process's directory belongs to the user and group it acts for,
-with mode 0555. Its *status* is 0444, and its other files 0400, so
-another user sees a process's number, name and state but not its
-arguments, files, memory or threads, unless the capability they look through
-has the bypass right (*radix-names*(2), ADR 0214).
+with mode 0555. Its *status* and *hostname* are 0444, and its other
+files 0400, so another user sees a process's number, name, state and
+host name but not its arguments, files, memory or threads, unless the
+capability they look through has the bypass right (*radix-names*(2), ADR
+0214).
 
 A service's _/processes_ is scoped (ADR 0473): Spark attaches in its view
 the one its resource domain gives (*radix-resource-domain*(2)), which has
@@ -61,7 +62,10 @@ _/processes/_*n*_/status_
 	has not been deleted yet (see *radix-processes*(7)). Its keys:
 
 	*number*
-		The process's number, as *radix-process*(2)'s *info* gives it.
+		The process's number, as *radix-process*(2)'s *info* gives it:
+		its machine number, which is not the number a Linux program in
+		a number space has for it (*radix-processes*(7),
+		*radix-containers*(7)).
 
 	*name*
 		The name its builder gave it: the program's file name.
@@ -80,7 +84,10 @@ _/processes/_*n*_/status_
 		*pages*.
 
 	*domain*
-		The resource domain it is charged to.
+		The path below the root of the resource domain it is charged
+		to: *services/sshd* for a service's, *people/alice* for alice's
+		sessions, *people/alice/linux-7* for a run of *linux*(1), and
+		*system* for the root domain itself (ADR 0630).
 
 	*kernel_memory*
 		The kernel memory charged for it, in bytes, followed by
@@ -90,6 +97,17 @@ _/processes/_*n*_/status_
 
 	*user*, *user_group*
 		The user and group it acts for (*radix-names*(2)).
+
+	*linux_users*, *linux_groups*, *linux_other_groups*
+		Only for a process in a user map (*radix-user-map*(2)): its
+		Linux users and groups inside the map, real, effective, saved
+		and file system, and its other groups, as *credentials*(7)
+		has them.
+
+	*linux_inheritable*, *linux_permitted*, *linux_effective*, *linux_bounding*, *linux_ambient*
+		Only for a process in a user map: its capability sets, in
+		hexadecimal, as Linux's *CapInh*, *CapPrm*, *CapEff*, *CapBnd*
+		and *CapAmb* show them (*capabilities*(7)).
 
 	*parent*, *group*, *session*
 		For a POSIX process: the number of its parent, of its process
@@ -179,6 +197,11 @@ _/processes/_*n*_/cmdline_
 	The arguments its program started with, each followed by a NUL, as
 	on Linux. Empty for a process that was not started from a program
 	file with arguments.
+
+_/processes/_*n*_/hostname_
+	The host name the process holds in *SLOT_HOST* (*radix-host-name*(2),
+	ADR 0634), as the lines *name* and *domain*; empty for a process
+	that holds none. Mode 0444, as *status*. (Since Phase 18.)
 
 _/processes/_*n*_/threads_
 	A line per thread, of the fields *number*, *run* (*running*,

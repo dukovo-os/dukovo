@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! User maps (Phase 18, ADR 0632): the user and group ids a container
+//! shows, as Linux's user namespaces map them, every one of which is in
+//! truth its maker's user.
+//!
+//! radix-process(2)'s `make_user_map` makes one from ranges of ids, each
+//! an inside id, an outside id and a count, as Linux's `uid_map` and
+//! `gid_map` give them. The inside ids are the ones a container's
+//! processes act for and its files show; the outside ids are shown and
+//! checked against nothing, as the kernel's checks of the real files and
+//! processes see the maker's user alone. So a container can never reach
+//! what its maker cannot.
+//!
+//! A process in a map has Linux's credentials inside it: real,
+//! effective, saved and file-system ids, other groups, and capability
+//! sets (radix-process(2)'s `set_credentials`). A directory capability
+//! given a map (radix-directory(2)'s `map_owners`) shows the owners and
+//! modes that its files' records keep, in the attribute
+//! `user.containers.override_stat` as containers/storage writes it, and
+//! checks each call through it against them with the caller's inside
+//! credentials, after the kernel's own checks (radix-files(7)).
+
+module user_map;
+
+/// The most ranges of users, or of groups, a map has: Linux's limit.
+const RANGES_MAX: u32 = 340;
+/// The id a file shows for an owner or group the map does not give an
+/// inside id: Linux's overflow id.
+const OVERFLOW_ID: u32 = 65534;
+
+/// A user map. `info` needs the read right; giving the map to a directory
+/// (`map_owners`) or a process needs the write right.
+interface user_map = 0x0038 version 1 {
+    kind = user_map;
+    /// The map's ranges of users in `users` and of groups in `groups`,
+    /// each a triple of u32s (inside, outside, count) in the order of
+    /// their inside ids, as many as each buffer holds; how many each has;
+    /// the real user who made it (`owner`); and a number that no other
+    /// map has had since boot (`id`), which a container's
+    /// `/proc/<n>/ns/user` shows. Needs the read right. (Since Phase 18,
+    /// ADR 0632.)
+    method info = 1 (users: out bytes, groups: out bytes)
+        -> (user_ranges: u32, group_ranges: u32, owner: u32, id: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+}

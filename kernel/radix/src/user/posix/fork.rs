@@ -26,7 +26,9 @@
 //!
 //! The child joins the tree before its thread starts, so that its end is
 //! always reported; a fork that fails after that takes it out again
-//! unreported.
+//! unreported. A child of a process in a number space is in that space,
+//! with its numbers there (ADR 0631); `fork` fails with no_memory once the
+//! space's process 1 has ended, as Linux's does with ENOMEM.
 
 use radix_abi::errors::Kernel;
 use radix_abi::process::{EXIT_STOPPED, ForkResults, KEEP_SLOTS, LimitKind};
@@ -109,9 +111,17 @@ pub fn fork_returning(
             child.allow_jit();
         }
         child.linux.copy_from(&parent.linux);
-        // It has not started: it acts for its parent's name from the first.
-        child.name_before_start(parent.identity());
+        // It has not started: it has its parent's credentials from the
+        // first, its name and its place in a user map, until either
+        // changes them.
+        child.set_credentials(parent.credentials());
         child.inherit_args(parent);
+        // In its parent's spaces, with its numbers in its number space
+        // before it runs; none if the space's process 1 has ended (ADR
+        // 0631).
+        if let Some(memberships) = parent.memberships() {
+            child.join_memberships(&memberships)?;
+        }
         with_tree(|tree| -> Result<()> {
             join(tree, parent)?;
             tree.insert_child(child.number(), parent.number(), child.clone()).map_err(tree_error)

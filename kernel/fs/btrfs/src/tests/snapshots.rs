@@ -10,7 +10,8 @@ use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
-use radix_vfs::{Error, FileSystem, Kind, NodeRef, Slice};
+use radix_vfs::mount::Vfs;
+use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, Who};
 
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, SECTOR};
@@ -193,6 +194,31 @@ fn a_snapshot_keeps_what_its_source_held_while_both_change() {
     synced(&fs, &disk, &model, "every snapshot removed");
     assert_eq!(model_of(&root), model);
     assert_eq!(by_address(&disk), 0, "no block is shared");
+}
+
+#[test]
+fn a_subvolume_a_person_makes_is_theirs_to_fill() {
+    const ALICE: Who = Who {
+        user: 1000,
+        group: 1000,
+        groups: &[],
+        bypass: false,
+        file_mask: 0o022,
+        absolute_links_leave: false,
+        inside: None,
+    };
+    let disk = writable(&mkfs_empty(&[]));
+    let fs = mount_rw(&disk);
+    let vfs = Vfs::new(fs.clone(), "btrfs").unwrap();
+    let top = vfs.root();
+    let hers = Access { owner: 1000, group: 1000, mode: 0o755 };
+    vfs.make_directory(&Who::KERNEL, &top, "home", hers).unwrap();
+    vfs.make_subvolume(&ALICE, &top, "home/layer").unwrap();
+    // Its top directory is hers, 0755, as Linux makes it, not root's.
+    let made = vfs.resolve(&Who::KERNEL, &top, "home/layer").unwrap().node.access();
+    assert_eq!((made.owner, made.group, made.mode & 0o7777), (1000, 1000, 0o755));
+    vfs.make_directory(&ALICE, &top, "home/layer/bin", hers).unwrap();
+    assert_eq!(vfs.make_subvolume(&ALICE, &top, "home/layer"), Err(Error::Exists));
 }
 
 #[test]

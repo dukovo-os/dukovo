@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A number space (Phase 18, ADR 0631): the numbers the processes and
+//! threads in it have, as Linux's PID namespaces give them.
+//!
+//! Every process and thread has a machine number, the kernel's, unique
+//! since boot, which the native methods take and give. A process in a
+//! number space also has a number of its own there, from 1 up, and one
+//! in each space above it up to the machine's; the Linux table gives a
+//! Linux program its numbers in its own space (radix-linux(7)). The
+//! first process to join a space is its process 1: the space's orphans
+//! go to it, it takes only the signals it has a handler for, and SIGKILL
+//! and SIGSTOP reach it only from outside the space. When it ends, every
+//! other process in the space and below it is killed, and no process may
+//! join or be forked into the space again.
+//!
+//! radix-process(2)'s `make_number_space` makes a space below the
+//! caller's own, at most LEVEL_MAX deep. A capability to one gives its
+//! numbers: `info`, `local`, `machine` and `list` need the read right;
+//! putting a process in it needs the write right.
+
+module number_space;
+
+/// The deepest a space may be below the machine's, which is level 0.
+const LEVEL_MAX: u32 = 8;
+/// A space's numbers are below this, after which they start again at 1:
+/// Linux's PID_MAX_LIMIT on 64-bit machines.
+const NUMBER_LIMIT: u32 = 4194304;
+
+/// One process in a space, as `list` writes it.
+struct NumberPair {
+    /// Its number in the space.
+    number: u32;
+    /// Must be 0.
+    reserved: u32;
+    /// Its machine number.
+    machine: u64;
+}
+
+/// A number space.
+interface number_space = 0x0037 version 1 {
+    kind = number_space;
+    /// The space's level (1 for one made below the machine's), its
+    /// process 1's machine number (0 until one has joined), how many
+    /// processes have numbers in it (its own and those of the spaces
+    /// below it), and its id, which a Linux program's
+    /// `/proc/<n>/ns/pid` shows. Needs the read right.
+    method info = 1 () -> (level: u32, first: u64, count: u32, id: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// The number in this space of the thread or process whose machine
+    /// number is `machine`: not_found if it is not in this space or below.
+    /// Needs the read right.
+    method local = 2 (machine: u64) -> (number: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found];
+    /// The machine number of the thread or process whose number in this
+    /// space is `number`: not_found if none has it. Needs the read right.
+    method machine = 3 (number: u64) -> (machine: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found];
+    /// Writes a NumberPair for each process in this space and below it,
+    /// in the order of their numbers, as many as `buffer` holds, and
+    /// returns how many there are. Needs the read right.
+    method list = 4 (buffer: out bytes) -> (count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+}

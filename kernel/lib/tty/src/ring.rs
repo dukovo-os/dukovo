@@ -80,6 +80,26 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> Ring<B> {
         true
     }
 
+    /// Drops up to `n` bytes from the front, unread: what a record a
+    /// receive had no room for leaves. Returns how many.
+    pub fn skip(&mut self, n: usize) -> usize {
+        let n = n.min(self.len);
+        self.head = self.wrap(self.head + n);
+        self.len -= n;
+        if self.len == 0 {
+            self.head = 0;
+        }
+        n
+    }
+
+    /// Drops up to `n` bytes from the back: a write taken back, as one of
+    /// a record that could not go in whole is. Returns how many.
+    pub fn unwrite(&mut self, n: usize) -> usize {
+        let n = n.min(self.len);
+        self.len -= n;
+        n
+    }
+
     /// Takes the byte at the back, as erasing does.
     pub fn pop_back(&mut self) -> Option<u8> {
         if self.len == 0 {

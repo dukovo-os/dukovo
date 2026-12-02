@@ -57,6 +57,9 @@ pub fn method(
                 SocketType::Stream => inet::Kind::Stream,
                 SocketType::Datagram => inet::Kind::Datagram,
                 SocketType::Ping => inet::Kind::Ping,
+                // A Unix socket's type alone, as Linux has no network
+                // sockets of it (ADR 0633).
+                SocketType::SequencedPacket => return Err(Kernel::NotSupported.status(0)),
             };
             let v6 = a.family == AddressFamily::Ipv6;
             inet::make(user, a.to, kind, v6, a.flags)?;

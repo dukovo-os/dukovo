@@ -42,6 +42,10 @@ const VIEW_FILES: u64 = 512;
 
 /// What a view attaches, and the name it acts for.
 pub struct View {
+    /// The id its maker gave it: the kernel's, from the count of its
+    /// spaces' ids, which a Linux program whose root it is sees as its
+    /// mount namespace's (ADR 0634).
+    id: u64,
     /// The user, group and other groups of the name it acts for.
     user: u32,
     group: u32,
@@ -54,6 +58,11 @@ pub struct View {
 }
 
 impl View {
+    /// The id its maker gave it.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The place attached on the view's node at `address`, if any.
     pub(crate) fn attached(&self, address_of: usize) -> Option<Location> {
         let attached = self.attached.lock();
@@ -68,14 +77,15 @@ impl View {
 
 impl crate::mount::Vfs {
     /// Makes an empty view acting for `who`'s name, and with the bypass
-    /// right if `who` has it; returns its root.
-    pub fn make_view(&self, who: &Who) -> Result<Location> {
+    /// right if `who` has it, whose id is `id`; returns its root.
+    pub fn make_view(&self, who: &Who, id: u64) -> Result<Location> {
         let fs: FsRef = Tmpfs::new(VIEW_BYTES, VIEW_FILES, 0o555)?;
         let mut groups = mem::vec_with_capacity(who.groups.len())?;
         for &group in who.groups {
             let _ = groups.push_within_capacity(group);
         }
         let view = View {
+            id,
             user: who.user,
             group: who.group,
             groups,

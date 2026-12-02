@@ -236,6 +236,8 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/hexdump", "systools"),
     ("system/commands/host", "systools"),
     ("system/commands/hostnamectl", "systools"),
+    ("system/commands/hull", "systools"),
+    ("system/commands/hull-monitor", "systools"),
     ("system/commands/hwinfo", "systools"),
     ("system/commands/ionice", "systools"),
     ("system/commands/iostat", "systools"),

@@ -1,0 +1,1037 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `hull`'s command line (ADR 0635): runc's global options and each
+//! command's options, read into a typed [`Invocation`].
+//!
+//! Hull takes the options runc takes where Podman and conmon read them,
+//! so that a runtime name in `containers.conf` is all Podman needs. An
+//! option or command Hull does not have fails with the usage lines, as
+//! the other tools do. `pause`, `resume`, `checkpoint`, `restore` and `ps`
+//! parse, and come back as [`Command::Refused`] with the reason to print.
+//! `--systemd-cgroup` is read and flagged in [`Global::systemd_cgroup`]
+//! for the caller to log that it is ignored: a domain has no systemd
+//! slice.
+//!
+//! An option's value is not checked here beyond its type; the caller
+//! finds that a bundle is missing or an ID is taken. `exec` ends its
+//! options at the container's ID, so that the program's own options after
+//! it are the program's; the other commands take options anywhere.
+
+use std::ffi::OsStr;
+
+use crate::args::{Arg, Args};
+use crate::util::{Fail, usage};
+
+/// The usage lines every failure of the command line ends with.
+pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format text|json] [--debug]
+            [--systemd-cgroup] [--rootless true|false|auto] COMMAND
+  create [--bundle DIR] [--pid-file FILE] [--console-socket SOCK] [--no-pivot]
+         [--no-new-keyring] [--preserve-fds N] ID
+  start ID
+  state ID
+  kill [--all] ID [SIGNAL]
+  delete [--force] ID
+  exec [--process FILE | ARGS...] [--detach] [--pid-file FILE]
+       [--console-socket SOCK] [--tty] [--cwd DIR] [--env K=V]
+       [--user UID[:GID]] [--preserve-fds N] ID
+  features
+  update [--resources FILE | --memory N --pids-limit N --cpu-share N
+         --blkio-weight N] ID
+  list [--format table|json] [--quiet]
+  spec [--rootless] [--bundle DIR]
+  run [create's options] ID
+  image unpack LAYOUT[:TAG] DIR";
+
+/// Why `pause`, `resume`, `checkpoint`, `restore` and `ps` fail.
+pub const NOT_YET: &str = "Hull cannot pause or checkpoint a container yet";
+
+/// The commands that parse and are refused, with the reason in
+/// [`NOT_YET`].
+const REFUSED: [&str; 5] = ["pause", "resume", "checkpoint", "restore", "ps"];
+
+/// A command line.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invocation {
+    /// The options before the command.
+    pub global: Global,
+    /// The command and its options.
+    pub command: Command,
+}
+
+/// `--log-format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// Plain lines.
+    Text,
+    /// One JSON object for each line.
+    Json,
+}
+
+/// `--rootless`, runc's switch for ignoring cgroup permission errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rootless {
+    /// `auto`: from who runs Hull.
+    Auto,
+    /// `true`.
+    Yes,
+    /// `false`.
+    No,
+}
+
+/// The options before the command.
+#[derive(Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // runc's own switches
+pub struct Global {
+    /// `--root`: where the state folders are. `None` is the default for
+    /// the person, which `state::default_root` gives.
+    pub root: Option<String>,
+    /// `--log`: where Hull's log goes. `None` is the standard error.
+    pub log: Option<String>,
+    /// `--log-format`.
+    pub log_format: LogFormat,
+    /// `--debug`.
+    pub debug: bool,
+    /// `--systemd-cgroup`, which is ignored: the caller says so in the
+    /// log.
+    pub systemd_cgroup: bool,
+    /// `--rootless`.
+    pub rootless: Rootless,
+}
+
+/// What `create` and `run` take.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Create {
+    /// `--bundle`: the folder with `config.json`. `None` is the current
+    /// folder.
+    pub bundle: Option<String>,
+    /// `--pid-file`: where to write process 1's machine number.
+    pub pid_file: Option<String>,
+    /// `--console-socket`: the socket that receives the terminal's leader.
+    pub console_socket: Option<String>,
+    /// `--no-pivot`, taken and ignored: a view has no root to pivot.
+    pub no_pivot: bool,
+    /// `--no-new-keyring`, taken and ignored: Dukovo has no keyring to
+    /// start anew.
+    pub no_new_keyring: bool,
+    /// `--preserve-fds`: how many descriptors after the three standard
+    /// ones the container's process keeps.
+    pub preserve_fds: u32,
+    /// The container's ID.
+    pub id: String,
+}
+
+/// `--user UID[:GID]` of `exec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecUser {
+    /// The user number inside the container.
+    pub uid: u32,
+    /// The group number, if given.
+    pub gid: Option<u32>,
+}
+
+/// What `exec` takes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Exec {
+    /// The container's ID.
+    pub id: String,
+    /// `--process`: a file with the process as `config.json`'s `process`.
+    /// With it there are no `args`.
+    pub process: Option<String>,
+    /// The program and its arguments, when there is no `--process`.
+    pub args: Vec<String>,
+    /// `--detach`.
+    pub detach: bool,
+    /// `--pid-file`.
+    pub pid_file: Option<String>,
+    /// `--console-socket`.
+    pub console_socket: Option<String>,
+    /// `--tty`.
+    pub tty: bool,
+    /// `--cwd`.
+    pub cwd: Option<String>,
+    /// `--env`, each `NAME=value`, in the order given.
+    pub env: Vec<String>,
+    /// `--user`.
+    pub user: Option<ExecUser>,
+    /// `--preserve-fds`.
+    pub preserve_fds: u32,
+}
+
+/// What `update` takes. The flags are limits to set on top of those the
+/// `--resources` file gives; a flag wins over the file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Update {
+    /// The container's ID.
+    pub id: String,
+    /// `--resources`: a file of `linux.resources` JSON, or `-` for the
+    /// standard input.
+    pub resources: Option<String>,
+    /// `--memory`: the limit in bytes.
+    pub memory: Option<i64>,
+    /// `--pids-limit`.
+    pub pids_limit: Option<i64>,
+    /// `--cpu-share`: shares, as `cpu.shares`.
+    pub cpu_share: Option<u64>,
+    /// `--blkio-weight`: 10 to 1,000.
+    pub blkio_weight: Option<u16>,
+}
+
+/// How `list` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListFormat {
+    /// A table with a header.
+    Table,
+    /// One line of JSON.
+    Json,
+}
+
+/// A command and its options.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `help`, `--help`.
+    Help,
+    /// `create`.
+    Create(Create),
+    /// `run`: create, start, and wait.
+    Run(Create),
+    /// `start`.
+    Start {
+        /// The container's ID.
+        id: String,
+    },
+    /// `state`.
+    State {
+        /// The container's ID.
+        id: String,
+    },
+    /// `kill`.
+    Kill {
+        /// `--all`: every process of the container's domain.
+        all: bool,
+        /// The container's ID.
+        id: String,
+        /// The signal's number, TERM (15) if none was named.
+        signal: i32,
+    },
+    /// `delete`.
+    Delete {
+        /// `--force`.
+        force: bool,
+        /// The container's ID.
+        id: String,
+    },
+    /// `exec`.
+    Exec(Exec),
+    /// `features`.
+    Features,
+    /// `update`.
+    Update(Update),
+    /// `list`.
+    List {
+        /// `--format`.
+        format: ListFormat,
+        /// `--quiet`: only the IDs.
+        quiet: bool,
+    },
+    /// `spec`.
+    Spec {
+        /// `--bundle`: where to write `config.json`; `None` is the
+        /// current folder.
+        bundle: Option<String>,
+        /// `--rootless`.
+        rootless: bool,
+    },
+    /// `image unpack`: a layer layout into a snapshot folder.
+    ImageUnpack {
+        /// `LAYOUT[:TAG]`.
+        layout: String,
+        /// The folder to unpack into.
+        directory: String,
+    },
+    /// `keeper`, which `create` starts and no person types: it holds the
+    /// container `id` for its life (`keeper.rs`). Not in the usage lines.
+    Keeper {
+        /// linuxd's machine number, which the keeper watches.
+        linuxd: u64,
+        /// The file of the container's mounts, which linuxd is started
+        /// again with.
+        mounts: String,
+        /// The container's ID.
+        id: String,
+    },
+    /// A command runc has and Hull does not yet.
+    Refused {
+        /// Its name.
+        command: String,
+        /// What to say, [`NOT_YET`].
+        reason: &'static str,
+    },
+}
+
+/// Reads a command line.
+///
+/// # Errors
+///
+/// An option or command Hull has not, a missing or extra ID, or a value of
+/// the wrong kind, as a failure that says so and ends with the usage
+/// lines.
+pub fn parse(args: &mut Args) -> Result<Invocation, Fail> {
+    args.stop_at_operand();
+    let mut global = Global {
+        root: None,
+        log: None,
+        log_format: LogFormat::Text,
+        debug: false,
+        systemd_cgroup: false,
+        rootless: Rootless::Auto,
+    };
+    let word = loop {
+        match args.next()? {
+            Some(Arg::Long(long)) => match long.as_str() {
+                "root" => global.root = Some(args.text()?),
+                "log" => global.log = Some(args.text()?),
+                "log-format" => global.log_format = log_format(&args.text()?)?,
+                "debug" => global.debug = true,
+                "systemd-cgroup" => global.systemd_cgroup = true,
+                "rootless" => global.rootless = rootless(&args.text()?)?,
+                "help" => return Ok(Invocation { global, command: Command::Help }),
+                _ => return Err(mistake(args, &Arg::Long(long))),
+            },
+            Some(Arg::Operand(word)) => break word.to_string_lossy().into_owned(),
+            Some(other) => return Err(mistake(args, &other)),
+            None => return Err(usage(USAGE.into())),
+        }
+    };
+    let mut rest = Args::new("hull", args.rest());
+    let command = command(&word, &mut rest)?;
+    Ok(Invocation { global, command })
+}
+
+fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
+    match word {
+        "help" => Ok(Command::Help),
+        "create" => Ok(Command::Create(create(args)?)),
+        "run" => Ok(Command::Run(create(args)?)),
+        "start" => Ok(Command::Start { id: id_only(args)? }),
+        "state" => Ok(Command::State { id: id_only(args)? }),
+        "kill" => kill(args),
+        "delete" => delete(args),
+        "exec" => exec(args),
+        "features" => {
+            no_arguments(args)?;
+            Ok(Command::Features)
+        }
+        "update" => update(args),
+        "list" => list(args),
+        "spec" => spec(args),
+        "image" => image(args),
+        "keeper" => keeper(args),
+        refused if REFUSED.contains(&refused) => {
+            Ok(Command::Refused { command: refused.to_string(), reason: NOT_YET })
+        }
+        other => Err(usage(format!("{other} is no command of hull\n{USAGE}"))),
+    }
+}
+
+/// An option the command has not, with the usage lines after it.
+fn mistake(args: &Args, arg: &Arg) -> Fail {
+    let failure = args.unknown(arg);
+    usage(format!("{}\n{USAGE}", failure.message))
+}
+
+/// A failure of the command line that is none of an option's.
+fn wrong(message: &str) -> Fail {
+    usage(format!("{message}\n{USAGE}"))
+}
+
+fn log_format(value: &str) -> Result<LogFormat, Fail> {
+    match value {
+        "text" => Ok(LogFormat::Text),
+        "json" => Ok(LogFormat::Json),
+        other => Err(wrong(&format!("invalid log-format: {other}"))),
+    }
+}
+
+fn rootless(value: &str) -> Result<Rootless, Fail> {
+    match value {
+        "auto" => Ok(Rootless::Auto),
+        "true" => Ok(Rootless::Yes),
+        "false" => Ok(Rootless::No),
+        other => {
+            Err(wrong(&format!("invalid --rootless value '{other}': it is true, false or auto")))
+        }
+    }
+}
+
+/// The operands of a command that takes no options, which must be one ID.
+fn id_only(args: &mut Args) -> Result<String, Fail> {
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    one_id(operands)
+}
+
+fn no_arguments(args: &mut Args) -> Result<(), Fail> {
+    match args.next()? {
+        None => Ok(()),
+        Some(Arg::Operand(operand)) => {
+            Err(wrong(&format!("unexpected argument '{}'", operand.to_string_lossy())))
+        }
+        Some(other) => Err(mistake(args, &other)),
+    }
+}
+
+fn one_id(mut operands: Vec<String>) -> Result<String, Fail> {
+    match operands.len() {
+        0 => Err(wrong("a container ID is needed")),
+        1 => Ok(operands.remove(0)),
+        _ => Err(wrong(&format!("unexpected argument '{}'", operands[1]))),
+    }
+}
+
+fn text(operand: &OsStr) -> String {
+    operand.to_string_lossy().into_owned()
+}
+
+/// `create`'s and `run`'s options.
+fn create(args: &mut Args) -> Result<Create, Fail> {
+    let mut create = Create::default();
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('b') => create.bundle = Some(args.text()?),
+            Arg::Long(long) if long == "bundle" => create.bundle = Some(args.text()?),
+            Arg::Long(long) if long == "pid-file" => create.pid_file = Some(args.text()?),
+            Arg::Long(long) if long == "console-socket" => {
+                create.console_socket = Some(args.text()?);
+            }
+            Arg::Long(long) if long == "no-pivot" => create.no_pivot = true,
+            Arg::Long(long) if long == "no-new-keyring" => create.no_new_keyring = true,
+            Arg::Long(long) if long == "preserve-fds" => create.preserve_fds = args.number()?,
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    create.id = one_id(operands)?;
+    Ok(create)
+}
+
+/// `kill [--all] ID [SIGNAL]`.
+fn kill(args: &mut Args) -> Result<Command, Fail> {
+    let mut all = false;
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('a') => all = true,
+            Arg::Long(long) if long == "all" => all = true,
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    if operands.len() > 2 {
+        return Err(wrong(&format!("unexpected argument '{}'", operands[2])));
+    }
+    let signal = match operands.get(1).map(String::as_str) {
+        None | Some("") => 15,
+        Some(name) => signal(name)?,
+    };
+    operands.truncate(1);
+    Ok(Command::Kill { all, id: one_id(operands)?, signal })
+}
+
+/// The signals runc names, as Linux numbers them on x86-64 (`SIGCLD`,
+/// `SIGIO`, `SIGIOT`, `SIGPOLL` and `SIGUNUSED` are the second names of
+/// signals that have one).
+const SIGNALS: [(&str, i32); 35] = [
+    ("SIGHUP", 1),
+    ("SIGINT", 2),
+    ("SIGQUIT", 3),
+    ("SIGILL", 4),
+    ("SIGTRAP", 5),
+    ("SIGABRT", 6),
+    ("SIGIOT", 6),
+    ("SIGBUS", 7),
+    ("SIGFPE", 8),
+    ("SIGKILL", 9),
+    ("SIGUSR1", 10),
+    ("SIGSEGV", 11),
+    ("SIGUSR2", 12),
+    ("SIGPIPE", 13),
+    ("SIGALRM", 14),
+    ("SIGTERM", 15),
+    ("SIGSTKFLT", 16),
+    ("SIGCHLD", 17),
+    ("SIGCLD", 17),
+    ("SIGCONT", 18),
+    ("SIGSTOP", 19),
+    ("SIGTSTP", 20),
+    ("SIGTTIN", 21),
+    ("SIGTTOU", 22),
+    ("SIGURG", 23),
+    ("SIGXCPU", 24),
+    ("SIGXFSZ", 25),
+    ("SIGVTALRM", 26),
+    ("SIGPROF", 27),
+    ("SIGWINCH", 28),
+    ("SIGIO", 29),
+    ("SIGPOLL", 29),
+    ("SIGPWR", 30),
+    ("SIGSYS", 31),
+    ("SIGUNUSED", 31),
+];
+
+/// A signal as runc reads it: a number, or a name with or without `SIG`,
+/// in any case.
+fn signal(text: &str) -> Result<i32, Fail> {
+    if let Ok(number) = text.parse::<i32>() {
+        return Ok(number);
+    }
+    let upper = text.to_ascii_uppercase();
+    let name = if upper.starts_with("SIG") { upper } else { format!("SIG{upper}") };
+    SIGNALS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|&(_, number)| number)
+        .ok_or_else(|| usage(format!("unknown signal \"{text}\"")))
+}
+
+/// `delete [--force] ID`.
+fn delete(args: &mut Args) -> Result<Command, Fail> {
+    let mut force = false;
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('f') => force = true,
+            Arg::Long(long) if long == "force" => force = true,
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    Ok(Command::Delete { force, id: one_id(operands)? })
+}
+
+/// `exec`'s options, which end at the container's ID: what follows is
+/// the program and its own options.
+fn exec(args: &mut Args) -> Result<Command, Fail> {
+    args.stop_at_operand();
+    let mut exec = Exec::default();
+    let id = loop {
+        match args.next()? {
+            Some(Arg::Short('p')) => exec.process = Some(args.text()?),
+            Some(Arg::Long(long)) if long == "process" => exec.process = Some(args.text()?),
+            Some(Arg::Short('d')) => exec.detach = true,
+            Some(Arg::Long(long)) if long == "detach" => exec.detach = true,
+            Some(Arg::Long(long)) if long == "pid-file" => exec.pid_file = Some(args.text()?),
+            Some(Arg::Long(long)) if long == "console-socket" => {
+                exec.console_socket = Some(args.text()?);
+            }
+            Some(Arg::Short('t')) => exec.tty = true,
+            Some(Arg::Long(long)) if long == "tty" => exec.tty = true,
+            Some(Arg::Long(long)) if long == "cwd" => exec.cwd = Some(args.text()?),
+            Some(Arg::Short('e')) => exec.env.push(args.text()?),
+            Some(Arg::Long(long)) if long == "env" => exec.env.push(args.text()?),
+            Some(Arg::Short('u')) => exec.user = Some(exec_user(&args.text()?)?),
+            Some(Arg::Long(long)) if long == "user" => exec.user = Some(exec_user(&args.text()?)?),
+            Some(Arg::Long(long)) if long == "preserve-fds" => exec.preserve_fds = args.number()?,
+            Some(Arg::Operand(id)) => break text(&id),
+            Some(other) => return Err(mistake(args, &other)),
+            None => return Err(wrong("a container ID is needed")),
+        }
+    };
+    exec.id = id;
+    exec.args = args.rest().into_iter().map(|arg| text(&arg)).collect();
+    match (&exec.process, exec.args.is_empty()) {
+        (Some(_), false) => Err(wrong("exec takes a program after the ID or --process, not both")),
+        (None, true) => Err(wrong("exec needs a program after the ID, or --process")),
+        _ => Ok(Command::Exec(exec)),
+    }
+}
+
+/// `UID[:GID]`.
+fn exec_user(value: &str) -> Result<ExecUser, Fail> {
+    let number =
+        |part: &str| part.parse::<u32>().map_err(|_| wrong(&format!("'{value}' is not UID[:GID]")));
+    match value.split_once(':') {
+        Some((uid, gid)) => Ok(ExecUser { uid: number(uid)?, gid: Some(number(gid)?) }),
+        None => Ok(ExecUser { uid: number(value)?, gid: None }),
+    }
+}
+
+/// `update`'s options and its ID.
+fn update(args: &mut Args) -> Result<Command, Fail> {
+    let mut update = Update::default();
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('r') => update.resources = Some(args.text()?),
+            Arg::Long(long) if long == "resources" => update.resources = Some(args.text()?),
+            Arg::Long(long) if long == "memory" => update.memory = Some(args.number()?),
+            Arg::Long(long) if long == "pids-limit" => update.pids_limit = Some(args.number()?),
+            Arg::Long(long) if long == "cpu-share" => update.cpu_share = Some(args.number()?),
+            Arg::Long(long) if long == "blkio-weight" => {
+                update.blkio_weight = Some(args.number()?);
+            }
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    update.id = one_id(operands)?;
+    Ok(Command::Update(update))
+}
+
+fn list(args: &mut Args) -> Result<Command, Fail> {
+    let mut format = ListFormat::Table;
+    let mut quiet = false;
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('f') => format = list_format(&args.text()?)?,
+            Arg::Long(long) if long == "format" => format = list_format(&args.text()?)?,
+            Arg::Short('q') => quiet = true,
+            Arg::Long(long) if long == "quiet" => quiet = true,
+            Arg::Operand(operand) => {
+                return Err(wrong(&format!("unexpected argument '{}'", operand.to_string_lossy())));
+            }
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    Ok(Command::List { format, quiet })
+}
+
+fn list_format(value: &str) -> Result<ListFormat, Fail> {
+    match value {
+        "table" => Ok(ListFormat::Table),
+        "json" => Ok(ListFormat::Json),
+        _ => Err(wrong("invalid format option")),
+    }
+}
+
+fn spec(args: &mut Args) -> Result<Command, Fail> {
+    let mut bundle = None;
+    let mut rootless = false;
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Short('b') => bundle = Some(args.text()?),
+            Arg::Long(long) if long == "bundle" => bundle = Some(args.text()?),
+            Arg::Long(long) if long == "rootless" => rootless = true,
+            Arg::Operand(operand) => {
+                return Err(wrong(&format!("unexpected argument '{}'", operand.to_string_lossy())));
+            }
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    Ok(Command::Spec { bundle, rootless })
+}
+
+/// `image unpack LAYOUT[:TAG] DIR`.
+fn image(args: &mut Args) -> Result<Command, Fail> {
+    let Some(word) = args.subcommand() else {
+        return match args.next()? {
+            Some(other) => Err(mistake(args, &other)),
+            None => Err(wrong("image needs a command: unpack")),
+        };
+    };
+    if word != "unpack" {
+        return Err(wrong(&format!("{} is no command of hull image", word.to_string_lossy())));
+    }
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    match <[String; 2]>::try_from(operands) {
+        Ok([layout, directory]) => Ok(Command::ImageUnpack { layout, directory }),
+        Err(_) => Err(wrong("image unpack needs LAYOUT[:TAG] and DIR")),
+    }
+}
+
+/// `keeper --linuxd N --mounts FILE ID`, as `assemble::keeper_args`
+/// writes it.
+fn keeper(args: &mut Args) -> Result<Command, Fail> {
+    let (mut linuxd, mut mounts) = (None, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(long) if long == "linuxd" => linuxd = Some(args.number()?),
+            Arg::Long(long) if long == "mounts" => mounts = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    let (Some(linuxd), Some(mounts)) = (linuxd, mounts) else {
+        return Err(wrong("keeper needs --linuxd and --mounts"));
+    };
+    Ok(Command::Keeper { linuxd, mounts, id: one_id(operands)? })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    fn parsed(items: &[&str]) -> Result<Invocation, Fail> {
+        let mut args = Args::new("hull", items.iter().map(OsString::from).collect());
+        parse(&mut args)
+    }
+
+    fn command(items: &[&str]) -> Command {
+        parsed(items).unwrap().command
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    #[test]
+    fn the_global_options_come_before_the_command() {
+        let invocation = parsed(&[
+            "--root",
+            "/run/hull",
+            "--log=/tmp/hull.log",
+            "--log-format",
+            "json",
+            "--debug",
+            "--systemd-cgroup",
+            "--rootless",
+            "true",
+            "state",
+            "web",
+        ])
+        .unwrap();
+        assert_eq!(
+            invocation.global,
+            Global {
+                root: Some("/run/hull".into()),
+                log: Some("/tmp/hull.log".into()),
+                log_format: LogFormat::Json,
+                debug: true,
+                systemd_cgroup: true,
+                rootless: Rootless::Yes,
+            }
+        );
+        assert_eq!(invocation.command, Command::State { id: "web".into() });
+    }
+
+    #[test]
+    fn the_globals_have_runcs_defaults() {
+        let global = parsed(&["list"]).unwrap().global;
+        assert_eq!(
+            global,
+            Global {
+                root: None,
+                log: None,
+                log_format: LogFormat::Text,
+                debug: false,
+                systemd_cgroup: false,
+                rootless: Rootless::Auto,
+            }
+        );
+    }
+
+    #[test]
+    fn a_global_option_after_the_command_belongs_to_the_command() {
+        let failure = parsed(&["state", "--root", "/x", "web"]).unwrap_err();
+        assert!(failure.message.starts_with("unrecognized option '--root'\nUsage: hull "));
+    }
+
+    #[test]
+    fn create_takes_its_options_before_or_after_the_id() {
+        let expected = Command::Create(Create {
+            bundle: Some("/b".into()),
+            pid_file: Some("/p".into()),
+            console_socket: Some("/s".into()),
+            no_pivot: true,
+            no_new_keyring: true,
+            preserve_fds: 3,
+            id: "web".into(),
+        });
+        let before = command(&[
+            "create",
+            "--bundle",
+            "/b",
+            "--pid-file=/p",
+            "--console-socket",
+            "/s",
+            "--no-pivot",
+            "--no-new-keyring",
+            "--preserve-fds",
+            "3",
+            "web",
+        ]);
+        assert_eq!(before, expected);
+        let after = command(&[
+            "create",
+            "web",
+            "-b",
+            "/b",
+            "--pid-file",
+            "/p",
+            "--console-socket",
+            "/s",
+            "--no-pivot",
+            "--no-new-keyring",
+            "--preserve-fds=3",
+        ]);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn run_takes_creates_options() {
+        let Command::Run(run) = command(&["run", "-b", "/b", "web"]) else {
+            panic!("not run");
+        };
+        assert_eq!((run.bundle.as_deref(), run.id.as_str()), (Some("/b"), "web"));
+    }
+
+    #[test]
+    fn start_state_and_delete_take_one_id() {
+        assert_eq!(command(&["start", "web"]), Command::Start { id: "web".into() });
+        assert_eq!(command(&["state", "web"]), Command::State { id: "web".into() });
+        assert_eq!(
+            command(&["delete", "-f", "web"]),
+            Command::Delete { force: true, id: "web".into() }
+        );
+        assert_eq!(command(&["delete", "web"]), Command::Delete { force: false, id: "web".into() });
+        for items in [["start"].as_slice(), &["state", "a", "b"], &["delete", "--force"]] {
+            let failure = parsed(items).unwrap_err();
+            assert!(failure.usage, "{items:?}");
+            assert!(failure.message.ends_with(USAGE), "{items:?}");
+        }
+    }
+
+    #[test]
+    fn kill_takes_a_signal_by_number_or_name() {
+        let kill = |items: &[&str]| match command(items) {
+            Command::Kill { all, id, signal } => (all, id, signal),
+            other => panic!("not kill: {other:?}"),
+        };
+        assert_eq!(kill(&["kill", "web"]), (false, "web".into(), 15));
+        assert_eq!(kill(&["kill", "web", "9"]), (false, "web".into(), 9));
+        assert_eq!(kill(&["kill", "web", "KILL"]), (false, "web".into(), 9));
+        assert_eq!(kill(&["kill", "web", "sigusr1"]), (false, "web".into(), 10));
+        assert_eq!(kill(&["kill", "--all", "web", "SIGTERM"]), (true, "web".into(), 15));
+        assert_eq!(kill(&["kill", "-a", "web", ""]), (true, "web".into(), 15));
+        assert_eq!(kill(&["kill", "web", "0"]), (false, "web".into(), 0));
+    }
+
+    #[test]
+    fn an_unknown_signal_is_named_as_runc_names_it() {
+        let failure = parsed(&["kill", "web", "BOGUS"]).unwrap_err();
+        assert_eq!(failure.message, "unknown signal \"BOGUS\"");
+        assert!(parsed(&["kill", "web", "TERM", "extra"]).is_err());
+    }
+
+    #[test]
+    fn exec_ends_its_options_at_the_id() {
+        let Command::Exec(exec) = command(&[
+            "exec",
+            "--detach",
+            "--pid-file",
+            "/p",
+            "--console-socket=/s",
+            "-t",
+            "--cwd",
+            "/work",
+            "--env",
+            "A=1",
+            "-e",
+            "B=2",
+            "--user",
+            "33:34",
+            "--preserve-fds",
+            "2",
+            "web",
+            "ls",
+            "-l",
+            "--all",
+        ]) else {
+            panic!("not exec");
+        };
+        assert_eq!(
+            exec,
+            Exec {
+                id: "web".into(),
+                process: None,
+                args: strings(&["ls", "-l", "--all"]),
+                detach: true,
+                pid_file: Some("/p".into()),
+                console_socket: Some("/s".into()),
+                tty: true,
+                cwd: Some("/work".into()),
+                env: strings(&["A=1", "B=2"]),
+                user: Some(ExecUser { uid: 33, gid: Some(34) }),
+                preserve_fds: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn exec_takes_a_process_file_or_a_program_not_both() {
+        let Command::Exec(exec) = command(&["exec", "-p", "/p.json", "web"]) else {
+            panic!("not exec");
+        };
+        assert_eq!((exec.process.as_deref(), exec.args.len()), (Some("/p.json"), 0));
+        assert!(parsed(&["exec", "web"]).is_err());
+        assert!(parsed(&["exec", "-p", "/p.json", "web", "ls"]).is_err());
+        assert!(parsed(&["exec"]).is_err());
+    }
+
+    #[test]
+    fn exec_users_are_a_number_and_perhaps_a_group() {
+        assert_eq!(exec_user("0").unwrap(), ExecUser { uid: 0, gid: None });
+        assert_eq!(exec_user("5:6").unwrap(), ExecUser { uid: 5, gid: Some(6) });
+        for bad in ["", "bob", "1:", ":2", "1:x"] {
+            assert!(exec_user(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn update_takes_a_resources_file_and_the_limit_flags() {
+        let Command::Update(update) = command(&[
+            "update",
+            "--memory",
+            "67108864",
+            "--pids-limit",
+            "-1",
+            "--cpu-share=512",
+            "--blkio-weight",
+            "300",
+            "-r",
+            "-",
+            "web",
+        ]) else {
+            panic!("not update");
+        };
+        assert_eq!(
+            update,
+            Update {
+                id: "web".into(),
+                resources: Some("-".into()),
+                memory: Some(67_108_864),
+                pids_limit: Some(-1),
+                cpu_share: Some(512),
+                blkio_weight: Some(300),
+            }
+        );
+    }
+
+    #[test]
+    fn a_number_that_is_not_a_number_fails_in_the_house_style() {
+        let failure = parsed(&["update", "--memory", "lots", "web"]).unwrap_err();
+        assert_eq!(failure.message, "'lots' is not a valid number");
+        assert!(failure.usage);
+    }
+
+    #[test]
+    fn list_takes_a_format_and_quiet() {
+        assert_eq!(command(&["list"]), Command::List { format: ListFormat::Table, quiet: false });
+        assert_eq!(
+            command(&["list", "--format", "json", "-q"]),
+            Command::List { format: ListFormat::Json, quiet: true }
+        );
+        assert_eq!(
+            command(&["list", "-f", "table"]),
+            Command::List { format: ListFormat::Table, quiet: false }
+        );
+        assert_eq!(
+            parsed(&["list", "-f", "yaml"]).unwrap_err().message,
+            format!("invalid format option\n{USAGE}")
+        );
+        assert!(parsed(&["list", "web"]).is_err());
+    }
+
+    #[test]
+    fn spec_takes_a_bundle_and_rootless() {
+        assert_eq!(command(&["spec"]), Command::Spec { bundle: None, rootless: false });
+        assert_eq!(
+            command(&["spec", "--rootless", "--bundle", "/b"]),
+            Command::Spec { bundle: Some("/b".into()), rootless: true }
+        );
+    }
+
+    #[test]
+    fn features_takes_nothing() {
+        assert_eq!(command(&["features"]), Command::Features);
+        assert!(parsed(&["features", "x"]).is_err());
+        assert!(parsed(&["features", "--json"]).is_err());
+    }
+
+    #[test]
+    fn image_unpack_takes_a_layout_and_a_folder() {
+        assert_eq!(
+            command(&["image", "unpack", "/fixtures/busybox:latest", "/users/alice/containers/b"]),
+            Command::ImageUnpack {
+                layout: "/fixtures/busybox:latest".into(),
+                directory: "/users/alice/containers/b".into(),
+            }
+        );
+        assert!(parsed(&["image", "unpack", "/only-one"]).is_err());
+        assert!(parsed(&["image", "list"]).is_err());
+        assert!(parsed(&["image"]).is_err());
+    }
+
+    #[test]
+    fn the_commands_hull_lacks_parse_to_a_refusal_with_the_reason() {
+        for name in ["pause", "resume", "checkpoint", "restore", "ps"] {
+            assert_eq!(
+                command(&[name, "--whatever", "web"]),
+                Command::Refused { command: name.into(), reason: NOT_YET },
+                "{name}"
+            );
+        }
+        assert_eq!(NOT_YET, "Hull cannot pause or checkpoint a container yet");
+    }
+
+    #[test]
+    fn an_unknown_option_or_command_fails_with_the_usage_lines() {
+        let option = parsed(&["--verbose", "list"]).unwrap_err();
+        assert_eq!(option.message, format!("unrecognized option '--verbose'\n{USAGE}"));
+        assert!(option.usage);
+        let short = parsed(&["create", "-x", "web"]).unwrap_err();
+        assert_eq!(short.message, format!("invalid option -- 'x'\n{USAGE}"));
+        let command = parsed(&["launch", "web"]).unwrap_err();
+        assert_eq!(command.message, format!("launch is no command of hull\n{USAGE}"));
+        let none = parsed(&[]).unwrap_err();
+        assert_eq!(none.message, USAGE);
+    }
+
+    #[test]
+    fn a_bad_value_of_a_global_option_is_refused() {
+        assert!(
+            parsed(&["--log-format", "xml", "list"])
+                .unwrap_err()
+                .message
+                .starts_with("invalid log-format: xml")
+        );
+        assert!(parsed(&["--rootless", "maybe", "list"]).is_err());
+        assert!(parsed(&["--root"]).is_err());
+    }
+
+    #[test]
+    fn help_is_a_command_and_an_option() {
+        assert_eq!(command(&["help"]), Command::Help);
+        assert_eq!(command(&["--help"]), Command::Help);
+    }
+
+    #[test]
+    fn the_keeper_reads_the_line_create_starts_it_with() {
+        let line =
+            crate::hull::assemble::keeper_args("/run/hull", "web", 42, "/run/hull/web/mounts");
+        let items: Vec<&str> = line[1..].iter().map(String::as_str).collect();
+        let invocation = parsed(&items).unwrap();
+        assert_eq!(invocation.global.root.as_deref(), Some("/run/hull"));
+        assert_eq!(
+            invocation.command,
+            Command::Keeper { linuxd: 42, mounts: "/run/hull/web/mounts".into(), id: "web".into() }
+        );
+        assert!(!USAGE.contains("keeper"));
+        assert!(parsed(&["keeper", "--linuxd", "4", "web"]).is_err());
+    }
+}

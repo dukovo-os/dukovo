@@ -133,8 +133,13 @@ impl Reportd {
         };
         let services = service_names();
         let service = services.contains(&record.domain).then_some(record.domain.as_str());
+        let person = util::user_name(record.user);
+        let session = (service.is_none()
+            && is_persons_domain(&record.domain, record.user, &person))
+        .then_some(person.as_str());
         let context = intake::Context {
             service,
+            session,
             version: intake::version_of(record.path.as_deref(), &self.version),
             now: now(),
         };
@@ -146,6 +151,7 @@ impl Reportd {
         let at = panic.at_ns / 1_000_000_000;
         let context = intake::Context {
             service: Some(&panic.service),
+            session: None,
             version: None,
             now: if at > 0 { at } else { now() },
         };
@@ -196,8 +202,12 @@ impl Reportd {
             if report.is_empty() {
                 continue;
             }
-            let context =
-                intake::Context { service: None, version: Some(self.version.clone()), now };
+            let context = intake::Context {
+                service: None,
+                session: None,
+                version: Some(self.version.clone()),
+                now,
+            };
             self.keep(intake::of_kernel(&report, at, &context));
         }
         if taken.len() != before {
@@ -563,6 +573,13 @@ fn panic_section(dump: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Whether `domain` is the domain of the person numbered `user`, named
+/// `name`: authd names it for them, or for their number when the name is
+/// too long for a domain (ADR 0630).
+fn is_persons_domain(domain: &str, user: u32, name: &str) -> bool {
+    domain == name || domain == user.to_string()
+}
+
 /// The names of Spark's services; none when Spark does not answer.
 fn service_names() -> Vec<String> {
     crate::power::request("show")
@@ -690,6 +707,14 @@ fn follow_panics(reportd: &Reportd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_persons_domain_is_named_for_them_or_their_number() {
+        assert!(is_persons_domain("alice", 1000, "alice"));
+        assert!(is_persons_domain("1000", 1000, "a-name-longer-than-a-domain-may-be"));
+        assert!(!is_persons_domain("authd", 1000, "alice"));
+        assert!(!is_persons_domain("linux-7", 1000, "alice"));
+    }
 
     #[test]
     fn a_dumps_panic_section_is_its_report_alone() {

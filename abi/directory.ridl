@@ -576,7 +576,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 15 {
+interface directory = 0x000b version 16 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -732,7 +732,9 @@ interface directory = 0x000b version 15 {
     /// for room, or fails with would_block if the socket's description
     /// is non_blocking. A name of a socket that does not listen, or is
     /// gone, and any other file, fail with refused; a datagram socket's
-    /// name with wrong_type. Needs the write right, and the write right
+    /// name with wrong_type, and so does a stream socket's for a
+    /// sequenced packet socket and the other way round, as Linux's
+    /// EPROTOTYPE (ADR 0633). Needs the write right, and the write right
     /// on the socket.
     ///
     /// A datagram socket (radix-process(2)'s `datagram_socket`) waits for
@@ -1269,10 +1271,10 @@ interface directory = 0x000b version 15 {
     /// socket's name with wrong_type; a receiver connected to a socket
     /// other than this one with not_permitted; a socket shut for
     /// writing, or a receiver shut for reading, with gone, never raising
-    /// SIGPIPE. A stream socket in slot `socket` fails with connected if
-    /// it is connected, else with not_supported, before `path` is looked
-    /// up. Needs the write right, and the write right on the socket.
-    /// (Since Phase 16, ADR 0525.)
+    /// SIGPIPE. A stream or sequenced packet socket in slot `socket`
+    /// fails with connected if it is connected, else with not_supported,
+    /// before `path` is looked up. Needs the write right, and the write
+    /// right on the socket. (Since Phase 16, ADR 0525.)
     method send_datagram = 55 (path: in bytes, socket: slot, data: in bytes, slots: in bytes,
                                flags: SocketFlags) -> (count: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
@@ -1336,4 +1338,24 @@ interface directory = 0x000b version 15 {
     /// capability reaches it. (Since Phase 18, ADR 0628.)
     method memory_filesystem = 59 (to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, occupied, no_memory];
+    /// Puts in slot `to` a capability to this directory whose name carries
+    /// the user map in slot `map` (radix-user-map(2)), with this one's
+    /// rights but the bypass right, which no mapped capability has. Each
+    /// file reached through it, and through what is opened or made through
+    /// it, shows the owner, group, mode and kind its record keeps, the
+    /// attribute `user.containers.override_stat`, or without one its real
+    /// owner and group as the map shows them (the map's maker as the
+    /// inside id the map gives it, any other as OVERFLOW_ID) and its real
+    /// mode. Each call through it is checked twice: as through this one,
+    /// and then against what the file shows, with the caller's credentials
+    /// inside the map, as Linux checks them in a user namespace; a process
+    /// in no map acts as the inside ids the map gives its real user and
+    /// group (the maker's own, OVERFLOW_ID for any other), with no
+    /// capabilities inside, as Linux has a caller outside a user namespace
+    /// use an idmapped mount. A change of owner, group or mode through it
+    /// writes the record and never the real owner, and a file or directory
+    /// it makes gets a record (radix-files(7)). Needs the write right on
+    /// the map. (Since version 16, ADR 0632.)
+    method map_owners = 60 (map: slot, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory];
 }

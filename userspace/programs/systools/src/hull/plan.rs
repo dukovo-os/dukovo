@@ -1,0 +1,2096 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What `hull create` builds from `config.json` (ADR 0635): a [`Plan`]
+//! that holds each value the assembly code needs in the form it needs it,
+//! and a refusal, in words a person can act on, for each field Hull cannot
+//! honor.
+//!
+//! `config.json` is runtime-spec 1.3.0. An `ociVersion` from 1.0.0 to
+//! 1.3.x is accepted. A field the specification defines and Hull cannot
+//! honor is refused by name, so that a container never starts with less
+//! than its file asked for; a field Hull can only take and ignore (the
+//! root filesystem's propagation, memory's swap) is accepted and leaves a
+//! line in [`Plan::notes`] for the log. The tables below
+//! ([`NAMESPACES`], [`MOUNT_OPTIONS`], [`CAPABILITIES`]) are what the
+//! checks read and what `hull features` lists, so the two cannot differ.
+//!
+//! Nothing here touches the system: the person's own ids come in as an
+//! argument, and a path stays text. When a container is refused, the
+//! message starts `config.json:` and names the field as the file spells
+//! it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde_json::Value;
+
+use super::config::{
+    Capabilities, Config, Cpu, Device, Hooks, IdMapping, Linux, Memory, Mount, Process, Resources,
+    Rlimit, Root, User,
+};
+
+/// The namespace types a `config.json` may name, in the order `hull
+/// features` lists them. `time` is refused by name, since the kernel has
+/// one clock.
+pub const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mount", "network", "pid", "user", "uts"];
+
+/// The mount option strings Hull recognizes on a bind mount, as the
+/// specification lists them. Hull acts on `ro` and `rro`; the rest are
+/// accepted so that a file written for runc is not refused for them.
+/// `idmap` and `ridmap` are left out: Hull cannot map the ids of a mount.
+pub const MOUNT_OPTIONS: [&str; 60] = [
+    "async",
+    "atime",
+    "bind",
+    "defaults",
+    "dev",
+    "diratime",
+    "dirsync",
+    "exec",
+    "iversion",
+    "lazytime",
+    "loud",
+    "mand",
+    "noatime",
+    "nodev",
+    "nodiratime",
+    "noexec",
+    "noiversion",
+    "nolazytime",
+    "nomand",
+    "norelatime",
+    "nostrictatime",
+    "nosuid",
+    "nosymfollow",
+    "private",
+    "ratime",
+    "rbind",
+    "rdev",
+    "rdiratime",
+    "relatime",
+    "remount",
+    "rexec",
+    "rnoatime",
+    "rnodev",
+    "rnodiratime",
+    "rnoexec",
+    "rnorelatime",
+    "rnostrictatime",
+    "rnosuid",
+    "rnosymfollow",
+    "ro",
+    "rprivate",
+    "rrelatime",
+    "rro",
+    "rrw",
+    "rshared",
+    "rslave",
+    "rstrictatime",
+    "rsuid",
+    "rsymfollow",
+    "runbindable",
+    "rw",
+    "shared",
+    "silent",
+    "slave",
+    "strictatime",
+    "suid",
+    "symfollow",
+    "sync",
+    "tmpcopyup",
+    "unbindable",
+];
+
+/// The capabilities of capabilities(7) up to `CAP_CHECKPOINT_RESTORE`, in
+/// their numbers' order. A name outside the list is dropped with a note,
+/// as the specification asks: a runtime should not fail for a capability
+/// it cannot grant.
+pub const CAPABILITIES: [&str; 41] = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_DAC_READ_SEARCH",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETPCAP",
+    "CAP_LINUX_IMMUTABLE",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_NET_BROADCAST",
+    "CAP_NET_ADMIN",
+    "CAP_NET_RAW",
+    "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER",
+    "CAP_SYS_MODULE",
+    "CAP_SYS_RAWIO",
+    "CAP_SYS_CHROOT",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_PACCT",
+    "CAP_SYS_ADMIN",
+    "CAP_SYS_BOOT",
+    "CAP_SYS_NICE",
+    "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME",
+    "CAP_SYS_TTY_CONFIG",
+    "CAP_MKNOD",
+    "CAP_LEASE",
+    "CAP_AUDIT_WRITE",
+    "CAP_AUDIT_CONTROL",
+    "CAP_SETFCAP",
+    "CAP_MAC_OVERRIDE",
+    "CAP_MAC_ADMIN",
+    "CAP_SYSLOG",
+    "CAP_WAKE_ALARM",
+    "CAP_BLOCK_SUSPEND",
+    "CAP_AUDIT_READ",
+    "CAP_PERFMON",
+    "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+];
+
+/// The names `process.rlimits` may use, those of getrlimit(2).
+const RLIMITS: [&str; 16] = [
+    "RLIMIT_AS",
+    "RLIMIT_CORE",
+    "RLIMIT_CPU",
+    "RLIMIT_DATA",
+    "RLIMIT_FSIZE",
+    "RLIMIT_LOCKS",
+    "RLIMIT_MEMLOCK",
+    "RLIMIT_MSGQUEUE",
+    "RLIMIT_NICE",
+    "RLIMIT_NOFILE",
+    "RLIMIT_NPROC",
+    "RLIMIT_RSS",
+    "RLIMIT_RTPRIO",
+    "RLIMIT_RTTIME",
+    "RLIMIT_SIGPENDING",
+    "RLIMIT_STACK",
+];
+
+/// The values of `linux.rootfsPropagation`, as mount(2) names them.
+const PROPAGATIONS: [&str; 8] =
+    ["shared", "slave", "private", "unbindable", "rshared", "rslave", "rprivate", "runbindable"];
+
+/// The devices every container has, whatever `linux.devices` says.
+pub const DEFAULT_DEVICES: [&str; 7] = ["null", "zero", "full", "random", "urandom", "tty", "ptmx"];
+
+/// The size of a page, which memory limits are counted in.
+const PAGE_SIZE: u64 = 4096;
+
+/// The `linux.sysctl` key Hull takes, which Podman sets by default.
+const PING_GROUP_RANGE: &str = "net.ipv4.ping_group_range";
+
+/// The person's own numbers, which a container with no user namespace
+/// acts as, under the numbers its `config.json` gives the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ids {
+    /// The person's user number.
+    pub uid: u32,
+    /// The person's group number.
+    pub gid: u32,
+}
+
+/// Why a `config.json` is refused, in words for the person who wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError(String);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// A field Hull cannot honor, with the reason a person can act on.
+fn unsupported<T>(field: &str, why: &str) -> Result<T, ConfigError> {
+    Err(ConfigError(format!("config.json: '{field}' is set, and Hull cannot honor it: {why}.")))
+}
+
+/// A field whose value is wrong, whatever the runtime.
+fn invalid<T>(field: &str, problem: &str) -> Result<T, ConfigError> {
+    Err(ConfigError(format!("config.json: '{field}' {problem}.")))
+}
+
+/// The limits of the container's resource domain.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// The domain's CPU weight, 1 to 10,000, from `cpu.shares`.
+    pub cpu_weight: Option<u32>,
+    /// The memory limit in pages, from `memory.limit`. `None` is no limit.
+    pub memory_pages: Option<u64>,
+    /// The most threads, from `pids.limit`. `None` is no limit.
+    pub threads: Option<u64>,
+    /// The disk's weight and rates.
+    pub io: IoLimits,
+}
+
+/// The domain's disk limits, each summed over the devices a file names:
+/// a domain has one weight and one rate of each kind, not one per device.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct IoLimits {
+    /// The weight, 1 to 10,000, from `blockIO.weight`.
+    pub weight: Option<u32>,
+    /// Bytes a second read, from `throttleReadBpsDevice`.
+    pub read_bytes: Option<u64>,
+    /// Bytes a second written, from `throttleWriteBpsDevice`.
+    pub write_bytes: Option<u64>,
+    /// Reads a second, from `throttleReadIOPSDevice`.
+    pub read_ios: Option<u64>,
+    /// Writes a second, from `throttleWriteIOPSDevice`.
+    pub write_ios: Option<u64>,
+}
+
+/// One range of a user or group map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdRange {
+    /// The first number inside the container.
+    pub inside: u32,
+    /// The first number outside it, the person's side.
+    pub outside: u32,
+    /// How many numbers the range holds.
+    pub size: u32,
+}
+
+/// The user and group maps of the container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdMaps {
+    /// The user map.
+    pub users: Vec<IdRange>,
+    /// The group map.
+    pub groups: Vec<IdRange>,
+    /// Whether the file asked for a user namespace. Without one, the
+    /// process's user and group stand for the person's own and each of
+    /// its other groups for the overflow group, 65534, one entry each.
+    pub namespace: bool,
+}
+
+/// Which namespaces the container has of its own. A type left out of
+/// `linux.namespaces` is the person's own, as the specification says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one answer for each namespace type
+pub struct Namespaces {
+    /// Process numbers of its own.
+    pub pid: bool,
+    /// System V IPC and the message queue filesystem of its own.
+    pub ipc: bool,
+    /// A host name and domain name of its own.
+    pub uts: bool,
+    /// A mount table of its own: the view.
+    pub mount: bool,
+    /// A view of the cgroup hierarchy rooted at its domain.
+    pub cgroup: bool,
+    /// A user map of its own.
+    pub user: bool,
+}
+
+/// The container's network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// No `network` namespace: the person's own network.
+    Host,
+    /// A `network` namespace without a path: no network at all. A
+    /// network of its own comes with the network spaces (ADR 0638).
+    None,
+}
+
+/// The kind of a mount, as the view makes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MountKind {
+    /// `/proc`, from the container's linuxd.
+    Proc,
+    /// `/sys`, from the container's linuxd.
+    Sysfs,
+    /// A memory filesystem.
+    Tmpfs,
+    /// Pseudo-terminals.
+    Devpts,
+    /// POSIX message queues.
+    Mqueue,
+    /// The domain as cgroup v2 shows it, from the container's linuxd.
+    Cgroup2,
+    /// `/dev/shm`, which is the IPC filesystem of the container.
+    SharedMemory,
+    /// A folder or file the person can reach, attached again.
+    Bind {
+        /// The path as the file spells it, absolute or relative to the
+        /// bundle.
+        source: String,
+        /// `rbind`: what is mounted under the source comes too.
+        recursive: bool,
+        /// `ro` or `rro`: the right to write is dropped.
+        read_only: bool,
+    },
+}
+
+/// One of `mounts`, classified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountPlan {
+    /// Where it goes in the container, absolute and cleaned.
+    pub destination: String,
+    /// What it is.
+    pub kind: MountKind,
+    /// The options as the file lists them, for the filesystems that read
+    /// their own (`size=64m` of a tmpfs).
+    pub options: Vec<String>,
+    /// The source as the file gives it, or its type where it gives none:
+    /// what `/proc/mounts` shows as the mount's device, as Linux shows
+    /// `shm` for runc's `/dev/shm`.
+    pub source: String,
+}
+
+/// The kind of a device node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    /// `c` or `u`.
+    Character,
+    /// `b`.
+    Block,
+    /// `p`.
+    Fifo,
+}
+
+/// One of `linux.devices`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePlan {
+    /// Where it goes in the container, absolute and cleaned.
+    pub path: String,
+    /// The kind of node.
+    pub kind: DeviceKind,
+    /// The device's major number; 0 for a fifo.
+    pub major: u32,
+    /// The device's minor number; 0 for a fifo.
+    pub minor: u32,
+    /// The mode, if the file gives one.
+    pub mode: Option<u32>,
+    /// The owner inside the container, if the file gives one.
+    pub uid: Option<u32>,
+    /// The group inside the container, if the file gives one.
+    pub gid: Option<u32>,
+}
+
+/// `process`, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessPlan {
+    /// Whether a terminal is attached as the process's 0, 1 and 2.
+    pub terminal: bool,
+    /// The program and its arguments; the program is not empty.
+    pub args: Vec<String>,
+    /// The environment, each entry `NAME=value`.
+    pub env: Vec<String>,
+    /// The working directory, absolute.
+    pub cwd: String,
+    /// The user, group, other groups and umask.
+    pub user: User,
+    /// The capability sets; `None` leaves them as they are.
+    pub capabilities: Option<Capabilities>,
+    /// The resource limits, each type once.
+    pub rlimits: Vec<Rlimit>,
+    /// Whether the process may never gain privileges.
+    pub no_new_privileges: bool,
+    /// The out-of-memory score, kept and shown: the kernel's policy is by
+    /// domain.
+    pub oom_score_adj: Option<i32>,
+}
+
+impl ProcessPlan {
+    /// The process as `config.json`'s `process` holds it, which
+    /// [`process_from`] reads back: what `exec` sends the keeper.
+    #[must_use]
+    pub fn process(&self) -> Process {
+        Process {
+            terminal: self.terminal,
+            user: self.user.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+            cwd: self.cwd.clone(),
+            capabilities: self.capabilities.clone(),
+            rlimits: self.rlimits.clone(),
+            no_new_privileges: self.no_new_privileges,
+            oom_score_adj: self.oom_score_adj,
+            ..Process::default()
+        }
+    }
+}
+
+/// Everything `hull create` builds a container from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// The `ociVersion` of the file.
+    pub oci_version: String,
+    /// The root filesystem's path, absolute or relative to the bundle.
+    pub root: String,
+    /// Whether the root filesystem is read-only.
+    pub root_read_only: bool,
+    /// The host name, if the file gives one.
+    pub hostname: Option<String>,
+    /// The domain name, if the file gives one.
+    pub domainname: Option<String>,
+    /// The domain's limits.
+    pub limits: Limits,
+    /// The user and group maps.
+    pub id_maps: IdMaps,
+    /// The namespaces the container has of its own.
+    pub namespaces: Namespaces,
+    /// The container's network.
+    pub network: Network,
+    /// The mounts, in the order the file lists them.
+    pub mounts: Vec<MountPlan>,
+    /// The devices beyond [`DEFAULT_DEVICES`].
+    pub devices: Vec<DevicePlan>,
+    /// The paths an empty file or folder is attached over.
+    pub masked_paths: Vec<String>,
+    /// The paths attached again without the right to write.
+    pub readonly_paths: Vec<String>,
+    /// The process that runs as process 1.
+    pub process: ProcessPlan,
+    /// `linux.sysctl`'s `net.ipv4.ping_group_range` as written, the one
+    /// parameter Hull takes.
+    pub ping_group_range: Option<String>,
+    /// `linux.seccomp` as written, for the seccomp compiler.
+    pub seccomp: Option<Value>,
+    /// The hooks of all six kinds.
+    pub hooks: Hooks,
+    /// The annotations, kept as they are and shown by `state`.
+    pub annotations: BTreeMap<String, String>,
+    /// Fields that were taken and ignored, one line each, for the log.
+    pub notes: Vec<String>,
+}
+
+/// Reads `config.json`'s text and plans the container.
+///
+/// `own` is the person's user and group number, for a container with no
+/// user namespace.
+///
+/// # Errors
+///
+/// If the text is not a `config.json`, its `ociVersion` is outside 1.0.0
+/// to 1.3.x, or a field is refused. The message names the field.
+pub fn from_json(text: &[u8], own: Ids) -> Result<Plan, ConfigError> {
+    let config: Config = serde_json::from_slice(text)
+        .map_err(|error| ConfigError(format!("config.json is not valid: {error}")))?;
+    plan(config, own)
+}
+
+/// Plans the container `config` describes.
+///
+/// # Errors
+///
+/// As [`from_json`], after the parse.
+pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
+    check_version(&config.oci_version)?;
+    for (field, section) in [
+        ("solaris", &config.solaris),
+        ("windows", &config.windows),
+        ("vm", &config.vm),
+        ("zos", &config.zos),
+    ] {
+        if section.is_some() {
+            return unsupported(field, "Hull runs Linux containers, which use the 'linux' section");
+        }
+    }
+    let Some(root) = config.root else {
+        return invalid("root", "is missing, and a container needs a root filesystem");
+    };
+    let Some(process) = config.process else {
+        return invalid("process", "is missing, and a container needs a program to run");
+    };
+    let linux = config.linux.unwrap_or_default();
+    let mut notes = Vec::new();
+    let (namespaces, network) = namespaces(&linux)?;
+    let id_maps = id_maps(&linux, namespaces.user, &process.user, own)?;
+    check_host_names(&config.hostname, &config.domainname, namespaces.uts)?;
+    check_linux(&linux, &mut notes)?;
+    let ping_group_range = sysctl(&linux)?;
+    let limits = match &linux.resources {
+        Some(resources) => limits(resources, &mut notes)?,
+        None => Limits::default(),
+    };
+    let hooks = config.hooks.unwrap_or_default();
+    check_hooks(&hooks)?;
+    Ok(Plan {
+        oci_version: config.oci_version,
+        root: root_path(&root)?,
+        root_read_only: root.readonly,
+        hostname: config.hostname,
+        domainname: config.domainname,
+        limits,
+        id_maps,
+        namespaces,
+        network,
+        mounts: mounts(&config.mounts)?,
+        devices: devices(&linux.devices)?,
+        masked_paths: absolute_paths("linux.maskedPaths", &linux.masked_paths)?,
+        readonly_paths: absolute_paths("linux.readonlyPaths", &linux.readonly_paths)?,
+        process: process_plan(process, &mut notes)?,
+        ping_group_range,
+        seccomp: linux.seccomp.filter(|seccomp| !seccomp.is_null()),
+        hooks,
+        annotations: config.annotations,
+        notes,
+    })
+}
+
+/// Accepts `ociVersion` 1.0.0 to 1.3.x, with a pre-release or build suffix
+/// such as `1.0.2-dev`.
+fn check_version(version: &str) -> Result<(), ConfigError> {
+    let numbers = version.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<Option<u32>> = numbers.split('.').map(|part| part.parse().ok()).collect();
+    let accepted = matches!(parts.as_slice(), [Some(1), Some(minor), Some(_)] if *minor <= 3);
+    if accepted {
+        return Ok(());
+    }
+    invalid(
+        "ociVersion",
+        &format!("is '{version}', and Hull reads runtime-spec versions 1.0.0 to 1.3.x only"),
+    )
+}
+
+fn root_path(root: &Root) -> Result<String, ConfigError> {
+    if root.path.is_empty() {
+        return invalid("root.path", "is empty, and a container needs a root filesystem");
+    }
+    Ok(root.path.clone())
+}
+
+/// The namespaces the file asks for, and what the network is.
+fn namespaces(linux: &Linux) -> Result<(Namespaces, Network), ConfigError> {
+    let mut seen: Vec<&str> = Vec::new();
+    for (at, namespace) in linux.namespaces.iter().enumerate() {
+        let field = format!("linux.namespaces[{at}]");
+        let kind = namespace.kind.as_str();
+        if kind == "time" {
+            return unsupported(
+                &field,
+                "it asks for a 'time' namespace, and the kernel has one clock for every container",
+            );
+        }
+        if !NAMESPACES.contains(&kind) {
+            return invalid(&field, &format!("names the type '{kind}', which no namespace has"));
+        }
+        if seen.contains(&kind) {
+            return invalid(&field, &format!("repeats the type '{kind}'"));
+        }
+        seen.push(kind);
+        if namespace.path.is_some() {
+            return unsupported(
+                &field,
+                &format!(
+                    "it joins an existing '{kind}' namespace by its path, and Hull makes \
+                     namespaces of its own only; leave the path out"
+                ),
+            );
+        }
+    }
+    let has = |kind: &str| seen.contains(&kind);
+    let namespaces = Namespaces {
+        pid: has("pid"),
+        ipc: has("ipc"),
+        uts: has("uts"),
+        mount: has("mount"),
+        cgroup: has("cgroup"),
+        user: has("user"),
+    };
+    let network = if has("network") { Network::None } else { Network::Host };
+    Ok((namespaces, network))
+}
+
+/// The id a group outside the map shows as, Linux's overflow id: the
+/// group that the container's other groups stand for outside.
+const OVERFLOW_ID: u32 = 65534;
+
+/// The user and group maps: the file's, checked, or, with no user
+/// namespace, the process's own numbers.
+///
+/// A container with no user namespace acts as the person who runs it, as
+/// every container does, so its maps hold the numbers the process runs
+/// under: its user and group stand for the person's own, as Linux's
+/// `unshare --map-root-user` maps root, and so show the person's files
+/// as the process's own; each of its other groups stands for the
+/// overflow group, which no file of the person's is in. A person's
+/// container thus runs as root, or as any user `config.json` names,
+/// without a user namespace, as runtime-tools' tests run it.
+fn id_maps(linux: &Linux, namespace: bool, user: &User, own: Ids) -> Result<IdMaps, ConfigError> {
+    if !namespace {
+        for (field, mappings) in
+            [("linux.uidMappings", &linux.uid_mappings), ("linux.gidMappings", &linux.gid_mappings)]
+        {
+            if !mappings.is_empty() {
+                return invalid(
+                    field,
+                    "is set, and the container has no 'user' namespace to apply it to",
+                );
+            }
+        }
+        let users = vec![IdRange { inside: user.uid, outside: own.uid, size: 1 }];
+        let mut groups = vec![IdRange { inside: user.gid, outside: own.gid, size: 1 }];
+        for &gid in &user.additional_gids {
+            if groups.iter().all(|range| range.inside != gid) {
+                groups.push(IdRange { inside: gid, outside: OVERFLOW_ID, size: 1 });
+            }
+        }
+        return Ok(IdMaps { users, groups, namespace });
+    }
+    Ok(IdMaps {
+        users: ranges("linux.uidMappings", &linux.uid_mappings)?,
+        groups: ranges("linux.gidMappings", &linux.gid_mappings)?,
+        namespace,
+    })
+}
+
+/// A map's ranges, none empty, none past the end of the numbers, none
+/// overlapping another on either side.
+fn ranges(field: &str, mappings: &[IdMapping]) -> Result<Vec<IdRange>, ConfigError> {
+    if mappings.is_empty() {
+        return invalid(field, "is empty, and a 'user' namespace needs at least one range");
+    }
+    let mut ranges: Vec<IdRange> = Vec::new();
+    for (at, mapping) in mappings.iter().enumerate() {
+        let entry = format!("{field}[{at}]");
+        if mapping.size == 0 {
+            return invalid(&entry, "has a size of 0");
+        }
+        let range =
+            IdRange { inside: mapping.container_id, outside: mapping.host_id, size: mapping.size };
+        let end = |first: u32| u64::from(first) + u64::from(range.size);
+        if end(range.inside) > 1 << 32 || end(range.outside) > 1 << 32 {
+            return invalid(&entry, "runs past the largest number, 4294967295");
+        }
+        for other in &ranges {
+            let overlap = |a: u32, b: u32| {
+                u64::from(a) < u64::from(b) + u64::from(other.size)
+                    && u64::from(b) < u64::from(a) + u64::from(range.size)
+            };
+            if overlap(range.inside, other.inside) || overlap(range.outside, other.outside) {
+                return invalid(&entry, "overlaps an earlier range");
+            }
+        }
+        ranges.push(range);
+    }
+    Ok(ranges)
+}
+
+/// A host name or domain name belongs to a 'uts' namespace of its own: the
+/// container's names are its own object, which the person's are not.
+fn check_host_names(
+    hostname: &Option<String>,
+    domainname: &Option<String>,
+    uts: bool,
+) -> Result<(), ConfigError> {
+    for (field, name) in [("hostname", hostname), ("domainname", domainname)] {
+        if name.as_deref().is_some_and(|name| !name.is_empty()) && !uts {
+            return invalid(field, "is set, and the container has no 'uts' namespace to hold it");
+        }
+    }
+    Ok(())
+}
+
+/// The one kernel parameter Hull takes from `linux.sysctl`: the groups that
+/// may open ping sockets, which Podman sets for every container. Hull sets
+/// no parameter in the kernel, so the value is recorded in the plan and
+/// every other key is refused, all named.
+fn sysctl(linux: &Linux) -> Result<Option<String>, ConfigError> {
+    let refused: Vec<&str> =
+        linux.sysctl.keys().map(String::as_str).filter(|key| *key != PING_GROUP_RANGE).collect();
+    if !refused.is_empty() {
+        return unsupported(
+            "linux.sysctl",
+            &format!(
+                "Hull sets no kernel parameters for a container except '{PING_GROUP_RANGE}', \
+                 so remove {}",
+                refused.iter().map(|key| format!("'{key}'")).collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+    let Some(range) = linux.sysctl.get(PING_GROUP_RANGE) else {
+        return Ok(None);
+    };
+    let mut numbers = range.split_whitespace();
+    let well_formed = [numbers.next(), numbers.next()]
+        .iter()
+        .all(|number| number.is_some_and(|number| number.parse::<u32>().is_ok()))
+        && numbers.next().is_none();
+    if !well_formed {
+        return invalid(
+            "linux.sysctl",
+            &format!("has '{range}' for '{PING_GROUP_RANGE}', which needs two group numbers"),
+        );
+    }
+    Ok(Some(range.clone()))
+}
+
+/// The refusals and notes of the `linux` section outside resources.
+fn check_linux(linux: &Linux, notes: &mut Vec<String>) -> Result<(), ConfigError> {
+    if linux.time_offsets.is_some() {
+        return unsupported(
+            "linux.timeOffsets",
+            "it belongs to a 'time' namespace, and the kernel has one clock for every container",
+        );
+    }
+    if linux.net_devices.is_some() {
+        return unsupported(
+            "linux.netDevices",
+            "Hull cannot move a network device into a container",
+        );
+    }
+    if linux.intel_rdt.is_some() {
+        return unsupported(
+            "linux.intelRdt",
+            "the kernel has no Resource Director Technology groups",
+        );
+    }
+    if linux.memory_policy.is_some() {
+        return unsupported("linux.memoryPolicy", "the kernel has no NUMA memory policy");
+    }
+    if let Some(personality) = &linux.personality
+        && (personality.domain != "LINUX" || !personality.flags.is_empty())
+    {
+        return unsupported(
+            "linux.personality",
+            "Hull runs 64-bit Linux programs only, so the only personality is 'LINUX' with no flags",
+        );
+    }
+    if linux.mount_label.as_deref().is_some_and(is_label) {
+        return unsupported(
+            "linux.mountLabel",
+            "Dukovo has no SELinux labels; leave it empty or use 'unconfined'",
+        );
+    }
+    if let Some(propagation) = &linux.rootfs_propagation {
+        if !PROPAGATIONS.contains(&propagation.as_str()) {
+            return invalid(
+                "linux.rootfsPropagation",
+                &format!("is '{propagation}', and mount(2) knows {}", PROPAGATIONS.join(", ")),
+            );
+        }
+        notes.push(format!(
+            "linux.rootfsPropagation '{propagation}' is ignored: nothing propagates between views"
+        ));
+    }
+    if linux.cgroups_path.as_deref().is_some_and(|path| !path.is_empty()) {
+        notes.push(
+            "linux.cgroupsPath is ignored: the container's domain is named after its ID".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Whether a label is one Hull cannot give: neither empty nor
+/// `unconfined`.
+fn is_label(label: &str) -> bool {
+    !label.is_empty() && label != "unconfined"
+}
+
+/// The limits `resources` asks for, with a note for what is ignored. `hull
+/// update` reads its resources through this too, so a field is refused the
+/// same way at both.
+///
+/// # Errors
+///
+/// If a field Hull cannot honor is set, or a limit is out of range.
+pub fn limits(resources: &Resources, notes: &mut Vec<String>) -> Result<Limits, ConfigError> {
+    check_resources(resources)?;
+    let mut limits = Limits::default();
+    if let Some(memory) = &resources.memory {
+        limits.memory_pages = memory_pages(memory, notes)?;
+    }
+    if let Some(cpu) = &resources.cpu {
+        limits.cpu_weight = cpu.shares.filter(|&shares| shares > 0).map(cpu_weight);
+    }
+    if let Some(pids) = &resources.pids {
+        limits.threads = match pids.limit {
+            None | Some(-1) => None,
+            Some(limit) => match u64::try_from(limit) {
+                Ok(limit) => Some(limit),
+                Err(_) => {
+                    return invalid(
+                        "linux.resources.pids.limit",
+                        &format!("is {limit}, and the only negative value is -1, for no limit"),
+                    );
+                }
+            },
+        };
+    }
+    if let Some(block) = &resources.block_io {
+        limits.io = io_limits(block, notes)?;
+    }
+    if resources.devices.iter().any(|rule| rule.allow) {
+        notes.push(
+            "linux.resources.devices is ignored: a container's devices are those of \
+             linux.devices and the defaults"
+                .into(),
+        );
+    }
+    Ok(limits)
+}
+
+/// The refusals of `linux.resources`.
+fn check_resources(resources: &Resources) -> Result<(), ConfigError> {
+    if let Some(cpu) = &resources.cpu {
+        check_cpu(cpu)?;
+    }
+    if resources.memory.as_ref().is_some_and(|memory| memory.disable_oom_killer == Some(true)) {
+        return unsupported(
+            "linux.resources.memory.disableOOMKiller",
+            "the kernel ends a process that passes its domain's memory limit, and that cannot be \
+             turned off",
+        );
+    }
+    if !resources.hugepage_limits.is_empty() {
+        return unsupported(
+            "linux.resources.hugepageLimits",
+            "the kernel has no huge page limit for a container",
+        );
+    }
+    if resources.rdma.as_ref().is_some_and(|rdma| !is_empty_json(rdma)) {
+        return unsupported("linux.resources.rdma", "the kernel has no RDMA limit for a container");
+    }
+    if resources.network.as_ref().is_some_and(|network| !is_empty_json(network)) {
+        return unsupported(
+            "linux.resources.network",
+            "the kernel has no network class or priority for a container",
+        );
+    }
+    if resources.unified.as_ref().is_some_and(|unified| !is_empty_json(unified)) {
+        return unsupported(
+            "linux.resources.unified",
+            "Hull writes no cgroup files, so use the fields of 'linux.resources' it supports",
+        );
+    }
+    Ok(())
+}
+
+fn check_cpu(cpu: &Cpu) -> Result<(), ConfigError> {
+    let base = "linux.resources.cpu";
+    if cpu.quota.is_some_and(|quota| quota > 0) {
+        return unsupported(
+            &format!("{base}.quota"),
+            "the kernel has no CPU quota, so a container's CPU time cannot be capped; weigh it \
+             against other containers with 'linux.resources.cpu.shares'",
+        );
+    }
+    if cpu.period.is_some_and(|period| period > 0) {
+        return unsupported(
+            &format!("{base}.period"),
+            "it goes with a CPU quota, which the kernel does not have",
+        );
+    }
+    if cpu.burst.is_some_and(|burst| burst > 0) {
+        return unsupported(
+            &format!("{base}.burst"),
+            "it goes with a CPU quota, which the kernel does not have",
+        );
+    }
+    if cpu.realtime_runtime.is_some_and(|runtime| runtime > 0) {
+        return unsupported(
+            &format!("{base}.realtimeRuntime"),
+            "the kernel has no real-time CPU time for a container",
+        );
+    }
+    if cpu.realtime_period.is_some_and(|period| period > 0) {
+        return unsupported(
+            &format!("{base}.realtimePeriod"),
+            "the kernel has no real-time CPU time for a container",
+        );
+    }
+    if cpu.cpus.as_deref().is_some_and(|cpus| !cpus.is_empty()) {
+        return unsupported(
+            &format!("{base}.cpus"),
+            "the kernel has no CPU sets to pin a container to",
+        );
+    }
+    if cpu.mems.as_deref().is_some_and(|mems| !mems.is_empty()) {
+        return unsupported(
+            &format!("{base}.mems"),
+            "the kernel has no memory nodes to pin a container to",
+        );
+    }
+    if cpu.idle.is_some_and(|idle| idle != 0) {
+        return unsupported(
+            &format!("{base}.idle"),
+            "the kernel has no idle class for a container's CPU time",
+        );
+    }
+    Ok(())
+}
+
+/// Whether a section the file may leave `{}`, `[]` or `null` says nothing.
+fn is_empty_json(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// The memory limit in pages. A limit of -1 or 0 is none, as in runc.
+fn memory_pages(memory: &Memory, notes: &mut Vec<String>) -> Result<Option<u64>, ConfigError> {
+    let field = "linux.resources.memory.limit";
+    if memory.swap.is_some_and(|swap| swap != 0) {
+        notes.push(
+            "linux.resources.memory.swap is ignored: a domain has no swap, so the memory limit \
+             is all it has"
+                .into(),
+        );
+    }
+    let mut ignored = Vec::new();
+    if memory.reservation.is_some_and(|bytes| bytes != 0) {
+        ignored.push("reservation");
+    }
+    if memory.kernel.is_some_and(|bytes| bytes != 0) {
+        ignored.push("kernel");
+    }
+    if memory.kernel_tcp.is_some_and(|bytes| bytes != 0) {
+        ignored.push("kernelTCP");
+    }
+    if memory.swappiness.is_some() {
+        ignored.push("swappiness");
+    }
+    if !ignored.is_empty() {
+        notes.push(format!(
+            "linux.resources.memory.{} {} ignored: a domain has the one limit",
+            ignored.join(", "),
+            if ignored.len() == 1 { "is" } else { "are" }
+        ));
+    }
+    let Some(limit) = memory.limit else { return Ok(None) };
+    if limit == -1 || limit == 0 {
+        return Ok(None);
+    }
+    let Ok(bytes) = u64::try_from(limit) else {
+        return invalid(
+            field,
+            &format!("is {limit}, and the only negative value is -1, for no limit"),
+        );
+    };
+    if bytes < PAGE_SIZE {
+        return invalid(field, &format!("is {bytes} bytes, below one page of {PAGE_SIZE}"));
+    }
+    Ok(Some(bytes / PAGE_SIZE))
+}
+
+/// The weight of a domain from `cpu.shares`, as runc converts it for
+/// cgroup v2: Linux's 2 to 262,144, default 1,024, to 1 to 10,000,
+/// default 100, on a curve that passes through the three.
+#[must_use]
+pub fn cpu_weight(shares: u64) -> u32 {
+    if shares <= 2 {
+        return 1;
+    }
+    if shares >= 262_144 {
+        return 10_000;
+    }
+    // The shares are below 2^18, which a double holds exactly.
+    #[allow(clippy::cast_precision_loss)]
+    let log = (shares as f64).log2();
+    let exponent = (log * log + 125.0 * log) / 612.0 - 7.0 / 34.0;
+    // The exponent is between 0 and 4, so the power is between 1 and
+    // 10,000 and fits the type.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let weight = 10f64.powf(exponent).ceil() as u32;
+    weight
+}
+
+/// The weight of a domain's disk use from `blockIO.weight`, as runc
+/// converts it: Linux's 10 to 1,000 to 1 to 10,000, in a line.
+fn io_weight(weight: u16) -> u32 {
+    1 + (u32::from(weight).saturating_sub(10)) * 9999 / 990
+}
+
+fn io_limits(
+    block: &super::config::BlockIo,
+    notes: &mut Vec<String>,
+) -> Result<IoLimits, ConfigError> {
+    let mut io = IoLimits::default();
+    if let Some(weight) = block.weight.filter(|&weight| weight != 0) {
+        if !(10..=1000).contains(&weight) {
+            return invalid(
+                "linux.resources.blockIO.weight",
+                &format!("is {weight}, and Linux takes 10 to 1000"),
+            );
+        }
+        io.weight = Some(io_weight(weight));
+    }
+    if !block.weight_device.is_empty() || block.leaf_weight.is_some_and(|weight| weight != 0) {
+        notes.push(
+            "linux.resources.blockIO.weightDevice and leafWeight are ignored: a domain has one \
+             disk weight"
+                .into(),
+        );
+    }
+    let sum = |list: &[super::config::Throttle]| {
+        let total = list.iter().fold(0u64, |total, device| total.saturating_add(device.rate));
+        (total > 0).then_some(total)
+    };
+    io.read_bytes = sum(&block.throttle_read_bps_device);
+    io.write_bytes = sum(&block.throttle_write_bps_device);
+    io.read_ios = sum(&block.throttle_read_iops_device);
+    io.write_ios = sum(&block.throttle_write_iops_device);
+    Ok(io)
+}
+
+/// A hook needs an absolute path and, if it has one, a timeout above 0.
+fn check_hooks(hooks: &Hooks) -> Result<(), ConfigError> {
+    for (name, list) in hooks.kinds() {
+        for (at, hook) in list.iter().enumerate() {
+            let field = format!("hooks.{name}[{at}]");
+            if !hook.path.starts_with('/') {
+                return invalid(&field, "has a path that is not absolute");
+            }
+            if hook.timeout.is_some_and(|timeout| timeout <= 0) {
+                return invalid(&field, "has a timeout that is not above 0 seconds");
+            }
+            if let Some(entry) = hook.env.iter().find(|entry| !entry.contains('=')) {
+                return invalid(
+                    &field,
+                    &format!("has the environment entry '{entry}' with no '='"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The mounts, in order, each classified.
+fn mounts(mounts: &[Mount]) -> Result<Vec<MountPlan>, ConfigError> {
+    mounts.iter().enumerate().map(|(at, mount)| mount_plan(at, mount)).collect()
+}
+
+fn mount_plan(at: usize, mount: &Mount) -> Result<MountPlan, ConfigError> {
+    let field = format!("mounts[{at}]");
+    if mount.destination.is_empty() {
+        return invalid(&field, "has no destination");
+    }
+    let destination = clean(&mount.destination);
+    if !mount.uid_mappings.is_empty() || !mount.gid_mappings.is_empty() {
+        return unsupported(
+            &field,
+            &format!("'{destination}' maps its ids, and Hull cannot map the ids of one mount"),
+        );
+    }
+    if let Some(option) =
+        mount.options.iter().find(|option| matches!(option.as_str(), "idmap" | "ridmap"))
+    {
+        return unsupported(
+            &field,
+            &format!(
+                "'{destination}' has the option '{option}', and Hull cannot map the ids of one mount"
+            ),
+        );
+    }
+    let kind_name = mount.kind.as_deref().unwrap_or_default();
+    let binds = mount.options.iter().any(|option| option == "bind" || option == "rbind");
+    let kind = if binds || kind_name == "bind" {
+        bind(&field, &destination, mount)?
+    } else {
+        match kind_name {
+            "proc" => MountKind::Proc,
+            "sysfs" => MountKind::Sysfs,
+            "tmpfs" if destination == "/dev/shm" => MountKind::SharedMemory,
+            "tmpfs" => MountKind::Tmpfs,
+            "devpts" => MountKind::Devpts,
+            "mqueue" => MountKind::Mqueue,
+            "cgroup" | "cgroup2" => MountKind::Cgroup2,
+            other => {
+                return unsupported(
+                    &field,
+                    &format!(
+                        "'{destination}' has the type '{other}', and Hull mounts proc, sysfs, \
+                         tmpfs, devpts, mqueue, cgroup and bind mounts only; bind a folder instead"
+                    ),
+                );
+            }
+        }
+    };
+    let source = match mount.source.as_deref() {
+        Some(source) if !source.is_empty() => source.to_string(),
+        _ => kind_name.to_string(),
+    };
+    Ok(MountPlan { destination, kind, options: mount.options.clone(), source })
+}
+
+fn bind(field: &str, destination: &str, mount: &Mount) -> Result<MountKind, ConfigError> {
+    let source = mount.source.clone().unwrap_or_default();
+    if source.is_empty() {
+        return invalid(field, &format!("binds '{destination}' and has no source"));
+    }
+    if let Some(option) = mount
+        .options
+        .iter()
+        .find(|option| !option.contains('=') && !MOUNT_OPTIONS.contains(&option.as_str()))
+    {
+        return invalid(
+            field,
+            &format!("binds '{destination}' with the option '{option}', which no mount takes"),
+        );
+    }
+    let has = |name: &str| mount.options.iter().any(|option| option == name);
+    Ok(MountKind::Bind { source, recursive: has("rbind"), read_only: has("ro") || has("rro") })
+}
+
+fn devices(devices: &[Device]) -> Result<Vec<DevicePlan>, ConfigError> {
+    devices.iter().enumerate().map(|(at, device)| device_plan(at, device)).collect()
+}
+
+fn device_plan(at: usize, device: &Device) -> Result<DevicePlan, ConfigError> {
+    let field = format!("linux.devices[{at}]");
+    if !device.path.starts_with('/') {
+        return invalid(&field, "has a path that is not absolute");
+    }
+    let kind = match device.kind.as_str() {
+        "c" | "u" => DeviceKind::Character,
+        "b" => DeviceKind::Block,
+        "p" => DeviceKind::Fifo,
+        other => {
+            return invalid(
+                &field,
+                &format!("has the type '{other}', and a device is c, u, b or p"),
+            );
+        }
+    };
+    let number = |name: &str, value: Option<i64>| -> Result<u32, ConfigError> {
+        match value {
+            None if kind == DeviceKind::Fifo => Ok(0),
+            None => invalid(&field, &format!("has no {name} number")),
+            Some(value) => u32::try_from(value).or_else(|_| {
+                invalid(&field, &format!("has the {name} number {value}, out of range"))
+            }),
+        }
+    };
+    Ok(DevicePlan {
+        path: clean(&device.path),
+        kind,
+        major: number("major", device.major)?,
+        minor: number("minor", device.minor)?,
+        mode: device.file_mode,
+        uid: device.uid,
+        gid: device.gid,
+    })
+}
+
+fn absolute_paths(field: &str, paths: &[String]) -> Result<Vec<String>, ConfigError> {
+    paths
+        .iter()
+        .enumerate()
+        .map(|(at, path)| {
+            if path.starts_with('/') {
+                Ok(clean(path))
+            } else {
+                invalid(
+                    &format!("{field}[{at}]"),
+                    &format!("is '{path}', which is not an absolute path"),
+                )
+            }
+        })
+        .collect()
+}
+
+/// `exec --process FILE`'s process, `config.json`'s `process` alone,
+/// checked as `create` checks it.
+///
+/// # Errors
+///
+/// If the text is not a `process`, or a field of it is refused.
+pub fn process_from_json(text: &[u8]) -> Result<ProcessPlan, ConfigError> {
+    let process: Process = serde_json::from_slice(text)
+        .map_err(|error| ConfigError(format!("the process file is not valid: {error}")))?;
+    process_from(process)
+}
+
+/// A `process` alone, checked as `create` checks it: the keeper's check of
+/// the process `exec` sends it.
+///
+/// # Errors
+///
+/// If a field of it is refused.
+pub fn process_from(process: Process) -> Result<ProcessPlan, ConfigError> {
+    process_plan(process, &mut Vec::new())
+}
+
+/// The process: its program, its environment and what it is limited to.
+fn process_plan(process: Process, notes: &mut Vec<String>) -> Result<ProcessPlan, ConfigError> {
+    check_process(&process)?;
+    if let Some(capabilities) = &process.capabilities {
+        let unknown: Vec<&str> = [
+            &capabilities.bounding,
+            &capabilities.effective,
+            &capabilities.inheritable,
+            &capabilities.permitted,
+            &capabilities.ambient,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|name| !CAPABILITIES.contains(name))
+        .collect();
+        if !unknown.is_empty() {
+            notes.push(format!(
+                "process.capabilities names {} which Linux does not have, and they are dropped",
+                unknown.join(", ")
+            ));
+        }
+    }
+    Ok(ProcessPlan {
+        terminal: process.terminal,
+        args: process.args,
+        env: process.env,
+        cwd: process.cwd,
+        user: process.user,
+        capabilities: process.capabilities,
+        rlimits: process.rlimits,
+        no_new_privileges: process.no_new_privileges,
+        oom_score_adj: process.oom_score_adj,
+    })
+}
+
+fn check_process(process: &Process) -> Result<(), ConfigError> {
+    if process.args.is_empty() || process.args[0].is_empty() {
+        return invalid("process.args", "is empty, and a container needs a program to run");
+    }
+    if !process.cwd.starts_with('/') {
+        return invalid("process.cwd", "is not an absolute path");
+    }
+    if let Some(entry) = process.env.iter().find(|entry| !entry.contains('=')) {
+        return invalid("process.env", &format!("has the entry '{entry}' with no '='"));
+    }
+    for (field, label) in [
+        ("process.selinuxLabel", &process.selinux_label),
+        ("process.apparmorProfile", &process.apparmor_profile),
+    ] {
+        if label.as_deref().is_some_and(is_label) {
+            return unsupported(
+                field,
+                "Dukovo has no SELinux or AppArmor labels; leave it empty or use 'unconfined'",
+            );
+        }
+    }
+    for (field, section, why) in [
+        ("process.scheduler", &process.scheduler, "Hull sets no scheduling policy for a process"),
+        ("process.ioPriority", &process.io_priority, "Hull sets no disk priority for a process"),
+        (
+            "process.execCPUAffinity",
+            &process.exec_cpu_affinity,
+            "the kernel has no CPU sets to pin a process to",
+        ),
+    ] {
+        if section.is_some() {
+            return unsupported(field, why);
+        }
+    }
+    if process.oom_score_adj.is_some_and(|score| !(-1000..=1000).contains(&score)) {
+        return invalid("process.oomScoreAdj", "is outside -1000 to 1000");
+    }
+    check_rlimits(&process.rlimits)
+}
+
+fn check_rlimits(rlimits: &[Rlimit]) -> Result<(), ConfigError> {
+    for (at, rlimit) in rlimits.iter().enumerate() {
+        let field = format!("process.rlimits[{at}]");
+        if !RLIMITS.contains(&rlimit.kind.as_str()) {
+            return invalid(
+                &field,
+                &format!("has the type '{}', which getrlimit(2) does not have", rlimit.kind),
+            );
+        }
+        if rlimits[..at].iter().any(|earlier| earlier.kind == rlimit.kind) {
+            return invalid(&field, &format!("repeats the type '{}'", rlimit.kind));
+        }
+        if rlimit.soft > rlimit.hard {
+            return invalid(
+                &field,
+                &format!(
+                    "has a soft limit of {} above its hard limit of {}",
+                    rlimit.soft, rlimit.hard
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A path as Go's `path.Clean` makes it, under `/`: no `.`, no empty
+/// parts, and `..` stops at the root. A relative path is taken as relative
+/// to `/`, as the specification allows for a mount's destination.
+#[must_use]
+pub fn clean(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWN: Ids = Ids { uid: 1000, gid: 1001 };
+
+    /// A file Hull accepts, with `extra` as more members of the top.
+    fn config(extra: &str) -> String {
+        format!(
+            r#"{{"ociVersion": "1.3.0",
+                "process": {{"cwd": "/", "args": ["sh"]}},
+                "root": {{"path": "rootfs"}}
+                {extra}}}"#
+        )
+    }
+
+    /// A file with `linux` as given.
+    fn with_linux(linux: &str) -> String {
+        config(&format!(r#", "linux": {linux}"#))
+    }
+
+    fn planned(text: &str) -> Result<Plan, ConfigError> {
+        from_json(text.as_bytes(), OWN)
+    }
+
+    fn refusal(text: &str) -> String {
+        planned(text).expect_err("the file is refused").to_string()
+    }
+
+    #[test]
+    fn the_ping_group_range_of_the_sysctl_is_taken_and_recorded() {
+        let plan =
+            planned(&with_linux(r#"{"sysctl": {"net.ipv4.ping_group_range": "0 2147483647"}}"#))
+                .unwrap();
+        assert_eq!(plan.ping_group_range.as_deref(), Some("0 2147483647"));
+        assert!(plan.notes.is_empty());
+        assert_eq!(planned(&config("")).unwrap().ping_group_range, None);
+    }
+
+    #[test]
+    fn another_sysctl_key_is_refused_beside_the_ping_group_range() {
+        let message = refusal(&with_linux(
+            r#"{"sysctl": {"net.ipv4.ping_group_range": "0 1", "net.core.somaxconn": "9"}}"#,
+        ));
+        assert_eq!(
+            message,
+            "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets no kernel \
+             parameters for a container except 'net.ipv4.ping_group_range', so remove \
+             'net.core.somaxconn'."
+        );
+    }
+
+    #[test]
+    fn a_ping_group_range_that_is_not_two_group_numbers_is_refused() {
+        for range in ["", "0", "0 1 2", "0 many", "-1 5"] {
+            let message = refusal(&with_linux(&format!(
+                r#"{{"sysctl": {{"net.ipv4.ping_group_range": "{range}"}}}}"#
+            )));
+            assert_eq!(
+                message,
+                format!(
+                    "config.json: 'linux.sysctl' has '{range}' for 'net.ipv4.ping_group_range', \
+                     which needs two group numbers."
+                ),
+                "{range}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_minimal_file_plans_a_container_on_the_persons_network() {
+        let plan = planned(&config("")).unwrap();
+        assert_eq!(plan.root, "rootfs");
+        assert!(!plan.root_read_only);
+        assert_eq!(plan.network, Network::Host);
+        assert_eq!(plan.process.args, ["sh"]);
+        assert_eq!(plan.limits, Limits::default());
+        assert!(plan.notes.is_empty());
+    }
+
+    #[test]
+    fn versions_from_1_0_0_to_1_3_x_are_accepted() {
+        for version in ["1.0.0", "1.0.2-dev", "1.1.0-rc.1", "1.2.1", "1.3.0", "1.3.7"] {
+            let text = config("").replace("1.3.0", version);
+            assert!(planned(&text).is_ok(), "{version}");
+        }
+    }
+
+    #[test]
+    fn other_versions_are_refused_with_the_range_hull_reads() {
+        for version in ["0.9.0", "1.4.0", "2.0.0", "1.3", "one", ""] {
+            let text = config("").replace("1.3.0", version);
+            assert_eq!(
+                refusal(&text),
+                format!(
+                    "config.json: 'ociVersion' is '{version}', and Hull reads runtime-spec \
+                     versions 1.0.0 to 1.3.x only."
+                ),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_refused_with_its_place() {
+        let message = refusal("{\"ociVersion\": ");
+        assert!(message.starts_with("config.json is not valid: "), "{message}");
+        assert!(message.contains("line 1 column"), "{message}");
+    }
+
+    #[test]
+    fn a_missing_root_or_process_is_refused() {
+        let no_root = r#"{"ociVersion": "1.3.0", "process": {"cwd": "/", "args": ["sh"]}}"#;
+        assert_eq!(
+            refusal(no_root),
+            "config.json: 'root' is missing, and a container needs a root filesystem."
+        );
+        let no_process = r#"{"ociVersion": "1.3.0", "root": {"path": "rootfs"}}"#;
+        assert_eq!(
+            refusal(no_process),
+            "config.json: 'process' is missing, and a container needs a program to run."
+        );
+    }
+
+    /// One fragment of `linux`, `process` or the top of the file, and the
+    /// message Hull answers.
+    struct Refusal {
+        what: &'static str,
+        text: String,
+        message: &'static str,
+    }
+
+    fn resources(fragment: &str) -> String {
+        with_linux(&format!(r#"{{"resources": {fragment}}}"#))
+    }
+
+    fn process(fragment: &str) -> String {
+        format!(
+            r#"{{"ociVersion": "1.3.0", "root": {{"path": "rootfs"}},
+                "process": {{"cwd": "/", "args": ["sh"] {fragment}}}}}"#
+        )
+    }
+
+    #[test]
+    fn every_field_hull_cannot_honor_is_refused_by_name() {
+        let table = [
+            Refusal {
+                what: "cpu quota",
+                text: resources(r#"{"cpu": {"quota": 50000}}"#),
+                message: "config.json: 'linux.resources.cpu.quota' is set, and Hull cannot honor it: the kernel has no CPU quota, so a container's CPU time cannot be capped; weigh it against other containers with 'linux.resources.cpu.shares'.",
+            },
+            Refusal {
+                what: "cpu period",
+                text: resources(r#"{"cpu": {"period": 100000}}"#),
+                message: "config.json: 'linux.resources.cpu.period' is set, and Hull cannot honor it: it goes with a CPU quota, which the kernel does not have.",
+            },
+            Refusal {
+                what: "cpu burst",
+                text: resources(r#"{"cpu": {"burst": 5}}"#),
+                message: "config.json: 'linux.resources.cpu.burst' is set, and Hull cannot honor it: it goes with a CPU quota, which the kernel does not have.",
+            },
+            Refusal {
+                what: "real-time runtime",
+                text: resources(r#"{"cpu": {"realtimeRuntime": 950000}}"#),
+                message: "config.json: 'linux.resources.cpu.realtimeRuntime' is set, and Hull cannot honor it: the kernel has no real-time CPU time for a container.",
+            },
+            Refusal {
+                what: "real-time period",
+                text: resources(r#"{"cpu": {"realtimePeriod": 1000000}}"#),
+                message: "config.json: 'linux.resources.cpu.realtimePeriod' is set, and Hull cannot honor it: the kernel has no real-time CPU time for a container.",
+            },
+            Refusal {
+                what: "cpu sets",
+                text: resources(r#"{"cpu": {"cpus": "0-1"}}"#),
+                message: "config.json: 'linux.resources.cpu.cpus' is set, and Hull cannot honor it: the kernel has no CPU sets to pin a container to.",
+            },
+            Refusal {
+                what: "memory nodes",
+                text: resources(r#"{"cpu": {"mems": "0"}}"#),
+                message: "config.json: 'linux.resources.cpu.mems' is set, and Hull cannot honor it: the kernel has no memory nodes to pin a container to.",
+            },
+            Refusal {
+                what: "cpu idle",
+                text: resources(r#"{"cpu": {"idle": 1}}"#),
+                message: "config.json: 'linux.resources.cpu.idle' is set, and Hull cannot honor it: the kernel has no idle class for a container's CPU time.",
+            },
+            Refusal {
+                what: "oom killer off",
+                text: resources(r#"{"memory": {"disableOOMKiller": true}}"#),
+                message: "config.json: 'linux.resources.memory.disableOOMKiller' is set, and Hull cannot honor it: the kernel ends a process that passes its domain's memory limit, and that cannot be turned off.",
+            },
+            Refusal {
+                what: "huge pages",
+                text: resources(r#"{"hugepageLimits": [{"pageSize": "2MB", "limit": 1}]}"#),
+                message: "config.json: 'linux.resources.hugepageLimits' is set, and Hull cannot honor it: the kernel has no huge page limit for a container.",
+            },
+            Refusal {
+                what: "rdma",
+                text: resources(r#"{"rdma": {"mlx5_1": {"hcaHandles": 3}}}"#),
+                message: "config.json: 'linux.resources.rdma' is set, and Hull cannot honor it: the kernel has no RDMA limit for a container.",
+            },
+            Refusal {
+                what: "net_cls",
+                text: resources(r#"{"network": {"classID": 1048577}}"#),
+                message: "config.json: 'linux.resources.network' is set, and Hull cannot honor it: the kernel has no network class or priority for a container.",
+            },
+            Refusal {
+                what: "raw cgroup values",
+                text: resources(r#"{"unified": {"memory.high": "1"}}"#),
+                message: "config.json: 'linux.resources.unified' is set, and Hull cannot honor it: Hull writes no cgroup files, so use the fields of 'linux.resources' it supports.",
+            },
+            Refusal {
+                what: "intel rdt",
+                text: with_linux(r#"{"intelRdt": {"closID": "x"}}"#),
+                message: "config.json: 'linux.intelRdt' is set, and Hull cannot honor it: the kernel has no Resource Director Technology groups.",
+            },
+            Refusal {
+                what: "32-bit personality",
+                text: with_linux(r#"{"personality": {"domain": "LINUX32"}}"#),
+                message: "config.json: 'linux.personality' is set, and Hull cannot honor it: Hull runs 64-bit Linux programs only, so the only personality is 'LINUX' with no flags.",
+            },
+            Refusal {
+                what: "mount label",
+                text: with_linux(r#"{"mountLabel": "system_u:object_r:svirt_sandbox_file_t:s0"}"#),
+                message: "config.json: 'linux.mountLabel' is set, and Hull cannot honor it: Dukovo has no SELinux labels; leave it empty or use 'unconfined'.",
+            },
+            Refusal {
+                what: "selinux label",
+                text: process(r#", "selinuxLabel": "system_u:system_r:container_t:s0""#),
+                message: "config.json: 'process.selinuxLabel' is set, and Hull cannot honor it: Dukovo has no SELinux or AppArmor labels; leave it empty or use 'unconfined'.",
+            },
+            Refusal {
+                what: "apparmor profile",
+                text: process(r#", "apparmorProfile": "docker-default""#),
+                message: "config.json: 'process.apparmorProfile' is set, and Hull cannot honor it: Dukovo has no SELinux or AppArmor labels; leave it empty or use 'unconfined'.",
+            },
+            Refusal {
+                what: "time namespace",
+                text: with_linux(r#"{"namespaces": [{"type": "pid"}, {"type": "time"}]}"#),
+                message: "config.json: 'linux.namespaces[1]' is set, and Hull cannot honor it: it asks for a 'time' namespace, and the kernel has one clock for every container.",
+            },
+            Refusal {
+                what: "time offsets",
+                text: with_linux(r#"{"timeOffsets": {"monotonic": {"secs": 1}}}"#),
+                message: "config.json: 'linux.timeOffsets' is set, and Hull cannot honor it: it belongs to a 'time' namespace, and the kernel has one clock for every container.",
+            },
+            Refusal {
+                what: "namespace path",
+                text: with_linux(
+                    r#"{"namespaces": [{"type": "network", "path": "/proc/1/ns/net"}]}"#,
+                ),
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it joins an existing 'network' namespace by its path, and Hull makes namespaces of its own only; leave the path out.",
+            },
+            Refusal {
+                what: "sysctl",
+                text: with_linux(
+                    r#"{"sysctl": {"net.ipv4.ip_forward": "1", "kernel.msgmax": "8192"}}"#,
+                ),
+                message: "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets no kernel parameters for a container except 'net.ipv4.ping_group_range', so remove 'kernel.msgmax', 'net.ipv4.ip_forward'.",
+            },
+            Refusal {
+                what: "network devices",
+                text: with_linux(r#"{"netDevices": {"eth0": {}}}"#),
+                message: "config.json: 'linux.netDevices' is set, and Hull cannot honor it: Hull cannot move a network device into a container.",
+            },
+            Refusal {
+                what: "memory policy",
+                text: with_linux(r#"{"memoryPolicy": {"mode": "MPOL_BIND"}}"#),
+                message: "config.json: 'linux.memoryPolicy' is set, and Hull cannot honor it: the kernel has no NUMA memory policy.",
+            },
+            Refusal {
+                what: "scheduler",
+                text: process(r#", "scheduler": {"policy": "SCHED_FIFO"}"#),
+                message: "config.json: 'process.scheduler' is set, and Hull cannot honor it: Hull sets no scheduling policy for a process.",
+            },
+            Refusal {
+                what: "io priority",
+                text: process(r#", "ioPriority": {"class": "IOPRIO_CLASS_BE", "priority": 4}"#),
+                message: "config.json: 'process.ioPriority' is set, and Hull cannot honor it: Hull sets no disk priority for a process.",
+            },
+            Refusal {
+                what: "cpu affinity",
+                text: process(r#", "execCPUAffinity": {"initial": "0"}"#),
+                message: "config.json: 'process.execCPUAffinity' is set, and Hull cannot honor it: the kernel has no CPU sets to pin a process to.",
+            },
+            Refusal {
+                what: "windows section",
+                text: config(r#", "windows": {}"#),
+                message: "config.json: 'windows' is set, and Hull cannot honor it: Hull runs Linux containers, which use the 'linux' section.",
+            },
+            Refusal {
+                what: "mount that maps ids",
+                text: config(
+                    r#", "mounts": [{"destination": "/data", "type": "bind", "source": "/d", "uidMappings": [{"containerID": 0, "hostID": 1, "size": 1}]}]"#,
+                ),
+                message: "config.json: 'mounts[0]' is set, and Hull cannot honor it: '/data' maps its ids, and Hull cannot map the ids of one mount.",
+            },
+            Refusal {
+                what: "idmap option",
+                text: config(
+                    r#", "mounts": [{"destination": "/data", "type": "bind", "source": "/d", "options": ["rbind", "idmap"]}]"#,
+                ),
+                message: "config.json: 'mounts[0]' is set, and Hull cannot honor it: '/data' has the option 'idmap', and Hull cannot map the ids of one mount.",
+            },
+            Refusal {
+                what: "mount type",
+                text: config(
+                    r#", "mounts": [{"destination": "/merged", "type": "overlay", "source": "overlay"}]"#,
+                ),
+                message: "config.json: 'mounts[0]' is set, and Hull cannot honor it: '/merged' has the type 'overlay', and Hull mounts proc, sysfs, tmpfs, devpts, mqueue, cgroup and bind mounts only; bind a folder instead.",
+            },
+        ];
+        for case in table {
+            assert_eq!(refusal(&case.text), case.message, "{}", case.what);
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_wrong_is_refused_by_name() {
+        let table = [
+            (
+                with_linux(r#"{"namespaces": [{"type": "pid"}, {"type": "pid"}]}"#),
+                "config.json: 'linux.namespaces[1]' repeats the type 'pid'.",
+            ),
+            (
+                with_linux(r#"{"namespaces": [{"type": "fruit"}]}"#),
+                "config.json: 'linux.namespaces[0]' names the type 'fruit', which no namespace has.",
+            ),
+            (
+                with_linux(r#"{"uidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}]}"#),
+                "config.json: 'linux.uidMappings' is set, and the container has no 'user' namespace to apply it to.",
+            ),
+            (
+                with_linux(r#"{"namespaces": [{"type": "user"}]}"#),
+                "config.json: 'linux.uidMappings' is empty, and a 'user' namespace needs at least one range.",
+            ),
+            (
+                config(r#", "hostname": "box""#),
+                "config.json: 'hostname' is set, and the container has no 'uts' namespace to hold it.",
+            ),
+            (
+                with_linux(r#"{"rootfsPropagation": "sideways"}"#),
+                "config.json: 'linux.rootfsPropagation' is 'sideways', and mount(2) knows shared, slave, private, unbindable, rshared, rslave, rprivate, runbindable.",
+            ),
+            (
+                resources(r#"{"memory": {"limit": 100}}"#),
+                "config.json: 'linux.resources.memory.limit' is 100 bytes, below one page of 4096.",
+            ),
+            (
+                resources(r#"{"memory": {"limit": -5}}"#),
+                "config.json: 'linux.resources.memory.limit' is -5, and the only negative value is -1, for no limit.",
+            ),
+            (
+                resources(r#"{"pids": {"limit": -2}}"#),
+                "config.json: 'linux.resources.pids.limit' is -2, and the only negative value is -1, for no limit.",
+            ),
+            (
+                resources(r#"{"blockIO": {"weight": 5}}"#),
+                "config.json: 'linux.resources.blockIO.weight' is 5, and Linux takes 10 to 1000.",
+            ),
+            (
+                process(r#", "rlimits": [{"type": "RLIMIT_FOO", "hard": 1, "soft": 1}]"#),
+                "config.json: 'process.rlimits[0]' has the type 'RLIMIT_FOO', which getrlimit(2) does not have.",
+            ),
+            (
+                process(
+                    r#", "rlimits": [{"type": "RLIMIT_NOFILE", "hard": 9, "soft": 9}, {"type": "RLIMIT_NOFILE", "hard": 9, "soft": 9}]"#,
+                ),
+                "config.json: 'process.rlimits[1]' repeats the type 'RLIMIT_NOFILE'.",
+            ),
+            (
+                process(r#", "rlimits": [{"type": "RLIMIT_CORE", "hard": 1, "soft": 2}]"#),
+                "config.json: 'process.rlimits[0]' has a soft limit of 2 above its hard limit of 1.",
+            ),
+            (
+                process(r#", "env": ["PATH"]"#),
+                "config.json: 'process.env' has the entry 'PATH' with no '='.",
+            ),
+            (
+                process(r#", "oomScoreAdj": 2000"#),
+                "config.json: 'process.oomScoreAdj' is outside -1000 to 1000.",
+            ),
+            (
+                process("").replace(r#""cwd": "/""#, r#""cwd": "work""#),
+                "config.json: 'process.cwd' is not an absolute path.",
+            ),
+            (
+                process("").replace(r#""args": ["sh"]"#, r#""args": []"#),
+                "config.json: 'process.args' is empty, and a container needs a program to run.",
+            ),
+            (
+                config(r#", "hooks": {"poststop": [{"path": "bin/true"}]}"#),
+                "config.json: 'hooks.poststop[0]' has a path that is not absolute.",
+            ),
+            (
+                config(r#", "hooks": {"prestart": [{"path": "/bin/true", "timeout": 0}]}"#),
+                "config.json: 'hooks.prestart[0]' has a timeout that is not above 0 seconds.",
+            ),
+            (
+                with_linux(r#"{"devices": [{"path": "/dev/x", "type": "c", "minor": 1}]}"#),
+                "config.json: 'linux.devices[0]' has no major number.",
+            ),
+            (
+                with_linux(r#"{"maskedPaths": ["proc/kcore"]}"#),
+                "config.json: 'linux.maskedPaths[0]' is 'proc/kcore', which is not an absolute path.",
+            ),
+            (
+                config(
+                    r#", "mounts": [{"destination": "/d", "type": "bind", "options": ["rbind"]}]"#,
+                ),
+                "config.json: 'mounts[0]' binds '/d' and has no source.",
+            ),
+            (
+                config(
+                    r#", "mounts": [{"destination": "/d", "source": "/s", "options": ["bind", "shiny"]}]"#,
+                ),
+                "config.json: 'mounts[0]' binds '/d' with the option 'shiny', which no mount takes.",
+            ),
+        ];
+        for (text, message) in table {
+            assert_eq!(refusal(&text), message);
+        }
+    }
+
+    #[test]
+    fn fields_that_say_nothing_are_not_refused() {
+        // Podman and runc write empty or zero values for what they leave unset.
+        let text = with_linux(
+            r#"{"resources": {"cpu": {"quota": 0, "period": 0, "cpus": "", "idle": 0},
+                              "hugepageLimits": [], "rdma": {}, "unified": {},
+                              "devices": [{"allow": false, "access": "rwm"}]},
+                "personality": {"domain": "LINUX"}, "mountLabel": "unconfined"}"#,
+        );
+        let plan = planned(&text).unwrap();
+        assert_eq!(plan.limits, Limits::default());
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+
+    #[test]
+    fn namespaces_decide_the_network() {
+        let none = with_linux(r#"{"namespaces": [{"type": "network"}, {"type": "pid"}]}"#);
+        let plan = planned(&none).unwrap();
+        assert_eq!(plan.network, Network::None);
+        assert!(plan.namespaces.pid && !plan.namespaces.ipc);
+        let host = with_linux(r#"{"namespaces": [{"type": "pid"}]}"#);
+        assert_eq!(planned(&host).unwrap().network, Network::Host);
+    }
+
+    #[test]
+    fn without_a_user_namespace_the_process_s_numbers_stand_for_the_person_s_own() {
+        let plan = planned(&config("")).unwrap();
+        assert!(!plan.id_maps.namespace);
+        assert_eq!(plan.id_maps.users, [IdRange { inside: 0, outside: 1000, size: 1 }]);
+        assert_eq!(plan.id_maps.groups, [IdRange { inside: 0, outside: 1001, size: 1 }]);
+
+        // runtime-tools' process_user: user 10, group 10, other group 5.
+        let user = r#"{"ociVersion": "1.3.0",
+            "process": {"cwd": "/", "args": ["sh"],
+                        "user": {"uid": 10, "gid": 10, "additionalGids": [5, 10, 5]}},
+            "root": {"path": "rootfs"}}"#;
+        let plan = planned(user).unwrap();
+        assert_eq!(plan.id_maps.users, [IdRange { inside: 10, outside: 1000, size: 1 }]);
+        assert_eq!(
+            plan.id_maps.groups,
+            [
+                IdRange { inside: 10, outside: 1001, size: 1 },
+                IdRange { inside: 5, outside: OVERFLOW_ID, size: 1 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_user_namespace_takes_the_files_maps() {
+        let text = with_linux(
+            r#"{"namespaces": [{"type": "user"}],
+                "uidMappings": [{"containerID": 0, "hostID": 1000, "size": 1},
+                                {"containerID": 1, "hostID": 100000, "size": 65535}],
+                "gidMappings": [{"containerID": 0, "hostID": 1001, "size": 1}]}"#,
+        );
+        let plan = planned(&text).unwrap();
+        assert!(plan.id_maps.namespace && plan.namespaces.user);
+        assert_eq!(
+            plan.id_maps.users,
+            [
+                IdRange { inside: 0, outside: 1000, size: 1 },
+                IdRange { inside: 1, outside: 100_000, size: 65535 },
+            ]
+        );
+        assert_eq!(plan.id_maps.groups, [IdRange { inside: 0, outside: 1001, size: 1 }]);
+    }
+
+    #[test]
+    fn map_ranges_that_overlap_or_run_past_the_numbers_are_refused() {
+        let user = |mappings: &str| {
+            with_linux(&format!(
+                r#"{{"namespaces": [{{"type": "user"}}], "uidMappings": {mappings},
+                     "gidMappings": [{{"containerID": 0, "hostID": 1, "size": 1}}]}}"#
+            ))
+        };
+        assert_eq!(
+            refusal(&user(
+                r#"[{"containerID": 0, "hostID": 10, "size": 5}, {"containerID": 4, "hostID": 50, "size": 5}]"#
+            )),
+            "config.json: 'linux.uidMappings[1]' overlaps an earlier range."
+        );
+        assert_eq!(
+            refusal(&user(
+                r#"[{"containerID": 0, "hostID": 10, "size": 5}, {"containerID": 5, "hostID": 12, "size": 5}]"#
+            )),
+            "config.json: 'linux.uidMappings[1]' overlaps an earlier range."
+        );
+        assert_eq!(
+            refusal(&user(r#"[{"containerID": 4294967295, "hostID": 0, "size": 2}]"#)),
+            "config.json: 'linux.uidMappings[0]' runs past the largest number, 4294967295."
+        );
+        assert_eq!(
+            refusal(&user(r#"[{"containerID": 0, "hostID": 0, "size": 0}]"#)),
+            "config.json: 'linux.uidMappings[0]' has a size of 0."
+        );
+    }
+
+    #[test]
+    fn limits_come_from_the_resources_in_the_domains_terms() {
+        let text = resources(
+            r#"{"cpu": {"shares": 1024},
+                "memory": {"limit": 67108864, "swap": 134217728},
+                "pids": {"limit": 32},
+                "blockIO": {"weight": 500,
+                    "throttleReadBpsDevice": [{"major": 8, "minor": 0, "rate": 1000},
+                                              {"major": 8, "minor": 16, "rate": 500}],
+                    "throttleWriteBpsDevice": [{"major": 8, "minor": 0, "rate": 7}],
+                    "throttleReadIOPSDevice": [{"major": 8, "minor": 0, "rate": 30}],
+                    "throttleWriteIOPSDevice": [{"major": 8, "minor": 0, "rate": 0}]}}"#,
+        );
+        let plan = planned(&text).unwrap();
+        assert_eq!(
+            plan.limits,
+            Limits {
+                cpu_weight: Some(100),
+                memory_pages: Some(16384),
+                threads: Some(32),
+                io: IoLimits {
+                    weight: Some(1 + 490 * 9999 / 990),
+                    read_bytes: Some(1500),
+                    write_bytes: Some(7),
+                    read_ios: Some(30),
+                    write_ios: None,
+                },
+            }
+        );
+        assert_eq!(
+            plan.notes,
+            [
+                "linux.resources.memory.swap is ignored: a domain has no swap, so the memory limit is all it has"
+            ]
+        );
+    }
+
+    #[test]
+    fn limits_of_minus_one_are_no_limit() {
+        let text = resources(r#"{"memory": {"limit": -1}, "pids": {"limit": -1}}"#);
+        let plan = planned(&text).unwrap();
+        assert_eq!((plan.limits.memory_pages, plan.limits.threads), (None, None));
+    }
+
+    #[test]
+    fn a_pids_limit_of_zero_is_a_limit() {
+        let plan = planned(&resources(r#"{"pids": {"limit": 0}}"#)).unwrap();
+        assert_eq!(plan.limits.threads, Some(0));
+    }
+
+    #[test]
+    fn cpu_shares_become_a_weight_as_runc_converts_them() {
+        // The cases of runc's TestConvertCPUSharesToCgroupV2Value, and the
+        // curve's neighbors.
+        for (shares, weight) in [
+            (1, 1),
+            (2, 1),
+            (3, 2),
+            (1024, 100),
+            (262_143, 10_000),
+            (262_144, 10_000),
+            (300_000, 10_000),
+        ] {
+            assert_eq!(cpu_weight(shares), weight, "{shares}");
+        }
+        let weights: Vec<u32> = (2..=262_144u64).step_by(997).map(cpu_weight).collect();
+        assert!(weights.windows(2).all(|pair| pair[0] <= pair[1]), "the weight never falls");
+    }
+
+    #[test]
+    fn zero_cpu_shares_set_no_weight() {
+        let plan = planned(&resources(r#"{"cpu": {"shares": 0}}"#)).unwrap();
+        assert_eq!(plan.limits.cpu_weight, None);
+    }
+
+    #[test]
+    fn block_io_weights_span_the_cgroup_v2_range() {
+        assert_eq!(io_weight(10), 1);
+        assert_eq!(io_weight(1000), 10_000);
+        assert_eq!(io_weight(100), 1 + 90 * 9999 / 990);
+    }
+
+    #[test]
+    fn mounts_are_classified_in_order() {
+        let text = config(
+            r#", "mounts": [
+                {"destination": "/proc", "type": "proc", "source": "proc"},
+                {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["mode=755", "size=65536k"]},
+                {"destination": "/dev/pts", "type": "devpts", "source": "devpts"},
+                {"destination": "/dev/shm", "type": "tmpfs", "source": "shm"},
+                {"destination": "/dev/mqueue", "type": "mqueue", "source": "mqueue"},
+                {"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["ro"]},
+                {"destination": "/sys/fs/cgroup", "type": "cgroup", "source": "cgroup"},
+                {"destination": "/data/../srv/", "type": "bind", "source": "data", "options": ["rbind", "ro", "rprivate"]},
+                {"destination": "etc/hosts", "type": "none", "source": "/h", "options": ["bind"]}
+            ]"#,
+        );
+        let kinds: Vec<(String, MountKind)> =
+            planned(&text).unwrap().mounts.into_iter().map(|m| (m.destination, m.kind)).collect();
+        let bind = |source: &str, recursive, read_only| MountKind::Bind {
+            source: source.into(),
+            recursive,
+            read_only,
+        };
+        assert_eq!(
+            kinds,
+            [
+                ("/proc".to_string(), MountKind::Proc),
+                ("/dev".to_string(), MountKind::Tmpfs),
+                ("/dev/pts".to_string(), MountKind::Devpts),
+                ("/dev/shm".to_string(), MountKind::SharedMemory),
+                ("/dev/mqueue".to_string(), MountKind::Mqueue),
+                ("/sys".to_string(), MountKind::Sysfs),
+                ("/sys/fs/cgroup".to_string(), MountKind::Cgroup2),
+                ("/srv".to_string(), bind("data", true, true)),
+                ("/etc/hosts".to_string(), bind("/h", false, false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tmpfs_options_stay_for_the_view() {
+        let text = config(
+            r#", "mounts": [{"destination": "/tmp", "type": "tmpfs", "options": ["size=1m", "nosuid"]}]"#,
+        );
+        assert_eq!(planned(&text).unwrap().mounts[0].options, ["size=1m", "nosuid"]);
+    }
+
+    #[test]
+    fn devices_and_paths_are_kept_cleaned() {
+        let text = with_linux(
+            r#"{"devices": [{"path": "/dev/fuse", "type": "c", "major": 10, "minor": 229, "fileMode": 438, "uid": 0, "gid": 0},
+                            {"path": "/dev/ring", "type": "p"}],
+                "maskedPaths": ["/proc/kcore", "/sys//firmware/"],
+                "readonlyPaths": ["/proc/sys"]}"#,
+        );
+        let plan = planned(&text).unwrap();
+        assert_eq!(
+            plan.devices,
+            [
+                DevicePlan {
+                    path: "/dev/fuse".into(),
+                    kind: DeviceKind::Character,
+                    major: 10,
+                    minor: 229,
+                    mode: Some(438),
+                    uid: Some(0),
+                    gid: Some(0),
+                },
+                DevicePlan {
+                    path: "/dev/ring".into(),
+                    kind: DeviceKind::Fifo,
+                    major: 0,
+                    minor: 0,
+                    mode: None,
+                    uid: None,
+                    gid: None,
+                },
+            ]
+        );
+        assert_eq!(plan.masked_paths, ["/proc/kcore", "/sys/firmware"]);
+        assert_eq!(plan.readonly_paths, ["/proc/sys"]);
+    }
+
+    #[test]
+    fn the_process_keeps_what_it_is_given() {
+        let text = r#"{"ociVersion": "1.3.0", "root": {"path": "rootfs", "readonly": true},
+                "hostname": "box", "domainname": "lab",
+                "process": {
+                    "terminal": true, "cwd": "/work", "args": ["sh", "-c", "id"],
+                    "env": ["PATH=/bin", "TERM=xterm"],
+                    "user": {"uid": 33, "gid": 34, "umask": 18, "additionalGids": [5, 6]},
+                    "capabilities": {"bounding": ["CAP_KILL"], "effective": ["CAP_KILL", "CAP_FOO"]},
+                    "rlimits": [{"type": "RLIMIT_NOFILE", "hard": 2048, "soft": 1024}],
+                    "noNewPrivileges": true, "oomScoreAdj": 100},
+                "annotations": {"a": "b"},
+                "linux": {"namespaces": [{"type": "uts"}], "seccomp": {"defaultAction": "SCMP_ACT_ERRNO"},
+                          "rootfsPropagation": "rslave"}}"#;
+        let plan = planned(text).unwrap();
+        assert!(plan.root_read_only);
+        assert_eq!(plan.hostname.as_deref(), Some("box"));
+        assert_eq!(plan.domainname.as_deref(), Some("lab"));
+        let process = &plan.process;
+        assert!(process.terminal && process.no_new_privileges);
+        assert_eq!((process.cwd.as_str(), process.oom_score_adj), ("/work", Some(100)));
+        assert_eq!(process.args, ["sh", "-c", "id"]);
+        assert_eq!(process.env, ["PATH=/bin", "TERM=xterm"]);
+        assert_eq!(
+            process.user,
+            User { uid: 33, gid: 34, umask: Some(18), additional_gids: vec![5, 6] }
+        );
+        assert_eq!(process.rlimits[0].kind, "RLIMIT_NOFILE");
+        assert_eq!(plan.annotations["a"], "b");
+        assert_eq!(plan.seccomp.unwrap()["defaultAction"], "SCMP_ACT_ERRNO");
+        assert_eq!(
+            plan.notes,
+            [
+                "linux.rootfsPropagation 'rslave' is ignored: nothing propagates between views",
+                "process.capabilities names CAP_FOO which Linux does not have, and they are dropped",
+            ]
+        );
+    }
+
+    #[test]
+    fn hooks_of_all_six_kinds_are_kept() {
+        let hook = |name: &str| {
+            format!(r#""{name}": [{{"path": "/bin/{name}", "args": ["{name}"], "timeout": 5}}]"#)
+        };
+        let kinds = [
+            "prestart",
+            "createRuntime",
+            "createContainer",
+            "startContainer",
+            "poststart",
+            "poststop",
+        ];
+        let all: Vec<String> = kinds.iter().map(|kind| hook(kind)).collect();
+        let text = config(&format!(r#", "hooks": {{{}}}"#, all.join(",")));
+        let plan = planned(&text).unwrap();
+        for (name, list) in plan.hooks.kinds() {
+            assert_eq!(list.len(), 1, "{name}");
+            assert_eq!(list[0].path, format!("/bin/{name}"));
+            assert_eq!(list[0].timeout, Some(5));
+        }
+        let names: Vec<&str> = plan.hooks.kinds().iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, kinds);
+    }
+
+    #[test]
+    fn clean_makes_a_rooted_path_as_go_does() {
+        for (path, cleaned) in [
+            ("/", "/"),
+            ("", "/"),
+            ("/a//b/", "/a/b"),
+            ("/a/./b", "/a/b"),
+            ("/a/../../b", "/b"),
+            ("a/b", "/a/b"),
+            ("/..", "/"),
+        ] {
+            assert_eq!(clean(path), cleaned, "{path}");
+        }
+    }
+}

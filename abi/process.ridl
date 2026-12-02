@@ -105,6 +105,12 @@ flags PipeFlags: u32 {
     non_blocking = 0;
     /// The slots are closed by `exec`.
     close_on_exec = 1;
+    /// `socket_pair` and `socket` make sockets whose pipes keep the
+    /// bounds of the records sent on them, POSIX's SOCK_SEQPACKET: each
+    /// send is one record, and each receive takes one record whole
+    /// (radix-file(2)). The other calls ignore it. (Since version 15, ADR
+    /// 0633.)
+    records = 2;
 }
 
 /// How `poll` waits.
@@ -160,6 +166,20 @@ flags MemoryFileFlags: u32 {
     /// The file begins sealed with SEAL_EXEC: it can never be mapped to
     /// run, as Linux's MFD_NOEXEC_SEAL. Implies allow_sealing.
     no_exec = 2;
+}
+
+/// How `exec_filter` sets a filter. (Since version 15, ADR 0634.)
+flags ExecFilterFlags: u32 {
+    /// The calls the filter refuses are logged, as seccomp(2)'s
+    /// SECCOMP_FILTER_FLAG_LOG.
+    log = 0;
+    /// seccomp(2)'s SECCOMP_FILTER_FLAG_SPEC_ALLOW: taken and ignored, as
+    /// on a Linux machine with no speculation controls.
+    spec_allow = 1;
+    /// The process takes `no_new_privs` with the filter, as OCI's
+    /// `process.noNewPrivileges` asks: its exec gives no program's set-ID
+    /// bits or file capabilities, and the filter needs nothing more.
+    no_new_privs = 2;
 }
 
 /// One entry of the array `poll` takes, as POSIX's `struct pollfd`.
@@ -321,6 +341,52 @@ struct ExecHeader {
     extra: u32;
 }
 
+/// The Linux credentials of a process in a user map, as
+/// `set_credentials` takes them: ids inside the map, as Linux's
+/// credentials(7) and capabilities(7) have them. (Since version 15, ADR
+/// 0632.)
+struct Credentials {
+    /// The real user.
+    user: u32;
+    /// The effective user, which the map's checks of files and processes
+    /// take.
+    effective_user: u32;
+    /// The saved set-user-ID.
+    saved_user: u32;
+    /// The file-system user, which the checks of files take.
+    fs_user: u32;
+    /// The real group.
+    group: u32;
+    /// The effective group.
+    effective_group: u32;
+    /// The saved set-group-ID.
+    saved_group: u32;
+    /// The file-system group.
+    fs_group: u32;
+    /// How many of `groups` are other groups, GROUPS_MAX of radix-names(2)
+    /// at most.
+    group_count: u32;
+    /// Linux's securebits: SECBIT_NOROOT (bit 0), SECBIT_NO_SETUID_FIXUP
+    /// (2), SECBIT_KEEP_CAPS (4), which prctl's PR_SET_KEEPCAPS sets,
+    /// SECBIT_NO_CAP_AMBIENT_RAISE (6), each with its lock in the bit
+    /// above it.
+    securebits: u32;
+    /// The permitted capabilities: bit N for Linux's capability N
+    /// (CAP_CHOWN is bit 0), up to CAP_LAST_CAP (40).
+    permitted: u64;
+    /// The effective capabilities, within the permitted ones.
+    effective: u64;
+    /// The inheritable capabilities.
+    inheritable: u64;
+    /// The bounding set.
+    bounding: u64;
+    /// The ambient capabilities, within both the permitted and the
+    /// inheritable ones.
+    ambient: u64;
+    /// The other groups, the first `group_count` of them.
+    groups: [u32; 32];
+}
+
 /// Where a process is in its life.
 enum ProcessState: u8 {
     /// Made, with no thread started yet.
@@ -333,8 +399,19 @@ enum ProcessState: u8 {
     exited = 3;
 }
 
+/// The kinds of space `namespace_of` gives, as Linux's namespaces. (Since
+/// version 15, ADR 0634.)
+enum NamespaceKind: u32 {
+    /// A number space (radix-number-space(2)), as a PID namespace.
+    numbers = 0;
+    /// A user map (radix-user-map(2)), as a user namespace.
+    users = 1;
+    /// A host name (radix-host-name(2)), as a UTS namespace.
+    host = 2;
+}
+
 /// A process.
-interface process = 0x000a version 14 {
+interface process = 0x000a version 15 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -665,13 +742,17 @@ interface process = 0x000a version 14 {
     /// `first` and of the other in slot `second` (radix-file(2)). What one
     /// end writes or sends the other reads or receives, 64 KiB at most
     /// waiting each way; reads and writes otherwise go as a pipe's do.
+    /// With `flags`' records, they are sequenced packet sockets
+    /// (SOCK_SEQPACKET) instead.
     method socket_pair = 47 (first: slot, second: slot, flags: PipeFlags) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
     /// Makes a stream socket in slot `to`, POSIX's `socket` for AF_UNIX
     /// and SOCK_STREAM: neither named nor connected. radix-directory(2)'s
     /// `bind_socket` names it and `connect_socket` connects it to a
     /// socket that listens, which radix-file(2)'s `listen` has a socket
-    /// do and its `accept` takes connections from.
+    /// do and its `accept` takes connections from. With `flags`'
+    /// records, it is a sequenced packet socket (SOCK_SEQPACKET), which
+    /// connects only to one of its own type.
     method socket = 48 (to: slot, flags: PipeFlags) -> ()
         raises [no_such_slot, missing_rights, occupied, no_memory];
     /// Sets the CPUs thread `thread` may run on (0: the calling one; a
@@ -874,4 +955,118 @@ interface process = 0x000a version 14 {
     method forwarded_call = 69 (to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_caller,
                 wrong_kind, no_memory];
+    /// Puts the process in slot `child`, which the caller made and which
+    /// has not run (invalid_argument once it has), in the number space,
+    /// user map or host name in slot `what`. A number space
+    /// (radix-number-space(2)), with the write right, must be the caller's
+    /// own or below it, and the child is given its numbers there; a user
+    /// map (radix-user-map(2)), with the write right, must be of the
+    /// caller's user, and the child becomes the map's root with every
+    /// capability, as Linux gives the first process of a user namespace,
+    /// which `set_credentials` then narrows; a host name
+    /// (radix-host-name(2)), with the read right, goes in the child's
+    /// SLOT_HOST (radix-startup(2)) with the rights it has in `what`
+    /// (occupied if that slot holds one), and its Linux programs change the
+    /// name only if those include the write right and they have
+    /// CAP_SYS_ADMIN inside their user map. Fails with invalid_argument for a
+    /// space or map the child may not join, or one it is in already, and
+    /// with wrong_kind for anything else in `what`. Needs the control
+    /// right on the caller's own process and on `child`. (Since version
+    /// 15, ADR 0634.)
+    method join = 70 (child: slot, what: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied,
+                invalid_argument, no_memory];
+    /// Sets the Linux credentials of the process in slot `target`, the
+    /// caller's own or one it made that has not run, to `block`, a
+    /// Credentials record. Fails with invalid_argument unless `target` is
+    /// in a user map (radix-user-map(2)), every id in the block is one of
+    /// the map's inside ids, the effective capabilities are among the
+    /// permitted ones and the ambient ones among both the permitted and
+    /// the inheritable ones, and `block` is a record's size. When `target`
+    /// is the caller, the change must be one that Linux's calls could
+    /// make from its credentials as they are (setresuid(2), setresgid(2),
+    /// setgroups(2), capset(2), prctl(2)'s PR_CAPBSET_DROP and
+    /// PR_SET_SECUREBITS), or it fails with not_permitted. The kernel's own
+    /// checks see the process's real user whatever the block says. Needs
+    /// the control right on both. (Since version 15, ADR 0632.)
+    method set_credentials = 71 (target: slot, block: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_permitted, bad_address];
+    /// Sets a seccomp filter (radix-linux(7), ADR 0623) of `program`, an
+    /// array of Linux's 8-byte `struct sock_filter`, that the `exec` of the
+    /// process in slot `target`, one the caller made that has not run,
+    /// installs on its Linux program's first thread before its first
+    /// instruction, as a container runtime installs a profile. A second
+    /// call replaces it. The exec checks it: the program must be a Linux
+    /// one, and a process in no user map must have `no_new_privs`, from the
+    /// flag `no_new_privs` or the thread that calls `exec`, as seccomp(2)
+    /// asks of a thread without CAP_SYS_ADMIN (missing_rights, EACCES,
+    /// otherwise). A process in a map needs neither: a set-ID program it
+    /// runs changes only ids inside the map, which the caller, holding the
+    /// control right on it, could set with `set_credentials`. A process's
+    /// end drops its filter. Fails with invalid_argument for a target that
+    /// has run, a flag it does not know, or a program that radix-bpf
+    /// refuses as seccomp(2) does, that is empty, longer than 4096
+    /// instructions or not whole instructions; and with would_block while
+    /// 64 other processes have a filter waiting. Needs the control right on
+    /// the caller's own process and on `target`. (Since version 15, ADR
+    /// 0634.)
+    method exec_filter = 72 (target: slot, program: in bytes, flags: ExecFilterFlags) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                would_block, no_memory, bad_address];
+    /// Makes a user map of the caller's own user from `users` and
+    /// `groups`, triples of u32s (inside, outside, count) as
+    /// radix-user-map(2)'s `info` gives them, and puts a capability with
+    /// every right to it in slot `to`. Fails with invalid_argument for
+    /// ranges that overlap inside, a count of 0, a range that reaches
+    /// 4294967295 (no id) inside or outside, more than RANGES_MAX ranges
+    /// of either, no range of users, or a buffer that is not whole
+    /// triples, as Linux refuses such a uid_map. The outside
+    /// ids are shown and checked against nothing: every inside id is the
+    /// caller's user. Needs the control right. (Since version 15, ADR
+    /// 0632.)
+    method make_user_map = 73 (users: in bytes, groups: in bytes, to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
+                bad_address];
+    /// Makes a host name (radix-host-name(2)) of `name` and `domain`, each
+    /// at most LENGTH_MAX bytes there (invalid_argument), and puts a
+    /// capability with every right to it in `to`. A Linux program that
+    /// holds it in SLOT_HOST (radix-startup(2)) sees them in `uname`.
+    /// Needs the control right on the caller's own process. (Since version
+    /// 15, ADR 0634.)
+    method make_host_name = 74 (name: in bytes, domain: in bytes, to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
+                bad_address];
+    /// Puts in slot `to` a capability, with the read and write rights, to
+    /// the number space, user map or host name (`kind`) process `pid`, as
+    /// the caller numbers it, is in, as a container runtime joins a
+    /// running container. Fails with no_such_process if no process has
+    /// that number, with invalid_argument if it is in none of that kind
+    /// (the machine's), and with not_permitted unless the caller's user is
+    /// the process's real user, as Linux asks to open `/proc/<pid>/ns`.
+    /// Needs the control right on the caller's own process. (Since version
+    /// 15, ADR 0634.)
+    method namespace_of = 75 (pid: u64, kind: NamespaceKind, to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_such_process,
+                not_permitted, no_memory];
+    /// Makes a number space (radix-number-space(2)) below the caller's
+    /// own, the machine's or the one it was put in, and puts a capability
+    /// with every right to it in `to`: invalid_argument if the caller's is
+    /// LEVEL_MAX deep already. A process put in the space before it runs
+    /// is given numbers there, and the first is its process 1. Needs the
+    /// control right on the caller's own process. (Since version 15, ADR
+    /// 0631.)
+    method make_number_space = 76 (to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
+    /// Sets whether the caller adopts the orphans of its descendants, as
+    /// Linux's `PR_SET_CHILD_SUBREAPER` does, and answers whether it did
+    /// before. A process whose parent ends goes to the nearest living
+    /// ancestor of that parent that adopts them, in the parent's number
+    /// space, else to the space's process 1, and the ancestor is told of
+    /// its end and waits for it as its parent would have; so a supervisor
+    /// sees the end of a process that a program it started made and left.
+    /// The Linux table's `prctl` sets the same flag. Needs the control
+    /// right on the caller's own process. (Since version 15, ADR 0636.)
+    method adopt_orphans = 77 (adopt: bool) -> (was: bool)
+        raises [no_such_slot, missing_rights, invalid_argument];
 }

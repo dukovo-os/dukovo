@@ -70,7 +70,15 @@ pub fn faccessat(user: &UserRef, dirfd: u64, address: u64, mode: u64, how: u64) 
         let writes = want & directory::WRITE_OK == 0 || rights.contains(Rights::WRITE);
         if reads && writes && want & directory::EXECUTE_OK == 0 { Ok(()) } else { fail(EACCES) }
     };
-    files::following(user, dirfd, &path, empty, descriptor, check)?;
+    // A namespace's file may be read, as its mode 0444 says.
+    let namespace = |_| {
+        if want & (directory::WRITE_OK | directory::EXECUTE_OK) == 0 {
+            Ok(())
+        } else {
+            fail(EACCES)
+        }
+    };
+    files::following(user, dirfd, &path, empty, descriptor, namespace, check)?;
     Ok(0)
 }
 

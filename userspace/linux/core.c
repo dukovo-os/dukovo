@@ -9,7 +9,9 @@
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, a descriptor's owner, getcpu,
-// and the vDSO.
+// the vDSO, a PID namespace's numbers, sequenced packet sockets, System V
+// shared memory and semaphores, the namespace links of /proc/self/ns, and
+// a container's credentials, host name and seccomp profile.
 // Where a C library would hide a call's own rules (the raw clone, brk,
 // getcwd, getdents64, statx, futex, the interval timers), the program
 // makes the call itself, so that it is the system's answer that is checked.
@@ -26,14 +28,17 @@
 // now, the case says so and tests what each system promises.
 //
 //   linux-core [--native PROGRAM] [--native-pwd PROGRAM] [--started-in DIR]
-//              [CASE...]
+//              [--no-files] [CASE...]
 //
-// With case names it runs only those. `--native` names a program of the
-// Dukovo system that exits with 0 when run without arguments, and
-// `--native-pwd` one that prints its working directory when given `-P`
-// (the cases exec_native and native_cwd have nothing to run without them);
-// `--started-in` names the directory the shell that started this program
-// was in (the case started_in). `--exit N` and `--cwd` are what the program
+// With case names it runs only those; `credentials`, `uts` and
+// `exec_filter` run only when named, in a container. `--native` names a
+// program of the Dukovo system that exits with 0 when run without
+// arguments, and `--native-pwd` one that prints its working directory
+// when given `-P` (the cases exec_native and native_cwd have nothing to
+// run without them); `--started-in` names the directory the shell that
+// started this program was in (the case started_in); `--no-files` makes
+// no directory of files for the run, as `exec_filter` needs under a
+// profile that refuses mkdir. `--exit N` and `--cwd` are what the program
 // runs itself with: exit with N at once, and print the working directory.
 
 #include <errno.h>
@@ -57,13 +62,17 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/select.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/ipc.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -157,6 +166,9 @@ static int on_dukovo;
 static const char *native_program;
 static const char *native_pwd_program;
 static const char *started_in;
+
+// Whether the run makes no directory of files (--no-files).
+static int no_files;
 
 // This program's path and the directory it started in, for the cases that
 // run it again or come back to where they began.
@@ -2718,6 +2730,541 @@ static void close_range_unshare(void) {
 	CHECK_ERROR(syscall(SYS_close_range, 0, 0, 1U << 8), EINVAL);
 }
 
+// The alarm on each wait of the numbers case, in seconds: a wait that
+// never ends fails the case by its signal, not by the watchdog.
+#define NUMBERS_WAIT_SECONDS 10
+
+// What the numbers case's SIGCHLD handler saw: the child's number as
+// si_pid gave it.
+static volatile sig_atomic_t numbers_si_pid;
+
+static void numbers_on_child(int signal, siginfo_t *info, void *context) {
+	(void)signal;
+	(void)context;
+	numbers_si_pid = info->si_pid;
+}
+
+// Waits for child `pid` with an alarm of NUMBERS_WAIT_SECONDS, returning
+// what wait4 returned and the status in `status`.
+static pid_t numbers_wait(pid_t pid, int *status) {
+	alarm(NUMBERS_WAIT_SECONDS);
+	pid_t got = (pid_t)syscall(SYS_wait4, pid, status, 0, NULL);
+	alarm(0);
+	return got;
+}
+
+// A PID namespace seen from inside, as `hull run` makes one (ADR 0631):
+// this program is process 1 there, and its parent is outside, so 0; a
+// child has a number of the namespace's own, which wait4 and si_pid give;
+// an orphan comes to process 1; SIGKILL from inside does not reach process
+// 1; and a number the namespace never gave is ESRCH. A program that is not
+// process 1 of a namespace has nothing to run on.
+static void numbers(void) {
+	if(getpid() != 1) {
+		skip("not process 1 of a PID namespace: hull run runs it so");
+		return;
+	}
+	CHECK(getppid() == 0);
+	CHECK(syscall(SYS_gettid) == 1);
+	struct sigaction action, before;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = numbers_on_child;
+	action.sa_flags = SA_SIGINFO;
+	sigemptyset(&action.sa_mask);
+	CHECK(sigaction(SIGCHLD, &action, &before) == 0);
+	// A child: its own number, and 1 as its parent's.
+	int to_case[2];
+	CHECK(pipe(to_case) == 0);
+	pid_t child = fork();
+	if(child == 0) {
+		pid_t mine = getpid();
+		_exit(mine > 1 && getppid() == 1 && write(to_case[1], &mine, sizeof(mine)) ==
+				sizeof(mine) ? 0 : 1);
+	}
+	CHECK(child > 1);
+	pid_t told = 0;
+	CHECK(read(to_case[0], &told, sizeof(told)) == sizeof(told));
+	CHECK(told == child);
+	int status = 0;
+	CHECK(numbers_wait(child, &status) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(numbers_si_pid == child);
+	// An orphan comes to process 1, with no subreaper asked for.
+	pid_t middle = fork();
+	if(middle == 0) {
+		pid_t orphan = fork();
+		if(orphan == 0) {
+			alarm(NUMBERS_WAIT_SECONDS);
+			while(getppid() != 1)
+				sleep_ms(1);
+			_exit(5);
+		}
+		_exit(orphan > 0 && write(to_case[1], &orphan, sizeof(orphan)) == sizeof(orphan) ?
+						0 : 1);
+	}
+	CHECK(middle > 1);
+	pid_t orphan = 0;
+	CHECK(read(to_case[0], &orphan, sizeof(orphan)) == sizeof(orphan));
+	CHECK(numbers_wait(middle, &status) == middle);
+	CHECK(orphan > 1 && numbers_wait(orphan, &status) == orphan);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 5);
+	// SIGKILL from inside the namespace does not reach process 1.
+	pid_t killer = fork();
+	if(killer == 0)
+		_exit(kill(1, SIGKILL) == 0 ? 0 : 1);
+	CHECK(numbers_wait(killer, &status) == killer);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(kill(1, 0) == 0);
+	// A number the namespace has not given.
+	CHECK_ERROR(kill(4000000, 0), ESRCH);
+	CHECK_ERROR(syscall(SYS_wait4, 4000000, &status, WNOHANG, NULL), ECHILD);
+	CHECK(sigaction(SIGCHLD, &before, NULL) == 0);
+	close(to_case[0]);
+	close(to_case[1]);
+}
+
+// How many SIGPIPE the seqpacket case has seen.
+static volatile sig_atomic_t seqpacket_pipes;
+
+static void on_seqpacket_pipe(int signal_number) {
+	(void)signal_number;
+	seqpacket_pipes++;
+}
+
+// Sends the `size` bytes at `data` from `fd` as one record, with
+// descriptor `fd_sent` riding on it if it is not -1.
+static ssize_t send_record(int fd, const void *data, size_t size, int fd_sent) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(int))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct iovec iov = {(void *)data, size};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	if(fd_sent >= 0) {
+		message.msg_control = control.room;
+		message.msg_controllen = sizeof(control.room);
+		struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+		cmsg->cmsg_level = SOL_SOCKET;
+		cmsg->cmsg_type = SCM_RIGHTS;
+		cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cmsg), &fd_sent, sizeof(int));
+	}
+	return sendmsg(fd, &message, 0);
+}
+
+// Receives one record from `fd` into the `size` bytes at `buffer`, with
+// `flags`: what recvmsg returned, its msg_flags in `got_flags`, and the
+// descriptor that came in `fd_got`, or -1.
+static ssize_t receive_record(int fd, void *buffer, size_t size, int flags, int *got_flags,
+		int *fd_got) {
+	union {
+		struct cmsghdr header;
+		char room[CMSG_SPACE(sizeof(int))];
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct iovec iov = {buffer, size};
+	struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+	message.msg_control = control.room;
+	message.msg_controllen = sizeof(control.room);
+	ssize_t got = recvmsg(fd, &message, flags);
+	*got_flags = message.msg_flags;
+	*fd_got = -1;
+	struct cmsghdr *cmsg = got >= 0 ? CMSG_FIRSTHDR(&message) : NULL;
+	if(cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS)
+		memcpy(fd_got, CMSG_DATA(cmsg), sizeof(int));
+	return got;
+}
+
+// AF_UNIX sequenced packet sockets keep the bounds of each send: a receive
+// takes one record, cut short with MSG_TRUNC in msg_flags, or with the
+// whole length when MSG_TRUNC is asked for; an empty record reads as 0
+// with the connection open; a record larger than any send buffer is
+// EMSGSIZE; descriptors ride with their record. A named one listens and
+// accepts as a stream socket, and refuses a stream socket's connect. The
+// end reads as 0, and a send after it fails with EPIPE without SIGPIPE.
+static void seqpacket(void) {
+	int p[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, p) == 0);
+	int type = -1;
+	socklen_t size = sizeof(type);
+	CHECK(getsockopt(p[0], SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_SEQPACKET);
+	char buffer[64];
+	CHECK(send(p[0], "one", 3, 0) == 3);
+	CHECK(write(p[0], "two", 3) == 3);
+	CHECK(send(p[0], "", 0, 0) == 0);
+	CHECK(send(p[0], "hello world", 11, MSG_EOR) == 11);
+	CHECK(send(p[0], "hello world", 11, 0) == 11);
+	CHECK(send(p[0], "hello world", 11, 0) == 11);
+	CHECK(recv(p[1], buffer, sizeof(buffer), 0) == 3 && !memcmp(buffer, "one", 3));
+	CHECK(read(p[1], buffer, sizeof(buffer)) == 3 && !memcmp(buffer, "two", 3));
+	CHECK(recv(p[1], buffer, sizeof(buffer), MSG_DONTWAIT) == 0);
+	int flags, fd_got;
+	CHECK(receive_record(p[1], buffer, 5, 0, &flags, &fd_got) == 5);
+	CHECK((flags & MSG_TRUNC) && !memcmp(buffer, "hello", 5));
+	CHECK(recv(p[1], buffer, 5, MSG_TRUNC) == 11);
+	CHECK(receive_record(p[1], buffer, 5, MSG_TRUNC, &flags, &fd_got) == 11);
+	CHECK(flags & MSG_TRUNC);
+	errno = 0;
+	CHECK(recv(p[1], buffer, sizeof(buffer), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+	size_t huge = 4 << 20;
+	char *big = calloc(1, huge);
+	CHECK(big != NULL);
+	if(big)
+		CHECK_ERROR(send(p[0], big, huge, 0), EMSGSIZE);
+	free(big);
+
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(send_record(p[0], "a", 1, fds[1]) == 1);
+	CHECK(send_record(p[0], "b", 1, -1) == 1);
+	CHECK(send_record(p[0], "", 0, fds[0]) == 0);
+	close(fds[0]);
+	close(fds[1]);
+	CHECK(receive_record(p[1], buffer, sizeof(buffer), 0, &flags, &fd_got) == 1);
+	int writer = fd_got;
+	CHECK(writer >= 0 && buffer[0] == 'a');
+	CHECK(receive_record(p[1], buffer, sizeof(buffer), 0, &flags, &fd_got) == 1);
+	CHECK(fd_got == -1 && buffer[0] == 'b');
+	CHECK(receive_record(p[1], buffer, sizeof(buffer), 0, &flags, &fd_got) == 0);
+	int reader = fd_got;
+	CHECK(reader >= 0);
+	CHECK(write(writer, "z", 1) == 1);
+	CHECK(read(reader, buffer, 1) == 1 && buffer[0] == 'z');
+	close(writer);
+	close(reader);
+
+	struct sigaction pipe_action = {.sa_handler = on_seqpacket_pipe};
+	struct sigaction old_action;
+	CHECK(sigaction(SIGPIPE, &pipe_action, &old_action) == 0);
+	seqpacket_pipes = 0;
+	CHECK(send(p[0], "last", 4, 0) == 4);
+	CHECK(shutdown(p[0], SHUT_WR) == 0);
+	CHECK_ERROR(send(p[0], "x", 1, 0), EPIPE);
+	CHECK(recv(p[1], buffer, sizeof(buffer), 0) == 4);
+	struct pollfd poller = {p[1], POLLIN | POLLRDHUP, 0};
+	CHECK(poll(&poller, 1, 0) == 1 && (poller.revents & POLLRDHUP));
+	CHECK(recv(p[1], buffer, sizeof(buffer), 0) == 0);
+	close(p[1]);
+	CHECK_ERROR(send(p[0], "x", 1, 0), EPIPE);
+	CHECK(seqpacket_pipes == 0);
+	CHECK(sigaction(SIGPIPE, &old_action, NULL) == 0);
+	close(p[0]);
+
+	struct sockaddr_un addr = {.sun_family = AF_UNIX};
+	char path[512];
+	in_scratch(path, sizeof(path), "seqpacket.sock");
+	CHECK(strlen(path) < sizeof(addr.sun_path));
+	if(strlen(path) >= sizeof(addr.sun_path))
+		return;
+	memcpy(addr.sun_path, path, strlen(path) + 1);
+	int listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	CHECK(listener >= 0);
+	CHECK(bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+	CHECK(listen(listener, 4) == 0);
+	int stream = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK_ERROR(connect(stream, (struct sockaddr *)&addr, sizeof(addr)), EPROTOTYPE);
+	close(stream);
+	int client = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	CHECK(connect(client, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+	int server = accept(listener, NULL, NULL);
+	CHECK(server >= 0);
+	type = -1;
+	size = sizeof(type);
+	CHECK(getsockopt(server, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_SEQPACKET);
+	CHECK(send(client, "first", 5, 0) == 5);
+	CHECK(send(client, "second", 6, 0) == 6);
+	CHECK(recv(server, buffer, sizeof(buffer), 0) == 5 && !memcmp(buffer, "first", 5));
+	CHECK(recv(server, buffer, sizeof(buffer), 0) == 6 && !memcmp(buffer, "second", 6));
+	struct ucred cred;
+	size = sizeof(cred);
+	CHECK(getsockopt(server, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0
+			&& cred.pid == getpid());
+	close(server);
+	close(client);
+	close(listener);
+	CHECK(unlink(addr.sun_path) == 0);
+}
+
+// Whether the user namespace this runs in maps `id` (inside), by
+// /proc/self/uid_map; -1 if it cannot be read.
+static int map_holds(uint32_t id) {
+	FILE *map = fopen("/proc/self/uid_map", "r");
+	if(!map)
+		return -1;
+	unsigned long inside, outside, count;
+	int holds = 0;
+	while(fscanf(map, "%lu %lu %lu", &inside, &outside, &count) == 3)
+		holds |= id >= inside && id - inside < count;
+	fclose(map);
+	return holds;
+}
+
+// Whether this runs in a user namespace of its own: one whose map is not
+// the whole of the ids.
+static int in_container(void) {
+	FILE *map = fopen("/proc/self/uid_map", "r");
+	if(!map)
+		return 0;
+	unsigned long inside, outside, count;
+	int whole = fscanf(map, "%lu %lu %lu", &inside, &outside, &count) == 3 && inside == 0 &&
+			outside == 0 && count == 4294967295UL;
+	fclose(map);
+	return !whole;
+}
+
+// A process's credentials inside a container (ADR 0632): root there, with
+// the OCI runtime's capability sets; a user it becomes is checked as that
+// user; an id outside the map is EINVAL; and setgroups after `deny` is
+// EPERM. Run outside a container it has nothing to run on.
+static void credentials(void) {
+	if(!in_container()) {
+		skip("not in a container's user namespace");
+		return;
+	}
+	CHECK(getuid() == 0 && geteuid() == 0 && getgid() == 0);
+	// The OCI runtime's sets: whatever they are, root's effective set is
+	// its permitted one, and both hold what setuid and setgid need.
+	struct cap_header header = {LINUX_CAP_VERSION_3, 0};
+	struct cap_data data[2];
+	CHECK(syscall(SYS_capget, &header, data) == 0);
+	CHECK(data[0].effective == data[0].permitted && data[1].effective == data[1].permitted);
+	CHECK(data[0].effective & (1U << 6) && data[0].effective & (1U << 7));
+	CHECK(raw_prctl(LINUX_PR_CAPBSET_READ, 7, 0) == 1);
+	// An id the map does not hold.
+	if(map_holds(70000) == 0)
+		CHECK_ERROR(setuid(70000), EINVAL);
+	// A file of root's that only root may write.
+	char path[PATH_MAX];
+	int fd = open(in_scratch(path, sizeof(path), "roots"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	CHECK(fd >= 0);
+	close(fd);
+	CHECK(chmod(path, 0644) == 0);
+	CHECK(chmod(scratch, 0755) == 0);
+	pid_t child = fork();
+	if(child == 0) {
+		if(setresuid(33, 33, 33) != 0)
+			_exit(2);
+		uid_t real, effective, saved;
+		if(getresuid(&real, &effective, &saved) != 0 || real != 33 || saved != 33)
+			_exit(3);
+		struct cap_data none[2];
+		if(syscall(SYS_capget, &header, none) != 0 || none[0].effective || none[0].permitted)
+			_exit(4);
+		errno = 0;
+		int opened = open(path, O_WRONLY);
+		_exit(opened < 0 && errno == EACCES ? 0 : 5);
+	}
+	CHECK_EXITED(child, 0);
+	// setgroups in a namespace whose setgroups file says deny.
+	child = fork();
+	if(child == 0) {
+		if(syscall(SYS_unshare, (long)CLONE_NEWUSER) != 0)
+			_exit(0);
+		int file = open("/proc/self/setgroups", O_WRONLY);
+		if(file < 0 || write(file, "deny", 4) != 4)
+			_exit(6);
+		close(file);
+		_exit(syscall(SYS_setgroups, 0L, NULL) == -1 && errno == EPERM ? 0 : 7);
+	}
+	CHECK_EXITED(child, 0);
+	unlink(path);
+}
+
+// A container's host name (ADR 0634): uname gives the name the container
+// was given, and sethostname and setdomainname change it for the
+// container alone, which the test that runs the case checks outside. A
+// name longer than 64 bytes is EINVAL. Run outside a container it has
+// nothing to run on.
+static void uts(void) {
+	if(!in_container()) {
+		skip("not in a container's user namespace");
+		return;
+	}
+	struct utsname before;
+	CHECK(uname(&before) == 0);
+	CHECK(sethostname("linux-core-uts", 14) == 0);
+	CHECK(setdomainname("linux-core.test", 15) == 0);
+	struct utsname after;
+	CHECK(uname(&after) == 0);
+	CHECK(strcmp(after.nodename, "linux-core-uts") == 0);
+	CHECK(strcmp(after.domainname, "linux-core.test") == 0);
+	char name[65];
+	CHECK(gethostname(name, sizeof(name)) == 0 && strcmp(name, "linux-core-uts") == 0);
+	// A child shares it, as it shares the namespace.
+	pid_t child = fork();
+	if(child == 0) {
+		struct utsname seen;
+		_exit(uname(&seen) == 0 && strcmp(seen.nodename, "linux-core-uts") == 0 ? 0 : 1);
+	}
+	CHECK_EXITED(child, 0);
+	char long_name[66];
+	memset(long_name, 'n', sizeof(long_name));
+	CHECK_ERROR(sethostname(long_name, 65), EINVAL);
+	CHECK(sethostname(long_name, 64) == 0);
+	CHECK(sethostname(before.nodename, strlen(before.nodename)) == 0);
+	CHECK(setdomainname(before.domainname, strlen(before.domainname)) == 0);
+}
+
+// A container's seccomp profile that refuses mkdir with EPERM, which the
+// runtime set with radix-process(2)'s exec_filter before this program's
+// first instruction (ADR 0634): mkdir fails with EPERM, and getpid, which
+// the profile allows, works. Run with --no-files, as under such a profile
+// the program can make no directory of its own; in no container it has
+// nothing to run on.
+static void exec_filter(void) {
+	if(!in_container()) {
+		skip("not in a container's user namespace");
+		return;
+	}
+	CHECK_ERROR(mkdir("/tmp/linux-core-refused", 0755), EPERM);
+	CHECK(getpid() > 0);
+	CHECK(syscall(SYS_getpid) == getpid());
+}
+
+// System V shared memory and semaphores (ADR 0634): a segment made,
+// attached, written in a child and read in the parent, its status, a
+// detach and IPC_RMID; a semaphore a child takes with SEM_UNDO comes back
+// when it exits, IPC_NOWAIT and semtimedop give up with EAGAIN, and a set
+// removed is gone.
+static void sysv(void) {
+	int id = shmget(IPC_PRIVATE, 2 * PAGE, IPC_CREAT | 0600);
+	CHECK(id >= 0);
+	if(id < 0)
+		return;
+	char *shared = shmat(id, NULL, 0);
+	CHECK(shared != (void *)-1);
+	if(shared == (void *)-1) {
+		shmctl(id, IPC_RMID, NULL);
+		return;
+	}
+	pid_t child = fork();
+	if(child == 0) {
+		strcpy(shared + PAGE, "written by the child");
+		_exit(0);
+	}
+	CHECK_EXITED(child, 0);
+	CHECK(strcmp(shared + PAGE, "written by the child") == 0);
+	struct shmid_ds status;
+	CHECK(shmctl(id, IPC_STAT, &status) == 0);
+	CHECK(status.shm_segsz == 2 * PAGE && status.shm_nattch == 1);
+	CHECK(status.shm_cpid == getpid() && (status.shm_perm.mode & 0777) == 0600);
+	CHECK(status.shm_perm.uid == geteuid() && status.shm_perm.cuid == geteuid());
+	// Attached twice, read only the second time.
+	const char *again = shmat(id, NULL, SHM_RDONLY);
+	CHECK(again != (void *)-1 && strcmp(again + PAGE, "written by the child") == 0);
+	CHECK(shmctl(id, IPC_STAT, &status) == 0 && status.shm_nattch == 2);
+	CHECK(shmdt(again) == 0);
+	CHECK_ERROR(shmdt(shared + 1), EINVAL);
+	CHECK(shmdt(shared) == 0);
+	CHECK_ERROR(shmdt(shared), EINVAL);
+	CHECK(shmctl(id, IPC_RMID, NULL) == 0);
+	CHECK_ERROR(shmctl(id, IPC_STAT, &status), EINVAL);
+	CHECK_ERROR(shmat(id, NULL, 0), EINVAL);
+
+	int set = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600);
+	CHECK(set >= 0);
+	if(set < 0)
+		return;
+	CHECK(semctl(set, 0, SETVAL, 1) == 0);
+	CHECK(semctl(set, 0, GETVAL) == 1 && semctl(set, 1, GETVAL) == 0);
+	child = fork();
+	if(child == 0) {
+		struct sembuf take = {0, -1, SEM_UNDO};
+		if(semop(set, &take, 1) != 0)
+			_exit(2);
+		_exit(semctl(set, 0, GETVAL) == 0 && semctl(set, 0, GETPID) == getpid() ? 0 : 3);
+	}
+	CHECK_EXITED(child, 0);
+	// Its undo gave the semaphore back as it exited.
+	CHECK(semctl(set, 0, GETVAL) == 1);
+	struct sembuf wait_zero = {1, -1, IPC_NOWAIT};
+	CHECK_ERROR(semop(set, &wait_zero, 1), EAGAIN);
+	struct sembuf take = {1, -1, 0};
+	struct timespec short_wait = {0, 20 * 1000 * 1000};
+	long long before = now_ns(CLOCK_MONOTONIC);
+	CHECK_ERROR(semtimedop(set, &take, 1, &short_wait), EAGAIN);
+	CHECK(now_ns(CLOCK_MONOTONIC) - before >= 15 * 1000 * 1000);
+	unsigned short values[2] = {4, 5};
+	CHECK(semctl(set, 0, SETALL, values) == 0);
+	values[0] = values[1] = 0;
+	CHECK(semctl(set, 0, GETALL, values) == 0 && values[0] == 4 && values[1] == 5);
+	struct semid_ds set_status;
+	CHECK(semctl(set, 0, IPC_STAT, &set_status) == 0 && set_status.sem_nsems == 2);
+	CHECK(semctl(set, 0, IPC_RMID) == 0);
+	CHECK_ERROR(semctl(set, 0, GETVAL), EINVAL);
+}
+
+// The name and number of namespace link `kind` of this process, as
+// readlink gives it: `kind:[number]`; 0 if it is not one.
+static unsigned long namespace_number(const char *kind) {
+	char path[64], link[96], expected[32];
+	snprintf(path, sizeof(path), "/proc/self/ns/%s", kind);
+	ssize_t len = readlink(path, link, sizeof(link) - 1);
+	if(len <= 0)
+		return 0;
+	link[len] = 0;
+	unsigned long number = 0;
+	int end = 0;
+	snprintf(expected, sizeof(expected), "%s:[%%lu]%%n", kind);
+	if(sscanf(link, expected, &number, &end) != 1 || end != len)
+		return 0;
+	return number;
+}
+
+// Linux's fixed number of the machine's own PID namespace.
+#define MACHINE_PID_NAMESPACE 4026531836UL
+
+// The links of /proc/self/ns (ADR 0634): each reads `kind:[number]`; a
+// child's PID namespace is its parent's; an open one is a file whose
+// inode is that number, which `setns` with its own namespace takes; and
+// in a container the PID namespace is not the machine's.
+static void ns_links(void) {
+	static const char *const kinds[] = {"pid", "pid_for_children", "user", "uts", "ipc",
+			"mnt", "net", "cgroup", "time", "time_for_children"};
+	const char *link_kind[] = {"pid", "pid", "user", "uts", "ipc", "mnt", "net", "cgroup",
+			"time", "time"};
+	char path[64], link[96];
+	for(size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+		snprintf(path, sizeof(path), "/proc/self/ns/%s", kinds[i]);
+		ssize_t len = readlink(path, link, sizeof(link) - 1);
+		CHECK(len > 0);
+		if(len <= 0)
+			continue;
+		link[len] = 0;
+		size_t name = strlen(link_kind[i]);
+		CHECK(strncmp(link, link_kind[i], name) == 0 && link[name] == ':');
+	}
+	unsigned long pid = namespace_number("pid");
+	CHECK(pid != 0);
+	int pipes[2];
+	CHECK(pipe(pipes) == 0);
+	pid_t child = fork();
+	if(child == 0) {
+		unsigned long seen = namespace_number("pid");
+		_exit(write(pipes[1], &seen, sizeof(seen)) == sizeof(seen) ? 0 : 1);
+	}
+	CHECK_EXITED(child, 0);
+	unsigned long childs = 0;
+	CHECK(read(pipes[0], &childs, sizeof(childs)) == sizeof(childs) && childs == pid);
+	close(pipes[0]);
+	close(pipes[1]);
+	int fd = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0);
+	if(fd >= 0) {
+		struct stat st;
+		CHECK(fstat(fd, &st) == 0 && st.st_ino == pid);
+		CHECK(syscall(SYS_setns, fd, (long)CLONE_NEWPID) == 0 || errno == EPERM);
+		close(fd);
+	}
+	if(in_container())
+		CHECK(pid != MACHINE_PID_NAMESPACE);
+	else if(on_dukovo)
+		CHECK(pid == MACHINE_PID_NAMESPACE);
+	CHECK_ERROR(readlink("/proc/self/ns/none", link, sizeof(link)), ENOENT);
+}
+
 struct test_case {
 	const char *name;
 	void (*run)(void);
@@ -2766,9 +3313,24 @@ static const struct test_case CASES[] = {
 	{"capabilities", capabilities},
 	{"close_range_unshare", close_range_unshare},
 	{"statfs", statfs_case},
+	{"numbers", numbers},
+	{"seqpacket", seqpacket},
+	{"sysv", sysv},
+	{"ns_links", ns_links},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };
+
+// The cases that run only when named, as they need what a boot of the
+// system alone does not give: a container's user namespace, which the
+// tests of containers run them in.
+static const struct test_case NAMED_ONLY[] = {
+	{"credentials", credentials},
+	{"uts", uts},
+	{"exec_filter", exec_filter},
+};
+
+enum { NAMED_COUNT = sizeof(NAMED_ONLY) / sizeof(NAMED_ONLY[0]) };
 
 // Ends the program when a case takes longer than CASE_LIMIT_SECONDS. Every
 // signal is blocked in this thread, so that none of them is ever its to
@@ -2863,6 +3425,7 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	int selected[CASE_COUNT] = {0};
+	int named[NAMED_COUNT] = {0};
 	int some_selected = 0;
 	for(int i = 1; i < argc; i++) {
 		if(i + 1 < argc && !strcmp(argv[i], "--native")) {
@@ -2871,11 +3434,16 @@ int main(int argc, char **argv) {
 			native_pwd_program = argv[++i];
 		} else if(i + 1 < argc && !strcmp(argv[i], "--started-in")) {
 			started_in = argv[++i];
+		} else if(!strcmp(argv[i], "--no-files")) {
+			no_files = 1;
 		} else {
 			int found = 0;
 			for(int j = 0; j < CASE_COUNT; j++)
 				if(!strcmp(argv[i], CASES[j].name))
 					selected[j] = found = some_selected = 1;
+			for(int j = 0; j < NAMED_COUNT; j++)
+				if(!strcmp(argv[i], NAMED_ONLY[j].name))
+					named[j] = found = some_selected = 1;
 			if(!found) {
 				printf("linux-core: there is no case named %s\n", argv[i]);
 				return 2;
@@ -2893,7 +3461,7 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	snprintf(scratch, sizeof(scratch), "%s/linux-core-XXXXXX", base);
-	if(!mkdtemp(scratch)) {
+	if(!no_files && !mkdtemp(scratch)) {
 		printf("linux-core: cannot make a directory in %s: %s\n", base, strerror(errno));
 		return 2;
 	}
@@ -2908,7 +3476,16 @@ int main(int argc, char **argv) {
 			failed++;
 		skipped += case_skipped;
 	}
-	nftw(scratch, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+	for(int i = 0; i < NAMED_COUNT; i++) {
+		if(!named[i])
+			continue;
+		ran++;
+		if(!run_case(&NAMED_ONLY[i]))
+			failed++;
+		skipped += case_skipped;
+	}
+	if(!no_files)
+		nftw(scratch, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
 	if(failed) {
 		printf("linux-core: %d of %d failed\n", failed, ran);
 		return 1;

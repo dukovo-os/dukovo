@@ -852,7 +852,11 @@ impl Drop for Handle {
     }
 }
 
-fn char_device(id: u64) -> Stat {
+/// The status of a terminal's device numbered `id`, which stands for
+/// device number `device`: Linux's for `/devices/tty` (5:0) and
+/// `/devices/ptmx` (5:2), as devfs's own devices have theirs; 0 for
+/// `pts/N`.
+fn char_device(id: u64, device: u64) -> Stat {
     Stat {
         kind: Kind::CharDevice,
         size: 0,
@@ -863,13 +867,13 @@ fn char_device(id: u64) -> Stat {
         accessed: 0,
         changed: 0,
         links: 1,
-        device: 0,
+        device,
     }
 }
 
 impl Node for Handle {
     fn stat(&self) -> Stat {
-        char_device(self.tty.id)
+        char_device(self.tty.id, 0)
     }
 
     fn kind(&self) -> Kind {
@@ -922,7 +926,7 @@ struct Entry {
 
 impl Node for Entry {
     fn stat(&self) -> Stat {
-        char_device(self.tty.id)
+        char_device(self.tty.id, 0)
     }
 
     fn kind(&self) -> Kind {
@@ -946,7 +950,7 @@ pub struct Ptmx(pub u64);
 
 impl Node for Ptmx {
     fn stat(&self) -> Stat {
-        char_device(self.0)
+        char_device(self.0, radix_vfs::device_number(5, 2))
     }
 
     fn kind(&self) -> Kind {
@@ -970,7 +974,7 @@ pub struct Current(pub u64);
 
 impl Node for Current {
     fn stat(&self) -> Stat {
-        char_device(self.0)
+        char_device(self.0, radix_vfs::device_number(5, 0))
     }
 
     fn kind(&self) -> Kind {
@@ -1226,12 +1230,14 @@ fn remove_entry(tty: &Tty) {
     }
 }
 
-/// Makes `/devices/pts` in the device tree `root`, with `/devices/ptmx` and
-/// `/devices/tty`.
+/// Makes `/devices/pts` in the device tree `root`, with `/devices/ptmx`,
+/// also `/devices/pts/ptmx`, as Linux's devpts has it and a container's
+/// `/dev/ptmx` leads to, and `/devices/tty`.
 pub fn init(root: &FixedDir) -> radix_vfs::Result<()> {
     let pts = root.add_dir("pts", next_id())?;
-    let _ = PTS.set(pts);
     let ptmx: NodeRef = mem::arc(Ptmx(next_id()))?;
+    pts.add("ptmx", ptmx.clone())?;
+    let _ = PTS.set(pts);
     root.add("ptmx", ptmx)?;
     let current: NodeRef = mem::arc(Current(next_id()))?;
     root.add("tty", current)

@@ -39,6 +39,7 @@ use radix_sync::{Mutex, rcu};
 
 use crate::attributes::{self, Inherited};
 use crate::mem::{self, KVec};
+use crate::owners;
 use crate::path::{self, Component};
 use crate::writes::Writer;
 use crate::{
@@ -171,6 +172,11 @@ impl Mount {
         self.read_only || self.fs.read_only()
     }
 
+    /// The id of the view it is, if it is a view's ([`crate::view`]).
+    pub fn view_id(&self) -> Option<u64> {
+        self.view.as_ref().map(crate::view::View::id)
+    }
+
     /// Where it is in the tree, from the root: `""` for the root mount.
     pub fn path(&self) -> &str {
         core::str::from_utf8(&self.path).unwrap_or("?")
@@ -291,6 +297,12 @@ impl Location {
 /// 0777. In a directory with the set-group-ID bit, as POSIX lets Linux
 /// have it, it takes the directory's group, and a directory that bit
 /// too, so that a shared folder's files all take its group.
+///
+/// Through a capability with a user map ([`owners`], ADR 0632), the mode
+/// so made and the caller's inside ids go in the node's owner record
+/// ([`owners::InsideWho::made`]), and the node itself gets
+/// [`owners::forced_mode`]'s mode and no access lists, so that the person
+/// it truly belongs to can always read and write it.
 pub fn made_with(who: &Who, dir: &Location, access: Access, kind: Kind) -> Result<Made> {
     let parent = dir.node.access();
     let mut access = access;
@@ -305,27 +317,42 @@ pub fn made_with(who: &Who, dir: &Location, access: Access, kind: Kind) -> Resul
             None => access.mode &= !(who.file_mask & 0o777),
         }
     }
+    if let Some(inside) = &who.inside {
+        let record = inside.made(&*dir.node, kind, access.mode);
+        let mode = owners::forced_mode(kind, access.mode);
+        let group = if parent.mode & mode::SET_GROUP != 0 { parent.group } else { access.group };
+        let access = Access { group, mode, ..access };
+        return Ok(Made { access, inherited: Inherited::default(), record: Some(record) });
+    }
     if parent.mode & mode::SET_GROUP != 0 {
         let extra = if kind == Kind::Directory { mode::SET_GROUP } else { 0 };
         access = Access { group: parent.group, mode: access.mode | extra, ..access };
     }
-    Ok(Made { access, inherited })
+    Ok(Made { access, inherited, record: None })
 }
 
-/// What [`made_with`] gives a node about to be made: its access, and what
-/// it takes of its directory's default access list.
+/// What [`made_with`] gives a node about to be made: its access, what it
+/// takes of its directory's default access list, and the owner record
+/// it gets.
 pub struct Made {
     /// Its owner, group and mode.
     pub access: Access,
     inherited: Inherited,
+    record: Option<owners::OwnerRecord>,
 }
 
 impl Made {
     /// Sets on `node`, just made as `name` in `dir`, the access lists it
-    /// takes. If that fails the node goes again, as Linux makes none it
-    /// cannot give its lists: without them its group bits, which are the
-    /// list's mask, would be its group's.
+    /// takes and its owner record. If that fails the node goes again, as
+    /// Linux makes none it cannot give its lists: without them its group
+    /// bits, which are the list's mask, would be its group's, and without
+    /// its record it would show the wrong owner.
     pub fn finish(&self, dir: &dyn crate::Node, name: &str, node: &NodeRef) -> Result<()> {
+        if let Some(record) = &self.record {
+            owners::write_made(&**node, record).inspect_err(|_| {
+                let _ = dir.remove(name);
+            })?;
+        }
         if self.inherited.is_empty() {
             return Ok(());
         }
@@ -385,6 +412,9 @@ fn may_change(who: &Who, dir: &Location) -> Result<()> {
 /// POSIX has it (ADR 0214).
 fn may_remove(who: &Who, dir: &Location, node: &dyn crate::Node) -> Result<()> {
     may_change(who, dir)?;
+    if let Some(inside) = &who.inside {
+        inside.may_remove(&*dir.node, node)?;
+    }
     if who.bypass {
         return Ok(());
     }
@@ -867,6 +897,14 @@ impl Vfs {
         if flags.directory && kind != Kind::Directory {
             return Err(Error::NotDirectory);
         }
+        // A device a record shows opens as on a `nodev` mount: containers
+        // get theirs bound in from outside (ADR 0632).
+        if who.inside.is_some()
+            && let Some(record) = at.node.owner_record()
+            && matches!(record.kind, Some(Kind::BlockDevice | Kind::CharDevice))
+        {
+            return Err(Error::Denied);
+        }
         // A directory is listed and changed through, each checked then.
         let asked = flags.want | if flags.truncate { want::WRITE } else { 0 };
         if !made && kind != Kind::Directory && asked != 0 {
@@ -921,7 +959,8 @@ impl Vfs {
         dir.writable()?;
         may_change(who, &dir)?;
         let made = made_with(who, &dir, Access { mode: 0o777, ..access }, Kind::Symlink)?;
-        dir.node.make_link(name, target, made.access).map(drop)
+        let node = dir.node.make_link(name, target, made.access)?;
+        made.finish(&*dir.node, name, &node)
     }
 
     /// Makes `to` beneath `to_base` another name of the file `path`
@@ -964,6 +1003,9 @@ impl Vfs {
             if !who.owns(access) && !usable {
                 return Err(Error::NotPermitted);
             }
+        }
+        if let Some(inside) = &who.inside {
+            inside.may_link(&*from.node)?;
         }
         dir.node.link(name, &from.node)
     }
@@ -1104,7 +1146,11 @@ impl Vfs {
     }
 
     /// Makes `path` beneath `base` a new, empty subvolume
-    /// ([`crate::Node::make_subvolume`]).
+    /// ([`crate::Node::make_subvolume`]), whose top directory is `who`'s,
+    /// mode 0755, as Linux makes it, and as a directory made there would
+    /// be: its group the directory's if that sets its group, its mode less
+    /// the mask, and the record of an owner inside a user map. It goes
+    /// again if it cannot be given them.
     pub fn make_subvolume(&self, who: &Who, base: &Location, path: &str) -> Result<()> {
         let (dir, name) = self.resolve_new(who, base, path)?;
         dir.writable()?;
@@ -1112,7 +1158,23 @@ impl Vfs {
             return Err(Error::Exists);
         }
         may_change(who, &dir)?;
-        dir.node.make_subvolume(name)
+        let wanted = Access { owner: who.user, group: who.group, mode: 0o755 };
+        let made = made_with(who, &dir, wanted, Kind::Directory)?;
+        dir.node.make_subvolume(name)?;
+        let change = crate::AccessChange {
+            owner: Some(made.access.owner),
+            group: Some(made.access.group),
+            mode: Some(made.access.mode),
+            drop_set_ids: false,
+        };
+        let top = dir.node.lookup(name)?;
+        let given = top.set_access(&change).and_then(|()| made.finish(&*dir.node, name, &top));
+        if given.is_err() {
+            // A subvolume in use is not removed.
+            drop(top);
+            let _ = dir.node.remove_subvolume(name);
+        }
+        given
     }
 
     /// Makes `to` beneath `to_base` a snapshot of the subvolume that holds

@@ -3,7 +3,8 @@
 
 # The fuzz targets of the update path's parsers (ADR 0536), of linuxd's
 # netlink request parser (ADR 0621) and of the kernel's classic BPF
-# (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), run by `./ob test fuzz` with
+# (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623) and of
+# Hull's seccomp profiles (ADR 0637), run by `./ob test fuzz` with
 # cargo-fuzz on the pinned nightly. They build on the host, in a workspace
 # and with a Cargo.lock of their own, apart from the programs' for Radix
 # and from their host builds.
@@ -24,11 +25,20 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 linuxd = { path = "../linuxd" }
 radix-bpf = { path = "../../../kernel/lib/bpf" }
+radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
 slots = { path = "../slots" }
 system-release = { path = "../system-release" }
 tuf = { path = "../tuf" }
+
+[features]
+# The seccomp-profile target includes systools' hull/seccomp.rs as a module
+# of its own, and that file keeps its reference evaluator behind systools'
+# own feature of this name.
+default = ["fuzz"]
+fuzz = []
 
 [[bin]]
 name = "release-list"
@@ -103,6 +113,13 @@ bench = false
 [[bin]]
 name = "bpf-filter"
 path = "fuzz_targets/bpf-filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seccomp-profile"
+path = "fuzz_targets/seccomp-profile.rs"
 test = false
 doc = false
 bench = false

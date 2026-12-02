@@ -63,6 +63,28 @@ fn rings_wrap_and_keep_order() {
 }
 
 #[test]
+fn bytes_skipped_and_unwritten_leave_the_rest_in_order() {
+    let mut ring = Ring::new([0u8; 8]);
+    ring.push(b"abcdef");
+    assert_eq!(ring.skip(4), 4);
+    // "efghij" lies in two pieces, and the last write is taken back.
+    assert_eq!(ring.push(b"ghij"), 4);
+    assert_eq!(ring.unwrite(3), 3);
+    assert_eq!(ring.len(), 3);
+    assert_eq!(ring.push(b"xyz"), 3);
+    assert_eq!(ring.skip(1), 1);
+    let mut out = [0u8; 8];
+    assert_eq!(ring.pop(&mut out), 5);
+    assert_eq!(&out[..5], b"fgxyz");
+    // Neither goes past what the ring holds.
+    ring.push(b"ab");
+    assert_eq!(ring.skip(5), 2);
+    assert!(ring.is_empty());
+    assert_eq!(ring.unwrite(1), 0);
+    assert_eq!(ring.push(b"12345678"), 8, "an empty ring starts over");
+}
+
+#[test]
 fn a_peek_shows_both_pieces_and_takes_nothing() {
     let mut ring = Ring::new([0u8; 8]);
     ring.push(b"abcdef");

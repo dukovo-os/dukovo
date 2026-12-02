@@ -201,6 +201,17 @@ is signalled, without blocking a thread), *msg_ring* (posts a completion
 to another ring), *random* (16 random bytes), *timeout*, and *read*,
 *write* and *sync* of a file (see *radix-files*(7)). See *radix-ring*(2).
 
+# LOCAL SOCKETS
+
+A local socket is two pipes, one each way, which *process.socket* and
+*process.socket_pair* make. With the flag *records* in *PipeFlags* each
+pipe keeps the bounds of what is sent on it, and the socket is a sequenced
+packet socket, *SOCK_SEQPACKET* (ADR 0633): each send is one record that
+goes whole or waits, and each receive takes one record. conmon's sync
+pipes and a container's attach socket are of this kind. How the C library
+and the Linux table make and use them is in *radix-posix*(7), under
+SOCKETS.
+
 # RANDOM NUMBERS
 
 Every program receives a capability to the kernel's random number
@@ -299,6 +310,6 @@ log with the program's name and thread number.
 
 *radix-errors*(2), *radix-capability*(2), *radix-endpoint*(2),
 *radix-notification*(2), *radix-ring*(2), *radix-random*(2),
-*radix-process*(2), *radix-startup*(2), *radix-processes*(7),
+*radix-process*(2), *radix-startup*(2), *radix-processes*(7), *radix-posix*(7),
 *radix-capabilities*(7), *radix-scheduling*(7), *radix-debug*(7),
 *dukovo-boot*(7), *spark*(8), *ob*(1)

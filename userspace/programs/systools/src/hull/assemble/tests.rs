@@ -1,0 +1,704 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The plan-to-calls mapping of `create`, against a fake system that
+//! records each call in words and makes objects in slots from 1000.
+
+use std::collections::BTreeSet;
+
+use radix_abi::capability::Rights;
+use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind};
+use radix_abi::startup;
+
+use super::layout::{Attach, Layout, Source};
+use super::*;
+use crate::hull::plan::{Ids, from_json};
+
+/// A system that records what it is asked.
+#[derive(Default)]
+struct Fake {
+    calls: Vec<String>,
+    next: u32,
+    /// The call, by its first word, that fails.
+    failing: Option<&'static str>,
+    /// The paths `open_program` finds.
+    programs: BTreeSet<String>,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake { next: 1000, ..Fake::default() }
+    }
+
+    fn call(&mut self, words: String) -> Result<(), Failed> {
+        let name = words.split(' ').next().unwrap_or_default().to_string();
+        self.calls.push(words);
+        if self.failing == Some(name.as_str()) { Err(format!("{name}: refused")) } else { Ok(()) }
+    }
+
+    fn make(&mut self, words: impl std::fmt::Display) -> Result<u32, Failed> {
+        let slot = self.next;
+        self.next += 1;
+        self.call(format!("{words} -> {slot}"))?;
+        Ok(slot)
+    }
+
+    /// The calls that start with `start`.
+    fn all(&self, start: &str) -> Vec<&String> {
+        self.calls.iter().filter(|call| call.starts_with(start)).collect()
+    }
+
+    /// The index of the first call that starts with `start`.
+    fn at(&self, start: &str) -> usize {
+        self.calls
+            .iter()
+            .position(|call| call.starts_with(start))
+            .unwrap_or_else(|| panic!("no call {start}: {:#?}", self.calls))
+    }
+
+    fn has(&self, start: &str) -> bool {
+        self.calls.iter().any(|call| call.starts_with(start))
+    }
+
+    /// The slot the `nth` call that starts with `start` made.
+    fn made_nth(&self, start: &str, nth: usize) -> u32 {
+        let call = self.all(start)[nth];
+        call.rsplit(' ').next().unwrap().parse().unwrap()
+    }
+
+    fn made(&self, start: &str) -> u32 {
+        self.made_nth(start, 0)
+    }
+}
+
+impl System for Fake {
+    fn create_domain(
+        &mut self,
+        parent: u32,
+        name: &str,
+        weight: u32,
+        pages: u64,
+    ) -> Result<u32, Failed> {
+        self.make(format!("create_domain {parent} {name} {weight} {pages}"))
+    }
+    fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed> {
+        self.call(format!("set_threads {domain} {limit}"))
+    }
+    fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed> {
+        self.call(format!("set_io {domain} {weight} {rates:?}"))
+    }
+    fn processes(&mut self, domain: u32) -> Result<u32, Failed> {
+        self.make(format!("processes {domain}"))
+    }
+    fn make_number_space(&mut self) -> Result<u32, Failed> {
+        self.make("make_number_space")
+    }
+    fn make_user_map(&mut self, users: &[u8], groups: &[u8]) -> Result<u32, Failed> {
+        self.make(format!("make_user_map {users:?} {groups:?}"))
+    }
+    fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed> {
+        self.make(format!("make_host_name {name:?} {domain:?}"))
+    }
+    fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed> {
+        let words = if rights == GIVEN {
+            "given"
+        } else if rights == READ_ONLY {
+            "read"
+        } else {
+            "other"
+        };
+        self.make(format!("narrow {slot} {words}"))
+    }
+    fn map_owners(&mut self, tree: u32, map: u32) -> Result<u32, Failed> {
+        self.make(format!("map_owners {tree} {map}"))
+    }
+    fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make(format!("memory_filesystem {of}"))
+    }
+    fn open(&mut self, from: u32, path: &str, folder: bool, write: bool) -> Result<u32, Failed> {
+        self.make(format!("open {from} {path} folder={folder} write={write}"))
+    }
+    fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed> {
+        if self.programs.contains(path) {
+            self.make(format!("open_program {from} {path}")).map(Some)
+        } else {
+            self.call(format!("open_program {from} {path} missing")).map(|()| None)
+        }
+    }
+    fn make_endpoint(&mut self) -> Result<u32, Failed> {
+        self.make("make_endpoint")
+    }
+    fn serve_fuse(&mut self, connection: u32) -> Result<u32, Failed> {
+        self.make(format!("serve_fuse {connection}"))
+    }
+    fn make_view(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make(format!("make_view {of}"))
+    }
+    fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
+        self.call(format!("attach {view} {at} {what}"))
+    }
+    fn attach_names(
+        &mut self,
+        view: u32,
+        at: &str,
+        what: u32,
+        names: &[String],
+    ) -> Result<(), Failed> {
+        self.call(format!("attach_names {view} {at} {what} {}", names.join(",")))
+    }
+    fn attach_link(&mut self, view: u32, at: &str, target: &str) -> Result<(), Failed> {
+        self.call(format!("attach_link {view} {at} {target}"))
+    }
+    fn create_process(&mut self) -> Result<u32, Failed> {
+        self.make("create_process")
+    }
+    fn create_process_in(&mut self, domain: u32) -> Result<u32, Failed> {
+        self.make(format!("create_process_in {domain}"))
+    }
+    fn join(&mut self, child: u32, what: u32) -> Result<(), Failed> {
+        self.call(format!("join {child} {what}"))
+    }
+    fn exec_filter(
+        &mut self,
+        child: u32,
+        program: &[u8],
+        flags: ExecFilterFlags,
+    ) -> Result<(), Failed> {
+        self.call(format!("exec_filter {child} {} {}", program.len(), flags.0))
+    }
+    fn set_credentials(&mut self, child: u32, block: &[u8]) -> Result<(), Failed> {
+        self.call(format!("set_credentials {child} {}", block.len()))
+    }
+    fn start_limit(
+        &mut self,
+        child: u32,
+        kind: LimitKind,
+        soft: u64,
+        hard: u64,
+    ) -> Result<(), Failed> {
+        self.call(format!("start_limit {child} {kind:?} {soft} {hard}"))
+    }
+    fn share(&mut self, child: u32, from: u32, to: u32, rights: Rights) -> Result<(), Failed> {
+        self.call(format!("share {child} {from} {to} {}", rights.bits()))
+    }
+    fn give_network(&mut self, child: u32) -> Result<(), Failed> {
+        self.call(format!("give_network {child}"))
+    }
+    fn give_jit(&mut self, child: u32) -> Result<(), Failed> {
+        self.call(format!("give_jit {child}"))
+    }
+    fn number(&mut self, child: u32) -> Result<u64, Failed> {
+        self.call(format!("number {child}"))?;
+        Ok(u64::from(child) + 5000)
+    }
+    fn local_number(&mut self, numbers: u32, machine: u64) -> Result<u64, Failed> {
+        self.call(format!("local_number {numbers} {machine}"))?;
+        Ok(machine - 5000 - 990)
+    }
+    fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed> {
+        // The block's strings, NUL-ended after a header of 16 bytes.
+        let strings: Vec<String> = block[16..]
+            .split(|&byte| byte == 0)
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        self.call(format!("exec {child} {program} {}", strings.join(" ").trim_end()))
+    }
+    fn stop(&mut self, domain: u32) {
+        self.calls.push(format!("stop {domain}"));
+    }
+    fn close(&mut self, slot: u32) {
+        self.calls.push(format!("close {slot}"));
+    }
+}
+
+const OWN: Ids = Ids { uid: 1000, gid: 1000 };
+
+/// The `linux` of a container with every namespace, mapped to the person.
+const ALL: &str = r#"{"namespaces": [{"type": "pid"}, {"type": "mount"}, {"type": "ipc"},
+    {"type": "uts"}, {"type": "network"}, {"type": "user"}],
+    "uidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}],
+    "gidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}]}"#;
+
+/// A root shell's `process`.
+const ROOT_SHELL: &str = r#"{"cwd": "/work", "args": ["sh"], "env": ["PATH=/bin"],
+    "user": {"uid": 0, "gid": 0}}"#;
+
+/// A plan of `process`, `linux` and `extra` members.
+fn plan_of(process: &str, linux: &str, extra: &str) -> Plan {
+    let text = format!(
+        r#"{{"ociVersion": "1.3.0", "process": {process}, "root": {{"path": "rootfs"}},
+            "linux": {linux} {extra}}}"#
+    );
+    from_json(text.as_bytes(), OWN).unwrap()
+}
+
+fn plan() -> Plan {
+    plan_of(ROOT_SHELL, ALL, r#", "hostname": "box""#)
+}
+
+/// `ALL` without the namespace `name`.
+fn without(name: &str) -> String {
+    ALL.replace(&format!(r#"{{"type": "{name}"}},"#), "")
+}
+
+fn layout() -> Layout {
+    let attach =
+        |at: &str, source: Source, write, folder| Attach { at: at.into(), source, write, folder };
+    Layout {
+        attaches: vec![
+            attach("/usr", Source::Rootfs("usr".into()), true, true),
+            attach("/proc", Source::Linuxd("proc".into()), true, true),
+            attach("/dev/null", Source::Person("/devices/null".into()), true, false),
+            attach("/dev/shm", Source::Ipc, true, true),
+            attach("/tmp", Source::Memory, true, true),
+            attach("/usr/lib", Source::Memory, false, true),
+            attach("/dev/fd", Source::Link("/proc/self/fd".into()), true, false),
+            attach(
+                "/devices",
+                Source::Names {
+                    folder: "/devices".into(),
+                    names: vec!["ptmx".into(), "tty".into()],
+                },
+                true,
+                true,
+            ),
+        ],
+        ..Layout::default()
+    }
+}
+
+fn linuxd_root() -> Vec<Attach> {
+    vec![
+        Attach {
+            at: "/system".into(),
+            source: Source::Person("/system".into()),
+            write: true,
+            folder: true,
+        },
+        Attach { at: "/processes".into(), source: Source::Processes, write: false, folder: true },
+    ]
+}
+
+fn held() -> Held {
+    Held { connection: 70, hull: 71, linuxd: 72, daemon_stdio: [80, 81, 81] }
+}
+
+const ID: &str = "0123456789abcdef0123456789abcdef";
+
+/// Builds `plan`, failing at `failing`: what came of it, and the fake's
+/// record.
+fn assembled(plan: &Plan, failing: Option<&'static str>) -> (Result<Built, String>, Fake) {
+    let mut fake = Fake::new();
+    fake.failing = failing;
+    let layout = layout();
+    let daemon_root = linuxd_root();
+    let held = held();
+    let input = Input {
+        id: ID,
+        plan,
+        layout: &layout,
+        linuxd_root: &daemon_root,
+        rootfs: "/home/alice/b/rootfs",
+        machine_name: "machine",
+        root: "/system/state/hull/1000",
+        mounts_file: "/system/state/hull/1000/x/mounts",
+        held: &held,
+    };
+    let result = build(&mut fake, &input);
+    (result, fake)
+}
+
+/// The slot of linuxd's process, the one process `build` makes in the
+/// domain.
+fn linuxd_of(fake: &Fake) -> u32 {
+    assert_eq!(fake.all("create_process_in").len(), 1, "{:#?}", fake.calls);
+    fake.made("create_process_in")
+}
+
+/// The keeper's slots, as process 1 and an exec's process are put in them.
+const JOINED: Joined =
+    Joined { domain: 89, view: 90, numbers: 91, users: 92, host: Some(93), endpoint: 94 };
+
+/// Process 1's descriptors, as `create` sends them to the keeper.
+const FIRST_FDS: [(u32, u32); 4] = [(64, 0), (65, 1), (66, 2), (67, 3)];
+
+/// Process 1 as the keeper makes it from `plan` with `filter`, failing at
+/// `failing`: what came of it, and the fake's record.
+fn first_of(
+    plan: &Plan,
+    filter: Option<&[u8]>,
+    failing: Option<&'static str>,
+) -> (Result<Made, String>, Fake) {
+    let mut fake = Fake::new();
+    fake.failing = failing;
+    let made = make_process(&mut fake, &JOINED, &plan.process, filter, &FIRST_FDS, plan.network);
+    (made, fake)
+}
+
+#[test]
+fn a_container_without_a_pid_or_mount_namespace_is_refused_before_any_call() {
+    for name in ["pid", "mount"] {
+        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without(name), ""), None);
+        let refused = result.unwrap_err();
+        assert!(refused.contains(&format!("has no {name} namespace")), "{refused}");
+        assert!(fake.calls.is_empty());
+    }
+}
+
+#[test]
+fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
+    let linux = ALL.replace(
+        r#""namespaces""#,
+        r#""resources": {"memory": {"limit": 67108864}, "pids": {"limit": 32},
+            "blockIO": {"weight": 500}}, "namespaces""#,
+    );
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+    result.unwrap();
+    let domain =
+        format!("create_domain {} 0123456789abcdef0123456 100 16384", startup::SLOT_DOMAIN);
+    assert_eq!(fake.calls[0], format!("{domain} -> 1000"));
+    assert_eq!(fake.calls[1], "set_threads 1000 32");
+    let no = u64::MAX;
+    assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
+}
+
+#[test]
+fn the_spaces_are_made_from_the_plan() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let numbers = fake.made("make_number_space");
+    let users = fake.made("make_user_map");
+    let host = fake.made("make_host_name");
+    let mut triple = Vec::new();
+    for word in [0u32, 1000, 1] {
+        triple.extend_from_slice(&word.to_le_bytes());
+    }
+    assert!(fake.has(&format!("make_user_map {triple:?} {triple:?}")));
+    assert!(fake.has(r#"make_host_name "box" """#));
+    assert!([numbers, users, host].iter().all(|space| !fake.has(&format!("join {space}"))));
+}
+
+#[test]
+fn process_1_joins_the_spaces_before_its_filter_and_credentials() {
+    let (made, fake) = first_of(&plan(), Some(&[0u8; 16]), None);
+    let first = made.unwrap().slot;
+    let order = [
+        format!("join {first} 91"),
+        format!("join {first} 92"),
+        format!("join {first} 93"),
+        // Root of the map holds CAP_SYS_ADMIN: no flag.
+        format!("exec_filter {first} 16 0"),
+        format!("set_credentials {first} {}", Credentials::SIZE),
+    ];
+    let indexes: Vec<usize> = order.iter().map(|call| fake.at(call)).collect();
+    assert!(indexes.windows(2).all(|pair| pair[0] < pair[1]), "{:#?}", fake.calls);
+}
+
+#[test]
+fn without_a_uts_namespace_linuxd_is_given_the_machines_name() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("uts"), ""), None);
+    result.unwrap();
+    let host = fake.made(r#"make_host_name "machine" """#);
+    let linuxd = linuxd_of(&fake);
+    let shared = format!("share {linuxd} {host} {} {}", startup::SLOT_HOST, Rights::READ.bits());
+    assert!(fake.has(&shared));
+}
+
+#[test]
+fn the_ipc_filesystem_is_its_own_with_an_ipc_namespace_and_the_persons_without() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
+    assert!(fake.has(&format!("memory_filesystem {base}")));
+    assert!(!fake.calls.iter().any(|call| call.contains("/devices/shm")));
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("ipc"), ""), None);
+    result.unwrap();
+    let mapped = fake.made("map_owners");
+    assert!(fake.has(&format!("open {mapped} /devices/shm folder=true write=true")));
+}
+
+#[test]
+fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
+    let (result, fake) = assembled(&plan(), None);
+    let built = result.unwrap();
+    let linuxd = linuxd_of(&fake);
+    let exec = fake.at(&format!("exec {linuxd} 72 linuxd serve --container"));
+    assert!(fake.calls[exec].contains("LINUXD_MOUNTS=/system/state/hull/1000/x/mounts"));
+    assert!(fake.calls[exec].contains("LINUXD_OOM_SCORE_ADJ=0"));
+    let fs_root = fake.made("serve_fuse 70");
+    assert!(fake.at(&format!("open {fs_root} proc")) > exec);
+    assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));
+    assert!(fake.has(&format!("share {linuxd} {fs_root} {} ", startup::SLOT_FD_BASE + 4)));
+    let endpoint = fake.made("make_endpoint");
+    let receive = Rights::RECEIVE.bits();
+    assert!(fake.has(&format!("share {linuxd} {endpoint} {} {receive}", startup::SLOT_LINUX)));
+    // Its root shows the domain's processes as /processes, attached as
+    // the domain gives them: with the read right alone, which no copy can
+    // be made of.
+    let processes = fake.made("processes 1000");
+    assert!(!fake.has(&format!("narrow {processes} ")));
+    let root = fake.made("make_view");
+    assert!(fake.has(&format!("attach {root} processes {processes}")));
+    assert_eq!(built.linuxd, u64::from(linuxd) + 5000);
+}
+
+#[test]
+fn each_place_is_opened_from_its_source_and_attached() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    let mapped = fake.made("map_owners");
+    let rootfs = fake.made(&format!("open {mapped} /home/alice/b/rootfs folder=true write=true"));
+    let usr = fake.made(&format!("open {rootfs} usr folder=true write=true"));
+    let view = fake.made_nth("make_view", 1);
+    // The view acts through the map, as every path in it is walked from
+    // its root.
+    assert!(fake.has(&format!("make_view {mapped}")));
+    assert!(fake.has(&format!("attach {view} usr {usr}")));
+    let null = fake.made(&format!("open {mapped} /devices/null folder=false write=true"));
+    assert!(fake.has(&format!("attach {view} dev/null {null}")));
+    assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));
+    let devices = fake.made(&format!("open {mapped} /devices folder=true write=true"));
+    assert!(fake.has(&format!("attach_names {view} devices {devices} ptmx,tty")));
+    // A masked folder is an empty memory filesystem without the write
+    // right.
+    let lib = fake.at(&format!("attach {view} usr/lib"));
+    let memory = fake.calls[lib - 3].rsplit(' ').next().unwrap().to_string();
+    assert!(fake.calls[lib - 3].starts_with("memory_filesystem"));
+    assert!(fake.calls[lib - 2].starts_with(&format!("narrow {memory} read")));
+}
+
+#[test]
+fn process_1_is_given_the_view_and_descriptors_and_is_held_unstarted() {
+    let (made, fake) = first_of(&plan(), None, None);
+    let made = made.unwrap();
+    let first = fake.made("create_process_in 89");
+    assert_eq!(
+        made,
+        Made { slot: first, local: u64::from(first) - 990, machine: u64::from(first) + 5000 }
+    );
+    assert!(!fake.has("exec "));
+    assert!(!fake.has(&format!("close {first}")));
+    assert!(fake.has(&format!("share {first} 67 {} ", startup::SLOT_FD_BASE + 3)));
+    assert!(fake.has(&format!("share {first} 90 {} ", startup::SLOT_ROOT)));
+    // A network namespace with no path is no network.
+    assert!(!fake.has(&format!("give_network {first}")));
+    let (_, fake) = first_of(&plan_of(ROOT_SHELL, &without("network"), ""), None, None);
+    assert!(fake.has("give_network"));
+}
+
+#[test]
+fn a_process_1_that_cannot_be_made_goes_with_its_capability() {
+    let (made, fake) = first_of(&plan(), None, Some("set_credentials"));
+    assert_eq!(made.unwrap_err(), "set_credentials: refused");
+    let first = fake.made("create_process_in 89");
+    assert_eq!(fake.calls.last().unwrap(), &format!("close {first}"));
+}
+
+#[test]
+fn the_keeper_is_started_last_holding_the_view_and_process_1_is_left_to_it() {
+    let (result, fake) = assembled(&plan(), None);
+    let built = result.unwrap();
+    let keeper = fake.made("create_process ->");
+    assert_eq!(built.keeper, u64::from(keeper) + 5000);
+    // Only linuxd is made in the domain: process 1 would end with this
+    // process, which ends before `start`.
+    linuxd_of(&fake);
+    let view = fake.made(&format!("narrow {} given", fake.made_nth("make_view", 1)));
+    assert!(fake.has(&format!("share {keeper} {view} {} ", startup::SLOT_FD_BASE + KEEPER_VIEW)));
+    let exec = fake.all(&format!("exec {keeper} 71 "))[0];
+    let args = format!(
+        "hull --root /system/state/hull/1000 keeper --linuxd {} --mounts \
+         /system/state/hull/1000/x/mounts {ID}",
+        built.linuxd
+    );
+    assert!(exec.contains(&args), "{exec}");
+    assert!(exec.ends_with("PATH=/system/commands / /system/commands/hull"), "{exec}");
+    assert!(fake.at("exec ") < fake.at(&format!("exec {keeper} ")));
+}
+
+#[test]
+fn a_failure_part_way_stops_the_domain() {
+    let (result, fake) = assembled(&plan(), Some("attach_link"));
+    assert_eq!(result.unwrap_err(), "attach_link: refused");
+    assert_eq!(fake.calls.last().unwrap(), "stop 1000");
+    assert!(!fake.has("create_process ->"));
+}
+
+#[test]
+fn rlimits_become_start_limits() {
+    let process = r#"{"cwd": "/", "args": ["sh"],
+        "rlimits": [{"type": "RLIMIT_NOFILE", "soft": 1024, "hard": 4096}]}"#;
+    let (made, fake) = first_of(&plan_of(process, ALL, ""), None, None);
+    let first = made.unwrap().slot;
+    assert!(fake.has(&format!("start_limit {first} Files 1024 4096")));
+}
+
+#[test]
+fn credentials_carry_the_ids_groups_and_capability_sets() {
+    let process = r#"{"cwd": "/", "args": ["sh"],
+        "user": {"uid": 33, "gid": 34, "additionalGids": [5, 6]},
+        "capabilities": {"bounding": ["CAP_CHOWN", "CAP_KILL"], "permitted": ["CAP_KILL"],
+                         "effective": ["CAP_KILL"]}}"#;
+    let block = credentials(&plan_of(process, ALL, "").process).unwrap();
+    let word = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().unwrap());
+    let long = |at: usize| u64::from_le_bytes(block[at..at + 8].try_into().unwrap());
+    assert_eq!(word(Credentials::OFFSET_USER), 33);
+    assert_eq!(word(Credentials::OFFSET_FS_USER), 33);
+    assert_eq!(word(Credentials::OFFSET_SAVED_GROUP), 34);
+    assert_eq!(word(Credentials::OFFSET_GROUP_COUNT), 2);
+    assert_eq!(word(Credentials::OFFSET_GROUPS + 4), 6);
+    assert_eq!(long(Credentials::OFFSET_BOUNDING), 1 | 1 << 5);
+    assert_eq!(long(Credentials::OFFSET_PERMITTED), 1 << 5);
+    assert_eq!(long(Credentials::OFFSET_EFFECTIVE), 1 << 5);
+    assert_eq!(long(Credentials::OFFSET_AMBIENT), 0);
+}
+
+#[test]
+fn without_capabilities_root_keeps_every_one_and_another_user_none() {
+    let long = |block: &[u8], at: usize| u64::from_le_bytes(block[at..at + 8].try_into().unwrap());
+    let block = credentials(&plan().process).unwrap();
+    assert_eq!(long(&block, Credentials::OFFSET_EFFECTIVE), (1 << 41) - 1);
+    let user = r#"{"cwd": "/", "args": ["sh"], "user": {"uid": 5, "gid": 5}}"#;
+    let block = credentials(&plan_of(user, ALL, "").process).unwrap();
+    assert_eq!(long(&block, Credentials::OFFSET_PERMITTED), 0);
+    assert_eq!(long(&block, Credentials::OFFSET_BOUNDING), (1 << 41) - 1);
+}
+
+#[test]
+fn sets_the_kernel_would_refuse_are_named() {
+    let process = r#"{"cwd": "/", "args": ["sh"],
+        "capabilities": {"permitted": ["CAP_KILL"], "effective": ["CAP_CHOWN"]}}"#;
+    let refused = credentials(&plan_of(process, ALL, "").process).unwrap_err();
+    assert!(refused.contains("'process.capabilities.effective'"), "{refused}");
+}
+
+#[test]
+fn the_filter_takes_no_new_privs_only_when_the_process_asks() {
+    // Root of the map, with every capability, and a user with none: the
+    // kernel asks neither for no_new_privs in a map.
+    let user = r#"{"cwd": "/", "args": ["sh"], "user": {"uid": 5}}"#;
+    for mut process in [plan().process, plan_of(user, ALL, "").process] {
+        assert_eq!(filter_flags(&process), ExecFilterFlags::NONE);
+        process.no_new_privileges = true;
+        assert_eq!(filter_flags(&process), NO_NEW_PRIVS);
+    }
+    // radix-process(2)'s flag `no_new_privs = 2` is its bit 2.
+    assert_eq!(NO_NEW_PRIVS.0, 1 << 2);
+}
+
+#[test]
+fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
+    let filter = [0u8; 16];
+    for (asked, flags) in [("false", 0), ("true", NO_NEW_PRIVS.0)] {
+        let process = format!(
+            r#"{{"cwd": "/", "args": ["sh"], "user": {{"uid": 5}},
+                "noNewPrivileges": {asked}}}"#
+        );
+        let plan = plan_of(&process, ALL, "");
+        let (made, fake) = first_of(&plan, Some(&filter), None);
+        let first = made.unwrap().slot;
+        assert!(fake.has(&format!("exec_filter {first} 16 {flags}")), "{:#?}", fake.calls);
+        let mut fake = Fake::new();
+        fake.programs.insert("/bin/sh".into());
+        let joined = Joined { host: None, ..JOINED };
+        exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[], Network::None).unwrap();
+        let child = fake.made("create_process_in");
+        assert!(fake.has(&format!("exec_filter {child} 16 {flags}")), "{:#?}", fake.calls);
+    }
+}
+
+#[test]
+fn the_program_is_looked_for_in_path_as_go_looks() {
+    let env = ["A=b".to_string(), "PATH=/usr/bin::rel".to_string()];
+    assert_eq!(candidates("sh", &env, "/work"), ["/usr/bin/sh", "/work/sh", "/work/rel/sh"]);
+    assert_eq!(candidates("./run", &env, "/work"), ["/work/run"]);
+    assert_eq!(candidates("/bin/true", &[], "/"), ["/bin/true"]);
+    assert_eq!(candidates("ls", &[], "/")[0], "/usr/local/sbin/ls");
+    assert_eq!(not_found("nope"), "exec: \"nope\": executable file not found in $PATH");
+    assert_eq!(not_found("/nope"), "exec: \"/nope\": stat /nope: no such file or directory");
+}
+
+#[test]
+fn the_program_is_execed_from_the_first_path_that_has_it() {
+    let mut fake = Fake::new();
+    fake.programs.insert("/bin/sh".into());
+    let program = Program {
+        args: vec!["sh".into(), "-c".into(), "true".into()],
+        env: vec!["PATH=/usr/bin:/bin".into()],
+        cwd: "/".into(),
+    };
+    exec_in_view(&mut fake, 5, 6, &program).unwrap();
+    assert!(fake.has("open_program 5 /usr/bin/sh missing"));
+    let exec = &fake.calls[fake.at("exec 6 ")];
+    assert!(exec.ends_with("sh -c true PATH=/usr/bin:/bin / /bin/sh"), "{exec}");
+    let mut empty = Fake::new();
+    assert_eq!(exec_in_view(&mut empty, 5, 6, &program).unwrap_err(), not_found("sh"));
+}
+
+#[test]
+fn limits_and_names_map_to_the_kernels() {
+    assert_eq!(limit_kind("RLIMIT_NOFILE"), Some(LimitKind::Files));
+    assert_eq!(limit_kind("RLIMIT_RTTIME"), Some(LimitKind::RealtimeTime));
+    assert_eq!(limit_kind("RLIMIT_NOPE"), None);
+    assert_eq!(domain_name("short"), "short");
+    let ranges = [IdRange { inside: 0, outside: 1000, size: 1 }];
+    assert_eq!(triples(&ranges).len(), 12);
+    let limits = Limits { threads: Some(u64::MAX), ..Limits::default() };
+    assert_eq!(domain_settings(&limits), (Some(NO_THREAD_LIMIT - 1), None));
+}
+
+#[test]
+fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() {
+    let mut fake = Fake::new();
+    fake.programs.insert("/bin/sh".into());
+    let plan = plan();
+    let (local, machine) = exec_process(
+        &mut fake,
+        &JOINED,
+        &plan.process,
+        Some(&[0; 16]),
+        &[(64, 0), (65, 1)],
+        Network::None,
+    )
+    .unwrap();
+    let child = fake.made("create_process_in 89");
+    assert_eq!((local, machine), (u64::from(child) - 990, u64::from(child) + 5000));
+    let joins = [91, 92, 93].map(|what| fake.at(&format!("join {child} {what}")));
+    assert!(joins.is_sorted());
+    let filter = fake.at("exec_filter");
+    assert!(joins[2] < filter && filter < fake.at("set_credentials"));
+    assert!(fake.has(&format!("share {child} 90 {} ", startup::SLOT_ROOT)));
+    assert!(fake.has(&format!("share {child} 65 {} ", startup::SLOT_FD_BASE + 1)));
+    let endpoint = format!("share {child} 94 {} {}", startup::SLOT_LINUX, PROGRAM_ENDPOINT.bits());
+    assert!(fake.has(&endpoint), "{:#?}", fake.calls);
+    assert!(!fake.has("give_network"));
+    assert!(!fake.has("create_process ->"));
+    // Its numbers are read while it cannot have ended, and the keeper
+    // keeps no capability to it.
+    assert!(fake.at(&format!("local_number 91 {machine}")) < fake.at("exec "));
+    assert!(fake.at("exec ") < fake.at(&format!("close {child}")));
+    let mut without_host = Fake::new();
+    without_host.programs.insert("/bin/sh".into());
+    let joined = Joined { host: None, ..JOINED };
+    exec_process(&mut without_host, &joined, &plan.process, None, &[], Network::Host).unwrap();
+    assert_eq!(without_host.all("join").len(), 2);
+    assert!(without_host.has("give_network"));
+}
+
+#[test]
+fn an_exec_that_fails_leaves_no_process_behind() {
+    let plan = plan();
+    for failing in ["set_credentials", "share", "open_program"] {
+        let mut fake = Fake::new();
+        fake.programs.insert("/bin/sh".into());
+        fake.failing = Some(failing);
+        assert!(exec_process(&mut fake, &JOINED, &plan.process, None, &[], Network::None).is_err());
+        let child = fake.made("create_process_in");
+        assert_eq!(fake.calls.last().unwrap(), &format!("close {child}"), "{failing}");
+    }
+    let mut missing = Fake::new();
+    let refused = exec_process(&mut missing, &JOINED, &plan.process, None, &[], Network::None);
+    assert_eq!(refused.unwrap_err(), not_found("sh"));
+    assert!(!missing.has("exec "));
+    assert!(missing.has(&format!("close {}", missing.made("create_process_in"))));
+}

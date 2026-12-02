@@ -32,6 +32,14 @@
 //! its own instead, where what is sent to its name, or by the socket it
 //! is connected to, waits: [`datagram`].
 //!
+//! A sequenced packet socket (`socket` and `socket_pair` with records,
+//! POSIX's SOCK_SEQPACKET) is a stream socket whose pipes keep the bounds
+//! of the records sent on them (ADR 0633): each send is one record, which
+//! goes whole or waits, and each receive takes one record, of which what
+//! the receive has no room for is lost. It connects only to a socket of
+//! its own type, and a send to an end that is gone fails without SIGPIPE,
+//! as on Linux.
+//!
 //! Unix sockets may be sent among the files a socket of either type
 //! sends, under a rule that keeps one from coming to hold itself open
 //! through its own queues, which no process could then close: [`flight`].
@@ -165,12 +173,18 @@ impl Received {
 }
 
 impl End {
-    /// The ends of a new connection: the first's peer is `first_peer`,
-    /// a name and a process, and the second's `second_peer`.
-    fn pair(first_peer: (Name, Peer), second_peer: (Name, Peer)) -> Result<(End, End), Status> {
+    /// The ends of a new connection, whose pipes keep the bounds of the
+    /// records sent on them if `records`: the first's peer is
+    /// `first_peer`, a name and a process, and the second's
+    /// `second_peer`.
+    fn pair(
+        records: bool,
+        first_peer: (Name, Peer),
+        second_peer: (Name, Peer),
+    ) -> Result<(End, End), Status> {
         // Each pipe starts with one reader and one writer, which the ends
         // are from here.
-        let (one, other) = (Pipe::of_socket()?, Pipe::of_socket()?);
+        let (one, other) = (Pipe::of_socket(records)?, Pipe::of_socket(records)?);
         let end = |rx: &KArc<Pipe>, tx: &KArc<Pipe>, (peer_name, peer)| End {
             rx: rx.clone(),
             tx: tx.clone(),
@@ -186,26 +200,37 @@ impl End {
     /// unless `non_blocking`, with the files that came with them; returns
     /// 0 once the other end has stopped writing and all it wrote has been
     /// read. With `peek`, the bytes and files stay for the next receive,
-    /// and copies of the files come (MSG_PEEK, ADR 0341).
+    /// and copies of the files come (MSG_PEEK, ADR 0341). A connection
+    /// that keeps records' bounds gives the next record, of which what
+    /// `out` has no room for is lost ([`Pipe::read_record`]). Returns how
+    /// many bytes came, how many the record held (for a stream, as many),
+    /// and the files.
     pub fn receive(
         &self,
         out: &mut dyn Out,
         non_blocking: bool,
         peek: bool,
-    ) -> Result<(usize, Option<Files>), Status> {
+    ) -> Result<(usize, usize, Option<Files>), Status> {
         if self.shut_read.load(Ordering::Acquire) {
-            return Ok((0, None));
+            return Ok((0, 0, None));
         }
-        if peek {
-            return self.rx.peek_files(out, non_blocking);
+        if self.rx.keeps_records() {
+            return self.rx.read_record(out, non_blocking, peek);
         }
-        self.rx.read_files(out, non_blocking)
+        let (count, files) = if peek {
+            self.rx.peek_files(out, non_blocking)?
+        } else {
+            self.rx.read_files(out, non_blocking)?
+        };
+        Ok((count, count, files))
     }
 
     /// Sends `data`, with `files` riding on its first byte, waiting for
     /// room unless `non_blocking`; fails with gone, after SIGPIPE if
     /// `signal`, once the other end has stopped reading or this one was
-    /// shut for writing.
+    /// shut for writing. A connection that keeps records' bounds sends
+    /// `data` as one record, whole, with `files` riding on it, and never
+    /// raises SIGPIPE ([`Pipe::write_record`]).
     pub fn send(
         &self,
         data: &dyn In,
@@ -213,8 +238,12 @@ impl End {
         non_blocking: bool,
         signal: bool,
     ) -> Result<usize, Status> {
+        let records = self.tx.keeps_records();
         if self.shut_write.load(Ordering::Acquire) {
-            return pipe::broken(0, signal);
+            return pipe::broken(0, signal && !records);
+        }
+        if records {
+            return self.tx.write_record(data, files, non_blocking);
         }
         self.tx.write_files(data, files, non_blocking, signal)
     }
@@ -238,12 +267,14 @@ impl End {
     /// is readable while data waits or once a read would return the end,
     /// when it reads no more too (POLLRDHUP), writable while
     /// [`pipe::ATOMIC`] bytes fit or once a write would fail, and hung up
-    /// once nothing can come or go either way.
+    /// once nothing can come or go either way. A connection that keeps
+    /// records' bounds is readable while a record waits, an empty one
+    /// too, and writable as [`Pipe::has_room`] says.
     pub fn events(&self) -> u16 {
         let read_done = self.shut_read.load(Ordering::Acquire) || self.rx.writers() == 0;
         let write_done = self.shut_write.load(Ordering::Acquire) || self.tx.readers() == 0;
         let mut events = 0;
-        if self.rx.len() > 0 {
+        if self.rx.has_data() {
             events |= poll::READABLE;
         }
         if read_done {
@@ -443,6 +474,9 @@ pub struct Binding {
     listener: SpinLock<Option<KArc<Listener>>>,
     /// A datagram socket's inbox.
     inbox: Option<Weak<Inbox, Kmalloc>>,
+    /// Whether the socket is a sequenced packet socket, to which only
+    /// another connects.
+    records: bool,
     /// The socket's name, which a datagram socket that connects to it
     /// gives as its peer's.
     name: Name,
@@ -514,6 +548,9 @@ pub struct Socket {
     listener: Once<KArc<Listener>>,
     /// A datagram socket's part; none for a stream socket.
     datagram: Option<Datagram>,
+    /// Whether it is a sequenced packet socket: a stream socket whose
+    /// connection keeps the bounds of the records sent on it.
+    records: bool,
     /// SO_PASSCRED: whether the program asked for the credentials of what
     /// it receives (`receive_unix`).
     pass_credentials: AtomicBool,
@@ -524,24 +561,30 @@ pub struct Socket {
 }
 
 impl Socket {
-    fn new(phase: Phase, name: Name, datagram: Option<Datagram>) -> Socket {
+    /// A socket in `phase`, named `name`: a datagram socket if it has a
+    /// `datagram` part, else a stream socket, a sequenced packet one if
+    /// `records`.
+    fn new(phase: Phase, name: Name, datagram: Option<Datagram>, records: bool) -> Socket {
         Socket {
             id: next_id(),
             state: SpinLock::new(State { phase, name, binding: None, connecting: None }),
             end: Once::new(),
             listener: Once::new(),
             datagram,
+            records,
             pass_credentials: AtomicBool::new(false),
             polled: Polled::new(),
         }
     }
 
-    /// A connected stream socket, with `end`. Kept out of line: inlined in
-    /// `make_pair`, which makes two, its sockets would take that call's
-    /// frame past the kernel's budget (ADR 0058).
+    /// A connected stream socket, with `end`, of the type its pipes say.
+    /// Kept out of line: inlined in `make_pair`, which makes two, its
+    /// sockets would take that call's frame past the kernel's budget (ADR
+    /// 0058).
     #[inline(never)]
     fn connected_with(end: End, name: Name) -> Socket {
-        let socket = Socket::new(Phase::Connected, name, None);
+        let records = end.rx.keeps_records();
+        let socket = Socket::new(Phase::Connected, name, None, records);
         // It is new, so its end is not set.
         let _ = socket.end.set(end);
         socket
@@ -552,6 +595,11 @@ impl Socket {
         self.datagram.is_some()
     }
 
+    /// Whether it is a sequenced packet socket (ADR 0633).
+    pub fn keeps_records(&self) -> bool {
+        self.records
+    }
+
     /// A stream socket's end of its connection; not_connected if it has
     /// none, as a datagram socket never has.
     fn connected(&self) -> Result<&End, Status> {
@@ -560,10 +608,11 @@ impl Socket {
 
     /// Receives up to `out.len()` bytes into `out`, waiting for some
     /// unless `non_blocking`, with the files that came with them: as
-    /// [`End::receive`] does on a stream socket's connection, and the next
-    /// datagram on a datagram socket, of which what `out` has no room for
-    /// is lost. With `peek`, what came stays for the next receive, and
-    /// copies of the files come.
+    /// [`End::receive`] does on a stream socket's connection, the next
+    /// record on a sequenced packet socket's, and the next datagram on a
+    /// datagram socket, of which what `out` has no room for is lost. With
+    /// `peek`, what came stays for the next receive, and copies of the
+    /// files come.
     pub fn receive(
         &self,
         out: &mut dyn Out,
@@ -574,15 +623,15 @@ impl Socket {
             return datagram.receive(out, non_blocking, peek);
         }
         let end = self.connected()?;
-        let (count, files) = end.receive(out, non_blocking, peek)?;
-        Ok(Received { count, size: count, files, from: end.peer_name, sender: end.peer })
+        let (count, size, files) = end.receive(out, non_blocking, peek)?;
+        Ok(Received { count, size, files, from: end.peer_name, sender: end.peer })
     }
 
     /// Sends `data`, with `files`, for `sender`, waiting for room unless
     /// `non_blocking`: on a stream socket's connection as [`End::send`]
-    /// does, and on a datagram socket as one datagram to the socket it is
-    /// connected to. A Unix socket among `files` goes under the rule of
-    /// [`flight`].
+    /// does, one record on a sequenced packet socket's, and on a datagram
+    /// socket as one datagram to the socket it is connected to. A Unix
+    /// socket among `files` goes under the rule of [`flight`].
     pub fn send(
         &self,
         data: &dyn In,
@@ -597,6 +646,9 @@ impl Socket {
         }
         let end = self.connected()?;
         match files {
+            Some(files) if pipe::sockets_among(&files) > 0 && self.records => {
+                flight::send_record(end, data, files, non_blocking)
+            }
             Some(files) if pipe::sockets_among(&files) > 0 => {
                 flight::send_stream(end, data, files, non_blocking, signal)
             }
@@ -695,8 +747,13 @@ impl Socket {
                 if set.is_some() {
                     return Err(Kernel::InvalidArgument.status(0));
                 }
-                let kind =
-                    if self.is_datagram() { SocketType::Datagram } else { SocketType::Stream };
+                let kind = if self.is_datagram() {
+                    SocketType::Datagram
+                } else if self.records {
+                    SocketType::SequencedPacket
+                } else {
+                    SocketType::Stream
+                };
                 Ok(u64::from(kind.raw()))
             }
             _ => Err(Kernel::NotSupported.status(0)),
@@ -882,7 +939,8 @@ fn install_pair(
 }
 
 /// Makes a socket pair for `user`'s process: a description of one end in
-/// slot `first` and of the other in slot `second`, with `flags`.
+/// slot `first` and of the other in slot `second`, with `flags`, whose
+/// records make them sequenced packet sockets.
 pub fn make_pair(
     user: &crate::user::UserRef,
     first: u32,
@@ -894,7 +952,8 @@ pub fn make_pair(
     }
     // Each end's peer is the process that made the pair.
     let process = Peer::of(&user.process);
-    let (one, other) = End::pair((Name::NONE, process), (Name::NONE, process))?;
+    let records = flags.contains(PipeFlags::RECORDS);
+    let (one, other) = End::pair(records, (Name::NONE, process), (Name::NONE, process))?;
     // If a step fails, the sockets made go, and with them their ends.
     let one = file(user, Socket::connected_with(one, Name::NONE), flags)?;
     let other = file(user, Socket::connected_with(other, Name::NONE), flags)?;
@@ -902,16 +961,19 @@ pub fn make_pair(
 }
 
 /// Makes a socket for `user`'s process, neither named nor connected, in
-/// slot `to`, with `flags`.
+/// slot `to`, with `flags`, whose records make it a sequenced packet
+/// socket.
 pub fn make(user: &crate::user::UserRef, to: u32, flags: PipeFlags) -> Result<(), Status> {
-    install(user, to, file(user, Socket::new(Phase::Fresh, Name::NONE, None), flags)?, flags)
+    let records = flags.contains(PipeFlags::RECORDS);
+    let socket = Socket::new(Phase::Fresh, Name::NONE, None, records);
+    install(user, to, file(user, socket, flags)?, flags)
 }
 
 /// Makes a datagram socket for `user`'s process, neither named nor
 /// connected, in slot `to`, with `flags` (radix-process(2)'s
 /// `datagram_socket`).
 pub fn make_datagram(user: &crate::user::UserRef, to: u32, flags: PipeFlags) -> Result<(), Status> {
-    let socket = Socket::new(Phase::Fresh, Name::NONE, Some(Datagram::new()?));
+    let socket = Socket::new(Phase::Fresh, Name::NONE, Some(Datagram::new()?), false);
     install(user, to, file(user, socket, flags)?, flags)
 }
 
@@ -928,8 +990,8 @@ pub fn make_datagram_pair(
         return Err(Kernel::InvalidArgument.status(1));
     }
     let (one, other) = Datagram::pair(Peer::of(&user.process))?;
-    let one = file(user, Socket::new(Phase::Fresh, Name::NONE, Some(one)), flags)?;
-    let other = file(user, Socket::new(Phase::Fresh, Name::NONE, Some(other)), flags)?;
+    let one = file(user, Socket::new(Phase::Fresh, Name::NONE, Some(one), false), flags)?;
+    let other = file(user, Socket::new(Phase::Fresh, Name::NONE, Some(other), false), flags)?;
     install_pair(user, (first, second), (one, other), flags)
 }
 
@@ -957,6 +1019,7 @@ pub fn bind(
         alive: AtomicBool::new(true),
         listener: SpinLock::new(None),
         inbox: socket.datagram.as_ref().map(Datagram::downgrade),
+        records: socket.records,
         name,
     };
     let made = mem::arc(binding).map_err(|_| Kernel::NoMemory.status(0)).and_then(|binding| {
@@ -1066,7 +1129,9 @@ pub fn connect(
 /// The end of a new connection from `socket`, named `name`, of the
 /// process `process`, to the socket listening at `named`: refused for a
 /// name whose socket does not listen, or has gone, and for any other
-/// file; wrong_type for a datagram socket's name.
+/// file; wrong_type for a datagram socket's name, and for a socket of
+/// the other type of the two that connect, stream or sequenced packet, as
+/// Linux's EPROTOTYPE.
 fn connect_to(
     socket: &Socket,
     named: &NodeRef,
@@ -1075,11 +1140,12 @@ fn connect_to(
     non_blocking: bool,
 ) -> Result<End, Status> {
     let binding = Binding::of(named)?;
-    if binding.inbox.is_some() {
+    if binding.inbox.is_some() || binding.records != socket.records {
         return Err(Kernel::WrongType.status(0));
     }
     let listener = binding.listener.lock().clone().ok_or(Kernel::Refused.status(0))?;
-    let (end, theirs) = End::pair((listener.name, listener.process), (name, process))?;
+    let ours = (name, process);
+    let (end, theirs) = End::pair(socket.records, (listener.name, listener.process), ours)?;
     // Once the other side is queued, it can be accepted and write to the
     // pipe this end reads.
     socket.state.lock().connecting = Some(end.rx.clone());
@@ -1089,11 +1155,11 @@ fn connect_to(
 
 /// Takes a connection that waits at `socket`, which listens, waiting for
 /// one unless `non_blocking`, and puts a description of a new socket,
-/// connected, with the listening one's name, in `user`'s slot `to`, with
-/// `flags`. A connection that cannot go in the slot, as another thread
-/// filled it first, goes back to the front of the queue, so none is lost,
-/// unless a Unix socket rides in it (`Listener::give_back`). A datagram
-/// socket fails with not_supported.
+/// connected, with the listening one's name and type, in `user`'s slot
+/// `to`, with `flags`. A connection that cannot go in the slot, as
+/// another thread filled it first, goes back to the front of the queue,
+/// so none is lost, unless a Unix socket rides in it
+/// (`Listener::give_back`). A datagram socket fails with not_supported.
 pub fn accept(
     user: &crate::user::UserRef,
     socket: &Socket,
@@ -1108,7 +1174,8 @@ pub fn accept(
     let end = listener.accept(non_blocking)?;
     // The new socket can be sent nowhere until it is in the slot and has
     // the end, which can go back until then.
-    let file = match file(user, Socket::new(Phase::Accepting, listener.name, None), flags) {
+    let accepted = Socket::new(Phase::Accepting, listener.name, None, socket.records);
+    let file = match file(user, accepted, flags) {
         Ok(file) => file,
         Err(err) => {
             listener.give_back(end);
@@ -1132,8 +1199,10 @@ pub fn accept(
 /// (radix-directory(2)'s `send_datagram`), waiting for room unless
 /// `non_blocking`; returns how many bytes went, all of them. A stream
 /// socket fails with connected if it is connected, else with
-/// not_supported, before the name is looked up, as on Linux; so does a
-/// datagram that cannot go from `socket` at all (`Datagram::may_send`).
+/// not_supported, before the name is looked up, as on Linux, and so does
+/// a sequenced packet socket, whose sends the C libraries make without
+/// the name, as Linux ignores it; so does a datagram that cannot go from
+/// `socket` at all (`Datagram::may_send`).
 pub fn send_datagram(
     socket: &Socket,
     data: &dyn In,

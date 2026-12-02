@@ -129,3 +129,8 @@ about = "SMB and NFS shares, both ways, with the lab PC's Samba and NFS server"
 name = "journeys"
 title = "User journeys"
 about = "Long stories of an owner's life with a new server, told on one install: what each step leaves for the next, across reboots, power cuts, two people at once and the console beside SSH"
+
+[[category]]
+name = "containers"
+title = "Containers"
+about = "OCI containers that Hull runs from images in a person's Btrfs home, and hull-monitor watching them as conmon watches Podman's"

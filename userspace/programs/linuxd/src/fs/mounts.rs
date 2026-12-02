@@ -7,10 +7,12 @@
 //! is made from its lines.
 //!
 //! The launcher gives no mount an identifier or a device number, and a
-//! sandbox has no bind mounts or peer groups, so `mountinfo` numbers the
-//! mounts from 1 in the file's order, takes a mount's parent to be the
-//! latest earlier mount that covers it, gives each a device number `0:N`
-//! and leaves the optional fields (`shared:`, `master:`) out.
+//! sandbox has no peer groups, so `mountinfo` numbers the mounts from 1 in
+//! the file's order, takes a mount's parent to be the latest earlier mount
+//! that covers it, gives each a device number `0:N` and leaves the
+//! optional fields (`shared:`, `master:`) out. A container's bind mount,
+//! of type `bind`, has the path it binds as its device, which `mountinfo`
+//! shows as its root, as Linux shows a bind's.
 
 use super::text::Page;
 
@@ -64,8 +66,11 @@ pub fn mountinfo(mounts: &str) -> String {
             .max_by_key(|(at, earlier)| (earlier.target.len(), *at))
             .map_or(0, |(at, _)| at + 1);
         let read_only = mount.options.split(',').next() == Some("ro");
+        // A bind mount's root is the path it binds, which its line gives
+        // as its device; every other mount's is its filesystem's root.
+        let root = if mount.kind == "bind" { mount.source } else { "/" };
         page.line(format_args!(
-            "{id} {parent} 0:{id} / {} {} - {} {} {}",
+            "{id} {parent} 0:{id} {root} {} {} - {} {} {}",
             mount.target,
             mount.options,
             mount.kind,
@@ -81,7 +86,7 @@ mod tests {
     use super::*;
 
     const MOUNTS: &str = "rootfs / rootfs rw 0 0
-usr /usr bind ro,nosuid 0 0
+/usr /usr bind ro,nosuid 0 0
 proc /proc proc rw,nosuid,nodev,noexec 0 0
 tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
 tmpfs /tmp/a\\040b tmpfs rw 0 0
@@ -91,13 +96,20 @@ sys /sys/fs/cgroup cgroup2 ro 0 0
     #[test]
     fn mountinfo_numbers_the_mounts_and_finds_their_parents() {
         let golden = "1 0 0:1 / / rw - rootfs rootfs rw
-2 1 0:2 / /usr ro,nosuid - bind usr ro
+2 1 0:2 /usr /usr ro,nosuid - bind /usr ro
 3 1 0:3 / /proc rw,nosuid,nodev,noexec - proc proc rw
 4 1 0:4 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw
 5 4 0:5 / /tmp/a\\040b rw - tmpfs tmpfs rw
 6 1 0:6 / /sys/fs/cgroup ro - cgroup2 sys ro
 ";
         assert_eq!(mountinfo(MOUNTS), golden);
+    }
+
+    #[test]
+    fn a_bind_mount_has_the_path_it_binds_as_its_root() {
+        let text = "rootfs / rootfs rw 0 0\n/etc /mnt/etc bind rw,nosuid,nodev 0 0\n";
+        let lines: Vec<String> = mountinfo(text).lines().map(str::to_string).collect();
+        assert_eq!(lines[1], "2 1 0:2 /etc /mnt/etc rw,nosuid,nodev - bind /etc rw");
     }
 
     #[test]

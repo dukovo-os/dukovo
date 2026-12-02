@@ -25,9 +25,10 @@
 
 use super::etc::{DUKOVO_ZONEINFO, ZONEINFO};
 
-/// The devices every program has, with whether it may write them.
+/// The devices every program has, with whether it may write them: a
+/// write to `full` finds no room (ENOSPC), as on Linux.
 pub const DEVICES: &[(&str, bool)] =
-    &[("null", true), ("zero", false), ("full", false), ("random", false), ("urandom", false)];
+    &[("null", true), ("zero", false), ("full", true), ("random", false), ("urandom", false)];
 
 /// The devices each open makes anew or opens for the opener alone: the
 /// terminal of the opener, a new pseudo-terminal, and the terminals made.
@@ -105,9 +106,14 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub at: String,
-    /// The filesystem's name, which stands for its device too.
+    /// The filesystem's name.
     pub kind: &'static str,
     pub write: bool,
+    /// What `/proc/mounts` shows as its device: the filesystem's name for
+    /// the mounts of `linux run`, a container's `source` for Hull's, and
+    /// for a bind mount the path it binds, which `mountinfo` shows as the
+    /// mount's root.
+    pub source: String,
 }
 
 /// An entry of the base bundle's `usr` or `usr/share`.
@@ -217,7 +223,7 @@ impl View {
     }
 
     fn mount(&mut self, at: &str, kind: &'static str, write: bool) {
-        self.mounts.push(Mount { at: at.into(), kind, write });
+        self.mounts.push(Mount { at: at.into(), kind, write, source: kind.into() });
     }
 
     /// Whether the program finds something at `path` in its view: a place
@@ -528,15 +534,22 @@ pub fn said_yes(line: &str) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// `field` as a field of `/proc/mounts` has it, with a space, tab,
+/// newline or backslash as Linux writes them, in octal.
+fn escape(field: &str) -> String {
+    let field = field.replace('\\', "\\134").replace(' ', "\\040").replace('\t', "\\011");
+    field.replace('\n', "\\012")
+}
+
 /// The program's `/proc/mounts`, which linuxd reads from `LINUXD_MOUNTS`.
 pub fn mounts_text(mounts: &[Mount]) -> String {
     let mut text = String::new();
     for mount in mounts {
         let mode = if mount.write { "rw" } else { "ro" };
         let extra = if matches!(mount.kind, "proc" | "sysfs") { ",noexec" } else { "" };
-        let at = mount.at.replace('\\', "\\134").replace(' ', "\\040").replace('\t', "\\011");
-        let at = at.replace('\n', "\\012");
-        text += &format!("{kind} {at} {kind} {mode},nosuid,nodev{extra} 0 0\n", kind = mount.kind);
+        let (at, source) = (escape(&mount.at), escape(&mount.source));
+        text +=
+            &format!("{source} {at} {kind} {mode},nosuid,nodev{extra} 0 0\n", kind = mount.kind);
     }
     text
 }
@@ -1109,7 +1122,12 @@ mod tests {
 
     #[test]
     fn a_mount_point_with_a_space_is_written_as_linux_escapes_it() {
-        let mounts = [Mount { at: "/volumes/my stick\\1\n".into(), kind: "dukovo", write: true }];
+        let mounts = [Mount {
+            at: "/volumes/my stick\\1\n".into(),
+            kind: "dukovo",
+            write: true,
+            source: "dukovo".into(),
+        }];
         assert_eq!(
             mounts_text(&mounts),
             "dukovo /volumes/my\\040stick\\1341\\012 dukovo rw,nosuid,nodev 0 0\n"

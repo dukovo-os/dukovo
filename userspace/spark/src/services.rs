@@ -30,7 +30,9 @@
 //! 0334), and `admin.tune = true` the kernel settings capability, which
 //! changes the kernel's settings (ADR 0476). `memory.jit = true` gives it
 //! the jit capability, with which it lets the programs it starts map
-//! memory that is writable and executable (ADR 0624). The ports a service
+//! memory that is writable and executable (ADR 0624), and `people = true`,
+//! authd's alone, the domain that people's sessions run below (ADR 0630).
+//! The ports a service
 //! listens on take what other machines start:
 //! they are open while it runs (ADR 0334). A driver program's
 //! `devices.pci` names the cards it drives, and Spark gives it each card
@@ -114,6 +116,9 @@ pub struct Spec {
     pub jit: bool,
     /// Whether it gets a capability to its own domain: domain.
     pub domain: bool,
+    /// Whether it gets the capability to `people`, the domain people's
+    /// sessions go below: people, authd's alone (ADR 0630).
+    pub people: bool,
     /// The places its view holds beyond what every service's does.
     pub places: Vec<Place>,
     /// The places it mounts filesystems beneath, which it gets as
@@ -198,6 +203,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
     let file = service::from_toml_over(text, over).map_err(|err| err.to_string())?;
     file.check_links(name)?;
     file.check_certificates(name)?;
+    file.check_people(name)?;
     let network = &file.permissions.network;
     // A service that names certificates starts after certd, which makes
     // this machine's and keeps the rest, when certd is starting too.
@@ -243,6 +249,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         tune: file.permissions.admin.tune,
         jit: file.permissions.memory.jit,
         domain: file.permissions.domain,
+        people: file.permissions.people,
         places: file.permissions.places(),
         mounts: file.permissions.files.mount.clone(),
         whole_tree: file.permissions.runs_with_your_access,

@@ -153,8 +153,9 @@ pub fn signalfd4(me: &ThreadRef, user: &UserRef, a: &Args) -> Result<u64> {
 /// Linux without PIDFD_THREAD.
 pub fn pidfd_open(me: &ThreadRef, user: &UserRef, pid: u64, how: u64) -> Result<u64> {
     let flags = lx::pidfd_open(pid as i32, how as u32).map_err(Error::Errno)?;
+    let pid = super::state::machine_number(user, u64::from(pid as u32))?;
     into_free(user, 0, |slot| {
-        let args = process::ProcessFileArgs { pid: u64::from(pid as u32), to: slot, flags };
+        let args = process::ProcessFileArgs { pid, to: slot, flags };
         results(me, user, SLOT_PROCESS, process::PROCESS_FILE, args.encode())?;
         Ok(slot)
     })

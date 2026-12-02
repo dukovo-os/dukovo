@@ -346,6 +346,18 @@ consoles userspace/defaults/keyboard/ userspace/defaults/nukesh/ userspace/defau
 consoles userspace/programs/consoled/ userspace/programs/keymap/ userspace/programs/nukesh/
 consoles userspace/programs/systools/src/keymaps.rs userspace/programs/systools/src/notifyd.rs
 consoles userspace/programs/systools/src/xxd.rs
+containers-monitor tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-monitor tools/xtask/src/test/cases/containers-runtime.rs
+containers-monitor userspace/programs/systools/src/hull/ userspace/programs/linuxd/
+containers-monitor userspace/posix/podman-steps.c
+containers-runtime kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
+containers-runtime tools/xtask/src/test/containers-fixtures.toml tools/xtask/src/test/cases/containers-monitor.rs
+containers-runtime userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/
+containers-runtime userspace/programs/linuxd/ userspace/programs/systools/src/subvolume.rs
+containers-validation kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
+containers-validation tools/xtask/src/test/containers-validation.txt tools/xtask/src/test/containers-fixtures.toml
+containers-validation userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/
+containers-validation userspace/programs/linuxd/ tools/xtask/src/ports.rs
 copy kernel/arch/x86_64/src/copy.rs
 cpu-flaws kernel/arch/x86_64/src/speculation.rs kernel/lib/cpuflaws/ kernel/radix/src/fs/sysfs.rs
 cpu-flaws userspace/programs/systools/src/check/health.rs userspace/programs/systools/src/lscpu.rs
@@ -597,6 +609,8 @@ linux-node userspace/programs/systools/src/linux/ userspace/programs/linuxd/ too
 linux-programs kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/personality.rs
 linux-programs userspace/linux/ userspace/posix/hello.c userspace/posix/locks.c
 linux-programs userspace/posix/epoll.c kernel/radix/src/user/queue.rs
+linux-programs kernel/radix/src/fs/namespace_file.rs
+linux-programs kernel/radix/src/fs/shm/ipc.rs kernel/lib/posix/src/ipc.rs
 linux-programs abi/terminal.ridl kernel/lib/tty/ kernel/radix/src/fs/tty.rs
 linux-view kernel/lib/linux/ kernel/radix/src/user/linux/ ports/linux-base/
 linux-view userspace/linux/view.c tools/xtask/src/personality.rs
@@ -808,6 +822,11 @@ posix ports/mlibc/patches/0142-case-and-search-without-a-locale-lookup-per-byte.
 posix ports/mlibc/patches/0143-classes-and-numbers-without-a-locale-lookup-per-byte.patch
 posix ports/mlibc/musl/substring.hpp
 posix userspace/posix/pipe.c userspace/posix/poll.c userspace/posix/programs.h userspace/posix/run.c
+posix userspace/posix/seqpacket.c kernel/radix/src/fs/pipe.rs
+posix userspace/posix/users.c kernel/radix/src/user/users.rs kernel/fs/vfs/src/owners.rs
+posix userspace/posix/numbers.c kernel/radix/src/user/numbers.rs
+posix kernel/radix/src/user/memberships.rs kernel/radix/src/user/host.rs
+posix kernel/radix/src/user/linux/seccomp.rs
 posix userspace/posix/shm.c userspace/posix/signal.c userspace/posix/memfd.c userspace/posix/strings.c
 posix kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/ kernel/radix/src/fs/socket.rs kernel/radix/src/fs/socket/
 posix kernel/radix/src/user/posix/poll.rs kernel/radix/src/user/queue.rs

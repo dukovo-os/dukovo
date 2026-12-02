@@ -57,6 +57,9 @@ fn first_named(frames: &[Frame]) -> Option<&str> {
 pub struct Context<'a> {
     /// The service whose domain the process ran in, if it is one.
     pub service: Option<&'a str>,
+    /// The person whose sessions' domain the process ran in, if it ran in
+    /// one (ADR 0630).
+    pub session: Option<&'a str>,
     /// The program's version.
     pub version: Option<String>,
     /// Now, in seconds since 1970, when the record has no time.
@@ -75,13 +78,15 @@ pub fn of_record(record: &Record, frames: &[Frame], context: &Context<'_>) -> Ke
         Some(name) => format!("{signal} in {name}"),
         None => signal.clone(),
     };
-    let mut lines = vec![match (has_address(record.signal, record.code), context.service) {
-        (true, Some(service)) => {
-            format!("{program} (the service {service}) stopped: {signal} at {:#x}", record.address)
-        }
-        (true, None) => format!("{program} stopped: {signal} at {:#x}", record.address),
-        (false, Some(service)) => format!("{program} (the service {service}) stopped: {signal}"),
-        (false, None) => format!("{program} stopped: {signal}"),
+    let whose = match (context.service, context.session) {
+        (Some(service), _) => format!(" (the service {service})"),
+        (None, Some(person)) => format!(" (in {person}'s session)"),
+        (None, None) => String::new(),
+    };
+    let mut lines = vec![if has_address(record.signal, record.code) {
+        format!("{program}{whose} stopped: {signal} at {:#x}", record.address)
+    } else {
+        format!("{program}{whose} stopped: {signal}")
     }];
     if let Some(version) = &context.version {
         lines.push(format!("Version: {program} {version}"));
@@ -258,8 +263,12 @@ mod tests {
     #[test]
     fn a_segfault_says_where_and_in_what() {
         let frames = [named("report_test::fault_here"), named("report_test::middle")];
-        let context =
-            Context { service: Some("crash-test"), version: Some("0.16.0".into()), now: 0 };
+        let context = Context {
+            service: Some("crash-test"),
+            session: None,
+            version: Some("0.16.0".into()),
+            now: 0,
+        };
         let kept = of_record(&record(), &frames, &context);
         assert_eq!(kept.crash.id, "20251113T100211-4012");
         assert_eq!(kept.crash.what, "SIGSEGV (address not mapped) in report_test::fault_here");
@@ -281,10 +290,19 @@ mod tests {
     #[test]
     fn an_abort_has_no_address() {
         let record = Record { signal: 6, code: -6, ..record() };
-        let context = Context { service: None, version: None, now: 0 };
+        let context = Context { service: None, session: None, version: None, now: 0 };
         let kept = of_record(&record, &[named("abort"), named("main")], &context);
         assert_eq!(kept.lines[0], "crash-test stopped: SIGABRT");
         assert_eq!(kept.crash.what, "SIGABRT in main");
+    }
+
+    #[test]
+    fn a_crash_in_a_session_names_the_person_not_authd() {
+        let record = Record { signal: 6, code: -6, user: 1000, domain: "alice".into(), ..record() };
+        let context = Context { service: None, session: Some("alice"), version: None, now: 0 };
+        let kept = of_record(&record, &[named("main")], &context);
+        assert_eq!(kept.lines[0], "crash-test (in alice's session) stopped: SIGABRT");
+        assert_eq!(kept.crash.service, None);
     }
 
     #[test]
@@ -298,7 +316,8 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let context = Context { service: None, version: Some("0.16.0".into()), now: 0 };
+        let context =
+            Context { service: None, session: None, version: Some("0.16.0".into()), now: 0 };
         let kept = of_kernel(&report, 1_763_028_131, &context);
         assert_eq!(
             kept.signature,

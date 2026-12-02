@@ -23,6 +23,7 @@ use crate::ipc::{
     self, Caller, GetError, NOWAIT, OpError, Operation, Outcome, Perm, SEMVMX, Table, TableError,
     UNDO,
 };
+use crate::numbers::{LEVEL_MAX, NUMBER_LIMIT, Numbers, NumbersError, level_below};
 use crate::signal::{self, Action, ActionError, Actions, Disposition, Info, Pending};
 use crate::status::{self, Ended};
 use crate::tree::{Exit, Found, Life, Reaps, Tree, TreeError, WaitFor, Which};
@@ -405,6 +406,188 @@ fn a_subreaper_adopts_its_descendants_orphans() {
 }
 
 #[test]
+fn a_spaces_process_1_adopts_its_orphans() {
+    // 1 is the machine's, and a subreaper; 10 is process 1 of a number
+    // space, forked by 1; 11 and 12 are 10's child and grandchild.
+    let mut tree = T::new(Global);
+    tree.insert_root(1, 1).unwrap();
+    tree.get_mut(1).unwrap().subreaper = true;
+    tree.insert_child(10, 1, 10).unwrap();
+    tree.set_space(10, 10);
+    tree.insert_child(11, 10, 11).unwrap();
+    tree.insert_child(12, 11, 12).unwrap();
+    assert_eq!(tree.get(12).unwrap().space_first, 10, "a child is in its parent's space");
+    // The subreaper outside does not reach in: 10 takes 11's orphans.
+    assert_eq!(tree.reaper(11), 10);
+    assert_eq!(tree.orphans_go_to(11), 10);
+    let mut gone = Vec::new();
+    tree.exit(11, Ended::Exited(0), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    assert_eq!(tree.get(12).unwrap().parent, 10);
+    // A subreaper in the space, nearer, comes first.
+    tree.insert_child(13, 12, 13).unwrap();
+    tree.insert_child(14, 13, 14).unwrap();
+    tree.get_mut(12).unwrap().subreaper = true;
+    tree.exit(13, Ended::Exited(0), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    assert_eq!(tree.get(14).unwrap().parent, 12);
+    // A process put in the space by one outside: its orphans go to 10
+    // too, not up its parent's line.
+    tree.insert_child(20, 1, 20).unwrap();
+    tree.set_space(20, 10);
+    tree.insert_child(21, 20, 21).unwrap();
+    tree.exit(20, Ended::Exited(0), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    assert_eq!(tree.get(21).unwrap().parent, 10);
+    // Once 10 has ended, the space has no one to take them: its
+    // children lose their parent, to be killed with the space.
+    let exit =
+        tree.exit(10, Ended::Killed(SIGKILL), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    assert_eq!(exit.parent, Some(1));
+    assert_eq!(tree.get(12).unwrap().parent, 0);
+    assert_eq!(tree.get(21).unwrap().parent, 0);
+    // In the machine's space nothing changes: 1 is the subreaper.
+    tree.insert_child(30, 1, 30).unwrap();
+    tree.insert_child(31, 30, 31).unwrap();
+    assert_eq!(tree.orphans_go_to(30), 1);
+    tree.check().unwrap();
+}
+
+#[test]
+fn ending_a_space_lists_every_member_below_it() {
+    // 10 is process 1 of a space; 11 and 12 are in it; 20 is process 1 of
+    // a space below it, with 21; 2 is outside, and 30 is process 1 of a
+    // space beside 10's. `below` says 20's space is below 10's.
+    let mut tree = T::new(Global);
+    tree.insert_root(1, 1).unwrap();
+    tree.insert_child(2, 1, 2).unwrap();
+    tree.insert_child(10, 1, 10).unwrap();
+    tree.set_space(10, 10);
+    tree.insert_child(11, 10, 11).unwrap();
+    tree.insert_child(12, 11, 12).unwrap();
+    tree.insert_child(20, 11, 20).unwrap();
+    tree.set_space(20, 20);
+    tree.insert_child(21, 20, 21).unwrap();
+    tree.insert_child(30, 1, 30).unwrap();
+    tree.set_space(30, 30);
+    let mut gone = Vec::new();
+    tree.exit(12, Ended::Exited(0), (0, 0), Reaps::default(), &mut |h| gone.push(h));
+    let below = |member: &crate::tree::Member<u64>| member.space_first == 20;
+    let mut listed = Vec::new();
+    let count = tree.end_space(10, below, &mut |member| listed.push(member.pid));
+    listed.sort_unstable();
+    // Not 10 itself, not 12, which has ended, and none outside.
+    assert_eq!(listed, [11, 20, 21]);
+    assert_eq!(count, 3);
+    // The machine's space is no space to end.
+    assert_eq!(tree.end_space(0, |_| false, &mut |_| {}), 0);
+}
+
+/// A number space's numbers, with no room yet.
+fn numbers() -> Numbers<Global> {
+    Numbers::new(Vec::new())
+}
+
+/// Gives `machine` a number in `space`, finding room first as the kernel
+/// does: memory found apart, then taken in.
+fn give(space: &mut Numbers<Global>, machine: u64, process: bool) -> u32 {
+    while !space.reserve() {
+        let wants = space.wants().unwrap();
+        let old = space.adopt(Vec::with_capacity(wants));
+        assert!(old.is_empty());
+    }
+    space.commit(machine, process).unwrap()
+}
+
+#[test]
+fn numbers_are_given_from_1_in_room_set_aside_first() {
+    let mut space = numbers();
+    assert!(!space.reserve(), "no room yet");
+    assert_eq!(space.commit(100, true), Err(NumbersError::NotReserved));
+    let wants = space.wants().unwrap();
+    assert_eq!(space.adopt(Vec::with_capacity(wants)).capacity(), 0);
+    // Storage with less room than the space has is given back.
+    assert_eq!(space.adopt(Vec::with_capacity(1)).capacity(), 1);
+    assert!(space.reserve());
+    assert_eq!(space.commit(100, true), Ok(1));
+    assert_eq!(give(&mut space, 101, false), 2);
+    assert_eq!(give(&mut space, 102, true), 3);
+    assert_eq!(space.machine(2), Some(101));
+    assert_eq!(space.number(102), Some(3));
+    assert_eq!(space.number(7), None);
+    assert_eq!(space.machine(9), None);
+    assert_eq!(space.process_count(), 2);
+    let processes: Vec<u32> = space.processes().map(|entry| entry.number).collect();
+    assert_eq!(processes, [1, 3]);
+    // Room set aside and taken by no number goes back.
+    assert!(space.reserve());
+    space.unreserve();
+    assert_eq!(space.commit(103, false), Err(NumbersError::NotReserved));
+    // A machine number has one number in a space.
+    while !space.reserve() {
+        let wants = space.wants().unwrap();
+        space.adopt(Vec::with_capacity(wants));
+    }
+    assert_eq!(space.commit(101, false), Err(NumbersError::Exists));
+    space.unreserve();
+    // The entries move into more room as they grow, in their order.
+    for machine in 200..240 {
+        give(&mut space, machine, false);
+    }
+    assert_eq!(space.len(), 43);
+    assert_eq!(space.machine(43), Some(239));
+    assert_eq!(space.machine(1), Some(100));
+}
+
+#[test]
+fn numbers_are_used_again_only_after_release_and_past_the_limit() {
+    let mut space = numbers();
+    assert_eq!(give(&mut space, 10, true), 1);
+    assert_eq!(give(&mut space, 11, true), 2);
+    assert_eq!(space.release(10), Some(1));
+    assert_eq!(space.release(10), None);
+    assert_eq!(space.process_count(), 1);
+    // 1 is free, but the count goes on after the last given.
+    assert_eq!(give(&mut space, 12, false), 3);
+    assert_eq!(space.machine(1), None);
+    // At the limit it starts again at 1, skipping numbers in use.
+    space.set_next(NUMBER_LIMIT - 2);
+    assert_eq!(give(&mut space, 13, false), NUMBER_LIMIT - 2);
+    assert_eq!(give(&mut space, 14, false), NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 15, false), 1);
+    assert_eq!(give(&mut space, 16, false), 4, "2 and 3 are in use");
+    assert_eq!(space.release(11), Some(2));
+    assert_eq!(give(&mut space, 17, false), 5, "after the last given, not the first free");
+    space.set_next(NUMBER_LIMIT - 1);
+    assert_eq!(give(&mut space, 18, false), 2, "past the limit, the first free from 1");
+    let numbers: Vec<u32> = (13..=18).filter_map(|machine| space.number(machine)).collect();
+    assert_eq!(numbers, [NUMBER_LIMIT - 2, NUMBER_LIMIT - 1, 1, 4, 5, 2]);
+}
+
+#[test]
+fn spaces_nest_eight_levels_deep() {
+    let mut level = 0;
+    let mut spaces = Vec::new();
+    while let Some(below) = level_below(level) {
+        level = below;
+        spaces.push(numbers());
+    }
+    assert_eq!(level, LEVEL_MAX);
+    assert_eq!(spaces.len(), 8);
+    assert_eq!(level_below(LEVEL_MAX), None);
+    // A process of the deepest space has a number at every level, the
+    // first at each; one of the space above it, at every level but the
+    // deepest.
+    for space in &mut spaces {
+        assert_eq!(give(space, 500, true), 1);
+    }
+    for space in &mut spaces[..7] {
+        assert_eq!(give(space, 501, true), 2);
+    }
+    assert_eq!(spaces[7].number(501), None);
+    assert_eq!(spaces[0].number(501), Some(2));
+    assert_eq!(spaces[0].process_count(), 2);
+    assert_eq!(spaces[7].process_count(), 1);
+}
+
+#[test]
 fn groups_and_sessions_follow_posix() {
     let mut tree = T::new(Global);
     tree.insert_root(10, 10).unwrap();
@@ -624,6 +807,21 @@ fn ipc_numbers_name_one_object_until_they_come_round() {
     assert_eq!(table.key(c), Some(ipc::PRIVATE));
     assert_eq!(table.iter().map(|(id, _, v)| (id, *v)).collect::<Vec<_>>(), [(c, "c"), (b, "b")]);
     assert_eq!(table.len(), 2);
+}
+
+#[test]
+fn ipc_places_name_objects_as_linuxs_stat_commands_ask() {
+    let mut table: Table<&str, Global> = Table::new(4, Global);
+    assert_eq!((table.highest(), table.id_at(0)), (None, None));
+    let a = table.insert(1, "a").unwrap();
+    let b = table.insert(2, "b").unwrap();
+    assert_eq!((table.id_at(0), table.id_at(1), table.id_at(2)), (Some(a), Some(b), None));
+    assert_eq!(table.id_at(usize::MAX), None);
+    assert_eq!(table.highest(), Some(1));
+    table.remove(a);
+    assert_eq!((table.id_at(0), table.highest()), (None, Some(1)));
+    table.remove(b);
+    assert_eq!(table.highest(), None);
 }
 
 fn sem(number: u16, op: i16, flags: u16) -> Operation {

@@ -16,6 +16,13 @@
 //! descriptors 3 and 4, and the receive end of the endpoint whose send end
 //! is the program's SLOT_LINUX.
 //!
+//! Both run in a resource domain of the run's own, `linux-N` below the
+//! session's domain in SLOT_DOMAIN, `people/NAME` (ADR 0630), named for
+//! the number of the `linux` process that started them: what the program
+//! uses is counted and limited apart from the person's other programs,
+//! and `ps -o domain` shows `people/NAME/linux-N`. Without a domain to
+//! divide, as for a service's program, both run in this process's own.
+//!
 //! The program waits for nothing of linuxd's before it starts, but the
 //! view is built from linuxd's `proc` and `sys`, which linuxd answers, so
 //! linuxd is started first. A run that stops here with "not_connected"
@@ -81,7 +88,8 @@ mod radix {
 
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
-    use radix_abi::{jit, process, startup, syscalls};
+    use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
+    use radix_abi::{Status, jit, process, startup, syscalls};
     use sysapi::process as process_calls;
     use sysapi::signal;
 
@@ -141,6 +149,9 @@ mod radix {
         /// The slot of linuxd's program, open.
         server: u32,
         fallback: Fallback,
+        /// The run's domain, which linuxd and the program run in: `None`
+        /// where the session holds no domain to divide.
+        domain: Option<u32>,
     }
 
     /// The info word of a reply with one word and no capabilities.
@@ -251,15 +262,16 @@ mod radix {
         let server = File::open(LINUXD).map_err(|e| open_failed(LINUXD, e))?;
         let parts = base_parts(plan)?;
         let fallback = Fallback::new();
-        let spares = Spares::new(9).map_err(|e| format!("no slots: {e}"))?;
-        let [base, view, given, scratch, child, network, endpoint, root, daemon] =
-            [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| spares.slot(i));
+        let spares = Spares::new(10).map_err(|e| format!("no slots: {e}"))?;
+        let [base, view, given, scratch, child, network, endpoint, root, daemon, domain] =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|i| spares.slot(i));
         let ctx = Ctx {
             plan,
             s: Slots { base, view, given, scratch, child, network, endpoint, root, daemon },
             connection: sys::slot_of(connection.as_raw_fd()),
             server: sys::slot_of(server.as_raw_fd()),
             fallback,
+            domain: run_domain(domain)?,
         };
         let mut linuxd = Daemon::default();
         let program = start(&ctx, &parts, &mut linuxd)?;
@@ -280,6 +292,38 @@ mod radix {
             );
         }
         code
+    }
+
+    /// Makes the run's domain in `slot`, `linux-N` below the session's in
+    /// SLOT_DOMAIN, N this process's number (ADR 0630). `None` where the
+    /// session holds no domain, as a service's program does not.
+    fn run_domain(slot: u32) -> Result<Option<u32>, String> {
+        let held = capability::info(&SYS, startup::SLOT_DOMAIN);
+        if !held.is_ok_and(|info| info.kind == ObjectKind::ResourceDomain) {
+            return Ok(None);
+        }
+        let name = format!("linux-{}", std::process::id());
+        resource_domain::create(
+            &SYS,
+            startup::SLOT_DOMAIN,
+            name.as_bytes(),
+            WEIGHT_DEFAULT,
+            NO_LIMIT,
+            OomClass::App,
+            slot,
+        )
+        .map_err(failed(format!("making its domain {name}")))?;
+        Ok(Some(slot))
+    }
+
+    /// Makes a process in `to`, in the run's domain if it has one.
+    fn make_process(ctx: &Ctx<'_>, to: u32) -> Result<(), Status> {
+        match ctx.domain {
+            Some(domain) => resource_domain::create_process(&SYS, domain, signin::SLOTS, to),
+            None => {
+                process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, to)
+            }
+        }
     }
 
     /// Whether the program, its process in `child`, was refused memory
@@ -349,8 +393,7 @@ mod radix {
         let s = &ctx.s;
         // The last one's process, ended and waited for, makes room.
         let _ = capability::delete(&SYS, s.daemon);
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.daemon)
-            .map_err(failed("making linuxd's process".into()))?;
+        make_process(ctx, s.daemon).map_err(failed("making linuxd's process".into()))?;
         // As the person, in their own root, with the connection and the
         // filesystem's root where linuxd looks for them (descriptors 3 and
         // 4), and the endpoint to receive on.
@@ -408,8 +451,7 @@ mod radix {
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
             .map_err(failed("narrowing its view".into()))?;
 
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
-            .map_err(failed("making its process".into()))?;
+        make_process(ctx, s.child).map_err(failed("making its process".into()))?;
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT, Rights::ALL),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM, Rights::ALL),

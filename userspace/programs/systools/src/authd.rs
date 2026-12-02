@@ -265,6 +265,8 @@ struct Authd {
     blocking: blocking::Blocking,
     /// The help sessions that run (ADR 0540).
     helps: Vec<help::Help>,
+    /// The domains of the people with sessions (ADR 0630).
+    people: people::People,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -359,6 +361,7 @@ pub(crate) mod console;
 mod help;
 mod jobs;
 mod keyring;
+mod people;
 pub(crate) mod proofs;
 mod rescue_mode;
 
@@ -1242,7 +1245,8 @@ impl Authd {
             let text = format!("\n{}\n\n", lines.join("\n"));
             let _ = File::from(copy).write_all(text.as_bytes());
         }
-        match signin::start(names, user, &groups, &terminal, term, command) {
+        let domain = self.people.of(user);
+        match signin::start(names, user, &groups, &terminal, term, command, domain) {
             Ok(process) => {
                 audit!(
                     "{name} signed in on {tty}: session process {process}, for process {} (user {})",
@@ -1359,6 +1363,7 @@ impl Authd {
             }
             self.close_idle_keyrings();
         }
+        self.people.let_go();
     }
 
     /// Checks the password of an elevate or unlock request from `peer`,
@@ -1801,7 +1806,8 @@ impl Authd {
         }
         let groups =
             accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
-        match signin::start_share(names, &user, &groups, &session, &connection, &log) {
+        let domain = self.people.of(&user);
+        match signin::start_share(names, &user, &groups, [&session, &connection, &log], domain) {
             Ok(process) => {
                 audit!(
                     "{} signed in to the shares from {}: share session process {process}",
@@ -1997,9 +2003,10 @@ impl Authd {
             lines.extend(missed.iter().map(|(line, _)| line.clone()));
             greet(tty, user, &lines);
         }
+        let domain = self.people.of(user);
         let started = match forwarder {
-            Some(pipes) => signin::start_forwarder(names, user, &groups, pipes, env),
-            None => signin::start_ssh(names, user, &groups, &io, env, command),
+            Some(pipes) => signin::start_forwarder(names, user, &groups, pipes, env, domain),
+            None => signin::start_ssh(names, user, &groups, &io, env, command, domain),
         };
         let process = match started {
             Ok(process) => process as i32,
@@ -3640,6 +3647,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         console: console::State::default(),
         blocking: blocking::Blocking::default(),
         helps: Vec::new(),
+        people: people::People::default(),
     };
     authd.start_blocking();
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;

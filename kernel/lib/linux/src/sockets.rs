@@ -88,10 +88,10 @@ pub const SHUT_RDWR: i32 = 2;
 /// What kind of socket a `socket` call asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// An `AF_UNIX` socket, of datagrams if `datagram`, else a stream.
+    /// An `AF_UNIX` socket.
     Unix {
-        /// Whether it is a datagram socket.
-        datagram: bool,
+        /// Whether it is a stream, datagram or sequenced packet socket.
+        kind: SocketType,
     },
     /// A network socket of the kernel's TCP, UDP or ping.
     Inet {
@@ -122,7 +122,8 @@ pub struct Make {
 /// family that is not `AF_UNIX`, `AF_INET` or `AF_INET6`, EPROTONOSUPPORT
 /// for a protocol the type does not have, EPERM for a raw socket (which
 /// needs a right a program does not hold), and ESOCKTNOSUPPORT for a
-/// sequenced packet socket.
+/// network sequenced packet socket, as Linux has none without SCTP. An
+/// `AF_UNIX` sequenced packet socket is one (ADR 0633).
 pub fn socket(domain: i32, kind: i32, protocol: i32) -> Result<Make, i32> {
     let kind = kind as u32;
     if kind & !(SOCK_TYPE_MASK | SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
@@ -150,16 +151,16 @@ pub fn socket(domain: i32, kind: i32, protocol: i32) -> Result<Make, i32> {
     if domain != AF_UNIX {
         return Err(EAFNOSUPPORT);
     }
-    let datagram = match kind & SOCK_TYPE_MASK {
-        SOCK_STREAM => false,
-        SOCK_DGRAM => true,
-        SOCK_SEQPACKET => return Err(ESOCKTNOSUPPORT),
+    let kind = match kind & SOCK_TYPE_MASK {
+        SOCK_STREAM => SocketType::Stream,
+        SOCK_DGRAM => SocketType::Datagram,
+        SOCK_SEQPACKET => SocketType::SequencedPacket,
         _ => return Err(EINVAL),
     };
     if protocol != 0 && protocol != u32::from(AF_UNIX) {
         return Err(EPROTONOSUPPORT);
     }
-    Ok(made(Kind::Unix { datagram }))
+    Ok(made(Kind::Unix { kind }))
 }
 
 /// What `socketpair(domain, type, protocol)` asks for: two connected
@@ -214,9 +215,11 @@ pub const WHOLE_SIZE: u32 = 0x10;
 ///
 /// EOPNOTSUPP for `MSG_OOB` and `MSG_ERRQUEUE`, as these sockets keep no
 /// urgent data and no queue of errors, and for `MSG_TRUNC` on a stream
-/// socket (not a `datagram` one), where it would throw the bytes away.
-pub fn check_receive_flags(flags: u32, datagram: bool) -> Result<(), i32> {
-    let refused = MSG_OOB | MSG_ERRQUEUE | if datagram { 0 } else { MSG_TRUNC };
+/// socket (not one that keeps the `bounds` of what is sent on it, a
+/// datagram or sequenced packet socket), where it would throw the bytes
+/// away.
+pub fn check_receive_flags(flags: u32, bounds: bool) -> Result<(), i32> {
+    let refused = MSG_OOB | MSG_ERRQUEUE | if bounds { 0 } else { MSG_TRUNC };
     if flags & refused != 0 { Err(EOPNOTSUPP) } else { Ok(()) }
 }
 
@@ -908,10 +911,15 @@ mod tests {
         );
         assert_eq!(socket(2, 2, 58), Err(EPROTONOSUPPORT));
         assert_eq!(socket(2, 1, 17), Err(EPROTONOSUPPORT));
-        assert_eq!(socket(1, 1, 0).unwrap().kind, Kind::Unix { datagram: false });
-        assert_eq!(socket(1, 2, 1).unwrap().kind, Kind::Unix { datagram: true });
+        assert_eq!(socket(1, 1, 0).unwrap().kind, Kind::Unix { kind: SocketType::Stream });
+        assert_eq!(socket(1, 2, 1).unwrap().kind, Kind::Unix { kind: SocketType::Datagram });
         assert_eq!(socket(1, 2, 6), Err(EPROTONOSUPPORT));
-        assert_eq!(socket(1, 5, 0), Err(ESOCKTNOSUPPORT));
+        let m = socket(1, 5 | 0x800, 0).unwrap();
+        assert_eq!(m.kind, Kind::Unix { kind: SocketType::SequencedPacket });
+        assert!(m.non_blocking && !m.close_on_exec);
+        assert_eq!(socket(1, 5, 6), Err(EPROTONOSUPPORT));
+        assert_eq!(socket(2, 5, 0), Err(ESOCKTNOSUPPORT));
+        assert_eq!(socket(10, 5, 0), Err(ESOCKTNOSUPPORT));
         assert_eq!(socket(2, 3, 0), Err(EPERM));
         assert_eq!(socket(1, 3, 0), Err(EINVAL));
         assert_eq!(socket(2, 9, 0), Err(EINVAL));
@@ -922,7 +930,11 @@ mod tests {
 
     #[test]
     fn socket_pairs_are_unix_only() {
-        assert_eq!(socketpair(1, 1, 0).unwrap().kind, Kind::Unix { datagram: false });
+        assert_eq!(socketpair(1, 1, 0).unwrap().kind, Kind::Unix { kind: SocketType::Stream });
+        assert_eq!(
+            socketpair(1, 5, 0).unwrap().kind,
+            Kind::Unix { kind: SocketType::SequencedPacket }
+        );
         assert_eq!(socketpair(2, 1, 0), Err(EOPNOTSUPP));
         assert_eq!(socketpair(10, 1, 0), Err(EOPNOTSUPP));
         assert_eq!(socketpair(16, 1, 0), Err(EAFNOSUPPORT));
@@ -946,6 +958,7 @@ mod tests {
         assert_eq!(check_receive_flags(MSG_PEEK | MSG_WAITALL, false), Ok(()));
         assert_eq!(check_receive_flags(MSG_TRUNC, false), Err(EOPNOTSUPP));
         assert_eq!(check_receive_flags(MSG_TRUNC, true), Ok(()));
+        assert_eq!(check_receive_flags(MSG_TRUNC | MSG_PEEK, true), Ok(()));
         assert_eq!(check_receive_flags(MSG_ERRQUEUE, true), Err(EOPNOTSUPP));
         assert_eq!(check_receive_flags(MSG_OOB, false), Err(EOPNOTSUPP));
         assert_eq!(check_receive_flags(MSG_NOSIGNAL | MSG_CMSG_CLOEXEC, false), Ok(()));

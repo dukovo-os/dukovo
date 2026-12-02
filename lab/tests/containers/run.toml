@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-runtime boot test's steps on the machine's real disk, so
+# that the layers are Btrfs snapshots of a real filesystem (ADRs 0635 and
+# 0637). The lab PC copies busybox's and alpine's OCI image layouts and the
+# test's scripts into the lab account's home; the script then unpacks the
+# images into ~/containers with hull image unpack, makes a bundle with hull
+# spec --rootless and sed, and takes a container through hull create,
+# state, list, start, kill and delete, reading what its program wrote: its
+# user, host name, status, processes, memory limit, mounts, System V and
+# its seccomp filter. A memory hog by hull run fails its allocation, and
+# alpine's apk runs without a network. The script says a line for each
+# step that failed, and that every step passed.
+about = "Hull runs OCI containers from images unpacked into the lab account's Btrfs home: hull create, start, state, list, kill and delete, a memory limit and a seccomp filter seen from inside, a memory hog refused, and alpine's apk (ADR 0635)"
+time = "10m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+host = "sh {here}/copy-images.sh {machine} {machine-port:22}"
+expect = "copied: images"
+[[step]]
+run = "sh -c 'hull features | grep -c ociVersionMin'"
+expect = "1"
+[[step]]
+run = "sh /users/lab/containers-disk/run-runtime.sh"
+expect = "containers-runtime: every step passed"
+expect_not = ["FAILED"]
