@@ -137,6 +137,9 @@ impl System for Fake {
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach {view} {at} {what}"))
     }
+    fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
+        self.call(format!("attach_under {view} {at} {what}"))
+    }
     fn attach_names(
         &mut self,
         view: u32,
@@ -242,11 +245,19 @@ fn without(name: &str) -> String {
 }
 
 fn layout() -> Layout {
-    let attach =
-        |at: &str, source: Source, write, folder| Attach { at: at.into(), source, write, folder };
+    let attach = |at: &str, source: Source, write, folder| Attach {
+        at: at.into(),
+        source,
+        write,
+        folder,
+        under: false,
+    };
+    let under = |at: &str, source: Source| Attach { under: true, ..attach(at, source, true, true) };
     Layout {
         attaches: vec![
+            under("/", Source::Rootfs(String::new())),
             attach("/usr", Source::Rootfs("usr".into()), true, true),
+            under("/dev", Source::Memory),
             attach("/proc", Source::Linuxd("proc".into()), true, true),
             attach("/dev/null", Source::Person("/devices/null".into()), true, false),
             attach("/dev/shm", Source::Ipc, true, true),
@@ -274,8 +285,15 @@ fn linuxd_root() -> Vec<Attach> {
             source: Source::Person("/system".into()),
             write: true,
             folder: true,
+            under: false,
         },
-        Attach { at: "/processes".into(), source: Source::Processes, write: false, folder: true },
+        Attach {
+            at: "/processes".into(),
+            source: Source::Processes,
+            write: false,
+            folder: true,
+            under: false,
+        },
     ]
 }
 
@@ -454,6 +472,14 @@ fn each_place_is_opened_from_its_source_and_attached() {
     // its root.
     assert!(fake.has(&format!("make_view {mapped}")));
     assert!(fake.has(&format!("attach {view} usr {usr}")));
+    // The root filesystem lies under the view's root, and /dev's memory
+    // filesystem under its /dev, each before the places on top of it.
+    let whole = fake.made(&format!("narrow {rootfs} given"));
+    let under = fake.at(&format!("attach_under {view} . {whole}"));
+    assert!(under < fake.at(&format!("attach {view} usr {usr}")));
+    let dev = fake.at(&format!("attach_under {view} dev "));
+    assert!(fake.calls[dev - 1].starts_with("memory_filesystem"));
+    assert!(dev < fake.at(&format!("attach {view} dev/null")));
     let null = fake.made(&format!("open {mapped} /devices/null folder=false write=true"));
     assert!(fake.has(&format!("attach {view} dev/null {null}")));
     assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));

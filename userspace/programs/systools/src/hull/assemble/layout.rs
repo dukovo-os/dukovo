@@ -7,28 +7,24 @@
 //! rule has a host test. linuxd's own root, the person's with the
 //! container's processes as its `/processes`, is laid out here too.
 //!
-//! A view starts empty, and the kernel attaches nothing at its root and
-//! nothing beneath a place already attached (radix-directory(2),
-//! `attach`). So the root filesystem is attached entry by entry, and any
-//! folder with a place beneath it (`/dev`, `/etc` under a bind of
-//! `/etc/hosts`) is split the same way: its entries are attached one by
-//! one beside the places beneath it, and the folder itself is the view's.
-//! A folder of the view's takes no new files, so a program that creates a
-//! file at the top of `/`, `/dev` or a split `/etc` is refused;
-//! [`Layout::split`] lists them.
+//! A view starts empty, and the kernel attaches nothing beneath a place
+//! attached already (radix-directory(2), `attach`). So the root
+//! filesystem goes under the view's root (`attach_under`, ADR 0640), and
+//! so does the folder of any place with places beneath it (`/dev`'s
+//! memory filesystem, the root filesystem's `/etc` under a bind of
+//! `/etc/hosts`): the view's folder there shows that folder's names and
+//! status and takes new files into it, and the places beneath lie on
+//! top, as mounts do on Linux. A folder that its source lacks is the
+//! view's own, which takes no new files, and a note says so.
 //!
 //! A mount's destination follows the root filesystem's links, as runc
 //! follows them within the root: a mount at `/var/run/x`, with `/var/run`
-//! a link to `/run`, goes at `/run/x`. `/proc` and `/sys` are linuxd's
-//! and cannot be split, so a mask or a read-only place beneath them is
-//! left out with a note; linuxd serves `/sys/fs/cgroup` beneath its
-//! `/sys` already.
-//!
-//! When a container lacks a file that its image has, look for the folder
-//! above it in the notes: an entry that is a fifo or a socket is left out,
-//! as a view holds folders, files, devices and links only.
+//! a link to `/run`, goes at `/run/x`. `/proc` and `/sys` are linuxd's,
+//! whose folders Hull does not look in, so a mask or a read-only place
+//! beneath them is left out with a note; linuxd serves `/sys/fs/cgroup`
+//! beneath its `/sys` already.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::hull::plan::{DEFAULT_DEVICES, DeviceKind, MountKind, Plan, clean};
 use crate::linux::view::{DEVICES, Mount, TERMINAL_DEVICES};
@@ -97,7 +93,7 @@ impl Source {
             .try_fold(self.clone(), |at, name| at.join(name))
     }
 
-    /// Whether the source has a folder that can be listed and split.
+    /// Whether the source has a folder whose names Hull looks at.
     fn listed(&self) -> bool {
         matches!(self, Source::Rootfs(_) | Source::Person(_))
     }
@@ -113,6 +109,9 @@ pub struct Attach {
     pub write: bool,
     /// Whether it is a folder, which is opened as one.
     pub folder: bool,
+    /// Whether the folder goes under the view's folder at `at`
+    /// (`attach_under`), with the places beneath it on top.
+    pub under: bool,
 }
 
 /// What a path of a source is, as the listing of its folder says.
@@ -164,12 +163,11 @@ pub trait Look {
 pub struct Layout {
     pub attaches: Vec<Attach>,
     pub mounts: Vec<Mount>,
-    /// The folders the view made itself, which take no new files.
-    pub split: Vec<String>,
     pub notes: Vec<String>,
 }
 
-/// A place the plan asks for, before the folders above places are split.
+/// A place the plan asks for, before the folders above places are laid
+/// out.
 #[derive(Clone, Debug)]
 struct Place {
     at: String,
@@ -273,7 +271,7 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
     let root = (Source::Rootfs(String::new()), !plan.root_read_only, true);
     planner.emit("/", Some(root), look, &mut out)?;
     out.notes.splice(0..0, planner.notes);
-    let used = out.attaches.len() + out.split.len();
+    let used = view_files(&out.attaches);
     if used > VIEW_FILES {
         return Err(format!(
             "the container's view needs {used} places and folders, more than a view holds \
@@ -281,6 +279,22 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
         ));
     }
     Ok(out)
+}
+
+/// The view's directories, places and links that `attaches` make, its
+/// root included: each place, and each folder made on the way to one.
+fn view_files(attaches: &[Attach]) -> usize {
+    let mut made = BTreeSet::new();
+    for attach in attaches {
+        let mut path = attach.at.as_str();
+        while path != "/" && made.insert(path) {
+            path = match path.rsplit_once('/') {
+                Some(("", _)) | None => "/",
+                Some((parent, _)) => parent,
+            };
+        }
+    }
+    made.len() + 1
 }
 
 /// linuxd's root: the person's own, entry by entry, with the container's
@@ -308,13 +322,14 @@ pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
         // person may read and not change, so it is opened to read: opened
         // to change, it would be refused. In a folder, its files' own
         // owners and modes decide.
-        attaches.push(Attach { at, source, write: folder, folder });
+        attaches.push(Attach { at, source, write: folder, folder, under: false });
     }
     attaches.push(Attach {
         at: "/processes".into(),
         source: Source::Processes,
         write: false,
         folder: true,
+        under: false,
     });
     Ok(attaches)
 }
@@ -529,7 +544,7 @@ impl Planner {
     }
 
     /// Leaves out the places beneath linuxd's folders and links, which
-    /// cannot be split; `/sys/fs/cgroup` beneath linuxd's `/sys` is
+    /// Hull does not look in; `/sys/fs/cgroup` beneath linuxd's `/sys` is
     /// served by it already.
     fn drop_unreachable(&mut self) {
         let whole: Vec<(String, bool)> = self
@@ -557,8 +572,10 @@ impl Planner {
     }
 
     /// Attaches `at` from `source` (with its write right and whether it
-    /// is a folder), or splits it when places lie beneath it: the root
-    /// always is.
+    /// is a folder), or, when places lie beneath it, puts its folder under
+    /// the view's folder there and goes on to the places beneath, as the
+    /// root always does: a name beneath that no place has is the folder's,
+    /// whose own folder of that name goes under the view's in turn.
     fn emit(
         &self,
         at: &str,
@@ -574,62 +591,42 @@ impl Planner {
             .collect();
         if below.is_empty() && at != "/" {
             if let Some((source, write, folder)) = source {
-                out.attaches.push(Attach { at: at.into(), source, write, folder });
+                out.attaches.push(Attach { at: at.into(), source, write, folder, under: false });
             }
             return Ok(());
         }
-        out.split.push(at.into());
-        let mut present: BTreeMap<String, Kind> = BTreeMap::new();
         match &source {
-            Some((listed, write, _)) if listed.listed() => {
-                for entry in look.list(listed)? {
-                    present.insert(entry.name.clone(), entry.kind.clone());
-                    if below.contains(entry.name.as_str()) {
-                        continue;
-                    }
-                    let child = join(at, &entry.name);
-                    let folder = entry.kind == Kind::Folder;
-                    match entry.kind {
-                        Kind::Link(target) => out.attaches.push(Attach {
-                            at: child,
-                            source: Source::Link(target),
-                            write: true,
-                            folder: false,
-                        }),
-                        Kind::Other => out.notes.push(format!(
-                            "{child} is a fifo or a socket, which a view cannot hold: left out"
-                        )),
-                        Kind::Folder | Kind::File | Kind::Device => {
-                            if let Some(joined) = listed.join(&entry.name) {
-                                out.attaches.push(Attach {
-                                    at: child,
-                                    source: joined,
-                                    write: *write,
-                                    folder,
-                                });
-                            }
-                        }
-                    }
-                }
+            Some((folder, write, true)) if folder.listed() || *folder == Source::Memory => {
+                out.attaches.push(Attach {
+                    at: at.into(),
+                    source: folder.clone(),
+                    write: *write,
+                    folder: true,
+                    under: true,
+                });
             }
-            Some(_) if at != "/" => out.notes.push(format!(
+            Some(_) => out.notes.push(format!(
                 "{at} has places beneath it, so it is a folder of the view's and takes no new files"
             )),
-            _ => {}
+            None => {}
         }
         for name in below {
             let child = join(at, name);
             let child_source = match self.place(&child) {
                 Some(place) => Some((place.source.clone(), place.write, place.folder)),
-                None => match (&source, present.get(name)) {
-                    (Some((listed, write, _)), Some(Kind::Folder)) => {
-                        listed.join(name).map(|joined| (joined, *write, true))
-                    }
-                    (_, Some(_)) => {
-                        out.notes.push(format!(
-                            "{child} is not a folder, so the places beneath it hide it"
-                        ));
-                        None
+                None => match &source {
+                    Some((listed, write, _)) if listed.listed() => {
+                        let joined = listed.join(name);
+                        match joined.as_ref().and_then(|joined| look.kind(joined)) {
+                            Some(Kind::Folder) => joined.map(|joined| (joined, *write, true)),
+                            Some(_) => {
+                                out.notes.push(format!(
+                                    "{child} is not a folder, so the places beneath it hide it"
+                                ));
+                                None
+                            }
+                            None => None,
+                        }
                     }
                     _ => None,
                 },
@@ -642,6 +639,8 @@ impl Planner {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::hull::plan::{Ids, from_json};
 
@@ -739,6 +738,11 @@ mod tests {
         layout.attaches.iter().find(|attach| attach.at == path)
     }
 
+    /// Where the place at `path` is in the order of attaching.
+    fn order(layout: &Layout, path: &str) -> usize {
+        layout.attaches.iter().position(|attach| attach.at == path).unwrap()
+    }
+
     const MOUNTS: &str = r#", "mounts": [
         {"destination": "/proc", "type": "proc", "source": "proc"},
         {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"},
@@ -750,16 +754,19 @@ mod tests {
     ]"#;
 
     #[test]
-    fn the_root_is_split_and_each_entry_attached_from_the_mapped_root() {
+    fn the_root_filesystem_lies_under_the_views_root() {
         let layout = layout(&plan(MOUNTS), "/b", &table()).unwrap();
-        let usr = at(&layout, "/usr").unwrap();
-        assert_eq!((usr.source.clone(), usr.write), (Source::Rootfs("usr".into()), true));
-        assert!(usr.folder);
-        assert_eq!(at(&layout, "/bin").unwrap().source, Source::Link("usr/bin".into()));
-        assert!(at(&layout, "/socket").is_none());
-        assert!(layout.notes.iter().any(|note| note.starts_with("/socket is a fifo")));
-        assert!(layout.split.contains(&"/".to_string()));
-        assert!(at(&layout, "/").is_none());
+        let root = &layout.attaches[0];
+        assert_eq!(
+            (root.at.as_str(), root.source.clone(), root.write, root.under),
+            ("/", Source::Rootfs(String::new()), true, true)
+        );
+        // Its entries, a fifo or a socket among them, are reached through
+        // the view's root.
+        for path in ["/usr", "/bin", "/socket"] {
+            assert!(at(&layout, path).is_none(), "{path}");
+        }
+        assert!(!layout.notes.iter().any(|note| note.contains("socket")));
     }
 
     #[test]
@@ -782,26 +789,27 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_with_a_bind_beneath_it_is_split_around_it() {
+    fn a_folder_with_a_bind_beneath_it_lies_under_the_views_folder() {
         let layout = layout(&plan(MOUNTS), "/b", &table()).unwrap();
-        assert!(at(&layout, "/etc").is_none());
-        assert!(layout.split.contains(&"/etc".to_string()));
-        let passwd = at(&layout, "/etc/passwd").unwrap();
+        let etc = at(&layout, "/etc").unwrap();
         assert_eq!(
-            (passwd.source.clone(), passwd.folder),
-            (Source::Rootfs("etc/passwd".into()), false)
+            (etc.source.clone(), etc.write, etc.under),
+            (Source::Rootfs("etc".into()), true, true)
         );
-        let apk = at(&layout, "/etc/apk").unwrap();
-        assert_eq!((apk.source.clone(), apk.folder), (Source::Rootfs("etc/apk".into()), true));
+        assert!(at(&layout, "/etc/passwd").is_none() && at(&layout, "/etc/apk").is_none());
+        assert!(order(&layout, "/") < order(&layout, "/etc"));
+        assert!(order(&layout, "/etc") < order(&layout, "/etc/hosts"));
     }
 
     #[test]
-    fn a_tmpfs_with_places_beneath_it_is_the_views_folder_with_a_note() {
+    fn a_tmpfs_with_places_beneath_it_lies_under_the_views_folder() {
         let layout = layout(&plan(MOUNTS), "/b", &table()).unwrap();
-        assert!(at(&layout, "/dev").is_none());
-        assert!(layout.notes.iter().any(|note| note.starts_with("/dev has places beneath it")));
+        let dev = at(&layout, "/dev").unwrap();
+        assert_eq!((dev.source.clone(), dev.write, dev.under), (Source::Memory, true, true));
+        assert!(!layout.notes.iter().any(|note| note.starts_with("/dev has places beneath it")));
         // The root filesystem's own /dev is hidden by the tmpfs.
         assert!(at(&layout, "/dev/console").is_none());
+        assert!(order(&layout, "/dev") < order(&layout, "/dev/null"));
     }
 
     #[test]
@@ -870,8 +878,10 @@ mod tests {
         assert!(
             layout.notes.iter().any(|note| note == "/proc/kcore is not masked: /proc is linuxd's")
         );
-        // /usr is split around its mask.
-        assert_eq!(at(&layout, "/usr/bin").unwrap().source, Source::Rootfs("usr/bin".into()));
+        // /usr lies under the view's /usr, with the mask on top.
+        let usr = at(&layout, "/usr").unwrap();
+        assert_eq!((usr.source.clone(), usr.under), (Source::Rootfs("usr".into()), true));
+        assert!(at(&layout, "/usr/bin").is_none());
     }
 
     #[test]
@@ -887,13 +897,17 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_root_drops_write_on_every_entry() {
+    fn a_read_only_root_lies_under_the_views_root_without_write() {
         let text = r#"{"ociVersion": "1.3.0", "process": {"cwd": "/", "args": ["sh"]},
             "root": {"path": "rootfs", "readonly": true}}"#;
         let plan = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000 }).unwrap();
         let layout = layout(&plan, "/b", &table()).unwrap();
-        assert!(!at(&layout, "/usr").unwrap().write);
-        assert!(!at(&layout, "/etc").unwrap().write);
+        let root = at(&layout, "/").unwrap();
+        assert!(root.under && !root.write);
+        // With no tmpfs at /dev, the root filesystem's lies under the
+        // view's, without write too.
+        let dev = at(&layout, "/dev").unwrap();
+        assert_eq!((dev.source.clone(), dev.write), (Source::Rootfs("dev".into()), false));
         assert_eq!(
             layout.mounts[0],
             Mount { at: "/".into(), kind: "rootfs", write: false, source: "rootfs".into() }
@@ -909,7 +923,9 @@ mod tests {
             (data.source.clone(), data.folder),
             (Source::Person("/home/alice/b/data".into()), true)
         );
-        assert!(layout.split.contains(&"/srv".to_string()));
+        // The root filesystem has no /srv: the view's own folder, which
+        // takes no new files, with nothing under it.
+        assert!(at(&layout, "/srv").is_none());
     }
 
     #[test]
@@ -965,10 +981,11 @@ mod tests {
     fn a_mount_beneath_a_link_of_the_root_filesystem_follows_the_link() {
         let under = r#", "mounts": [{"destination": "/bin/x", "type": "tmpfs", "source": "a"}]"#;
         let layout = layout(&plan(under), "/b", &table()).unwrap();
-        assert!(at(&layout, "/bin/x").is_none());
-        assert_eq!(at(&layout, "/bin").unwrap().source, Source::Link("usr/bin".into()));
+        assert!(at(&layout, "/bin/x").is_none() && at(&layout, "/bin").is_none());
+        let bin = at(&layout, "/usr/bin").unwrap();
+        assert_eq!((bin.source.clone(), bin.under), (Source::Rootfs("usr/bin".into()), true));
         assert_eq!(at(&layout, "/usr/bin/x").unwrap().source, Source::Memory);
-        assert_eq!(at(&layout, "/usr/bin/sh").unwrap().source, Source::Rootfs("usr/bin/sh".into()));
+        assert!(at(&layout, "/usr/bin/sh").is_none());
         assert_eq!(layout.mounts[1].at, "/usr/bin/x");
     }
 
@@ -978,6 +995,20 @@ mod tests {
         let layout = layout(&plan(under), "/b", &table()).unwrap();
         assert!(at(&layout, "/dev/fd/9").is_none());
         assert!(layout.notes.iter().any(|note| note == "/dev/fd/9 is left out: /dev/fd is a link"));
+    }
+
+    #[test]
+    fn a_view_holds_each_place_and_each_folder_on_the_way_to_one() {
+        let place = |at: &str| Attach {
+            at: at.into(),
+            source: Source::Memory,
+            write: true,
+            folder: true,
+            under: false,
+        };
+        let attaches = ["/", "/a/b/c", "/a/d", "/e"].map(place);
+        // The root, /a, /a/b, /a/b/c, /a/d and /e.
+        assert_eq!(view_files(&attaches), 6);
     }
 
     #[test]

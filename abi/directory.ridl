@@ -64,9 +64,10 @@
 //! capability it was made from, and takes only capabilities acting for
 //! that name, with the bypass right if it has it; one attached without
 //! the write right is read-only beneath the view (read_only). The view's
-//! own directories take no files, nothing is mounted beneath a view
-//! (not_supported), and a capability `open` makes beneath one never has
-//! the control right.
+//! own directories take no files, but for one with a directory under it
+//! (`attach_under`, ADR 0640), whose new names are the directory's;
+//! nothing is mounted beneath a view (not_supported), and a capability
+//! `open` makes beneath one never has the control right.
 //!
 //! System V IPC (Phase 16, ADR 0490). A memory filesystem (`shm`, which
 //! Spark mounts on `/devices/shm`) holds memory files that programs map
@@ -576,7 +577,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 16 {
+interface directory = 0x000b version 17 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1358,4 +1359,31 @@ interface directory = 0x000b version 16 {
     /// the map. (Since version 16, ADR 0632.)
     method map_owners = 60 (map: slot, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory];
+    /// Puts the directory the capability in slot `what` holds under the
+    /// view's directory at `path`, making it and the view's directories
+    /// on the way as `attach` does, or under this directory itself for
+    /// `.`, as a container's root lies over its root filesystem. A name
+    /// the view's directory does not have is then the one `what` has,
+    /// reached as through `attach`; a new name made there (a file, a
+    /// directory, a link, a device node, a socket's, a `rename` or `link`
+    /// target) is made in `what`, and removing or renaming one of
+    /// `what`'s names happens there, as its own rules allow, while the
+    /// view's own names stay as they are (exists, read_only). The
+    /// directory's `stat`, `check_access`, `set_access` and `set_times`
+    /// are `what`'s, and `list` gives `what`'s names that the view's
+    /// directory does not have, then its own, with cursors from 2^63. A
+    /// directory the view makes on the way in one with a directory under
+    /// it gets that directory's of the same name under it, if it has one.
+    /// Read-only unless `what` has the write right. Needs the control
+    /// right on a view's directory (not_supported on any other), and the
+    /// read right on `what`, which must act for the view's name and have
+    /// the bypass right if the view has it (not_permitted). Fails with
+    /// exists if `path` is taken or the directory has one under it
+    /// already, in_use if it goes through what is attached, bad_name if
+    /// it has a `..`, not_directory if `what` is not a directory, and
+    /// not_supported for a view's own. (Since version 17, ADR 0640.)
+    method attach_under = 61 (path: in bytes, what: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                no_memory, bad_address, exists, not_directory, no_space, name_too_long, bad_name,
+                in_use, not_permitted, not_supported];
 }

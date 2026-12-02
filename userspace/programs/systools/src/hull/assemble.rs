@@ -143,6 +143,9 @@ pub trait System {
     fn make_view(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory attach` of `what` at `at`, a path in the view.
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
+    /// `directory attach_under` of the folder `what` under the view's
+    /// folder at `at`, `.` for its root.
+    fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
     /// `directory attach_link`.
     fn attach_link(&mut self, view: u32, at: &str, target: &str) -> Result<(), Failed>;
     /// `directory attach_names` of the folder `what`, with `names` alone.
@@ -643,7 +646,8 @@ struct Sources {
     processes: u32,
 }
 
-/// Attaches each of `attaches` to `view`.
+/// Attaches each of `attaches` to `view`, in order: a folder that goes
+/// under the view's comes before the places beneath it.
 fn attach_all(
     sys: &mut dyn System,
     view: u32,
@@ -651,7 +655,10 @@ fn attach_all(
     from: &Sources,
 ) -> Result<(), String> {
     for attach in attaches {
-        let at = attach.at.trim_start_matches('/');
+        let at = match attach.at.trim_start_matches('/') {
+            "" => ".",
+            at => at,
+        };
         let rights = if attach.write { GIVEN } else { READ_ONLY };
         let opened = match &attach.source {
             Source::Link(target) => {
@@ -660,7 +667,11 @@ fn attach_all(
             }
             Source::Rootfs(path) => {
                 let rootfs = from.rootfs.ok_or("the root filesystem is not open")?;
-                sys.open(rootfs, path, attach.folder, attach.write)?
+                if path.is_empty() {
+                    sys.narrow(rootfs, rights)?
+                } else {
+                    sys.open(rootfs, path, attach.folder, attach.write)?
+                }
             }
             Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
             Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
@@ -686,7 +697,11 @@ fn attach_all(
                 continue;
             }
         };
-        let attached = sys.attach(view, at, opened);
+        let attached = if attach.under {
+            sys.attach_under(view, at, opened)
+        } else {
+            sys.attach(view, at, opened)
+        };
         sys.close(opened);
         attached?;
     }

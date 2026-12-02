@@ -21,7 +21,10 @@
 //! 100 MB in its 64 MiB: the allocation fails, the count in the file
 //! memory.events grows, and the files of `/proc` still answer. An alpine
 //! container runs `apk --version` and `apk info` without a network, and a
-//! file it gives the owner 33 in a folder of alice's is hers outside.
+//! file it gives the owner 33 in a folder of alice's is hers outside. Run
+//! twice from a writable snapshot of its layer, it makes a file and a
+//! folder at the top of its root and a file in its tmpfs `/dev` (ADR
+//! 0640), and the second run finds the file at the top still there.
 //!
 //! Each wait is bounded by 30 seconds. The script says a line for each
 //! step that failed and then that every step passed or how many did not;
@@ -41,6 +44,7 @@ pub(super) const SCRIPT_FILE: &str = "run-runtime.sh";
 const PROBE_FILE: &str = "probe.sh";
 const HOG_FILE: &str = "hog.sh";
 const ALPINE_FILE: &str = "alpine.sh";
+const TOP_FILE: &str = "top.sh";
 
 /// How long the script may take, in seconds: the unpacking of two images,
 /// three containers and each of its waits at its limit.
@@ -190,6 +194,21 @@ check chown '^chown: ok$' "$out/alpine.log"
 outside=$(stat -c %u "$HOME/alpine-work/owned" 2>/dev/null)
 if [ "$outside" = "$own" ]; then pass owner-outside; else fail owner-outside "owned by '$outside', not $own"; fi
 
+# alpine twice from a writable snapshot of its layer: new names at the top
+# of the root and in /dev, and the file at the top kept for the next run.
+w=$bundles/alpine-writable
+root=$store/containers/alpine-writable
+mkdir -p "$w" "$store/containers"
+subvolume delete "$root" > /dev/null 2>&1
+step snapshot subvolume snapshot "$store/layers/$alpine" "$root"
+sed -e 's|"readonly": true|"readonly": false|' -e "s|$store/layers/$alpine|$root|" \
+	-e 's|/probe/alpine.sh|/probe/top.sh|' "$a/config.json" > "$w/config.json"
+hull run --bundle "$w" top-1 > "$out/top-1.log" 2>&1 < /dev/null
+check top-made '^top: made$' "$out/top-1.log"
+hull run --bundle "$w" top-2 > "$out/top-2.log" 2>&1 < /dev/null
+check top-kept '^top: kept made$' "$out/top-2.log"
+if [ -f "$root/top-file" ] && [ -d "$root/top-folder" ]; then pass top-outside; else fail top-outside "no top-file or top-folder in $root"; fi
+
 if [ "$failed" -eq 0 ]; then
 	echo "containers-runtime: every step passed"
 else
@@ -234,6 +253,14 @@ if apk --repositories-file /dev/null info > /dev/null 2>&1; then echo "apk info:
 if touch /work/owned && chown 33:33 /work/owned; then echo "chown: ok"; fi
 "#;
 
+/// What the alpine container from a writable root runs: the first time,
+/// it makes a file and a folder at the top of its root and a file in its
+/// `/dev`; the next time, it finds the file.
+const TOP: &str = r#"#!/bin/sh
+if [ -f /top-file ]; then echo "top: kept $(cat /top-file)"; exit 0; fi
+if echo made > /top-file && mkdir /top-folder && touch /dev/top-device; then echo "top: made"; fi
+"#;
+
 /// The disk: FAT32 with room for both images' layers and the scripts.
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
@@ -243,7 +270,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-runtime",
-    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, and an owner set inside is alice's outside",
+    about: "Hull, Dukovo's container runtime (ADR 0635), runs OCI containers as alice: hull image unpack makes busybox's and alpine's layers snapshots in her Btrfs home; hull spec --rootless, edited with sed, gives the host name box, 64 MiB, 32 threads and a seccomp filter; create, state, list, start, kill TERM and delete; inside, id, the host name, /proc/self/status, ps, memory.max, mount, System V and the filter say what the container is; a memory hog fails its allocation and memory.events counts it; alpine's apk runs without a network, and an owner set inside is alice's outside; from a writable snapshot, alpine makes a file and a folder at the top of its root and a file in /dev, and the file is there when it runs again (ADR 0640)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -278,6 +305,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         (PROBE_FILE, PROBE),
         (HOG_FILE, HOG),
         (ALPINE_FILE, ALPINE),
+        (TOP_FILE, TOP),
         (super::containers_monitor::SCRIPT_FILE, super::containers_monitor::SCRIPT),
         (super::containers_monitor::TALK_FILE, super::containers_monitor::TALK),
     ];
@@ -332,7 +360,7 @@ mod tests {
 
     #[test]
     fn each_program_the_script_runs_is_on_the_disk() {
-        for file in [PROBE_FILE, HOG_FILE, ALPINE_FILE] {
+        for file in [PROBE_FILE, HOG_FILE, ALPINE_FILE, TOP_FILE] {
             assert!(SCRIPT.contains(&format!("/probe/{file}")), "{file} is never run");
         }
         assert!(SCRIPT.contains("hull spec --rootless"));

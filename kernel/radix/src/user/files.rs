@@ -1436,23 +1436,14 @@ pub(super) fn directory_call(
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
-            // A device, pipe or socket is written elsewhere than its mount,
-            // as access(2) has it on Linux.
-            let kind = at.node.kind();
-            let elsewhere =
-                matches!(kind, Kind::CharDevice | Kind::BlockDevice | Kind::Pipe | Kind::Socket);
-            if wanted & want::WRITE != 0 && !elsewhere {
-                at.writable().map_err(fs::status)?;
-            }
-            if wanted != 0 {
-                who.check(&*at.node, wanted).map_err(fs::status)?;
-            }
+            check_access(&who, &at, wanted)?;
             answer(label, 0, [0; 8])
         }
         directory::MAKE_VIEW
         | directory::ATTACH
         | directory::ATTACH_LINK
-        | directory::ATTACH_NAMES => view_method(user, found, label, args),
+        | directory::ATTACH_NAMES
+        | directory::ATTACH_UNDER => view_method(user, found, label, args),
         file::LOCK | file::LOCK_HOLDER => {
             lock_method(user, found, ObjectKind::Directory, label, args)
         }
@@ -2212,6 +2203,24 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                 .map_err(view_status)?;
             answer(label, 0, [0; 8])
         }
+        directory::ATTACH_UNDER => {
+            let a = directory::AttachUnderArgs::decode(args)?;
+            let dir = directory_of(found, Rights::CONTROL)?;
+            let (what_cap, what) = objects::directory(cspace, a.what, Rights::READ)?;
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            let read_only = !what_cap.rights().contains(Rights::WRITE);
+            vfs()?
+                .attach_under(
+                    &dir.at,
+                    path.as_str()?,
+                    &what.at,
+                    &who(&me, what_cap.rights(), &what)?,
+                    read_only,
+                )
+                .map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
         directory::ATTACH_LINK => {
             let a = directory::AttachLinkArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
@@ -2614,7 +2623,10 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::STAT => {
             let a = file::StatArgs::decode(args)?;
             let file = file_of(found, Rights::NONE)?;
-            put_status(file.name.map.as_ref(), &file.at.mount, &file.at.node, a.buffer)?;
+            // A view's folder shows the directory under it (ADR 0640).
+            let below = file.at.under();
+            let at = below.as_ref().unwrap_or(&file.at);
+            put_status(file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
             answer(label, 0, [0; 8])
         }
         file::SET_TIMES => {
@@ -4428,6 +4440,28 @@ fn put_scrub(counts: &radix_vfs::Scrub, mut out: UserOut) -> Result<()> {
     out.put(0, &bytes).map_err(fs::status)
 }
 
+/// `check_access` of `at`, which `who` resolved: whether it may do what
+/// `wanted`, as [`want`]'s bits, asks. A view's folder is checked as the
+/// directory under it is (ADR 0640). Out of line, so that its places are
+/// not in the frame every directory method shares.
+#[inline(never)]
+fn check_access(who: &Who, at: &Location, wanted: u16) -> Result<()> {
+    let below = at.under();
+    let at = below.as_ref().unwrap_or(at);
+    // A device, pipe or socket is written elsewhere than its mount, as
+    // access(2) has it on Linux.
+    let kind = at.node.kind();
+    let elsewhere =
+        matches!(kind, Kind::CharDevice | Kind::BlockDevice | Kind::Pipe | Kind::Socket);
+    if wanted & want::WRITE != 0 && !elsewhere {
+        at.writable().map_err(fs::status)?;
+    }
+    if wanted != 0 {
+        who.check(&*at.node, wanted).map_err(fs::status)?;
+    }
+    Ok(())
+}
+
 fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
     let vfs = vfs()?;
     if flags.contains(PathFlags::NO_FOLLOW) {
@@ -4443,7 +4477,10 @@ fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Loc
 /// the node's owner, and now its owner or write permission
 /// ([`Who::may_set_times`]). A node that keeps no times refuses with
 /// not_permitted, as Linux does a file whose times a process may not set.
+/// A view's folder's are the directory's under it (ADR 0640).
 fn set_times(who: &Who, at: &Location, accessed: u64, modified: u64) -> Result<()> {
+    let below = at.under();
+    let at = below.as_ref().unwrap_or(at);
     let now = radix_vfs::now();
     let given = [accessed, modified].iter().any(|&t| t != file::TIME_NOW && t != file::TIME_OMIT);
     let time = |t: u64| match t {
@@ -4492,8 +4529,11 @@ fn making<'a>(user: &UserThread, who: Who<'a>) -> Who<'a> {
 /// if its group may run it) even when its owner and group stay, as
 /// Linux does; a new mode is set after that. `who` may make only what
 /// [`Who::may_change`] lets it. A filesystem that keeps no owners or modes
-/// refuses with not_permitted, as Linux's FAT does.
+/// refuses with not_permitted, as Linux's FAT does. A view's folder's
+/// are the directory's under it (ADR 0640).
 fn set_access(who: &Who, at: &Location, owner: u32, group: u32, mode: u32) -> Result<()> {
+    let below = at.under();
+    let at = below.as_ref().unwrap_or(at);
     let keep = |value: u32| (value != directory::KEEP).then_some(value);
     let (owner, group, mode) = (keep(owner), keep(group), keep(mode));
     if mode.is_some_and(|mode| mode & !directory::MODE_BITS != 0) {
