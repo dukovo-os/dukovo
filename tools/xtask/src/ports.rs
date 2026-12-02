@@ -188,9 +188,14 @@ pub struct BundleRecipe {
     #[serde(default)]
     pub description: Option<String>,
     /// The commands it gives, each a program `bin/<command>` that runs
-    /// with the access of whoever runs it, as command-line tools do
-    /// (manifest.json(5)); the install sheet says so.
+    /// as `runs_with` says.
     pub commands: Vec<String>,
+    /// How its commands run (manifest.json(5)'s `runs_with`): with the
+    /// access of whoever runs them, as command-line tools do, which the
+    /// install sheet says, or in the bundle's sandbox with what its
+    /// permissions give, as the desktop's games do (ADR 0950).
+    #[serde(default)]
+    pub runs_with: RunsWith,
     /// Its commands that run another of its programs by their own name,
     /// each the program's: `valkey-check-aof = "valkey-server"`, say,
     /// whose program tells what to do by the name it is run by.
@@ -216,6 +221,27 @@ pub struct BundleRecipe {
     /// Which of its folders it keeps (manifest.json(5)'s `data`).
     #[serde(default)]
     pub data: Option<toml::Table>,
+}
+
+/// How a bundle's commands run, as manifest.json(5)'s `runs_with` says.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunsWith {
+    /// With everything the shell that starts them holds.
+    #[default]
+    YourAccess,
+    /// In the bundle's sandbox, with what its permissions give.
+    Sandbox,
+}
+
+impl RunsWith {
+    /// The word the manifest has for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            RunsWith::YourAccess => "your-access",
+            RunsWith::Sandbox => "sandbox",
+        }
+    }
 }
 
 /// Where a source comes from: a git repository and a commit in it, a
@@ -3360,16 +3386,33 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// The terminal's bundle and its program say one version: the
-    /// bundle's is the recipe's, and `terminal --version` the crate's.
+    /// Each bundle built from this repository's tree (ADR 0860) and its
+    /// program say one version: the bundle's is the recipe's, and the
+    /// program's `--version` its crate's, the crate of the bundle's name
+    /// in the programs' workspace.
     #[test]
-    fn the_terminals_bundle_and_its_crate_have_one_version() {
+    fn each_bundle_from_the_tree_and_its_crate_have_one_version() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-        let recipe: Recipe = toml::from_str(&read("ports/terminal/recipe.toml")).unwrap();
-        let manifest: toml::Table =
-            toml::from_str(&read("userspace/programs/terminal/Cargo.toml")).unwrap();
-        assert_eq!(manifest["package"]["version"].as_str(), Some(recipe.version.as_str()));
+        let read = |file: &Path| std::fs::read_to_string(file).unwrap();
+        let mut checked = Vec::new();
+        for port in std::fs::read_dir(root.join("ports")).unwrap() {
+            let recipe_file = port.unwrap().path().join("recipe.toml");
+            if !recipe_file.exists() {
+                continue;
+            }
+            let recipe: Recipe = toml::from_str(&read(&recipe_file)).unwrap();
+            let program = format!("userspace/programs/{}", recipe.name);
+            if !recipe.source.tree.contains(&program) {
+                continue;
+            }
+            let manifest: toml::Table =
+                toml::from_str(&read(&root.join(&program).join("Cargo.toml"))).unwrap();
+            let version = manifest["package"]["version"].as_str();
+            assert_eq!(version, Some(recipe.version.as_str()), "the versions of {}", recipe.name);
+            checked.push(recipe.name);
+        }
+        checked.sort();
+        assert!(checked.contains(&"terminal".to_owned()), "only {checked:?} were checked");
     }
 
     /// A recipe for curl 8.23.0, pinned by a release archive, with `rest`

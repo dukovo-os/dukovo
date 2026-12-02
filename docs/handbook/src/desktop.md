@@ -505,6 +505,37 @@ and what runs in it, and its window comes back where it was (*If
 something is restarted*, below). terminal(1) has every key and what
 the terminal answers a program.
 
+## Games
+
+The catalog has two games for the desktop, each a bundle of its own
+([Bundles and permissions](bundles.md)). Each asks to show windows and
+for nothing else: it has no network and no files but its own folder.
+
+```
+$ bundle install meander
+$ desktop meander
+$ bundle install rubble
+$ desktop rubble
+```
+
+*Meander* is a snake game: the snake grows with each piece of food and
+the game ends when it hits a wall or itself. Classic has a speed, walls
+or edges that wrap around, and three sizes of board; Mazes is a run
+through ten mazes. The arrow keys, W A S D and the number pad turn the
+snake. *Rubble Rebound* is a brick-breaker: a paddle, a ball and twenty
+levels of bricks, played with the mouse, the arrow keys or A and D, with
+Space to launch the ball. Both open on a menu, and both follow the
+desktop's look, light, dark or high contrast.
+
+A game pauses by itself when its window loses the keyboard, is
+minimized, or the window server is started again, and goes on from its
+card. Each keeps its best scores and the choices of its menu in its own
+folder, `~/app-data/org.dukovo.meander` or `~/app-data/org.dukovo.rubble`.
+Both tell the screen reader ([The screen reader and
+braille](#the-screen-reader-and-braille)) what happens, and read their
+menus as groups of choices. meander(6) and rubble(6) have every key, the
+rules and the files.
+
 ## Apps
 
 The desktop knows three kinds of program, and learns which one a

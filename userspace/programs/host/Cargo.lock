@@ -2157,6 +2157,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-kit"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysapi",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "window-frame",
+ "window-protocols",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3199,6 +3213,16 @@ dependencies = [
  "mio",
  "socket-pktinfo",
  "socket2",
+]
+
+[[package]]
+name = "meander"
+version = "1.0.0"
+dependencies = [
+ "game-kit",
+ "serde",
+ "sysapi",
+ "window-frame",
 ]
 
 [[package]]
@@ -4624,6 +4648,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rubble"
+version = "1.0.0"
+dependencies = [
+ "game-kit",
+ "serde",
+ "sysapi",
+ "window-frame",
 ]
 
 [[package]]

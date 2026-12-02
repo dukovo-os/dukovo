@@ -578,6 +578,10 @@ const CADDY_FILES: u8 = 45;
 /// bundle alone ([`cases::desktop_terminal::make_disk`]).
 const TERMINAL_FILES: u8 = 47;
 
+/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
+/// two desktop games alone ([`cases::desktop_games::make_disk`]).
+const GAMES_FILES: u8 = 48;
+
 /// [`Disk::fat`] for a disk of zeros, sparse on the host, that a test makes
 /// a Btrfs on and fills, which the host then checks with `btrfs check`
 /// ([`btrfs_checked`]): `dirty-limit`'s, larger than the machine's memory.
@@ -1959,6 +1963,7 @@ fn needs_packing(case: &Case) -> bool {
             BUNDLE_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
+                | GAMES_FILES
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
@@ -5736,6 +5741,11 @@ fn make_disks(
         }
         if disk.fat == TERMINAL_FILES {
             cases::desktop_terminal::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == GAMES_FILES {
+            cases::desktop_games::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

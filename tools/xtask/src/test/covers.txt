@@ -401,6 +401,16 @@ desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ use
 desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 desktop-firmware ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-frame/ userspace/programs/window-protocols/
+desktop-games userspace/programs/game-kit/ userspace/programs/meander/ userspace/programs/rubble/ ports/meander/ ports/rubble/
+desktop-games userspace/programs/windowd/ userspace/programs/consoled/ userspace/programs/window-protocols/ userspace/programs/window-frame/
+desktop-games userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/ userspace/programs/sysapi/
+desktop-games kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+desktop-games kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ ports/noto-sans/
+desktop-games tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/test/cases/desktop-windows.rs tools/xtask/src/screen.rs
+desktop-games tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/
+desktop-games userspace/programs/desktop-reader/ userspace/programs/reading/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+desktop-games userspace/programs/audio/ userspace/programs/systools/src/reader.rs userspace/programs/systools/src/signals.rs
+desktop-games userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 desktop-keys userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-keys userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-keys kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
