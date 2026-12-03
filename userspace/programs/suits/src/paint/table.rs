@@ -50,7 +50,7 @@ pub fn draw(
         w: scene.px(w),
         h: scene.px(h),
         scheme: scene.look.scheme,
-        four: choices.four_colour,
+        four: choices.four_color,
         back: choices.back,
     });
     draw_decor(scene, board, &layout);

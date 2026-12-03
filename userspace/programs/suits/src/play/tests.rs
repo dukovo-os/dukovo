@@ -1175,7 +1175,7 @@ fn pyramid_escape_lets_go_of_the_held_card_and_then_leaves() {
     said(&mut play);
     press(&mut play, Key::ESCAPE);
     assert!(board(&play).held.is_none());
-    assert_eq!(said(&mut play), ["Cancelled"]);
+    assert_eq!(said(&mut play), ["Canceled"]);
     assert_eq!(play.screen(), Screen::Table);
     press(&mut play, Key::ESCAPE);
     assert_eq!(play.screen(), Screen::Menu);
@@ -1283,4 +1283,31 @@ fn a_saved_game_of_tripeaks_and_of_pyramid_comes_back_with_its_run_and_passes() 
         assert_eq!(one.session.game().run(), two.session.game().run());
         assert_eq!(one.session.game().passes_left(), two.session.game().passes_left());
     }
+}
+
+/// The keys the lab test console/desktop-games presses: Enter deals
+/// Klondike; from its table Esc and Up seven times reach the games, and
+/// Right three times and Enter deal TriPeaks; from that table, whose menu
+/// has fewer rows, Esc, Up five times, Right and Enter deal Pyramid.
+#[test]
+fn the_lab_tests_keys_deal_klondike_then_tripeaks_then_pyramid() {
+    let mut play = fresh();
+    let keys = |play: &mut Play, keys: &[Key]| {
+        for &key in keys {
+            press(play, key);
+        }
+        play.advance(Duration::from_secs(3));
+    };
+    keys(&mut play, &[Key::ENTER]);
+    assert_eq!(board(&play).kind(), Kind::Klondike);
+    keys(&mut play, &[Key::ESCAPE]);
+    keys(&mut play, &[Key::UP; 7]);
+    assert_eq!(play.rows()[play.focus()], MenuRow::Games);
+    keys(&mut play, &[Key::RIGHT, Key::RIGHT, Key::RIGHT, Key::ENTER]);
+    assert_eq!((play.screen(), board(&play).kind()), (Screen::Table, Kind::TriPeaks));
+    keys(&mut play, &[Key::ESCAPE]);
+    keys(&mut play, &[Key::UP; 5]);
+    assert_eq!(play.rows()[play.focus()], MenuRow::Games);
+    keys(&mut play, &[Key::RIGHT, Key::ENTER]);
+    assert_eq!((play.screen(), board(&play).kind()), (Screen::Table, Kind::Pyramid));
 }

@@ -96,8 +96,10 @@ pub struct Choices {
     pub passes: Passes,
     /// The card back.
     pub back: Back,
-    /// Whether the four suits have four colors.
-    pub four_colour: bool,
+    /// Whether the four suits have four colors. Files written before
+    /// the name was spelled the American way keep the old key.
+    #[serde(alias = "four_colour")]
+    pub four_color: bool,
     /// Whether moves slide.
     pub animations: bool,
 }
@@ -115,7 +117,7 @@ impl Default for Choices {
             wrap: true,
             passes: Passes::Three,
             back: Back::Tide,
-            four_colour: false,
+            four_color: false,
             animations: true,
         }
     }
@@ -449,7 +451,7 @@ mod tests {
         assert_eq!(last.game, Kind::Klondike, "a game that is gone opens the menu on Klondike");
         assert_eq!((last.draw, last.winnable, last.scoring), (Draw::One, false, Scoring::None));
         assert_eq!((last.suits, last.cells, last.number), (SuitCount::Two, 3, Some(77)));
-        assert_eq!((last.back, last.four_colour, last.animations), (Back::Ember, true, false));
+        assert_eq!((last.back, last.four_color, last.animations), (Back::Ember, true, false));
         assert_eq!((last.wrap, last.passes), (true, Passes::Three), "new choices have defaults");
         let klondike = records.stat("klondike-draw3-standard");
         assert_eq!((klondike.played, klondike.won, klondike.best_time), (12, 5, Some(210)));

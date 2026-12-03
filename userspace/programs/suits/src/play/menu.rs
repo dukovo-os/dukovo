@@ -169,7 +169,7 @@ impl MenuRow {
                 Passes::Three => 1,
                 Passes::Unlimited => 2,
             },
-            MenuRow::Colors => usize::from(choices.four_colour),
+            MenuRow::Colors => usize::from(choices.four_color),
             MenuRow::Back => Back::ALL.iter().position(|&back| back == choices.back).unwrap_or(0),
             MenuRow::Animations => usize::from(!choices.animations),
             MenuRow::Resume | MenuRow::NewDeal | MenuRow::Quit => 0,
@@ -209,7 +209,7 @@ impl MenuRow {
                     .copied()
                     .unwrap_or(Passes::Three);
             }
-            MenuRow::Colors => choices.four_colour = index == 1,
+            MenuRow::Colors => choices.four_color = index == 1,
             MenuRow::Back => {
                 if let Some(&back) = Back::ALL.get(index) {
                     choices.back = back;

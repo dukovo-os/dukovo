@@ -1082,7 +1082,7 @@ impl Board {
                     || self.drag.take().is_some()
                     || self.hint.take().is_some()
                 {
-                    ctx.say("Cancelled");
+                    ctx.say("Canceled");
                     *ctx.redraw = true;
                 } else {
                     return Some(Exit::Menu);
