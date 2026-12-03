@@ -6436,15 +6436,28 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 }
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
-/// out/bundles but Go's and those of the programs built with it, copied in
-/// with mtools. Go's bundle, about 72 MiB, is on the disks of the two runs
-/// that install it ([`GO_TOOLCHAIN_FILES`]), and the programs' on the disks
-/// of theirs ([`GO_APPS_FILES`]), so that the disks of the others stay
-/// small.
+/// out/bundles but Go's, those of the programs built with it and the
+/// desktop games', copied in with mtools. Go's bundle, about 72 MiB, is on
+/// the disks of the two runs that install it ([`GO_TOOLCHAIN_FILES`]), the
+/// programs' on the disks of theirs ([`GO_APPS_FILES`]) and the games' on
+/// theirs ([`GAMES_FILES`], [`MORE_GAMES_FILES`]), so that the disks of the
+/// others stay small: a disk 97% full is critical to metricsd, whose
+/// alert then shows on the console over the prompt a test waits for.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
-        !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX) && !is_go_app_bundle(name)
+        !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
+            && !is_go_app_bundle(name)
+            && !is_game_bundle(name)
     })
+}
+
+/// Whether the bundle file `name` is one of the desktop games', which are
+/// on disks of their own ([`GAMES_FILES`], [`MORE_GAMES_FILES`]).
+fn is_game_bundle(name: &str) -> bool {
+    cases::desktop_games::GAMES
+        .iter()
+        .chain(&cases::desktop_more_games::GAMES)
+        .any(|(id, _)| name.starts_with(&format!("{id}-")))
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names

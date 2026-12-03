@@ -10,7 +10,10 @@
 //! know its key: no, then --yes. Through elevate alice installs it for
 //! everyone, which binds its ID to her key for everyone: bob's own bundle
 //! of that ID is refused. Removing asks about the data: alice's goes,
-//! bob keeps his, and the one for everyone goes through elevate. A
+//! bob keeps his, and the one for everyone goes through elevate. The
+//! bindings stay: bob's bundle is refused until alice, through elevate,
+//! forgets everyone's and bob his own, which sets his kept data aside;
+//! then it installs, and the history says both (ADR 0925). A
 //! bundle bob zips by hand, with no signature, is refused, and installs
 //! with --unsigned, after its warning, signed by his developer key (ADR
 //! 0391). The power button ends it.
@@ -20,7 +23,7 @@ use super::super::*;
 /// The test.
 pub const CASE: Case = Case {
     name: "bundles",
-    about: "bundled installs, seals and removes bundles (ADR 0223): alice makes, packs and installs one signed by her developer key with no warning; it is root's and read-only, and bundle list and info show it; bob installs her file only after the warning that this computer does not know its key; an administrator installs it for everyone through elevate, after which bob's own bundle of the same ID is refused; removing asks about the data, and deletes it or keeps it; an unsigned bundle is refused, and installs only with --unsigned, after its warning (ADR 0391)",
+    about: "bundled installs, seals and removes bundles (ADR 0223): alice makes, packs and installs one signed by her developer key with no warning; it is root's and read-only, and bundle list and info show it; bob installs her file only after the warning that this computer does not know its key; an administrator installs it for everyone through elevate, after which bob's own bundle of the same ID is refused; removing asks about the data, and deletes it or keeps it; the ID stays bound to her key until bundle forget forgets everyone's binding and bob's own, setting his kept data aside, and then bob's bundle installs (ADR 0925); an unsigned bundle is refused, and installs only with --unsigned, after its warning (ADR 0391)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As signin: Spark starts the services, bundled among them, and
@@ -171,9 +174,48 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "org.example.notes",
     ])?;
     vm.press(&["alt-f1"])?;
-    answer_prompt(vm, "$", "clear; elevate bundle remove --for-everyone org.example.notes; bundle list")?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; elevate bundle remove --for-everyone org.example.notes; bundle list",
+    )?;
     vm.expect_screen(&["removed org.example.notes 0.1.0", "no bundles are installed"])?;
     vm.expect_anywhere("bundled: root removed org.example.notes 0.1.0 for everyone")?;
+    // The bindings outlive the bundles: bob's own bundle is still refused
+    // until an administrator forgets everyone's, and he his own (ADR 0925).
+    vm.press(&["alt-f2"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; cd; bundle install --yes mine/mine.dkv 2> why; echo \"status $?\"; grep -q \
+         'bound to key RW.* for everyone' why && echo 'still bound'",
+    )?;
+    vm.expect_screen(&["status 1", "still bound"])?;
+    vm.press(&["alt-f1"])?;
+    answer_prompt(vm, "$", "clear; elevate bundle forget --for-everyone org.example.notes")?;
+    vm.expect_screen(&["forgot key RW", "of org.example.notes for everyone"])?;
+    vm.press(&["alt-f2"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; bundle install --yes mine/mine.dkv 2> why; echo \"status $?\"; grep -q 'bound to \
+         key RW.* here' why && echo 'bound here'; bundle forget org.example.notes; echo; ls \
+         app-data/.set-aside",
+    )?;
+    // The answer is long, and wraps: its kept data is seen in its folder.
+    vm.expect_screen(&[
+        "status 1",
+        "bound here",
+        "of org.example.notes for you",
+        "org.example.notes-2",
+    ])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; bundle install --yes mine/mine.dkv | tail -1; echo \"forgotten $(bundle history \
+         org.example.notes | grep -c 'forgot its key RW')\"",
+    )?;
+    vm.expect_screen(&["installed org.example.notes 0.1.0, for you", "forgotten 2"])?;
     // A bundle zipped by hand, with no signature: refused, then installed
     // with the override, signed by bob's developer key (ADR 0391).
     vm.press(&["alt-f2"])?;

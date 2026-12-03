@@ -11,7 +11,10 @@
 //! The key that signs them is the build's: `out/bundles/build.key`, made
 //! once, or the minisign secret key the file in `OB_BUNDLE_KEY` holds.
 //! Dukovo trusts neither until someone says so; the catalog signs what it
-//! publishes with its own keys (13e).
+//! publishes with its own keys (13e). `ob clean` keeps the build's key
+//! (ADR 0925): a computer binds an app's ID to the key of its first
+//! install, so a new key would leave every app installed from this
+//! checkout unable to update.
 
 use std::fmt::Write as _;
 use std::io::Read as _;
@@ -525,6 +528,51 @@ fn json(text: &str) -> String {
     out
 }
 
+/// The files of the build's key, which `ob clean` keeps.
+const KEY_FILES: [&str; 2] = ["build.key", "build.pub"];
+
+/// Removes `out/`, all but the build's key in `out/bundles/` (ADR 0925).
+///
+/// # Errors
+///
+/// A file or folder that cannot be removed.
+pub fn clean_out(ctx: &Ctx) -> Result<()> {
+    remove_all_but(&ctx.out, DIR, &KEY_FILES)
+}
+
+/// Removes everything in `out` but the files `keep` of its folder `dir`;
+/// `out` itself goes when nothing is kept.
+fn remove_all_but(out: &Path, dir: &str, keep: &[&str]) -> Result<()> {
+    let kept = |name: &str| out.join(dir).join(name).is_file();
+    if !keep.iter().any(|name| kept(name)) {
+        return std::fs::remove_dir_all(out).context(|| format!("removing {}", out.display()));
+    }
+    for entry in std::fs::read_dir(out).context(|| format!("reading {}", out.display()))? {
+        let path = entry.context(|| format!("reading {}", out.display()))?.path();
+        if path.file_name().is_some_and(|name| name == dir) && path.is_dir() {
+            let inside =
+                std::fs::read_dir(&path).context(|| format!("reading {}", path.display()))?;
+            for inner in inside {
+                let inner = inner.context(|| format!("reading {}", path.display()))?.path();
+                let name = inner.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                if !keep.contains(&name) {
+                    remove(&inner)?;
+                }
+            }
+        } else {
+            remove(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes a file, a link or a folder with all it holds.
+fn remove(path: &Path) -> Result<()> {
+    let folder = path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+    let removed = if folder { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    removed.context(|| format!("removing {}", path.display()))
+}
+
 /// The key that signs the bundles: `OB_BUNDLE_KEY`'s, or the build's,
 /// made the first time.
 fn signing_key(ctx: &Ctx) -> Result<SecretKey> {
@@ -613,6 +661,34 @@ mod tests {
         let port = port();
         let text = manifest(&port, "15.2.0_2");
         assert_eq!(dkv::signed::parse_manifest(text.as_bytes()).unwrap().version.0, "15.2.0_2");
+    }
+
+    #[test]
+    fn a_clean_removes_all_of_out_but_the_build_key() {
+        let out = std::env::temp_dir().join(format!("ob-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let bundles = out.join(DIR);
+        std::fs::create_dir_all(bundles.join("org.example.notes")).unwrap();
+        std::fs::create_dir_all(out.join("ports")).unwrap();
+        for file in ["build.key", "build.pub", "org.example.notes-1.0.0.dkv"] {
+            std::fs::write(bundles.join(file), file).unwrap();
+        }
+        std::fs::write(out.join("ports/python.files"), "").unwrap();
+        std::fs::write(out.join("image.img"), "").unwrap();
+        remove_all_but(&out, DIR, &KEY_FILES).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&bundles)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["build.key", "build.pub"]);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "only out/bundles is left");
+        assert_eq!(std::fs::read_to_string(bundles.join("build.key")).unwrap(), "build.key");
+        // With no key to keep, out/ goes.
+        std::fs::remove_file(bundles.join("build.key")).unwrap();
+        std::fs::remove_file(bundles.join("build.pub")).unwrap();
+        remove_all_but(&out, DIR, &KEY_FILES).unwrap();
+        assert!(!out.exists());
     }
 
     #[test]

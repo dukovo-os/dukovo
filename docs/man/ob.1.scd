@@ -2729,7 +2729,10 @@ _target/userspace/_).
 
 *clean* [*--all*]
 	Remove _out/_ and the kernel's and the user programs' build
-	directories.
+	directories. The build's bundle key, _out/bundles/build.key_ and
+	_build.pub_, stays: a computer binds an app to the key it was first
+	installed with, so the bundles built after a clean must be signed
+	by the same key to install over those built before (ADR 0925).
 
 	*--all*
 		Also remove _target/_, _.cache/_ and _kernel/patched/_, which hold
@@ -2896,8 +2899,11 @@ fails the bundle unless *[go-licenses]* gives the module's license. Go's
 standard library and runtime, in every program, are a component too. It then signs the folder and packs it into
 _out/bundles/ID-VERSION.dkv_ with the code *bundle*(1) packs with. The
 key is the file *OB_BUNDLE_KEY* names, or the build's own,
-_out/bundles/build.key_, made the first time; Dukovo trusts neither, and
-the catalog signs what it publishes with its own keys (ADR 0370).
+_out/bundles/build.key_, made the first time, which *clean* keeps;
+Dukovo trusts neither, and the catalog signs what it publishes with its
+own keys (ADR 0370). Each checkout has a key of its own: to install the
+bundles of two checkouts on one computer, give both the same
+*OB_BUNDLE_KEY*.
 *ports* packs the bundles, as does a boot test that installs them; *build*
 and *image* do not. The folder a bundle's port installs into is
 _out/ports/NAME/bundle/_, beside its stamp. When it is gone, or Cargo's

@@ -41,6 +41,9 @@ pub enum What {
     /// Its catalog or feed withdrew the installed version (ADR 0593): the
     /// note says how and why, and whether it was stopped.
     Withdrawn,
+    /// An administrator, or the person, forgot the key and the catalog
+    /// its ID was bound to (ADR 0925): the note says which.
+    Forgotten,
 }
 
 impl What {
@@ -56,6 +59,7 @@ impl What {
             What::Failed => "failed",
             What::Flawed => "flawed",
             What::Withdrawn => "withdrawn",
+            What::Forgotten => "forgotten",
         }
     }
 
@@ -71,6 +75,7 @@ impl What {
             "failed" => What::Failed,
             "flawed" => What::Flawed,
             "withdrawn" => What::Withdrawn,
+            "forgotten" => What::Forgotten,
             _ => return Err(format!("{word:?} is not something bundled does")),
         })
     }

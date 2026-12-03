@@ -1392,8 +1392,11 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
 }
 
 fn clean(ctx: &Ctx, all: bool) -> Result<()> {
+    if ctx.out.exists() {
+        process::step(&format!("Removing {}", ctx.display(&ctx.out)));
+        bundles::clean_out(ctx)?;
+    }
     let mut paths = vec![
-        ctx.out.clone(),
         ctx.target.join("kernel"),
         ctx.target.join("userspace"),
         ctx.root.join("kernel/target"),

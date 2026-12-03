@@ -50,7 +50,7 @@ const VERSION: &str = "1.0.0";
 /// The bundles of the two games: their IDs, which start the names of
 /// their files on the disk `ob ports` packed them to, and their
 /// commands.
-const GAMES: [(&str, &str); 2] =
+pub(crate) const GAMES: [(&str, &str); 2] =
     [("org.dukovo.meander", "meander"), ("org.dukovo.rubble", "rubble")];
 
 /// The bundles' disk and where Spark mounts it.

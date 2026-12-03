@@ -4456,6 +4456,78 @@ fn rollback(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Str
     go_back(shared, place, id, &back)
 }
 
+/// `bundle forget`: forgets the publisher's key and the catalog the ID
+/// `id` is bound to, for everyone (an administrator's) or the asker, when
+/// no bundle of it is installed there (ADR 0925). What its old publisher's
+/// app kept there is set aside, as when a catalog takes an ID (ADR 0592),
+/// and what people allowed that key is forgotten, so an app of another
+/// key never starts with them. The next install binds the ID anew, after
+/// the sheet's warning of a key this computer does not know.
+fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<String, String> {
+    let id = base_id(id);
+    if everyone && asker != 0 {
+        return Err(format!(
+            "forgetting a key for everyone is an administrator's: run elevate bundle forget \
+             --for-everyone {id}"
+        ));
+    }
+    let place = if everyone { Place::Everyone } else { Place::User(asker) };
+    let flag = if everyone { " --for-everyone" } else { "" };
+    let registry = shared.lock();
+    if registry.installed.iter().any(|i| i.place == place && base_id(&i.id) == id) {
+        return Err(format!(
+            "{id} is installed for {}: remove it first, with bundle remove{flag} {id}",
+            whose_word(place)
+        ));
+    }
+    let (Some(key), catalog) =
+        (registry.bound(place, id).cloned(), registry.catalog_bound(place, id).cloned())
+    else {
+        return Ok(format!("{id} is bound to no key for {}", whose_word(place)));
+    };
+    drop(registry);
+    let when = now();
+    // Set aside before the binding goes, so that a failure leaves both.
+    let aside = set_aside(place, id, when)?;
+    let mut registry = shared.lock();
+    registry.unbind(place, id);
+    save(&registry)?;
+    drop(registry);
+    let mut grants = shared.grants();
+    let uid = match place {
+        Place::User(uid) => Some(uid),
+        Place::Everyone => None,
+    };
+    for uid in grants.forget_key(uid, id, &key.key) {
+        save_grants(&grants, uid)?;
+    }
+    drop(grants);
+    let since = util::time_text(i64::try_from(key.since).unwrap_or(i64::MAX), "%Y-%m-%d", true);
+    let from = catalog.map_or_else(String::new, |c| format!(" and catalog {}", c.catalog));
+    audit!("{id} unbound for {} from key {}{from}", whom(place), key.key.encoded());
+    add_history(&Event {
+        when,
+        place,
+        id: id.into(),
+        what: What::Forgotten,
+        from: None,
+        to: None,
+        by: Some(asker),
+        note: format!("key {}{from}, bound since {since}", key.key.encoded()),
+    });
+    let kept = if aside.is_empty() {
+        String::new()
+    } else {
+        format!("; what it kept is set aside in {}", aside.join(", "))
+    };
+    Ok(format!(
+        "forgot key {}{from} of {id} for {}, bound since {since}: the next install of {id} binds \
+         it anew{kept}",
+        key.key.encoded(),
+        whose_word(place)
+    ))
+}
+
 /// Why and how bundled goes back to the version a bundle replaced.
 struct Back<'a> {
     /// Who asked, or none for bundled itself.
@@ -4817,6 +4889,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
             update(shared, &mut connection, asker, &ids, everyone, check, yes)
         }
         Ok(Request::Rollback { id, everyone }) => rollback(shared, asker, &id, everyone),
+        Ok(Request::Forget { id, everyone }) => forget(shared, asker, &id, everyone),
         Ok(Request::Hold { id, everyone, on, by, why }) => {
             hold(shared, (asker, by), &id, everyone, on, why.as_deref())
         }
