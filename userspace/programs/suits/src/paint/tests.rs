@@ -44,13 +44,19 @@ fn covered(rects: &[Rect], x: i32, y: i32) -> bool {
 
 #[test]
 fn the_table_is_drawn_at_three_sizes_and_in_three_schemes() {
-    let play = game(Kind::Klondike);
-    for (size, scheme) in [
-        ((800, 560), Scheme::Dark),
-        ((960, 680), Scheme::Light),
-        ((1400, 900), Scheme::Dark),
-        ((960, 680), Scheme::HighContrast),
+    for (kind, size, scheme) in [
+        (Kind::Klondike, (800, 560), Scheme::Dark),
+        (Kind::Klondike, (960, 680), Scheme::Light),
+        (Kind::Klondike, (1400, 900), Scheme::Dark),
+        (Kind::Klondike, (960, 680), Scheme::HighContrast),
+        (Kind::TriPeaks, (800, 560), Scheme::Dark),
+        (Kind::TriPeaks, (960, 680), Scheme::Light),
+        (Kind::TriPeaks, (1400, 900), Scheme::HighContrast),
+        (Kind::Pyramid, (800, 560), Scheme::HighContrast),
+        (Kind::Pyramid, (960, 680), Scheme::Dark),
+        (Kind::Pyramid, (1400, 900), Scheme::Light),
     ] {
+        let play = game(kind);
         let mut bytes = Vec::new();
         let rects = paint(&mut Painter::new(), &play, size, scheme, &mut bytes);
         assert_eq!(rects, [Rect::new(0, 0, size.0, size.1)], "the first picture is all new");
@@ -79,7 +85,7 @@ fn every_game_and_the_menu_are_drawn() {
 
 #[test]
 fn high_contrast_uses_whole_colors_only() {
-    for kind in [Kind::Klondike, Kind::Clock] {
+    for kind in [Kind::Klondike, Kind::TriPeaks, Kind::Pyramid] {
         let play = game(kind);
         let mut bytes = Vec::new();
         paint(&mut Painter::new(), &play, (960, 680), Scheme::HighContrast, &mut bytes);

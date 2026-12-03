@@ -43,8 +43,8 @@ a solitaire deal that can be won.
   makes holds in every layout that agrees with what is showing, so a
   No-guess board never needs a guess. Classic boards are laid at
   random, with the first uncover always opening a region.
-- **Suit Yourself plays four games through one set of rules:** Klondike,
-  Spider, FreeCell and Clock, each with undo and redo of every move. A
+- **Suit Yourself plays five games through one set of rules:** Klondike,
+  Spider, FreeCell, TriPeaks and Pyramid, each with undo and redo of every move. A
   search over the whole deal proves a Klondike deal winnable before it
   is dealt, on a thread of its own, and gives every game's hints.
   FreeCell's deals are numbered. A game under way is saved as its deal

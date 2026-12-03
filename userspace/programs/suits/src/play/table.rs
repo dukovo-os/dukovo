@@ -7,11 +7,14 @@
 //!
 //! A [`Board`] holds no window and no records; what it needs of them it
 //! asks of a [`Ctx`], and what it cannot do alone (go to the menu, deal
-//! again) it answers as an [`Exit`] for [`crate::play::Play`] to do.
+//! again) it answers as an [`Exit`] for [`crate::play::Play`] to do. How
+//! TriPeaks and Pyramid are played, which differs from the three games
+//! with piles to build on, is in the `matching` module below it.
 
-use std::time::Duration;
+mod matching;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use game_kit::keys::Key;
 
@@ -38,8 +41,6 @@ pub const RISE: Duration = Duration::from_millis(1200);
 pub const SWEEP: Duration = Duration::from_millis(1300);
 /// The time between cards sent up by themselves at the end.
 const FINISH_STEP: Duration = Duration::from_millis(150);
-/// The time between the cards Clock turns for itself.
-const AUTO_STEP: Duration = Duration::from_millis(500);
 /// Two clicks on one card this close are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How far the pointer goes before a press is a drag, in window units.
@@ -315,8 +316,6 @@ pub struct Board {
     pub counted: bool,
     /// The card over the table, if there is one.
     pub card: Option<EndCard>,
-    /// Whether Clock plays itself.
-    pub auto: bool,
     finishing: Vec<Move>,
     next_at: Duration,
     last: Duration,
@@ -328,10 +327,12 @@ impl Board {
     /// time. A new deal flies in.
     #[must_use]
     pub fn new(session: Session, elapsed: Duration, deal: bool, ctx: &Ctx<'_>) -> Board {
-        let cursor = match session.game().clock() {
-            Some(clock) => clock.next_pile(),
-            None => PileId::new(PileKind::Column, 0),
-        };
+        let cursor = session
+            .game()
+            .free_piles()
+            .first()
+            .copied()
+            .unwrap_or_else(|| PileId::new(PileKind::Column, 0));
         let counted = !session.done_moves().is_empty();
         let mut board = Board {
             session,
@@ -348,7 +349,6 @@ impl Board {
             away: false,
             counted,
             card: None,
-            auto: ctx.records.last.auto,
             finishing: Vec::new(),
             next_at: ctx.now,
             last: ctx.now,
@@ -417,23 +417,22 @@ impl Board {
     pub fn strip_numbers(&self) -> Vec<(&'static str, String)> {
         let game = self.session.game();
         let mut numbers = Vec::new();
+        if let Some(score) = game.score() {
+            numbers.push(("Score", said::grouped(score.max(0) as u32)));
+        }
         match self.kind() {
-            Kind::Clock => {
-                let turned: usize =
-                    game.table().piles().iter().map(super::super::rules::Pile::up_count).sum();
-                numbers.push(("Turned", format!("{turned} of 52")));
-                numbers.push((
-                    "Kings",
-                    format!(
-                        "{} of 4",
-                        game.clock().map_or(0, super::super::clock::Clock::kings_turned)
-                    ),
-                ));
+            Kind::TriPeaks => {
+                numbers.push(("Left", game.cards_left().unwrap_or(0).to_string()));
+                numbers.push(("Run", game.run().unwrap_or(0).to_string()));
+            }
+            Kind::Pyramid => {
+                numbers.push(("Left", game.cards_left().unwrap_or(0).to_string()));
+                let passes = game
+                    .passes_left()
+                    .map_or_else(|| "no limit".to_owned(), |left| left.to_string());
+                numbers.push(("Passes", passes));
             }
             kind => {
-                if let Some(score) = game.score() {
-                    numbers.push(("Score", said::grouped(score.max(0) as u32)));
-                }
                 numbers.push(("Moves", game.moves_made().to_string()));
                 if kind == Kind::Spider {
                     numbers.push(("Runs", format!("{} of 8", game.runs_made())));
@@ -444,23 +443,20 @@ impl Board {
         numbers
     }
 
-    /// The four kings that rise at a win.
+    /// The four kings that rise at a win; none in the games without
+    /// foundations that hold kings.
     #[must_use]
     pub fn kings(&self) -> Vec<Card> {
         let table = self.session.table();
-        let mut kings: Vec<Card> = if self.kind() == Kind::Clock {
-            table
-                .of(PileKind::Clock)
-                .last()
-                .map_or_else(Vec::new, |pile| pile.cards().iter().map(|slot| slot.card).collect())
-        } else {
-            table
-                .of(PileKind::Foundation)
-                .iter()
-                .filter_map(super::super::rules::Pile::top)
-                .map(|slot| slot.card)
-                .collect()
-        };
+        if matches!(self.kind(), Kind::TriPeaks | Kind::Pyramid) {
+            return Vec::new();
+        }
+        let mut kings: Vec<Card> = table
+            .of(PileKind::Foundation)
+            .iter()
+            .filter_map(super::super::rules::Pile::top)
+            .map(|slot| slot.card)
+            .collect();
         kings.truncate(4);
         kings
     }
@@ -481,6 +477,9 @@ impl Board {
                 {
                     Some(to)
                 }
+                Move::Pair { a, b } if held.count == 1 && (a == held.from || b == held.from) => {
+                    Some(if a == held.from { b } else { a })
+                }
                 _ => None,
             })
             .collect();
@@ -492,8 +491,10 @@ impl Board {
     }
 
     fn pickable(&self, from: PileId, count: usize) -> bool {
-        self.session.game().legal_moves().iter().any(|mv| {
-            matches!(mv, Move::Carry { from: f, count: c, .. } if *f == from && usize::from(*c) == count)
+        self.session.game().legal_moves().iter().any(|mv| match mv {
+            Move::Carry { from: f, count: c, .. } => *f == from && usize::from(*c) == count,
+            Move::Pair { a, b } => count == 1 && (*a == from || *b == from),
+            Move::Stock => false,
         })
     }
 
@@ -527,8 +528,8 @@ impl Board {
             ctx.requests.push(Request::SaveRecords);
         }
         self.settle(&old_table, &old_layout, ctx);
-        let said = said::move_done(self.kind(), &old_table, self.session.table(), mv);
-        ctx.say(said);
+        let run = self.session.game().run();
+        ctx.say(said::move_done(self.kind(), &old_table, self.session.table(), mv, run));
         self.after(ctx);
         true
     }
@@ -549,6 +550,7 @@ impl Board {
         if self.session.table().get(self.cursor).is_none() {
             self.cursor = PileId::new(PileKind::Column, 0);
         }
+        self.keep_cursor_on_a_stop(&layout);
         let up =
             self.session.table().get(self.cursor).map_or(1, super::super::rules::Pile::up_count);
         self.depth = self.depth.clamp(1, up.max(1));
@@ -640,7 +642,8 @@ impl Board {
         self.drag = None;
         self.hint = None;
         self.since = ctx.now;
-        self.phase = if ctx.records.last.animations { Phase::Winning } else { Phase::Over };
+        let rises = ctx.records.last.animations && !self.kings().is_empty();
+        self.phase = if rises { Phase::Winning } else { Phase::Over };
         ctx.requests.push(Request::SaveRecords);
         ctx.requests.push(Request::SaveGame);
     }
@@ -652,11 +655,10 @@ impl Board {
             ctx.records.note_started(&deal.stat_key());
         }
         ctx.records.note_lost(&deal.stat_key());
-        let title = if self.kind() == Kind::Clock { "Clock is lost" } else { "No moves left" };
-        ctx.say(said::stuck(self.kind()));
+        ctx.say(said::stuck());
         self.card = Some(EndCard {
             kind: CardKind::Stuck,
-            title: title.to_owned(),
+            title: "No moves left".to_owned(),
             subtitle: said::game_title(&deal),
             lines: vec![
                 ("Moves".to_owned(), self.session.game().moves_made().to_string()),
@@ -672,8 +674,8 @@ impl Board {
         ctx.requests.push(Request::SaveGame);
     }
 
-    /// Moves on the clock of the game to `to`: the timer, the slides, the
-    /// cards that go up by themselves and Clock playing itself.
+    /// Moves on the clock of the game to `to`: the timer, the slides and
+    /// the cards that go up by themselves.
     pub fn advance(&mut self, to: Duration, ctx: &mut Ctx<'_>) {
         let step = to.saturating_sub(self.last);
         self.last = to;
@@ -701,15 +703,6 @@ impl Board {
                 }
             }
             Phase::Winning if to >= self.since + RISE + SWEEP => self.phase = Phase::Over,
-            Phase::Playing
-                if self.auto
-                    && self.running()
-                    && self.kind() == Kind::Clock
-                    && to >= self.next_at =>
-            {
-                self.next_at = to + AUTO_STEP;
-                self.play(Move::Turn, ctx);
-            }
             _ => {}
         }
     }
@@ -724,10 +717,6 @@ impl Board {
             due.push(now + FRAME);
         }
         if self.phase == Phase::Finishing {
-            due.push(self.next_at);
-        }
-        if self.auto && self.running() && self.kind() == Kind::Clock && self.phase == Phase::Playing
-        {
             due.push(self.next_at);
         }
         if self.running() {
@@ -834,10 +823,6 @@ impl Board {
     }
 
     fn show_hint(&mut self, ctx: &mut Ctx<'_>) {
-        if self.kind() == Kind::Clock {
-            ctx.say("Clock has no hints, every move is forced");
-            return;
-        }
         let Some(mv) = self.session.hint(HINT_BUDGET) else {
             ctx.say("No move to suggest");
             return;
@@ -852,7 +837,10 @@ impl Board {
                 self.cursor = PileId::new(PileKind::Stock, 0);
                 self.depth = 1;
             }
-            Move::Turn => {}
+            Move::Pair { a, .. } => {
+                self.cursor = a;
+                self.depth = 1;
+            }
         }
         ctx.say(said::hint(self.kind(), self.session.table(), mv));
         *ctx.redraw = true;
@@ -861,12 +849,6 @@ impl Board {
     fn stock_move(&mut self, ctx: &mut Ctx<'_>) {
         if !self.play(Move::Stock, ctx) {
             ctx.say("The stock cannot be turned or dealt now");
-        }
-    }
-
-    fn turn(&mut self, ctx: &mut Ctx<'_>) {
-        if !self.play(Move::Turn, ctx) {
-            ctx.say("No card to turn");
         }
     }
 
@@ -911,8 +893,7 @@ impl Board {
             ctx.say("Put back");
             *ctx.redraw = true;
         } else if self.targets(held).contains(&self.cursor) {
-            let count = u8::try_from(held.count).unwrap_or(u8::MAX);
-            self.play(Move::Carry { from: held.from, to: self.cursor, count }, ctx);
+            self.play(self.move_to(held, self.cursor), ctx);
         } else {
             ctx.say("The cards do not go there");
         }
@@ -921,7 +902,8 @@ impl Board {
     fn arrow(&mut self, key: Key, ctx: &mut Ctx<'_>) {
         let layout = self.layout(ctx.size);
         let forward = key == Key::RIGHT || key == Key::DOWN;
-        if let Some(held) = self.held {
+        let along_stops = matches!(self.kind(), Kind::TriPeaks | Kind::Pyramid);
+        if let Some(held) = self.held.filter(|_| !along_stops) {
             let targets = self.targets(held);
             if targets.is_empty() {
                 return;
@@ -945,12 +927,11 @@ impl Board {
                     board.depth = 1;
                 }
             };
-            let clock = self.kind() == Kind::Clock;
             match key {
                 Key::LEFT => along(self, -1),
                 Key::RIGHT => along(self, 1),
-                Key::UP if clock => along(self, -1),
-                Key::DOWN if clock => along(self, 1),
+                Key::UP if along_stops => along(self, -1),
+                Key::DOWN if along_stops => along(self, 1),
                 Key::UP => {
                     let up = self
                         .session
@@ -1014,16 +995,6 @@ impl Board {
         *ctx.redraw = true;
     }
 
-    fn toggle_auto(&mut self, ctx: &mut Ctx<'_>) {
-        if self.kind() != Kind::Clock {
-            return;
-        }
-        self.auto = !self.auto;
-        self.next_at = ctx.now;
-        ctx.say(if self.auto { "Clock plays itself" } else { "Clock waits for you" });
-        *ctx.redraw = true;
-    }
-
     /// Does what the strip's button `button` does.
     pub fn strip_press(&mut self, button: StripButton, ctx: &mut Ctx<'_>) -> Option<Exit> {
         if self.card.is_some() || self.phase != Phase::Playing {
@@ -1033,7 +1004,6 @@ impl Board {
             StripButton::Undo => self.undo(ctx),
             StripButton::Redo => self.redo(ctx),
             StripButton::Hint if !self.paused => self.show_hint(ctx),
-            StripButton::Auto => self.toggle_auto(ctx),
             StripButton::NewDeal => return self.ask_new(ctx),
             StripButton::Menu => return Some(Exit::Menu),
             StripButton::Hint => {}
@@ -1081,16 +1051,19 @@ impl Board {
             Key::LEFT | Key::RIGHT | Key::UP | Key::DOWN => self.arrow(key, ctx),
             Key::HOME => self.edge(false, ctx),
             Key::END => self.edge(true, ctx),
+            Key::SPACE | Key::ENTER | Key::KEYPAD_ENTER
+                if matches!(self.kind(), Kind::TriPeaks | Kind::Pyramid) =>
+            {
+                self.act_on_cursor(ctx);
+            }
             Key::SPACE => match self.cursor.kind {
                 PileKind::Stock if self.held.is_none() => self.stock_move(ctx),
-                PileKind::Clock => self.turn(ctx),
                 _ if self.held.is_some() => self.put_down(ctx),
                 _ => self.pick_up(ctx),
             },
             Key::ENTER | Key::KEYPAD_ENTER => match self.cursor.kind {
                 _ if self.held.is_some() => self.put_down(ctx),
                 PileKind::Stock => self.stock_move(ctx),
-                PileKind::Clock => self.turn(ctx),
                 _ => {
                     let pile = self.cursor;
                     if !self.send_home(pile, ctx) {
@@ -1098,11 +1071,10 @@ impl Board {
                     }
                 }
             },
-            Key::S if self.kind() != Kind::Clock && self.kind() != Kind::FreeCell => {
+            Key::S if self.kind() != Kind::FreeCell => {
                 self.stock_move(ctx);
             }
             Key::H => self.show_hint(ctx),
-            Key::A => self.toggle_auto(ctx),
             Key::P => self.toggle_pause(ctx),
             Key::T | Key::F | Key::W => self.read_table(key, ctx),
             Key::ESCAPE => {
@@ -1167,9 +1139,8 @@ impl Board {
                 card_buttons(&frame, card.buttons.len()).iter().position(|b| b.contains(x, y));
             return hit.and_then(|index| self.press_card(index, ctx));
         }
-        if let Some((button, _)) = strip_buttons(self.kind(), ctx.size.0)
-            .into_iter()
-            .find(|(_, frame)| frame.contains(x, y))
+        if let Some((button, _)) =
+            strip_buttons(ctx.size.0).into_iter().find(|(_, frame)| frame.contains(x, y))
         {
             return self.strip_press(button, ctx);
         }
@@ -1177,22 +1148,17 @@ impl Board {
             self.toggle_pause(ctx);
             return None;
         }
-        if self.kind() == Kind::Clock {
-            // Every move of Clock is forced, so a click anywhere on the
-            // table turns the next card.
-            if y >= STRIP_HEIGHT {
-                self.turn(ctx);
-            }
-            return None;
-        }
         let layout = self.layout(ctx.size);
         let hit = layout.card_at(x, y);
+        if matches!(self.kind(), Kind::TriPeaks | Kind::Pyramid) {
+            self.press_table(hit, (x, y), &layout, ctx);
+            return None;
+        }
         if let (Some(held), Some((pile, _))) = (self.held, hit)
             && pile != held.from
             && self.targets(held).contains(&pile)
         {
-            let count = u8::try_from(held.count).unwrap_or(u8::MAX);
-            self.play(Move::Carry { from: held.from, to: pile, count }, ctx);
+            self.play(self.move_to(held, pile), ctx);
             return None;
         }
         let Some((pile, index)) = hit else {
@@ -1228,12 +1194,14 @@ impl Board {
             && number == index
             && ctx.now.saturating_sub(when) <= DOUBLE_CLICK
             && count == 1
+            && !matches!(self.kind(), Kind::TriPeaks | Kind::Pyramid)
         {
             self.held = None;
             self.send_home(pile, ctx);
             return;
         }
-        if !self.pickable(pile, count) {
+        // Pyramid holds a card whether or not it has a partner yet.
+        if !self.pickable(pile, count) && self.kind() != Kind::Pyramid {
             return;
         }
         let frame = layout.card_frame(pile, index).unwrap_or_default();
@@ -1287,6 +1255,11 @@ impl Board {
         *ctx.redraw = true;
         let held = Held { from: drag.from, count: drag.count };
         if !drag.moved {
+            match self.kind() {
+                Kind::TriPeaks => return self.play_peak_card(drag.from, ctx),
+                Kind::Pyramid => return self.pyramid_pick(drag.from, ctx),
+                _ => {}
+            }
             if drag.was_held {
                 self.held = None;
             } else {
@@ -1301,8 +1274,7 @@ impl Board {
         let dropped = Frame::new(x - drag.grab.0, y - drag.grab.1, w, h);
         let targets = self.targets(held);
         if let Some(to) = layout.drop_target(&dropped, &targets) {
-            let count = u8::try_from(held.count).unwrap_or(u8::MAX);
-            self.play(Move::Carry { from: held.from, to, count }, ctx);
+            self.play(self.move_to(held, to), ctx);
             // The cards are where the player let them go: they do not
             // slide there again from where they were picked up.
             self.motion = None;
@@ -1333,7 +1305,7 @@ impl Board {
         }
         let layout = self.layout(ctx.size);
         if let Some((pile, _)) = layout.card_at(x, y)
-            && !matches!(pile.kind, PileKind::Stock | PileKind::Clock)
+            && pile.kind != PileKind::Stock
         {
             self.held = None;
             self.send_home(pile, ctx);

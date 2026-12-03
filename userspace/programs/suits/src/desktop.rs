@@ -39,10 +39,10 @@ const CARD_BUTTON: u32 = 10;
 /// The first button of the strip; the others follow in the order of
 /// [`STRIP_BUTTONS`].
 const STRIP_BUTTON: u32 = 20;
-/// The first pile of the table; a pile has the number `PILE + 16 * kind +
-/// number`, a kind having at most 16 piles.
+/// The first pile of the table; a pile has the number `PILE + 32 * kind +
+/// number`, a kind having at most 32 piles.
 const PILE: u32 = 100;
-const PILE_STRIDE: u32 = 16;
+const PILE_STRIDE: u32 = 32;
 /// The first card of the first pile: a face-up card has the number `CARD_ITEM
 /// + CARD_STRIDE * pile + its place among the face-up cards`.
 const CARD_ITEM: u32 = 1000;
@@ -58,24 +58,11 @@ const RADIO: u32 = 100;
 const ROW_STRIDE: u32 = 8;
 
 /// The strip's buttons by number.
-const STRIP_BUTTONS: [StripButton; 6] = [
-    StripButton::Undo,
-    StripButton::Redo,
-    StripButton::Hint,
-    StripButton::Auto,
-    StripButton::NewDeal,
-    StripButton::Menu,
-];
+const STRIP_BUTTONS: [StripButton; 5] = StripButton::ALL;
 
 /// The piles' kinds by number.
-const KINDS: [PileKind; 6] = [
-    PileKind::Stock,
-    PileKind::Waste,
-    PileKind::Foundation,
-    PileKind::Cell,
-    PileKind::Column,
-    PileKind::Clock,
-];
+const KINDS: [PileKind; 5] =
+    [PileKind::Stock, PileKind::Waste, PileKind::Foundation, PileKind::Cell, PileKind::Column];
 
 /// What the window must do after something was heard.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -346,21 +333,34 @@ impl Suits {
             Item::new(STRIP, Role::Status, "Status")
                 .value(&said::strip(&title, &board.strip_numbers())),
         );
-        for (button, _) in strip_buttons(kind, play.size().0) {
+        for (button, _) in strip_buttons(play.size().0) {
             let at = STRIP_BUTTONS.iter().position(|&one| one == button).unwrap_or(0) as u32;
             root = root.with(Item::new(STRIP_BUTTON + at, Role::Button, button.label()));
         }
         let table = board.session.table();
         let mut piles = Item::new(TABLE, Role::Group, "Table");
+        // The peaks and the pyramid have a place for each of their 28
+        // cards, most of which a player cannot use: the tree lists the
+        // piles beside them and the places with a free card.
+        let free = board.session.game().free_piles();
+        let sparse = matches!(kind, Kind::TriPeaks | Kind::Pyramid);
         for pile in table.piles() {
+            if sparse && pile.id().kind == PileKind::Column && !free.contains(&pile.id()) {
+                continue;
+            }
             let slot = pile_number(pile.id());
             // The cursor's pile tells how many cards it takes, which the
             // reader says as Up and Down change it.
             let depth = if pile.id() == board.cursor { board.depth } else { 1 };
-            let value = said::cursor_value(pile, depth);
+            let value = said::value(kind, pile, depth);
             let mut item = Item::new(PILE + slot, Role::Group, &said::pile_name(kind, pile.id()))
                 .value(&value);
-            for (place, slot_card) in pile.cards().iter().filter(|slot| slot.up).enumerate() {
+            // A place of the peaks or the pyramid holds one card, which its
+            // value says already.
+            let one_card_place = sparse && pile.id().kind == PileKind::Column;
+            for (place, slot_card) in
+                pile.cards().iter().filter(|slot| slot.up && !one_card_place).enumerate()
+            {
                 item = item.with(Item::new(
                     CARD_ITEM + CARD_STRIDE * slot + place as u32,
                     Role::Label,
@@ -646,7 +646,7 @@ mod tests {
         let suits = fresh("menu-tree");
         let tree = suits.describe();
         let games = find(&tree.root, GROUP + row(MenuRow::Games)).expect("the games");
-        assert_eq!(games.items.len(), 4);
+        assert_eq!(games.items.len(), 5);
         assert!(
             games.items.iter().all(|radio| radio.role == Role::Radio && !radio.value.is_empty())
         );
@@ -700,14 +700,18 @@ mod tests {
             assert_eq!(tree.focus, Some(PILE + pile_number(board.cursor)));
             let cursor = board.session.table().get(board.cursor).unwrap();
             let item = find(&tree.root, PILE + pile_number(board.cursor)).unwrap();
-            assert_eq!(
-                item.value,
-                said::cursor_value(cursor, board.depth),
-                "what the cursor is on"
-            );
+            assert_eq!(item.value, said::value(kind, cursor, board.depth), "what the cursor is on");
+            let free = board.session.game().free_piles();
+            let sparse = matches!(kind, Kind::TriPeaks | Kind::Pyramid);
             for pile in board.session.table().piles() {
-                let item = find(&tree.root, PILE + pile_number(pile.id())).expect("a pile");
-                let up = pile.up_count();
+                let one_card_place = sparse && pile.id().kind == PileKind::Column;
+                let found = find(&tree.root, PILE + pile_number(pile.id()));
+                if one_card_place && !free.contains(&pile.id()) {
+                    assert!(found.is_none(), "only free places are listed in {kind:?}");
+                    continue;
+                }
+                let item = found.expect("a pile");
+                let up = if one_card_place { 0 } else { pile.up_count() };
                 assert_eq!(item.items.len(), up, "only the face-up cards are listed");
                 let hidden: Vec<String> = pile
                     .cards()

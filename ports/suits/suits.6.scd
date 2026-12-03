@@ -5,7 +5,7 @@ suits(6) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-suits - Suit Yourself, four solitaire games in a window of the desktop
+suits - Suit Yourself, five solitaire games in a window of the desktop
 
 # SYNOPSIS
 
@@ -15,7 +15,7 @@ suits - Suit Yourself, four solitaire games in a window of the desktop
 
 # DESCRIPTION
 
-suits shows a window in the desktop (*desktop*(1)) and plays four
+suits shows a window in the desktop (*desktop*(1)) and plays five
 solitaire games in it. The menu has a tile for each game with its
 statistics, the choices of the game picked, and the choices all games
 share: the card back (Tide, Ember or Slate), a four-color deck, and
@@ -44,17 +44,34 @@ animations on or off.
 	same number is the same deal everywhere. The number is chosen in
 	the menu with *Left* and *Right* or its *Less* and *More* choices.
 
-*Clock*
-	Thirteen piles round a clock face and the kings in the middle. The
-	top card of the kings' pile turns first, and each card turned goes
-	under the pile of its rank, where the next one is turned from. It
-	is won when every card is face up as the fourth king turns, and
-	lost otherwise. Clock can play itself, a card every half second.
+*TriPeaks*
+	Twenty-eight cards in three overlapping peaks of 3, 6, 9 and 10
+	cards a row. A card is free when no card lies over it, and the
+	bottom row starts face up. A free card goes to the waste when its
+	rank is one above or below the waste's top card; the choice *Wrap
+	king and ace*, on by default, makes a king and an ace neighbors.
+	The stock turns one card to the waste and is not dealt again. Each
+	card played scores the length of the run since the stock was last
+	turned, 1, 2, 3 and so on, a peak's top card adds 15, and the third
+	adds 30 more. It is won when the peaks are cleared and lost when no
+	card can be played and the stock is empty.
 
-When every card is face up and the stock is empty, the rest goes to the
-foundations by itself. On a win the four kings rise and line up, and a
-card shows the time, the moves, the score, the streak and any new best.
-Any key skips the kings.
+*Pyramid*
+	Twenty-eight cards face up in a pyramid of seven rows. Two free
+	cards, with no card over them, whose values add up to 13 (ace 1,
+	jack 11, queen 12) are removed together, and a free king alone. The
+	top card of the waste is free too. The stock turns one card to the
+	waste, and the waste goes back to the stock when it is empty, as
+	often as the choice *Passes* allows: one, three (the default) or
+	unlimited. A pair or a king scores 5, a row cleared 25, and the
+	whole pyramid 500. It is won when the pyramid is cleared and lost
+	when no move can help.
+
+When every card is face up and the stock is empty in Klondike, Spider
+or FreeCell, the rest goes to the foundations by itself. On a win the
+four kings rise and line up in those games, and a card shows the time,
+the moves, the score, the streak and any new best. Any key skips the
+kings.
 
 It is the bundle *org.dukovo.suits* of the Dukovo catalog (*bundle*(1)).
 Its command runs in the bundle's sandbox with one permission, to show
@@ -80,7 +97,10 @@ windows. It has no network and no files but its own folder.
 
 *Pick up, and put down*
 	*Space*. While cards are held, the piles that take them are
-	outlined and the cursor goes between those piles only.
+	outlined and the cursor goes between those piles only. In TriPeaks
+	*Space* or *Enter* plays the card at the cursor to the waste. In
+	Pyramid they hold the card, a second card that makes 13 takes both,
+	a king is taken at once, and *Esc* lets go of the card.
 
 *Move with the mouse*
 	Drag the cards, or click a card and then a pile.
@@ -89,9 +109,7 @@ windows. It has no network and no files but its own folder.
 	*Enter*, a double click, or the right button.
 
 *Turn the stock, or deal a row*
-	*S*, or a click on the stock. In Clock, *Space* or a click anywhere
-	on the table turns the next card from the glowing pile, and *A* plays
-	on by itself.
+	*S*, or a click on the stock.
 
 *Undo and redo*
 	*Ctrl+Z* and *Ctrl+Y*, or the strip's buttons.

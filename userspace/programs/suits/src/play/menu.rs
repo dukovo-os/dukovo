@@ -3,7 +3,7 @@
 
 //! The menu's rows and what choosing in each does to the [`Choices`].
 //!
-//! The menu shows four tiles, one for each game, then the choices of the
+//! The menu shows five tiles, one for each game, then the choices of the
 //! chosen game, then the choices all games share, then the buttons. Every
 //! row has choices written out as words, so that the window, the reader
 //! and the keyboard all agree on them.
@@ -13,6 +13,7 @@ use crate::freecell::{FIRST_DEAL, LAST_DEAL};
 use crate::klondike::{Draw, Scoring};
 use crate::layout::Row;
 use crate::look::Back;
+use crate::pyramid::Passes;
 use crate::records::Choices;
 use crate::said::grouped;
 use crate::session::Kind;
@@ -20,7 +21,7 @@ use crate::session::Kind;
 /// A row of the menu.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuRow {
-    /// The four games.
+    /// The five games.
     Games,
     /// Klondike: cards drawn at a time.
     Draw,
@@ -34,8 +35,10 @@ pub enum MenuRow {
     Cells,
     /// FreeCell: the deal's number.
     Deal,
-    /// Clock: whether it plays itself.
-    Auto,
+    /// TriPeaks: whether king and ace are neighbors.
+    Wrap,
+    /// Pyramid: how many times the stock is gone through.
+    Passes,
     /// Two colors or four.
     Colors,
     /// The card back.
@@ -52,7 +55,7 @@ pub enum MenuRow {
 
 impl MenuRow {
     /// Every row, in the order their numbers go by.
-    pub const ALL: [MenuRow; 14] = [
+    pub const ALL: [MenuRow; 15] = [
         MenuRow::Games,
         MenuRow::Draw,
         MenuRow::Deals,
@@ -60,7 +63,8 @@ impl MenuRow {
         MenuRow::Suits,
         MenuRow::Cells,
         MenuRow::Deal,
-        MenuRow::Auto,
+        MenuRow::Wrap,
+        MenuRow::Passes,
         MenuRow::Colors,
         MenuRow::Back,
         MenuRow::Animations,
@@ -86,7 +90,8 @@ impl MenuRow {
             MenuRow::Suits => "Suits",
             MenuRow::Cells => "Free cells",
             MenuRow::Deal => "Deal",
-            MenuRow::Auto => "Plays itself",
+            MenuRow::Wrap => "Wrap",
+            MenuRow::Passes => "Passes",
             MenuRow::Colors => "Cards",
             MenuRow::Back => "Back",
             MenuRow::Animations => "Animations",
@@ -134,7 +139,8 @@ impl MenuRow {
                 "Less".to_owned(),
                 "More".to_owned(),
             ],
-            MenuRow::Auto => words(&["Off", "On"]),
+            MenuRow::Wrap => words(&["King and ace", "Off"]),
+            MenuRow::Passes => words(&["One pass", "Three passes", "Unlimited"]),
             MenuRow::Colors => words(&["Two colors", "Four colors"]),
             MenuRow::Back => Back::ALL.iter().map(|back| back.name().to_owned()).collect(),
             MenuRow::Animations => words(&["On", "Off"]),
@@ -157,7 +163,12 @@ impl MenuRow {
             },
             MenuRow::Cells => usize::from(4 - choices.cells.clamp(2, 4)),
             MenuRow::Deal => usize::from(choices.number.is_some()),
-            MenuRow::Auto => usize::from(choices.auto),
+            MenuRow::Wrap => usize::from(!choices.wrap),
+            MenuRow::Passes => match choices.passes {
+                Passes::One => 0,
+                Passes::Three => 1,
+                Passes::Unlimited => 2,
+            },
             MenuRow::Colors => usize::from(choices.four_colour),
             MenuRow::Back => Back::ALL.iter().position(|&back| back == choices.back).unwrap_or(0),
             MenuRow::Animations => usize::from(!choices.animations),
@@ -191,7 +202,13 @@ impl MenuRow {
                 2 => MenuRow::nudge(choices, -1),
                 _ => MenuRow::nudge(choices, 1),
             },
-            MenuRow::Auto => choices.auto = index == 1,
+            MenuRow::Wrap => choices.wrap = index == 0,
+            MenuRow::Passes => {
+                choices.passes = [Passes::One, Passes::Three, Passes::Unlimited]
+                    .get(index)
+                    .copied()
+                    .unwrap_or(Passes::Three);
+            }
             MenuRow::Colors => choices.four_colour = index == 1,
             MenuRow::Back => {
                 if let Some(&back) = Back::ALL.get(index) {
@@ -234,7 +251,8 @@ pub fn rows(game: Kind, resumable: bool) -> Vec<MenuRow> {
         Kind::Klondike => rows.extend([MenuRow::Draw, MenuRow::Deals, MenuRow::Scoring]),
         Kind::Spider => rows.push(MenuRow::Suits),
         Kind::FreeCell => rows.extend([MenuRow::Cells, MenuRow::Deal]),
-        Kind::Clock => rows.push(MenuRow::Auto),
+        Kind::TriPeaks => rows.push(MenuRow::Wrap),
+        Kind::Pyramid => rows.push(MenuRow::Passes),
     }
     rows.extend([MenuRow::Colors, MenuRow::Back, MenuRow::Animations]);
     if resumable {
@@ -268,9 +286,11 @@ mod tests {
         assert!(rows(Kind::Spider, false).contains(&MenuRow::Suits));
         assert!(rows(Kind::FreeCell, false).contains(&MenuRow::Cells));
         assert!(rows(Kind::FreeCell, false).contains(&MenuRow::Deal));
-        assert!(rows(Kind::Clock, false).contains(&MenuRow::Auto));
-        assert!(!rows(Kind::Clock, false).contains(&MenuRow::Resume));
-        assert!(rows(Kind::Clock, true).contains(&MenuRow::Resume));
+        assert!(rows(Kind::TriPeaks, false).contains(&MenuRow::Wrap));
+        assert!(rows(Kind::Pyramid, false).contains(&MenuRow::Passes));
+        assert!(!rows(Kind::Pyramid, false).contains(&MenuRow::Wrap));
+        assert!(!rows(Kind::TriPeaks, false).contains(&MenuRow::Resume));
+        assert!(rows(Kind::Pyramid, true).contains(&MenuRow::Resume));
     }
 
     #[test]
@@ -280,7 +300,8 @@ mod tests {
             .into_iter()
             .chain(rows(Kind::Spider, false))
             .chain(rows(Kind::FreeCell, false))
-            .chain(rows(Kind::Clock, false))
+            .chain(rows(Kind::TriPeaks, false))
+            .chain(rows(Kind::Pyramid, false))
             .filter(|row| !row.is_button() && *row != MenuRow::Deal)
         {
             for index in 0..row.chips(&choices).len() {
@@ -321,6 +342,26 @@ mod tests {
         MenuRow::Deal.pick(&mut choices, 0);
         assert_eq!(choices.number, None);
         assert_eq!(MenuRow::Deal.chips(&choices)[0], "Random");
+    }
+
+    #[test]
+    fn the_wrap_and_the_passes_are_chosen_by_words() {
+        let mut choices = Choices::default();
+        assert_eq!(MenuRow::Wrap.chips(&choices), ["King and ace", "Off"]);
+        assert_eq!(MenuRow::Wrap.selected(&choices), 0);
+        MenuRow::Wrap.step(&mut choices, 1, false);
+        assert!(!choices.wrap);
+        assert_eq!(MenuRow::Wrap.selected(&choices), 1);
+        MenuRow::Wrap.pick(&mut choices, 0);
+        assert!(choices.wrap);
+        assert_eq!(MenuRow::Passes.selected(&choices), 1, "three passes are the default");
+        for (index, passes) in [(0, Passes::One), (1, Passes::Three), (2, Passes::Unlimited)] {
+            MenuRow::Passes.pick(&mut choices, index);
+            assert_eq!(choices.passes, passes);
+            assert_eq!(MenuRow::Passes.selected(&choices), index);
+        }
+        MenuRow::Passes.step(&mut choices, 1, false);
+        assert_eq!(choices.passes, Passes::Unlimited, "the arrows stop at the end");
     }
 
     #[test]

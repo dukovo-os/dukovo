@@ -13,10 +13,12 @@ use super::*;
 use crate::cards::SuitCount;
 use crate::klondike::{Draw, Klondike, Options, Scoring};
 use crate::layout::strip_buttons;
+use crate::pyramid::{self, DISCARD, Passes, Pyramid};
 use crate::records::Records;
 use crate::rules::{Move, PileKind, Status, Table};
 use crate::session::Playing;
 use crate::testing::{card, column, table};
+use crate::tripeaks::{self, TriPeaks};
 
 const OPTIONS: Options = Options { draw: Draw::One, scoring: Scoring::Standard };
 const DEAL: Deal = Deal::Klondike { seed: 1, options: OPTIONS };
@@ -393,9 +395,7 @@ fn undo_and_redo_work_through_the_strip_and_through_the_keys() {
     play.press_strip(StripButton::Redo);
     assert_eq!(*board(&play).session.table(), moved);
     // The buttons of a game that can undo.
-    assert!(
-        strip_buttons(Kind::Klondike, 960.0).iter().any(|(button, _)| *button == StripButton::Undo)
-    );
+    assert!(strip_buttons(960.0).iter().any(|(button, _)| *button == StripButton::Undo));
 }
 
 #[test]
@@ -686,45 +686,6 @@ fn a_deal_that_must_be_winnable_is_found_on_a_thread_of_its_own() {
 }
 
 #[test]
-fn clock_turns_a_card_for_a_space_or_a_click_on_the_table_and_can_play_itself() {
-    let mut records = records();
-    records.last.game = Kind::Clock;
-    let mut play = Play::new(records, None, Random::seeded(1), Some(2), (960.0, 680.0));
-    play.activate(MenuRow::NewDeal);
-    assert_eq!(board(&play).cursor, PileId::new(PileKind::Clock, 12));
-    press(&mut play, Key::SPACE);
-    assert_eq!(board(&play).session.game().moves_made(), 1);
-    let next = board(&play).session.game().clock().unwrap().next_pile();
-    let point = at(&play, next, board(&play).session.table().pile(next).len() - 1);
-    click(&mut play, point);
-    assert_eq!(board(&play).session.game().moves_made(), 2);
-    // Every move is forced, so a click on another pile, or on the table
-    // between them, turns the next card too.
-    let other = PileId::new(PileKind::Clock, (next.number + 3) % 12);
-    let point = at(&play, other, board(&play).session.table().pile(other).len() - 1);
-    click(&mut play, point);
-    assert_eq!(board(&play).session.game().moves_made(), 3);
-    click(&mut play, (12.0, 660.0));
-    assert_eq!(board(&play).session.game().moves_made(), 4);
-    if board(&play).session.game().status() == Status::Playing {
-        press(&mut play, Key::A);
-        assert!(board(&play).auto);
-        let before = board(&play).session.game().moves_made();
-        play.advance(Duration::from_millis(1200));
-        assert!(board(&play).session.game().moves_made() > before);
-    }
-}
-
-#[test]
-fn clock_has_no_undo_and_no_hint_in_its_strip() {
-    assert_eq!(
-        StripButton::of(Kind::Clock),
-        [StripButton::Auto, StripButton::NewDeal, StripButton::Menu]
-    );
-    assert!(!StripButton::of(Kind::Spider).contains(&StripButton::Auto));
-}
-
-#[test]
 fn a_game_saved_and_brought_back_is_the_same_game() {
     let mut play = Play::new(records(), None, Random::seeded(1), Some(8), (960.0, 680.0));
     play.activate(MenuRow::NewDeal);
@@ -751,7 +712,8 @@ fn a_game_saved_and_brought_back_is_the_same_game() {
 
 #[test]
 fn a_saved_game_the_rules_refuse_is_dropped() {
-    let game = Game { deal: DEAL, done: vec![Move::Turn], undone: Vec::new(), seconds: 3 };
+    let bad = Move::Pair { a: column(0), b: column(1) };
+    let game = Game { deal: DEAL, done: vec![bad], undone: Vec::new(), seconds: 3 };
     let play = Play::new(records(), Some(game), Random::seeded(1), None, (960.0, 680.0));
     assert!(play.board().is_none());
 }
@@ -826,4 +788,499 @@ fn a_click_on_a_menu_choice_or_button_does_what_the_keys_do() {
     play.pointer_pressed(button.0, button.1);
     assert_eq!(play.screen(), Screen::Table);
     assert_eq!(board(&play).kind(), Kind::Spider);
+}
+
+const PEAKS: Deal = Deal::TriPeaks { seed: 1, wrap: true };
+const PYRAMID: Deal = Deal::Pyramid { seed: 1, passes: Passes::Three };
+const WASTE: PileId = PileId::new(PileKind::Waste, 0);
+const STOCK: PileId = PileId::new(PileKind::Stock, 0);
+
+fn place(number: u8) -> PileId {
+    PileId::new(PileKind::Column, number)
+}
+
+/// A table from the stock, the waste, a discard pile if `discard`, and the
+/// 28 places given as (place, cards) pairs.
+fn places(stock: &str, waste: &str, discard: bool, held: &[(u8, &str)]) -> Table {
+    let mut spec = vec![(PileKind::Stock, stock), (PileKind::Waste, waste)];
+    if discard {
+        spec.push((PileKind::Foundation, ""));
+    }
+    for number in 0..28 {
+        let cards = held.iter().find(|(at, _)| *at == number).map_or("", |(_, cards)| *cards);
+        spec.push((PileKind::Column, cards));
+    }
+    table(&spec)
+}
+
+/// A game of TriPeaks (king and ace wrap) with the animations as `records`
+/// has them.
+fn peaks_with(records: Records, table: Table) -> Play {
+    let game = TriPeaks::from_table(table, tripeaks::Options { wrap: true });
+    let mut play = Play::new(records, None, Random::seeded(9), Some(5), (960.0, 680.0));
+    play.start_with(Session::from_game(PEAKS, Playing::TriPeaks(game)));
+    play.take_requests();
+    play
+}
+
+fn peaks(stock: &str, waste: &str, held: &[(u8, &str)]) -> Play {
+    peaks_with(records(), places(stock, waste, false, held))
+}
+
+fn pyramid_with(records: Records, passes: Passes, table: Table) -> Play {
+    let game = Pyramid::from_table(table, pyramid::Options { passes });
+    let mut play = Play::new(records, None, Random::seeded(9), Some(5), (960.0, 680.0));
+    play.start_with(Session::from_game(PYRAMID, Playing::Pyramid(game)));
+    play.take_requests();
+    play
+}
+
+fn pyramid(stock: &str, waste: &str, held: &[(u8, &str)]) -> Play {
+    pyramid_with(records(), Passes::Three, places(stock, waste, true, held))
+}
+
+/// The point in the upper part of card `index` of `pile`, which a card
+/// of the row below may lie over the lower part of.
+fn upper(play: &Play, pile: PileId) -> (f32, f32) {
+    let frame = board(play).layout(play.size()).card_frame(pile, 0).unwrap();
+    (frame.x + frame.w / 2.0, frame.y + 4.0)
+}
+
+fn waste_top(play: &Play) -> Option<crate::cards::Card> {
+    board(play).session.table().pile(WASTE).top().map(|slot| slot.card)
+}
+
+#[test]
+fn tripeaks_a_click_on_a_free_card_one_rank_away_plays_it_to_the_waste() {
+    let mut play = peaks("~2S", "7H", &[(18, "6S"), (19, "KD")]);
+    let point = at(&play, place(18), 0);
+    click(&mut play, point);
+    assert_eq!(waste_top(&play), Some(card("6S")));
+    assert_eq!(board(&play).session.done_moves().len(), 1);
+    assert!(board(&play).held.is_none(), "a card is played, not held");
+    assert!(said(&mut play).iter().any(|words| words == "6 of spades to the waste, run of 1"));
+}
+
+#[test]
+fn tripeaks_a_click_on_a_card_that_does_not_fit_says_why_and_changes_nothing() {
+    let mut play = peaks("~2S", "7H", &[(9, "~3C"), (18, "6S"), (19, "KD")]);
+    let point = at(&play, place(19), 0);
+    click(&mut play, point);
+    assert_eq!(board(&play).session.done_moves().len(), 0);
+    assert_eq!(said(&mut play), ["Not one away from the 7 of hearts"]);
+    let covered = upper(&play, place(9));
+    click(&mut play, covered);
+    assert_eq!(board(&play).session.done_moves().len(), 0);
+    assert_eq!(said(&mut play), ["That card is covered by another"]);
+}
+
+#[test]
+fn tripeaks_a_click_on_the_stock_turns_it_and_an_empty_stock_says_so() {
+    let mut play = peaks("~2S", "7H", &[(18, "3S")]);
+    let point = at(&play, STOCK, 0);
+    click(&mut play, point);
+    assert_eq!(waste_top(&play), Some(card("2S")));
+    assert!(said(&mut play).iter().any(|words| words == "Turned the stock, the 2 of spades is up"));
+    click(&mut play, point);
+    assert_eq!(board(&play).session.done_moves().len(), 1, "there is no redeal");
+    let spoken = said(&mut play);
+    assert!(spoken.iter().any(|words| words.contains("cannot be turned")), "{spoken:?}");
+}
+
+#[test]
+fn tripeaks_the_arrows_visit_the_free_cards_and_the_stock_and_enter_plays() {
+    let mut play = peaks("~2S", "7H", &[(18, "6S"), (19, "KD"), (20, "8C")]);
+    assert_eq!(board(&play).cursor, place(18));
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, place(19));
+    press(&mut play, Key::RIGHT);
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, place(18), "the cursor goes round");
+    press(&mut play, Key::LEFT);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::DOWN);
+    assert_eq!(board(&play).cursor, place(18), "down and up move along too");
+    press(&mut play, Key::UP);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::HOME);
+    assert_eq!(board(&play).cursor, place(18));
+    press(&mut play, Key::END);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::HOME);
+    said(&mut play);
+    press(&mut play, Key::ENTER);
+    assert_eq!(waste_top(&play), Some(card("6S")));
+    assert_ne!(board(&play).cursor, place(18), "the cursor leaves the card that is gone");
+    assert!(board(&play).session.game().free_piles().contains(&board(&play).cursor));
+}
+
+#[test]
+fn tripeaks_space_plays_a_card_and_turns_the_stock_and_s_turns_it_from_anywhere() {
+    let mut play = peaks("~2S ~3S", "7H", &[(18, "6S"), (19, "KD")]);
+    press(&mut play, Key::SPACE);
+    assert_eq!(waste_top(&play), Some(card("6S")));
+    press(&mut play, Key::HOME);
+    said(&mut play);
+    press(&mut play, Key::ENTER);
+    assert_eq!(said(&mut play), ["Not one away from the 6 of spades"]);
+    press(&mut play, Key::S);
+    assert_eq!(waste_top(&play), Some(card("3S")));
+    press(&mut play, Key::END);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::SPACE);
+    assert_eq!(waste_top(&play), Some(card("2S")));
+    assert_eq!(board(&play).session.done_moves().len(), 3);
+}
+
+#[test]
+fn tripeaks_a_card_dragged_onto_the_waste_plays_and_does_not_slide_after_the_drop() {
+    let mut records = records();
+    records.last.animations = true;
+    let mut play = peaks_with(records, places("~2S", "7H", false, &[(18, "6S"), (19, "KD")]));
+    let from = at(&play, place(18), 0);
+    let to = at(&play, WASTE, 0);
+    play.pointer_pressed(from.0, from.1);
+    play.pointer_moved(to.0 - 20.0, to.1 - 30.0);
+    assert!(board(&play).drag.is_some_and(|drag| drag.moved));
+    play.pointer_moved(to.0, to.1);
+    play.pointer_released(to.0, to.1);
+    assert_eq!(waste_top(&play), Some(card("6S")));
+    assert!(board(&play).motion.is_none(), "a drop does not slide the card again");
+    // A card that does not fit goes back and nothing changes.
+    let king = at(&play, place(19), 0);
+    play.pointer_pressed(king.0, king.1);
+    assert!(board(&play).drag.is_none(), "a card that does not fit cannot be picked up");
+}
+
+#[test]
+fn tripeaks_a_clicked_card_slides_to_the_waste() {
+    let mut records = records();
+    records.last.animations = true;
+    let mut play = peaks_with(records, places("", "7H", false, &[(18, "6S")]));
+    let point = at(&play, place(18), 0);
+    click(&mut play, point);
+    let motion = board(&play).motion.as_ref().expect("the card slides");
+    assert_eq!(motion.flights.len(), 1);
+    assert_eq!(motion.flights[0].pile, WASTE);
+}
+
+#[test]
+fn tripeaks_a_hint_names_a_play_and_the_reader_keys_read_the_free_cards() {
+    let mut play = peaks("", "7H", &[(18, "6S"), (19, "KD")]);
+    press(&mut play, Key::H);
+    assert_eq!(board(&play).cursor, place(18));
+    assert!(said(&mut play).iter().any(|words| words == "Play the 6 of spades to the waste"));
+    press(&mut play, Key::T);
+    let read = said(&mut play);
+    assert!(read.iter().any(|words| words == "Peak card, row 4, place 1, 6 of spades"));
+    assert!(read.iter().any(|words| words == "Peak card, row 4, place 2, king of diamonds"));
+    assert!(read.iter().any(|words| words == "Stock, empty"));
+    press(&mut play, Key::W);
+    assert!(said(&mut play).iter().any(|words| words == "Waste, 1 card, 7 of hearts"));
+    press(&mut play, Key::F);
+    assert!(said(&mut play).iter().any(|words| words.starts_with("2 of 28 cards left")));
+}
+
+#[test]
+fn tripeaks_undo_restores_the_cards_turned_up_and_the_run() {
+    let mut play = peaks("", "7H", &[(9, "~4C"), (18, "6S"), (19, "5H")]);
+    press(&mut play, Key::ENTER);
+    press(&mut play, Key::ENTER);
+    assert!(board(&play).session.table().pile(place(9)).cards()[0].up);
+    assert_eq!(board(&play).session.game().run(), Some(2));
+    ctrl(&mut play, Key::Z);
+    ctrl(&mut play, Key::Z);
+    assert!(!board(&play).session.table().pile(place(9)).cards()[0].up);
+    assert_eq!(board(&play).session.game().run(), Some(0));
+    assert_eq!(board(&play).session.game().score(), Some(0));
+}
+
+#[test]
+fn tripeaks_the_strip_shows_the_cards_left_and_the_run_and_has_five_buttons() {
+    let mut play = peaks("", "7H", &[(18, "6S"), (19, "5H")]);
+    press(&mut play, Key::ENTER);
+    let numbers = board(&play).strip_numbers();
+    let named: Vec<&str> = numbers.iter().map(|(name, _)| *name).collect();
+    assert_eq!(named, ["Score", "Left", "Run", "Time"]);
+    assert_eq!(numbers[1].1, "1");
+    assert_eq!(numbers[2].1, "1");
+    assert_eq!(StripButton::ALL.len(), 5);
+    assert!(!StripButton::ALL.iter().any(|button| button.label().contains("itself")));
+}
+
+#[test]
+fn tripeaks_clearing_the_peaks_wins_without_the_kings_rising() {
+    let mut records = records();
+    records.last.animations = true;
+    let mut play = peaks_with(records, places("", "7H", false, &[(18, "6S")]));
+    press(&mut play, Key::ENTER);
+    assert_eq!(board(&play).phase, Phase::Over, "no foundations, so no kings to raise");
+    assert_eq!(board(&play).card.as_ref().map(|card| card.kind), Some(CardKind::Won));
+    assert!(said(&mut play).iter().any(|words| words.starts_with("You won in")));
+}
+
+#[test]
+fn tripeaks_a_game_with_no_play_and_no_stock_is_lost() {
+    let mut play = peaks("~2S", "7H", &[(18, "KD")]);
+    press(&mut play, Key::S);
+    assert_eq!(board(&play).card.as_ref().map(|card| card.kind), Some(CardKind::Stuck));
+    assert!(said(&mut play).iter().any(|words| words.starts_with("No moves left")));
+}
+
+#[test]
+fn tripeaks_the_reader_pressing_a_free_card_plays_it() {
+    let mut play = peaks("", "7H", &[(18, "6S"), (19, "KD")]);
+    play.press_pile(place(18), 1);
+    assert_eq!(waste_top(&play), Some(card("6S")));
+}
+
+#[test]
+fn pyramid_a_click_on_a_free_king_takes_it() {
+    let mut play = pyramid("~2S", "", &[(26, "KD"), (27, "3C")]);
+    let point = at(&play, place(26), 0);
+    click(&mut play, point);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 1);
+    assert!(board(&play).held.is_none());
+    assert!(said(&mut play).iter().any(|words| words == "Removed the king of diamonds"));
+}
+
+#[test]
+fn pyramid_a_click_holds_a_card_and_a_click_on_its_partner_takes_both() {
+    let mut play = pyramid("~2S", "", &[(25, "6C"), (26, "7H"), (27, "9S")]);
+    let six = at(&play, place(25), 0);
+    let seven = at(&play, place(26), 0);
+    let nine = at(&play, place(27), 0);
+    click(&mut play, six);
+    assert_eq!(board(&play).held, Some(Held { from: place(25), count: 1 }));
+    assert!(
+        said(&mut play).iter().any(|words| words == "Holding the 6 of clubs, 1 place takes it")
+    );
+    click(&mut play, nine);
+    assert_eq!(
+        board(&play).held,
+        Some(Held { from: place(27), count: 1 }),
+        "a card that does not make 13 is held instead"
+    );
+    assert_eq!(board(&play).session.done_moves().len(), 0);
+    click(&mut play, nine);
+    assert!(board(&play).held.is_none(), "a click on the held card lets it go");
+    click(&mut play, six);
+    click(&mut play, seven);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 2);
+    assert_eq!(board(&play).session.table().pile(place(25)).len(), 0);
+    assert_eq!(board(&play).session.table().pile(place(26)).len(), 0);
+    assert!(board(&play).held.is_none());
+    assert!(said(&mut play).iter().any(|words| words == "Paired 6 of clubs and 7 of hearts"));
+    assert_eq!(board(&play).session.game().score(), Some(5));
+}
+
+#[test]
+fn pyramid_a_card_with_no_partner_is_held_all_the_same() {
+    let mut play = pyramid("", "", &[(26, "2C"), (27, "3S")]);
+    let point = at(&play, place(26), 0);
+    click(&mut play, point);
+    assert_eq!(board(&play).held, Some(Held { from: place(26), count: 1 }));
+    assert!(
+        said(&mut play).iter().any(|words| words == "Holding the 2 of clubs, no place takes it")
+    );
+}
+
+#[test]
+fn pyramid_the_waste_top_pairs_with_a_card_of_the_pyramid() {
+    let mut play = pyramid("", "5C 8D", &[(27, "5S")]);
+    let waste = at(&play, WASTE, 0);
+    let card_5 = at(&play, place(27), 0);
+    click(&mut play, waste);
+    assert_eq!(board(&play).held, Some(Held { from: WASTE, count: 1 }));
+    click(&mut play, card_5);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 2);
+    assert_eq!(waste_top(&play), Some(card("5C")), "the card under the 8 is the waste's top now");
+}
+
+#[test]
+fn pyramid_a_card_dragged_onto_its_partner_takes_both_and_does_not_slide() {
+    let mut records = records();
+    records.last.animations = true;
+    let table = places("~2S", "", true, &[(25, "6C"), (26, "7H"), (27, "9S")]);
+    let mut play = pyramid_with(records, Passes::Three, table);
+    let six = at(&play, place(25), 0);
+    let seven = at(&play, place(26), 0);
+    play.pointer_pressed(six.0, six.1);
+    play.pointer_moved(six.0 + 20.0, six.1 - 30.0);
+    play.pointer_moved(seven.0, seven.1);
+    play.pointer_released(seven.0, seven.1);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 2);
+    assert!(board(&play).motion.is_none(), "a drop does not slide the cards again");
+    assert_eq!(board(&play).session.done_moves(), [Move::Pair { a: place(25), b: place(26) }]);
+}
+
+#[test]
+fn pyramid_a_covered_card_says_so_and_the_stock_turns_and_goes_back() {
+    let mut play = pyramid("~4S", "", &[(15, "6C"), (21, "7H"), (22, "8H"), (27, "9H")]);
+    let covered = upper(&play, place(15));
+    click(&mut play, covered);
+    assert!(board(&play).held.is_none());
+    assert_eq!(said(&mut play), ["That card is covered by another"]);
+    let stock = at(&play, STOCK, 0);
+    click(&mut play, stock);
+    assert_eq!(waste_top(&play), Some(card("4S")));
+    click(&mut play, stock);
+    assert_eq!(board(&play).session.table().pile(STOCK).len(), 1, "the waste went back");
+    assert_eq!(board(&play).session.game().passes_left(), Some(2));
+    assert!(said(&mut play).iter().any(|words| words == "Turned the waste back into the stock"));
+}
+
+#[test]
+fn pyramid_one_pass_leaves_the_stock_empty_for_good() {
+    let table = places("~4S", "", true, &[(27, "9S")]);
+    let mut play = pyramid_with(records(), Passes::One, table);
+    press(&mut play, Key::S);
+    said(&mut play);
+    press(&mut play, Key::S);
+    assert!(said(&mut play).iter().any(|words| words.contains("cannot be turned")));
+}
+
+#[test]
+fn pyramid_the_arrows_visit_the_free_cards_the_waste_and_the_stock_and_enter_holds_and_pairs() {
+    let mut play = pyramid("~2S", "7H", &[(26, "6C"), (27, "9S")]);
+    assert_eq!(board(&play).cursor, place(26));
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, place(27));
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, WASTE);
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, place(26));
+    press(&mut play, Key::ENTER);
+    assert_eq!(board(&play).held, Some(Held { from: place(26), count: 1 }));
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, place(27), "the arrows are free while a card is held");
+    press(&mut play, Key::RIGHT);
+    assert_eq!(board(&play).cursor, WASTE);
+    said(&mut play);
+    press(&mut play, Key::ENTER);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 2, "6 and 7 make 13");
+    assert!(board(&play).held.is_none());
+    assert!(board(&play).session.game().free_piles().contains(&board(&play).cursor));
+}
+
+#[test]
+fn pyramid_escape_lets_go_of_the_held_card_and_then_leaves() {
+    let mut play = pyramid("~2S", "", &[(26, "6C"), (27, "9S")]);
+    press(&mut play, Key::SPACE);
+    assert!(board(&play).held.is_some());
+    said(&mut play);
+    press(&mut play, Key::ESCAPE);
+    assert!(board(&play).held.is_none());
+    assert_eq!(said(&mut play), ["Cancelled"]);
+    assert_eq!(play.screen(), Screen::Table);
+    press(&mut play, Key::ESCAPE);
+    assert_eq!(play.screen(), Screen::Menu);
+}
+
+#[test]
+fn pyramid_enter_takes_a_king_and_turns_the_stock() {
+    let mut play = pyramid("~4S", "", &[(26, "KC"), (27, "9S")]);
+    press(&mut play, Key::ENTER);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 1);
+    press(&mut play, Key::END);
+    assert_eq!(board(&play).cursor, STOCK);
+    press(&mut play, Key::ENTER);
+    assert_eq!(waste_top(&play), Some(card("4S")));
+}
+
+#[test]
+fn pyramid_a_hint_names_a_pair_and_rings_both_cards() {
+    let mut play = pyramid("", "", &[(26, "6C"), (27, "7S")]);
+    press(&mut play, Key::H);
+    assert_eq!(board(&play).hint, Some(Move::Pair { a: place(26), b: place(27) }));
+    assert_eq!(board(&play).cursor, place(26));
+    assert!(said(&mut play).iter().any(|words| words == "Pair 6 of clubs and 7 of spades"));
+}
+
+#[test]
+fn pyramid_the_reader_pressing_a_card_holds_it_and_pressing_its_partner_pairs() {
+    let mut play = pyramid("", "", &[(26, "6C"), (27, "7S")]);
+    play.press_pile(place(26), 1);
+    assert_eq!(board(&play).held, Some(Held { from: place(26), count: 1 }));
+    play.press_pile(place(27), 1);
+    assert_eq!(board(&play).session.table().pile(DISCARD).len(), 2);
+}
+
+#[test]
+fn pyramid_taking_the_last_cards_wins_and_the_strip_counts_cards_and_passes() {
+    let mut records = records();
+    records.last.animations = true;
+    let table = places("", "", true, &[(26, "6C"), (27, "7S")]);
+    let mut play = pyramid_with(records, Passes::Unlimited, table);
+    let numbers = board(&play).strip_numbers();
+    let named: Vec<&str> = numbers.iter().map(|(name, _)| *name).collect();
+    assert_eq!(named, ["Score", "Left", "Passes", "Time"]);
+    assert_eq!((numbers[1].1.as_str(), numbers[2].1.as_str()), ("2", "no limit"));
+    press(&mut play, Key::ENTER);
+    press(&mut play, Key::RIGHT);
+    press(&mut play, Key::ENTER);
+    assert_eq!(board(&play).card.as_ref().map(|card| card.kind), Some(CardKind::Won));
+    assert_eq!(board(&play).phase, Phase::Over);
+    assert!(said(&mut play).iter().any(|words| words.contains("score 530")));
+}
+
+#[test]
+fn pyramid_a_game_with_nothing_left_to_take_is_lost() {
+    let table = places("", "", true, &[(26, "2C"), (27, "3S")]);
+    let play = pyramid_with(records(), Passes::One, table);
+    assert_eq!(board(&play).session.game().status(), Status::Lost);
+}
+
+#[test]
+fn the_menu_chooses_tripeaks_and_pyramid_with_their_options() {
+    let mut records = records();
+    records.last.game = Kind::TriPeaks;
+    records.last.wrap = false;
+    let mut play = Play::new(records, None, Random::seeded(1), Some(2), (960.0, 680.0));
+    assert!(play.rows().contains(&MenuRow::Wrap));
+    play.activate(MenuRow::NewDeal);
+    assert_eq!(*board(&play).session.deal(), Deal::TriPeaks { seed: 2, wrap: false });
+    assert_eq!(board(&play).cursor.kind, PileKind::Column, "the cursor starts on a free card");
+    play.go_menu();
+    play.pick(MenuRow::Games, 4);
+    play.pick(MenuRow::Passes, 2);
+    play.activate(MenuRow::NewDeal);
+    assert!(play.dealing().is_none());
+    assert_eq!(board(&play).kind(), Kind::Pyramid);
+    assert!(matches!(board(&play).session.deal(), Deal::Pyramid { passes: Passes::Unlimited, .. }));
+}
+
+#[test]
+fn a_menu_tile_click_chooses_each_of_the_five_games() {
+    let mut play = fresh();
+    for (index, kind) in Kind::ALL.iter().enumerate() {
+        let tile = play.menu_plan().tiles[index].middle();
+        play.pointer_pressed(tile.0, tile.1);
+        assert_eq!(play.chosen(), *kind);
+    }
+}
+
+#[test]
+fn a_saved_game_of_tripeaks_and_of_pyramid_comes_back_with_its_run_and_passes() {
+    for deal in [PEAKS, PYRAMID] {
+        let mut play = Play::new(records(), None, Random::seeded(1), None, (960.0, 680.0));
+        play.start_with(Session::new(deal).unwrap());
+        for _ in 0..6 {
+            let Some(&mv) = board(&play).session.game().legal_moves().last() else { break };
+            let mut session = board(&play).session.clone();
+            session.play(mv);
+            play.start_with(session);
+        }
+        let saved = play.saved_game().game.expect("a game under way");
+        let again = Play::new(records(), Some(saved), Random::seeded(1), None, (960.0, 680.0));
+        let (one, two) = (board(&play), board(&again));
+        assert_eq!(one.session.table(), two.session.table());
+        assert_eq!(one.session.game().score(), two.session.game().score());
+        assert_eq!(one.session.game().run(), two.session.game().run());
+        assert_eq!(one.session.game().passes_left(), two.session.game().passes_left());
+    }
 }

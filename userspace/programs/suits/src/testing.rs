@@ -39,12 +39,12 @@ pub fn card(text: &str) -> Card {
 /// piles of one kind are numbered in the order given, and kinds must come
 /// in the order of [`PileKind`].
 pub fn table(spec: &[(PileKind, &str)]) -> Table {
-    let mut counts = [0; 6];
+    let mut counts = [0; 5];
     for (kind, _) in spec {
         counts[*kind as usize] += 1;
     }
     let mut table = Table::new(counts);
-    let mut numbers = [0u8; 6];
+    let mut numbers = [0u8; 5];
     let mut copies: HashMap<(Suit, Rank), u8> = HashMap::new();
     for (kind, cards) in spec {
         let id = PileId::new(*kind, numbers[*kind as usize]);

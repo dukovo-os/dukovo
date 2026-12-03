@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What every game answers, so the play code and the solver treat
-//! Klondike, Spider, FreeCell and Clock alike.
+//! Klondike, Spider, FreeCell, TriPeaks and Pyramid alike.
 //!
-//! The four games share one shape: a [`Table`] of piles, each pile a list
+//! The five games share one shape: a [`Table`] of piles, each pile a list
 //! of [`Slot`]s (a card and whether it is face up), and a small set of
-//! [`Move`]s. They are a trait, [`Rules`], over four structs rather than an
+//! [`Move`]s. They are a trait, [`Rules`], over five structs rather than an
 //! enum over them because the solver and [`History`] are written once as
 //! generic functions and run on a game's own type, with no match on the
-//! game in the hot loop; the play code, which must hold any of the four,
+//! game in the hot loop; the play code, which must hold any of the five,
 //! wraps them in an enum of its own.
 //!
 //! A move is done with [`Rules::perform`], which returns a [`Done`] holding
@@ -40,24 +40,23 @@ use serde::{Deserialize, Serialize};
 use crate::cards::Card;
 
 /// The number of kinds of pile.
-const KINDS: usize = 6;
+const KINDS: usize = 5;
 
 /// What a pile is for. The kinds are in the order a [`Table`] lists them.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum PileKind {
     /// The face-down cards waiting to be turned or dealt.
     Stock,
-    /// The cards turned from Klondike's stock.
+    /// The cards turned from the stock.
     Waste,
-    /// A pile that cards are built up on, or Spider's finished runs.
+    /// A pile that cards are built up on, Spider's finished runs, or
+    /// Pyramid's discard pile.
     Foundation,
     /// A FreeCell free cell, holding one card.
     Cell,
-    /// A column of the table.
+    /// A column of the table, or one place of TriPeaks' peaks or of
+    /// Pyramid, which holds one card or none.
     Column,
-    /// One of Clock's thirteen piles: number 0 is the ace's, 11 the
-    /// queen's and 12 the kings' pile in the middle.
-    Clock,
 }
 
 /// The name of one pile: its kind and its number among the piles of that
@@ -158,16 +157,6 @@ impl Pile {
     pub(crate) fn pop(&mut self) -> Option<Slot> {
         self.cards.pop()
     }
-
-    /// Puts a card under all the others.
-    pub(crate) fn push_bottom(&mut self, slot: Slot) {
-        self.cards.insert(0, slot);
-    }
-
-    /// Takes the bottom card out.
-    pub(crate) fn pop_bottom(&mut self) -> Option<Slot> {
-        (!self.cards.is_empty()).then(|| self.cards.remove(0))
-    }
 }
 
 /// Every pile of a game, ordered by kind and then by number.
@@ -187,7 +176,6 @@ impl Table {
             PileKind::Foundation,
             PileKind::Cell,
             PileKind::Column,
-            PileKind::Clock,
         ];
         let mut piles = Vec::new();
         let mut starts = [0; KINDS + 1];
@@ -267,7 +255,6 @@ impl Table {
             PileKind::Foundation,
             PileKind::Cell,
             PileKind::Column,
-            PileKind::Clock,
         ] {
             if ignored.contains(&kind) {
                 continue;
@@ -330,9 +317,17 @@ pub enum Move {
     },
     /// Klondike: turns cards from the stock to the waste, or puts the waste
     /// back as the stock when the stock is empty. Spider: deals a row.
+    /// TriPeaks: turns the top card of the stock onto the waste. Pyramid:
+    /// turns one card, or puts the waste back as the stock.
     Stock,
-    /// Clock: turns the next card.
-    Turn,
+    /// Pyramid: takes two free cards whose values add up to 13 to the
+    /// discard pile. The order of the two does not matter.
+    Pair {
+        /// One of the two piles.
+        a: PileId,
+        /// The other.
+        b: PileId,
+    },
 }
 
 /// A run of Spider's taken off a column to a foundation.
@@ -363,10 +358,12 @@ pub enum Effect {
         /// Runs taken off by the cards dealt.
         runs_off: Vec<RunOff>,
     },
-    /// A [`Move::Turn`].
-    Turned {
-        /// The number of the Clock pile the card came from.
-        from: u8,
+    /// A [`Move::Pair`].
+    Paired,
+    /// A [`Move::Carry`] or [`Move::Stock`] of TriPeaks.
+    Peaks {
+        /// The length of the run of plays before the move.
+        run_before: u32,
     },
 }
 
@@ -469,7 +466,7 @@ pub trait Rules: Clone + Send {
                 Move::Carry { from, to, .. } => {
                     to.kind == PileKind::Foundation && from.kind != PileKind::Foundation
                 }
-                Move::Stock | Move::Turn => false,
+                Move::Stock | Move::Pair { .. } => false,
             })
             .collect()
     }
@@ -477,7 +474,7 @@ pub trait Rules: Clone + Send {
     /// The moves that finish the game by themselves, in order, when every
     /// card is face up and the stock is empty and the cards can all go up
     /// to the foundations one after another; empty otherwise. A game whose
-    /// foundations are not fed one card at a time (Spider, Clock) never
+    /// foundations are not fed one card at a time (Spider) never
     /// has any.
     fn finishing_moves(&self) -> Vec<Move> {
         let table = self.table();

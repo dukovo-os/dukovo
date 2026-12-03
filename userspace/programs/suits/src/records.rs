@@ -9,16 +9,25 @@
 //! it finds into what is saved. Two copies of the game keep the larger
 //! counts and the better bests of the statistics, and of the two saved
 //! games the one saved last.
+//!
+//! Files an older version wrote still load. A menu that last chose a game
+//! the program no longer has opens on Klondike, the statistics of such a
+//! game stay in the file untouched, fields the program does not know are
+//! ignored, and a saved game of such a game reads as no saved game: none
+//! of these sets the file aside as unreadable.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use game_kit::scores::Records as Mergeable;
-use serde::{Deserialize, Serialize};
+use serde::de::value::StrDeserializer;
+use serde::de::{IgnoredAny, IntoDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cards::SuitCount;
 use crate::klondike::{Draw, Options, Scoring};
 use crate::look::Back;
+use crate::pyramid::Passes;
 use crate::rules::Move;
 use crate::session::{Deal, Kind};
 
@@ -67,6 +76,7 @@ pub struct Beaten {
 #[serde(default)]
 pub struct Choices {
     /// The game the menu opens on.
+    #[serde(deserialize_with = "kind_or_klondike")]
     pub game: Kind,
     /// Klondike: one card or three.
     pub draw: Draw,
@@ -80,8 +90,10 @@ pub struct Choices {
     pub cells: u8,
     /// FreeCell: the deal number to play next, or a random one.
     pub number: Option<u32>,
-    /// Clock: whether it plays itself.
-    pub auto: bool,
+    /// TriPeaks: whether king and ace are neighbors.
+    pub wrap: bool,
+    /// Pyramid: how many times the stock is gone through.
+    pub passes: Passes,
     /// The card back.
     pub back: Back,
     /// Whether the four suits have four colors.
@@ -100,12 +112,21 @@ impl Default for Choices {
             suits: SuitCount::One,
             cells: 4,
             number: None,
-            auto: false,
+            wrap: true,
+            passes: Passes::Three,
             back: Back::Tide,
             four_colour: false,
             animations: true,
         }
     }
+}
+
+/// Reads the game a menu last chose, and Klondike for a name of a game
+/// that is gone.
+fn kind_or_klondike<'de, D: Deserializer<'de>>(reader: D) -> Result<Kind, D::Error> {
+    let name = String::deserialize(reader)?;
+    let named: StrDeserializer<'_, serde::de::value::Error> = name.as_str().into_deserializer();
+    Ok(Kind::deserialize(named).unwrap_or(Kind::Klondike))
 }
 
 impl Choices {
@@ -131,7 +152,8 @@ impl Choices {
                 }),
                 cells: self.cells,
             },
-            Kind::Clock => Deal::Clock { seed },
+            Kind::TriPeaks => Deal::TriPeaks { seed, wrap: self.wrap },
+            Kind::Pyramid => Deal::Pyramid { seed, passes: self.passes },
         }
     }
 
@@ -230,10 +252,39 @@ pub struct Game {
 #[serde(default)]
 pub struct Saved {
     /// The game under way.
+    #[serde(deserialize_with = "game_or_none")]
     pub game: Option<Game>,
     /// When it was saved, in seconds since 1970, so that of two copies
     /// the one saved last wins.
     pub at: u64,
+}
+
+/// Reads the game under way, and none for a game of a kind that is gone.
+fn game_or_none<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<Game>, D::Error> {
+    /// A saved game of Clock, which the program no longer has. Only its
+    /// shape is checked, so that a file that is not a game at all is still
+    /// refused.
+    #[derive(Deserialize)]
+    #[allow(dead_code, reason = "deserialized to check the shape of the file, never read")]
+    struct Gone {
+        deal: GoneDeal,
+    }
+    #[derive(Deserialize)]
+    #[allow(dead_code, reason = "deserialized to check the shape of the file, never read")]
+    enum GoneDeal {
+        Clock(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[allow(dead_code, reason = "deserialized to check the shape of the file, never read")]
+    enum Kept {
+        Game(Game),
+        Gone(Gone),
+    }
+    Ok(match Option::<Kept>::deserialize(reader)? {
+        Some(Kept::Game(game)) => Some(game),
+        Some(Kept::Gone(_)) | None => None,
+    })
 }
 
 impl Saved {
@@ -282,13 +333,13 @@ mod tests {
     fn a_win_adds_to_the_streak_and_a_game_ended_without_one_ends_it() {
         let mut records = Records::default();
         for _ in 0..3 {
-            records.note_started("clock");
-            records.note_won("clock", 60, 40);
+            records.note_started("freecell-4");
+            records.note_won("freecell-4", 60, 40);
         }
-        assert_eq!(records.stat("clock").streak, 3);
-        records.note_started("clock");
-        records.note_lost("clock");
-        let stat = records.stat("clock");
+        assert_eq!(records.stat("freecell-4").streak, 3);
+        records.note_started("freecell-4");
+        records.note_lost("freecell-4");
+        let stat = records.stat("freecell-4");
         assert_eq!((stat.played, stat.won, stat.streak, stat.longest), (4, 3, 0, 3));
         assert_eq!(stat.win_rate(), 75);
     }
@@ -341,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_saved_game_that_was_saved_last_wins_a_merge() {
-        let deal = Deal::Clock { seed: 1 };
+        let deal = Deal::TriPeaks { seed: 1, wrap: true };
         let game = |seconds| Game { deal, done: Vec::new(), undone: Vec::new(), seconds };
         let mut older = Saved { game: Some(game(5)), at: 10 };
         older.merge(Saved { game: Some(game(9)), at: 20 });
@@ -355,15 +406,15 @@ mod tests {
     fn statistics_and_a_game_survive_a_save_and_a_load_through_the_store() {
         let folder = folder("round-trip");
         let mut records = Records::default();
-        records.note_started("clock");
-        records.note_won("clock", 70, 44);
+        records.note_started("freecell-4");
+        records.note_won("freecell-4", 70, 44);
         records.last.game = Kind::Spider;
         let store = Store::at(&folder, STATS_FILE);
         assert!(store.save(&mut records).unwrap().is_none());
         assert_eq!(store.load::<Records>().unwrap().records, records);
         let game = Game {
-            deal: Deal::Clock { seed: 4 },
-            done: vec![Move::Turn],
+            deal: Deal::Pyramid { seed: 4, passes: Passes::Three },
+            done: vec![Move::Stock],
             undone: Vec::new(),
             seconds: 3,
         };
@@ -372,6 +423,96 @@ mod tests {
         store.save(&mut saved).unwrap();
         assert_eq!(store.load::<Saved>().unwrap().records, saved);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn statistics_an_older_version_wrote_with_clock_in_them_load_whole() {
+        let folder = folder("clock-stats");
+        let old = r#"{
+            "stats": {
+                "klondike-draw3-standard": {"played": 12, "won": 5, "streak": 2, "longest": 3,
+                    "best_time": 210, "fewest_moves": 95},
+                "clock": {"played": 4, "won": 1, "streak": 0, "longest": 1,
+                    "best_time": 120, "fewest_moves": 52}
+            },
+            "last": {"game": "Clock", "draw": "One", "winnable": false, "scoring": "None",
+                "suits": "Two", "cells": 3, "number": 77, "auto": true, "back": "Ember",
+                "four_colour": true, "animations": false}
+        }"#;
+        fs::write(folder.join(STATS_FILE), old).unwrap();
+        let store = Store::at(&folder, STATS_FILE);
+        let loaded = store.load::<Records>().unwrap();
+        assert!(loaded.set_aside.is_none(), "the file is read, not set aside");
+        assert!(!folder.join("stats.json.bad").exists());
+        let mut records = loaded.records;
+        let last = records.last;
+        assert_eq!(last.game, Kind::Klondike, "a game that is gone opens the menu on Klondike");
+        assert_eq!((last.draw, last.winnable, last.scoring), (Draw::One, false, Scoring::None));
+        assert_eq!((last.suits, last.cells, last.number), (SuitCount::Two, 3, Some(77)));
+        assert_eq!((last.back, last.four_colour, last.animations), (Back::Ember, true, false));
+        assert_eq!((last.wrap, last.passes), (true, Passes::Three), "new choices have defaults");
+        let klondike = records.stat("klondike-draw3-standard");
+        assert_eq!((klondike.played, klondike.won, klondike.best_time), (12, 5, Some(210)));
+        assert_eq!(records.stat("clock").played, 4, "what the file keeps is kept");
+        assert!(store.save(&mut records).unwrap().is_none());
+        assert_eq!(store.load::<Records>().unwrap().records, records);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_menu_that_last_chose_a_game_nobody_knows_opens_on_klondike() {
+        let folder = folder("unknown-game");
+        fs::write(folder.join(STATS_FILE), r#"{"last": {"game": "Chess", "cells": 2}}"#).unwrap();
+        let loaded = Store::at(&folder, STATS_FILE).load::<Records>().unwrap();
+        assert!(loaded.set_aside.is_none());
+        assert_eq!((loaded.records.last.game, loaded.records.last.cells), (Kind::Klondike, 2));
+        fs::write(folder.join(STATS_FILE), r#"{"last": {"game": "Pyramid", "passes": "One"}}"#)
+            .unwrap();
+        let loaded = Store::at(&folder, STATS_FILE).load::<Records>().unwrap();
+        assert_eq!(
+            (loaded.records.last.game, loaded.records.last.passes),
+            (Kind::Pyramid, Passes::One)
+        );
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_saved_game_of_clock_reads_as_no_saved_game_and_is_not_set_aside() {
+        let folder = folder("clock-game");
+        let old = r#"{"game": {"deal": {"Clock": {"seed": 4}}, "done": ["Turn", "Turn"],
+            "undone": [], "seconds": 3}, "at": 99}"#;
+        fs::write(folder.join(GAME_FILE), old).unwrap();
+        let loaded = Store::at(&folder, GAME_FILE).load::<Saved>().unwrap();
+        assert!(loaded.set_aside.is_none(), "nothing is renamed and nothing is told");
+        assert!(!folder.join("game.json.bad").exists());
+        assert!(loaded.records.game.is_none());
+        assert_eq!(loaded.records.at, 99);
+        assert_eq!(fs::read_to_string(folder.join(GAME_FILE)).unwrap(), old, "the file is left");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_saved_game_that_is_not_a_game_at_all_is_still_set_aside() {
+        let folder = folder("not-a-game");
+        let odd = r#"{"game": {"deal": {"Chess": {"seed": 4}}, "done": [], "undone": [],
+            "seconds": 3}}"#;
+        fs::write(folder.join(GAME_FILE), odd).unwrap();
+        let loaded = Store::at(&folder, GAME_FILE).load::<Saved>().unwrap();
+        assert!(loaded.set_aside.unwrap().ends_with("game.json.bad"));
+        assert!(loaded.records.game.is_none());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_choices_of_the_new_games_are_kept_and_make_their_deals() {
+        let mut choices = Choices { game: Kind::TriPeaks, ..Choices::default() };
+        assert_eq!(choices.deal(9), Deal::TriPeaks { seed: 9, wrap: true });
+        choices.wrap = false;
+        assert_eq!(choices.stat_key(), "tripeaks-nowrap");
+        choices.game = Kind::Pyramid;
+        choices.passes = Passes::Unlimited;
+        assert_eq!(choices.deal(9), Deal::Pyramid { seed: 9, passes: Passes::Unlimited });
+        assert_eq!(choices.stat_key(), "pyramid-unlimited");
     }
 
     #[test]

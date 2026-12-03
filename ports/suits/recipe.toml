@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Suit Yourself, four solitaire games in a window of the desktop. A
+# Suit Yourself, five solitaire games in a window of the desktop. A
 # bundle of the Dukovo catalog, not of the image (ADR 0950), built from
 # this repository's own code where it lies: the crate
 # userspace/programs/suits, a member of the programs' workspace, and the
@@ -14,7 +14,7 @@
 # holds the two together).
 name = "suits"
 version = "1.0.0"
-summary = "Klondike, Spider, FreeCell and Clock solitaire"
+summary = "Klondike, Spider, FreeCell, TriPeaks and Pyramid solitaire"
 license = "Apache-2.0 OR MIT"
 homepage = "https://github.com/dukovo-os/dukovo"
 depends = ["rust-crates"]
@@ -46,7 +46,7 @@ tree = [
 [bundle]
 id = "org.dukovo.suits"
 name = "Suit Yourself"
-description = "Four solitaire games in a window of the desktop: Klondike, with one or three cards drawn and deals that can always be won, Spider with one, two or four suits, FreeCell with numbered deals, and Clock. It plays with a mouse, a keyboard or both, has undo, redo and hints, three card backs and a four-color deck, keeps statistics for every game and choice, remembers the game under way, pauses when you look away, and tells a screen reader every card that is face up and never one that is not. It needs no network and keeps only its statistics and its saved game, in its own folder."
+description = "Five solitaire games in a window of the desktop: Klondike, with one or three cards drawn and deals that can always be won, Spider with one, two or four suits, FreeCell with numbered deals, TriPeaks with kings and aces that wrap or not, and Pyramid with one, three or unlimited passes. It plays with a mouse, a keyboard or both, has undo, redo and hints, three card backs and a four-color deck, keeps statistics for every game and choice, remembers the game under way, pauses when you look away, and tells a screen reader every card that is face up and never one that is not. It needs no network and keeps only its statistics and its saved game, in its own folder."
 commands = ["suits"]
 runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
