@@ -45,7 +45,7 @@ use crate::screen::Image;
 /// The bundles of the three games: their IDs, which start the names of
 /// their files on the disk `ob ports` packed them to, and their
 /// commands.
-const GAMES: [(&str, &str); 3] = [
+pub(crate) const GAMES: [(&str, &str); 3] = [
     ("org.dukovo.zappers", "zappers"),
     ("org.dukovo.mosaic", "mosaic"),
     ("org.dukovo.suits", "suits"),
