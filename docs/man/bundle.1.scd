@@ -71,6 +71,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle remove* _id_ [*--for-everyone*] [*--keep-data* | *--purge*]
 
+*bundle forget* _id_ [*--for-everyone*]
+
 *bundle run* [*--command* _name_] _id_ [_argument_...]
 
 *bundle grant* _id_ _permission_ [_folder_*=read* | _folder_*=read-write* | _app-id_]...
@@ -398,6 +400,20 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	account back its number, so the data is its own again. Kept data is
 	picked up by a later version from the same publisher; what you said
 	of its permissions goes with its data and stays with kept data.
+	The ID stays bound to its publisher's key and catalog: *forget*.
+
+*forget* _id_ [*--for-everyone*]
+	Forgets the key, and the catalog, that the ID _id_ is bound to for
+	you, or with *--for-everyone* for everyone, through *elevate*(8),
+	so that a bundle of it signed by another key installs again, after
+	the warning of a key this computer does not know (ADR 0925). It is
+	for a publisher's key that is lost, such as the build key of a
+	checkout whose _out/_ was deleted. No bundle of the ID may be
+	installed there: *remove* it first. What the old publisher's app
+	kept is set aside, as when a catalog takes an ID (CATALOGS), and
+	what was said of its permissions is forgotten. *bundle history*
+	keeps which key was forgotten. An ID bound to no key there is left
+	as it is.
 
 *run* [*--command* _name_] _id_ [_argument_...]
 	Runs the bundle's command _name_, or its first command, or with no

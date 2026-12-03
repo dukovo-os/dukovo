@@ -96,6 +96,10 @@ pub enum Request {
     Update { ids: Vec<String>, everyone: bool, check: bool, yes: bool },
     /// Goes back to the version bundle `id` replaced.
     Rollback { id: String, everyone: bool },
+    /// Forgets the publisher's key and the catalog the ID `id` is bound to,
+    /// for everyone or the asker, where no bundle of it is installed (ADR
+    /// 0925).
+    Forget { id: String, everyone: bool },
     /// Holds bundle `id` at its version, or lets it go; a hold may keep
     /// the reason `why`, which [`why_ok`] accepts. `by` is the person who
     /// asked, which root may say for the person it runs for (the web
@@ -267,6 +271,7 @@ impl Request {
                 line + "\n"
             }
             Request::Rollback { id, everyone } => format!("rollback\t{id}\t{}\n", whose(*everyone)),
+            Request::Forget { id, everyone } => format!("forget\t{id}\t{}\n", whose(*everyone)),
             Request::Hold { id, everyone, on, by, why } => format!(
                 "hold\t{id}\t{}\t{}\t{by}{}\n",
                 whose(*everyone),
@@ -365,6 +370,9 @@ impl Request {
             }),
             ["rollback", id, place] => {
                 Ok(Request::Rollback { id: checked_id(id)?, everyone: everyone(place)? })
+            }
+            ["forget", id, place] => {
+                Ok(Request::Forget { id: checked_id(id)?, everyone: everyone(place)? })
             }
             ["hold", id, place, state, by, rest @ ..] => Ok(Request::Hold {
                 id: checked_id(id)?,
@@ -1155,6 +1163,8 @@ mod tests {
                 yes: true,
             },
             Request::Rollback { id: "org.example.notes".into(), everyone: false },
+            Request::Forget { id: "org.example.notes".into(), everyone: true },
+            Request::Forget { id: "org.example.notes".into(), everyone: false },
             Request::Hold {
                 id: "org.example.notes".into(),
                 everyone: true,
