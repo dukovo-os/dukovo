@@ -199,13 +199,15 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         "clear; bundle install --yes mine/mine.dkv 2> why; echo \"status $?\"; grep -q 'bound to \
-         key RW.* here' why && echo 'bound here'; bundle forget org.example.notes",
+         key RW.* here' why && echo 'bound here'; bundle forget org.example.notes; echo; ls \
+         app-data/.set-aside",
     )?;
+    // The answer is long, and wraps: its kept data is seen in its folder.
     vm.expect_screen(&[
         "status 1",
         "bound here",
         "of org.example.notes for you",
-        "what it kept is set aside in",
+        "org.example.notes-2",
     ])?;
     answer_prompt(
         vm,
