@@ -14,9 +14,11 @@ use std::collections::HashMap;
 
 use crate::cards::{Card, Rank, Suit};
 use crate::klondike::{Draw, Scoring};
+use crate::pyramid::{self, Passes};
 use crate::records::Stat;
 use crate::rules::{Move, Pile, PileId, PileKind, Slot, Table};
 use crate::session::{Deal, Kind};
+use crate::tripeaks;
 
 /// `number` written with a comma between thousands: 12,480.
 #[must_use]
@@ -95,7 +97,8 @@ fn plural(count: usize, one: &str) -> String {
     format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
-/// The name of a pile in `kind`'s game: "Column 3", "Cell 2", "Waste".
+/// The name of a pile in `kind`'s game: "Column 3", "Cell 2", "Waste",
+/// "Peak card, row 2, place 3".
 #[must_use]
 pub fn pile_name(kind: Kind, id: PileId) -> String {
     let number = usize::from(id.number) + 1;
@@ -103,24 +106,50 @@ pub fn pile_name(kind: Kind, id: PileId) -> String {
         PileKind::Stock => "Stock".to_owned(),
         PileKind::Waste => "Waste".to_owned(),
         PileKind::Foundation if kind == Kind::Spider => format!("Run place {number}"),
+        PileKind::Foundation if kind == Kind::Pyramid => "Discard pile".to_owned(),
         PileKind::Foundation => format!("Foundation {number}"),
         PileKind::Cell => format!("Cell {number}"),
+        PileKind::Column if kind == Kind::TriPeaks => {
+            let (row, across) = place_in_row(tripeaks::spot, usize::from(id.number));
+            format!("Peak card, row {row}, place {across}")
+        }
+        PileKind::Column if kind == Kind::Pyramid => {
+            let (row, across) = place_in_row(pyramid::spot, usize::from(id.number));
+            format!("Pyramid card, row {row}, place {across}")
+        }
         PileKind::Column => format!("Column {number}"),
-        PileKind::Clock => match id.number {
-            12 => "Kings pile in the middle".to_owned(),
-            at => {
-                let rank = Rank::from_number(at + 1).map_or_else(String::new, rank_name);
-                format!("{} pile at {number} o'clock", capital(&rank))
-            }
-        },
     }
+}
+
+/// The row and the place in its row of the place `index`, both counted
+/// from 1, for a game whose `spot` says the row.
+fn place_in_row(spot: fn(usize) -> (usize, f32), index: usize) -> (usize, usize) {
+    let (row, _) = spot(index);
+    let first = (0..index).find(|&other| spot(other).0 == row).unwrap_or(index);
+    (row + 1, index - first + 1)
 }
 
 /// What the cursor on `pile`, taking `depth` cards, says: the pile, the
 /// card it is on and how many cards it holds.
 #[must_use]
 pub fn cursor(kind: Kind, pile: &Pile, depth: usize) -> String {
-    format!("{}, {}", pile_name(kind, pile.id()), cursor_value(pile, depth))
+    format!("{}, {}", pile_name(kind, pile.id()), value(kind, pile, depth))
+}
+
+/// What the cursor says of `pile` of `kind`'s game after its name: for a
+/// place of the peaks or the pyramid, which holds one card, the card or
+/// that the place is cleared or still covered; for any other pile
+/// [`cursor_value`].
+#[must_use]
+pub fn value(kind: Kind, pile: &Pile, depth: usize) -> String {
+    if pile.id().kind != PileKind::Column || !matches!(kind, Kind::TriPeaks | Kind::Pyramid) {
+        return cursor_value(pile, depth);
+    }
+    match pile.top() {
+        None => "cleared".to_owned(),
+        Some(slot) if slot.up => card_name(slot.card),
+        Some(_) => "covered".to_owned(),
+    }
 }
 
 /// What the cursor says of `pile` after its name, taking `depth` cards:
@@ -218,17 +247,40 @@ fn goes_to(kind: Kind, before: &Table, to: PileId) -> String {
     }
 }
 
+/// The names of `cards`, each with its article, joined: "the 4 of spades
+/// and the 9 of clubs".
+fn the_cards(cards: &[Card]) -> String {
+    let names: Vec<String> = cards.iter().map(|&card| format!("the {}", card_name(card))).collect();
+    names.join(" and ")
+}
+
+/// The name of the top card of `table`'s pile `id`, which a move names
+/// before it is done.
+fn top_name(table: &Table, id: PileId) -> String {
+    table.get(id).and_then(Pile::top).map_or_else(|| "card".to_owned(), |slot| card_name(slot.card))
+}
+
 /// What a move says once it is done: the move, what it turned over and a
-/// run it made.
+/// run it made. `run` is the length of TriPeaks' run after the move.
 #[must_use]
-pub fn move_done(kind: Kind, before: &Table, after: &Table, mv: Move) -> String {
+pub fn move_done(kind: Kind, before: &Table, after: &Table, mv: Move, run: Option<u32>) -> String {
     let mut said = match mv {
+        Move::Carry { from, .. } if kind == Kind::TriPeaks => {
+            let run = run.map_or_else(String::new, |run| format!(", run of {run}"));
+            format!("{} to the waste{run}", capital(&top_name(before, from)))
+        }
+        Move::Carry { from, .. } if kind == Kind::Pyramid => {
+            format!("Removed the {}", top_name(before, from))
+        }
         Move::Carry { from, to, count } => {
             format!(
                 "Moved {} {}",
                 moved_cards(before, from, usize::from(count)),
                 goes_to(kind, before, to)
             )
+        }
+        Move::Pair { a, b } => {
+            format!("Paired {} and {}", top_name(before, a), top_name(before, b))
         }
         Move::Stock => match kind {
             Kind::Spider => "Dealt a row".to_owned(),
@@ -243,14 +295,12 @@ pub fn move_done(kind: Kind, before: &Table, after: &Table, mv: Move) -> String 
                 )
             }
         },
-        Move::Turn => match turned_cards(before, after).first() {
-            Some(&card) => format!("Turned the {}", card_name(card)),
-            None => "Turned a card".to_owned(),
-        },
     };
     if let Move::Carry { .. } = mv {
         let turned = turned_cards(before, after);
-        if let Some(&card) = turned.first() {
+        if kind == Kind::TriPeaks && !turned.is_empty() {
+            said.push_str(&format!(", turned {}", the_cards(&turned)));
+        } else if let Some(&card) = turned.first().filter(|_| kind != Kind::Pyramid) {
             said.push_str(&format!(", turned the {}", card_name(card)));
         }
     }
@@ -267,15 +317,28 @@ pub fn move_done(kind: Kind, before: &Table, after: &Table, mv: Move) -> String 
 #[must_use]
 pub fn hint(kind: Kind, table: &Table, mv: Move) -> String {
     match mv {
+        Move::Carry { from, .. } if kind == Kind::TriPeaks => {
+            format!("Play the {} to the waste", top_name(table, from))
+        }
+        Move::Carry { from, .. } if kind == Kind::Pyramid => {
+            format!("Remove the {}", top_name(table, from))
+        }
         Move::Carry { from, to, count } => format!(
             "Move {} {}",
             moved_cards(table, from, usize::from(count)),
             goes_to(kind, table, to)
         ),
+        Move::Pair { a, b } => format!("Pair {} and {}", top_name(table, a), top_name(table, b)),
         Move::Stock if kind == Kind::Spider => "Deal a row".to_owned(),
         Move::Stock => "Turn the stock".to_owned(),
-        Move::Turn => "Turn the next card".to_owned(),
     }
+}
+
+/// What is said when a click or a key tries a card of TriPeaks that is not
+/// one rank from the card on the waste.
+#[must_use]
+pub fn not_one_away(waste: Card) -> String {
+    format!("Not one away from the {}", card_name(waste))
 }
 
 /// What F says: how far each suit is built.
@@ -287,9 +350,22 @@ pub fn foundations(kind: Kind, table: &Table) -> String {
             let runs = piles.iter().filter(|pile| !pile.is_empty()).count();
             format!("{} of {} made", plural(runs, "run"), piles.len())
         }
-        Kind::Clock => {
-            let kings = table.of(PileKind::Clock).last().map_or(0, Pile::up_count);
-            format!("{kings} of 4 kings turned")
+        Kind::TriPeaks => {
+            let left = (0..tripeaks::PLACES)
+                .filter(|&number| {
+                    !table.pile(PileId::new(PileKind::Column, number as u8)).is_empty()
+                })
+                .count();
+            let peaks = (0..tripeaks::PEAKS)
+                .filter(|&number| {
+                    table.pile(PileId::new(PileKind::Column, number as u8)).is_empty()
+                })
+                .count();
+            format!("{left} of 28 cards left, {peaks} of 3 peaks cleared")
+        }
+        Kind::Pyramid => {
+            let gone = table.of(PileKind::Foundation).first().map_or(0, Pile::len);
+            format!("{gone} of 28 cards taken")
         }
         _ => Suit::ALL
             .iter()
@@ -309,7 +385,7 @@ pub fn foundations(kind: Kind, table: &Table) -> String {
 #[must_use]
 pub fn waste_or_cells(kind: Kind, table: &Table, drawn: usize) -> String {
     match kind {
-        Kind::Klondike => {
+        Kind::Klondike | Kind::TriPeaks | Kind::Pyramid => {
             let waste = table.of(PileKind::Waste).first();
             let cards = waste.map_or(&[][..], Pile::cards);
             if cards.is_empty() {
@@ -335,7 +411,6 @@ pub fn waste_or_cells(kind: Kind, table: &Table, drawn: usize) -> String {
             format!("Free cells: {}", cells.join(", "))
         }
         Kind::Spider => "Spider has no waste or cells".to_owned(),
-        Kind::Clock => "Clock has no waste or cells".to_owned(),
     }
 }
 
@@ -364,12 +439,8 @@ pub fn won(seconds: u32, moves: u32, score: Option<u32>, best: &[&str]) -> Strin
 
 /// What is said when no move is left.
 #[must_use]
-pub fn stuck(kind: Kind) -> &'static str {
-    if kind == Kind::Clock {
-        "The fourth king turned with cards still face down. Game over"
-    } else {
-        "No moves left. Game over"
-    }
+pub fn stuck() -> &'static str {
+    "No moves left. Game over"
 }
 
 /// What is said when the game pauses or goes on.
@@ -409,7 +480,14 @@ pub fn game_title(deal: &Deal) -> String {
         Deal::FreeCell { number, cells } => {
             format!("FreeCell, deal {}, {cells} cells", grouped(*number))
         }
-        Deal::Clock { .. } => "Clock".to_owned(),
+        Deal::TriPeaks { wrap, .. } => {
+            format!("TriPeaks, {}", if *wrap { "wrap" } else { "no wrap" })
+        }
+        Deal::Pyramid { passes, .. } => match passes {
+            Passes::One => "Pyramid, 1 pass".to_owned(),
+            Passes::Three => "Pyramid, 3 passes".to_owned(),
+            Passes::Unlimited => "Pyramid, unlimited passes".to_owned(),
+        },
     }
 }
 
@@ -432,7 +510,7 @@ mod tests {
     use crate::cards::SuitCount;
     use crate::klondike::Options;
     use crate::session::Session;
-    use crate::testing::table;
+    use crate::testing::{card, table};
 
     fn names_of(table: &Table, up: bool) -> Vec<String> {
         table
@@ -472,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_pile_with_nothing_face_up_names_no_card() {
-        let t = table(&[(PileKind::Stock, "~2S ~3S"), (PileKind::Clock, "~KH ~KS")]);
+        let t = table(&[(PileKind::Stock, "~2S ~3S"), (PileKind::Column, "~KH ~KS")]);
         let stock = t.pile(PileId::new(PileKind::Stock, 0));
         assert_eq!(cursor(Kind::Klondike, stock, 1), "Stock, 2 cards, 2 face down, none face up");
         {
@@ -500,7 +578,7 @@ mod tests {
         after.pile_mut(a).turn_top_up();
         let mv = Move::Carry { from: a, to: b, count: 1 };
         assert_eq!(
-            move_done(Kind::Klondike, &before, &after, mv),
+            move_done(Kind::Klondike, &before, &after, mv, None),
             "Moved the 6 of clubs onto the 7 of diamonds, turned the 4 of spades"
         );
         assert_eq!(hint(Kind::Klondike, &before, mv), "Move the 6 of clubs onto the 7 of diamonds");
@@ -561,8 +639,7 @@ mod tests {
             won(252, 112, Some(1240), &["time"]),
             "You won in 4 minutes 12 seconds, 112 moves, score 1,240, new best time"
         );
-        assert!(stuck(Kind::Klondike).starts_with("No moves left"));
-        assert!(stuck(Kind::Clock).contains("fourth king"));
+        assert!(stuck().starts_with("No moves left"));
         assert_eq!(paused(true), "Paused");
     }
 
@@ -575,7 +652,8 @@ mod tests {
             },
             Deal::Spider { seed: 5, suits: SuitCount::Four },
             Deal::FreeCell { number: 5, cells: 4 },
-            Deal::Clock { seed: 5 },
+            Deal::TriPeaks { seed: 5, wrap: true },
+            Deal::Pyramid { seed: 5, passes: Passes::Three },
         ];
         for deal in deals {
             let mut session = Session::new(deal).unwrap();
@@ -587,7 +665,10 @@ mod tests {
                     .into_iter()
                     .filter(|name| !shown.contains(name))
                     .collect();
-                assert!(!hidden.is_empty() || kind == Kind::FreeCell, "{kind:?} step {step}");
+                assert!(
+                    !hidden.is_empty() || matches!(kind, Kind::FreeCell | Kind::Pyramid),
+                    "{kind:?} step {step}"
+                );
                 let hidden_in = |table: &Table| -> Vec<String> {
                     let shown = names_of(table, true);
                     names_of(table, false)
@@ -618,7 +699,7 @@ mod tests {
                     let mut after = session.clone();
                     after.play(mv);
                     said.push((
-                        move_done(kind, &table, after.table(), mv),
+                        move_done(kind, &table, after.table(), mv, after.game().run()),
                         hidden_in(after.table()),
                     ));
                 }
@@ -635,5 +716,110 @@ mod tests {
                 session.play(mv);
             }
         }
+    }
+
+    /// A TriPeaks or Pyramid table from the stock, the waste and the
+    /// places given as (place, cards) pairs.
+    fn places(stock: &str, waste: &str, found: bool, places: &[(usize, &str)]) -> Table {
+        let mut spec = vec![(PileKind::Stock, stock), (PileKind::Waste, waste)];
+        if found {
+            spec.push((PileKind::Foundation, ""));
+        }
+        for number in 0..28 {
+            let cards = places.iter().find(|(at, _)| *at == number).map_or("", |(_, cards)| *cards);
+            spec.push((PileKind::Column, cards));
+        }
+        table(&spec)
+    }
+
+    fn place(number: u8) -> PileId {
+        PileId::new(PileKind::Column, number)
+    }
+
+    #[test]
+    fn the_places_of_the_peaks_and_the_pyramid_are_named_by_row_and_place() {
+        assert_eq!(pile_name(Kind::TriPeaks, place(0)), "Peak card, row 1, place 1");
+        assert_eq!(pile_name(Kind::TriPeaks, place(7)), "Peak card, row 2, place 5");
+        assert_eq!(pile_name(Kind::TriPeaks, place(10)), "Peak card, row 3, place 2");
+        assert_eq!(pile_name(Kind::TriPeaks, place(27)), "Peak card, row 4, place 10");
+        assert_eq!(pile_name(Kind::Pyramid, place(0)), "Pyramid card, row 1, place 1");
+        assert_eq!(pile_name(Kind::Pyramid, place(4)), "Pyramid card, row 3, place 2");
+        assert_eq!(pile_name(Kind::Pyramid, place(27)), "Pyramid card, row 7, place 7");
+        assert_eq!(pile_name(Kind::Pyramid, PileId::new(PileKind::Foundation, 0)), "Discard pile");
+        assert_eq!(pile_name(Kind::Pyramid, PileId::new(PileKind::Waste, 0)), "Waste");
+    }
+
+    #[test]
+    fn a_place_says_its_card_or_that_it_is_covered_or_cleared() {
+        let t = places("", "7H", false, &[(9, "~3C"), (18, "6S")]);
+        let say = |number| cursor(Kind::TriPeaks, t.pile(place(number)), 1);
+        assert_eq!(say(18), "Peak card, row 4, place 1, 6 of spades");
+        assert_eq!(say(9), "Peak card, row 3, place 1, covered");
+        assert_eq!(say(0), "Peak card, row 1, place 1, cleared");
+        assert!(!say(9).contains("3 of clubs"), "a covered card is not named");
+        let waste = t.pile(PileId::new(PileKind::Waste, 0));
+        assert_eq!(cursor(Kind::TriPeaks, waste, 1), "Waste, 7 of hearts, 1 card");
+    }
+
+    #[test]
+    fn a_play_in_tripeaks_is_said_with_the_run_and_what_it_turned_up() {
+        let before = places("", "7H", false, &[(9, "~3C"), (10, "~4C"), (18, "6S")]);
+        let mut after = before.clone();
+        after.carry(place(18), PileId::new(PileKind::Waste, 0), 1);
+        let mv = Move::Carry { from: place(18), to: PileId::new(PileKind::Waste, 0), count: 1 };
+        assert_eq!(
+            move_done(Kind::TriPeaks, &before, &after, mv, Some(3)),
+            "6 of spades to the waste, run of 3"
+        );
+        assert_eq!(hint(Kind::TriPeaks, &before, mv), "Play the 6 of spades to the waste");
+        after.pile_mut(place(9)).turn_top_up();
+        assert_eq!(
+            move_done(Kind::TriPeaks, &before, &after, mv, Some(1)),
+            "6 of spades to the waste, run of 1, turned the 3 of clubs"
+        );
+        after.pile_mut(place(10)).turn_top_up();
+        assert!(
+            move_done(Kind::TriPeaks, &before, &after, mv, Some(1))
+                .ends_with("turned the 3 of clubs and the 4 of clubs")
+        );
+        assert_eq!(not_one_away(card("7H")), "Not one away from the 7 of hearts");
+    }
+
+    #[test]
+    fn a_pair_and_a_king_in_pyramid_are_said_and_hinted() {
+        let before = places("", "7H", true, &[(25, "6C"), (26, "KD")]);
+        let waste = PileId::new(PileKind::Waste, 0);
+        let pair = Move::Pair { a: waste, b: place(25) };
+        let mut after = before.clone();
+        let discard = PileId::new(PileKind::Foundation, 0);
+        after.carry(waste, discard, 1);
+        after.carry(place(25), discard, 1);
+        assert_eq!(
+            move_done(Kind::Pyramid, &before, &after, pair, None),
+            "Paired 7 of hearts and 6 of clubs"
+        );
+        assert_eq!(hint(Kind::Pyramid, &before, pair), "Pair 7 of hearts and 6 of clubs");
+        let king = Move::Carry { from: place(26), to: discard, count: 1 };
+        assert_eq!(
+            move_done(Kind::Pyramid, &before, &after, king, None),
+            "Removed the king of diamonds"
+        );
+        assert_eq!(hint(Kind::Pyramid, &before, king), "Remove the king of diamonds");
+    }
+
+    #[test]
+    fn the_new_games_are_titled_and_read_by_what_is_left() {
+        assert_eq!(game_title(&Deal::TriPeaks { seed: 1, wrap: true }), "TriPeaks, wrap");
+        assert_eq!(game_title(&Deal::TriPeaks { seed: 1, wrap: false }), "TriPeaks, no wrap");
+        assert_eq!(game_title(&Deal::Pyramid { seed: 1, passes: Passes::One }), "Pyramid, 1 pass");
+        assert_eq!(
+            game_title(&Deal::Pyramid { seed: 1, passes: Passes::Unlimited }),
+            "Pyramid, unlimited passes"
+        );
+        let peaks = places("~2S", "7H", false, &[(1, "~3C"), (2, "~4C"), (18, "6S")]);
+        assert_eq!(foundations(Kind::TriPeaks, &peaks), "3 of 28 cards left, 1 of 3 peaks cleared");
+        assert_eq!(waste_or_cells(Kind::TriPeaks, &peaks, 1), "Waste, 1 card, 7 of hearts");
+        let pyramid = places("", "", true, &[(25, "6C")]);
+        assert_eq!(foundations(Kind::Pyramid, &pyramid), "0 of 28 cards taken");
     }
 }

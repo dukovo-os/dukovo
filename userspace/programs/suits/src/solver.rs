@@ -27,7 +27,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use crate::cards::{Card, Color, Suit};
+use crate::cards::{Card, Color, Rank, Suit};
 use crate::klondike::{Draw, Klondike, Options, Scoring};
 use crate::rules::{Done, Effect, Move, Pile, PileId, PileKind, Rules, Table};
 
@@ -234,6 +234,11 @@ fn is_safe(table: &Table, mv: Move) -> bool {
     let Some(card) = table.pile(from).top().map(|slot| slot.card) else {
         return false;
     };
+    // Pyramid's one foundation is its discard pile, and taking a free king
+    // there never costs anything.
+    if table.of(PileKind::Foundation).len() != 4 {
+        return card.rank == Rank::King;
+    }
     let rank = usize::from(card.rank.number());
     let other_color = if card.color() == Color::Red { Color::Black } else { Color::Red };
     rank <= 2
@@ -253,7 +258,10 @@ fn goes_home(table: &Table, card: Card) -> bool {
 /// How good `mv` looks, or `None` for a move the search leaves out.
 fn priority(table: &Table, mv: Move, last: Option<&Done>) -> Option<i32> {
     let Move::Carry { from, to, count } = mv else {
-        return Some(if mv == Move::Stock { -500 } else { 0 });
+        return Some(match mv {
+            Move::Stock => -500,
+            _ => 1000,
+        });
     };
     if from.kind == PileKind::Foundation {
         return None;
@@ -328,11 +336,12 @@ mod tests {
 
     use super::*;
     use crate::cards::SuitCount;
-    use crate::clock::Clock;
     use crate::freecell::{Cells, FreeCell};
+    use crate::pyramid::{self, Passes, Pyramid};
     use crate::rules::{PileId, Status};
     use crate::spider::Spider;
     use crate::testing::{column, run_to, table};
+    use crate::tripeaks::{self, TriPeaks};
 
     const UNSCORED: Options = Options { draw: Draw::One, scoring: Scoring::None };
 
@@ -514,22 +523,64 @@ mod tests {
     }
 
     #[test]
-    fn the_solver_knows_which_clock_deals_are_won() {
-        for seed in 0..200 {
-            let game = Clock::new(seed);
-            let mut played = game.clone();
-            while played.status() == Status::Playing {
-                played.play(Move::Turn).unwrap();
-            }
-            match solve(&game, 100) {
-                Outcome::Won(line) => {
-                    assert_eq!(played.status(), Status::Won);
-                    assert_eq!(line.len(), 52);
-                }
-                Outcome::NoWay => assert_eq!(played.status(), Status::Lost),
-                Outcome::Unknown => panic!("a clock game takes 52 positions"),
+    fn tripeaks_and_pyramid_hints_are_legal_moves_and_a_won_line_replays() {
+        let peaks = TriPeaks::new(3, tripeaks::Options { wrap: true });
+        let hinted = hint(&peaks, 2000).unwrap();
+        assert!(peaks.allows(hinted));
+        let pyramid = Pyramid::new(3, pyramid::Options { passes: Passes::Three });
+        let hinted = hint(&pyramid, 2000).unwrap();
+        assert!(pyramid.allows(hinted));
+        let mut line_found = 0;
+        for seed in 0..40 {
+            let game = Pyramid::new(seed, pyramid::Options { passes: Passes::Unlimited });
+            if let Outcome::Won(line) = solve(&game, 3000) {
+                assert!(wins_by(&game, &line), "seed {seed}");
+                line_found += 1;
             }
         }
+        for seed in 0..40 {
+            let game = TriPeaks::new(seed, tripeaks::Options { wrap: true });
+            if let Outcome::Won(line) = solve(&game, 3000) {
+                assert!(wins_by(&game, &line), "seed {seed}");
+                line_found += 1;
+            }
+        }
+        assert!(line_found > 0, "the search wins some deals of these games");
+    }
+
+    #[test]
+    fn a_pyramid_with_one_pair_left_is_won_by_taking_it() {
+        let mut spec =
+            vec![(PileKind::Stock, ""), (PileKind::Waste, ""), (PileKind::Foundation, "")];
+        spec.extend((0..28).map(|index| {
+            (
+                PileKind::Column,
+                if index == 26 {
+                    "6S"
+                } else if index == 27 {
+                    "7D"
+                } else {
+                    ""
+                },
+            )
+        }));
+        let game = Pyramid::from_table(table(&spec), pyramid::Options { passes: Passes::One });
+        let line = match solve(&game, 100) {
+            Outcome::Won(line) => line,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(line.len(), 1);
+        assert!(matches!(line[0], Move::Pair { .. }));
+        assert_eq!(hint(&game, 100), Some(line[0]));
+    }
+
+    #[test]
+    fn a_free_king_of_pyramid_goes_at_once_without_branching() {
+        let mut spec =
+            vec![(PileKind::Stock, ""), (PileKind::Waste, ""), (PileKind::Foundation, "")];
+        spec.extend((0..28).map(|index| (PileKind::Column, if index == 27 { "KH" } else { "" })));
+        let game = Pyramid::from_table(table(&spec), pyramid::Options { passes: Passes::One });
+        assert!(matches!(solve(&game, 10), Outcome::Won(line) if line.len() == 1));
     }
 
     #[test]

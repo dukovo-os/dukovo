@@ -90,7 +90,7 @@ impl FreeCell {
         }
         let mut deck = standard_deck();
         shuffle(&mut deck, deal_seed(number));
-        let mut table = Table::new([0, 0, 4, cells.count(), COLUMNS, 0]);
+        let mut table = Table::new([0, 0, 4, cells.count(), COLUMNS]);
         for (place, card) in deck.into_iter().enumerate() {
             table.pile_mut(column_id(place % COLUMNS)).push(card, true);
         }
@@ -171,7 +171,7 @@ impl Rules for FreeCell {
     fn allows(&self, mv: Move) -> bool {
         match mv {
             Move::Carry { from, to, count } => self.carry_allowed(from, to, usize::from(count)),
-            Move::Stock | Move::Turn => false,
+            Move::Stock | Move::Pair { .. } => false,
         }
     }
 

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The game under way as the window holds it: which of the four, how it
+//! The game under way as the window holds it: which of the five, how it
 //! was dealt, and the moves done and undone.
 //!
 //! [`Deal`] is what a saved game and a statistic need to name a game: a
 //! kind, its choices and the seed (or FreeCell's number). [`Playing`] is
-//! the four games behind one set of methods, so that `play` handles one
+//! the five games behind one set of methods, so that `play` handles one
 //! type and never matches on the game itself. A [`Session`] pairs a game
 //! with its [`History`], and replaying a deal's moves ([`Session::replay`])
 //! brings back the table, the score and the redo list exactly, which is
@@ -15,14 +15,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cards::SuitCount;
-use crate::clock::Clock;
 use crate::freecell::{Cells, FreeCell};
 use crate::klondike::{Draw, Klondike, Options, Scoring};
-use crate::rules::{History, Move, Rules, Status, Table};
+use crate::pyramid::{self, Passes, Pyramid};
+use crate::rules::{History, Move, PileId, Rules, Status, Table};
 use crate::solver;
 use crate::spider::Spider;
+use crate::tripeaks::{self, TriPeaks};
 
-/// One of the four games.
+/// One of the five games.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Kind {
     /// Klondike.
@@ -31,13 +32,16 @@ pub enum Kind {
     Spider,
     /// FreeCell.
     FreeCell,
-    /// Clock.
-    Clock,
+    /// TriPeaks.
+    TriPeaks,
+    /// Pyramid.
+    Pyramid,
 }
 
 impl Kind {
-    /// The four games in the order the menu shows them.
-    pub const ALL: [Kind; 4] = [Kind::Klondike, Kind::Spider, Kind::FreeCell, Kind::Clock];
+    /// The five games in the order the menu shows them.
+    pub const ALL: [Kind; 5] =
+        [Kind::Klondike, Kind::Spider, Kind::FreeCell, Kind::TriPeaks, Kind::Pyramid];
 
     /// The game's name.
     #[must_use]
@@ -46,7 +50,8 @@ impl Kind {
             Kind::Klondike => "Klondike",
             Kind::Spider => "Spider",
             Kind::FreeCell => "FreeCell",
-            Kind::Clock => "Clock",
+            Kind::TriPeaks => "TriPeaks",
+            Kind::Pyramid => "Pyramid",
         }
     }
 }
@@ -75,10 +80,19 @@ pub enum Deal {
         /// The free cells, 2 to 4.
         cells: u8,
     },
-    /// A Clock shuffle.
-    Clock {
+    /// A TriPeaks shuffle.
+    TriPeaks {
         /// The shuffle's seed.
         seed: u64,
+        /// Whether king and ace are neighbors.
+        wrap: bool,
+    },
+    /// A Pyramid shuffle.
+    Pyramid {
+        /// The shuffle's seed.
+        seed: u64,
+        /// How many times the stock is gone through.
+        passes: Passes,
     },
 }
 
@@ -90,7 +104,8 @@ impl Deal {
             Deal::Klondike { .. } => Kind::Klondike,
             Deal::Spider { .. } => Kind::Spider,
             Deal::FreeCell { .. } => Kind::FreeCell,
-            Deal::Clock { .. } => Kind::Clock,
+            Deal::TriPeaks { .. } => Kind::TriPeaks,
+            Deal::Pyramid { .. } => Kind::Pyramid,
         }
     }
 
@@ -107,7 +122,13 @@ impl Deal {
             }
             Deal::Spider { suits, .. } => format!("spider-{}", suits.suits()),
             Deal::FreeCell { cells, .. } => format!("freecell-{cells}"),
-            Deal::Clock { .. } => "clock".to_owned(),
+            Deal::TriPeaks { wrap, .. } => {
+                format!("tripeaks-{}", if *wrap { "wrap" } else { "nowrap" })
+            }
+            Deal::Pyramid { passes, .. } => format!(
+                "pyramid-{}",
+                passes.count().map_or_else(|| "unlimited".to_owned(), |count| count.to_string())
+            ),
         }
     }
 
@@ -126,12 +147,17 @@ impl Deal {
                 };
                 Playing::FreeCell(FreeCell::new(number, cells).ok()?)
             }
-            Deal::Clock { seed } => Playing::Clock(Clock::new(seed)),
+            Deal::TriPeaks { seed, wrap } => {
+                Playing::TriPeaks(TriPeaks::new(seed, tripeaks::Options { wrap }))
+            }
+            Deal::Pyramid { seed, passes } => {
+                Playing::Pyramid(Pyramid::new(seed, pyramid::Options { passes }))
+            }
         })
     }
 }
 
-/// A game of any of the four kinds.
+/// A game of any of the five kinds.
 #[derive(Clone, Debug)]
 pub enum Playing {
     /// Klondike.
@@ -140,8 +166,10 @@ pub enum Playing {
     Spider(Spider),
     /// FreeCell.
     FreeCell(FreeCell),
-    /// Clock.
-    Clock(Clock),
+    /// TriPeaks.
+    TriPeaks(TriPeaks),
+    /// Pyramid.
+    Pyramid(Pyramid),
 }
 
 /// Runs `$body` with `$game` the game inside a [`Playing`].
@@ -151,7 +179,8 @@ macro_rules! each {
             Playing::Klondike($game) => $body,
             Playing::Spider($game) => $body,
             Playing::FreeCell($game) => $body,
-            Playing::Clock($game) => $body,
+            Playing::TriPeaks($game) => $body,
+            Playing::Pyramid($game) => $body,
         }
     };
 }
@@ -212,15 +241,47 @@ impl Playing {
             Playing::Klondike(_) => Kind::Klondike,
             Playing::Spider(_) => Kind::Spider,
             Playing::FreeCell(_) => Kind::FreeCell,
-            Playing::Clock(_) => Kind::Clock,
+            Playing::TriPeaks(_) => Kind::TriPeaks,
+            Playing::Pyramid(_) => Kind::Pyramid,
         }
     }
 
-    /// The Clock game, for the pile the next card comes from.
+    /// The piles of the peaks or the pyramid whose top card is free, and
+    /// for Pyramid the waste when it holds a card; none in another game.
     #[must_use]
-    pub fn clock(&self) -> Option<&Clock> {
+    pub fn free_piles(&self) -> Vec<PileId> {
         match self {
-            Playing::Clock(clock) => Some(clock),
+            Playing::TriPeaks(game) => tripeaks::free_places(game.table()),
+            Playing::Pyramid(game) => pyramid::free_piles(game.table()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many cards are left on the peaks or in the pyramid.
+    #[must_use]
+    pub fn cards_left(&self) -> Option<usize> {
+        match self {
+            Playing::TriPeaks(game) => Some(game.cards_left()),
+            Playing::Pyramid(game) => Some(game.cards_left()),
+            _ => None,
+        }
+    }
+
+    /// The length of the run of plays in TriPeaks.
+    #[must_use]
+    pub fn run(&self) -> Option<u32> {
+        match self {
+            Playing::TriPeaks(game) => Some(game.run()),
+            _ => None,
+        }
+    }
+
+    /// The passes through the stock Pyramid has left, or `None` in
+    /// another game and in Pyramid with as many as the player likes.
+    #[must_use]
+    pub fn passes_left(&self) -> Option<u32> {
+        match self {
+            Playing::Pyramid(game) => game.passes_left(),
             _ => None,
         }
     }
@@ -354,6 +415,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::PileKind;
 
     const KLONDIKE: Deal = Deal::Klondike {
         seed: 9,
@@ -378,7 +440,14 @@ mod tests {
         assert_eq!(KLONDIKE.stat_key(), "klondike-draw3-standard");
         assert_eq!(Deal::Spider { seed: 1, suits: SuitCount::Two }.stat_key(), "spider-2");
         assert_eq!(Deal::FreeCell { number: 5, cells: 3 }.stat_key(), "freecell-3");
-        assert_eq!(Deal::Clock { seed: 1 }.stat_key(), "clock");
+        assert_eq!(Deal::TriPeaks { seed: 1, wrap: true }.stat_key(), "tripeaks-wrap");
+        assert_eq!(Deal::TriPeaks { seed: 1, wrap: false }.stat_key(), "tripeaks-nowrap");
+        assert_eq!(Deal::Pyramid { seed: 1, passes: Passes::Three }.stat_key(), "pyramid-3");
+        assert_eq!(Deal::Pyramid { seed: 1, passes: Passes::One }.stat_key(), "pyramid-1");
+        assert_eq!(
+            Deal::Pyramid { seed: 1, passes: Passes::Unlimited }.stat_key(),
+            "pyramid-unlimited"
+        );
     }
 
     #[test]
@@ -393,7 +462,8 @@ mod tests {
             KLONDIKE,
             Deal::Spider { seed: 3, suits: SuitCount::Two },
             Deal::FreeCell { number: 77, cells: 4 },
-            Deal::Clock { seed: 5 },
+            Deal::TriPeaks { seed: 5, wrap: true },
+            Deal::Pyramid { seed: 5, passes: Passes::Three },
         ] {
             let mut session = random_session(deal, 40);
             session.undo();
@@ -410,7 +480,8 @@ mod tests {
 
     #[test]
     fn a_saved_game_that_does_not_fit_the_rules_is_refused() {
-        let bad = [Move::Turn];
+        let column = |number| PileId::new(PileKind::Column, number);
+        let bad = [Move::Pair { a: column(0), b: column(1) }];
         assert!(Session::replay(KLONDIKE, &bad, &[]).is_none());
     }
 

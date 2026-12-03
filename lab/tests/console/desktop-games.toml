@@ -12,7 +12,7 @@
 # the picture, the colors of the boards, the fields and the cards, the
 # pause when the window server is started again, and what the screen
 # reader says, is the boot tests': desktop-games and desktop-more-games.
-about = "Meander, Rubble Rebound, Zenith Zappers, Mine Mosaic and Suit Yourself, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter starts a game, deals or uncovers a tile, Alt+F4 closes the window, and the desktop ends with the game's status (ADRs 0950, 0951)"
+about = "Meander, Rubble Rebound, Zenith Zappers, Mine Mosaic and Suit Yourself, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter starts a game, deals or uncovers a tile, Suit Yourself deals Klondike, TriPeaks and Pyramid in turn, Alt+F4 closes the window, and the desktop ends with the game's status (ADRs 0950, 0951)"
 time = "16m"
 host_needs = ["scp"]
 
@@ -151,7 +151,11 @@ keys = ["alt-f4"]
 screen = "desktop ended: 0"
 
 # Suit Yourself: Enter in the menu deals the game it opens on, Klondike
-# the first time.
+# the first time. Esc goes back to the menu, Up seven times reaches the
+# games, and Right three times and Enter deal TriPeaks; Esc, Up five times
+# (its menu has fewer rows), Right and Enter deal Pyramid. The suits unit
+# test the_lab_tests_keys_deal_klondike_then_tripeaks_then_pyramid
+# presses the same keys.
 [[step]]
 type = "clear; desktop /applications/org.dukovo.suits/bin/suits; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -160,6 +164,14 @@ serial = "consoled: the screens are lent to another program"
 wait = "10s"
 [[step]]
 keys = ["ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["esc", "up", "up", "up", "up", "up", "up", "up", "right", "right", "right", "ret"]
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["esc", "up", "up", "up", "up", "up", "right", "ret"]
 [[step]]
 wait = "3s"
 [[step]]

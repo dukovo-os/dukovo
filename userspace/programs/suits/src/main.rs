@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The `suits` command: Suit Yourself, four solitaire games in a window of
+//! The `suits` command: Suit Yourself, five solitaire games in a window of
 //! the desktop (suits(6)).
 //!
 //! The program reads its command line, loads its statistics and the game
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Help) => {
             println!(
-                "{USAGE}\n\nPlays Suit Yourself, four solitaire games, in a window of the desktop.\nSee suits(6)."
+                "{USAGE}\n\nPlays Suit Yourself, five solitaire games, in a window of the desktop.\nSee suits(6)."
             );
             ExitCode::SUCCESS
         }

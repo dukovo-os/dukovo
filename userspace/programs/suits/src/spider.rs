@@ -41,7 +41,7 @@ impl Spider {
     pub fn new(seed: u64, suits: SuitCount) -> Spider {
         let mut deck = spider_deck(suits);
         shuffle(&mut deck, seed);
-        let mut table = Table::new([1, 0, FOUNDATIONS, 0, COLUMNS, 0]);
+        let mut table = Table::new([1, 0, FOUNDATIONS, 0, COLUMNS]);
         for (place, card) in deck.iter().take(54).enumerate() {
             table.pile_mut(column_id(place % COLUMNS)).push(*card, false);
         }
@@ -153,7 +153,7 @@ impl Rules for Spider {
                 !self.table.pile(STOCK).is_empty()
                     && self.table.of(PileKind::Column).iter().all(|column| !column.is_empty())
             }
-            Move::Turn => false,
+            Move::Pair { .. } => false,
             Move::Carry { from, to, count } => self.carry_allowed(from, to, usize::from(count)),
         }
     }
@@ -195,7 +195,7 @@ impl Rules for Spider {
                 let runs_off = self.take_runs_off((0..COLUMNS).map(column_id));
                 Effect::Stocked { moved: COLUMNS as u8, runs_off }
             }
-            Move::Turn => unreachable!("Spider has no Turn move"),
+            Move::Pair { .. } => unreachable!("Spider has no Pair move"),
         };
         self.moves += 1;
         Done { mv, score_before, effect }
@@ -346,7 +346,7 @@ mod tests {
         let foundation = PileId::new(PileKind::Foundation, 0);
         assert!(!game.allows(Move::Carry { from: column(0), to: foundation, count: 1 }));
         assert!(!game.allows(carry(0, 4, 1)));
-        assert!(!game.allows(Move::Turn));
+        assert!(!game.allows(Move::Pair { a: column(0), b: column(1) }));
     }
 
     #[test]

@@ -10,8 +10,10 @@
 //! column squeezes its cards (the face-down ones first, then the face-up
 //! ones) to stay on the table.
 
+use crate::pyramid;
 use crate::rules::{Pile, PileId, PileKind, Table};
 use crate::session::{Kind, Playing};
+use crate::tripeaks;
 
 /// How wide the window opens, in window units.
 pub const WINDOW_WIDTH: i32 = 960;
@@ -33,6 +35,14 @@ const GAP: f32 = 0.28;
 const SPIDER_GAP: f32 = 0.12;
 /// The gap between FreeCell's columns.
 const FREECELL_GAP: f32 = 0.2;
+/// The gap between the cards of one row of TriPeaks or of Pyramid.
+const ROW_GAP: f32 = 0.06;
+/// How far each row of TriPeaks and of Pyramid steps down, as a part of a
+/// card's height: a row lies over the lower half of the one above.
+const ROW_STEP: f32 = 0.5;
+/// The gap between Pyramid and the piles beside it, as a part of a card's
+/// width.
+const SIDE_GAP: f32 = 0.35;
 /// The side margin, as a part of a card's width.
 const MARGIN: f32 = 0.2;
 /// Where cards of a column step to, as parts of a card's width: after a
@@ -139,8 +149,6 @@ pub struct Layout {
     grid: Vec<Vec<PileId>>,
     /// The piles that show an empty place when they are empty.
     marked: Vec<PileId>,
-    /// The middle and radii of Clock's face, in a Clock game.
-    dial: Option<(f32, f32, f32, f32)>,
 }
 
 impl Layout {
@@ -152,12 +160,13 @@ impl Layout {
             Kind::Klondike => Layout::klondike(table, game.drawn(), area),
             Kind::Spider => Layout::spider(table, area),
             Kind::FreeCell => Layout::freecell(table, area),
-            Kind::Clock => Layout::clock(table, area),
+            Kind::TriPeaks => Layout::tripeaks(table, area),
+            Kind::Pyramid => Layout::pyramid(table, area),
         }
     }
 
     fn base(kind: Kind, card: (f32, f32)) -> Layout {
-        Layout { kind, card, placed: Vec::new(), grid: Vec::new(), marked: Vec::new(), dial: None }
+        Layout { kind, card, placed: Vec::new(), grid: Vec::new(), marked: Vec::new() }
     }
 
     /// Which game it is laid out for.
@@ -188,13 +197,6 @@ impl Layout {
     #[must_use]
     pub fn marked(&self) -> &[PileId] {
         &self.marked
-    }
-
-    /// Clock's face: the middle and the two radii of the ring the piles
-    /// stand on.
-    #[must_use]
-    pub fn dial(&self) -> Option<(f32, f32, f32, f32)> {
-        self.dial
     }
 
     /// The pile `id`, if the layout has it.
@@ -231,7 +233,11 @@ impl Layout {
                     return Some((placed.id, index));
                 }
             }
-            if placed.cards.is_empty() && placed.place.contains(x, y) {
+            // The empty places of the peaks and of Pyramid lie over cards of
+            // the row above, which a click there is for.
+            let shows_empty =
+                placed.id.kind != PileKind::Column || self.marked.contains(&placed.id);
+            if placed.cards.is_empty() && shows_empty && placed.place.contains(x, y) {
                 return Some((placed.id, 0));
             }
         }
@@ -449,51 +455,104 @@ impl Layout {
         layout
     }
 
-    fn clock(table: &Table, area: Frame) -> Layout {
-        let unit = (area.w / 950.0).min(area.h / 618.0);
-        let w = (54.0 * unit).floor().max(24.0);
+    /// The peaks, centered, with the stock and the waste under them.
+    fn tripeaks(table: &Table, area: Frame) -> Layout {
+        let by_width = Layout::fit(10, ROW_GAP, area.w);
+        let peaks_rows = 3.0 * ROW_STEP + 1.0;
+        let by_height = area.h / (0.15 + peaks_rows * ASPECT + 0.3 + ASPECT + 0.1);
+        let w = by_width.min(by_height).floor().max(24.0);
         let card = (w, w * ASPECT);
-        let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0 - 8.0 * unit);
-        let (rx, ry) = (262.0 * unit, 236.0 * unit);
-        let step = 14.0 * unit;
-        let mut layout = Layout::base(Kind::Clock, card);
-        layout.dial = Some((cx, cy, rx, ry));
-        let mut ring = Vec::new();
+        let pitch = (1.0 + ROW_GAP) * w;
+        let left = area.x + (area.w - (9.0 * pitch + w)) / 2.0;
+        let height = (peaks_rows * ASPECT + 0.3 + ASPECT) * w;
+        let top = area.y + ((area.h - height) / 2.0).max(0.15 * w);
+        let under = top + peaks_rows * card.1 + 0.3 * w;
+        let middle = area.x + area.w / 2.0;
+        let mut layout = Layout::base(Kind::TriPeaks, card);
         for pile in table.piles() {
             let id = pile.id();
-            let number = usize::from(id.number);
-            let (px, py) = if number < 12 {
-                let angle = (number as f32 + 1.0) / 12.0 * std::f32::consts::TAU
-                    - std::f32::consts::FRAC_PI_2;
-                (cx + angle.cos() * rx, cy + angle.sin() * ry)
-            } else {
-                (cx, cy)
+            let index = usize::from(id.number);
+            let placed = match id.kind {
+                PileKind::Stock => {
+                    Layout::heap(pile, Frame::new(middle - 1.2 * w, under, card.0, card.1), 1.2)
+                }
+                PileKind::Waste => {
+                    Layout::heap(pile, Frame::new(middle + 0.2 * w, under, card.0, card.1), 0.0)
+                }
+                _ => {
+                    let (row, across) = tripeaks::spot(index);
+                    let place = Frame::new(
+                        left + across * pitch,
+                        top + row as f32 * ROW_STEP * card.1,
+                        card.0,
+                        card.1,
+                    );
+                    Layout::heap(pile, place, 0.0)
+                }
             };
-            let place = Frame::new(px - w / 2.0, py - card.1 / 2.0, card.0, card.1);
-            let ups = pile.up_count();
-            let downs = pile.len() - ups;
-            let lift = f32::from(u8::from(downs > 0));
-            let cards = pile
-                .cards()
-                .iter()
-                .enumerate()
-                .map(|(index, _)| {
-                    if index < ups {
-                        place.moved(0.0, -((ups - 1 - index) as f32 + lift) * step)
-                    } else {
-                        let above = (index - ups) as f32 * 1.5;
-                        place.moved(above, -above)
-                    }
-                })
-                .collect();
-            // Fanned, so that the turned cards peeking out above the pile
-            // are drawn and not only its top three.
-            layout.placed.push(Placed { id, place, cards, fanned: true });
-            layout.marked.push(id);
-            ring.push(id);
+            layout.placed.push(placed);
         }
-        layout.grid = vec![ring];
-        layout.order();
+        let mut stops = tripeaks::free_places(table);
+        stops.push(PileId::new(PileKind::Stock, 0));
+        layout.grid = vec![stops];
+        layout.marked = vec![PileId::new(PileKind::Stock, 0), PileId::new(PileKind::Waste, 0)];
+        layout
+    }
+
+    /// The pyramid, centered, with the stock and the waste on its left and
+    /// the discard pile on its right.
+    fn pyramid(table: &Table, area: Frame) -> Layout {
+        let rows = pyramid::ROWS as f32;
+        let wide = rows + (rows - 1.0) * ROW_GAP;
+        let by_width = area.w / (wide + 2.0 * (1.0 + SIDE_GAP) + 2.0 * MARGIN);
+        let by_height = area.h / (0.15 + ((rows - 1.0) * ROW_STEP + 1.0) * ASPECT + 0.1);
+        let w = by_width.min(by_height).floor().max(24.0);
+        let card = (w, w * ASPECT);
+        let pitch = (1.0 + ROW_GAP) * w;
+        let left = area.x + (area.w - (wide * w)) / 2.0;
+        let height = ((rows - 1.0) * ROW_STEP + 1.0) * card.1;
+        let top = area.y + ((area.h - height) / 2.0).max(0.15 * w);
+        let mut layout = Layout::base(Kind::Pyramid, card);
+        for pile in table.piles() {
+            let id = pile.id();
+            let index = usize::from(id.number);
+            let placed = match id.kind {
+                PileKind::Stock => Layout::heap(
+                    pile,
+                    Frame::new(left - (1.0 + SIDE_GAP) * w, top, card.0, card.1),
+                    1.2,
+                ),
+                PileKind::Waste => Layout::heap(
+                    pile,
+                    Frame::new(left - (1.0 + SIDE_GAP) * w, top + card.1 + 0.3 * w, card.0, card.1),
+                    0.0,
+                ),
+                PileKind::Foundation => Layout::heap(
+                    pile,
+                    Frame::new(left + wide * w + SIDE_GAP * w, top, card.0, card.1),
+                    0.0,
+                ),
+                _ => {
+                    let (row, across) = pyramid::spot(index);
+                    let place = Frame::new(
+                        left + across * pitch,
+                        top + row as f32 * ROW_STEP * card.1,
+                        card.0,
+                        card.1,
+                    );
+                    Layout::heap(pile, place, 0.0)
+                }
+            };
+            layout.placed.push(placed);
+        }
+        let mut stops = pyramid::free_piles(table);
+        stops.push(PileId::new(PileKind::Stock, 0));
+        layout.grid = vec![stops];
+        layout.marked = vec![
+            PileId::new(PileKind::Stock, 0),
+            PileId::new(PileKind::Waste, 0),
+            pyramid::DISCARD,
+        ];
         layout
     }
 
@@ -524,8 +583,6 @@ pub enum StripButton {
     Redo,
     /// Shows a move.
     Hint,
-    /// Clock plays itself.
-    Auto,
     /// Deals again.
     NewDeal,
     /// Goes to the menu.
@@ -540,26 +597,19 @@ impl StripButton {
             StripButton::Undo => "Undo",
             StripButton::Redo => "Redo",
             StripButton::Hint => "Hint",
-            StripButton::Auto => "Play itself",
             StripButton::NewDeal => "New deal",
             StripButton::Menu => "Menu",
         }
     }
 
-    /// The buttons a game's strip has, left to right.
-    #[must_use]
-    pub fn of(kind: Kind) -> &'static [StripButton] {
-        match kind {
-            Kind::Clock => &[StripButton::Auto, StripButton::NewDeal, StripButton::Menu],
-            _ => &[
-                StripButton::Undo,
-                StripButton::Redo,
-                StripButton::Hint,
-                StripButton::NewDeal,
-                StripButton::Menu,
-            ],
-        }
-    }
+    /// The buttons of a game's strip, left to right.
+    pub const ALL: [StripButton; 5] = [
+        StripButton::Undo,
+        StripButton::Redo,
+        StripButton::Hint,
+        StripButton::NewDeal,
+        StripButton::Menu,
+    ];
 }
 
 /// The width of a button with `label`.
@@ -570,9 +620,9 @@ fn button_width(label: &str) -> f32 {
 /// The frames of the strip's buttons for a window `width` wide, from the
 /// right edge in.
 #[must_use]
-pub fn strip_buttons(kind: Kind, width: f32) -> Vec<(StripButton, Frame)> {
+pub fn strip_buttons(width: f32) -> Vec<(StripButton, Frame)> {
     let mut right = width - 10.0;
-    let mut frames: Vec<(StripButton, Frame)> = StripButton::of(kind)
+    let mut frames: Vec<(StripButton, Frame)> = StripButton::ALL
         .iter()
         .rev()
         .map(|&button| {
@@ -618,7 +668,7 @@ pub fn card_buttons(card: &Frame, count: usize) -> Vec<Frame> {
 /// What a row of the menu is, for laying it out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Row {
-    /// The four games' tiles.
+    /// The games' tiles.
     Games,
     /// A row of this many choices.
     Chips(usize),
@@ -631,7 +681,7 @@ pub enum Row {
 pub struct MenuPlan {
     /// The title's line.
     pub title: Frame,
-    /// The four games' tiles.
+    /// The games' tiles.
     pub tiles: Vec<Frame>,
     /// The panel the choices are on.
     pub panel: Frame,
@@ -659,9 +709,10 @@ impl MenuPlan {
         let mut y = ((size.1 - total) / 2.0).max(6.0);
         let mut plan = MenuPlan { title: Frame::new(0.0, y, size.0, 40.0), ..MenuPlan::default() };
         y += 52.0;
-        let tile_w = 196.0_f32.min((size.0 - 48.0 - 3.0 * 16.0) / 4.0);
-        let left = (size.0 - (4.0 * tile_w + 3.0 * 16.0)) / 2.0;
-        plan.tiles = (0..4)
+        let games = Kind::ALL.len() as f32;
+        let tile_w = 196.0_f32.min((size.0 - 48.0 - (games - 1.0) * 16.0) / games);
+        let left = (size.0 - (games * tile_w + (games - 1.0) * 16.0)) / 2.0;
+        plan.tiles = (0..Kind::ALL.len())
             .map(|at| Frame::new(left + at as f32 * (tile_w + 16.0), y, tile_w, TILE_HEIGHT))
             .collect();
         y += TILE_HEIGHT + 14.0;
@@ -718,20 +769,22 @@ mod tests {
     use super::*;
     use crate::cards::SuitCount;
     use crate::klondike::{Draw, Options, Scoring};
+    use crate::pyramid::Passes;
     use crate::session::{Deal, Session};
 
     fn session(deal: Deal) -> Session {
         Session::new(deal).unwrap()
     }
 
-    const DEALS: [Deal; 4] = [
+    const DEALS: [Deal; 5] = [
         Deal::Klondike {
             seed: 3,
             options: Options { draw: Draw::Three, scoring: Scoring::Standard },
         },
         Deal::Spider { seed: 3, suits: SuitCount::Four },
         Deal::FreeCell { number: 11982, cells: 4 },
-        Deal::Clock { seed: 3 },
+        Deal::TriPeaks { seed: 3, wrap: true },
+        Deal::Pyramid { seed: 3, passes: Passes::Three },
     ];
 
     fn inside(outer: &Frame, inner: &Frame) -> bool {
@@ -835,14 +888,144 @@ mod tests {
 
     #[test]
     fn the_strip_buttons_stand_in_a_row_inside_the_window() {
-        for kind in Kind::ALL {
-            let buttons = strip_buttons(kind, 800.0);
-            assert_eq!(buttons.len(), StripButton::of(kind).len());
-            for pair in buttons.windows(2) {
-                assert!(pair[0].1.right() < pair[1].1.x);
-            }
-            assert!(buttons.last().unwrap().1.right() <= 800.0);
+        let buttons = strip_buttons(800.0);
+        assert_eq!(buttons.len(), StripButton::ALL.len());
+        for pair in buttons.windows(2) {
+            assert!(pair[0].1.right() < pair[1].1.x);
         }
+        assert!(buttons.last().unwrap().1.right() <= 800.0);
+    }
+
+    /// The frames of the places of the peaks or the pyramid, numbered.
+    fn places(layout: &Layout) -> Vec<Frame> {
+        (0..28)
+            .map(|number| layout.pile(PileId::new(PileKind::Column, number)).unwrap().place)
+            .collect()
+    }
+
+    #[test]
+    fn the_cards_of_the_peaks_overlap_exactly_the_cards_that_cover_them() {
+        for size in [(800.0, 560.0), (960.0, 680.0), (1600.0, 900.0)] {
+            let session = session(DEALS[3]);
+            let layout = Layout::new(session.game(), table_area(size));
+            let frames = places(&layout);
+            let (w, h) = layout.card();
+            for (one, a) in frames.iter().enumerate() {
+                for (two, b) in frames.iter().enumerate().skip(one + 1) {
+                    let covered =
+                        covering_of(one).contains(&two) || covering_of(two).contains(&one);
+                    assert_eq!(a.overlap(b) > 0.0, covered, "{one} and {two} at {size:?}");
+                }
+            }
+            // The upper card is covered by half a card across and half a
+            // card down.
+            let overlap = frames[0].overlap(&frames[3]);
+            assert!((overlap / (w * h) - 0.25).abs() < 0.02, "a quarter of a card at {size:?}");
+        }
+    }
+
+    /// The places that cover place `upper` of the peaks, by the geometry
+    /// of the rows: those of the next row whose middles are half a card
+    /// away.
+    fn covering_of(upper: usize) -> Vec<usize> {
+        let (row, across) = crate::tripeaks::spot(upper);
+        (0..28)
+            .filter(|&other| {
+                let (below, over) = crate::tripeaks::spot(other);
+                below == row + 1 && (over - across).abs() < 0.9
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_stock_and_the_waste_stand_centered_under_the_peaks() {
+        for size in [(800.0, 560.0), (960.0, 680.0), (1600.0, 900.0)] {
+            let area = table_area(size);
+            let layout = Layout::new(session(DEALS[3]).game(), area);
+            let stock = layout.pile(PileId::new(PileKind::Stock, 0)).unwrap().place;
+            let waste = layout.pile(PileId::new(PileKind::Waste, 0)).unwrap().place;
+            let lowest = places(&layout).iter().map(Frame::bottom).fold(0.0, f32::max);
+            assert!(stock.y >= lowest && waste.y >= lowest, "under the bottom row at {size:?}");
+            assert!(stock.right() < waste.x);
+            let middle = (stock.x + waste.right()) / 2.0;
+            assert!((middle - (area.x + area.w / 2.0)).abs() < 1.0, "centered at {size:?}");
+            let widest = places(&layout)[18..].iter().map(Frame::right).fold(0.0, f32::max);
+            let first = places(&layout)[18].x;
+            assert!(((first + widest) / 2.0 - (area.x + area.w / 2.0)).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn the_cards_of_the_pyramid_overlap_the_row_above_by_half_a_card_and_stand_centered() {
+        for size in [(800.0, 560.0), (960.0, 680.0), (1600.0, 900.0)] {
+            let area = table_area(size);
+            let session = session(DEALS[4]);
+            let layout = Layout::new(session.game(), area);
+            let frames = places(&layout);
+            let (w, h) = layout.card();
+            for (index, a) in frames.iter().enumerate() {
+                let (row, across) = crate::pyramid::spot(index);
+                for (other, b) in frames.iter().enumerate().skip(index + 1) {
+                    let (below, over) = crate::pyramid::spot(other);
+                    let covers = below == row + 1 && (over - across).abs() < 0.9;
+                    assert_eq!(a.overlap(b) > 0.0, covers, "{index} and {other} at {size:?}");
+                }
+            }
+            assert!(
+                (frames[3].y - frames[0].y - h * 0.5 * 2.0).abs() < 0.5,
+                "a row steps half a card"
+            );
+            assert!((frames[0].overlap(&frames[1]) / (w * h) - 0.25).abs() < 0.02);
+            let middle = frames[0].x + w / 2.0;
+            assert!((middle - (area.x + area.w / 2.0)).abs() < 1.0, "centered at {size:?}");
+            for id in [
+                PileId::new(PileKind::Stock, 0),
+                PileId::new(PileKind::Waste, 0),
+                PileId::new(PileKind::Foundation, 0),
+            ] {
+                let place = layout.pile(id).unwrap().place;
+                assert!(frames.iter().all(|frame| frame.overlap(&place) == 0.0), "{id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cursor_visits_the_free_cards_then_the_stock_in_both_games() {
+        let session = session(DEALS[3]);
+        let layout = Layout::new(session.game(), table_area((960.0, 680.0)));
+        let stops: Vec<PileId> = layout.grid().iter().flatten().copied().collect();
+        assert_eq!(stops.len(), 11, "ten cards of the bottom row and the stock");
+        assert_eq!(stops[0], PileId::new(PileKind::Column, 18));
+        assert_eq!(stops[10], PileId::new(PileKind::Stock, 0));
+        assert_eq!(layout.along(stops[10], 1), Some(stops[0]), "the row goes round");
+        let session = self::session(DEALS[4]);
+        let layout = Layout::new(session.game(), table_area((960.0, 680.0)));
+        let stops: Vec<PileId> = layout.grid().iter().flatten().copied().collect();
+        assert_eq!(stops.len(), 8, "seven cards of the bottom row and the stock");
+        assert_eq!(layout.pile(stops[0]).unwrap().id.kind, PileKind::Column);
+    }
+
+    #[test]
+    fn a_click_on_a_cleared_place_reaches_the_card_it_lies_over() {
+        use crate::testing::table;
+        use crate::tripeaks::{self, TriPeaks};
+        let mut spec = vec![(PileKind::Stock, ""), (PileKind::Waste, "7H")];
+        for number in 0..28 {
+            let cards = match number {
+                9 => "~3C",
+                19 => "5S",
+                _ => "",
+            };
+            spec.push((PileKind::Column, cards));
+        }
+        let game =
+            Playing::TriPeaks(TriPeaks::from_table(table(&spec), tripeaks::Options { wrap: true }));
+        let layout = Layout::new(&game, table_area((960.0, 680.0)));
+        let upper = layout.card_frame(PileId::new(PileKind::Column, 9), 0).unwrap();
+        let cleared = layout.pile(PileId::new(PileKind::Column, 18)).unwrap().place;
+        let (x, y) = ((upper.x + cleared.right()) / 2.0, (upper.bottom() + cleared.y) / 2.0);
+        assert!(cleared.contains(x, y) && upper.contains(x, y));
+        assert_eq!(layout.card_at(x, y), Some((PileId::new(PileKind::Column, 9), 0)));
     }
 
     #[test]

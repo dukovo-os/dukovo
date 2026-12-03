@@ -86,7 +86,7 @@ impl Klondike {
     pub fn new(seed: u64, options: Options) -> Klondike {
         let mut deck = standard_deck();
         shuffle(&mut deck, seed);
-        let mut table = Table::new([1, 1, 4, 0, COLUMNS, 0]);
+        let mut table = Table::new([1, 1, 4, 0, COLUMNS]);
         let stock = deck.split_off(28);
         let places = (0..COLUMNS).flat_map(|row| (row..COLUMNS).map(move |column| (row, column)));
         for (card, (row, column)) in deck.into_iter().zip(places) {
@@ -226,7 +226,7 @@ impl Rules for Klondike {
     fn allows(&self, mv: Move) -> bool {
         match mv {
             Move::Stock => !self.table.pile(STOCK).is_empty() || !self.table.pile(WASTE).is_empty(),
-            Move::Turn => false,
+            Move::Pair { .. } => false,
             Move::Carry { from, to, count } => self.carry_allowed(from, to, usize::from(count)),
         }
     }
@@ -263,7 +263,7 @@ impl Rules for Klondike {
         let effect = match mv {
             Move::Carry { from, to, count } => self.carry(from, to, usize::from(count)),
             Move::Stock => self.stock(),
-            Move::Turn => unreachable!("Klondike has no Turn move"),
+            Move::Pair { .. } => unreachable!("Klondike has no Pair move"),
         };
         self.moves += 1;
         Done { mv, score_before, effect }
@@ -496,7 +496,7 @@ mod tests {
         assert!(!game.allows(carry(column(9), column(0), 1)));
         assert!(!game.allows(carry(STOCK, column(0), 1)));
         assert!(!game.allows(carry(column(0), column(0), 1)));
-        assert!(!game.allows(Move::Turn));
+        assert!(!game.allows(Move::Pair { a: column(0), b: column(1) }));
     }
 
     #[test]

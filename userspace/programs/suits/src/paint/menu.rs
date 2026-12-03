@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The menu: four tiles for the games, the choices under them and the
+//! The menu: five tiles for the games, the choices under them and the
 //! buttons, as the approved mockup shows them.
 
 use window_frame::canvas::all_round;
@@ -10,8 +10,10 @@ use window_frame::letters::Face;
 use crate::layout::Frame;
 use crate::look::Back;
 use crate::play::{MenuRow, Play};
+use crate::pyramid;
 use crate::records::Choices;
 use crate::session::Kind;
+use crate::tripeaks;
 
 use super::cards::Sprites;
 use super::{Align, Scene, Style};
@@ -19,10 +21,11 @@ use super::{Align, Scene, Style};
 /// What each game's tile says of it.
 fn blurb(kind: Kind) -> &'static str {
     match kind {
-        Kind::Klondike => "Build down in alternating colors; free the aces",
-        Kind::Spider => "Make eight runs from king to ace in one suit",
-        Kind::FreeCell => "Every card in sight; four cells to work with",
-        Kind::Clock => "Turn every card before the fourth king",
+        Kind::Klondike => "Build down in alternating colors",
+        Kind::Spider => "Make eight runs from king to ace",
+        Kind::FreeCell => "Every card in sight; four cells",
+        Kind::TriPeaks => "Play cards one rank up or down",
+        Kind::Pyramid => "Pair cards that add up to 13",
     }
 }
 
@@ -94,20 +97,22 @@ fn icon(scene: &mut Scene<'_>, kind: Kind, frame: &Frame) {
                 }
             }
         }
-        Kind::Clock => {
-            let (cx, cy) = (x + frame.w / 2.0, y + frame.h / 2.0);
-            for hour in 0..12 {
-                let angle = (hour as f32 + 1.0) / 12.0 * std::f32::consts::TAU
-                    - std::f32::consts::FRAC_PI_2;
-                let at = Frame::new(
-                    cx + angle.cos() * 48.0 - 5.0,
-                    cy + angle.sin() * 22.0 - 7.0,
-                    10.0,
-                    14.0,
-                );
+        Kind::TriPeaks => {
+            // The 28 cards of the peaks, 9 wide by 13 tall with the rows
+            // stepping down by half a card.
+            for index in 0..tripeaks::PLACES {
+                let (row, across) = tripeaks::spot(index);
+                let at = Frame::new(x + 4.0 + across * 11.0, y + 3.0 + row as f32 * 7.0, 9.0, 13.0);
                 small_card(scene, &at, true);
             }
-            small_card(scene, &Frame::new(cx - 5.0, cy - 7.0, 10.0, 14.0), true);
+        }
+        Kind::Pyramid => {
+            for index in 0..pyramid::PLACES {
+                let (row, across) = pyramid::spot(index);
+                let at =
+                    Frame::new(x + 18.0 + across * 12.0, y + 1.0 + row as f32 * 5.0, 9.0, 13.0);
+                small_card(scene, &at, true);
+            }
         }
     }
 }

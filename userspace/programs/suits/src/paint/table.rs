@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use window_frame::canvas::{Line, all_round};
+use window_frame::canvas::all_round;
 use window_frame::{Colour, Rect};
 
 use crate::cards::Card;
@@ -16,7 +16,7 @@ use crate::layout::{
 };
 use crate::play::Play;
 use crate::play::table::{Board, CardKind, Phase, RISE, SWEEP};
-use crate::rules::{Move, PileId, PileKind, Status};
+use crate::rules::{Move, PileId, PileKind};
 use crate::said;
 use crate::session::Kind;
 
@@ -50,7 +50,7 @@ pub fn draw(
         w: scene.px(w),
         h: scene.px(h),
         scheme: scene.look.scheme,
-        four: choices.four_colour,
+        four: choices.four_color,
         back: choices.back,
     });
     draw_decor(scene, board, &layout);
@@ -118,7 +118,7 @@ fn draw_strip(scene: &mut Scene<'_>, board: &Board, size: (f32, f32)) {
         );
         x += width + 20.0;
     }
-    let buttons = strip_buttons(board.kind(), size.0);
+    let buttons = strip_buttons(size.0);
     let limit = buttons.first().map_or(size.0, |(_, frame)| frame.x) - 10.0;
     let value = scene.face(15.0, 600);
     for (label, number) in board.strip_numbers() {
@@ -149,46 +149,17 @@ fn draw_strip(scene: &mut Scene<'_>, board: &Board, size: (f32, f32)) {
             StripButton::Undo => (Style::Plain, board.can_undo()),
             StripButton::Redo => (Style::Plain, board.can_redo()),
             StripButton::Hint => (Style::Plain, playing && !board.paused),
-            StripButton::Auto if board.auto => (Style::Chosen, playing),
             _ => (Style::Plain, playing),
         };
         scene.button(&frame, button.label(), style, enabled);
     }
 }
 
-/// What lies on the table apart from the cards: the face of Clock and the
-/// counts under Spider's piles.
+/// What lies on the table apart from the cards: the counts under Spider's
+/// piles.
 fn draw_decor(scene: &mut Scene<'_>, board: &Board, layout: &Layout) {
     let look = scene.look;
     let small = scene.face(13.0, 600);
-    if let Some((cx, cy, rx, ry)) = layout.dial() {
-        let ring: Vec<(f32, f32)> = (0..=72)
-            .map(|step| {
-                let angle = step as f32 / 72.0 * std::f32::consts::TAU;
-                ((cx + angle.cos() * rx) * scene.scale, (cy + angle.sin() * ry) * scene.scale)
-            })
-            .collect();
-        let lines: Vec<Line> =
-            ring.windows(2).map(|pair| Line { from: pair[0], to: pair[1] }).collect();
-        let colour = look.ring.covering(26);
-        let width = (1.5 * scene.scale).max(1.0);
-        scene.canvas().stroke(&lines, width, colour);
-        let unit = layout.card().0 / 54.0;
-        let names = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q"];
-        for (at, name) in names.iter().enumerate() {
-            let angle =
-                (at as f32 + 1.0) / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let (x, y) =
-                (cx + angle.cos() * (rx - 98.0 * unit), cy + angle.sin() * (ry - 92.0 * unit));
-            scene.write_in(
-                &Frame::new(x - 20.0, y - 10.0, 40.0, 20.0),
-                Align::Middle,
-                small,
-                name,
-                look.word,
-            );
-        }
-    }
     if board.kind() == Kind::Spider {
         let table = board.session.table();
         let stock = PileId::new(PileKind::Stock, 0);
@@ -309,29 +280,28 @@ fn draw_marks(scene: &mut Scene<'_>, board: &Board, layout: &Layout) {
             }
         }
     }
-    if let Some(mv) = board.hint
-        && let Move::Carry { from, to, count } = mv
-    {
-        let first = board
-            .session
-            .table()
-            .get(from)
-            .map_or(0, |pile| pile.len().saturating_sub(usize::from(count)));
-        if let Some(frame) = layout.span(from, first) {
-            ring_round(scene, &frame, look.ring, layout);
+    match board.hint {
+        Some(Move::Carry { from, to, count }) => {
+            let first = board
+                .session
+                .table()
+                .get(from)
+                .map_or(0, |pile| pile.len().saturating_sub(usize::from(count)));
+            if let Some(frame) = layout.span(from, first) {
+                ring_round(scene, &frame, look.ring, layout);
+            }
+            if let Some(frame) = top_frame(board, layout, to) {
+                ring_round(scene, &frame, look.target.covering(140), layout);
+            }
         }
-        if let Some(frame) = top_frame(board, layout, to) {
-            ring_round(scene, &frame, look.target.covering(140), layout);
+        Some(Move::Pair { a, b }) => {
+            for pile in [a, b] {
+                if let Some(frame) = top_frame(board, layout, pile) {
+                    ring_round(scene, &frame, look.ring, layout);
+                }
+            }
         }
-    }
-    if board.phase == Phase::Playing
-        && board.card.is_none()
-        && let Some(clock) = board.session.game().clock()
-        && board.session.game().status() == Status::Playing
-        && let Some(frame) = top_frame(board, layout, clock.next_pile())
-    {
-        ring_round(scene, &frame.grown(3.0), look.ring.covering(90), layout);
-        ring_round(scene, &frame, look.ring, layout);
+        Some(Move::Stock) | None => {}
     }
     let mouse = board.drag.is_some_and(|drag| drag.moved);
     if board.phase == Phase::Playing && board.card.is_none() && !mouse {

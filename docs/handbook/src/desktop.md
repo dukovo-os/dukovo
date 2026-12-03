@@ -527,8 +527,8 @@ bottom, twenty stages of drones that dive at it and four bosses, played
 with the mouse, the arrow keys or A and D, with Space to fire. *Mine
 Mosaic* finds the mines on a board of tiles by the numbers the open
 tiles show; its No-guess boards, the default, can always be cleared by
-reasoning alone. *Suit Yourself* is four games of solitaire, Klondike,
-Spider, FreeCell and Clock, with undo, hints and statistics, and
+reasoning alone. *Suit Yourself* is five games of solitaire, Klondike,
+Spider, FreeCell, TriPeaks and Pyramid, with undo, hints and statistics, and
 Klondike deals that can always be won unless that is turned off. Each
 follows the desktop's look, light, dark or high contrast.
 
