@@ -15,9 +15,9 @@
 use radix_abi::errors::{File, Kernel};
 use radix_abi::network::{
     self as abi, AddLinkArgs, AddLinkResults, AddressFamily, ConfigureArgs, ConfigureIpv6Args,
-    InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, OpenCaptureArgs,
-    OpenTunnelArgs, PortsArgs, PortsResults, RemoveLinkArgs, RestrictArgs, SetMasterArgs,
-    SocketArgs, SocketType,
+    InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind, MakeSpaceArgs,
+    OpenCaptureArgs, OpenSegmentArgs, OpenTunnelArgs, PortsArgs, PortsResults, RemoveLinkArgs,
+    RestrictArgs, SetMasterArgs, SocketArgs, SocketType,
 };
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -25,11 +25,13 @@ use radix_net::{Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, ipv6};
 
 use super::memory::cap_rights;
 use super::methods::{Answer, answer};
+use super::objects::{self, Object};
 use super::{Result, UserRef, cap_error, error};
 use crate::Arch;
 use crate::caps;
 use crate::fs::{capture, inet, tunnel};
 use crate::net::links::{self, LinkError, Role};
+use crate::net::space;
 use crate::net::{self, ConfigureError};
 
 /// Calls the method `label` on `cap`, a network capability in `user`'s
@@ -62,7 +64,7 @@ pub fn method(
                 SocketType::SequencedPacket => return Err(Kernel::NotSupported.status(0)),
             };
             let v6 = a.family == AddressFamily::Ipv6;
-            inet::make(user, a.to, kind, v6, a.flags)?;
+            inet::make(user, a.to, kind, v6, a.flags, None)?;
             answer(label, 0, [0; 8])
         }
         abi::RESTRICT => {
@@ -147,6 +149,52 @@ pub fn method(
             tunnel::open(user, number_of(a.interface)?, a.to, a.flags)?;
             answer(label, 0, [0; 8])
         }
+        abi::MAKE_SPACE => {
+            let a = MakeSpaceArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::NONE).map_err(cap_error)?;
+            // Its sockets send and receive through what this one allows.
+            let rights = cap.rights();
+            if !rights.contains(Rights::SEND) && !rights.contains(Rights::RECEIVE) {
+                return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+            }
+            let authority = inet::Authority { rights, ports: (base, len) };
+            let space = space::make(authority, user.process.user(), None, true)?;
+            let kind = ObjectKind::NetworkSpace;
+            let mut object = Some(Object::NetworkSpace(space));
+            objects::create(
+                SlotRef::new(user.cspace, a.to),
+                kind,
+                kind.rights(),
+                &mut object,
+                None,
+            )?;
+            answer(label, 0, [0; 8])
+        }
+        abi::OPEN_SEGMENT => {
+            let a = OpenSegmentArgs::decode(args)?;
+            cap.check(ObjectKind::Network, Rights::NONE).map_err(cap_error)?;
+            let rights = cap.rights();
+            if !rights.contains(Rights::SEND) && !rights.contains(Rights::RECEIVE) {
+                return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+            }
+            let mut name = [0u8; 16];
+            let len = usize::try_from(a.name.len).ok().filter(|&len| len < name.len());
+            let len = len.ok_or(error(Kernel::InvalidArgument))?;
+            copy_in(&mut name[..len], a.name.address, a.name.len)?;
+            let v4 = prefix_v4_in(a.v4)?;
+            let v6 = prefix_v6_in(a.v6)?;
+            let segment = space::open_segment(user.process.user(), &name[..len], v4, v6)?;
+            let kind = ObjectKind::NetworkSpace;
+            let mut object = Some(Object::Segment(segment));
+            objects::create(
+                SlotRef::new(user.cspace, a.to),
+                kind,
+                kind.rights(),
+                &mut object,
+                None,
+            )?;
+            answer(label, 0, [0; 8])
+        }
         abi::OPEN_CAPTURE => {
             let a = OpenCaptureArgs::decode(args)?;
             cap.check(ObjectKind::Network, Rights::CONTROL).map_err(cap_error)?;
@@ -158,6 +206,37 @@ pub fn method(
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
+/// The IPv4 prefix `buffer` holds, an address and the length of its prefix:
+/// none for an empty one, invalid_argument for any other length than 5.
+fn prefix_v4_in(buffer: radix_abi::UserBuffer) -> Result<Option<Ipv4Cidr>> {
+    match buffer.len {
+        0 => Ok(None),
+        5 => {
+            let mut bytes = [0u8; 5];
+            copy_in(&mut bytes, buffer.address, buffer.len)?;
+            let ip = Ipv4Address::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+            Ok(Some(Ipv4Cidr::new(ip, bytes[4])))
+        }
+        _ => Err(error(Kernel::InvalidArgument)),
+    }
+}
+
+/// The IPv6 prefix `buffer` holds, an address and the length of its prefix:
+/// none for an empty one, invalid_argument for any other length than 17.
+fn prefix_v6_in(buffer: radix_abi::UserBuffer) -> Result<Option<Ipv6Cidr>> {
+    match buffer.len {
+        0 => Ok(None),
+        17 => {
+            let mut bytes = [0u8; 17];
+            copy_in(&mut bytes, buffer.address, buffer.len)?;
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&bytes[..16]);
+            Ok(Some(Ipv6Cidr::new(Ipv6Address::from(octets), bytes[16])))
+        }
+        _ => Err(error(Kernel::InvalidArgument)),
     }
 }
 

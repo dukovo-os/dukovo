@@ -127,6 +127,38 @@ fn a_table_with_every_picked_port_held_leaves_the_others_theirs() {
 }
 
 #[test]
+fn a_table_picks_from_the_range_it_was_given_and_the_others_keep_theirs() {
+    let (machine, space) = (tables(), tables());
+    assert_eq!(machine.range(), (EPHEMERAL_FIRST as u16, 65_535));
+    assert!(space.set_range(32_768, 32_771));
+    assert_eq!(space.range(), (32_768, 32_771));
+    for protocol in [Protocol::Tcp, Protocol::Udp] {
+        let held: Vec<_> = (0..4)
+            .map(|_| {
+                Tables::take_any(space.clone(), protocol, Versions::Ipv4, Reuse::NONE).unwrap()
+            })
+            .collect();
+        let mut ports: Vec<u16> = held.iter().map(Held::port).collect();
+        ports.sort_unstable();
+        assert_eq!(ports, [32_768, 32_769, 32_770, 32_771]);
+        assert!(Tables::take_any(space.clone(), protocol, Versions::Ipv4, Reuse::NONE).is_none());
+        let other = Tables::take_any(machine.clone(), protocol, Versions::Ipv4, Reuse::NONE);
+        assert!(u64::from(other.unwrap().port()) >= EPHEMERAL_FIRST);
+    }
+}
+
+#[test]
+fn a_range_that_is_not_ports_in_order_is_refused_and_changes_nothing() {
+    let space = tables();
+    assert!(!space.set_range(0, 10));
+    assert!(!space.set_range(20, 10));
+    assert_eq!(space.range(), (EPHEMERAL_FIRST as u16, 65_535));
+    assert!(space.set_range(7, 7));
+    let held = Tables::take_any(space.clone(), Protocol::Udp, Versions::Both, Reuse::NONE);
+    assert_eq!(held.unwrap().port(), 7);
+}
+
+#[test]
 fn datagram_sockets_that_reuse_a_port_share_it_within_their_table() {
     let space = tables();
     let first = take_on(&space, 5353, 0, REUSE_PORT).unwrap();

@@ -6,6 +6,11 @@
 //! and `udp`, which ss(8) and ported tools read; and for IPv6 (ADR 0332)
 //! `if_inet6`, `ipv6_route`, `tcp6` and `udp6`.
 //!
+//! Each writer takes the network space whose files it writes, or none for
+//! the machine's: `/processes/<n>/net` has them for the space process `n` is
+//! in (ADR 0638), `lo` and `eth0` with its place on a segment, and only the
+//! sockets that are on its own addresses there.
+//!
 //! Addresses and ports are in hexadecimal as Linux writes them: an IPv4
 //! address is its four bytes, in network order, read as a little-endian
 //! number (10.0.2.15 is `0F02000A`), an IPv6 address in the socket files
@@ -24,15 +29,16 @@ use radix_net::smoltcp::socket::tcp::State;
 use radix_net::{IpAddress, Ipv4Address, Ipv6Address, Shown};
 use radix_vfs::Text;
 
-use super::{interfaces, kmalloc};
+use super::space::{self, NetworkSpace, Where};
+use super::{InterfaceRef, kmalloc};
 
 /// Linux's header of `/proc/net/dev`.
 const DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
 
 /// `/processes/net/dev`: what each interface sent and received.
-pub fn dev(text: &mut Text) -> fmt::Result {
+pub fn dev(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     text.write_str(DEV_HEADER)?;
-    for interface in interfaces() {
+    for interface in space::listed(space) {
         let c = interface.stack.lock().counters();
         writeln!(
             text,
@@ -83,20 +89,30 @@ fn padded(text: &mut Text, line: &str) -> fmt::Result {
 /// `/processes/net/route`: each card's networks, then its default route,
 /// as Linux's main table lists them (`lo`'s are in its local table, which
 /// this file does not show).
-pub fn route(text: &mut Text) -> fmt::Result {
+pub fn route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     padded(
         text,
         "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
     )?;
-    for interface in interfaces().filter(|interface| !interface.is_loopback()) {
+    let place = space.and_then(NetworkSpace::place);
+    for interface in space::listed(space).filter(|interface| !interface.is_loopback()) {
         let mut lines = radix_klog::TextBuf::<160>::new();
-        let (addresses, router) = {
-            let stack = interface.stack.lock();
-            let mut addresses = [None; ADDRESSES];
-            for (place, cidr) in addresses.iter_mut().zip(stack.ipv4_addresses()) {
-                *place = Some(cidr);
+        let (addresses, router) = match segment(&interface, place.as_ref()) {
+            // A space's place: its network, and the gateway as the way out.
+            Some(place) => {
+                let mut addresses = [None; ADDRESSES];
+                addresses[0] =
+                    Some(radix_net::Ipv4Cidr::new(place.v4, place.prefixes.v4().prefix_len()));
+                (addresses, Some(place.prefixes.gateway_v4()))
             }
-            (addresses, stack.router())
+            None => {
+                let stack = interface.stack.lock();
+                let mut addresses = [None; ADDRESSES];
+                for (place, cidr) in addresses.iter_mut().zip(stack.ipv4_addresses()) {
+                    *place = Some(cidr);
+                }
+                (addresses, stack.router())
+            }
         };
         let name = interface.name.as_str();
         let any = Ipv4Address::UNSPECIFIED;
@@ -123,6 +139,12 @@ pub fn route(text: &mut Text) -> fmt::Result {
     Ok(())
 }
 
+/// `place`, if `interface` is its stack: a segment's, which holds each
+/// member's addresses, of which a space's files show its own.
+fn segment<'a>(interface: &InterfaceRef, place: Option<&'a Where>) -> Option<&'a Where> {
+    place.filter(|place| interface.is(&place.interface))
+}
+
 /// Linux's IFA_F_ flags of an address in `/proc/net/if_inet6`.
 const IFA_TEMPORARY: u8 = 0x01;
 const IFA_DEPRECATED: u8 = 0x20;
@@ -145,14 +167,23 @@ fn write_ipv6(text: &mut Text, address: Ipv6Address) -> fmt::Result {
 /// `/processes/net/if_inet6`: each interface's IPv6 addresses, tested or
 /// not, as Linux lists them: the address, the interface's number, the
 /// prefix length, the scope and the flags, in hexadecimal, and its name.
-pub fn if_inet6(text: &mut Text) -> fmt::Result {
+pub fn if_inet6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     let now = crate::sched::now_ns();
-    for interface in interfaces() {
+    let place = space.and_then(NetworkSpace::place);
+    for interface in space::listed(space) {
         let stack = interface.stack.lock();
-        // `lo` has the cards' addresses after its own: they are theirs.
-        let own = if interface.is_loopback() { 1 } else { usize::MAX };
+        // The machine's `lo` has the cards' addresses after its own: they
+        // are theirs. A space's has its place's, which `eth0` shows.
+        let own = if interface.is_loopback() && space.is_none() { 1 } else { usize::MAX };
+        let mine = segment(&interface, place.as_ref());
+        let on_lo = interface.is_loopback() && space.is_some();
         for address in stack.ipv6().addresses().take(own) {
             let ip = address.cidr.address();
+            if mine.is_some_and(|place| ip != place.v6)
+                || (on_lo && place.as_ref().is_some_and(|place| ip == place.v6))
+            {
+                continue;
+            }
             let scope = if ip.is_loopback() {
                 SCOPE_HOST
             } else if ipv6::link_local(&ip) {
@@ -172,12 +203,15 @@ pub fn if_inet6(text: &mut Text) -> fmt::Result {
                 Kind::Static | Kind::LinkLocal => flags |= IFA_PERMANENT,
                 Kind::Stable => {}
             }
+            let prefix = match mine {
+                Some(place) => place.prefixes.v6().prefix_len(),
+                None => address.cidr.prefix_len(),
+            };
             write_ipv6(text, ip)?;
             writeln!(
                 text,
-                " {:02x} {:02x} {scope:02x} {flags:02x} {:>8}",
+                " {:02x} {prefix:02x} {scope:02x} {flags:02x} {:>8}",
                 interface.index(),
-                address.cidr.prefix_len(),
                 interface.name.as_str()
             )?;
         }
@@ -196,17 +230,25 @@ const RTF6_ADDRCONF: u32 = 0x0004_0000;
 /// default route, as Linux lists them: the destination and its prefix
 /// length, the source and its (none), the next hop, the metric, two
 /// counts, the flags and the interface.
-pub fn ipv6_route(text: &mut Text) -> fmt::Result {
+pub fn ipv6_route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     let any = Ipv6Address::UNSPECIFIED;
-    for interface in interfaces().filter(|interface| !interface.is_loopback()) {
-        let (networks, router) = {
-            let stack = interface.stack.lock();
-            let mut networks = [None; ADDRESSES];
-            let found = stack.ipv6_addresses().filter(|cidr| cidr.prefix_len() < 128);
-            for (place, cidr) in networks.iter_mut().zip(found) {
-                *place = Some(network6(cidr));
+    let place = space.and_then(NetworkSpace::place);
+    for interface in space::listed(space).filter(|interface| !interface.is_loopback()) {
+        let (networks, router) = match segment(&interface, place.as_ref()) {
+            Some(place) => {
+                let mut networks = [None; ADDRESSES];
+                networks[0] = Some(place.prefixes.v6());
+                (networks, Some(place.prefixes.gateway_v6()))
             }
-            (networks, stack.router_ipv6())
+            None => {
+                let stack = interface.stack.lock();
+                let mut networks = [None; ADDRESSES];
+                let found = stack.ipv6_addresses().filter(|cidr| cidr.prefix_len() < 128);
+                for (place, cidr) in networks.iter_mut().zip(found) {
+                    *place = Some(network6(cidr));
+                }
+                (networks, stack.router_ipv6())
+            }
         };
         let mut seen = [None; ADDRESSES];
         for (at, network) in networks.into_iter().enumerate() {
@@ -219,12 +261,12 @@ pub fn ipv6_route(text: &mut Text) -> fmt::Result {
                 any,
                 256,
                 RTF6_UP,
-                interface,
+                &interface,
             )?;
         }
         if let Some(router) = router {
             let flags = RTF6_UP | RTF6_GATEWAY | RTF6_DEFAULT | RTF6_ADDRCONF;
-            route_line(text, any, 0, router, 1024, flags, interface)?;
+            route_line(text, any, 0, router, 1024, flags, &interface)?;
         }
     }
     Ok(())
@@ -276,15 +318,32 @@ fn state_number(state: State) -> u8 {
 /// The sockets of every interface of `tcp`'s protocol and of IPv6 when
 /// `v6`, each listening or datagram socket once, in the order of the
 /// interfaces and their slots.
-fn sockets(tcp: bool, v6: bool) -> Result<Vec<Shown, radix_mm::Kmalloc>, fmt::Error> {
+fn sockets(
+    tcp: bool,
+    v6: bool,
+    space: Option<&NetworkSpace>,
+) -> Result<Vec<Shown, radix_mm::Kmalloc>, fmt::Error> {
     // Room is made before any stack is locked, and what has no room is
     // left out: a socket made meanwhile.
-    let count: usize = interfaces().map(|interface| interface.stack.lock().sockets().count()).sum();
+    let count: usize =
+        space::listed(space).map(|interface| interface.stack.lock().sockets().count()).sum();
     let mut shown = Vec::new_in(kmalloc());
     shown.try_reserve_exact(count + 16).map_err(|_| fmt::Error)?;
-    for interface in interfaces() {
+    let place = space.and_then(NetworkSpace::place);
+    for interface in space::listed(space) {
         let stack = interface.stack.lock();
-        for socket in stack.sockets().filter(|socket| socket.tcp == tcp && socket.is_ipv6() == v6) {
+        // On a segment, those of the other members are theirs.
+        let mine = segment(&interface, place.as_ref());
+        let own = |socket: &Shown| match (mine, socket.local.0) {
+            (None, _) => true,
+            (Some(place), Some(address)) => {
+                address == IpAddress::Ipv4(place.v4) || address == IpAddress::Ipv6(place.v6)
+            }
+            (Some(_), None) => false,
+        };
+        for socket in
+            stack.sockets().filter(|socket| socket.tcp == tcp && socket.is_ipv6() == v6).filter(own)
+        {
             // Ports are taken one socket each, so one at the same place
             // is the same socket.
             let once = !tcp || socket.state == State::Listen;
@@ -324,7 +383,7 @@ fn write_end(text: &mut Text, address: Option<IpAddress>, port: u16, v6: bool) -
 
 /// Writes `/proc/net/tcp`'s, `udp`'s, `tcp6`'s or `udp6`'s header and a
 /// line for each socket.
-fn socket_lines(text: &mut Text, tcp: bool, v6: bool) -> fmt::Result {
+fn socket_lines(text: &mut Text, tcp: bool, v6: bool, space: Option<&NetworkSpace>) -> fmt::Result {
     let header = match (tcp, v6) {
         (true, false) => {
             "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
@@ -340,7 +399,7 @@ fn socket_lines(text: &mut Text, tcp: bool, v6: bool) -> fmt::Result {
         }
     };
     writeln!(text, "{header}")?;
-    for (line, socket) in sockets(tcp, v6)?.iter().enumerate() {
+    for (line, socket) in sockets(tcp, v6, space)?.iter().enumerate() {
         let state = if tcp { state_number(socket.state) } else { 0x07 };
         let width = if tcp || v6 { 4 } else { 5 };
         write!(text, "{line:>width$}: ")?;
@@ -359,22 +418,22 @@ fn socket_lines(text: &mut Text, tcp: bool, v6: bool) -> fmt::Result {
 
 /// `/processes/net/tcp`: every TCP socket of IPv4's, listening or
 /// connected, and the connections closed that are still ending.
-pub fn tcp(text: &mut Text) -> fmt::Result {
-    socket_lines(text, true, false)
+pub fn tcp(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
+    socket_lines(text, true, false, space)
 }
 
 /// `/processes/net/udp`: every UDP socket of IPv4's that is bound.
-pub fn udp(text: &mut Text) -> fmt::Result {
-    socket_lines(text, false, false)
+pub fn udp(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
+    socket_lines(text, false, false, space)
 }
 
 /// `/processes/net/tcp6`: likewise, IPv6's, and those on any address
 /// that take both.
-pub fn tcp6(text: &mut Text) -> fmt::Result {
-    socket_lines(text, true, true)
+pub fn tcp6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
+    socket_lines(text, true, true, space)
 }
 
 /// `/processes/net/udp6`: likewise.
-pub fn udp6(text: &mut Text) -> fmt::Result {
-    socket_lines(text, false, true)
+pub fn udp6(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
+    socket_lines(text, false, true, space)
 }

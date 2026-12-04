@@ -122,6 +122,8 @@ pub fn fork_returning(
         if let Some(memberships) = parent.memberships() {
             child.join_memberships(&memberships)?;
         }
+        // In its parent's network space (ADR 0638).
+        child.set_network(parent.network());
         with_tree(|tree| -> Result<()> {
             join(tree, parent)?;
             tree.insert_child(child.number(), parent.number(), child.clone()).map_err(tree_error)

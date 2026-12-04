@@ -6,11 +6,61 @@
 //! which the host tests run; the machine's own tables are [`MACHINE`], and a
 //! network space's are its own (ADR 0638).
 
+use core::ops::Deref;
+
+use alloc::boxed::Box;
+use radix_abi::network::EPHEMERAL_FIRST;
+use radix_mm::{Flags, HEAP, Kmalloc};
 pub use radix_net::ports::{Protocol, Reuse, Tables, Versions};
+
+use super::space::SpaceRef;
 
 /// The machine's tables, in which the sockets of programs that are in no
 /// network space take their ports.
 pub static MACHINE: Tables = Tables::empty();
 
-/// A port a socket holds in the machine's tables, until it is dropped.
-pub type Held = radix_net::ports::Held<&'static Tables>;
+/// Whose tables a port is taken in: the machine's, or a network space's,
+/// which a held port keeps alive.
+#[derive(Clone)]
+pub enum TablesRef {
+    /// [`MACHINE`].
+    Machine(&'static Tables),
+    /// The space's own.
+    Space(SpaceRef),
+}
+
+impl TablesRef {
+    /// The machine's.
+    pub fn machine() -> TablesRef {
+        TablesRef::Machine(&MACHINE)
+    }
+}
+
+impl Deref for TablesRef {
+    type Target = Tables;
+
+    fn deref(&self) -> &Tables {
+        match self {
+            TablesRef::Machine(tables) => tables,
+            TablesRef::Space(space) => space.ports(),
+        }
+    }
+}
+
+/// A port a socket holds, in the machine's tables or a network space's,
+/// until it is dropped.
+pub type Held = radix_net::ports::Held<TablesRef>;
+
+/// Tables in which no port is held, made on the heap: they are 48 KiB,
+/// which no frame holds (ADR 0058). `None` if there is no memory.
+#[allow(unsafe_code)]
+pub fn new_tables() -> Option<Box<Tables, Kmalloc>> {
+    let zeroed = Box::<Tables, Kmalloc>::try_new_zeroed_in(HEAP.with(Flags::MAY_SLEEP)).ok()?;
+    // SAFETY: the tables are atomic numbers and no more, for which every
+    // bit set to zero is a value: no port held, no cursor placed, and a
+    // range that the next call sets.
+    let tables = unsafe { zeroed.assume_init() };
+    let set = tables.set_range(EPHEMERAL_FIRST as u16, u16::MAX);
+    debug_assert!(set);
+    Some(tables)
+}

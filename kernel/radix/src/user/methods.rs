@@ -82,6 +82,7 @@ fn version(kind: ObjectKind) -> u32 {
         ObjectKind::NumberSpace => radix_abi::number_space::VERSION,
         ObjectKind::UserMap => radix_abi::user_map::VERSION,
         ObjectKind::HostName => radix_abi::host_name::VERSION,
+        ObjectKind::NetworkSpace => radix_abi::network_space::VERSION,
         _ => 0,
     }
 }
@@ -196,6 +197,9 @@ pub fn call(
         (ObjectKind::NumberSpace, _) => super::numbers::method(user, slot, info.label, &args),
         (ObjectKind::UserMap, _) => super::users::method(cap, info.label, &args),
         (ObjectKind::HostName, _) => super::host::method(user, slot, info.label, &args),
+        (ObjectKind::NetworkSpace, _) => {
+            super::network_space::method(user, slot, info.label, &args)
+        }
         (ObjectKind::Directory, _) => {
             super::files::directory_method(user, found, info.label, &args)
         }

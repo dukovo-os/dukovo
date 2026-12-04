@@ -64,6 +64,7 @@ pub(crate) mod memory;
 mod methods;
 pub mod names;
 pub mod network;
+mod network_space;
 mod notices;
 mod notify;
 pub mod numbers;

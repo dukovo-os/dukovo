@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use radix_abi::errors::Kernel;
 use radix_abi::process::{JoinArgs, NamespaceKind, NamespaceOfArgs};
-use radix_abi::startup::SLOT_HOST;
+use radix_abi::startup::{NETWORK_SLOTS, SLOT_HOST, SLOT_NETWORK};
 use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -90,6 +90,9 @@ pub fn next_id() -> u64 {
 ///   then narrows.
 /// - A host name, with the read right, goes in the child's SLOT_HOST with
 ///   the rights `what` has: occupied if that slot holds anything.
+/// - A network space, with the read right, is the child's: its sockets are
+///   made in it, its SLOT_NETWORK holds a capability to it with the rights
+///   `what` has, and its other network slots are emptied (ADR 0638).
 ///
 /// # Errors
 ///
@@ -125,6 +128,28 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             let to = SlotRef::new(child.cspace(), SLOT_HOST);
             caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
         }
+        ObjectKind::NetworkSpace => {
+            let (_, object) =
+                objects::lookup(user.cspace, a.what, ObjectKind::NetworkSpace, Rights::READ)?;
+            // A segment is no space to be in.
+            let Object::NetworkSpace(space) = object else {
+                return Err(error(Kernel::WrongKind));
+            };
+            if !child.not_started() {
+                return Err(error(Kernel::InvalidArgument));
+            }
+            // Its SLOT_NETWORK holds the space, and its other network slots
+            // nothing, so that a container holds no network capability of
+            // the machine's.
+            for slot in SLOT_NETWORK..SLOT_NETWORK + NETWORK_SLOTS {
+                // An empty slot is no error.
+                let _ = caps::delete(SlotRef::new(child.cspace(), slot));
+            }
+            let from = SlotRef::new(user.cspace, a.what);
+            let to = SlotRef::new(child.cspace(), SLOT_NETWORK);
+            caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
+            child.set_network(Some(space));
+        }
         _ => return Err(error(Kernel::WrongKind)),
     }
     info!(
@@ -138,7 +163,8 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
 
 /// radix-process(2)'s `namespace_of`: puts in the caller's slot `to` a
 /// capability, with the read and write rights, to the number space, user
-/// map or host name that process `pid`, as the caller numbers it, is in:
+/// map, host name or network space that process `pid`, as the caller
+/// numbers it, is in:
 /// how a container runtime joins a running container (ADR 0634). The
 /// caller's user must be the process's real user, as Linux asks of an open
 /// of `/proc/<pid>/ns`; the method needs the control right on the caller's
@@ -168,11 +194,20 @@ pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
         NamespaceKind::Host => {
             (ObjectKind::HostName, super::host::held(&process).map(Object::HostName))
         }
+        NamespaceKind::Network => {
+            (ObjectKind::NetworkSpace, process.network().map(Object::NetworkSpace))
+        }
     };
     if object.is_none() {
         return Err(error(Kernel::InvalidArgument));
     }
-    let rights = Rights::READ.union(Rights::WRITE);
+    // A network space has the rights of its kind, which has no write right:
+    // those with which to use it.
+    let rights = if kind == ObjectKind::NetworkSpace {
+        kind.rights()
+    } else {
+        Rights::READ.union(Rights::WRITE)
+    };
     objects::create(SlotRef::new(user.cspace, a.to), kind, rights, &mut object, None)?;
     info!(
         "Memberships: process {} took the {} of process {}",

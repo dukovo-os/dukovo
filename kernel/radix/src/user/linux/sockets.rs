@@ -440,7 +440,9 @@ fn bind_receiving(
         let network = SLOT_NETWORK + i;
         let Ok(words) = results(me, user, network, capability::INFO, [0; 8]) else { continue };
         let Ok(info) = capability::InfoResults::decode(&words) else { continue };
-        if info.kind != ObjectKind::Network || !info.rights.contains(Rights::RECEIVE) {
+        if !matches!(info.kind, ObjectKind::Network | ObjectKind::NetworkSpace)
+            || !info.rights.contains(Rights::RECEIVE)
+        {
             continue;
         }
         if receives_on_picked_ports(me, user, network) {

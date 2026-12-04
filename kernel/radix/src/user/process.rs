@@ -97,6 +97,7 @@ use crate::Arch;
 use crate::caps;
 use crate::domains::DomainRef;
 use crate::fs::trace::TraceRef;
+use crate::net::space::SpaceRef as NetworkRef;
 use crate::sched::{self, Name, Options, SpawnError, ThreadRef, wait};
 
 /// A process, shared.
@@ -175,6 +176,11 @@ pub struct ProcessObject {
     made: SpinLock<Option<Vec<Weak<ProcessObject, Kmalloc>, Kmalloc>>>,
     /// The slots `grow` added, charged to its account.
     grown: Mutex<Option<Charge>>,
+    /// The network space it is in, `None` for the machine's: its sockets
+    /// are made in it, and its SLOT_NETWORK holds a capability to it
+    /// (ADR 0638). A process made by another and a child `fork` makes are
+    /// in the maker's and the parent's.
+    network: Mutex<Option<NetworkRef>>,
     /// The CPU time of its threads that have exited, in nanoseconds.
     exited_ns: AtomicU64,
     /// Theirs: the timer's samples of them in user mode and in the
@@ -360,6 +366,7 @@ pub fn create(
             if let Some(memberships) = maker.memberships() {
                 process.join_memberships(&memberships)?;
             }
+            process.set_network(maker.network());
         }
         let at = at.unwrap_or(SlotRef::new(cspace, startup::SLOT_PROCESS));
         let kind = ObjectKind::Process;
@@ -440,6 +447,7 @@ fn object(
         pending: SpinLock::new(None),
         made: SpinLock::new(Some(Vec::new_in(HEAP.with(Flags::ATOMIC)))),
         grown: Mutex::new(None),
+        network: Mutex::new(None),
         exited_ns: AtomicU64::new(0),
         exited_ticks: [const { AtomicU64::new(0) }; 2],
         exited_switches: [const { AtomicU64::new(0) }; 2],
@@ -533,6 +541,19 @@ impl ProcessObject {
             return None;
         }
         self.state.lock().memberships.as_ref()?.numbers.clone()
+    }
+
+    /// The network space it is in, `None` for the machine's (ADR 0638).
+    pub fn network(&self) -> Option<NetworkRef> {
+        self.network.lock().clone()
+    }
+
+    /// Puts it in the network space `space`, `None` for the machine's, in
+    /// place of the one it was in: a process before it runs, which
+    /// radix-process(2)'s `join` and `fork` and `create` do.
+    pub fn set_network(&self, space: Option<NetworkRef>) {
+        let old = core::mem::replace(&mut *self.network.lock(), space);
+        drop(old);
     }
 
     /// Whether it is the process 1 of a number space other than the

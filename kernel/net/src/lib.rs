@@ -60,7 +60,8 @@
 //! back to it.
 //!
 //! Which ports sockets hold, in the machine's tables or a network space's
-//! own, is [`ports`] (ADR 0183, ADR 0638).
+//! own, is [`ports`] (ADR 0183, ADR 0638). Which way a network space's
+//! packets go and which addresses its segment gives are [`subnet`].
 //!
 //! The tests run two stacks on the host, joined by a simulated wire, and
 //! one on a loopback link.
@@ -80,6 +81,7 @@ pub mod ports;
 mod proofs;
 pub mod reports;
 mod sockets;
+pub mod subnet;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -94,6 +96,8 @@ mod tests_neighbours;
 mod tests_ports;
 #[cfg(test)]
 mod tests_reports;
+#[cfg(test)]
+mod tests_subnet;
 #[cfg(test)]
 mod tests_tap;
 #[cfg(test)]

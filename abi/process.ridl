@@ -408,10 +408,13 @@ enum NamespaceKind: u32 {
     users = 1;
     /// A host name (radix-host-name(2)), as a UTS namespace.
     host = 2;
+    /// A network space (radix-network-space(2)), as a network namespace.
+    /// (Since version 16, ADR 0638.)
+    network = 3;
 }
 
 /// A process.
-interface process = 0x000a version 15 {
+interface process = 0x000a version 16 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -957,7 +960,7 @@ interface process = 0x000a version 15 {
                 wrong_kind, no_memory];
     /// Puts the process in slot `child`, which the caller made and which
     /// has not run (invalid_argument once it has), in the number space,
-    /// user map or host name in slot `what`. A number space
+    /// user map, host name or network space in slot `what`. A number space
     /// (radix-number-space(2)), with the write right, must be the caller's
     /// own or below it, and the child is given its numbers there; a user
     /// map (radix-user-map(2)), with the write right, must be of the
@@ -968,7 +971,13 @@ interface process = 0x000a version 15 {
     /// SLOT_HOST (radix-startup(2)) with the rights it has in `what`
     /// (occupied if that slot holds one), and its Linux programs change the
     /// name only if those include the write right and they have
-    /// CAP_SYS_ADMIN inside their user map. Fails with invalid_argument for a
+    /// CAP_SYS_ADMIN inside their user map; a network space
+    /// (radix-network-space(2)), with the read right, becomes the child's
+    /// network: its sockets are made in it, and its SLOT_NETWORK holds a
+    /// capability to it with the rights it has in `what`, its other network
+    /// slots emptied, so that it holds no network capability of the
+    /// machine's (since version 16, ADR 0638), and a segment's
+    /// capability is wrong_kind. Fails with invalid_argument for a
     /// space or map the child may not join, or one it is in already, and
     /// with wrong_kind for anything else in `what`. Needs the control
     /// right on the caller's own process and on `child`. (Since version
@@ -1037,15 +1046,17 @@ interface process = 0x000a version 15 {
     method make_host_name = 74 (name: in bytes, domain: in bytes, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
                 bad_address];
-    /// Puts in slot `to` a capability, with the read and write rights, to
-    /// the number space, user map or host name (`kind`) process `pid`, as
-    /// the caller numbers it, is in, as a container runtime joins a
-    /// running container. Fails with no_such_process if no process has
-    /// that number, with invalid_argument if it is in none of that kind
-    /// (the machine's), and with not_permitted unless the caller's user is
-    /// the process's real user, as Linux asks to open `/proc/<pid>/ns`.
-    /// Needs the control right on the caller's own process. (Since version
-    /// 15, ADR 0634.)
+    /// Puts in slot `to` a capability, with the read and write rights (a
+    /// network space's, all its own), to
+    /// the number space, user map, host name or network space (`kind`)
+    /// process `pid`, as the caller numbers it, is in, as a container
+    /// runtime joins a running container. Fails with no_such_process if
+    /// no process has that number, with invalid_argument if it is in none
+    /// of that kind (the machine's), and with not_permitted unless the
+    /// caller's user is the process's real user, as Linux asks to open
+    /// `/proc/<pid>/ns`. Needs the control right on the caller's own
+    /// process. (Since version 15, ADR 0634; the network space since
+    /// version 16, ADR 0638.)
     method namespace_of = 75 (pid: u64, kind: NamespaceKind, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_such_process,
                 not_permitted, no_memory];

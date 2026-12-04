@@ -287,7 +287,7 @@ struct CaptureCounts {
 
 /// A range of the network's ports, and the rights to connect out, to
 /// listen on them, and to set the interfaces up.
-interface network = 0x000f version 7 {
+interface network = 0x000f version 8 {
     kind = network;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`:
     /// one that is neither bound nor connected (POSIX's `socket`). Needs
@@ -409,4 +409,28 @@ interface network = 0x000f version 7 {
                              -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_device, busy, occupied, no_memory];
+    /// Makes a network space (radix-network-space(2)) of its own, as a
+    /// container's network, and puts a capability with every right to it
+    /// in slot `to`. It has a loopback of its own, up, and no place on a
+    /// segment; its sockets, and the ports it publishes, may use of the
+    /// machine what this capability's rights and ports allow, and the
+    /// caller's user owns it. Needs the send or the receive right. (Since
+    /// version 8, ADR 0638.)
+    method make_space = 11 (to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory];
+    /// Puts in slot `to` a capability, with every right, to the caller's
+    /// segment called `name`, 1 to SEGMENT_NAME_MAX letters, digits, `.`,
+    /// `-` and `_`, which a network space joins (radix-network-space(2)'s
+    /// `join_segment`): the segment of that name that is alive, or a new
+    /// one. `v4`, 5 bytes of an IPv4 address and the length of its prefix,
+    /// and `v6`, 17 bytes of an IPv6 address and its prefix's length, say
+    /// the prefixes; each empty takes the live segment's, or the
+    /// default's (10.88.0.0/16, fd00:88::/64) for a new one, and each the
+    /// live segment does not have is invalid_argument. A segment is found
+    /// by its owner's name alone: another person's of the same name is
+    /// not this one. A segment goes with its last member and capability.
+    /// Needs the control right. (Since version 8, ADR 0638.)
+    method open_segment = 12 (name: in bytes, v4: in bytes, v6: in bytes, to: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
+                no_memory, bad_address];
 }

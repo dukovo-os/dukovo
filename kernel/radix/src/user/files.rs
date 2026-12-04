@@ -23,6 +23,7 @@
 //! Phase 12 network sockets (`fs::inet`) are bound and connected through
 //! network capabilities, whose rights and ports allow it (ADR 0183).
 
+use alloc::sync::Arc;
 use core::mem::size_of;
 use core::ops::Range;
 
@@ -58,8 +59,10 @@ use super::users::{Caller, UserMapRef};
 use super::{Result, UserRef, UserThread, cap_error, error};
 use crate::fs::{self, Description, FileObject, FileRef, inet, locks, notify, pipe, socket, tty};
 use crate::net::firewall::Owner;
+use crate::net::space::SpaceRef;
 use crate::net::{self, Reach};
 use crate::{Arch, caps};
+use radix_net::subnet::Route;
 
 /// The most bytes one read or write moves, as on Linux.
 pub const IO_MAX: u64 = 0x7fff_f000;
@@ -3286,7 +3289,8 @@ pub(super) fn bind_address_of(
     address: impl FnOnce() -> Result<inet::Given>,
 ) -> Result<()> {
     let (_, socket) = inet_of(found, Rights::WRITE)?;
-    let authority = network(user, network_slot, Rights::NONE)?;
+    let (authority, space) = network(user, network_slot, Rights::NONE)?;
+    same_space(socket, space.as_ref())?;
     if !authority.rights.contains(Rights::SEND)
         && !authority.rights.contains(Rights::LOCAL)
         && !authority.rights.contains(Rights::RECEIVE)
@@ -3309,7 +3313,7 @@ pub(super) fn connect_address_of(
 ) -> Result<()> {
     let (file, socket) = inet_of(found, Rights::WRITE)?;
     let to = to()?;
-    network_to(user, network_slot, &to)?;
+    network_to(user, network_slot, socket, &to)?;
     socket.connect(to, file.description().non_blocking)
 }
 
@@ -3379,7 +3383,7 @@ pub(super) fn send_to_of(
         inet::Kind::Stream => None,
         inet::Kind::Datagram | inet::Kind::Ping => {
             let to = to()?;
-            network_to(user, network_slot, &to)?;
+            network_to(user, network_slot, socket, &to)?;
             Some(to)
         }
     };
@@ -3505,10 +3509,34 @@ fn description_owner(
 /// reaches `to` (ADR 0337): the local right reaches the networks this
 /// machine is on, the send right those beyond them, and either the
 /// machine itself.
-fn network_to(user: &UserRef, slot: u32, to: &inet::Given) -> Result<inet::Authority> {
-    let authority = network(user, slot, Rights::NONE)?;
-    let rights = authority.rights;
-    let (reaches, needs) = match net::reach(to.ip()) {
+///
+/// A network space's capability reaches the space's own addresses and its
+/// segment's with the send right, and the machine and what lies beyond it,
+/// through the gateway or out, as the rights of the capability the space
+/// was made from do (ADR 0638).
+fn network_to(
+    user: &UserRef,
+    slot: u32,
+    socket: &inet::InetSocket,
+    to: &inet::Given,
+) -> Result<inet::Authority> {
+    let (authority, space) = network(user, slot, Rights::NONE)?;
+    same_space(socket, space.as_ref())?;
+    let (rights, reach) = match &space {
+        None => (authority.rights, net::reach(to.ip())),
+        Some(space) => {
+            if !authority.rights.contains(Rights::SEND) {
+                return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+            }
+            match net::space::route(space, to.ip()) {
+                Route::Loopback | Route::Segment => return Ok(authority),
+                // The gateway carries it to the machine itself.
+                Route::Gateway => (space.authority().rights, Reach::Own),
+                Route::Outside => (space.authority().rights, net::reach(to.ip())),
+            }
+        }
+    };
+    let (reaches, needs) = match reach {
         Reach::Own => {
             (rights.contains(Rights::SEND) || rights.contains(Rights::LOCAL), Rights::SEND)
         }
@@ -3519,6 +3547,17 @@ fn network_to(user: &UserRef, slot: u32, to: &inet::Given) -> Result<inet::Autho
         return Err(Kernel::MissingRights.status(u32::from(needs.bits())));
     }
     Ok(authority)
+}
+
+/// Whether `space`, the network space of the capability a socket's call
+/// came through (none for a machine's), is the socket's own: wrong_kind
+/// if it is not (ADR 0638).
+fn same_space(socket: &inet::InetSocket, space: Option<&SpaceRef>) -> Result<()> {
+    match (socket.space(), space) {
+        (None, None) => Ok(()),
+        (Some(own), Some(given)) if Arc::ptr_eq(&own, given) => Ok(()),
+        _ => Err(error(Kernel::WrongKind)),
+    }
 }
 
 /// The count `receive_from` and `receive_message` return for `received`:
@@ -3597,12 +3636,24 @@ fn put_address(bytes: [u8; radix_abi::network::Address::SIZE], buffer: UserBuffe
 }
 
 /// What the network capability in the caller's slot `slot` allows, if it
-/// has the rights `needs`.
-fn network(user: &UserRef, slot: u32, needs: Rights) -> Result<inet::Authority> {
+/// has the rights `needs`, and for a network space's the space: its range
+/// of ports is all of them.
+fn network(
+    user: &UserRef,
+    slot: u32,
+    needs: Rights,
+) -> Result<(inet::Authority, Option<SpaceRef>)> {
     let cap = objects::capability(user.cspace, slot)?;
+    if cap.kind() == ObjectKind::NetworkSpace {
+        let object = objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, needs)?.1;
+        // A segment's capability is no network's.
+        let Object::NetworkSpace(space) = object else { return Err(error(Kernel::WrongKind)) };
+        let authority = inet::Authority { rights: cap.rights(), ports: (0, 65_536) };
+        return Ok((authority, Some(space)));
+    }
     cap.check(ObjectKind::Network, needs).map_err(cap_error)?;
     let ports = cap.range().ok_or(error(Kernel::WrongKind))?;
-    Ok(inet::Authority { rights: cap.rights(), ports })
+    Ok((inet::Authority { rights: cap.rights(), ports }, None))
 }
 
 /// The address, radix-network(2)'s Address, the caller's `buffer` holds.

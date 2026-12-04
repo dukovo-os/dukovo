@@ -33,7 +33,7 @@
 //! is held as a port is, of a protocol of its own.
 
 use core::ops::Deref;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::network::EPHEMERAL_FIRST;
 use radix_random as random;
@@ -91,7 +91,14 @@ struct Cursor(AtomicUsize);
 pub struct Tables {
     tables: [Table; 6],
     cursors: [Cursor; 3],
+    /// The ports the kernel picks from, the first in the high half and the
+    /// last in the low: EPHEMERAL_FIRST to 65,535 until
+    /// [`Tables::set_range`] says another.
+    range: AtomicU32,
 }
+
+/// [`Tables::range`] before anything sets it.
+const DEFAULT_RANGE: u32 = ((EPHEMERAL_FIRST as u32) << 16) | 0xffff;
 
 impl Tables {
     /// Tables in which no port is held, for a static's initializer: made
@@ -101,7 +108,26 @@ impl Tables {
         Tables {
             tables: [const { Table { words: [const { AtomicU64::new(0) }; 1024] } }; 6],
             cursors: [const { Cursor(AtomicUsize::new(0)) }; 3],
+            range: AtomicU32::new(DEFAULT_RANGE),
         }
+    }
+
+    /// The ports the kernel picks from, the first and the last: Linux's
+    /// `ip_local_port_range`.
+    pub fn range(&self) -> (u16, u16) {
+        let range = self.range.load(Ordering::Relaxed);
+        ((range >> 16) as u16, range as u16)
+    }
+
+    /// Has the kernel pick from `first` to `last` from now on, which must
+    /// be ports, `first` not above `last`: false, and nothing changed, if
+    /// they are not.
+    pub fn set_range(&self, first: u16, last: u16) -> bool {
+        if first == 0 || first > last {
+            return false;
+        }
+        self.range.store((u32::from(first) << 16) | u32::from(last), Ordering::Relaxed);
+        true
     }
 
     fn table(&self, protocol: Protocol, v6: bool) -> &Table {
@@ -158,7 +184,8 @@ impl Tables {
     }
 
     /// Takes a port of `protocol` and `versions` that no socket holds, from
-    /// those the kernel picks from, in the tables `owner` is. For TCP, the
+    /// those the kernel picks from ([`Tables::range`]), in the tables `owner`
+    /// is. For TCP, the
     /// next free one after a place chosen at random the first time, so that
     /// the ports a machine uses are not guessed from its boot, and one just
     /// closed is not soon used again for a connection still closing at the
@@ -175,15 +202,17 @@ impl Tables {
         reuse: Reuse,
     ) -> Option<Held<O>> {
         let cursor = &owner.cursors[protocol as usize].0;
+        let (first, last) = owner.range();
+        let count = usize::from(last) - usize::from(first) + 1;
         if protocol != Protocol::Tcp {
-            cursor.store(random::u64() as usize % EPHEMERAL, Ordering::Relaxed);
+            cursor.store(random::u64() as usize % count, Ordering::Relaxed);
         } else if cursor.load(Ordering::Relaxed) == 0 {
-            let start = (random::u64() % EPHEMERAL as u64) as usize + 1;
+            let start = (random::u64() % count as u64) as usize + 1;
             let _ = cursor.compare_exchange(0, start, Ordering::Relaxed, Ordering::Relaxed);
         }
-        for _ in 0..EPHEMERAL {
+        for _ in 0..count {
             let next = cursor.fetch_add(1, Ordering::Relaxed);
-            let port = EPHEMERAL_FIRST as usize + next % EPHEMERAL;
+            let port = usize::from(first) + next % count;
             let Some(held) = Tables::take(owner.clone(), protocol, versions, port as u16) else {
                 continue;
             };
@@ -253,9 +282,6 @@ impl Tables {
         }
     }
 }
-
-/// The ports the kernel picks from: EPHEMERAL_FIRST to 65,535.
-const EPHEMERAL: usize = 65_536 - EPHEMERAL_FIRST as usize;
 
 /// The most ports held by sockets bound to an interface at once, in all
 /// tables.

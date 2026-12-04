@@ -56,11 +56,12 @@ pub mod memory;
 pub mod ports;
 pub mod proc;
 pub mod program;
+pub mod space;
 pub mod tunnel;
 pub mod waiters;
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::mem::ManuallyDrop;
@@ -88,7 +89,7 @@ use radix_virtio::net::{MAX_FRAME, Net};
 use radix_virtio::{NO_VECTOR, Transport};
 
 use crate::Arch;
-use crate::sched::{self, Options, Policy, ThreadRef};
+use crate::sched::{self, Options, Policy, ThreadRef, wait};
 use crate::user::network::Ipv6Change;
 
 /// The most network interfaces besides the loopback one: cards, bridges
@@ -418,7 +419,7 @@ pub struct Interface {
     orphans: Mutex<Vec<Orphan, Kmalloc>>,
     /// The lease of its stack's socket slots, which come back when the
     /// stack moves to more. Taken with the stack's lock held.
-    slots: Mutex<Lease<SocketStorage<'static>, Kmalloc>>,
+    slots: Mutex<Slots>,
     /// The listening sockets' pools on it, which it refills after each
     /// poll that changed something (ADR 0494). Taken with the stack's lock
     /// held, or alone.
@@ -435,6 +436,78 @@ pub struct Interface {
     /// What its card is, set as the card is attached, for a card the
     /// kernel drives.
     pub hardware: Once<Hardware>,
+    /// Whether whoever gave its stack work polls it at once, as the
+    /// loopback link's is: `lo` and the stacks of network spaces and
+    /// segments.
+    here: bool,
+    /// The memory of a space's or a segment's stack that was lent to it,
+    /// which comes back once the stack is dropped: it is declared after
+    /// the stack, whose fields are dropped first.
+    #[expect(dead_code, reason = "held so that the lent memory comes back when it is dropped")]
+    lent: Option<Lent>,
+}
+
+/// A lease and the slice it lent, which [`Loan`] ends when it is dropped.
+/// A raw pointer to the slice is kept: nothing reads or writes through it.
+struct Loan<T: 'static> {
+    lease: Option<Lease<T, Kmalloc>>,
+    at: *mut [T],
+}
+
+// SAFETY: nothing reaches the memory through a loan, which is a lease and
+// the address the lease lent.
+#[allow(unsafe_code)]
+unsafe impl<T: Send> Send for Loan<T> {}
+// SAFETY: as above, and a shared loan reaches nothing.
+#[allow(unsafe_code)]
+unsafe impl<T: Sync> Sync for Loan<T> {}
+
+impl<T: 'static> Loan<T> {
+    /// Lends `values`: the loan, and the slice to give to a stack.
+    fn of(values: Vec<T, Kmalloc>) -> (Loan<T>, &'static mut [T]) {
+        let (lease, slice) = lease::lend(values);
+        let at = ptr::from_mut(slice);
+        (Loan { lease: Some(lease), at }, slice)
+    }
+
+    /// Takes its memory back, from where it came back to: false if it
+    /// was not where it was lent, and stays lent.
+    ///
+    /// # Safety
+    ///
+    /// Every reference to the slice must be gone, as [`Lease::end`] says.
+    #[allow(unsafe_code)]
+    unsafe fn end(mut self, values: *mut [T]) -> bool {
+        let Some(lease) = self.lease.take() else { return true };
+        // SAFETY: the caller's.
+        unsafe { lease.end(values) }.is_ok()
+    }
+}
+
+impl<T: 'static> Drop for Loan<T> {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        let Some(lease) = self.lease.take() else { return };
+        // SAFETY: a loan is dropped after the stack its slice was lent to:
+        // the interface declares its stack before it, and a field is
+        // dropped after those before it. No reference to the slice is
+        // left, and `end` checks that it is where it was lent.
+        if unsafe { lease.end(self.at) }.is_err() {
+            warn!("Net: lent memory did not come back");
+        }
+    }
+}
+
+/// The socket slots of a stack, lent: the lease, and where it is.
+type Slots = Loan<SocketStorage<'static>>;
+
+/// What was lent to a network space's or a segment's stack besides its
+/// socket slots: a frame it receives and one it sends, and its link's
+/// ring.
+struct Lent {
+    _receive: Loan<u8>,
+    _transmit: Loan<u8>,
+    _ring: Loan<u8>,
 }
 
 /// A listening socket's smoltcp sockets on one interface (ADR 0494): the
@@ -469,7 +542,7 @@ impl Interface {
     /// interface does it at once, in the caller's thread; a card's thread
     /// is woken to do it. Called without its stack's lock.
     pub fn kick(&self) {
-        if self.is_loopback() {
+        if self.here {
             self.poll_here();
         } else {
             self.wake();
@@ -600,16 +673,16 @@ impl Interface {
                 return false;
             }
         }
-        let Some((lease, slots)) = slots(len) else { return false };
+        let Some((loan, slots)) = slots(len) else { return false };
         match stack.grow_sockets(slots) {
             Ok(old) => {
                 let old = ptr::from_mut(old);
-                let old_lease = core::mem::replace(&mut *self.slots.lock(), lease);
+                let old_loan = core::mem::replace(&mut *self.slots.lock(), loan);
                 // SAFETY: `old` is the slots the stack had, given back as the
                 // return value of `grow_sockets` and turned into a raw pointer
                 // at once: nothing else reaches them. `end` checks they are
                 // where they were lent.
-                if unsafe { old_lease.end(old) }.is_err() {
+                if !unsafe { old_loan.end(old) } {
                     warn!("Net: {}: its old socket slots did not come back", self.name);
                 }
                 info!("Net: {} has room for {len} sockets", self.name);
@@ -618,7 +691,7 @@ impl Interface {
             Err(slots) => {
                 // SAFETY: as above: `slots` came back as `grow_sockets`'
                 // return value.
-                if unsafe { lease.end(ptr::from_mut(slots)) }.is_err() {
+                if !unsafe { loan.end(ptr::from_mut(slots)) } {
                     warn!("Net: {}: socket slots did not come back", self.name);
                 }
                 false
@@ -678,7 +751,7 @@ impl Interface {
             // there is no stray segment for TIME_WAIT to wait out.
             let gone = match state {
                 Some(tcp::State::Closed) | None => true,
-                Some(tcp::State::TimeWait) => self.is_loopback(),
+                Some(tcp::State::TimeWait) => self.here,
                 Some(_) => false,
             };
             if gone {
@@ -727,7 +800,6 @@ pub enum InterfaceRef {
     /// One of the machine's: `lo` or a card.
     Machine(&'static Interface),
     /// A stack made for a network space or a segment.
-    #[expect(dead_code, reason = "made by the stacks of network spaces")]
     Space(Arc<Interface, Kmalloc>),
 }
 
@@ -780,6 +852,21 @@ pub fn interfaces() -> impl Iterator<Item = &'static Interface> {
 pub fn first_ipv4() -> Option<[u8; 4]> {
     interfaces().filter(|interface| !interface.is_loopback()).find_map(|interface| {
         interface.stack.lock().ipv4_addresses().next().map(|cidr| cidr.address().octets())
+    })
+}
+
+/// The first global IPv6 address of the first card's interface that has
+/// one: where the gateway of a network space carries what is sent to it
+/// over IPv6 (ADR 0638).
+pub fn first_ipv6() -> Option<Ipv6Address> {
+    interfaces().filter(|interface| !interface.is_loopback()).find_map(|interface| {
+        let stack = interface.stack.lock();
+        stack.ipv6_addresses().map(|cidr| cidr.address()).find(|address| {
+            !ipv6::link_local(address)
+                && !address.is_loopback()
+                && !address.is_unspecified()
+                && !address.is_multicast()
+        })
     })
 }
 
@@ -1042,7 +1129,7 @@ fn start_loopback() -> Result<(), &'static str> {
     stack.set_ipv6_addresses(&[Ipv6Cidr::new(LOOPBACK_IPV6, 128)]);
     let mut name = TextBuf::<16>::new();
     let _ = name.write_str("lo");
-    let interface = interface(name, 0, stack, slots).ok_or("out of memory")?;
+    let interface = interface(name, 0, stack, slots, true, None).ok_or("out of memory")?;
     if LO.set(interface).is_err() {
         return Err("it was started already");
     }
@@ -1054,12 +1141,15 @@ fn start_loopback() -> Result<(), &'static str> {
 }
 
 /// An interface named `name`, numbered `number`, of `stack`, whose socket
-/// slots `slots` lent.
+/// slots `slots` lent; `here` if its stack is polled by whoever gave it
+/// work, and `lent` the rest of the memory lent to it, if any.
 fn interface(
     name: TextBuf<16>,
     number: usize,
     stack: Box<Stack<Card>, Kmalloc>,
-    slots: Lease<SocketStorage<'static>, Kmalloc>,
+    slots: Slots,
+    here: bool,
+    lent: Option<Lent>,
 ) -> Option<Interface> {
     let mut orphans = Vec::new_in(kmalloc());
     orphans.try_reserve_exact(stack.socket_slots()).ok()?;
@@ -1074,6 +1164,8 @@ fn interface(
         wake_at: AtomicU64::new(u64::MAX),
         gone: AtomicBool::new(false),
         hardware: Once::new(),
+        here,
+        lent,
     })
 }
 
@@ -1087,6 +1179,224 @@ fn run_thread(interface: &'static Interface) -> Result<(), &'static str> {
             Ok(())
         }
         Err(_) => Err("its thread could not start"),
+    }
+}
+
+/// The sockets the stack of a network space or a segment has slots for at
+/// first: it grows as the machine's do.
+const SPACE_SOCKETS: usize = 32;
+/// The MTU of a segment's link, as an ethernet's.
+const SEGMENT_MTU: usize = 1500;
+/// The bytes of packets a segment's link holds until its stack takes them
+/// back: 32 of the longest.
+const SEGMENT_RING: usize = Loopback::ring_for(32, SEGMENT_MTU);
+
+/// The stacks of the network spaces and segments that live, which the
+/// `netspaces` thread polls for their timers (ADR 0638). A sender polls a
+/// stack at once, as `lo`'s are.
+struct Spaces {
+    list: Mutex<Vec<Weak<Interface, Kmalloc>, Kmalloc>>,
+    thread: Once<Option<ThreadRef>>,
+}
+
+static SPACES: Once<Spaces> = Once::new();
+
+/// A stack that was built, or none if there was no memory for it.
+type Built = Option<Box<Stack<Card>, Kmalloc>>;
+
+/// What a network space's stack is built from: the link's ring, its MTU and
+/// the stack's memory.
+struct ToBuild {
+    ring: &'static mut [u8],
+    mtu: usize,
+    memory: Memory,
+}
+
+/// What the thread that builds a stack is asked, and its answer.
+static TO_BUILD: Mutex<Option<ToBuild>> = Mutex::new(None);
+static BUILT: Mutex<Option<Built>> = Mutex::new(None);
+/// Whether a stack is being built: one at a time.
+static BUILDING: AtomicBool = AtomicBool::new(false);
+static BUILT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The pages of the stack of the thread that builds a network space's
+/// stack: the stack and its card are built on it, as a bridge's are
+/// (`links::MAKER_STACK_PAGES`), and not in the frames of the system call
+/// that makes the space, whose stack is 16 KiB (ADR 0058).
+const BUILDER_STACK_PAGES: usize = 16;
+
+/// The wait key of the builds.
+fn build_key() -> usize {
+    ptr::addr_of!(BUILDING) as usize
+}
+
+/// Builds a network space's stack on a thread of its own, which this one
+/// waits for: `None` if there is no memory, or the thread cannot start.
+fn build_stack(to_build: ToBuild) -> Built {
+    // One at a time: the thread takes what is asked from a place there is
+    // one of.
+    while BUILDING.swap(true, Ordering::AcqRel) {
+        wait::wait_until(build_key(), "netspace", || !BUILDING.load(Ordering::Acquire));
+    }
+    *TO_BUILD.lock() = Some(to_build);
+    let before = BUILT_COUNT.load(Ordering::Acquire);
+    let options = Options::new().policy(Policy::Fair { nice: -5 }).stack_pages(BUILDER_STACK_PAGES);
+    let built = match sched::spawn("netspace", build_on_thread, 0, options) {
+        Ok(thread) => {
+            sched::release(&thread);
+            wait::wait_until(build_key(), "netspace", || {
+                BUILT_COUNT.load(Ordering::Acquire) != before
+            });
+            BUILT.lock().take().flatten()
+        }
+        Err(_) => None,
+    };
+    // What was not taken, if the thread did not start, is let go.
+    *TO_BUILD.lock() = None;
+    BUILDING.store(false, Ordering::Release);
+    wait::wake_all(build_key());
+    built
+}
+
+/// The thread that builds a stack: its frame holds the card and the
+/// stack's construction, which are large.
+fn build_on_thread(_: usize) {
+    let asked = TO_BUILD.lock().take();
+    let stack = asked.and_then(|ToBuild { ring, mtu, memory }| {
+        new_stack(Card::Loopback(Loopback::new(ring, mtu)), memory)
+    });
+    *BUILT.lock() = Some(stack);
+    BUILT_COUNT.fetch_add(1, Ordering::AcqRel);
+    wait::wake_all(build_key());
+}
+
+/// Makes the stack of a segment if `segment`, else a network space's `lo`,
+/// on a loopback link, with its memory lent from the heap, and has the
+/// `netspaces` thread poll it for its timers. Never inlined: the stack is
+/// built in a frame of its own (ADR 0058).
+#[inline(never)]
+fn space_stack(segment: bool) -> Option<Arc<Interface, Kmalloc>> {
+    let (name, number, mtu, ring_len) = if segment {
+        ("eth0", 1, SEGMENT_MTU, SEGMENT_RING)
+    } else {
+        ("lo", 0, LOOPBACK_MTU, LOOPBACK_RING)
+    };
+    let (ring_loan, ring) = Loan::of(radix_mm::bytes::zeroed(ring_len, kmalloc()).ok()?);
+    let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(mtu, kmalloc()).ok()?);
+    let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(mtu, kmalloc()).ok()?);
+    let (slots, sockets) = slots(SPACE_SOCKETS)?;
+    let to_build = ToBuild { ring, mtu, memory: Memory { receive, transmit, sockets } };
+    let stack = build_stack(to_build)?;
+    let mut text = TextBuf::<16>::new();
+    let _ = text.write_str(name);
+    let lent = Lent { _receive: receive_loan, _transmit: transmit_loan, _ring: ring_loan };
+    let interface = interface(text, number, stack, slots, true, Some(lent))?;
+    let interface = Arc::try_new_in(interface, kmalloc()).ok()?;
+    let spaces = SPACES
+        .call_once(|| Spaces { list: Mutex::new(Vec::new_in(kmalloc())), thread: Once::new() });
+    let thread = spaces.thread.call_once(|| {
+        let options = Options::new().held().policy(Policy::Fair { nice: -5 });
+        let thread = sched::spawn("netspaces", run_spaces, 0, options).ok()?;
+        let kept = thread.clone();
+        sched::release(&thread);
+        Some(kept)
+    });
+    let Some(thread) = thread else {
+        error!("Net: the thread of the network spaces could not start");
+        return None;
+    };
+    let _ = interface.thread.set(thread.clone());
+    let mut list = spaces.list.lock();
+    list.try_reserve(1).ok()?;
+    let _ = list.push_within_capacity(Arc::downgrade(&interface));
+    Some(interface)
+}
+
+/// The stack of a new network space's `lo`: 127.0.0.1/8 and ::1, with
+/// room for its sockets.
+pub fn space_loopback() -> Option<Arc<Interface, Kmalloc>> {
+    let interface = space_stack(false)?;
+    {
+        let mut stack = interface.stack.lock();
+        stack.set_ipv4_addresses(&[Ipv4Cidr::new(LOOPBACK, 8)]);
+        stack.set_ipv6_addresses(&[Ipv6Cidr::new(LOOPBACK_IPV6, 128)]);
+    }
+    Some(interface)
+}
+
+/// The stack of a new segment of the prefixes `v4` and `v6`, with the
+/// gateway's addresses, the first host of each, which are the members'
+/// to come (ADR 0638).
+pub fn segment_stack(v4: Ipv4Address, v6: Ipv6Address) -> Option<Arc<Interface, Kmalloc>> {
+    let interface = space_stack(true)?;
+    {
+        let mut stack = interface.stack.lock();
+        stack.set_ipv4_addresses(&[Ipv4Cidr::new(v4, 32)]);
+        stack.set_ipv6_addresses(&[Ipv6Cidr::new(v6, 128)]);
+    }
+    Some(interface)
+}
+
+/// The thread that polls the timers of the stacks of network spaces and
+/// segments, as `lo`'s thread does for `lo`'s: a sender polls its stack at
+/// once, and wakes this thread if a timer it set is due before the thread
+/// would wake.
+fn run_spaces(_: usize) {
+    let Some(spaces) = SPACES.get() else { return };
+    loop {
+        let mut next: Option<u64> = None;
+        let mut at = 0;
+        loop {
+            let weak = spaces.list.lock().get(at).cloned();
+            let Some(weak) = weak else { break };
+            let Some(interface) = weak.upgrade() else {
+                let mut list = spaces.list.lock();
+                if list.get(at).is_some_and(|other| other.ptr_eq(&weak)) {
+                    list.swap_remove(at);
+                }
+                continue;
+            };
+            let due = interface.tick();
+            next = [next, due].into_iter().flatten().min();
+            at += 1;
+        }
+        match next {
+            Some(due) if due <= sched::now_ns() => sched::yield_now(),
+            Some(due) => sched::block_until(due, "netspaces"),
+            None => sched::block("netspaces"),
+        }
+    }
+}
+
+impl Interface {
+    /// Polls its stack and takes its orphans that have gone, for the
+    /// `netspaces` thread: when it wants to be polled next.
+    fn tick(&self) -> Option<u64> {
+        let mut stack = self.stack.lock();
+        let now = sched::now_ns();
+        if stack.poll(now) {
+            self.refill(&mut stack, now);
+        }
+        let orphans = self.reap(&mut stack, now);
+        let after = sched::now_ns();
+        let delay = stack.poll_delay(after).map(|delay| after.saturating_add(delay));
+        let due = [delay, orphans].into_iter().flatten().min();
+        // Under the stack's lock, as `run` does it.
+        self.wake_at.store(due.unwrap_or(u64::MAX), Ordering::Relaxed);
+        due
+    }
+}
+
+impl Drop for Interface {
+    /// The orphans of a stack that goes, a space's or a segment's, are
+    /// taken out of it, and their memory with them.
+    fn drop(&mut self) {
+        let name = self.name.clone();
+        let orphans = core::mem::replace(self.orphans.get_mut(), Vec::new_in(kmalloc()));
+        let stack = self.stack.0.get_mut();
+        for orphan in orphans {
+            end_orphan(stack, orphan, name.as_str());
+        }
     }
 }
 
@@ -1164,10 +1474,8 @@ fn values<T>(make: fn() -> T, len: usize) -> Option<Vec<T, Kmalloc>> {
 }
 
 /// Slots for `len` sockets, lent from the heap.
-fn slots(
-    len: usize,
-) -> Option<(Lease<SocketStorage<'static>, Kmalloc>, &'static mut [SocketStorage<'static>])> {
-    values(|| SocketStorage::EMPTY, len).map(lease::lend)
+fn slots(len: usize) -> Option<(Slots, &'static mut [SocketStorage<'static>])> {
+    values(|| SocketStorage::EMPTY, len).map(Loan::of)
 }
 
 /// The leases of a pinger's memory, which comes back when it closes.
@@ -1877,7 +2185,7 @@ fn build(
     stack.set_hooks(Some(links::hooks(index + 1)));
     stack.set_reporter(Some(Reporter { number: index + 1, hear: errors::hear }));
     stack.set_tap(Some(capture::tap(index + 1)));
-    interface(name, index + 1, stack, slots).ok_or(Failure::Other("out of memory"))
+    interface(name, index + 1, stack, slots, false, None).ok_or(Failure::Other("out of memory"))
 }
 
 /// Gives a bridge or VLAN named `name`, with the MAC address `mac`, its
