@@ -241,8 +241,6 @@ boot-manager-move userspace/programs/systools/src/boot_setup.rs userspace/progra
 boot-manager-move userspace/programs/systools/src/rgrub.rs
 boot-manager-move-refused boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-move-refused userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
-boot-manager-no-variables boot/manager/ boot/stub/ boot/startup-image/
-boot-manager-no-variables userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
 boot-manager-serial-amt boot/manager/ boot/stub/ boot/startup-image/
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/

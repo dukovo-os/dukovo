@@ -563,8 +563,7 @@ mod tests {
     #[derive(Default)]
     struct Vars {
         set: BTreeMap<String, Vec<u8>>,
-        /// A store that refuses every write, as some clouds' and a
-        /// read-only OVMF store do.
+        /// A store that refuses every write, as some firmware does.
         read_only: bool,
     }
 

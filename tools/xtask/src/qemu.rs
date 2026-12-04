@@ -67,11 +67,6 @@ pub struct DirectBoot {
     pub cmdline: String,
 }
 
-/// In a case's `qemu`, the marker that makes OVMF's variable store
-/// read-only (`boot-manager-no-variables`): QEMU is not given the marker
-/// itself.
-pub const READ_ONLY_VARIABLES: &str = "<read-only variables>";
-
 /// One virtual machine.
 pub struct Machine {
     /// Firmware to boot through.
@@ -170,7 +165,7 @@ impl Machine {
             self.extra
                 .iter()
                 .enumerate()
-                .filter(|(i, a)| !skip.contains(i) && *a != READ_ONLY_VARIABLES)
+                .filter(|(i, _)| !skip.contains(i))
                 .map(|(_, a)| a.clone()),
         );
         args
@@ -181,15 +176,8 @@ impl Machine {
         if let (Firmware::Uefi, Some((code, vars))) = (self.firmware, &self.ovmf) {
             args.push("-drive".into());
             args.push(format!("if=pflash,format=raw,readonly=on,file={}", option_value(code)));
-            // A read-only variable store: the firmware boots, and every
-            // write of a variable is refused.
-            let read_only = if self.extra.iter().any(|arg| arg == READ_ONLY_VARIABLES) {
-                ",readonly=on"
-            } else {
-                ""
-            };
             args.push("-drive".into());
-            args.push(format!("if=pflash,format=raw{read_only},file={}", option_value(vars)));
+            args.push(format!("if=pflash,format=raw,file={}", option_value(vars)));
         }
         let image = option_value(&self.image);
         let drive = match &self.write_log {

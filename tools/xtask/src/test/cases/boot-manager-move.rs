@@ -15,9 +15,10 @@
 //! *boot-setup status* says so; the start after has *loader=dukovo* on its
 //! command line, the health check puts the boot manager first in the
 //! firmware's order, and the start after that has it too.
-//! *boot-manager-move-refused* and *boot-manager-no-variables* are this
-//! case with a boot manager that cannot start, and with variables that
-//! cannot be written.
+//! *boot-manager-move-refused* is this case with a boot manager that
+//! cannot start. A firmware that refuses every variable write has no boot
+//! test: OVMF keeps the writes to a read-only store in memory instead, so
+//! the move's last step is tested on the host (`keep_boot`).
 
 use super::super::*;
 use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, started};
