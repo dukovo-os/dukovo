@@ -361,3 +361,11 @@ fn pe_refuses_headers_that_are_not_whole_file_alignment_units() {
         PeError::Damaged("SizeOfHeaders is not a multiple of the file alignment")
     );
 }
+
+#[test]
+fn pe_reads_the_dll_characteristics() {
+    let mut file = stub(0x400);
+    put16(&mut file, 0x44 + 20 + 70, 0x0140);
+    assert_eq!(dll_characteristics(&file), Ok(0x0140));
+    assert_eq!(dll_characteristics(b"not an image"), Err(PeError::NotPe));
+}

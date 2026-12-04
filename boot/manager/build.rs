@@ -4,7 +4,8 @@
 //! Link arguments for the boot manager: the image says it runs with no page
 //! both writable and executable (`/NXCOMPAT`) and may be loaded anywhere
 //! (`/DYNAMICBASE`), as firmware that enforces memory protection and
-//! Secure Boot's checks expect (design 3.1). `ob` checks the result.
+//! Secure Boot's checks expect (design 3.1), and carries no time of its
+//! link (`/Brepro`). `ob` checks the result.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,10 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "uefi") {
         println!("cargo:rustc-link-arg-bins=/NXCOMPAT");
         println!("cargo:rustc-link-arg-bins=/DYNAMICBASE");
+        // The COFF header's time stamp is a hash of the image, not the time
+        // of the link, so that two builds of one commit are the same bytes
+        // (ADR 0535).
+        println!("cargo:rustc-link-arg-bins=/Brepro");
     }
     println!("cargo:rerun-if-changed=build.rs");
 }

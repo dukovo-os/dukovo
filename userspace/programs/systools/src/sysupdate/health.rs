@@ -521,6 +521,7 @@ fn verdict(
     // (ADR 0543), but not on a try of changes bisect, nor before a restart.
     let restarts = matches!(bisected, Some((Some(_), _)));
     if trial.is_none() && !restarts && matches!(checked, Checked::Proved(_) | Checked::Start) {
+        super::keep_boot::follow(root);
         super::keep_rescue::ask_when_due(root);
     }
     match bisected {

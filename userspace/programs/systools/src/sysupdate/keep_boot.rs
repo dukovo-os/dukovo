@@ -1,0 +1,829 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The boot manager kept current, and the move from GRUB (design 1.2 step
+//! 1a, 3.7.3 and 3.8; ADR 0963). Once a start of the release that runs is
+//! seen through, the health check calls [`follow`] before it asks for
+//! Rescue to be written ([`super::keep_rescue`]), and [`follow`] does what
+//! the machine needs of the boot manager:
+//!
+//! - started by the boot manager, it replaces `EFI/Dukovo/boot.efi` and
+//!   then `EFI/BOOT/BOOTX64.EFI` with the running release's `boot.efi`
+//!   where they differ: the new file is written beside the old, read back,
+//!   the old removed and the new renamed, so one of the two paths is whole
+//!   at every moment and the firmware has both ([`replace`]);
+//! - started by GRUB on a UEFI machine whose slots all hold a startup
+//!   image, it makes the move, in the five steps of the design
+//!   ([`write_everything`], [`try_once`], [`keep_it`], [`give_up`],
+//!   [`without_variables`]), with its state in [`MOVE`].
+//!
+//! The steps work on [`Partition`]s and [`Variables`], so the tests give
+//! them a partition in memory and variables in memory, with and without
+//! the ability to write them. When a machine will not move, `boot-setup
+//! status` says where the move is, and this module's lines in `log
+//! sysupdate` say what each step did.
+
+use std::path::Path;
+use std::time::Duration;
+
+use radix_abi::Status;
+use slots::Slot;
+
+use super::esp_slot::{self, Disk, Listed, Partition, Prepared};
+use super::place::{self, Root};
+use super::stage;
+use crate::boot_setup::{self, ENTRY_LABEL, ENTRY_LOADER, Settings};
+use crate::efiboot::{self, Firmware, Variables};
+use crate::util::{self, Fail};
+
+/// Where the move's state is kept.
+pub const MOVE: &str = "/system/state/boot/move";
+
+/// The boot manager of the release that runs.
+const RELEASE_MANAGER: &str = "/system/boot/dukovo/boot.efi";
+
+/// The boot manager's file on a partition, which the firmware's "Dukovo"
+/// entry starts.
+pub const MANAGER: &str = "EFI/Dukovo/boot.efi";
+
+/// Where a new copy of it is written before it takes the name.
+const MANAGER_NEW: &str = "EFI/Dukovo/boot.new";
+
+/// The firmware's fallback path, where GRUB is until the move is kept.
+pub const FALLBACK: &str = "EFI/BOOT/BOOTX64.EFI";
+
+/// Where a new copy of it is written.
+const FALLBACK_NEW: &str = "EFI/BOOT/BOOTX64.NEW";
+
+/// Made when this start set the move's one start through `BootNext`, in
+/// this start's notes, which go with it: a second health check of the
+/// same start (`sysupdate health` run by hand) must not take the try for
+/// a start GRUB saw through.
+const TRIED_THIS_START: &str = "/system/live/sysupdate/boot-move-tried";
+
+/// How long the health check waits for a stage that holds the lock.
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// Where the move from GRUB is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// Not begun.
+    None,
+    /// The boot manager of `version` is set to start once, through
+    /// `BootNext`, as the firmware entry `entry` if there is one.
+    Tried { version: String, entry: Option<u16> },
+    /// The boot manager is the default.
+    Done { version: String },
+    /// A start seen through by GRUB after the try: the boot manager did
+    /// not start on this computer, and the move waits for a newer one.
+    GaveUp { version: String },
+}
+
+impl Move {
+    /// What the state file `text` says; a file that says nothing sensible
+    /// is no move.
+    #[must_use]
+    pub fn parse(text: &str) -> Move {
+        let value = |key: &str| {
+            text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(" = ")).map(str::trim)
+        };
+        let Some(version) = value("version").map(str::to_string) else { return Move::None };
+        match value("state") {
+            Some("tried") => Move::Tried {
+                version,
+                entry: value("entry").and_then(|n| u16::from_str_radix(n, 16).ok()),
+            },
+            Some("done") => Move::Done { version },
+            Some("gave-up") => Move::GaveUp { version },
+            _ => Move::None,
+        }
+    }
+
+    /// The state file's text.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Move::None => String::new(),
+            Move::Tried { version, entry } => {
+                let entry = entry.map_or_else(String::new, |n| format!("entry = {n:04X}\n"));
+                format!("state = tried\nversion = {version}\n{entry}")
+            }
+            Move::Done { version } => format!("state = done\nversion = {version}\n"),
+            Move::GaveUp { version } => format!("state = gave-up\nversion = {version}\n"),
+        }
+    }
+
+    /// The state kept in [`MOVE`].
+    #[must_use]
+    pub fn read() -> Move {
+        Move::parse(&std::fs::read_to_string(MOVE).unwrap_or_default())
+    }
+
+    /// Keeps the state in [`MOVE`].
+    fn write(&self) -> Result<(), Fail> {
+        let path = Path::new(MOVE);
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|err| util::failed(&folder.display(), err))?;
+        }
+        util::replace_whole(path, &self.text(), 0o644).map_err(|err| util::failed(&MOVE, err))
+    }
+}
+
+/// Replaces the file `path` of `partition` with `bytes` where it differs:
+/// writes `temp` beside it, reads that back, removes `path` and renames
+/// `temp` to its name. A cut leaves `path` whole, or gone with `temp`
+/// whole, which the next call finishes.
+///
+/// # Errors
+///
+/// What failed, with the partition and the path.
+pub fn replace(
+    partition: &mut dyn Partition,
+    path: &str,
+    temp: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let name = partition.name().to_string();
+    let failed = |at: &str, why: String| format!("{name}: {at}: {why}");
+    let held = partition.read(path, bytes.len() + 1).map_err(|why| failed(path, why))?;
+    if held.as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    boot_setup::write_checked(partition, temp, bytes)?;
+    partition.remove_file(path).map_err(|why| failed(path, why))?;
+    let to = path.rsplit('/').next().unwrap_or(path);
+    partition.rename(temp, to).map_err(|why| failed(temp, why))
+}
+
+/// Replaces the boot manager of each partition, `boot.efi` first and then,
+/// when `fallback`, the firmware's fallback path.
+fn keep(
+    partitions: &mut [Box<dyn Partition>],
+    manager: &[u8],
+    fallback: bool,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for partition in partitions {
+        let mut paths = vec![(MANAGER, MANAGER_NEW)];
+        if fallback {
+            paths.push((FALLBACK, FALLBACK_NEW));
+        }
+        for (path, temp) in paths {
+            if let Err(why) = replace(partition.as_mut(), path, temp, manager) {
+                problems.push(why);
+                break;
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// What the move writes, read from the system.
+pub(crate) struct Everything {
+    /// The files of each slot that has a startup image.
+    pub slots: Vec<(Slot, Vec<Prepared>)>,
+    /// The start settings.
+    pub settings: Settings,
+    /// The running release's boot manager.
+    pub manager: Vec<u8>,
+}
+
+/// Step 1: writes everything that starts nothing: both slots' folders,
+/// `start.env` and `EFI/Dukovo/boot.efi`, on every partition, each read
+/// back. GRUB stays at the fallback path.
+pub(crate) fn write_everything(
+    partitions: &mut [Box<dyn Partition>],
+    everything: &Everything,
+) -> Result<(), String> {
+    for partition in partitions {
+        let partition = partition.as_mut();
+        for (slot, files) in &everything.slots {
+            esp_slot::put_on(partition, *slot, files).map_err(|why| why.message)?;
+        }
+        boot_setup::put_settings(partition, &everything.settings)?;
+        boot_setup::put_manager_file(partition, &everything.manager)?;
+    }
+    Ok(())
+}
+
+/// Step 2: adds the firmware entry "Dukovo" for `path`, in no order yet,
+/// and sets `BootNext` to it: the next start alone goes through the boot
+/// manager. If the firmware's variables cannot be written, what was added
+/// is taken away and the reason is the error, for step 5.
+pub(crate) fn try_once(variables: &mut dyn Variables, path: Vec<u8>) -> Result<u16, String> {
+    let number = entry_for(variables, path).map_err(|status| efiboot::refused(status).message)?;
+    if let Err(status) = efiboot::start_next(variables, number) {
+        let _ = efiboot::delete_entry(variables, number);
+        return Err(efiboot::refused(status).message);
+    }
+    Ok(number)
+}
+
+/// The firmware's entry "Dukovo" for the device path `path`, which is made
+/// if there is none.
+pub(crate) fn entry_for(variables: &mut dyn Variables, path: Vec<u8>) -> Result<u16, Status> {
+    let found = efiboot::entries(variables)?
+        .into_iter()
+        .find(|entry| entry.description == ENTRY_LABEL && entry.device_path == path);
+    match found {
+        Some(entry) => Ok(entry.number),
+        None => efiboot::add_entry(variables, ENTRY_LABEL, path),
+    }
+}
+
+/// Step 3: at the next start seen through with the boot manager, puts the
+/// entry first in `BootOrder`, and then replaces the fallback path's GRUB
+/// with the boot manager.
+pub(crate) fn keep_it(
+    partitions: &mut [Box<dyn Partition>],
+    variables: &mut dyn Variables,
+    number: u16,
+    manager: &[u8],
+) -> Result<(), String> {
+    put_first_alone(variables, number).map_err(|status| efiboot::refused(status).message)?;
+    keep(partitions, manager, true)
+}
+
+/// Puts the entry `number` first in `BootOrder` and deletes the firmware's
+/// other entries named "Dukovo", as an install always did: an earlier
+/// install's, or the one that started GRUB's fallback path before the
+/// move, which would show twice in the firmware's menu.
+pub(crate) fn put_first_alone(variables: &mut dyn Variables, number: u16) -> Result<(), Status> {
+    efiboot::put_first(variables, number)?;
+    for entry in efiboot::entries(variables)? {
+        if entry.number != number && entry.description == ENTRY_LABEL {
+            efiboot::delete_entry(variables, entry.number)?;
+        }
+    }
+    Ok(())
+}
+
+/// Step 4: a start seen through by GRUB after the try: takes the unused
+/// entry away.
+pub(crate) fn give_up(variables: &mut dyn Variables, number: Option<u16>) -> Result<(), String> {
+    match number {
+        Some(number) => efiboot::delete_entry(variables, number)
+            .map_err(|status| efiboot::refused(status).message),
+        None => Ok(()),
+    }
+}
+
+/// Step 5: with no firmware variables to write, the fallback path takes
+/// the boot manager at once, after step 1's files were read back.
+pub(crate) fn without_variables(
+    partitions: &mut [Box<dyn Partition>],
+    manager: &[u8],
+) -> Result<(), String> {
+    keep(partitions, manager, true)
+}
+
+/// How the machine started and what the system can tell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Started {
+    /// Whether the boot manager started this system.
+    pub by_dukovo: bool,
+    /// Whether the firmware's variables can be read, which only a
+    /// computer started by UEFI has.
+    pub uefi: bool,
+    /// Whether every slot that exists holds a startup image, so that the
+    /// spare slot holds a release with the boot manager (3.8.1).
+    pub slots_ready: bool,
+    /// Whether this same start set the move's try: the start after it has
+    /// not come yet, so there is nothing to judge.
+    pub tried_this_start: bool,
+}
+
+/// What the move needs from the system to go on.
+pub(crate) struct Machine<'a> {
+    pub partitions: &'a mut [Box<dyn Partition>],
+    pub variables: &'a mut dyn Variables,
+    /// Reads what step 1 writes; only asked when a move begins.
+    pub everything: &'a dyn Fn() -> Result<Everything, String>,
+    /// The device path of the boot manager on the first partition.
+    pub entry_path: &'a dyn Fn() -> Result<Vec<u8>, String>,
+    /// The running release's boot manager.
+    pub manager: &'a [u8],
+    /// The running release's version, which names the boot manager.
+    pub version: &'a str,
+}
+
+/// What the state is after this start, and what was done.
+pub(crate) struct Outcome {
+    pub state: Move,
+    pub said: Vec<String>,
+}
+
+/// Does what this start calls for: keeps the boot manager current when it
+/// started the system, or moves on in the move from GRUB.
+///
+/// # Errors
+///
+/// What failed, in words; the state stays as it was and the next start
+/// tries again.
+pub(crate) fn step(
+    machine: &mut Machine<'_>,
+    state: &Move,
+    started: Started,
+) -> Result<Outcome, String> {
+    let keep_state = |state: &Move, line: &str| Outcome {
+        state: state.clone(),
+        said: if line.is_empty() { Vec::new() } else { vec![line.to_string()] },
+    };
+    match (started.by_dukovo, state) {
+        (true, Move::Tried { version, entry: Some(number) }) => {
+            keep_it(machine.partitions, machine.variables, *number, machine.manager)?;
+            Ok(Outcome {
+                state: Move::Done { version: version.clone() },
+                said: vec![
+                    "the boot manager started this system: it is first in the firmware's order, \
+                     and takes the fallback path from GRUB"
+                        .to_string(),
+                ],
+            })
+        }
+        (true, Move::Tried { version, entry: None }) => {
+            keep(machine.partitions, machine.manager, true)?;
+            Ok(Outcome {
+                state: Move::Done { version: version.clone() },
+                said: vec![
+                    "the boot manager started this system and holds the fallback path".into(),
+                ],
+            })
+        }
+        (true, _) => {
+            keep(machine.partitions, machine.manager, true)?;
+            Ok(keep_state(state, ""))
+        }
+        (false, Move::Tried { .. }) if started.tried_this_start => Ok(keep_state(state, "")),
+        (false, Move::Tried { version, entry }) => {
+            give_up(machine.variables, *entry)?;
+            Ok(Outcome {
+                state: Move::GaveUp { version: version.clone() },
+                said: vec![format!(
+                    "the boot manager of Dukovo {version} did not start on this computer: the \
+                     move from GRUB is given up, and GRUB stays until a newer boot manager comes"
+                )],
+            })
+        }
+        (false, Move::GaveUp { version }) if version == machine.version => {
+            Ok(keep_state(state, ""))
+        }
+        (false, _) if started.uefi && started.slots_ready => begin(machine),
+        (false, _) => Ok(keep_state(state, "")),
+    }
+}
+
+/// Steps 1 and 2, or 1 and 5.
+fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
+    let everything = (machine.everything)()?;
+    write_everything(machine.partitions, &everything)?;
+    let mut said = vec![
+        "the startup files of both slots, the start settings and the boot manager are on the EFI \
+         system partitions, read back"
+            .to_string(),
+    ];
+    let version = machine.version.to_string();
+    let path = (machine.entry_path)()?;
+    match try_once(machine.variables, path) {
+        Ok(number) => {
+            said.push(format!(
+                "the next start goes through the boot manager once (firmware entry {number:04X}, \
+                 through BootNext); GRUB stays the default until it is seen through"
+            ));
+            Ok(Outcome { state: Move::Tried { version, entry: Some(number) }, said })
+        }
+        Err(why) => {
+            said.push(format!(
+                "the firmware's variables cannot be written ({why}): the boot manager takes the \
+                 fallback path from GRUB now"
+            ));
+            without_variables(machine.partitions, machine.manager)?;
+            Ok(Outcome { state: Move::Done { version }, said })
+        }
+    }
+}
+
+/// The boot manager's lines of `grub.cfg`: `set dukovo_console="…"`,
+/// `set dukovo_cmdline="…"` and `set dukovo_timeout=N`.
+///
+/// # Errors
+///
+/// If the file has no timeout, which the installer always wrote.
+pub(crate) fn settings_of(grub_cfg: &str, root: &str) -> Result<Settings, String> {
+    let value = |name: &str| {
+        grub_cfg.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix("set ")?.strip_prefix(name)?.strip_prefix('=')?;
+            Some(rest.trim_matches('"').to_string())
+        })
+    };
+    let timeout = value("dukovo_timeout")
+        .and_then(|text| text.trim().parse().ok())
+        .ok_or("boot/grub/grub.cfg has no `set dukovo_timeout=` line")?;
+    Ok(Settings {
+        root: root.to_string(),
+        console: value("dukovo_console").unwrap_or_default(),
+        cmdline: value("dukovo_cmdline").unwrap_or_default(),
+        timeout,
+    })
+}
+
+/// For the health check, once a start of `root`'s running release is
+/// seen through: keeps the boot manager current or takes the next step of
+/// the move from GRUB, and says what it did. Never stops the start: what
+/// fails is said, and the next start tries again.
+pub fn follow(root: &Root) {
+    let Ok(_lock) = place::lock_within(LOCK_WAIT) else {
+        println!(
+            "sysupdate: the boot manager is looked at again at a later start: a stage is at work"
+        );
+        return;
+    };
+    if let Err(why) = follow_locked(root) {
+        println!(
+            "sysupdate: the boot manager is left as it was ({why}); the next start tries again"
+        );
+    }
+}
+
+fn follow_locked(root: &Root) -> Result<(), String> {
+    let Ok(manager) = std::fs::read(RELEASE_MANAGER) else { return Ok(()) };
+    let version = stage::running_version(root).map_err(|why| why.message)?;
+    let names = place::partitions(root).map_err(|why| why.message)?;
+    let mut partitions: Vec<Box<dyn Partition>> =
+        names.iter().map(|name| Box::new(Disk::of(name)) as Box<dyn Partition>).collect();
+    let mut variables = Firmware;
+    let started = Started {
+        by_dukovo: util::kernel_word("loader=").as_deref() == Some("dukovo"),
+        uefi: Variables::names(&variables).is_ok(),
+        slots_ready: [Slot::A, Slot::B]
+            .into_iter()
+            .map(|slot| root.slot(slot))
+            .filter(|dir| dir.exists())
+            .all(|dir| dir.join("startup/dukovo.efi").is_file()),
+        tried_this_start: Path::new(TRIED_THIS_START).exists(),
+    };
+    let first = names.first().cloned().unwrap_or_default();
+    let everything = || everything_of(root, &partitions_read(&first)?);
+    let entry_path = || entry_path_of(&first);
+    let state = Move::read();
+    let mut machine = Machine {
+        partitions: &mut partitions,
+        variables: &mut variables,
+        everything: &everything,
+        entry_path: &entry_path,
+        manager: &manager,
+        version: &version,
+    };
+    let outcome = step(&mut machine, &state, started)?;
+    for line in &outcome.said {
+        println!("sysupdate: {line}");
+    }
+    if outcome.state != state {
+        outcome.state.write().map_err(|why| why.message)?;
+        if matches!(outcome.state, Move::Tried { .. }) {
+            // A note that cannot be made only risks a give-up too early,
+            // which a newer boot manager undoes.
+            let note = Path::new(TRIED_THIS_START);
+            let made = note.parent().map_or(Ok(()), std::fs::create_dir_all);
+            if let Err(err) = made.and_then(|()| util::replace_whole(note, "", 0o644)) {
+                println!("sysupdate: cannot note the move's try for this start: {err}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The text of `grub.cfg` on the partition `name`.
+fn partitions_read(name: &str) -> Result<String, String> {
+    let bytes = Disk::of(name)
+        .read("boot/grub/grub.cfg", 1 << 20)?
+        .ok_or("boot/grub/grub.cfg is not there")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What step 1 writes, from the slots of `root` and `grub_cfg`.
+fn everything_of(root: &Root, grub_cfg: &str) -> Result<Everything, String> {
+    let manager =
+        std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
+    let mut slots = Vec::new();
+    for slot in [Slot::A, Slot::B] {
+        if root.slot(slot).exists() {
+            let files = esp_slot::prepare(&root.path(""), &root.slot(slot), &Listed::Held)
+                .map_err(|why| why.message)?;
+            slots.push((slot, files));
+        }
+    }
+    Ok(Everything { slots, settings: settings_of(grub_cfg, &root.uuid)?, manager })
+}
+
+/// The firmware's device path for the boot manager on the partition `name`.
+fn entry_path_of(name: &str) -> Result<Vec<u8>, String> {
+    let number = crate::probe::block_text(name, "partition")
+        .and_then(|text| text.trim().parse().ok())
+        .ok_or_else(|| format!("{name} is not a partition of a disk"))?;
+    let disk = std::ffi::OsString::from(crate::probe::disk_of(name));
+    efiboot::partition_path(&disk, number, Some(ENTRY_LOADER)).map_err(|why| why.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use radix_abi::errors::File as FileError;
+
+    use super::esp_slot::fake::Fake;
+    use super::*;
+
+    /// The firmware's variables in memory.
+    #[derive(Default)]
+    struct Vars {
+        set: BTreeMap<String, Vec<u8>>,
+        /// A store that refuses every write, as some clouds' and a
+        /// read-only OVMF store do.
+        read_only: bool,
+    }
+
+    impl Variables for Vars {
+        fn get(&self, name: &str) -> Result<Option<Vec<u8>>, Status> {
+            Ok(self.set.get(name).cloned())
+        }
+
+        fn set(&mut self, name: &str, data: &[u8]) -> Result<(), Status> {
+            if self.read_only {
+                return Err(FileError::ReadOnly.status(0));
+            }
+            self.set.insert(name.into(), data.to_vec());
+            Ok(())
+        }
+
+        fn delete(&mut self, name: &str) -> Result<(), Status> {
+            if self.read_only {
+                return Err(FileError::ReadOnly.status(0));
+            }
+            self.set.remove(name);
+            Ok(())
+        }
+
+        fn names(&self) -> Result<Vec<String>, Status> {
+            Ok(self.set.keys().cloned().collect())
+        }
+    }
+
+    const PATH: &[u8] = b"\x04\x01\x2a\x00path-to-the-boot-manager\x7f\xff\x04\x00";
+
+    fn grub(partition: &mut Fake) {
+        partition.files.insert(FALLBACK.into(), b"grub".to_vec());
+    }
+
+    fn everything() -> Result<Everything, String> {
+        let file = |name: &'static str| Prepared { name, bytes: name.as_bytes().to_vec() };
+        Ok(Everything {
+            slots: vec![
+                (Slot::A, vec![file("startup.efi"), file("radix")]),
+                (Slot::B, vec![file("startup.efi"), file("radix")]),
+            ],
+            settings: Settings {
+                root: "uuid".into(),
+                console: String::new(),
+                cmdline: String::new(),
+                timeout: 1,
+            },
+            manager: b"manager 1.2".to_vec(),
+        })
+    }
+
+    /// Runs one step of the move on `parts` and `variables`.
+    fn go(
+        parts: &mut Vec<Box<dyn Partition>>,
+        variables: &mut Vars,
+        state: &Move,
+        by_dukovo: bool,
+    ) -> Result<Outcome, String> {
+        let entry_path = || Ok(PATH.to_vec());
+        let mut machine = Machine {
+            partitions: parts,
+            variables,
+            everything: &everything,
+            entry_path: &entry_path,
+            manager: b"manager 1.2",
+            version: "1.2.0",
+        };
+        let started = Started { by_dukovo, uefi: true, slots_ready: true, tried_this_start: false };
+        step(&mut machine, state, started)
+    }
+
+    fn two_partitions() -> Vec<Box<dyn Partition>> {
+        let mut first = Fake::new("vda1");
+        let mut second = Fake::new("vdb1");
+        grub(&mut first);
+        grub(&mut second);
+        vec![Box::new(first), Box::new(second)]
+    }
+
+    fn file(parts: &[Box<dyn Partition>], at: usize, path: &str) -> Option<Vec<u8>> {
+        parts[at].read(path, 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn step_1_writes_everything_and_changes_nothing_that_starts() {
+        let mut parts = two_partitions();
+        let all = everything().unwrap();
+        write_everything(&mut parts, &all).unwrap();
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, "EFI/Dukovo/a/radix"), Some(b"radix".to_vec()));
+            assert_eq!(file(&parts, at, "EFI/Dukovo/b/startup.efi"), Some(b"startup.efi".to_vec()));
+            assert_eq!(
+                file(&parts, at, "boot/grub/start.env"),
+                Some(all.settings.block().unwrap().to_vec())
+            );
+            assert_eq!(file(&parts, at, "boot/grub/once"), Some(slots::once::cleared(0).to_vec()));
+            assert_eq!(file(&parts, at, MANAGER), Some(b"manager 1.2".to_vec()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"grub".to_vec()));
+        }
+    }
+
+    #[test]
+    fn step_2_adds_the_entry_out_of_the_order_and_sets_bootnext() {
+        let mut variables = Vars::default();
+        variables.set.insert("BootOrder".into(), vec![3, 0]);
+        let number = try_once(&mut variables, PATH.to_vec()).unwrap();
+        assert_eq!(variables.set["BootNext"], number.to_le_bytes());
+        assert_eq!(variables.set["BootOrder"], vec![3, 0], "the order is as it was");
+        let entries = efiboot::entries(&variables).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].description, "Dukovo");
+        // Again, the entry there is the one used.
+        assert_eq!(try_once(&mut variables, PATH.to_vec()).unwrap(), number);
+        assert_eq!(efiboot::entries(&variables).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_move_begins_with_everything_written_and_one_start_through_bootnext() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        let outcome = go(&mut parts, &mut variables, &Move::None, false).unwrap();
+        assert_eq!(outcome.state, Move::Tried { version: "1.2.0".into(), entry: Some(0) });
+        assert_eq!(file(&parts, 0, FALLBACK), Some(b"grub".to_vec()));
+        assert_eq!(file(&parts, 1, FALLBACK), Some(b"grub".to_vec()));
+        assert_eq!(file(&parts, 0, MANAGER), Some(b"manager 1.2".to_vec()));
+        assert_eq!(variables.set["BootNext"], 0u16.to_le_bytes());
+    }
+
+    #[test]
+    fn step_3_puts_the_entry_first_and_then_the_boot_manager_over_grub() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        // The entry an install made for GRUB at the fallback path.
+        let grub = efiboot::add_entry(&mut variables, "Dukovo", b"grub path".to_vec()).unwrap();
+        let state = go(&mut parts, &mut variables, &Move::None, false).unwrap().state;
+        assert_eq!(state, Move::Tried { version: "1.2.0".into(), entry: Some(1) });
+        variables.set.remove("BootNext");
+        variables.set.insert("BootOrder".into(), [grub.to_le_bytes(), [2, 0]].concat());
+        let outcome = go(&mut parts, &mut variables, &state, true).unwrap();
+        assert_eq!(outcome.state, Move::Done { version: "1.2.0".into() });
+        assert_eq!(variables.set["BootOrder"], vec![1, 0, 2, 0], "first, and GRUB's entry gone");
+        let left: Vec<u16> =
+            efiboot::entries(&variables).unwrap().iter().map(|e| e.number).collect();
+        assert_eq!(left, [1]);
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"manager 1.2".to_vec()));
+            assert_eq!(file(&parts, at, "EFI/BOOT/BOOTX64.NEW"), None);
+        }
+    }
+
+    #[test]
+    fn step_4_gives_up_after_a_start_seen_through_by_grub_and_does_not_try_again() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        let state = go(&mut parts, &mut variables, &Move::None, false).unwrap().state;
+        variables.set.remove("BootNext");
+        let outcome = go(&mut parts, &mut variables, &state, false).unwrap();
+        assert_eq!(outcome.state, Move::GaveUp { version: "1.2.0".into() });
+        assert!(efiboot::entries(&variables).unwrap().is_empty(), "the unused entry is gone");
+        assert!(outcome.said[0].contains("did not start on this computer"));
+        assert_eq!(file(&parts, 0, FALLBACK), Some(b"grub".to_vec()));
+        // The same boot manager is not tried again; a newer one is.
+        let again = go(&mut parts, &mut variables, &outcome.state, false).unwrap();
+        assert_eq!(again.state, outcome.state);
+        assert!(!variables.set.contains_key("BootNext"));
+        let newer = Move::GaveUp { version: "1.1.9".into() };
+        let tried = go(&mut parts, &mut variables, &newer, false).unwrap();
+        assert!(matches!(tried.state, Move::Tried { .. }));
+    }
+
+    #[test]
+    fn a_second_health_check_of_the_start_that_tried_does_not_give_up() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        let tried = go(&mut parts, &mut variables, &Move::None, false).unwrap().state;
+        let entry_path = || Ok(PATH.to_vec());
+        let mut machine = Machine {
+            partitions: &mut parts,
+            variables: &mut variables,
+            everything: &everything,
+            entry_path: &entry_path,
+            manager: b"manager 1.2",
+            version: "1.2.0",
+        };
+        let same =
+            Started { by_dukovo: false, uefi: true, slots_ready: true, tried_this_start: true };
+        let outcome = step(&mut machine, &tried, same).unwrap();
+        assert_eq!(outcome.state, tried);
+        assert_eq!(variables.set["BootNext"], 0u16.to_le_bytes());
+        assert_eq!(efiboot::entries(&variables).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn step_5_with_no_variables_replaces_the_fallback_path_at_once() {
+        let mut parts = two_partitions();
+        let mut variables = Vars { read_only: true, ..Vars::default() };
+        let outcome = go(&mut parts, &mut variables, &Move::None, false).unwrap();
+        assert_eq!(outcome.state, Move::Done { version: "1.2.0".into() });
+        assert!(outcome.said.iter().any(|line| line.contains("cannot be written")));
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"manager 1.2".to_vec()));
+            assert_eq!(file(&parts, at, MANAGER), Some(b"manager 1.2".to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_machine_that_is_not_ready_does_not_move() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        let entry_path = || Ok(PATH.to_vec());
+        for started in [
+            Started { by_dukovo: false, uefi: false, slots_ready: true, tried_this_start: false },
+            Started { by_dukovo: false, uefi: true, slots_ready: false, tried_this_start: false },
+        ] {
+            let mut machine = Machine {
+                partitions: &mut parts,
+                variables: &mut variables,
+                everything: &everything,
+                entry_path: &entry_path,
+                manager: b"manager 1.2",
+                version: "1.2.0",
+            };
+            let outcome = step(&mut machine, &Move::None, started).unwrap();
+            assert_eq!(outcome.state, Move::None);
+        }
+        assert_eq!(file(&parts, 0, MANAGER), None);
+        assert!(variables.set.is_empty());
+    }
+
+    #[test]
+    fn a_boot_manager_that_started_the_system_replaces_an_older_one_at_both_paths() {
+        let mut parts = two_partitions();
+        for part in &mut parts {
+            part.write(MANAGER, b"manager 1.1").unwrap();
+            part.write(FALLBACK, b"manager 1.1").unwrap();
+        }
+        let mut variables = Vars::default();
+        let done = Move::Done { version: "1.1.0".into() };
+        let outcome = go(&mut parts, &mut variables, &done, true).unwrap();
+        assert_eq!(outcome.state, done);
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, MANAGER), Some(b"manager 1.2".to_vec()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"manager 1.2".to_vec()));
+            assert_eq!(file(&parts, at, MANAGER_NEW), None);
+        }
+    }
+
+    #[test]
+    fn a_new_copy_that_does_not_read_back_leaves_the_old_one_in_place() {
+        let mut part = Fake::new("vda1");
+        part.files.insert(MANAGER.into(), b"old".to_vec());
+        part.corrupts = Some(MANAGER_NEW.into());
+        let why = replace(&mut part, MANAGER, MANAGER_NEW, b"new").unwrap_err();
+        assert!(why.contains("does not read back"), "{why}");
+        assert_eq!(part.files[MANAGER], b"old");
+    }
+
+    #[test]
+    fn the_state_file_reads_back_and_a_file_of_nonsense_is_no_move() {
+        for state in [
+            Move::Tried { version: "1.2.0".into(), entry: Some(0x1f) },
+            Move::Tried { version: "1.2.0".into(), entry: None },
+            Move::Done { version: "1.2.0".into() },
+            Move::GaveUp { version: "1.2.0-alpha.1".into() },
+        ] {
+            assert_eq!(Move::parse(&state.text()), state);
+        }
+        assert_eq!(Move::parse(""), Move::None);
+        assert_eq!(Move::parse("state = sideways\nversion = 1\n"), Move::None);
+        assert_eq!(Move::None.text(), "");
+    }
+
+    #[test]
+    fn the_settings_come_from_the_lines_of_grub_cfg() {
+        let cfg = "set dukovo_timeout=5\nset dukovo_root=abc\nset dukovo_console=\" console=ttyS0\"\n\
+                   set dukovo_cmdline=\"quiet foo=1\"\n";
+        let found = settings_of(cfg, "uuid").unwrap();
+        assert_eq!(
+            found,
+            Settings {
+                root: "uuid".into(),
+                console: " console=ttyS0".into(),
+                cmdline: "quiet foo=1".into(),
+                timeout: 5
+            }
+        );
+        let bare = settings_of("set dukovo_timeout=0\n", "uuid").unwrap();
+        assert_eq!((bare.console.as_str(), bare.cmdline.as_str(), bare.timeout), ("", "", 0));
+        assert!(settings_of("set timeout=1\n", "uuid").is_err());
+    }
+}

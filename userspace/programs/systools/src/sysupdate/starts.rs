@@ -31,6 +31,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use spark_api::show;
 
+use crate::efiboot;
+
 /// Where the records are kept.
 pub const DIR: &str = "/system/state/starts";
 
@@ -140,6 +142,11 @@ pub struct Times {
     /// services, if the firmware says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader_ms: Option<u64>,
+    /// How long the boot manager's menu waited for a key or its
+    /// countdown, which is not part of the boot loader's time, when the
+    /// boot manager started this system and says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_ms: Option<u64>,
     /// When the kernel started Spark: the kernel's own part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spark_ms: Option<u64>,
@@ -174,6 +181,9 @@ pub struct ServiceTime {
 pub struct Kernel {
     pub firmware_ms: Option<u64>,
     pub loader_ms: Option<u64>,
+    /// How long the boot manager's menu waited for a key or its
+    /// countdown, if the boot manager says.
+    pub menu_ms: Option<u64>,
     pub spark_ms: Option<u64>,
 }
 
@@ -183,6 +193,19 @@ const BOOT_TIMES: &str = "/kernel/boot/times";
 /// The service that is the health check, which is not part of what a
 /// start's services settle on.
 const HEALTH: &str = "sysupdate";
+
+/// Dukovo's vendor GUID, 96c96c7b-f041-4575-9b13-5ab2e0f528ae, as the
+/// kernel's variable interface takes it: its first eight bytes and its
+/// last eight, each as a little-endian number.
+const DUKOVO_LOW: u64 = 0x4575_f041_96c9_6c7b;
+const DUKOVO_HIGH: u64 = 0xae28_f5e0_b25a_139b;
+
+/// The microseconds a boot manager variable holds: 8 bytes,
+/// little-endian, as the boot manager writes them (`times.rs`). Anything
+/// else is no time.
+fn usec(value: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(value.try_into().ok()?))
+}
 
 impl Kernel {
     /// What `text` says: `firmware_ns N`, `loader_ns N` and `spark_ns N`,
@@ -198,15 +221,34 @@ impl Kernel {
         Kernel {
             firmware_ms: ms("firmware_ns"),
             loader_ms: ms("loader_ns"),
+            menu_ms: None,
             spark_ms: ms("spark_ns"),
         }
+    }
+
+    /// `self` with the boot manager's own time and the menu's wait, which
+    /// it keeps in variables (design 3.6.9): the firmware's table counts
+    /// the time a person spent at the menu as the loader's, so the
+    /// boot manager's own time takes its place. Start through GRUB leaves
+    /// both unset, and `self` as it is.
+    #[must_use]
+    pub fn with_boot_manager(mut self, loader_us: Option<u64>, menu_us: Option<u64>) -> Kernel {
+        if let Some(us) = loader_us {
+            self.loader_ms = Some(us.div_ceil(1000));
+            self.menu_ms = Some(menu_us.unwrap_or(0).div_ceil(1000));
+        }
+        self
     }
 
     /// What the kernel says now.
     #[must_use]
     pub fn read() -> Kernel {
-        std::fs::read_to_string(BOOT_TIMES)
-            .map_or_else(|_| Kernel::default(), |text| Kernel::parse(&text))
+        let kernel = std::fs::read_to_string(BOOT_TIMES)
+            .map_or_else(|_| Kernel::default(), |text| Kernel::parse(&text));
+        let microseconds = |name| {
+            efiboot::get_of(DUKOVO_LOW, DUKOVO_HIGH, name).ok().flatten().and_then(|v| usec(&v))
+        };
+        kernel.with_boot_manager(microseconds("StartLoaderUSec"), microseconds("StartMenuWaitUSec"))
     }
 }
 
@@ -220,6 +262,7 @@ impl Times {
         let mut times = Times {
             firmware_ms: kernel.firmware_ms,
             loader_ms: kernel.loader_ms,
+            menu_ms: kernel.menu_ms,
             spark_ms: kernel.spark_ms,
             ..Times::default()
         };
@@ -705,6 +748,25 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_manager_s_variables_replace_the_loader_s_time_and_add_the_menu_s() {
+        let table = Kernel::parse("firmware_ns 1800000000\nloader_ns 4300000000\n");
+        let found = table.with_boot_manager(Some(80_000), Some(4_200_000));
+        assert_eq!((found.loader_ms, found.menu_ms), (Some(80), Some(4200)));
+        // A start through GRUB has no variables, and the table's time stays.
+        let grub = table.with_boot_manager(None, None);
+        assert_eq!((grub.loader_ms, grub.menu_ms), (Some(4300), None));
+        // No menu variable with a loader one: the menu did not wait.
+        assert_eq!(table.with_boot_manager(Some(80_000), None).menu_ms, Some(0));
+    }
+
+    #[test]
+    fn a_variable_holds_microseconds_as_eight_bytes() {
+        assert_eq!(usec(&80_000u64.to_le_bytes()), Some(80_000));
+        assert_eq!(usec(&80_000u32.to_le_bytes()), None);
+        assert_eq!(usec(&[]), None);
+    }
+
+    #[test]
     fn the_kernel_says_its_times_in_nanoseconds_where_it_knows_them() {
         let all = "firmware_ns 1800000000\nloader_ns 900999999\nspark_ns 1234567890\n";
         let kernel = Kernel::parse(all);
@@ -753,7 +815,12 @@ mod tests {
             ],
             ..show::Show::default()
         };
-        let kernel = Kernel { firmware_ms: Some(1800), loader_ms: None, spark_ms: Some(1200) };
+        let kernel = Kernel {
+            firmware_ms: Some(1800),
+            loader_ms: None,
+            menu_ms: None,
+            spark_ms: Some(1200),
+        };
         let times = Times::of(&document, kernel);
         assert_eq!(
             (times.firmware_ms, times.loader_ms, times.spark_ms),

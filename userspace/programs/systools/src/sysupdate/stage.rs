@@ -27,10 +27,10 @@ use system_release::archive::Archive;
 use system_release::list::{Entry, Kind, Release, sha256_file};
 use system_release::store::Store;
 
-use super::keep_rescue;
 use super::online::{self, Plan};
 use super::place::{self, BUILDING, Root};
 use super::space;
+use super::{esp_slot, keep_rescue};
 use crate::subvolume;
 use crate::util::{Fail, fail};
 
@@ -141,6 +141,10 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
         }
     }
     seal(root, &copies, state)?;
+    // The boot manager starts the slot from its folder on the EFI system
+    // partitions, which is whole before the state names the slot.
+    say("writing the slot's startup files on the EFI system partitions");
+    esp_slot::put(root, spare, &release)?;
     // The slot holds them now; the state's snapshot below need not.
     if asked.repo.is_none() {
         online::clear_downloads();

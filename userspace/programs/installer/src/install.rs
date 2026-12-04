@@ -584,12 +584,29 @@ fn boot_setup_arguments(partition: &str, startup: &Startup, entry_first: bool) -
     if let Some(flag) = startup.console {
         settings.extend(["--console".to_string(), flag.to_string()]);
     }
+    // The release's own timeout and machine flags, which `ob` filled into
+    // the slot's menu, start the boot manager's entries as they start GRUB's.
+    if let Some(flags) = menu_value(startup.menu, "dukovo_cmdline").filter(|f| !f.is_empty()) {
+        settings.extend(["--cmdline".to_string(), flags.to_string()]);
+    }
+    if let Some(seconds) = menu_value(startup.menu, "dukovo_timeout") {
+        settings.extend(["--timeout".to_string(), seconds.to_string()]);
+    }
     settings.push(partition.to_string());
     [
         ["slots", "--root", &path(startup.root), partition].map(String::from).to_vec(),
         settings,
         ["put", "--entry", entry, partition].map(String::from).to_vec(),
     ]
+}
+
+/// What the filled menu `menu` sets `name` to, in a line `set name=…`
+/// (installed.cfg.in), without its quotes.
+fn menu_value<'m>(menu: &'m str, name: &str) -> Option<&'m str> {
+    menu.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("set ")?.strip_prefix(name)?.strip_prefix('=')?;
+        Some(value.trim().trim_matches('"').trim())
+    })
 }
 
 /// Writes the serial console's settings on the EFI system partition
@@ -761,6 +778,32 @@ mod tests {
                 vec!["put", "--entry", "none", "/devices/vda2"],
             ]
         );
+    }
+
+    #[test]
+    fn the_menus_timeout_and_machine_flags_go_to_the_settings() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(false);
+        let menu = "set dukovo_timeout=5\nif [ 5 -eq 0 ]; then\nfi\nset dukovo_root=x\n\
+                    set dukovo_console=\"\"\nset dukovo_cmdline=\"qemu-exit lockdep\"\n";
+        let mut on = startup(slot, &serial, None);
+        on.menu = menu;
+        let commands = boot_setup_arguments("/devices/vda2", &on, false);
+        assert_eq!(
+            commands[1],
+            [
+                "settings",
+                "--root",
+                "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+                "--cmdline",
+                "qemu-exit lockdep",
+                "--timeout",
+                "5",
+                "/devices/vda2"
+            ]
+        );
+        assert_eq!(menu_value(menu, "dukovo_console"), Some(""));
+        assert_eq!(menu_value(menu, "dukovo_none"), None);
     }
 
     #[test]

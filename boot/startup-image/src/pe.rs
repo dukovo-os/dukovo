@@ -54,6 +54,7 @@ const OPTIONAL_FILE_ALIGNMENT: usize = 36;
 const OPTIONAL_SIZE_OF_IMAGE: usize = 56;
 const OPTIONAL_SIZE_OF_HEADERS: usize = 60;
 const OPTIONAL_CHECKSUM: usize = 64;
+const OPTIONAL_DLL_CHARACTERISTICS: usize = 70;
 const OPTIONAL_NUMBER_OF_DIRECTORIES: usize = 108;
 
 // Offsets inside a section header.
@@ -335,6 +336,20 @@ pub fn sections(image: &[u8], layout: Layout) -> Result<Sections<'_>, PeError> {
     Ok(Sections { list })
 }
 
+/// The image's `DllCharacteristics` flags, which say whether it may be loaded
+/// at any address (`DYNAMIC_BASE`, 0x0040) and runs with no page both writable
+/// and executable (`NX_COMPAT`, 0x0100). `ob` checks both on each program it
+/// builds.
+///
+/// # Errors
+///
+/// [`PeError`] when `image` is not a PE32+ file or ends inside its headers.
+pub fn dll_characteristics(image: &[u8]) -> Result<u16, PeError> {
+    let headers = read_headers(image)?;
+    u16_at(image, headers.optional + OPTIONAL_DLL_CHARACTERISTICS)
+        .ok_or(PeError::Damaged("the image ends inside the optional header"))
+}
+
 /// `stub` with the sections `added` (name and bytes) put after its own, as
 /// readable, initialized data that is never writable or executable.
 ///
@@ -548,6 +563,40 @@ fn checksum(image: &[u8]) -> Result<u32, PeError> {
     }
     // At most 0xffff, by the loop above.
     (sum as u32).checked_add(to_u32(image.len())?).ok_or(PeError::TooLarge)
+}
+
+/// A tiny PE32+ file, as the stub is before `ob` adds its sections: one
+/// `.text` section, and room in the headers for four more. For other
+/// crates' tests of startup images (the `test-stub` feature); it runs
+/// nothing.
+#[cfg(any(test, feature = "test-stub"))]
+#[must_use]
+pub fn test_stub() -> Vec<u8> {
+    let mut file = alloc::vec![0u8; 0x400 + 0x200];
+    let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, b"MZ");
+    put(0x3c, &0x40u32.to_le_bytes());
+    put(0x40, b"PE\0\0");
+    put(0x44, &0x8664u16.to_le_bytes());
+    put(0x46, &1u16.to_le_bytes());
+    put(0x54, &240u16.to_le_bytes());
+    put(0x56, &0x22u16.to_le_bytes());
+    let optional = 0x58;
+    put(optional, &0x20bu16.to_le_bytes());
+    put(optional + 32, &0x1000u32.to_le_bytes());
+    put(optional + 36, &0x200u32.to_le_bytes());
+    put(optional + 56, &0x2000u32.to_le_bytes());
+    put(optional + 60, &0x400u32.to_le_bytes());
+    put(optional + 68, &10u16.to_le_bytes());
+    put(optional + 108, &16u32.to_le_bytes());
+    let section = 0x40 + 4 + 20 + 240;
+    put(section, b".text\0\0\0");
+    put(section + 8, &0x100u32.to_le_bytes());
+    put(section + 12, &0x1000u32.to_le_bytes());
+    put(section + 16, &0x200u32.to_le_bytes());
+    put(section + 20, &0x400u32.to_le_bytes());
+    put(section + 36, &0x6000_0020u32.to_le_bytes());
+    file
 }
 
 #[cfg(test)]

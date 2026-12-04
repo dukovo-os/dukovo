@@ -423,6 +423,64 @@ are. The previous version's entry starts it once, without making it the
 default. After the slots' entries, *Rescue (Dukovo* _version_*)* starts
 Rescue.
 
+# STARTUP FILES AND THE BOOT MANAGER
+
+Dukovo's own boot manager reads a slot's startup files from the EFI
+system partitions, not from the Btrfs root. Each partition of the root
+holds, for slot _X_ (_a_ or _b_), the folder _EFI/Dukovo/X_ with
+_startup.efi_ (the slot's _startup/dukovo.efi_), _radix_, _archive_ and
+_memtest.efi_ where the slot has them, and, when the slot names a
+firmware set (*sysupdate firmware*), _firmware.env_, which gives the
+set's name for the boot manager's titles, and _microcode_ where the set
+has one. A file is the one the release's signed list names: *stage* and
+*sysupdate firmware* check it against that list before the folder is
+written, and read it back from the partition afterward. The folder is
+written on the spare slot's turn, after the slot is sealed and before
+the slot state names it, so that a try never starts from a half-written
+folder: it is removed and written again whole, and a computer that loses
+power meanwhile still starts the slot it ran.
+
+If a partition has too little room, *stage* stops before it changes
+anything on that partition, and says so (UPD-110): "the EFI system
+partition _name_ has _n_ MiB free, and slot _X_'s startup files need _m_
+MiB". Nothing is removed. Free room by removing what does not belong to
+Dukovo from the partition, or make the partition larger when the disk is
+laid out again; *rdisk*(8) shows its size.
+
+After each start that is seen through, the health check keeps the boot
+manager current, under the same lock as a stage. When the boot manager
+started the system, it replaces _EFI/Dukovo/boot.efi_ and then
+_EFI/BOOT/BOOTX64.EFI_ of each partition with the _boot.efi_ of the
+release that runs, where they differ: the new file is written beside the
+old, read back, and only then does the old one go and the new one take
+its name, so that one of the two paths is whole at every moment and the
+firmware has both.
+
+A computer installed with GRUB moves to the boot manager by itself, when
+it started with UEFI and every slot holds a startup image, in steps that
+each leave the computer starting as it did:
+
+. Everything that starts nothing is written to every partition and read
+   back: both slots' folders, _boot/grub/start.env_ (*boot-setup*(8)
+   *settings*), _boot/grub/once_ and _EFI/Dukovo/boot.efi_. GRUB is
+   still what the firmware starts.
+. The firmware gets an entry "Dukovo" for _EFI/Dukovo/boot.efi_, not in
+   its order, and *BootNext* names it: the next start alone goes through
+   the boot manager.
+. If the boot manager started that start, the entry goes first in the
+   firmware's order, the firmware's other entries named "Dukovo" (the
+   one an install made for GRUB) are deleted, and the boot manager
+   replaces GRUB at _EFI/BOOT/BOOTX64.EFI_.
+. If GRUB started it, the boot manager did not start on this computer:
+   the entry is removed, the move is given up, and the log says so. The
+   same boot manager is not tried again; a newer one is.
+. If the firmware's variables cannot be written (some virtual machines
+   and clouds), the boot manager takes _EFI/BOOT/BOOTX64.EFI_ from GRUB
+   at once, after step 1.
+
+*boot-setup status* says where the move is; the lines of *log sysupdate*
+say what each step did.
+
 # JSON
 
 *status --json* prints one line of JSON, an object whose first member is
@@ -526,6 +584,17 @@ _/system/state/starts/_
 	finishes, for *changes*(1). The health check and *authd*(8), which
 	notes when the first person signed in, each hold the lock _lock_
 	there while they change a record.
+
+_/system/state/boot/move_
+	Where the move from GRUB to the boot manager is: *state = tried*,
+	*done* or *gave-up*, the *version* of the boot manager it concerns,
+	and, for a try, the firmware's *entry* number in hexadecimal. No
+	file: not begun, or no move to make.
+
+_EFI/Dukovo/_, _EFI/BOOT/BOOTX64.EFI_, _boot/grub/start.env_, _boot/grub/once_
+	On each EFI system partition: the slots' startup files, the boot
+	manager, and its settings and its choice for the next start only
+	(*boot-setup*(8)).
 
 _/system/live/sysupdate/start_, _/system/live/sysupdate/sign-in_
 	The number of this start's record, once the health check has begun
@@ -659,6 +728,11 @@ refuses the server's current metadata, which is not at fault. A clock
 behind the real time is not refused, since the metadata cannot be too new
 for it, but a timestamp older than the one read before still is.
 
+*UPD-110*, "the EFI system partition _name_ has _n_ MiB free, and slot
+_X_'s startup files need _m_ MiB": the partition cannot hold the slot's
+startup files, and the stage changed nothing. See STARTUP FILES AND THE
+BOOT MANAGER.
+
 When an update fell back, the health check's line in the log says what
 failed (*log sysupdate*), and the settings the update had are in
 _@snapshots/update/settings-failed_.
@@ -666,4 +740,4 @@ _@snapshots/update/settings-failed_.
 # SEE ALSO
 
 *changes*(1), *update*(8), *updated*(8), *health.toml*(5), *updates.toml*(5), *spark*(8), *dukovo-boot*(7),
-*dukovo-rescue*(8), *dukovo-check*(8), *system-release*(8), *service*(8), *alerts*(8)
+*dukovo-rescue*(8), *boot-setup*(8), *dukovo-check*(8), *system-release*(8), *service*(8), *alerts*(8)

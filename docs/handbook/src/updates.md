@@ -76,6 +76,11 @@ newer release ends the reminder. An update that fixes a security advisory, or
 whose advisories could not all be read, is never put off
 ([UPD-107](../../errors/UPD-107.md)).
 
+Each slot's startup files are also written to the EFI system partition,
+where Dukovo's boot manager reads them. If a partition has too little
+room, the update is not staged and nothing is changed (UPD-110): the line
+says how much room there is and how much the files need.
+
 Once a day, and ten minutes after each start, the *updated* service
 checks for you. By default it only tells you, at the console, that an
 update is ready: nothing is installed and the computer never restarts
