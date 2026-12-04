@@ -13,6 +13,8 @@
 //! turns the menu into lines of ASCII for the serial ports and the text
 //! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
 //! names the serial ports the menu runs on and reads ACPI's SPCR table.
+//! [`first_disk`] says which of the firmware's boot options the stick's
+//! *Boot from first disk* may start.
 //!
 //! The program (`src/main.rs`) reads the partition, asks these modules and
 //! does what they say. Everything here is tested on the host.
@@ -22,6 +24,7 @@
 
 extern crate alloc;
 
+pub mod first_disk;
 pub mod keys;
 pub mod look;
 pub mod menu;

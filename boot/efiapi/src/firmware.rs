@@ -18,7 +18,7 @@ use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use r_efi::base::{Guid, Status};
+use r_efi::base::{Boolean, Guid, Status};
 use r_efi::system::{
     BootServices, OPEN_PROTOCOL_GET_PROTOCOL, OPEN_PROTOCOL_TEST_PROTOCOL, RuntimeServices,
     SystemTable,
@@ -279,6 +279,23 @@ pub(crate) fn locate_handles(firmware: &Firmware, guid: &Guid) -> Result<Vec<Han
     let handles = raw.iter().filter_map(|&handle| Handle::from_raw(handle)).collect();
     free_pool(firmware, buffer.cast());
     Ok(handles)
+}
+
+/// Asks the firmware to start every driver that can manage `handle`, then
+/// every driver on the handles those make, down to the last (UEFI 2.10,
+/// 7.3, `ConnectController` with `Recursive`). A driver that will not
+/// start leaves its handle as it was: the caller finds less, not an error.
+pub(crate) fn connect(firmware: &Firmware, handle: Handle) {
+    // SAFETY: ConnectController takes the handle, no list of drivers and no
+    // remaining path; it writes nothing the program owns.
+    let _ = unsafe {
+        (boot(firmware).connect_controller)(
+            handle.as_raw(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            Boolean::TRUE,
+        )
+    };
 }
 
 /// Gives a pool buffer the firmware allocated for the program back.

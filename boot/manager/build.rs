@@ -5,7 +5,8 @@
 //! both writable and executable (`/NXCOMPAT`) and may be loaded anywhere
 //! (`/DYNAMICBASE`), as firmware that enforces memory protection and
 //! Secure Boot's checks expect (design 3.1), and carries no time of its
-//! link (`/Brepro`). `ob` checks the result.
+//! link (`/Brepro`) and no debug record (`/DEBUG:NONE`), so that two builds
+//! are the same bytes. `ob` checks the result.
 //!
 //! It also gives the program the menu's letters: the file `ob` draws,
 //! named by `DUKOVO_BOOT_ASSETS`, is copied to `letters.bin` in the output
@@ -24,8 +25,10 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DYNAMICBASE");
         // The COFF header's time stamp is a hash of the image, not the time
         // of the link, so that two builds of one commit are the same bytes
-        // (ADR 0535).
+        // (ADR 0535). The image carries no debug record either: its ID is a
+        // hash of the PDB, which names the build's own folders.
         println!("cargo:rustc-link-arg-bins=/Brepro");
+        println!("cargo:rustc-link-arg-bins=/DEBUG:NONE");
     }
     println!("cargo:rerun-if-changed=build.rs");
     letters();

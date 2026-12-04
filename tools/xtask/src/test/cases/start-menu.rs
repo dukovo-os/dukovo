@@ -35,8 +35,7 @@ pub const CASE: Case = Case {
 };
 
 /// A health check that never ends, so that no start is seen through.
-const NEVER_HEALTHY: &str =
-    "[[check]]\\nname = \"wait\"\\ncommand = [\"sleep\", \"600\"]\\nrequired = true\\ntimeout = 600\\n";
+const NEVER_HEALTHY: &str = "[[check]]\\nname = \"wait\"\\ncommand = [\"sleep\", \"600\"]\\nrequired = true\\ntimeout = 600\\n";
 
 /// How long the screen is left up after a key, in seconds: more than the
 /// 10 seconds the start-trouble screen's countdown takes.
@@ -45,7 +44,7 @@ const HELD_SECONDS: u64 = 15;
 /// An installed system started and seen through, then started again and
 /// cut short once it reaches its services: the next start shows the boot
 /// manager's start-trouble screen. Its words are expected on the serial
-/// port: the screen's title, then its first and last choices.
+/// port, which has the screen once: the title, then each choice in order.
 pub fn cut_short(vm: &mut Vm) -> Result<(), String> {
     started(vm, 'a')?;
     vm.expect_anywhere(&format!(
@@ -70,6 +69,8 @@ pub fn cut_short(vm: &mut Vm) -> Result<(), String> {
     // The serial port's screen is the boot manager's own words.
     vm.expect("did not finish starting")?;
     vm.expect("Start normally")?;
+    vm.expect("Start only the essentials")?;
+    vm.expect("Rescue: repair, restore or reinstall")?;
     vm.expect("More choices")
 }
 

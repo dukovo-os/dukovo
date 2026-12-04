@@ -8,7 +8,8 @@
 //! options and started; Windows and the memory test are images with other
 //! options; the firmware's settings are asked for through `OsIndications`
 //! and a reset; the stick's "Boot from first disk" starts the first image
-//! of the firmware's boot list that is not on the stick's own disk. It
+//! of the firmware's boot list that is a file on another disk
+//! ([`first_disk`]). It
 //! returns only when nothing started or what started came back, with the
 //! reason in words for the could-not-start screen: the image's exit data
 //! (the stub says there what it could not do), else the firmware's status,
@@ -20,6 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::iter;
 
+use boot_manager::first_disk::{self, Node, Reach};
 use boot_manager::plan::Launch;
 use boot_manager::words::Fixed;
 use efiapi::devpath::DevicePath;
@@ -100,29 +102,42 @@ impl<'fw> Starter<'fw> {
         }
     }
 
-    /// The first entry of `BootOrder` that is not on this disk and loads,
-    /// else the fallback loader of the first other disk that is not
-    /// another stick; else the words of `live.cfg.in`.
+    /// The first entry of `BootOrder` that starts a file on another disk
+    /// and loads ([`first_disk::reach`]), else the fallback loader of the
+    /// first other disk that is not another stick; else the words of
+    /// `live.cfg.in`.
     fn first_disk(&self) -> String {
         let own =
-            DevicePath::of_handle(self.firmware, self.device).map_or_default(|path| disk_of(&path));
+            DevicePath::of_handle(self.firmware, self.device).map_or_default(|path| nodes(&path));
+        let own = first_disk::disk(&own);
+        let volumes: Vec<(Handle, DevicePath)> = file::file_systems(self.firmware)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|handle| Some((handle, DevicePath::of_handle(self.firmware, handle).ok()?)))
+            .collect();
+        let volume_nodes: Vec<Vec<Node>> = volumes.iter().map(|(_, path)| nodes(path)).collect();
         let order = vars::boot_order(self.firmware).unwrap_or_default();
         for number in order {
             let Ok(Some(option)) = vars::boot_option(self.firmware, number) else { continue };
-            let active = option.attributes & 1 != 0;
-            if !active || disk_of(&option.device_path) == own {
-                continue;
-            }
-            if let Ok(exit) = self.load(&option.device_path, &option.optional_data) {
+            let path = &option.device_path;
+            let path = match first_disk::reach(option.attributes, &nodes(path), &volume_nodes, own)
+            {
+                None => continue,
+                Some(Reach::AsItIs) => path.clone(),
+                Some(Reach::Volume(index)) => volumes[index].1.join(&path.without_first()),
+            };
+            if let Ok(exit) = self.load(&path, &option.optional_data) {
                 return reason(&exit);
             }
         }
-        let others = file::file_systems(self.firmware).unwrap_or_default();
-        for handle in others.into_iter().filter(|&handle| handle != self.device) {
-            let Ok(volume) = Volume::open(self.firmware, handle) else { continue };
+        for ((handle, _), path) in volumes.iter().zip(&volume_nodes) {
+            if *handle == self.device || first_disk::disk(path) == own {
+                continue;
+            }
+            let Ok(volume) = Volume::open(self.firmware, *handle) else { continue };
             let has = |path: &str| volume.open_file(path).is_ok();
             if has(FALLBACK_LOADER) && !has("\\boot\\live.efi") {
-                return self.image(handle, FALLBACK_LOADER, &[]);
+                return self.image(*handle, FALLBACK_LOADER, &[]);
             }
         }
         String::from(Fixed::NoOtherDisk.text())
@@ -148,12 +163,7 @@ fn text_options(text: &str) -> Vec<u8> {
     text.encode_utf16().chain(iter::once(0)).flat_map(u16::to_le_bytes).collect()
 }
 
-/// The nodes of `path` that name its disk: those before the first media
-/// node (the partition and the file).
-fn disk_of(path: &DevicePath) -> Vec<(u8, u8, Vec<u8>)> {
-    const MEDIA: u8 = 4;
-    path.nodes()
-        .take_while(|node| node.kind != MEDIA)
-        .map(|node| (node.kind, node.subtype, node.data.to_vec()))
-        .collect()
+/// The nodes of `path`, as [`first_disk`] reads them.
+fn nodes(path: &DevicePath) -> Vec<Node> {
+    path.nodes().map(|node| (node.kind, node.subtype, node.data.to_vec())).collect()
 }

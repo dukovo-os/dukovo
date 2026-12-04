@@ -285,8 +285,9 @@ fn rescue_files(disk: &Disk<'_>, problems: &mut Vec<String>) -> Option<RescueFil
     })
 }
 
-/// The partition that has Windows Boot Manager: this one first, then the
-/// others the firmware lists.
+/// The partition that has Windows Boot Manager: this one first, then every
+/// other partition of the machine's disks, which [`file::file_systems`]
+/// has the firmware open first.
 fn windows(firmware: &Firmware, disk: &Disk<'_>) -> Option<Handle> {
     if disk.exists(WINDOWS) {
         return Some(disk.handle());

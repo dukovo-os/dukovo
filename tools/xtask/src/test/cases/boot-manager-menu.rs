@@ -113,8 +113,6 @@ fn shows_the_start_trouble_screen(vm: &mut Vm) -> Result<(), String> {
 /// Shows the screen, and starts Dukovo with Enter.
 fn boot_manager_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     cut_short(vm)?;
-    vm.expect("Start only the essentials")?;
-    vm.expect("Rescue: repair, restore or reinstall")?;
     vm.press(&["down"])?;
     shows_the_start_trouble_screen(vm)?;
     // Back to the first choice, which Enter starts as a start normally does.

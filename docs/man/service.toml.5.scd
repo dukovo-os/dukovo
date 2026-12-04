@@ -491,11 +491,13 @@ override:
 
 	*admin.hardware* = *true* | *false*
 		Whether it may set the machine's fans, their curves, its LEDs
-		and its ARGB header, with the platform capability
-		(*radix-platform*(2), ADR 0208); *false* unless set.
-		*consoled*(8)'s file sets it, so that root's shells may use
-		*ectool*(8), and *authd*(8)'s, so that an administrator's
-		commands inside *elevate*(8) may.
+		and its ARGB header, and read and write the firmware's
+		variables, with the platform capability (*radix-platform*(2),
+		ADR 0208); *false* unless set. *consoled*(8)'s file sets it,
+		so that root's shells may use *ectool*(8), *authd*(8)'s, so
+		that an administrator's commands inside *elevate*(8) may, and
+		*sysupdate*(8)'s, so that the health check can move a system
+		from GRUB to the boot manager (ADR 0963).
 
 	*admin.time* = *true* | *false*
 		Whether it may set the time of day, slew it and write the
