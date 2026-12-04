@@ -23,9 +23,12 @@ order = 90
 restart = "never"
 
 # Naming a failed start's likely cause reads up to 20,000 lines of its
-# log (ADR 0474).
+# log (ADR 0474). The move from GRUB writes one slot's startup files at a
+# time to the EFI system partitions and reads each back (ADR 0963): the
+# slot's copy of a file, the FAT's page cache of it and the copy read
+# back hold a kernel of about 15 MiB three times at once.
 [limits]
-memory = "64M"
+memory = "128M"
 
 # What it holds beyond what every service reads (service.toml(5)), and why
 # (ADR 0473); health.toml's checks run with the same view, so a check that
