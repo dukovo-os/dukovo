@@ -14,6 +14,12 @@ run = "sysupdate status"
 root = true
 expect = ["Running:  slot A", "Slot A:   Dukovo", "the default", "Next start: slot A", "Last health check: passed"]
 expect_not = ["Not seen through", "being tried"]
+# boot-setup says what started the system, Dukovo's boot manager under
+# UEFI or GRUB under BIOS, and where the move from GRUB is (ADR 0963).
+[[step]]
+run = "boot-setup status"
+root = true
+expect = ["Started by: ", "Move from GRUB: "]
 # The slot runs read-only, and says what version it is.
 [[step]]
 run = "findmnt /system"

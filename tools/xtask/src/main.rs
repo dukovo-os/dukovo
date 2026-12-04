@@ -146,8 +146,9 @@ fn command_usage(name: &str) -> Option<&'static str> {
             "Usage: ./ob setup
 
 Installs the Rust toolchain pinned in rust-toolchain.toml with rustup,
-including its rust-src component (the kernel builds `core` itself) and the
-aarch64-unknown-none target (CI checks the AArch64 HAL stubs), then runs
+including its rust-src component (the kernel builds `core` itself), the
+aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
+x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
         }
