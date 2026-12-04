@@ -128,8 +128,14 @@ pub fn make(disk: &Disk, path: &Path) -> Result<(), String> {
     host_tool(sgdisk.arg(path))?;
 
     let esp = format!("{shown}@@{}", 1u64 << 20);
+    // A cluster of one sector, as Windows formats its EFI system partition
+    // on a disk of 512-byte sectors: mkfs.fat sizes clusters by the whole
+    // disk file, and 32 KiB clusters leave 100 MiB too few for FAT32, which
+    // the firmware's FAT driver then refuses, so that nothing finds Windows
+    // Boot Manager on it.
     let mut mkfs = Command::new(fat_tool("mkfs.fat"));
-    mkfs.args(["-F", "32", "-n", "SYSTEM", "-i", "4f525448", "-S", "512", "--offset", "2048"]);
+    mkfs.args(["-F", "32", "-s", "1", "-n", "SYSTEM", "-i", "4f525448", "-S", "512"]);
+    mkfs.args(["--offset", "2048"]);
     host_tool(mkfs.arg(path).arg((100u64 << 10).to_string()))?;
     let source = path.with_extension("bootmgfw");
     std::fs::write(&source, STAND_IN).map_err(|err| format!("writing {}: {err}", source.display()))?;
