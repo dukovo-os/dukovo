@@ -1762,7 +1762,12 @@ _target/userspace/_).
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
 	skips when the folder is not named, as with *--image*.
 
-	*dukovo-lab* is found on *PATH*, or at *OB_LAB*. The handbook's Lab
+	*dukovo-lab* is found on *PATH*, or at *OB_ESPEAK_HOST*
+	The folder of a host build of eSpeak NG, holding _src/espeak-ng_ and
+	_espeak-ng-data_, for *boot speech*, where the port's own work folder
+	under _target/_ has none.
+
+*OB_LAB*. The handbook's Lab
 	tests chapter shows how to write a test, and its Coverage section
 	how an entry is written.
 
@@ -2593,6 +2598,27 @@ _target/userspace/_).
 	eject button, so that a locked disc stays and the drive asks the
 	machine to let it go; *locked* prints *locked yes* or *locked no*;
 	and *unplug*, or the end of the input, unplugs the drive and ends.
+
+*boot* *speech* [*--check*]
+	Record the boot menu's voice. The boot manager says what it shows from
+	recordings, one for each entry of its vocabulary
+	(_boot/manager/src/speech/vocabulary.rs_). *speech* speaks every entry
+	with the host build of the eSpeak NG port, in readerd's voice and rate (*en*,
+	175 words a minute, the pitch 50), at 22,050 Hz, cuts the silence eSpeak
+	NG leaves at each end of a clip (samples no louder than 32, which is 60
+	dB below full scale), gives all clips one gain so that the loudest
+	sample of all is 6 dB below full scale, packs each as IMA ADPCM, and
+	writes _boot/speech/clips/NNNN.ima_, one for each entry, and
+	_boot/speech/clips.toml_, which names each clip's text, file, samples,
+	start and SHA-256 and the eSpeak NG it was made with. It writes only the
+	files that changed and removes clips no entry names. The recordings are
+	GPL-3.0-or-later, as eSpeak NG is. eSpeak NG is found in the port's
+	work folder, as built by *ports*, or in the folder
+	*OB_ESPEAK_HOST* names. With *--check* it records nothing and fails,
+	naming the entry, when a text of the vocabulary was added, removed,
+	changed or moved or a clip is not the file _clips.toml_ hashes; the
+	build of the boot manager makes the same check before it joins the
+	clips into _speech.dat_.
 
 *docs* [*--check*]
 	Build the man pages from _docs/man/\*.scd_ into _out/docs/man/_ and the
