@@ -59,6 +59,9 @@
 //! [`Loopback`] is the link of the loopback interface, whose packets come
 //! back to it.
 //!
+//! Which ports sockets hold, in the machine's tables or a network space's
+//! own, is [`ports`] (ADR 0183, ADR 0638).
+//!
 //! The tests run two stacks on the host, joined by a simulated wire, and
 //! one on a loopback link.
 
@@ -72,6 +75,7 @@ pub mod filter;
 pub mod ipv6;
 pub mod layer2;
 mod loopback;
+pub mod ports;
 #[cfg(kani)]
 mod proofs;
 pub mod reports;
@@ -86,6 +90,8 @@ mod tests_full;
 mod tests_multicast;
 #[cfg(test)]
 mod tests_neighbours;
+#[cfg(test)]
+mod tests_ports;
 #[cfg(test)]
 mod tests_reports;
 #[cfg(test)]

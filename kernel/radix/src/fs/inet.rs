@@ -96,9 +96,9 @@ use super::{Description, FileObject, FileRef, pipe};
 use crate::net::errors::{self, Heard, Sink, Watch};
 use crate::net::firewall::{self, Listener, Listening, Owner};
 use crate::net::memory::{self, PingLeases, TcpLeases, UdpLeases};
-use crate::net::ports::{self, Held, Protocol, Versions};
+use crate::net::ports::{self, Held, Protocol, Tables, Versions};
 use crate::net::waiters::{Waiters, Wakers, Way};
-use crate::net::{self, Card, Interface, Orphan};
+use crate::net::{self, Card, Interface, InterfaceRef, Orphan};
 use crate::sched;
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
@@ -329,7 +329,7 @@ enum Leases {
 
 /// One of smoltcp's sockets, of a network socket's, on one interface.
 struct Part {
-    interface: &'static Interface,
+    interface: InterfaceRef,
     handle: SocketHandle,
     leases: Leases,
     /// Where a connection's other end was last found on its interface,
@@ -643,9 +643,7 @@ impl State {
     /// [`udp_part`] is not.
     #[inline(never)]
     fn ping_part(&mut self, interface: &'static Interface, ident: u16) -> Result<usize, Status> {
-        if let Some(at) =
-            self.parts.iter().position(|part| core::ptr::eq(part.interface, interface))
-        {
+        if let Some(at) = self.parts.iter().position(|part| part.interface.is(interface)) {
             return Ok(at);
         }
         self.parts.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
@@ -669,7 +667,7 @@ impl State {
         drop(stack);
         // Room was reserved above.
         let _ = self.parts.push_within_capacity(Part {
-            interface,
+            interface: InterfaceRef::Machine(interface),
             handle,
             leases: Leases::Ping(leases),
             other: OtherEnd::default(),
@@ -694,8 +692,9 @@ impl State {
             Some((_, port)) => (None, port),
             None => {
                 let versions = self.versions();
-                let held = ports::take_any(Protocol::Tcp, versions, ports::Reuse::NONE)
-                    .ok_or(status(Kernel::AddressInUse))?;
+                let held =
+                    Tables::take_any(&ports::MACHINE, Protocol::Tcp, versions, ports::Reuse::NONE)
+                        .ok_or(status(Kernel::AddressInUse))?;
                 let port = held.port();
                 (Some(held), port)
             }
@@ -725,7 +724,7 @@ impl State {
         drop(stack);
         // Room was reserved above.
         let _ = self.parts.push_within_capacity(Part {
-            interface,
+            interface: InterfaceRef::Machine(interface),
             handle,
             leases: Leases::Tcp(leases),
             other: OtherEnd::default(),
@@ -748,12 +747,12 @@ impl State {
     /// it is connected then; one that failed fails, and the socket can
     /// connect again.
     fn settle(&mut self) -> Result<bool, Status> {
-        let Some(&Part { interface, handle, .. }) = self.parts.first() else {
+        let Some(part) = self.parts.first() else {
             self.phase = Phase::Fresh;
             return Err(status(Kernel::Refused));
         };
-        let mut stack = interface.stack.lock();
-        let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(handle) else {
+        let mut stack = part.interface.stack.lock();
+        let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
             return Err(status(Kernel::Refused));
         };
         match socket.state() {
@@ -1040,11 +1039,12 @@ impl InetSocket {
         let reuse =
             if self.kind == Kind::Datagram { state.options.reuses() } else { ports::Reuse::NONE };
         let held = if port == 0 {
-            ports::take_any(self.kind.protocol(), versions, reuse)
+            Tables::take_any(&ports::MACHINE, self.kind.protocol(), versions, reuse)
                 .ok_or(status(Kernel::AddressInUse))?
         } else if self.kind == Kind::Ping {
             // An echo identifier is no port: any free one is the socket's.
-            ports::take(Protocol::Ping, versions, port).ok_or(status(Kernel::AddressInUse))?
+            Tables::take(&ports::MACHINE, Protocol::Ping, versions, port)
+                .ok_or(status(Kernel::AddressInUse))?
         } else {
             let authority = authority.ok_or(status(Kernel::InvalidArgument))?;
             if !authority.rights.contains(Rights::RECEIVE) {
@@ -1054,7 +1054,8 @@ impl InetSocket {
                 return Err(status(Kernel::OutOfRange));
             }
             // Sockets on other interfaces may hold it too (ADR 0191).
-            ports::take_on(self.kind.protocol(), versions, port, state.options.device, reuse)
+            let protocol = self.kind.protocol();
+            Tables::take_on(&ports::MACHINE, protocol, versions, port, state.options.device, reuse)
                 .ok_or(status(Kernel::AddressInUse))?
         };
         let port = held.port();
@@ -1255,7 +1256,7 @@ impl InetSocket {
     /// memory for it, is reset.
     fn give_back(&self, part: Part) {
         let state = self.locked();
-        let pool = state.pools.iter().find(|pool| core::ptr::eq(pool.interface, part.interface));
+        let pool = state.pools.iter().find(|pool| part.interface.is(pool.interface));
         match pool {
             Some(pool) if state.phase == Phase::Listening => pool.give_back(part),
             _ => {
@@ -1353,7 +1354,7 @@ impl InetSocket {
                     }
                     let Some(index) = state.connection()? else { return Ok(None) };
                     let part = &mut state.parts[index];
-                    let interface = part.interface;
+                    let interface = &part.interface;
                     let mut stack = interface.stack.lock();
                     let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
                         return Err(status(Kernel::Gone));
@@ -1486,7 +1487,7 @@ impl InetSocket {
             let part = state
                 .parts
                 .iter()
-                .find(|part| core::ptr::eq(part.interface, interface))
+                .find(|part| part.interface.is(interface))
                 .ok_or(status(Kernel::Unreachable))?;
             let bounce = state.bounce.as_ref().map_or(&[][..], |bounce| &bounce[..len]);
             let bound_to_any = state.local.is_some_and(|(address, _)| address.is_none());
@@ -1633,7 +1634,7 @@ impl InetSocket {
             let part = state
                 .parts
                 .iter()
-                .find(|part| core::ptr::eq(part.interface, interface))
+                .find(|part| part.interface.is(interface))
                 .ok_or(status(Kernel::Unreachable))?;
             let bounce = state.bounce.as_ref().map_or(&[][..], |bounce| &bounce[..len]);
             let mut stack = interface.stack.lock();
@@ -1946,7 +1947,7 @@ impl InetSocket {
             let Some(at) = at else { return Err(status(Kernel::AddressNotAvailable)) };
             state.memberships.swap_remove(at);
             let mut stack = interface.stack.lock();
-            for part in state.parts.iter().filter(|part| core::ptr::eq(part.interface, interface)) {
+            for part in state.parts.iter().filter(|part| part.interface.is(interface)) {
                 joining(&mut stack, part.handle);
             }
             stack.leave(group);
@@ -1963,7 +1964,7 @@ impl InetSocket {
         state.memberships.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
         let mut stack = interface.stack.lock();
         stack.join(group).map_err(|_| status(Kernel::NoBuffers))?;
-        for part in state.parts.iter().filter(|part| core::ptr::eq(part.interface, interface)) {
+        for part in state.parts.iter().filter(|part| part.interface.is(interface)) {
             joining(&mut stack, part.handle);
         }
         drop(stack);
@@ -2206,6 +2207,7 @@ fn udp_part<'a>(
     match interface.add_socket(&mut stack, socket) {
         Ok(handle) => {
             stack.set_wakers(handle, &wakers.receive, &wakers.send);
+            let interface = InterfaceRef::Machine(interface);
             Ok(Part { interface, handle, leases: Leases::Udp(leases), other: OtherEnd::default() })
         }
         Err(socket) => {
@@ -2318,8 +2320,8 @@ impl ListenPool {
         match self.interface.add_socket(stack, socket) {
             Ok(handle) => {
                 let leases = Leases::Tcp(leases);
-                let part =
-                    Part { interface: self.interface, handle, leases, other: OtherEnd::default() };
+                let interface = InterfaceRef::Machine(self.interface);
+                let part = Part { interface, handle, leases, other: OtherEnd::default() };
                 // Room was reserved above.
                 let _ = members.parts.push_within_capacity(part);
                 Ok(())
@@ -2491,7 +2493,7 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
         let Some(index) = state.connection()? else { return Ok(None) };
         let (peer, scope) = (state.peer, state.scope);
         let part = &mut state.parts[index];
-        let interface = part.interface;
+        let interface = &part.interface;
         let mut stack = interface.stack.lock();
         let Some(connection) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
             return Err(status(Kernel::Reset));

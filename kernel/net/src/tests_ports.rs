@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The ports tables: each network's own, the machine's and every network
+//! space's (ADR 0638), with the ports shared by reuse or by interface kept
+//! to the tables they were taken in.
+
+use std::sync::Arc;
+use std::vec::Vec;
+
+use radix_abi::network::EPHEMERAL_FIRST;
+
+use crate::ports::{Held, Protocol, Reuse, Tables, Versions};
+
+type Owner = Arc<Tables>;
+
+fn tables() -> Owner {
+    Arc::new(Tables::empty())
+}
+
+fn take(owner: &Owner, protocol: Protocol, versions: Versions, port: u16) -> Option<Held<Owner>> {
+    Tables::take(owner.clone(), protocol, versions, port)
+}
+
+fn take_on(owner: &Owner, port: u16, device: u32, reuse: Reuse) -> Option<Held<Owner>> {
+    Tables::take_on(owner.clone(), Protocol::Udp, Versions::Ipv4, port, device, reuse)
+}
+
+const REUSE_PORT: Reuse = Reuse { address: false, port: true };
+
+#[test]
+fn a_port_taken_in_one_table_is_free_in_another() {
+    let (machine, space) = (tables(), tables());
+    let held = take(&machine, Protocol::Tcp, Versions::Ipv4, 80).unwrap();
+    assert_eq!(held.port(), 80);
+    assert!(take(&machine, Protocol::Tcp, Versions::Ipv4, 80).is_none());
+    let in_space = take(&space, Protocol::Tcp, Versions::Ipv4, 80).unwrap();
+    assert_eq!(in_space.port(), 80);
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, 80).is_none());
+}
+
+#[test]
+fn dropping_a_held_port_frees_it_in_its_own_table_alone() {
+    let (machine, space) = (tables(), tables());
+    let on_machine = take(&machine, Protocol::Tcp, Versions::Ipv4, 80).unwrap();
+    let in_space = take(&space, Protocol::Tcp, Versions::Ipv4, 80).unwrap();
+    drop(on_machine);
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, 80).is_none());
+    let again = take(&machine, Protocol::Tcp, Versions::Ipv4, 80);
+    assert!(again.is_some());
+    drop(in_space);
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, 80).is_some());
+}
+
+#[test]
+fn a_held_port_keeps_its_tables_alive() {
+    let space = tables();
+    let held = take(&space, Protocol::Udp, Versions::Ipv6, 53).unwrap();
+    assert_eq!(Arc::strong_count(&space), 2);
+    drop(held);
+    assert_eq!(Arc::strong_count(&space), 1);
+}
+
+#[test]
+fn each_protocol_and_version_has_ports_of_its_own() {
+    let space = tables();
+    let kept: Vec<_> = [
+        (Protocol::Tcp, Versions::Ipv4),
+        (Protocol::Tcp, Versions::Ipv6),
+        (Protocol::Udp, Versions::Ipv4),
+        (Protocol::Udp, Versions::Ipv6),
+        (Protocol::Ping, Versions::Ipv4),
+        (Protocol::Ping, Versions::Ipv6),
+    ]
+    .into_iter()
+    .map(|(protocol, versions)| take(&space, protocol, versions, 7).unwrap())
+    .collect();
+    assert_eq!(kept.len(), 6);
+}
+
+#[test]
+fn a_port_of_both_versions_is_refused_while_either_is_held_and_leaves_the_other_free() {
+    let space = tables();
+    let v6 = take(&space, Protocol::Tcp, Versions::Ipv6, 22).unwrap();
+    assert!(take(&space, Protocol::Tcp, Versions::Both, 22).is_none());
+    // The IPv4 port the refused attempt took first went back.
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, 22).is_some());
+    drop(v6);
+    let both = take(&space, Protocol::Tcp, Versions::Both, 22).unwrap();
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, 22).is_none());
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv6, 22).is_none());
+    drop(both);
+    assert!(take(&space, Protocol::Tcp, Versions::Both, 22).is_some());
+}
+
+#[test]
+fn port_zero_is_never_taken() {
+    assert!(take(&tables(), Protocol::Tcp, Versions::Ipv4, 0).is_none());
+}
+
+#[test]
+fn a_picked_port_is_from_the_kernels_range_and_held_in_its_table_alone() {
+    let (machine, space) = (tables(), tables());
+    let held = Tables::take_any(space.clone(), Protocol::Tcp, Versions::Both, Reuse::NONE).unwrap();
+    assert!(u64::from(held.port()) >= EPHEMERAL_FIRST);
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv4, held.port()).is_none());
+    assert!(take(&space, Protocol::Tcp, Versions::Ipv6, held.port()).is_none());
+    assert!(take(&machine, Protocol::Tcp, Versions::Both, held.port()).is_some());
+}
+
+#[test]
+fn a_table_with_every_picked_port_held_leaves_the_others_theirs() {
+    let (machine, space) = (tables(), tables());
+    for protocol in [Protocol::Tcp, Protocol::Udp] {
+        let mut held = Vec::new();
+        while let Some(port) =
+            Tables::take_any(space.clone(), protocol, Versions::Ipv4, Reuse::NONE)
+        {
+            held.push(port);
+        }
+        assert_eq!(held.len() as u64, 65_536 - EPHEMERAL_FIRST);
+        assert!(Tables::take_any(space.clone(), protocol, Versions::Ipv4, Reuse::NONE).is_none());
+        assert!(Tables::take_any(machine.clone(), protocol, Versions::Ipv4, Reuse::NONE).is_some());
+        // Ports below the range were never the kernel's to pick.
+        assert!(take(&space, protocol, Versions::Ipv4, 80).is_some());
+    }
+}
+
+#[test]
+fn datagram_sockets_that_reuse_a_port_share_it_within_their_table() {
+    let space = tables();
+    let first = take_on(&space, 5353, 0, REUSE_PORT).unwrap();
+    let second = take_on(&space, 5353, 0, REUSE_PORT).unwrap();
+    assert_eq!((first.port(), second.port()), (5353, 5353));
+    assert!(take_on(&space, 5353, 0, Reuse::NONE).is_none());
+    let address = Reuse { address: true, port: false };
+    assert!(take_on(&space, 5353, 0, address).is_none());
+}
+
+#[test]
+fn reuse_port_groups_do_not_cross_tables() {
+    let (machine, space) = (tables(), tables());
+    let _first = take_on(&machine, 5353, 0, REUSE_PORT).unwrap();
+    let _second = take_on(&machine, 5353, 0, REUSE_PORT).unwrap();
+    // The machine's group holds nothing of the space's: a socket there that
+    // reuses nothing has the port to itself, and no other that reuses it
+    // joins it.
+    let alone = take_on(&space, 5353, 0, Reuse::NONE).unwrap();
+    assert!(take_on(&space, 5353, 0, REUSE_PORT).is_none());
+    assert!(take_on(&machine, 5353, 0, REUSE_PORT).is_some());
+    drop(alone);
+    assert!(take_on(&space, 5353, 0, REUSE_PORT).is_some());
+}
+
+#[test]
+fn the_last_of_a_group_to_go_frees_the_port_in_its_own_table_alone() {
+    let (machine, space) = (tables(), tables());
+    let on_machine = [
+        take_on(&machine, 5353, 0, REUSE_PORT).unwrap(),
+        take_on(&machine, 5353, 0, REUSE_PORT).unwrap(),
+    ];
+    let in_space = [
+        take_on(&space, 5353, 0, REUSE_PORT).unwrap(),
+        take_on(&space, 5353, 0, REUSE_PORT).unwrap(),
+    ];
+    for held in on_machine {
+        assert!(take_on(&machine, 5353, 0, Reuse::NONE).is_none());
+        drop(held);
+    }
+    assert!(take_on(&machine, 5353, 0, Reuse::NONE).is_some());
+    assert!(take_on(&space, 5353, 0, Reuse::NONE).is_none());
+    drop(in_space);
+    assert!(take_on(&space, 5353, 0, Reuse::NONE).is_some());
+}
+
+#[test]
+fn sockets_bound_to_two_interfaces_share_a_port_in_each_table() {
+    let (machine, space) = (tables(), tables());
+    for owner in [&machine, &space] {
+        let first = take_on(owner, 68, 2, Reuse::NONE).unwrap();
+        assert!(first.shared());
+        let _second = take_on(owner, 68, 3, Reuse::NONE).unwrap();
+        // One on the same interface, or on none, is refused.
+        assert!(take_on(owner, 68, 2, Reuse::NONE).is_none());
+        assert!(take_on(owner, 68, 0, Reuse::NONE).is_none());
+        drop(first);
+        assert!(take_on(owner, 68, 3, Reuse::NONE).is_none());
+        assert!(take_on(owner, 68, 2, Reuse::NONE).is_some());
+    }
+}

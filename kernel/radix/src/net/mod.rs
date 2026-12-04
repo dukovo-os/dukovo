@@ -718,6 +718,37 @@ impl Interface {
     }
 }
 
+/// An interface a socket's part is on: one of the machine's, which the
+/// kernel keeps as long as it runs, or the stack of a network space or of
+/// a segment, which the parts on it keep (ADR 0638). Reaching a machine's
+/// is a comparison of the tag and no more.
+#[derive(Clone)]
+pub enum InterfaceRef {
+    /// One of the machine's: `lo` or a card.
+    Machine(&'static Interface),
+    /// A stack made for a network space or a segment.
+    #[expect(dead_code, reason = "made by the stacks of network spaces")]
+    Space(Arc<Interface, Kmalloc>),
+}
+
+impl Deref for InterfaceRef {
+    type Target = Interface;
+
+    fn deref(&self) -> &Interface {
+        match self {
+            InterfaceRef::Machine(interface) => interface,
+            InterfaceRef::Space(interface) => interface,
+        }
+    }
+}
+
+impl InterfaceRef {
+    /// Whether it is `interface` itself.
+    pub fn is(&self, interface: &Interface) -> bool {
+        ptr::eq(self.deref(), interface)
+    }
+}
+
 /// Takes `orphan` out of `stack`, the interface `name`'s, and its memory
 /// back, if it still has any.
 fn end_orphan(stack: &mut Stack<Card>, orphan: Orphan, name: &str) {
