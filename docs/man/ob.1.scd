@@ -524,17 +524,21 @@ _target/userspace/_).
 	chose. *--point* needs *--log*, and leaves out *--points* and *--part*.
 
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
-	verifiers (ADR 0536), in _userspace/programs/fuzz_: *release-list*,
-	*tuf-root*, *tuf-targets*, *tuf-snapshot*, *tuf-timestamp*, *rollout*,
-	*advisories*, *canary-report* and *slot-state*. The TUF targets feed
-	mutated metadata through the trusted-metadata update with a fixed root,
-	so that its signature checks run; a target with an encoder checks that
-	what it reads, it writes back and reads again as it was. Each target
-	runs for *--seconds* seconds (60 without it), or only the one *--target*
-	names, on a corpus in a folder of its own under _.cache/fuzz/_, which
-	starts from the seeds kept in git under
-	_userspace/programs/fuzz/corpus/_ and which the run adds to. A crash
-	fails the run, and its input is left in a folder of the target's under
+	verifiers (ADR 0536) and of the boot manager's readers (ADR 0960), in
+	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
+	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
+	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
+	sectors, searched for the three files of the slot state) and
+	*startup-image* (a startup image's sections and the start request).
+	The TUF targets feed mutated metadata through the trusted-metadata
+	update with a fixed root, so that its signature checks run; a target
+	with an encoder checks that what it reads, it writes back and reads
+	again as it was. Each target runs for *--seconds* seconds (60 without
+	it), or only the one *--target* names, on a corpus in a folder of its
+	own under _.cache/fuzz/_, which starts from the seeds kept in git
+	under _userspace/programs/fuzz/corpus/_ and which the run adds
+	to. A crash fails the run, and its input is left in a folder of the
+	target's under
 	_out/fuzz/_: *cargo fuzz run --fuzz-dir userspace/programs/fuzz*
 	_name_ _input_ runs it again. It needs the cargo-fuzz release that
 	*ob doctor* names, installed with *cargo install --locked

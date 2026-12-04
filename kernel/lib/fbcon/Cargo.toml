@@ -21,6 +21,7 @@ notices = ["fonts/LICENSE-spleen"]
 [dependencies]
 radix-hal = { path = "../../hal" }
 radix-klog = { path = "../klog" }
+radix-look = { path = "../look" }
 
 [lints]
 workspace = true

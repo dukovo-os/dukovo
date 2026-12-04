@@ -1,51 +1,56 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Dukovo's boot menus in its colours (ADRs 0402 and 0505): a GRUB theme
-//! drawn as the approved design draws the menu, in the installer's
-//! colours and the console's font, so that the stick looks the same from
+//! BIOS GRUB's menus in the boot manager's colors (ADRs 0402 and 0964):
+//! a GRUB theme that takes the colors the boot manager's menu draws with
+//! (`radix_look::color`), so that a BIOS start looks like a UEFI one from
 //! the menu to the installer's last page, and an installed system's start
-//! menu looks like the stick's.
+//! menu looks like the stick's. GRUB draws no smooth letters, so the
+//! console's Spleen font stays, and the layout is in its cells.
 //!
 //! `ob image` writes it into `boot/grub/theme` of the stick and the ISO,
 //! and the boot archive carries it in each slot's `boot/grub/theme`, beside
 //! GRUB's images and the installed menu, for an installed system's start
 //! menu ([`Place`]):
 //!
-//! - `theme.txt`, the layout: the name spaced out, the release under it,
-//!   the entries in a box with the chosen one on tan, the keys' hints,
-//!   how long until the chosen entry starts, and GRUB's own credit.
+//! - `theme.txt`, the layout: the mark, "Dukovo" under it, the release
+//!   under that, the entries with the chosen one on a box, the keys'
+//!   hints, how long until the chosen entry starts, and GRUB's own credit.
 //! - `spleen-24.pf2` and `spleen-32.pf2`, the console's Spleen fonts in
 //!   GRUB's font format, made here from the same PSF files the console
 //!   draws with (the GRUB built for the images has no `grub-mkfont`).
-//! - The box's and the chosen entry's pictures, PNG files made here.
+//! - `mark.png`, the mark 44 pixels high: the boot manager's own mask
+//!   ([`radix_look::mark`]), white with its alpha.
+//! - The chosen entry's pictures, PNG files made here, with colors from
+//!   [`radix_look::color::blend`], so that they are the boot manager's
+//!   exactly: the fill and the border laid over the ground.
 //!
 //! The menu is laid out in the cells of the 12x24 font, as the design's
-//! is in a terminal's, and centred across the screen. The serial port
+//! is in a terminal's, and centered across the screen. The serial port
 //! keeps GRUB's plain menu.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use radix_fbcon::{Font, builtin_font};
+use radix_look::color::{self, Rgb};
 
 use crate::{Context, Result};
 
 /// A cell of the menu's font, in pixels.
 const CELL: (u32, u32) = (12, 24);
 
-/// The menu box's width in cells, as the design has it.
+/// The menu's width in cells, as the design has it.
 const MENU_CELLS: u32 = 54;
 
-/// The installer's colours (its `look.rs`), as GRUB reads them.
-const SLATE: &str = "#15181c";
-const CREAM: &str = "#d9d4ca";
-const GREY: &str = "#7c8896";
-const SAND: &str = "#e9c48b";
-/// The chosen entry's background.
-pub const TAN: [u8; 3] = [0xc8, 0x87, 0x3a];
-/// The menu box's line.
-pub const BLUE_GREY: [u8; 3] = [0x8f, 0xa6, 0xba];
+/// The mark's width and height in pixels, as the boot manager's menu has
+/// it at scale 1: 44 high, and three quarters of that wide, rounded up.
+const MARK: (u32, u32) = (33, 44);
+
+/// `rgb` as GRUB reads a color.
+fn hex([r, g, b]: Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
 
 /// Which menu a theme is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,10 +61,10 @@ pub enum Place {
     Installed,
 }
 
-/// How many entries an installed system's menu box is tall: its most,
+/// How many entries an installed system's menu is tall: its most,
 /// Dukovo, the version without its update during a try, the previous
 /// version, Windows, startup trouble, Troubleshooting, Rescue and the
-/// firmware's settings. A menu of fewer leaves the box's foot empty.
+/// firmware's settings. A menu of fewer leaves its foot empty.
 pub const INSTALLED_ENTRIES: usize = 8;
 
 /// The fonts written, from the console's: (file, built-in font, the name
@@ -88,8 +93,9 @@ pub fn write(dir: &Path, version: &str, entries: usize, place: Place) -> Result<
         let font = builtin_font(builtin).expect("the console's fonts are built in");
         put(file, &pf2(&font, name))?;
     }
-    for (name, picture) in pictures() {
-        put(&name, &picture.png())?;
+    put("mark.png", &mark().png())?;
+    for (name, picture) in chosen_entry() {
+        put(name, &picture.png())?;
     }
     Ok(names)
 }
@@ -99,13 +105,12 @@ pub fn write(dir: &Path, version: &str, entries: usize, place: Place) -> Result<
 fn theme(version: &str, entries: usize, place: Place) -> String {
     let (cw, ch) = CELL;
     let entries = u32::try_from(entries).unwrap_or(u32::MAX).max(1);
-    // The design's rows, counted from a tenth of the way down: the name,
-    // the release two rows under it, the box three under that, the box
-    // its entries and two rows of border and gap each side high, then the
-    // hints, the countdown, and GRUB's credit two rows from the bottom.
+    // The design's rows, counted from a tenth of the way down: the mark,
+    // the name three rows under its top, the release two under that, the
+    // entries two under the release, then the hints a row under the last
+    // entry, the countdown, and GRUB's credit two rows from the bottom.
     let row = |n: u32| format!("10%+{}", n * ch);
-    let menu_rows = entries + 4;
-    let hints = 5 + menu_rows + 1;
+    let hints = 7 + entries + 1;
     let (menu, release) = match place {
         Place::Stick => ("on the install stick", format!("Dukovo {version} · installer on USB")),
         Place::Installed => {
@@ -116,17 +121,25 @@ fn theme(version: &str, entries: usize, place: Place) -> String {
     let _ = write!(
         text,
         "\
-# Dukovo's boot menu {menu}, in the installer's colours
-# (ADRs 0402 and 0505). `ob image` writes this file, and the fonts and
+# Dukovo's boot menu {menu}, in the boot manager's colors
+# (ADRs 0402 and 0964). `ob image` writes this file, and the fonts and
 # pictures beside it (tools/xtask/src/grub_theme.rs).
 
 title-text: \"\"
-desktop-color: \"{SLATE}\"
+desktop-color: \"{ground}\"
 terminal-font: \"{font}\"
 terminal-left: \"0\"
 terminal-top: \"0\"
 terminal-width: \"100%\"
 terminal-height: \"100%\"
+
++ image {{
+    file = \"mark.png\"
+    left = 50%-{mark_left}
+    top = {mark_top}
+    width = {mark_width}
+    height = {mark_height}
+}}
 
 + label {{
     left = 0
@@ -135,8 +148,8 @@ terminal-height: \"100%\"
     height = 32
     align = \"center\"
     font = \"{title_font}\"
-    color = \"{SAND}\"
-    text = \"D U K O V O\"
+    color = \"{text_color}\"
+    text = \"Dukovo\"
 }}
 
 + label {{
@@ -146,7 +159,7 @@ terminal-height: \"100%\"
     height = {ch}
     align = \"center\"
     font = \"{font}\"
-    color = \"{GREY}\"
+    color = \"{quiet}\"
     text = \"{release}\"
 }}
 
@@ -157,15 +170,14 @@ terminal-height: \"100%\"
     height = {menu_height}
     item_font = \"{font}\"
     selected_item_font = \"{font}\"
-    item_color = \"{CREAM}\"
-    selected_item_color = \"{SLATE}\"
+    item_color = \"{text_color}\"
+    selected_item_color = \"{white}\"
     item_height = {ch}
     item_padding = 0
     item_spacing = 0
     icon_width = 0
     icon_height = 0
     item_icon_space = 0
-    menu_pixmap_style = \"menu_*.png\"
     selected_item_pixmap_style = \"select_*.png\"
     scrollbar = false
 }}
@@ -177,7 +189,7 @@ terminal-height: \"100%\"
     height = {ch}
     align = \"center\"
     font = \"{font}\"
-    color = \"{GREY}\"
+    color = \"{hint}\"
     text = \"↑ and ↓ choose · Enter starts · e edits · c command line\"
 }}
 
@@ -189,7 +201,7 @@ terminal-height: \"100%\"
     height = {ch}
     align = \"center\"
     font = \"{font}\"
-    color = \"{SAND}\"
+    color = \"{quiet}\"
     text = \"The chosen entry starts in %d s\"
 }}
 
@@ -200,19 +212,28 @@ terminal-height: \"100%\"
     height = {ch}
     align = \"center\"
     font = \"{font}\"
-    color = \"{GREY}\"
-    text = \"GRUB {grub} (GPL-3.0), themed in Dukovo colours\"
+    color = \"{hint}\"
+    text = \"GRUB {grub} (GPL-3.0), themed in Dukovo colors\"
 }}
 ",
+        ground = hex(color::NAVY),
+        text_color = hex(color::TEXT),
+        quiet = hex(color::QUIET),
+        hint = hex(color::HINT),
+        white = hex(color::WHITE),
         grub = crate::grub::VERSION,
         font = FONTS[0].2,
         title_font = FONTS[1].2,
-        name_top = row(0),
-        release_top = row(2),
-        menu_top = row(5),
+        mark_left = MARK.0 / 2,
+        mark_top = row(0),
+        mark_width = MARK.0,
+        mark_height = MARK.1,
+        name_top = row(3),
+        release_top = row(5),
+        menu_top = row(7),
         half = MENU_CELLS * cw / 2,
         menu_width = MENU_CELLS * cw,
-        menu_height = menu_rows * ch,
+        menu_height = entries * ch,
         hints_top = row(hints),
         timeout_top = row(hints + 1),
         credit = 2 * ch,
@@ -228,11 +249,6 @@ struct Picture {
 }
 
 impl Picture {
-    /// A picture of `width` by `height`, clear.
-    fn new(width: u32, height: u32) -> Picture {
-        Picture { width, height, pixels: vec![[0; 4]; (width * height) as usize] }
-    }
-
     /// A picture of `width` by `height` filled with `rgb`.
     fn filled(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Picture {
         Picture { width, height, pixels: vec![[r, g, b, 0xff]; (width * height) as usize] }
@@ -269,57 +285,43 @@ impl Picture {
     }
 }
 
-/// The menu box's border, in the design's blue grey, and the chosen
-/// entry's tan, as GRUB's nine-part boxes: each part's file and picture.
-///
-/// The box is two cells deep on each side: its line runs through the
-/// middle of the outer cell, as the console's box-drawing characters
-/// draw it, two pixels thick, and the inner cell is a gap. The chosen
-/// entry is tan from the gap's edge, its text two cells in.
-fn pictures() -> Vec<(String, Picture)> {
+/// The mark, white with its alpha: the mask the boot manager's menu
+/// draws, so that the two menus show the same pixels.
+fn mark() -> Picture {
+    let mask = radix_look::mark(MARK.1 as usize).expect("the kernel's marks hold a menu's");
+    let [r, g, b] = color::WHITE;
+    let pixels = mask.alphas().into_iter().map(|alpha| [r, g, b, alpha]).collect();
+    // A mark is a few dozen pixels wide.
+    Picture { width: mask.width() as u32, height: MARK.1, pixels }
+}
+
+/// The chosen entry's box, as GRUB's nine-part pictures with only the
+/// west, middle and east parts, as tall as an entry: [`color::CHOSEN_FILL`]
+/// laid over the ground at its alpha, with a border of
+/// [`color::CHOSEN_BORDER`] over the ground at its alpha, a pixel wide.
+/// The sides are a cell wide, which is how far in the entry's words start;
+/// the middle is stretched to the menu's width.
+fn chosen_entry() -> [(&'static str, Picture); 3] {
     let (cw, ch) = CELL;
-    // The line, as Spleen 12x24's ─ and │: two pixels from the cell's
-    // middle less one.
-    let (lx, ly) = (cw / 2 - 1, ch / 2 - 1);
-    let (side, deep) = (2 * cw, 2 * ch);
-    let line = BLUE_GREY;
-    let across = |width: u32, y: u32, from: u32, to: u32| {
-        let mut p = Picture::new(width, deep);
-        p.fill((from, y), (to, y + 2), line);
-        p
+    let fill = color::blend(color::NAVY, color::CHOSEN_FILL, color::CHOSEN_FILL_ALPHA);
+    let border = color::blend(color::NAVY, color::CHOSEN_BORDER, color::CHOSEN_BORDER_ALPHA);
+    let part = |width: u32, left: bool, right: bool| {
+        let mut picture = Picture::filled(width, ch, fill);
+        picture.fill((0, 0), (width, 1), border);
+        picture.fill((0, ch - 1), (width, ch), border);
+        if left {
+            picture.fill((0, 0), (1, ch), border);
+        }
+        if right {
+            picture.fill((width - 1, 0), (width, ch), border);
+        }
+        picture
     };
-    let mut pictures = vec![
-        ("menu_n.png".to_string(), across(1, ly, 0, 1)),
-        ("menu_s.png".to_string(), across(1, ch + ly, 0, 1)),
-    ];
-    let mut west = Picture::new(side, 1);
-    west.fill((lx, 0), (lx + 2, 1), line);
-    let mut east = Picture::new(side, 1);
-    east.fill((cw + lx, 0), (cw + lx + 2, 1), line);
-    // The corners: each line from the corner's point to the picture's
-    // edges toward the box's middle.
-    let mut nw = across(side, ly, lx, side);
-    nw.fill((lx, ly), (lx + 2, deep), line);
-    let mut ne = across(side, ly, 0, cw + lx + 2);
-    ne.fill((cw + lx, ly), (cw + lx + 2, deep), line);
-    let mut sw = across(side, ch + ly, lx, side);
-    sw.fill((lx, 0), (lx + 2, ch + ly + 2), line);
-    let mut se = across(side, ch + ly, 0, cw + lx + 2);
-    se.fill((cw + lx, 0), (cw + lx + 2, ch + ly + 2), line);
-    pictures.extend([
-        ("menu_w.png".to_string(), west),
-        ("menu_e.png".to_string(), east),
-        ("menu_nw.png".to_string(), nw),
-        ("menu_ne.png".to_string(), ne),
-        ("menu_sw.png".to_string(), sw),
-        ("menu_se.png".to_string(), se),
-        // The chosen entry: tan, two cells of it before the text and
-        // after, the middle stretched to the box's width.
-        ("select_w.png".to_string(), Picture::filled(side, ch, TAN)),
-        ("select_c.png".to_string(), Picture::filled(1, ch, TAN)),
-        ("select_e.png".to_string(), Picture::filled(side, ch, TAN)),
-    ]);
-    pictures
+    [
+        ("select_w.png", part(cw, true, false)),
+        ("select_c.png", part(1, false, false)),
+        ("select_e.png", part(cw, false, true)),
+    ]
 }
 
 /// Appends a PNG chunk of `kind` holding `data` to `png`.
@@ -466,11 +468,42 @@ mod tests {
         let text = theme("0.14.0", 3, Place::Stick);
         assert!(text.contains("text = \"Dukovo 0.14.0 · installer on USB\""), "{text}");
         assert!(text.contains("menu on the install stick,"), "{text}");
-        assert!(text.contains("left = 50%-324\n    top = 10%+120\n    width = 648\n"), "{text}");
-        assert!(text.contains("height = 168\n"), "{text}");
-        // The hints a row under the box, the countdown under them.
-        assert!(text.contains("top = 10%+312\n"), "{text}");
-        assert!(text.contains("id = \"__timeout__\"\n    left = 0\n    top = 10%+336\n"));
+        // The mark, centered over the name, with the name under it.
+        assert!(
+            text.contains("file = \"mark.png\"\n    left = 50%-16\n    top = 10%+0\n"),
+            "{text}"
+        );
+        assert!(text.contains("width = 33\n    height = 44\n"), "{text}");
+        assert!(text.contains("top = 10%+72\n    width = 100%\n    height = 32\n"), "{text}");
+        assert!(text.contains("text = \"Dukovo\"\n"), "{text}");
+        assert!(!text.contains("D U K O V O"), "{text}");
+        assert!(text.contains("left = 50%-324\n    top = 10%+168\n    width = 648\n"), "{text}");
+        assert!(text.contains("height = 72\n"), "{text}");
+        // The hints a row under the entries, the countdown under them.
+        assert!(text.contains("top = 10%+264\n"), "{text}");
+        assert!(text.contains("id = \"__timeout__\"\n    left = 0\n    top = 10%+288\n"));
+    }
+
+    #[test]
+    fn the_theme_takes_the_boot_managers_colors() {
+        let text = theme("0.14.0", 3, Place::Stick);
+        let color_of = |what: &str| {
+            let at = text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
+            let rest = &text[..at];
+            let from = rest.rfind("color = \"").unwrap() + 9;
+            rest[from..from + 7].to_string()
+        };
+        assert!(text.contains("desktop-color: \"#050b16\""), "{text}");
+        assert_eq!(color_of("text = \"Dukovo\""), "#dce8f7");
+        assert_eq!(color_of("text = \"Dukovo 0.14.0"), "#8fa6c4");
+        assert_eq!(color_of("text = \"↑ and"), "#7f95b2");
+        assert_eq!(color_of("text = \"The chosen"), "#8fa6c4");
+        assert_eq!(color_of("text = \"GRUB "), "#7f95b2");
+        assert!(text.contains("item_color = \"#dce8f7\""), "{text}");
+        assert!(text.contains("selected_item_color = \"#ffffff\""), "{text}");
+        assert!(text.contains("themed in Dukovo colors"), "{text}");
+        assert!(!text.contains("menu_pixmap_style"), "{text}");
+        assert!(!text.contains("colour"), "{text}");
     }
 
     #[test]
@@ -479,24 +512,58 @@ mod tests {
         assert!(text.contains("text = \"Dukovo 0.15.0 · start menu\""), "{text}");
         assert!(text.contains("menu of an installed system, from its slot,"), "{text}");
         assert!(!text.contains("USB"), "{text}");
-        // Twelve rows: the entries, and the border and gap each side.
-        assert!(text.contains("height = 288\n"), "{text}");
-        // The hints a row under the box, then the countdown, whose foot,
-        // at 60 + 456 + 24 = 540 pixels, clears GRUB's credit two rows
-        // from the bottom of the smallest screen, 800 by 600, at 552.
-        assert!(text.contains("top = 10%+432\n"), "{text}");
-        assert!(text.contains("id = \"__timeout__\"\n    left = 0\n    top = 10%+456\n"));
+        // Eight rows, one to each entry.
+        assert!(text.contains("height = 192\n"), "{text}");
+        // The hints a row under the entries, then the countdown, whose
+        // foot, at 60 + 408 + 24 = 492 pixels, clears GRUB's credit two
+        // rows from the bottom of the smallest screen, 800 by 600, at 552.
+        assert!(text.contains("top = 10%+384\n"), "{text}");
+        assert!(text.contains("id = \"__timeout__\"\n    left = 0\n    top = 10%+408\n"));
         assert!(text.contains("top = 100%-48\n"), "{text}");
+    }
+
+    #[test]
+    fn the_chosen_entry_is_the_boot_managers_box_over_the_ground() {
+        let fill = color::blend(color::NAVY, color::CHOSEN_FILL, color::CHOSEN_FILL_ALPHA);
+        let border = color::blend(color::NAVY, color::CHOSEN_BORDER, color::CHOSEN_BORDER_ALPHA);
+        let rgba = |[r, g, b]: Rgb| [r, g, b, 0xff];
+        let [(_, west), (_, middle), (_, east)] = chosen_entry();
+        // A pixel of border all round the box, fill inside it.
+        let at =
+            |picture: &Picture, x: u32, y: u32| picture.pixels[(y * picture.width + x) as usize];
+        assert_eq!((west.width, middle.width, east.width), (12, 1, 12));
+        for picture in [&west, &middle, &east] {
+            assert_eq!(picture.height, 24);
+            assert_eq!(at(picture, picture.width / 2, 0), rgba(border));
+            assert_eq!(at(picture, picture.width / 2, 23), rgba(border));
+            assert_eq!(at(picture, picture.width / 2, 1), rgba(fill));
+        }
+        assert_eq!((at(&west, 0, 12), at(&west, 1, 12)), (rgba(border), rgba(fill)));
+        assert_eq!((at(&east, 11, 12), at(&east, 10, 12)), (rgba(border), rgba(fill)));
+        // The numbers a browser gets laying the colors on the navy.
+        assert_eq!(fill, [28, 56, 95]);
+        assert_eq!(border, [98, 127, 162]);
+    }
+
+    #[test]
+    fn the_mark_is_white_with_its_alpha_and_44_high() {
+        let mark = mark();
+        assert_eq!((mark.width, mark.height), MARK, "the theme's layout has the mark's size");
+        assert!(mark.pixels.iter().all(|&[r, g, b, _]| [r, g, b] == color::WHITE));
+        let solid = mark.pixels.iter().filter(|pixel| pixel[3] == 0xff).count();
+        let clear = mark.pixels.iter().filter(|pixel| pixel[3] == 0).count();
+        assert!(solid > 100 && clear > 100, "{solid} solid, {clear} clear");
     }
 
     #[test]
     fn the_theme_is_written_whole() {
         let dir = std::env::temp_dir().join(format!("grub-theme-{}", std::process::id()));
         let names = write(&dir, "0.15.0", INSTALLED_ENTRIES, Place::Installed).unwrap();
-        for name in ["theme.txt", "spleen-24.pf2", "spleen-32.pf2", "menu_nw.png", "select_c.png"] {
+        for name in ["theme.txt", "spleen-24.pf2", "spleen-32.pf2", "mark.png", "select_c.png"] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
             assert!(dir.join(name).is_file(), "{name}");
         }
+        assert!(!names.iter().any(|name| name.starts_with("menu_")), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -529,7 +596,7 @@ mod tests {
 
     #[test]
     fn writes_pngs_with_their_checks() {
-        let png = Picture::filled(2, 1, TAN).png();
+        let png = Picture::filled(2, 1, color::CHOSEN_FILL).png();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\x06"));
         // The IEND chunk's CRC, as every PNG file ends with it.
         assert_eq!(crc32(b"IEND"), 0xae42_6082);

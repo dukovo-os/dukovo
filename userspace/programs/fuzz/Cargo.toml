@@ -19,10 +19,12 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+fatmap = { path = "../../../boot/fatmap" }
 libfuzzer-sys = "0.4.13"
 ring = "0.17.14"
 serde_json = "1.0.140"
 slots = { path = "../slots" }
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 system-release = { path = "../system-release" }
 tuf = { path = "../tuf" }
 
@@ -85,6 +87,20 @@ bench = false
 [[bin]]
 name = "slot-state"
 path = "fuzz_targets/slot-state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fatmap-locate"
+path = "fuzz_targets/fatmap-locate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "startup-image"
+path = "fuzz_targets/startup-image.rs"
 test = false
 doc = false
 bench = false
