@@ -167,6 +167,10 @@ fn fix_root_dates(volume: &mut [u8]) {
     }
 }
 
+/// The `.sbat` section of a startup image as `ob` writes it.
+const SBAT: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n\
+                    dukovo-stub,1,Dukovo,dukovo-stub,1.2.0,https://dukovo.org\n";
+
 /// A startup image as `ob` makes one from the stub: `.about`, `.flags`,
 /// `.modules` and `.sbat` added.
 fn startup_image() -> Vec<u8> {
@@ -188,7 +192,7 @@ fn startup_image() -> Vec<u8> {
         (".about", about.as_bytes()),
         (".flags", b"quiet console=ttyS0"),
         (".modules", modules.as_bytes()),
-        (".sbat", b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"),
+        (".sbat", SBAT.as_bytes()),
     ];
     pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
@@ -274,6 +278,7 @@ fn main() {
     put("fatmap-locate", "volume", &fat_volume());
 
     put("startup-image", "image", &startup_image());
+    put("startup-image", "sbat", SBAT.as_bytes());
     let start = cmdline::slot_start(&SlotStart {
         word: "",
         root: "0b6e5c4e-9bd9-4f0e-8a5c-1f6d2f5b7a11",
