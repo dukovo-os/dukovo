@@ -78,14 +78,16 @@ pub(crate) fn require_keys(ctx: &Ctx) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `ob release key secure-boot`: the key ceremony for Secure Boot, which
-/// refuses when its CA is kept already.
-pub fn key(ctx: &Ctx) -> Result<()> {
+/// `ob release key secure-boot [--replace]`: the key ceremony for Secure
+/// Boot, which refuses when its CA is kept already. With `replace`, the
+/// YubiKeys' slots 93 and 94 are written over, which the runbook's lost
+/// CA needs once the old certificates are taken out of the tree.
+pub fn key(ctx: &Ctx, replace: bool) -> Result<()> {
     let dir = ctx.root.join(KEYS);
     refuse_if_made(ctx, &dir)?;
     let helper = ctx.root.join(crate::catalog::YUBIKEY_HELPER);
     let tool = release::tool(ctx)?;
-    ceremony(ctx, &helper, &tool, &dir)
+    ceremony(ctx, &helper, &tool, &dir, replace)
 }
 
 /// The ceremony's steps, each printed before it runs, with `helper` for
@@ -96,7 +98,9 @@ pub fn key(ctx: &Ctx) -> Result<()> {
 ///    which the other YubiKey's CA signs, so that each copy of the CA is
 ///    used once and proved;
 /// 3. system-release's `check-keys`.
-fn ceremony(ctx: &Ctx, helper: &Path, tool: &Path, dir: &Path) -> Result<()> {
+///
+/// `replace` has the helper write over slots that hold keys.
+fn ceremony(ctx: &Ctx, helper: &Path, tool: &Path, dir: &Path, replace: bool) -> Result<()> {
     let serials = plugged(ctx, helper)?;
     let [a, b] = serials.as_slice() else {
         bail!(
@@ -111,11 +115,13 @@ fn ceremony(ctx: &Ctx, helper: &Path, tool: &Path, dir: &Path) -> Result<()> {
         cmd
     };
     step(&format!("Making the Secure Boot CA in slot 93 of YubiKeys {a} and {b}"));
-    let ca = capture(
-        ctx,
-        &mut helper_with(&["secure-boot-ca".into(), a.to_string(), b.to_string()]),
-        b"",
-    )?;
+    let over = replace.then(|| "--replace".to_string());
+    let words: Vec<String> = ["secure-boot-ca".to_string()]
+        .into_iter()
+        .chain(over.clone())
+        .chain([a.to_string(), b.to_string()])
+        .collect();
+    let ca = capture(ctx, &mut helper_with(&words), b"")?;
     let ca_pem = dir.join("ca.pem");
     write(&ca_pem, &pem(&ca, "CERTIFICATE")?)?;
     let after_ca = |err: Error| {
@@ -129,9 +135,12 @@ fn ceremony(ctx: &Ctx, helper: &Path, tool: &Path, dir: &Path) -> Result<()> {
     process::output(ctx, &mut convert).map_err(after_ca)?;
     for (serial, ca_serial) in [(*a, *b), (*b, *a)] {
         step(&format!("Making the Secure Boot signing key in slot 94 of YubiKey {serial}"));
-        let public =
-            capture(ctx, &mut helper_with(&["secure-boot-key".into(), serial.to_string()]), b"")
-                .map_err(after_ca)?;
+        let words: Vec<String> = ["secure-boot-key".to_string()]
+            .into_iter()
+            .chain(over.clone())
+            .chain([serial.to_string()])
+            .collect();
+        let public = capture(ctx, &mut helper_with(&words), b"").map_err(after_ca)?;
         let public = pem(&public, "PUBLIC KEY").map_err(after_ca)?;
         step(&format!(
             "Certifying YubiKey {serial}'s signing key with the CA in slot 93 of YubiKey {ca_serial}"
@@ -406,7 +415,7 @@ esac
         let (helper, tool) = (fake_helper(&dir, "1001 2002", ""), fake_tool(&dir));
         let keys = dir.join("keys");
 
-        ceremony(&ctx(&dir), &helper, &tool, &keys).unwrap();
+        ceremony(&ctx(&dir), &helper, &tool, &keys, false).unwrap();
 
         let name = |serial: u32| format!("Dukovo Secure Boot signing (YubiKey {serial})");
         let wanted = [
@@ -441,11 +450,33 @@ esac
     }
 
     #[test]
+    fn a_replacing_ceremony_has_the_helper_write_over_both_slots_it_makes() {
+        if !openssl_here() {
+            return;
+        }
+        let dir = scratch("replace");
+        certificate(&dir);
+        let (helper, tool) = (fake_helper(&dir, "1001 2002", ""), fake_tool(&dir));
+
+        ceremony(&ctx(&dir), &helper, &tool, &dir.join("keys"), true).unwrap();
+
+        let made: Vec<String> =
+            calls(&dir).into_iter().filter(|call| call.starts_with("secure-boot-")).collect();
+        let wanted = [
+            "secure-boot-ca --replace 1001 2002",
+            "secure-boot-key --replace 1001",
+            "secure-boot-key --replace 2002",
+        ];
+        assert_eq!(made, wanted);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_ceremony_needs_exactly_two_yubikeys_and_writes_nothing_without_them() {
         for serials in ["", "1001", "1001 2002 3003"] {
             let dir = scratch("count");
             let (helper, tool) = (fake_helper(&dir, serials, ""), fake_tool(&dir));
-            let error = ceremony(&ctx(&dir), &helper, &tool, &dir.join("keys")).unwrap_err();
+            let error = ceremony(&ctx(&dir), &helper, &tool, &dir.join("keys"), false).unwrap_err();
             assert!(error.to_string().contains("both YubiKeys"), "{serials}: {error}");
             assert_eq!(calls(&dir), ["list"]);
             assert!(!dir.join("keys").exists());
@@ -464,14 +495,14 @@ esac
         let ctx = ctx(&dir);
         let keys = dir.join(KEYS);
 
-        let error = ceremony(&ctx, &helper, &tool, &keys).unwrap_err();
+        let error = ceremony(&ctx, &helper, &tool, &keys, false).unwrap_err();
 
         assert!(error.to_string().contains("certify"), "{error}");
         assert!(error.hint.as_deref().unwrap_or_default().contains("releases/README.md"));
         assert!(!calls(&dir).iter().any(|call| call.contains("check-keys")));
         // The CA is kept, so another run is refused before it touches a YubiKey.
         let before = calls(&dir).len();
-        let refused = key(&ctx).unwrap_err().to_string();
+        let refused = key(&ctx, false).unwrap_err().to_string();
         assert!(refused.contains("ca.pem is there already"), "{refused}");
         assert_eq!(calls(&dir).len(), before);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -2254,7 +2254,7 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] | *record* _version_ | *images* _version_ [*--serial* _n_] | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] | *record* _version_ | *images* _version_ [*--serial* _n_] | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
@@ -2292,7 +2292,14 @@ _target/userspace/_).
 	matrix and a run of the reproducible workflow green on it. It
 	downloads that run's two builds into _out/release-sign/ci-COMMIT_,
 	runs *build*, and refuses unless all three have the same
-	_system.json.sha256_ and _files.txt_. Then *system-release*(8)
+	_system.json.sha256_ and _files.txt_; it also downloads the first
+	build's tree. Then it signs the tree's boot programs for Secure
+	Boot, as *system-release*(8) *secure-boot sign* does, on the
+	YubiKey, or the one *--serial* names, with one touch: it stops
+	unless each program is CI's once its test signature is taken off,
+	and checks each new signature against
+	_releases/keys/secure-boot/ca.pem_. The tree is listed again, as
+	_out/release-build/system-signed.json_, which *offer* signs.
 	*fetch* reads what the update server serves into
 	_out/release-sign/version_, and *offer* adds the release there and
 	points _channel_, *beta* by default, at it, with the security
@@ -2309,10 +2316,13 @@ _target/userspace/_).
 	*images* makes the project's install stick and ISO of _version_ once
 	it is signed and deployed (ADR 0779), as _releases/README.md_ walks
 	through. It refuses unless the checkout has nothing changed and
-	builds _version_. It runs *build*, and *system-release*(8) *medium*
-	reads the release as the update server serves it, from
-	_releases/metadata/1.root.json_, and refuses unless it is the one
-	just built, byte for byte. The stick and the ISO trust that root and
+	builds _version_. It runs *build*, and *system-release*(8)
+	*secure-boot fetch* puts the boot programs the server serves into the
+	tree, which must be the build's but for their signatures, signed by
+	the Secure Boot CA. *medium* reads the release as the update server
+	serves it, from _releases/metadata/1.root.json_, and refuses unless
+	it is the one just built, byte for byte, and each boot program
+	verifies against the CA. The stick and the ISO trust that root and
 	carry the release as served, so a system installed from one takes
 	its updates from the server. Then *system-release sums* writes their
 	_SHA256SUMS_, shows it, asks for the version to be typed, and signs
@@ -2322,6 +2332,25 @@ _target/userspace/_).
 	signature to the Rekor log as *sign* does; *record* sends the
 	release's and the images' entries the log has not answered. All of
 	it is left in _out/release-images/version_.
+
+	*verify-build* _version_ builds this checkout, which must be the
+	commit _version_ was signed from, and *system-release*(8)
+	*secure-boot verify-build* reads the release as the update server
+	serves it and refuses unless the two are the same in everything but
+	the signatures on the boot programs, which it checks against
+	_releases/keys/secure-boot/ca.pem_. It needs no YubiKey, and writes
+	_out/release-verify_ and the tree _out/release-build-tree_.
+
+	*key secure-boot* is the Secure Boot key ceremony (ADR 0966), which
+	_releases/README.md_ walks through, with both YubiKeys plugged in. It
+	refuses when _releases/keys/secure-boot/ca.pem_ is there. It prints
+	each step before it runs it: the Secure Boot CA, made and put into
+	slot 93 of both YubiKeys, into _ca.pem_ and _ca.der_; for each YubiKey
+	its signing key in slot 94, and its certificate, signed by the other
+	YubiKey's slot 93, into _yubikey-SERIAL.pem_; and *system-release*(8)
+	*secure-boot check-keys*, which prints the CA certificate's SHA-256.
+	With *--replace*, the slots are written over, for a lost CA (the
+	handbook's *Keys and incidents*). *openssl* makes _ca.der_.
 
 	*key yubikey* and *root* are the key ceremony (ADRs 0457 and 0538),
 	which _releases/README.md_ walks through. *key yubikey* adds

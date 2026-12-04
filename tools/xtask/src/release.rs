@@ -125,7 +125,8 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["images", rest @ ..] => crate::release_images::images(ctx, rest),
         ["key", "yubikey"] => release_key(ctx, None),
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
-        ["key", "secure-boot"] => crate::release_secure_boot::key(ctx),
+        ["key", "secure-boot"] => crate::release_secure_boot::key(ctx, false),
+        ["key", "secure-boot", "--replace"] => crate::release_secure_boot::key(ctx, true),
         ["verify-build", version] => crate::release_secure_boot::verify_build(ctx, version),
         ["root"] => root(ctx, None),
         ["root", "--repo", repo] => root(ctx, Some(Path::new(repo))),
@@ -153,7 +154,7 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
             "usage: ./ob release build [--out <dir>] \
              | sign <version> [--channel <channel>] [--serial <number>] | record <version> \
              | images <version> [--serial <number>] \
-             | verify-build <version> | key (yubikey [--serial <number>] | secure-boot) \
+             | verify-build <version> | key (yubikey [--serial <number>] | secure-boot [--replace]) \
              | root [--repo <repository>] \
              | server setup [--dukovo] | channel <repository> (<channel> \
              <version> | --firmware <version>|none <channel>) | advisories <repository> \

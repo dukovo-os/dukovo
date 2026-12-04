@@ -859,7 +859,7 @@ resolve)."
        ./ob release record <version>
        ./ob release images <version> [--serial <number>]
        ./ob release key yubikey [--serial <number>]
-       ./ob release key secure-boot
+       ./ob release key secure-boot [--replace]
        ./ob release verify-build <version>
        ./ob release root [--repo <repository>]
        ./ob release server setup [--dukovo]
