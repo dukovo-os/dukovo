@@ -31,6 +31,7 @@ pub mod plan;
 pub mod ports;
 pub mod sbat;
 pub mod sheet;
+pub mod speech;
 pub mod text;
 pub mod tune;
 pub mod words;

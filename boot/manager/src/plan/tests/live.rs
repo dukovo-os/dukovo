@@ -42,6 +42,7 @@ fn stick(default: LiveDefault, timeout: u32) -> Settings {
         timeout,
         default,
         extras: Vec::new(),
+        speech: false,
     }
 }
 

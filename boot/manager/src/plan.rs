@@ -406,6 +406,8 @@ struct Context {
     /// Whether a `once` choice of Windows is being started, which leaves
     /// `grubenv`'s saved entry as it is.
     once_windows: bool,
+    /// `start.env`'s `start_speech`.
+    speech: bool,
 }
 
 impl Context {
@@ -428,6 +430,7 @@ impl Context {
             saved_entry: inputs.saved_entry,
             timeout: settings.timeout,
             once_windows: false,
+            speech: settings.speech,
         }
     }
 }
@@ -469,6 +472,12 @@ impl Plan {
     #[must_use]
     pub fn kind(&self) -> Kind {
         self.context.kind
+    }
+
+    /// Whether `start.env` asks for speech from the start.
+    #[must_use]
+    pub fn speech(&self) -> bool {
+        self.context.speech
     }
 
     /// The entry with `id` at the top level.
