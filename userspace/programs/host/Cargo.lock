@@ -5963,6 +5963,7 @@ dependencies = [
  "acl",
  "age",
  "audio",
+ "authenticode",
  "base64 0.22.1",
  "boringtun",
  "bytes",

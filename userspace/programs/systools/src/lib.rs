@@ -230,6 +230,7 @@ mod rgrub;
 mod rtrace;
 mod script;
 mod scrub;
+mod secureboot;
 mod selftest;
 mod sendmail;
 mod sensors;
