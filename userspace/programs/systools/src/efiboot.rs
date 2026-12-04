@@ -624,6 +624,37 @@ pub(crate) fn partition_path(
     Ok(hard_drive_path(part, partition.first, partition.sectors(), signature, &loader))
 }
 
+/// The device path for `loader` on partition `part` from what the kernel
+/// tells of it (radix-sysfs(5)) instead of the disk's table: its first
+/// block and its size in the disk's logical blocks, and its PARTUUID,
+/// `1c2a6bd5-01` (an MBR disk's signature and the partition's number) or a
+/// GPT partition's GUID. A service that holds a partition and not its
+/// disk, as the update health check holds the EFI system partitions,
+/// makes an entry with it.
+pub(crate) fn partition_path_of(
+    part: u32,
+    first: u64,
+    blocks: u64,
+    partuuid: &str,
+    loader: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let signature = match disk::Guid::from_text(partuuid) {
+        Some(guid) => Signature::Gpt(guid.0),
+        None => partuuid
+            .split_once('-')
+            .filter(|(signature, number)| {
+                signature.len() == 8
+                    && !number.is_empty()
+                    && number.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+            .and_then(|(signature, _)| u32::from_str_radix(signature, 16).ok())
+            .map(Signature::Mbr)
+            .ok_or_else(|| format!("`{partuuid}` is no PARTUUID"))?,
+    };
+    let loader = loader_path(loader.unwrap_or(DEFAULT_LOADER));
+    Ok(hard_drive_path(part, first, blocks, signature, &loader))
+}
+
 /// How a hard drive node names its partition's disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Signature {
@@ -1012,6 +1043,23 @@ mod tests {
         let mbr = hard_drive_path(2, 63, 1000, Signature::Mbr(0x1234_abcd), "\\a.efi");
         assert_eq!(path_text(&mbr), "HD(2,MBR,0x1234abcd,0x3f,0x3e8)/File(\\a.efi)");
         assert_eq!(loader_path("EFI/dukovo/grubx64.efi"), "\\EFI\\dukovo\\grubx64.efi");
+    }
+
+    #[test]
+    fn paths_from_the_kernel_s_partuuid_are_the_table_s() {
+        let gpt = "4c5f2a4e-0d1b-4a7e-9e3b-2c1d0e8f6a5b";
+        let guid = disk::Guid::from_text(gpt).unwrap();
+        let from_table = hard_drive_path(1, 0x800, 0x10_0000, Signature::Gpt(guid.0), "\\a.efi");
+        let from_kernel = partition_path_of(1, 0x800, 0x10_0000, gpt, Some("a.efi")).unwrap();
+        assert_eq!(from_kernel, from_table);
+        let mbr = partition_path_of(2, 63, 1000, "1234abcd-02", Some("\\a.efi")).unwrap();
+        assert_eq!(path_text(&mbr), "HD(2,MBR,0x1234abcd,0x3f,0x3e8)/File(\\a.efi)");
+        let default = partition_path_of(2, 63, 1000, "1234abcd-02", None).unwrap();
+        assert!(path_text(&default).ends_with("File(\\EFI\\BOOT\\BOOTX64.EFI)"));
+        for odd in ["", "1234abcd", "1234abc-02", "xyz", "1234abcd-02-03x"] {
+            let refused = partition_path_of(1, 1, 1, odd, None).unwrap_err();
+            assert!(refused.contains("is no PARTUUID"), "{odd}: {refused}");
+        }
     }
 
     #[test]
