@@ -62,6 +62,7 @@ mod rustc_wrapper;
 mod scaling;
 mod screen;
 mod secure_boot;
+mod secure_boot_objects;
 mod security;
 mod shellbench;
 mod signoff;
