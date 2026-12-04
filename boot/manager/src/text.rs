@@ -155,10 +155,8 @@ impl Frame {
         let Some(hint) = menu.hint() else { return };
         self.blank();
         let said = menu.note().map_or_else(|| hint.text(Form::Serial), |note| note.text());
-        let countdown = menu.seconds_left().map_or_else(String::new, |seconds| {
-            words::countdown(seconds, menu.screen() == Screen::StartTrouble, Form::Serial)
-        });
-        self.say(&format!("{said}{countdown}"));
+        let normally = menu.screen() == Screen::StartTrouble;
+        self.say(&words::with_countdown(said, menu.seconds_left(), normally, Form::Serial));
     }
 
     /// The edit line: the words before the flags, the flags in brackets, the

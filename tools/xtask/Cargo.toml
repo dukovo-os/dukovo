@@ -62,6 +62,9 @@ window-frame = { path = "../../userspace/programs/window-frame" }
 # The slot state on an installed system's EFI system partition and what
 # a slot says of itself, written as dukovo-install(8) and sysupdate(8)
 # write them (ADRs 0451 and 0452).
+# The boot menu's look and plan, so that the boot test draws the screen it
+# expects with the program's own code, and the menu's letters' file.
+boot-manager = { path = "../../boot/manager", features = ["make"] }
 slots = { path = "../../userspace/programs/slots" }
 # The startup images' sections and the SHA-256 that names each file in
 # them (ADR 0961), and the assembler of Rescue's boot archive, whose hash

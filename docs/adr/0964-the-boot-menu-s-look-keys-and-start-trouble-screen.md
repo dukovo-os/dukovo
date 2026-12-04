@@ -49,8 +49,11 @@ message and waits for a key (ADR 0960).
   the menu as text on the firmware's console, in the serial form below.
 - **The letters and the mark are made by `ob`.** `ob` draws glyph sheets of
   Noto Sans Regular and Bold from the `noto-sans` port with swash, at each
-  scale, for the characters the boot manager's words use, and the mark from
-  `image/boot/mark.svg` with resvg, each as a run-length coded alpha mask.
+  scale, and the mark from `image/boot/mark.svg` with resvg, each as a
+  run-length coded alpha mask. A face that draws entry titles, command
+  lines or reasons holds printable ASCII and every character of the boot
+  manager's words; a face that draws only the name or the crumbs holds only
+  their characters, which keeps `boot.efi` near 600 KB.
   A word with a character the font lacks fails the build and names it,
   except the hints' arrows, which Noto Sans lacks and `ob` draws as a stem
   and a head in the regular letters' weight. The same inputs give the same

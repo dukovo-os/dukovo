@@ -16,6 +16,11 @@
 //! could-not-start screen and the plan says what follows, so a start that
 //! fails never waits for a key.
 //!
+//! The menu is drawn with the look (`boot_manager::look`) on the firmware's
+//! graphics output, from the letters `ob` draws into the program
+//! (`build.rs`, `letters.bin`); a machine with no graphics output, or a
+//! build without the letters, shows it as text.
+//!
 //! When a start does not do what the menu said, the serial log shows the
 //! menu's text (`screen.rs`) and the notes below it for each write that
 //! failed; compare the entry's [`Action`](boot_manager::plan::Action) with
@@ -48,6 +53,7 @@ mod times;
 
 #[cfg(target_os = "uefi")]
 mod program {
+    use alloc::boxed::Box;
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -60,11 +66,15 @@ mod program {
     use crate::disk::Disk;
     use crate::input::Input;
     use crate::read;
-    use crate::screen::TextScreen;
+    use crate::screen::{Drawer, GraphicsScreen, TextScreen};
     use crate::serial::Ports;
     use crate::session::Session;
     use crate::start::Starter;
     use crate::times::Times;
+
+    /// The menu's letters, which `ob` draws and the build script puts here;
+    /// empty in a build without them, which draws the text menu only.
+    static LETTERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/letters.bin"));
 
     #[global_allocator]
     static ALLOCATOR: efiapi::Allocator = efiapi::Allocator;
@@ -107,16 +117,23 @@ mod program {
         notes.extend(ports.problems.iter().cloned());
 
         let mut plan = plan::decide(&found.inputs(&memtest_console));
+        // The graphical menu when the screen has a graphics output and the
+        // program has the letters; the text menu otherwise.
+        let screen: Box<dyn Drawer<'_>> = match GraphicsScreen::open(firmware, ports, LETTERS) {
+            Ok(graphics) => Box::new(graphics),
+            Err(ports) => Box::new(TextScreen::new(firmware, ports)),
+        };
         let mut session = Session {
             firmware,
             disk,
             starter: Starter::new(firmware, device, found.windows),
-            screen: TextScreen::new(firmware, ports),
+            screen,
             input,
             times: Times::new(began),
             root: found.settings.as_ref().map_or_default(|settings| settings.root.clone()),
             notes,
             printed: 0,
+            tuned: false,
         };
         if !session.clear_once(&plan) {
             // A choice of `reboot --into` that cannot be taken back would

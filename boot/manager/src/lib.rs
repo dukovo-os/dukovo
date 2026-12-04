@@ -23,8 +23,11 @@
 extern crate alloc;
 
 pub mod keys;
+pub mod look;
 pub mod menu;
 pub mod plan;
 pub mod ports;
+pub mod sheet;
 pub mod text;
+pub mod tune;
 pub mod words;

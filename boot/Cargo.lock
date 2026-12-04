@@ -17,6 +17,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "efiapi",
  "fatmap",
+ "radix-look",
  "slots",
  "startup-image",
 ]
@@ -99,6 +100,10 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radix-bootinfo"
+version = "1.0.0-alpha.1"
+
+[[package]]
+name = "radix-look"
 version = "1.0.0-alpha.1"
 
 [[package]]

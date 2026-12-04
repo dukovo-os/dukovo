@@ -22,9 +22,21 @@ name = "boot-manager"
 path = "src/main.rs"
 test = false
 
+# `make` adds the writer of the letters' file, which `ob` uses to draw them
+# on the host; the program only reads it.
+[features]
+make = ["radix-look/make"]
+
 [dependencies]
+# The colors, the glow, the mark and the masks of the boot screens, which
+# the kernel's startup screen draws too (ADR 0964).
+radix-look = { path = "../../kernel/lib/look" }
 slots = { path = "../../userspace/programs/slots" }
 startup-image = { path = "../startup-image" }
+
+# The tests write masks and letters' files as `ob` does.
+[dev-dependencies]
+radix-look = { path = "../../kernel/lib/look", features = ["make"] }
 
 # The program's firmware calls; the library builds and tests on the host
 # without them.

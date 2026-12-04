@@ -121,7 +121,10 @@ pub struct Boot {
 /// set, and no section both writable and executable.
 pub fn build(ctx: &Ctx) -> Result<Boot> {
     step("Building the boot manager and the startup image's stub");
+    let letters = write_letters(ctx)?;
     let mut cmd = cargo(ctx, "build");
+    // The menu's letters, which the manager's build script includes.
+    cmd.env("DUKOVO_BOOT_ASSETS", &letters);
     cmd.args(["-p", "boot-manager", "-p", "boot-stub", "--target", TARGET, "--release"]);
     // The checkout's, the crates' and Rust's paths, which panic messages
     // hold, written as names that are the same on every machine (ADR 0535).
@@ -132,14 +135,33 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     process::run(ctx, &mut cmd)?;
     let dir = ctx.target.join("boot").join(TARGET).join("release");
     let boot = Boot { manager: dir.join("boot-manager.efi"), stub: dir.join("boot-stub.efi") };
-    for program in [&boot.manager, &boot.stub] {
-        check_program(program)?;
-    }
+    let sheet = std::fs::read(&letters).context(|| format!("reading {}", letters.display()))?;
+    check_program(&boot.manager, Some(&sheet))?;
+    check_program(&boot.stub, None)?;
     Ok(boot)
 }
 
-/// Checks the built program at `path` against what design 3.1 asks.
-fn check_program(path: &Path) -> Result<()> {
+/// Draws the boot menu's letters into `target/boot-assets/letters.bin`, and
+/// returns where that is as an absolute path. The file is written only
+/// when it changes, so that Cargo builds the manager again only then.
+fn write_letters(ctx: &Ctx) -> Result<PathBuf> {
+    let dir = ctx.target.join("boot-assets");
+    let file = dir.join("letters.bin");
+    let letters = crate::look::sheets(ctx)?;
+    if std::fs::read(&file).ok().as_deref() != Some(letters.as_slice()) {
+        std::fs::create_dir_all(&dir).context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&file, &letters).context(|| format!("writing {}", file.display()))?;
+    }
+    std::path::absolute(&file).context(|| format!("finding {}", file.display()))
+}
+
+/// How many of the letters' first bytes the built manager must hold.
+const LETTERS_CHECKED: usize = 64;
+
+/// Checks the built program at `path` against what design 3.1 asks, and,
+/// for the manager, that it holds the first bytes of the `letters` it was
+/// built with (that they are in it, not an empty file's nothing).
+fn check_program(path: &Path, letters: Option<&[u8]>) -> Result<()> {
     let shown = path.display();
     let bytes = std::fs::read(path).context(|| format!("reading {shown}"))?;
     let refused = |why: String| Error::new(format!("{shown}: {why}"));
@@ -159,6 +181,13 @@ fn check_program(path: &Path) -> Result<()> {
                 "the section {} is writable and executable",
                 section.name
             )));
+        }
+    }
+    if let Some(letters) = letters {
+        let start = &letters[..letters.len().min(LETTERS_CHECKED)];
+        if start.is_empty() || !bytes.windows(start.len()).any(|window| window == start) {
+            return Err(refused("the menu's letters are not in it".into())
+                .hint("the program's build.rs includes the file named by DUKOVO_BOOT_ASSETS"));
         }
     }
     Ok(())
@@ -310,10 +339,14 @@ mod tests {
     }
 
     fn checked(name: &str, bytes: &[u8]) -> Result<()> {
+        checked_with(name, bytes, None)
+    }
+
+    fn checked_with(name: &str, bytes: &[u8], letters: Option<&[u8]>) -> Result<()> {
         let dir = scratch(name);
         let path = dir.join("program.efi");
         std::fs::write(&path, bytes).unwrap();
-        let result = check_program(&path);
+        let result = check_program(&path, letters);
         std::fs::remove_dir_all(&dir).unwrap();
         result
     }
@@ -337,6 +370,20 @@ mod tests {
         let file = program(NX_COMPAT | DYNAMIC_BASE, 0xe000_0020);
         let why = checked("wx", &file).unwrap_err().to_string();
         assert!(why.contains(".text") && why.contains("writable and executable"), "{why}");
+    }
+
+    #[test]
+    fn a_manager_must_hold_the_start_of_the_letters() {
+        let letters: Vec<u8> =
+            (0..200u8).map(|byte| byte.wrapping_mul(7).wrapping_add(3)).collect();
+        let mut file = program(NX_COMPAT | DYNAMIC_BASE, 0x6000_0020);
+        file.extend_from_slice(&letters);
+        checked_with("letters", &file, Some(&letters)).unwrap();
+        let without = program(NX_COMPAT | DYNAMIC_BASE, 0x6000_0020);
+        let why = checked_with("no-letters", &without, Some(&letters)).unwrap_err().to_string();
+        assert!(why.contains("letters"), "{why}");
+        let empty = checked_with("empty", &file, Some(&[])).unwrap_err().to_string();
+        assert!(empty.contains("letters"), "{empty}");
     }
 
     #[test]

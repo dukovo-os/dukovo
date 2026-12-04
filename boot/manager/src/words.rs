@@ -17,6 +17,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use slots::once::Choice;
 
@@ -80,6 +81,15 @@ pub fn countdown(seconds: u32, normally: bool, form: Form) -> String {
     }
 }
 
+/// `said`, a hint or a note, with the countdown after it when one is
+/// running: `seconds` is what it shows, and `normally` says the start is the
+/// usual one.
+#[must_use]
+pub fn with_countdown(said: &str, seconds: Option<u32>, normally: bool, form: Form) -> String {
+    let counting = seconds.map_or_else(String::new, |seconds| countdown(seconds, normally, form));
+    format!("{said}{counting}")
+}
+
 /// A sentence or title that holds no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fixed {
@@ -115,6 +125,8 @@ pub enum Fixed {
     NothingChanged,
     /// The edit screen's heading.
     StartOptions,
+    /// The install stick's heading, beside "Dukovo" on the screen.
+    InstallStick,
     /// What the edit screen says when the image has no flags of its own.
     NoReleaseFlags,
     /// What `e` answers while Secure Boot is on.
@@ -137,6 +149,36 @@ pub enum Fixed {
 }
 
 impl Fixed {
+    /// Every sentence, for the screen's letters (`all`).
+    pub const ALL: [Fixed; 26] = [
+        Fixed::SerialHeading,
+        Fixed::Troubleshooting,
+        Fixed::FullMessages,
+        Fixed::Essentials,
+        Fixed::NoDesktop,
+        Fixed::MemoryTest,
+        Fixed::WindowsBootManager,
+        Fixed::FirmwareSettings,
+        Fixed::BootFromFirstDisk,
+        Fixed::StartNormally,
+        Fixed::StartTroubleEssentials,
+        Fixed::RescueRepair,
+        Fixed::MoreChoices,
+        Fixed::ShowTheMenu,
+        Fixed::NothingChanged,
+        Fixed::StartOptions,
+        Fixed::InstallStick,
+        Fixed::NoReleaseFlags,
+        Fixed::SecureBootNote,
+        Fixed::NoSystemAdvice,
+        Fixed::RescueStartsNoSystem,
+        Fixed::RescueStartsAfterThree,
+        Fixed::SettingsMissing,
+        Fixed::NoOtherDisk,
+        Fixed::NoReason,
+        Fixed::OnceNotCleared,
+    ];
+
     /// The words.
     #[must_use]
     pub const fn text(self) -> &'static str {
@@ -157,6 +199,7 @@ impl Fixed {
             Fixed::ShowTheMenu => "Show the menu",
             Fixed::NothingChanged => "Nothing has been changed. Pick what to try:",
             Fixed::StartOptions => "Start options",
+            Fixed::InstallStick => "Install stick",
             Fixed::NoReleaseFlags => "release flags: none",
             Fixed::SecureBootNote => "Start options cannot be changed while Secure Boot is on",
             Fixed::NoSystemAdvice => {
@@ -389,6 +432,75 @@ pub fn next_starts_in(title: &str, previous: bool, seconds: u32) -> String {
     }
 }
 
+/// Every sentence the screen can show, with the fixed parts of those that
+/// hold a name or a number, so that `ob` draws the letters they need and
+/// says which sentence a letter the font lacks is in. Names and numbers are
+/// samples; a character of a real name that the letters lack is shown as `?`.
+#[must_use]
+pub fn all() -> Vec<String> {
+    let mut sentences: Vec<String> =
+        Fixed::ALL.iter().map(|fixed| String::from(fixed.text())).collect();
+    let hints = [Hint::Menu, Hint::Troubleshooting, Hint::StartTrouble, Hint::Stick, Hint::Edit];
+    for hint in hints {
+        for normally in [false, true] {
+            sentences.push(with_countdown(
+                hint.text(Form::Screen),
+                Some(10),
+                normally,
+                Form::Screen,
+            ));
+        }
+    }
+    let (name, date, version) = ("Dukovo Server 1.2.1", Some("2026-12-20"), Some("1.2.1"));
+    sentences.extend([
+        no_system("0d6b1f1a-8e7c-4a0e-9d59-0f6f2f3b7a11"),
+        did_not_finish(1),
+        did_not_finish(3),
+        String::from(not_here(Choice::Previous)),
+        String::from(not_here(Choice::Rescue)),
+        String::from(not_here(Choice::Windows)),
+        system_name(None, version),
+        previous_version(name, date),
+        previous_version(name, None),
+        go_back_to(name, date),
+        go_back_to(name, None),
+        start_previous_version(name),
+        start_previous_firmware("2026-11"),
+        startup_trouble(name),
+        rescue(version),
+        rescue(None),
+        tests_title(name),
+        edit_subtitle(name),
+        could_not_start(name),
+        start_now(name),
+        next_starts_in(name, true, 10),
+        next_starts_in(name, false, 10),
+        changes_bisect(name, 1),
+        without_the_update(name),
+        // What the look itself draws: the submenu's mark, the cut of a line
+        // that is too long, and the mark of a letter it does not have.
+        String::from("\u{203a}\u{2026}?"),
+    ]);
+    for kind in [UpdateKind::Update, UpdateKind::FirmwareUpdate] {
+        sentences.extend([
+            update_try(name, kind, 3),
+            update_try(name, kind, 2),
+            update_try(name, kind, 1),
+            update_failed(name, kind, Some("1.2.2")),
+            update_failed(name, kind, None),
+        ]);
+    }
+    let stick = [
+        StickEntry::Install,
+        StickEntry::InstallWithSpeech,
+        StickEntry::RepairStartup,
+        StickEntry::Try,
+        StickEntry::InstallSerial,
+    ];
+    sentences.extend(stick.map(|entry| stick_title(entry, version)));
+    sentences
+}
+
 /// A release date, `YYYY-MM-DD`, as the menu shows it: "Dec 20".
 fn short_date(date: &str) -> Option<String> {
     const MONTHS: [&str; 12] =
@@ -417,6 +529,76 @@ mod tests {
         for odd in ["", "2026-12", "2026-13-01", "2026-00-01", "2026-12-32", "26-12-20", "x"] {
             assert_eq!(short_date(odd), None, "{odd}");
         }
+    }
+
+    #[test]
+    fn every_fixed_sentence_is_in_the_screens_list() {
+        // The match fails to compile when a sentence is added and not
+        // listed in `Fixed::ALL`.
+        fn listed(fixed: Fixed) -> bool {
+            match fixed {
+                Fixed::SerialHeading
+                | Fixed::Troubleshooting
+                | Fixed::FullMessages
+                | Fixed::Essentials
+                | Fixed::NoDesktop
+                | Fixed::MemoryTest
+                | Fixed::WindowsBootManager
+                | Fixed::FirmwareSettings
+                | Fixed::BootFromFirstDisk
+                | Fixed::StartNormally
+                | Fixed::StartTroubleEssentials
+                | Fixed::RescueRepair
+                | Fixed::MoreChoices
+                | Fixed::ShowTheMenu
+                | Fixed::NothingChanged
+                | Fixed::StartOptions
+                | Fixed::InstallStick
+                | Fixed::NoReleaseFlags
+                | Fixed::SecureBootNote
+                | Fixed::NoSystemAdvice
+                | Fixed::RescueStartsNoSystem
+                | Fixed::RescueStartsAfterThree
+                | Fixed::SettingsMissing
+                | Fixed::NoOtherDisk
+                | Fixed::NoReason
+                | Fixed::OnceNotCleared => Fixed::ALL.contains(&fixed),
+            }
+        }
+        let sentences = all();
+        for fixed in Fixed::ALL {
+            assert!(listed(fixed), "{fixed:?} is not in Fixed::ALL");
+            assert!(sentences.iter().any(|said| said == fixed.text()), "{fixed:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_has_each_hint_with_its_countdown_and_each_function_s_sentences() {
+        let sentences = all();
+        let has = |text: &str| sentences.iter().any(|said| said == text);
+        assert!(has(
+            "\u{2191} \u{2193} choose \u{b7} Enter start \u{b7} E edit \u{b7} starts in 10 s"
+        ));
+        assert!(has("\u{2191} \u{2193} choose \u{b7} Enter start \u{b7} starts normally in 10 s"));
+        assert!(has("Dukovo Server 1.2.1 could not start"));
+        assert!(has("Go back to the previous version (Dukovo Server 1.2.1, Dec 20)"));
+        assert!(has("Install Dukovo 1.2.1 with speech"));
+        assert!(has("Dukovo Server 1.2.1 (firmware update, last try)"));
+        assert!(has("Dukovo did not finish starting the last 3 times"));
+        let letters: String = sentences.concat();
+        for shown in ['\u{2192}', '\u{2190}', '\u{203a}', '\u{2026}', '?'] {
+            assert!(letters.contains(shown), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_countdown_follows_a_hint_or_a_note_only_while_it_runs() {
+        assert_eq!(with_countdown("Pick", Some(3), false, Form::Serial), "Pick Starts in 3 s.");
+        assert_eq!(with_countdown("Pick", None, true, Form::Screen), "Pick");
+        assert_eq!(
+            with_countdown("Pick", Some(9), true, Form::Screen),
+            "Pick \u{b7} starts normally in 9 s"
+        );
     }
 
     #[test]

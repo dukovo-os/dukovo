@@ -13,25 +13,29 @@
 //! write that cannot be made is noted below the menu and the start goes on
 //! as the plan's `if_unwritten` and `Plan::start` say.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use boot_manager::look;
 use boot_manager::menu::{Chosen, Effect, Menu, Screen};
 use boot_manager::plan::{
-    Action, Attempt, Item, Next, Notice, Plan, SavedEntry, Start, StateWrite, TrialStep,
+    Action, Attempt, Item, Kind, Next, Notice, Plan, SavedEntry, Start, StateWrite, TrialStep,
 };
 use boot_manager::text::{Scene, Stopped};
+use boot_manager::tune;
 use boot_manager::words::{self, Fixed};
 use efiapi::Firmware;
 use efiapi::event::{self, Event};
+use efiapi::speaker;
 use slots::trial::{self, Trial};
 use slots::{envblock, once, rescue};
 
 use crate::disk::Disk;
 use crate::input::Input;
-use crate::screen::{Drawer, TextScreen};
+use crate::screen::Drawer;
 use crate::start::Starter;
 use crate::times::Times;
 
@@ -65,7 +69,7 @@ pub struct Session<'fw> {
     pub firmware: &'fw Firmware,
     pub disk: Disk<'fw>,
     pub starter: Starter<'fw>,
-    pub screen: TextScreen<'fw>,
+    pub screen: Box<dyn Drawer<'fw> + 'fw>,
     pub input: Input<'fw>,
     pub times: Times,
     /// The root's UUID, for the sentence about a system that is not found.
@@ -75,6 +79,9 @@ pub struct Session<'fw> {
     pub notes: Vec<String>,
     /// How many of `notes` the screen has shown.
     pub printed: usize,
+    /// Whether the stick's tune has played: it plays once, when the menu
+    /// first shows.
+    pub tuned: bool,
 }
 
 impl Session<'_> {
@@ -225,6 +232,24 @@ impl Session<'_> {
             self.screen.note(note);
         }
         self.printed = self.notes.len();
+        if clear && menu.screen() != Screen::Hidden {
+            self.play_tune(context.plan);
+        }
+    }
+
+    /// Plays the rising tune as the install stick's or DVD's menu shows,
+    /// for a person who cannot see the screen (ADR 0324), once.
+    fn play_tune(&mut self, plan: &Plan) {
+        if self.tuned || plan.kind() != Kind::Live {
+            return;
+        }
+        self.tuned = true;
+        for note in tune::RISING {
+            // A machine with no speaker, or one that refuses a tone, is
+            // silent: the tune is for those who cannot see, and the
+            // screen still says everything.
+            let _ = speaker::tone(self.firmware, note.hertz, note.milliseconds);
+        }
     }
 
     /// Makes the writes of `picked` in GRUB's order and starts it. Returns
@@ -246,6 +271,7 @@ impl Session<'_> {
         if let Attempt::Slot(_) = attempt {
             attempt = launch.slot().map_or(Attempt::Other { rescue: false }, Attempt::Slot);
         }
+        self.screen.leaving(look::leaving(&launch));
         self.times.publish(self.firmware);
         let reason = self.starter.run(&launch);
         Failed { title: picked.title, reason, attempt }
