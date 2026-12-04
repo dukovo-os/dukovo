@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0961. A startup image is a stub that names its kernel and modules by SHA-256
 
-- Status: Accepted
+- Status: Accepted; the images are signed, and the boot manager refuses one whose `.sbat` generation is below the machine's level, since [0966](0966-boot-programs-are-signed-with-authenticode-in-dukovo-s-own-rust-after-the-three-builds-agree-and-a-signed-release-strips-back-to-ci-s-build.md) and [0969](0969-the-boot-manager-refuses-revoked-startup-images-by-sbat.md)
 - Date: 2026-12-04
 
 ## Context
