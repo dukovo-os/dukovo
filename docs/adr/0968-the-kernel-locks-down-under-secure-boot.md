@@ -34,6 +34,9 @@ The kernel needs to know whether Secure Boot is on before it reads its
 first flag, and it needs to learn that from something an attacker with
 root cannot change.
 
+This record amends ADR 0313: the firmware variables the kernel writes
+gain Secure Boot's keys, as signed writes only.
+
 ## Decision
 
 ### How the kernel knows

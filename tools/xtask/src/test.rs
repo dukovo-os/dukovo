@@ -622,6 +622,9 @@ pub struct TestUpdate {
     /// A command of the slot, made a link to nothing, so that the service
     /// that runs it cannot start.
     broken: Option<&'static str>,
+    /// The slot's startup image holds a stub of SBAT generation 0, which
+    /// the boot manager refuses as revoked (`secure-boot-revoked-stub`).
+    revoked_stub: bool,
 }
 
 /// The updates on the [`UPDATE_RELEASES`] disk: one that proves itself,
@@ -629,15 +632,17 @@ pub struct TestUpdate {
 /// fails it, one whose kernel panics, one whose Spark stops responding
 /// (spark(8)'s `test-hang`), which the watchdog ends, and one that proves
 /// itself and starts with a boot option of its own, `bisect.test.fail=1`,
-/// which nothing reads but the `bisect` test's health check (ADR 0475), and
-/// one whose flags name a Dukovo root no disk has ([`NO_ROOT`]).
-pub const TEST_UPDATES: [TestUpdate; 6] = [
-    TestUpdate { name: "good", flags: "", broken: None },
-    TestUpdate { name: "broken", flags: "", broken: Some("commands/logd") },
-    TestUpdate { name: "panic", flags: "selftest=page-fault", broken: None },
-    TestUpdate { name: "hang", flags: "test-hang", broken: None },
-    TestUpdate { name: "bisect", flags: "bisect.test.fail=1", broken: None },
-    TestUpdate { name: "noroot", flags: NO_ROOT, broken: None },
+/// which nothing reads but the `bisect` test's health check (ADR 0475),
+/// one whose flags name a Dukovo root no disk has ([`NO_ROOT`]), and one
+/// whose startup image holds a revoked stub (ADR 0969).
+pub const TEST_UPDATES: [TestUpdate; 7] = [
+    TestUpdate { name: "good", flags: "", broken: None, revoked_stub: false },
+    TestUpdate { name: "broken", flags: "", broken: Some("commands/logd"), revoked_stub: false },
+    TestUpdate { name: "panic", flags: "selftest=page-fault", broken: None, revoked_stub: false },
+    TestUpdate { name: "hang", flags: "test-hang", broken: None, revoked_stub: false },
+    TestUpdate { name: "bisect", flags: "bisect.test.fail=1", broken: None, revoked_stub: false },
+    TestUpdate { name: "noroot", flags: NO_ROOT, broken: None, revoked_stub: false },
+    TestUpdate { name: "revoked", flags: "", broken: None, revoked_stub: true },
 ];
 
 /// The flags of the `noroot` test update: a `root=UUID=` that no disk
@@ -4387,7 +4392,8 @@ fn make_test_updates(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
         // The slot's startup image carries the version and flags the
         // boot manager shows and starts it with, and Rescue's names the
         // archive of the changed tree.
-        image::restage_startup(ctx, &tree, &version, update.flags)?;
+        let stub = if update.revoked_stub { 0 } else { crate::boot::STUB_SBAT_GENERATION };
+        image::restage_startup_of_stub(ctx, &tree, &version, update.flags, stub)?;
         let repository = out.join(update.name);
         crate::release::make_as(ctx, &tree, &repository, &version, VERSION)?;
         keep_new_files(&repository, &installed)?;
@@ -5360,8 +5366,9 @@ fn run_case(
         });
     }
     let ovmf = match case.firmware {
-        Firmware::Uefi => Some(
-            qemu::prepare_ovmf(ctx, &format!("test-{}", case.name)).map_err(|e| e.to_string())?,
+        Firmware::Uefi | Firmware::UefiSecure => Some(
+            qemu::prepare_ovmf(ctx, case.firmware, &format!("test-{}", case.name))
+                .map_err(|e| e.to_string())?,
         ),
         Firmware::Bios => None,
     };
@@ -5426,8 +5433,8 @@ fn run_case(
             firmware: case.firmware,
             media: case.media,
             ovmf: match case.firmware {
-                Firmware::Uefi => Some(
-                    qemu::prepare_ovmf(ctx, &format!("test-{}-peer", case.name))
+                Firmware::Uefi | Firmware::UefiSecure => Some(
+                    qemu::prepare_ovmf(ctx, case.firmware, &format!("test-{}-peer", case.name))
                         .map_err(|e| e.to_string())?,
                 ),
                 Firmware::Bios => None,

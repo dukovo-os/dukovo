@@ -29,6 +29,7 @@ use crate::disks;
 use crate::features;
 use crate::log::{Log, Step};
 use crate::machine::{self, DiskInfo};
+use crate::messages::{self, Arg};
 use crate::plan;
 use crate::settings::{self, Target};
 
@@ -168,6 +169,36 @@ pub fn install(answers: &Answers, source: &Source, log: &mut Log) -> Result<(), 
     // the disk and the installer can run again.
     let unmounted = run_when_free(log, "umount", &[&path(&root)]);
     done.and(unmounted)
+}
+
+/// The command that turns Secure Boot on with Dukovo's certificate and
+/// Microsoft's, which the firmware's setup mode lets it, as the answers
+/// ask.
+const ENROLL: [&str; 4] = ["enroll", "dukovo", "--microsoft", "--yes"];
+
+/// Turns Secure Boot on if the answers ask, after the install and before
+/// the restart, and says how it went in the log and on the last page.
+/// What fails, a firmware that is not in setup mode among it, does not fail
+/// the install: the system then starts with Secure Boot off, as it was.
+pub fn secure_boot(answers: &Answers, log: &mut Log) {
+    secure_boot_by(answers, log, |log| log.run("secureboot", &ENROLL));
+}
+
+/// As [`secure_boot`], with `enroll` the command that turns it on.
+fn secure_boot_by(
+    answers: &Answers,
+    log: &mut Log,
+    enroll: impl FnOnce(&mut Log) -> Result<String, String>,
+) {
+    if !answers.secure_boot {
+        return;
+    }
+    log.note(&messages::text("secure-boot-enrolling"));
+    let outcome = match enroll(log) {
+        Ok(_) => Ok(messages::text("secure-boot-done")),
+        Err(why) => Err(messages::with("secure-boot-failed", &[("why", Arg::Text(&why))])),
+    };
+    log.secure_boot(outcome);
 }
 
 /// Works out the change of each disk the answers' layout touches (ADR
@@ -859,5 +890,72 @@ mod tests {
         let block = slot_state();
         assert_eq!(block.len(), 1024, "GRUB writes a copy only when it is whole");
         assert_eq!(slots::State::decode(block.as_bytes()), Some(slots::State::installed()));
+    }
+
+    /// The answers of the boot tests, asking for Secure Boot or not.
+    fn answers(secure_boot: bool) -> Answers {
+        let mut answers =
+            Answers::parse(crate::answers::tests::EXAMPLE.as_bytes()).expect("the example parses");
+        answers.secure_boot = secure_boot;
+        answers
+    }
+
+    /// A log of the test's own, and what it holds after `work`.
+    fn logged(name: &str, work: impl FnOnce(&mut Log)) -> String {
+        let path = std::env::temp_dir().join(format!("install-{name}-{}.log", std::process::id()));
+        let mut log = Log::create(&path, false).unwrap();
+        work(&mut log);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        text
+    }
+
+    #[test]
+    fn secure_boot_is_turned_on_only_when_the_answers_ask() {
+        let mut asked = false;
+        let log = logged("sb-off", |log| {
+            secure_boot_by(&answers(false), log, |_| {
+                asked = true;
+                Ok(String::new())
+            });
+        });
+        assert!(!asked);
+        assert!(!log.contains("Secure Boot"), "{log}");
+    }
+
+    #[test]
+    fn the_command_that_turns_it_on_is_the_one_the_design_names() {
+        assert_eq!(ENROLL.join(" "), "enroll dukovo --microsoft --yes");
+        let mut ran = 0;
+        let log = logged("sb-on", |log| {
+            secure_boot_by(&answers(true), log, |_| {
+                ran += 1;
+                Ok("done".into())
+            });
+        });
+        assert_eq!(ran, 1);
+        assert!(log.contains("Turning on Secure Boot with Dukovo's certificate"), "{log}");
+        assert!(log.contains("Secure Boot is on"), "{log}");
+        assert!(!log.contains("problem:"), "{log}");
+    }
+
+    #[test]
+    fn a_failure_is_shown_plainly_and_does_not_fail_the_install() {
+        let (tell, events) = std::sync::mpsc::channel();
+        let path = std::env::temp_dir().join(format!("install-sb-fail-{}.log", std::process::id()));
+        let mut log = Log::create(&path, false).unwrap().watched(tell);
+        secure_boot_by(&answers(true), &mut log, |_| {
+            Err("secureboot enroll failed (exit status: 1): the firmware is not in setup mode"
+                .into())
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(text.contains("problem: Secure Boot was not turned on"), "{text}");
+        assert!(text.contains("the firmware is not in setup mode"), "{text}");
+        let told: Vec<_> = events.try_iter().collect();
+        let Some(crate::log::Event::SecureBoot(Err(why))) = told.last() else {
+            panic!("the screens were not told how it went: {told:?}");
+        };
+        assert!(why.contains("the system starts with it off"), "{why}");
     }
 }

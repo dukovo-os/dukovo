@@ -36,6 +36,7 @@ use system_release::list::{Release, hex};
 use super::firmware as sets;
 use super::place::{self, Root};
 use crate::blockdev;
+use crate::secureboot::own;
 use crate::util::{self, Fail, fail};
 
 /// The folder of the boot manager and the slots' folders, on a partition.
@@ -343,6 +344,36 @@ pub fn put_held(root: &Root, slot: Slot) -> Result<(), Fail> {
     put_each(root, slot, &files)
 }
 
+/// Checks that `partition` holds `slot`'s folder as `files` say it is:
+/// each file there, the same bytes or the same program with signatures
+/// added ([`own::signed_alike`]), which is what `secureboot sign` leaves of
+/// a startup image.
+///
+/// # Errors
+///
+/// What differs, with the partition and the path.
+pub(crate) fn holds(
+    partition: &dyn Partition,
+    slot: Slot,
+    files: &[Prepared],
+) -> Result<(), String> {
+    let name = partition.name();
+    for file in files {
+        let path = format!("{}/{}", folder(slot), file.name);
+        let held = partition
+            .read(&path, own::PROGRAM_MOST)
+            .map_err(|why| format!("{name}: {path}: {why}"))?;
+        match held {
+            None => return Err(format!("{name}: {path} is not there")),
+            Some(held) if !own::signed_alike(&held, &file.bytes) => {
+                return Err(format!("{name}: {path} is not the file the slot holds"));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Writes `files` as `slot`'s folder on each partition of `root`.
 fn put_each(root: &Root, slot: Slot, files: &[Prepared]) -> Result<(), Fail> {
     for name in place::partitions(root)? {
@@ -632,6 +663,38 @@ mod tests {
         fewer.files.retain(|entry| entry.path != "startup/archive");
         let why = prepare(&top, &slot_dir, &Listed::Release(&fewer)).unwrap_err().message;
         assert!(why.contains("lists no file /system/startup/archive"), "{why}");
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// `image` with the signature of a key other than the test key, as the
+    /// owner's is.
+    fn signed_by_the_owner(image: &[u8]) -> Vec<u8> {
+        use authenticode::auth2::Time;
+        use authenticode::{pe, pkcs7};
+        let made = Time { year: 2026, month: 12, day: 4, hour: 0, minute: 0, second: 0 };
+        let owner = crate::secureboot::keygen::machine_key(made).unwrap();
+        let signature = pkcs7::authenticode(&pe::image_hash(image).unwrap(), &owner, &[]).unwrap();
+        pe::add_signature(image, &signature).unwrap()
+    }
+
+    #[test]
+    fn a_folder_holds_the_slot_when_its_programs_are_the_slots_with_signatures_added() {
+        let (top, slot_dir) = slot("holds");
+        let release = crate::secureboot::own::testing::signed(&image(b"kernel", b"spark"));
+        std::fs::write(slot_dir.join("startup/dukovo.efi"), &release).unwrap();
+        let files = prepare(&top, &slot_dir, &Listed::Held).unwrap();
+        let mut partition = Fake::new("vda1");
+        assert!(holds(&partition, Slot::B, &files).unwrap_err().contains("is not there"));
+        put_on(&mut partition, Slot::B, &files).unwrap();
+        holds(&partition, Slot::B, &files).unwrap();
+        // The owner's signature added to the startup image leaves it the slot's.
+        let owned = signed_by_the_owner(&release);
+        partition.files.insert("EFI/Dukovo/b/startup.efi".into(), owned);
+        holds(&partition, Slot::B, &files).unwrap();
+        // A file that is not a program is the slot's only as it is.
+        partition.files.insert("EFI/Dukovo/b/radix".into(), b"kernex".to_vec());
+        let why = holds(&partition, Slot::B, &files).unwrap_err();
+        assert_eq!(why, "vda1: EFI/Dukovo/b/radix is not the file the slot holds");
         std::fs::remove_dir_all(&top).unwrap();
     }
 }

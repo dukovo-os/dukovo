@@ -1083,6 +1083,33 @@ them to *init*, and the kernel does not read them.
 	names (ADR 0501). The start's record keeps it among the boot options,
 	for *changes*(1).
 
+# SECURE BOOT
+
+With Secure Boot on, the firmware starts a program only when a
+certificate in its *db* vouches for the program's signature
+(*secureboot*(8)). Four files of the system are signed: the boot
+manager, each startup image (*dukovo-start*(5)) and the memory test. The
+signatures are Authenticode's, which UEFI firmware checks (ADR 0966).
+*ob* signs the boot programs of every build it makes with a test key, which only
+machines that enrolled the test certificate trust; the project signs its
+releases on its YubiKeys, once the builds agree, and *ob release
+verify-build* checks that a signed release is the build of its commit
+with the signatures taken off; and *secureboot sign* adds an owner's own
+signature beside the project's on a machine with the owner's own keys.
+
+The boot manager keeps the same rules it has without Secure Boot, and
+adds these:
+
+- Its editor is shut: pressing *E* says that start options cannot be
+  changed while Secure Boot is on, so the flags a start has are those of
+  its entry. It takes a *SecureBoot* it cannot read as on.
+- A file the firmware refuses, because a byte of it changed or its
+  signature is not one *db* trusts, fails to load, and the could-not-start
+  screen names the file and the firmware's own words for it, *Security
+  Violation*; the usual fall-back follows.
+- It refuses a startup image whose stub has been revoked, and one with no
+  readable _.sbat_ section (*dukovo-start*(5)).
+
 # LOCKDOWN
 
 When the firmware's Secure Boot is on, the kernel locks itself down, as
@@ -1091,12 +1118,28 @@ the running kernel (ADR 0968). The startup stub reads the firmware's
 *SecureBoot*, *SetupMode* and *DeployedMode* before boot services end
 and hands the kernel what it found in a boot information tag of
 Dukovo's own, from code the firmware checked and in memory no disk
-reaches, so no file or flag can change it. A stub that cannot read
-*SecureBoot* says so, and the kernel locks down as if it were on. Once
-the firmware's runtime services work the kernel reads *SecureBoot*
-itself, and locks down if the firmware says on where the boot loader
-said nothing: GRUB gives no such tag. Nothing lifts lockdown until the
-machine restarts.
+reaches, so no file or flag can change it. The tag has type
+*0x4B55_4400* (the letters DUK and a zero byte, far from Multiboot2's
+numbers) and 16 bytes, each a little-endian 32-bit word:
+
+[[ *Word*
+:[ *Holds*
+|  0
+:  The type, *0x4B55_4400*
+|  1
+:  The size, 16
+|  2
+:  The flags: bit 0 Secure Boot is on, bit 1 the firmware is in setup mode,
+   bit 2 it is in deployed mode, bit 3 the stub could not read them
+|  3
+:  Reserved, 0
+
+A stub that cannot read *SecureBoot* sets bit 3, and the kernel locks down
+as if it were on. A kernel started without the tag, as by GRUB, takes the
+firmware's word when its runtime services work: the kernel then reads
+*SecureBoot* itself, and locks down if the firmware says on where the
+boot loader said nothing. Nothing lifts lockdown until the machine
+restarts.
 
 Under lockdown the command line's flags that would weaken the kernel
 are ignored: those marked *Refused under Secure Boot* above, and the
@@ -1923,7 +1966,8 @@ started e1000d again:
 
 The reference machine is a Dell Inspiron 15 5570. Before booting Dukovo on
 it, set *SATA Operation* to *AHCI* and turn *Secure Boot* off in the
-firmware setup (F2), then choose the USB stick in the one-time boot menu
+firmware setup (F2), or put the firmware in setup mode and enroll Dukovo's
+certificate (*secureboot*(8)), then choose the USB stick in the one-time boot menu
 (F12). It has no serial port: the boot log appears on the screen under
 UEFI and under legacy BIOS boot, and after a crash the next boot shows the
 end of the previous one. The handbook chapter "Supported hardware" lists
@@ -1931,7 +1975,7 @@ the steps of a smoke test and its results.
 
 # SEE ALSO
 
-*spark*(8), *sysupdate*(8), *radix-processes*(7), *radix-debug*(7), *radix-crashes*(4), *dumps*(8), *radix-capabilities*(7), *radix-scheduling*(7), *ob*(1), *dukovo.toml*(5), *rgrub-setup*(8), *serial*(8), *serial-console*(8)
+*spark*(8), *sysupdate*(8), *secureboot*(8), *dukovo-start*(5), *radix-sysfs*(5), *radix-processes*(7), *radix-debug*(7), *radix-crashes*(4), *dumps*(8), *radix-capabilities*(7), *radix-scheduling*(7), *ob*(1), *dukovo.toml*(5), *rgrub-setup*(8), *serial*(8), *serial-console*(8)
 
 The Multiboot2 specification:
 https://www.gnu.org/software/grub/manual/multiboot2/

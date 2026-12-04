@@ -464,6 +464,7 @@ fn installed(shift_held: bool, windows: bool, boot: Option<Slot>, previous: bool
         timeout: 5,
         default: LiveDefault::Install,
         extras: Vec::new(),
+        speech: false,
     };
     decide(&Inputs {
         kind: Kind::Installed,

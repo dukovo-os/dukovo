@@ -11,7 +11,10 @@
 //! each YubiKey's signing key in slot 94, each signing key is certified
 //! by the other YubiKey's copy of the CA, and system-release checks what
 //! was made. The certificates are kept in [`KEYS`]; no private key leaves
-//! a YubiKey, and the CA's is thrown away once it is in both.
+//! a YubiKey, and the CA's is thrown away once it is in both. The
+//! ceremony ends by proposing the certificates to main in a pull request
+//! with auto-merge on ([`propose`], `ob release key secure-boot pr`), as
+//! `ob catalog pr` proposes a catalog signing.
 //!
 //! `ob release sign` signs the boot programs of its tree with
 //! [`sign_boot_programs`]: system-release strips each program's test
@@ -23,9 +26,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::catalog_pr::{self, Proposal, gh_ready};
 use crate::process::{self, step};
 use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, URL};
-use crate::release_sign::unchanged;
+use crate::release_sign::{git, text, unchanged};
 use crate::{Context, Ctx, Error, Result, VERSION, bail};
 
 /// Where the CA's and the signing keys' certificates are kept, below the
@@ -34,6 +38,12 @@ pub const KEYS: &str = "releases/keys/secure-boot";
 
 /// Where `verify-build` leaves what it builds, below `out/`.
 const VERIFY_DIR: &str = "release-verify";
+
+/// The branch the certificates are proposed from.
+const BRANCH: &str = "secure-boot-keys";
+
+/// The pull request's title, and its commit's subject.
+const SUBJECT: &str = "Secure Boot: the release CA and the YubiKeys' signing certificates";
 
 /// What the step of `sign` tells before it asks for a touch. `serial` is
 /// the YubiKey `--serial` names, or none when the one plugged in signs.
@@ -50,6 +60,28 @@ pub(crate) fn preview(serial: Option<&str>) -> String {
 /// system-release's `check-keys` expects.
 fn signing_name(serial: u64) -> String {
     format!("Dukovo Secure Boot signing (YubiKey {serial})")
+}
+
+/// The certificates in `dir`, [`KEYS`], as paths from the tree's root, in
+/// order: all of them, and those that differ from the commit `base`'s.
+fn certificates(ctx: &Ctx, dir: &Path, base: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).context(|| format!("reading {}", dir.display()))? {
+        let name = entry.context(|| format!("reading {}", dir.display()))?.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".pem") || name.ends_with(".der") {
+            files.push(format!("{KEYS}/{name}"));
+        }
+    }
+    files.sort();
+    let mut changed = Vec::new();
+    for file in &files {
+        let ours = std::fs::read(ctx.root.join(file)).context(|| format!("reading {file}"))?;
+        if catalog_pr::file_at(ctx, base, file)?.as_deref() != Some(ours.as_slice()) {
+            changed.push(file.clone());
+        }
+    }
+    Ok((files, changed))
 }
 
 /// Refuses when the ceremony was held already: its CA is in both
@@ -86,9 +118,75 @@ pub(crate) fn require_keys(ctx: &Ctx) -> Result<PathBuf> {
 pub fn key(ctx: &Ctx, replace: bool) -> Result<()> {
     let dir = ctx.root.join(KEYS);
     refuse_if_made(ctx, &dir)?;
+    // Asked before the ceremony, so that it is not left unproposed.
+    gh_ready(ctx, "the certificates are proposed")?;
+    catalog_pr::identity(ctx)?;
     let helper = ctx.root.join(crate::catalog::YUBIKEY_HELPER);
     let tool = release::tool(ctx)?;
-    ceremony(ctx, &helper, &tool, &dir, replace)
+    ceremony(ctx, &helper, &tool, &dir, replace)?;
+    propose(ctx).map_err(|err| {
+        err.hint("the keys are made: `./ob release key secure-boot pr` proposes their certificates")
+    })
+}
+
+/// `ob release key secure-boot pr`, and the ceremony's last step: proposes
+/// the certificates in [`KEYS`] to main in a pull request with auto-merge
+/// on, as `ob catalog pr` proposes a signing, so that the tree releases
+/// are signed from holds them. The commit is built on `origin/main` with
+/// an index of its own; the files are then staged in the checkout. An open
+/// pull request from [`BRANCH`] is named again. Prints its URL last.
+pub fn propose(ctx: &Ctx) -> Result<()> {
+    let dir = require_keys(ctx)?;
+    gh_ready(ctx, "the certificates are proposed")?;
+    let identity = catalog_pr::identity(ctx)?;
+    step("Fetching main");
+    process::output(ctx, git(ctx).args(["fetch", "--quiet", "origin", "main"]))?;
+    let base = text(ctx, git(ctx).args(["rev-parse", "--verify", "origin/main^{commit}"]))?;
+    let (files, changed) = certificates(ctx, &dir, &base)?;
+    if changed.is_empty() {
+        catalog_pr::stage(ctx, &files)?;
+        println!("{KEYS} is main's: nothing to propose");
+        return Ok(());
+    }
+    if let Some(url) = catalog_pr::open_pull(ctx, BRANCH)? {
+        catalog_pr::stage(ctx, &files)?;
+        println!("The certificates are proposed already:");
+        println!("{url}");
+        return Ok(());
+    }
+    let ca = process::sha256(ctx, &dir.join("ca.der"))?;
+    let message = format!(
+        "{SUBJECT}\n\nThe certificates of the Secure Boot key ceremony (releases/README.md): \
+         the CA that signs\nDukovo's boot programs, kept in slot 93 of both release YubiKeys, \
+         and each YubiKey's\nsigning key in slot 94, certified by the other YubiKey's copy of \
+         the CA. system-release\nsecure-boot check-keys checked them against the YubiKeys. \
+         The CA certificate's SHA-256\nis {ca}.\n\nSigned-off-by: {identity}\n"
+    );
+    let body = format!(
+        "The certificates of the Secure Boot key ceremony, which `./ob release key secure-boot` \
+         made and checked against both release YubiKeys.\n\n- CA certificate SHA-256: \
+         `{ca}`\n- Files: {}\n",
+        changed.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", ")
+    );
+    let out = ctx.out.join("release-key");
+    process::create_dir(&out)?;
+    let commit = catalog_pr::commit(ctx, &out.join("pr.index"), &base, &changed, &message)?;
+    let url = catalog_pr::push_and_open(
+        ctx,
+        &out,
+        &Proposal {
+            commit: &commit,
+            branch: BRANCH,
+            subject: SUBJECT,
+            message: &message,
+            body: &body,
+            again: "./ob release key secure-boot pr",
+        },
+    )?;
+    catalog_pr::stage(ctx, &files)?;
+    println!("The certificates are proposed, and merge when the checks pass:");
+    println!("{url}");
+    Ok(())
 }
 
 /// The ceremony's steps, each printed before it runs, with `helper` for
@@ -157,7 +255,7 @@ fn ceremony(ctx: &Ctx, helper: &Path, tool: &Path, dir: &Path, replace: bool) ->
     let mut check = Command::new(tool);
     check.args(["secure-boot", "check-keys", "--yubikey-helper"]).arg(helper).arg("--dir").arg(dir);
     process::run(ctx, &mut check).map_err(after_ca)?;
-    println!("Record the CA certificate's SHA-256 above in the runbook, and commit {KEYS}.");
+    println!("Record the CA certificate's SHA-256 above in the runbook.");
     Ok(())
 }
 
@@ -334,6 +432,37 @@ mod tests {
             config: crate::config::Config::default(),
             verbose: false,
         }
+    }
+
+    #[test]
+    fn the_certificates_proposed_are_those_main_lacks_or_holds_otherwise() {
+        let dir = scratch("propose");
+        let ctx = crate::catalog_pr::tests::checkout(&dir);
+        let keys = ctx.root.join(KEYS);
+        std::fs::create_dir_all(&keys).unwrap();
+        for (name, text) in [("ca.pem", "ca"), ("ca.der", "der"), ("yubikey-1.pem", "one")] {
+            std::fs::write(keys.join(name), text).unwrap();
+        }
+        // Not a certificate, so not proposed.
+        std::fs::write(keys.join("notes.txt"), "notes").unwrap();
+        let base = text(&ctx, git(&ctx).args(["rev-parse", "origin/main"])).unwrap();
+        let (files, changed) = certificates(&ctx, &keys, &base).unwrap();
+        let all = [
+            "releases/keys/secure-boot/ca.der",
+            "releases/keys/secure-boot/ca.pem",
+            "releases/keys/secure-boot/yubikey-1.pem",
+        ];
+        assert_eq!(files, all);
+        assert_eq!(changed, all);
+        // Once main holds them, only one that differs is proposed.
+        let message = "Keys\n\nSigned-off-by: Ann Example <ann@example.org>\n";
+        let index = ctx.out.join("pr.index");
+        std::fs::create_dir_all(&ctx.out).unwrap();
+        let commit = crate::catalog_pr::commit(&ctx, &index, &base, &files, message).unwrap();
+        std::fs::write(keys.join("yubikey-1.pem"), "changed").unwrap();
+        let (_, changed) = certificates(&ctx, &keys, &commit).unwrap();
+        assert_eq!(changed, ["releases/keys/secure-boot/yubikey-1.pem"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn script(path: &Path, body: &str) {

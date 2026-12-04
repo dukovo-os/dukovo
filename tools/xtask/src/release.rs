@@ -127,6 +127,7 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
         ["key", "secure-boot"] => crate::release_secure_boot::key(ctx, false),
         ["key", "secure-boot", "--replace"] => crate::release_secure_boot::key(ctx, true),
+        ["key", "secure-boot", "pr"] => crate::release_secure_boot::propose(ctx),
         ["verify-build", version] => crate::release_secure_boot::verify_build(ctx, version),
         ["root"] => root(ctx, None),
         ["root", "--repo", repo] => root(ctx, Some(Path::new(repo))),
@@ -513,6 +514,13 @@ static PINNED_ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// machine, whose keys differ (ADR 0535). The first root given is kept.
 pub fn pin_root(root: &Path) {
     let _ = PINNED_ROOT.set(root.to_path_buf());
+}
+
+/// Whether the build trusts the production root: `./ob release build`
+/// pinned the system's first root, signed on the hardware keys, which the
+/// repository holds once the key ceremony made it ([`build_root`]).
+pub(crate) fn trusts_production_root(ctx: &Ctx) -> bool {
+    PINNED_ROOT.get() == Some(&ctx.root.join(REPO).join("metadata/1.root.json"))
 }
 
 /// The root a system trusts releases by, for the boot archive: its path

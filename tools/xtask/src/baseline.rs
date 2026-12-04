@@ -12,7 +12,12 @@
 //! without installing them and runs `depmod` on the copy, which Ubuntu's
 //! package leaves to its installer, so that the Btrfs module and those it
 //! needs can be found. Moving to a newer release is a change of its own
-//! (all four constants below), whose pull request shows the new bar.
+//! (all constants below), whose pull request shows the new bar.
+//!
+//! A lab machine that starts with Secure Boot on boots the same kernel as
+//! Ubuntu signs it ([`fetch_signed`]): the `linux-image` package of the
+//! same version, pinned the same way, whose `vmlinuz` Canonical signed and
+//! the machine's shim checks.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,11 +28,22 @@ use crate::{Ctx, Error, Result};
 /// The pinned kernel's release, as `uname -r` gives it.
 pub const RELEASE: &str = "7.0.0-1017-azure";
 
-/// Its packages' version.
+/// Its packages' version, which the signed image has too.
 const VERSION: &str = "7.0.0-1017.17~24.04.1";
 
 /// Where in the archive its packages are.
 const POOL: &str = "pool/main/l/linux-azure-7.0";
+
+/// Where in the archive the signed kernel is: Ubuntu builds it from the
+/// kernel's own sources in a package of its own, `linux-signed-azure-7.0`.
+const SIGNED_POOL: &str = "pool/main/l/linux-signed-azure-7.0";
+
+/// The signed kernel's package, `linux-image-<release>`, with its SHA-256.
+/// It holds `boot/vmlinuz-<release>` alone, the unsigned package's kernel
+/// with Canonical's signature, and it depends on the modules package
+/// above, which is the same one.
+const SIGNED_IMAGE: (&str, &str) =
+    ("linux-image", "1e4472d644ee9f2322a8a24527e4d63239f7a86f711695d5397b79c4e4cb2b4a");
 
 /// Its packages, each with its SHA-256: the kernel, and its modules
 /// (Btrfs is one).
@@ -96,7 +112,15 @@ pub fn fetch(ctx: &Ctx) -> Result<Baseline> {
     for (name, sha256) in PACKAGES {
         let deb = cache.join(deb_name(name));
         if !deb.exists() || process::sha256(ctx, &deb)? != *sha256 {
-            download(ctx, name, sha256, &deb)?;
+            download(
+                ctx,
+                &format!("{name} {RELEASE}, the Linux baseline"),
+                POOL,
+                &deb_name(name),
+                sha256,
+                &deb,
+            )
+            .map_err(|err| err.hint("give a kernel with --linux-kernel"))?;
         }
         step(&format!("Unpacking {name} {RELEASE}, the Linux baseline"));
         process::run(ctx, Command::new(&dpkg_deb).arg("-x").arg(&deb).arg(&partial))?;
@@ -109,14 +133,69 @@ pub fn fetch(ctx: &Ctx) -> Result<Baseline> {
     Ok(baseline)
 }
 
-/// Downloads the package `name` to `deb`, from the first of [`ARCHIVES`]
-/// that serves it whole.
-fn download(ctx: &Ctx, name: &str, sha256: &str, deb: &Path) -> Result<()> {
+/// The pinned kernel as Ubuntu signs it, fetched and unpacked once: the
+/// path of its `vmlinuz`, which shim accepts where the baseline's own
+/// kernel, built without a signature, it refuses.
+pub fn fetch_signed(ctx: &Ctx) -> Result<PathBuf> {
+    let cache = ctx.root.join(".cache/linux-baseline");
+    let dir = cache.join(format!("{RELEASE}-signed"));
+    let kernel = dir.join(format!("boot/vmlinuz-{RELEASE}"));
+    if dir.join(".unpacked").exists() && kernel.exists() {
+        return Ok(kernel);
+    }
+    let Some(dpkg_deb) = process::find_program("dpkg-deb") else {
+        return Err(Error::new(format!(
+            "a lab machine that starts with Secure Boot on boots Ubuntu's signed kernel \
+             {RELEASE}, and unpacking it takes dpkg-deb"
+        ))
+        .hint("install dpkg, then ./ob lab again"));
+    };
+    process::create_dir(&cache)?;
+    let partial = cache.join(format!("{RELEASE}-signed.partial"));
+    for stale in [&partial, &dir] {
+        if stale.exists() {
+            std::fs::remove_dir_all(stale)
+                .map_err(|err| Error::new(format!("removing {}: {err}", stale.display())))?;
+        }
+    }
+    let (name, sha256) = SIGNED_IMAGE;
+    let file = deb_name(name);
+    let deb = cache.join(&file);
+    if !deb.exists() || process::sha256(ctx, &deb)? != sha256 {
+        download(
+            ctx,
+            &format!("{name} {RELEASE}, Ubuntu's signed kernel"),
+            SIGNED_POOL,
+            &file,
+            sha256,
+            &deb,
+        )?;
+    }
+    step(&format!("Unpacking {name} {RELEASE}, Ubuntu's signed kernel"));
+    process::run(ctx, Command::new(&dpkg_deb).arg("-x").arg(&deb).arg(&partial))?;
+    std::fs::rename(&partial, &dir)
+        .map_err(|err| Error::new(format!("moving it to {}: {err}", dir.display())))?;
+    std::fs::write(dir.join(".unpacked"), VERSION)
+        .map_err(|err| Error::new(format!("writing {}: {err}", dir.join(".unpacked").display())))?;
+    Ok(kernel)
+}
+
+/// Downloads the package `file` of `pool`, which `what` names in the
+/// messages, to `deb`, from the first of [`ARCHIVES`] that serves it whole
+/// with the SHA-256 `sha256`.
+pub(crate) fn download(
+    ctx: &Ctx,
+    what: &str,
+    pool: &str,
+    file: &str,
+    sha256: &str,
+    deb: &Path,
+) -> Result<()> {
     let partial = deb.with_extension("partial");
     let mut failed = Vec::new();
     for archive in ARCHIVES {
-        let url = format!("{archive}/{POOL}/{}", deb_name(name));
-        step(&format!("Fetching {name} {RELEASE}, the Linux baseline, from {url}"));
+        let url = format!("{archive}/{pool}/{file}");
+        step(&format!("Fetching {what}, from {url}"));
         let mut cmd = Command::new("curl");
         cmd.args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", "-o"])
             .arg(&partial)
@@ -133,8 +212,7 @@ fn download(ctx: &Ctx, name: &str, sha256: &str, deb: &Path) -> Result<()> {
         failed.push(format!("{url} has SHA-256 {sum}, not the pinned {sha256}"));
     }
     let _ = std::fs::remove_file(&partial);
-    Err(Error::new(format!("no copy of {name} {RELEASE} would do: {}", failed.join("; ")))
-        .hint("give a kernel with --linux-kernel"))
+    Err(Error::new(format!("no copy of {what} would do: {}", failed.join("; "))))
 }
 
 #[cfg(test)]
@@ -149,7 +227,12 @@ mod tests {
             deb_name("linux-modules"),
             "linux-modules-7.0.0-1017-azure_7.0.0-1017.17~24.04.1_amd64.deb"
         );
-        for (_, sha256) in PACKAGES {
+        // The signed kernel is of the same release, in a package of its own.
+        assert_eq!(
+            deb_name(SIGNED_IMAGE.0),
+            "linux-image-7.0.0-1017-azure_7.0.0-1017.17~24.04.1_amd64.deb"
+        );
+        for (_, sha256) in PACKAGES.iter().chain([&SIGNED_IMAGE]) {
             assert_eq!(sha256.len(), 64);
             assert!(sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         }

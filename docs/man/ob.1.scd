@@ -240,6 +240,23 @@ _target/userspace/_).
 		(Hyper-V) and a fixed _.vhd_ (Azure). The root grows over the
 		cloud's larger disk at boot.
 
+		It also writes the folder _out/secure-boot/_, the keys a cloud
+		needs to start the image with Secure Boot on, made from the
+		system the image was made from. For Google Cloud: _pk.der_ (Dukovo's
+		certificate, as the platform key), _kek-dukovo.der_,
+		_kek-microsoft-2011.der_ and _kek-microsoft-2023.der_ (the key
+		exchange keys: Microsoft's two let its signed updates of db and
+		dbx apply), _db-dukovo.der_ (the signature database),
+		_dbx.bin_ (Microsoft's revocation list as signature lists, for the
+		forbidden database) and _gcloud.txt_ (the *gcloud compute images
+		create* command that names them). For AWS: _pk.esl_, _kek.esl_ and
+		_db.esl_ (the same keys as signature lists) and _aws.txt_ (the
+		*uefivars.py* command of AWS's python-uefivars that makes the blob
+		the *--uefi-data* option of *aws ec2 register-image* takes, from
+		those files and _dbx.bin_, and that command). Nothing is
+		uploaded. A system that carries no certificate of Dukovo's (a
+		release before its key ceremony) gets no folder, and *ob* says so.
+
 	*--lab*
 		Make the Dukovo Lab's test image,
 		_out/dukovo-VERSION-x86_64-lab.img_, instead: an installed
@@ -3120,6 +3137,11 @@ reason, which names the feature Radix lacks.
 *OB_OVMF_CODE*, *OB_OVMF_VARS*
 	Paths to OVMF's code and variable-store images, when they are installed
 	somewhere *ob* does not look.
+
+*OB_OVMF_SECURE_CODE*, *OB_OVMF_SECURE_VARS*
+	The same for OVMF's Secure Boot build and its empty variable store,
+	which the Secure Boot boot tests start in setup mode. Both are given,
+	or neither.
 
 *OB_TARGET_DIR*
 	Directory for Cargo output instead of _target/_.

@@ -428,14 +428,14 @@ fn gh(ctx: &Ctx, path: &str, jq: &str) -> Result<Vec<String>> {
     Ok(text(ctx, &mut cmd)?.lines().map(str::to_string).collect())
 }
 
-fn git(ctx: &Ctx) -> Command {
+pub(crate) fn git(ctx: &Ctx) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(&ctx.root);
     cmd
 }
 
 /// What `cmd` prints, trimmed.
-fn text(ctx: &Ctx, cmd: &mut Command) -> Result<String> {
+pub(crate) fn text(ctx: &Ctx, cmd: &mut Command) -> Result<String> {
     let output = process::output(ctx, cmd)?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }

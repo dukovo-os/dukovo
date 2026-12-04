@@ -161,9 +161,37 @@ fn nothing_found(mode: Option<SataMode>) -> String {
 /// What it says when Secure Boot is on: the firmware then refuses to
 /// start what is not signed for it, and Dukovo's startup files are not,
 /// before 1.0 (the handbook's chapter on supported hardware).
-const SECURE_BOOT_ON: &str = "Secure Boot is on in the firmware, and Dukovo's startup files are \
-    not signed for it before 1.0, so the firmware may refuse to start them. In the firmware's \
-    settings, under Security or Boot, turn Secure Boot off.";
+const SECURE_BOOT_ON: &str = "Secure Boot is on. Dukovo signs its startup files from release \
+    1.2 on, as this stick's are, so the firmware starts them; an older release's are not signed. \
+    If Dukovo does not start, turn Secure Boot off in the firmware's settings, under Security or \
+    Boot.";
+
+/// What it says of a system whose firmware holds the owner's own Secure
+/// Boot keys without Dukovo's certificate (secureboot(8) *enroll own*):
+/// the startup files written carry Dukovo's signature alone, which that
+/// firmware refuses, so the stick itself started with Secure Boot off.
+const OWN_KEYS_ALONE: &str = "This system's firmware trusts your own Secure Boot keys without \
+    Dukovo's certificate, and the startup files written carry Dukovo's signature: before you \
+    turn Secure Boot on again, start Dukovo and run `secureboot sign`.";
+
+/// The note `secureboot enroll own` leaves in the system's state
+/// (`/system/state/secureboot/own`), in its root's top level: whether
+/// Dukovo's certificate stayed in db.
+const OWN_NOTE: &str = "@state/secureboot/own";
+
+/// The note's text when Dukovo's certificate stayed in db, as secureboot
+/// writes it.
+const KEEP_DUKOVO: &str = "keep-dukovo";
+
+/// Whether the root mounted at `root` says that its firmware's db holds
+/// the owner's certificate without Dukovo's: a note that is there but
+/// cannot be read counts, as secureboot counts it.
+fn owner_keys_alone(root: &Path) -> bool {
+    match fs::read_to_string(root.join(OWN_NOTE)) {
+        Ok(note) => note.trim() != KEEP_DUKOVO,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
+}
 
 /// Whether `typed` is the name of `found`'s disk, which is what the person
 /// must type before its EFI system partition is made again.
@@ -375,6 +403,9 @@ fn repair_mounted(
     if entries {
         said.push("Dukovo's boot entry is first in the firmware's boot order again.".into());
     }
+    if owner_keys_alone(root) {
+        said.push(OWN_KEYS_ALONE.into());
+    }
     Ok(said)
 }
 
@@ -452,6 +483,20 @@ mod tests {
         assert!(unknown.starts_with("No installed Dukovo was found"), "{unknown}");
         assert!(unknown.contains("set it to AHCI, not RAID"), "{unknown}");
         assert!(SECURE_BOOT_ON.contains("turn Secure Boot off"));
+    }
+
+    #[test]
+    fn a_system_on_the_owners_keys_alone_is_told_to_sign_before_secure_boot_is_on() {
+        let root = std::env::temp_dir().join(format!("repair-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("@state/secureboot")).unwrap();
+        assert!(!owner_keys_alone(&root), "no note: Dukovo's keys or none");
+        fs::write(root.join(OWN_NOTE), "keep-dukovo\n").unwrap();
+        assert!(!owner_keys_alone(&root), "Dukovo's certificate stayed in db");
+        fs::write(root.join(OWN_NOTE), "alone\n").unwrap();
+        assert!(owner_keys_alone(&root));
+        assert!(OWN_KEYS_ALONE.contains("`secureboot sign`"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

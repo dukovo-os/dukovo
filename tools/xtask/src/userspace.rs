@@ -328,6 +328,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/rtrace", "systools"),
     ("system/commands/script", "systools"),
     ("system/commands/scrub", "systools"),
+    ("system/commands/secureboot", "systools"),
     ("system/commands/sensors", "systools"),
     ("system/commands/sendmail", "systools"),
     ("system/commands/serial", "systools"),
@@ -853,6 +854,13 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let boot = crate::boot::build(ctx)?;
     files.push((format!("{BOOT_MANAGER_DIR}/{}", boot.speech_name), boot.speech));
     files.push((BOOT_MANAGER_PATH.to_string(), boot.manager));
+    // Microsoft's certificates and signed updates, which secureboot(8)
+    // writes to a machine's firmware (ADR 0967).
+    files.extend(crate::secure_boot_objects::carried(ctx)?);
+    // Dukovo's certificate authority, which `secureboot enroll dukovo`
+    // enrolls: the project's once the key ceremony made it, the test
+    // authority for every build that signs with the test key.
+    files.extend(crate::secure_boot::carried_ca(ctx));
     // GRUB's images, which rgrub-setup(8) puts on disks (ADR 0306).
     let grub = crate::grub::build(ctx)?;
     let images = grub.disk_images(ctx, &ctx.out.join("sysroot").join(crate::grub::SYSTEM_DIR))?;

@@ -93,6 +93,7 @@ fn from_answers(from: &str, sha256: Option<&str>, release: Option<&Path>) -> u8 
         .and_then(|source| install::install(&answers, &source, &mut log).map(|()| source));
     match done {
         Ok(source) => {
+            install::secure_boot(&answers, &mut log);
             log.finish(&messages::with(
                 "installed-line",
                 &[

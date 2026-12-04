@@ -285,6 +285,25 @@ pub fn startup_image(
     kernel: Part<'_>,
     modules: &[(&str, Part<'_>)],
 ) -> Result<Vec<u8>> {
+    startup_image_of_stub(boot, kind, release, flags, kernel, modules, STUB_SBAT_GENERATION)
+}
+
+/// [`startup_image`] whose `.sbat` gives the stub the generation
+/// `stub_generation`: the Secure Boot boot tests make an image of a stub
+/// that a release has revoked, which the boot manager refuses.
+///
+/// # Errors
+///
+/// As [`startup_image`].
+pub fn startup_image_of_stub(
+    boot: &Boot,
+    kind: Kind,
+    release: Release<'_>,
+    flags: &str,
+    kernel: Part<'_>,
+    modules: &[(&str, Part<'_>)],
+    stub_generation: u32,
+) -> Result<Vec<u8>> {
     let reference = |part: Part<'_>| -> Result<FileRef> {
         let sha256 = match part.from {
             Source::Hash(sha256) => sha256,
@@ -317,7 +336,7 @@ pub fn startup_image(
     let about = about::write(&about).map_err(|why| Error::new(format!(".about: {why}")))?;
     let listed = modules::write(&listed).map_err(|why| Error::new(format!(".modules: {why}")))?;
     let sbat = format!(
-        "{SBAT_HEADER}dukovo-stub,{STUB_SBAT_GENERATION},Dukovo,dukovo-stub,{VERSION},\
+        "{SBAT_HEADER}dukovo-stub,{stub_generation},Dukovo,dukovo-stub,{VERSION},\
          https://dukovo.org\n"
     );
     let stub = std::fs::read(&boot.stub).context(|| format!("reading {}", boot.stub.display()))?;
@@ -477,6 +496,34 @@ mod tests {
         assert!(sbat.contains(&format!(
             "dukovo-stub,{STUB_SBAT_GENERATION},Dukovo,dukovo-stub,{VERSION},"
         )));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_startup_image_of_a_revoked_stub_says_generation_0_and_changes_nothing_else() {
+        let dir = scratch("revoked");
+        let stub = dir.join("stub.efi");
+        std::fs::write(&stub, program(NX_COMPAT | DYNAMIC_BASE, 0x6000_0020)).unwrap();
+        let kernel = dir.join("radix");
+        std::fs::write(&kernel, b"kernel").unwrap();
+        let boot = Boot {
+            manager: dir.join("manager.efi"),
+            stub,
+            speech: dir.join("speech.dat"),
+            speech_name: String::from("speech-0123456789abcdef.dat"),
+        };
+        let release = Release { version: "1.2.0", date: "2026-12-04" };
+        let part = || Part { name: "radix", from: Source::File(&kernel) };
+        let current = startup_image(&boot, Kind::Slot, release, "", part(), &[]).unwrap();
+        let revoked =
+            startup_image_of_stub(&boot, Kind::Slot, release, "", part(), &[], 0).unwrap();
+        let sbat = |image: &[u8]| {
+            let sections = pe::sections(image, Layout::File).unwrap();
+            String::from_utf8(sections.get(".sbat").unwrap().data.to_vec()).unwrap()
+        };
+        assert!(sbat(&revoked).contains(&format!("dukovo-stub,0,Dukovo,dukovo-stub,{VERSION},")));
+        let current_line = format!("dukovo-stub,{STUB_SBAT_GENERATION},");
+        assert_eq!(sbat(&current).replace(&current_line, "dukovo-stub,0,"), sbat(&revoked));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

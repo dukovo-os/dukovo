@@ -108,17 +108,25 @@ step that uses it, and for a touch for each key made and certified.
       `keys/secure-boot/yubikey-SERIAL.pem`;
    3. `system-release secure-boot check-keys` checks the certificates:
       each chains to the CA and has the extensions firmware needs, and
-      each slot 94's public key is the one its certificate names.
-3. Keep the CA certificate's SHA-256 it prints last: it is how anyone
-   checks the CA a machine enrolled. Commit `keys/secure-boot/`.
-4. If it stops after the CA is made, `ca.pem` is there and it refuses to
-   run again. The CA is in both YubiKeys, so finish by hand with
-   `tools/yubikey-piv.py`, as the ceremony ran it: `secure-boot-key
-   SERIAL`, then `certify OTHER_SERIAL --subject "Dukovo Secure Boot
-   signing (YubiKey SERIAL)"` with the key on the standard input, into
-   `yubikey-SERIAL.pem`, and last `system-release secure-boot
-   check-keys --yubikey-helper tools/yubikey-piv.py --dir
-   releases/keys/secure-boot`.
+      each slot 94's public key is the one its certificate names;
+   4. the certificates are proposed to main in a pull request, with
+      auto-merge on, as `./ob catalog pr` proposes a signing; its
+      address is the last line. It needs `gh` signed in, which it checks
+      before the CA is made.
+3. Keep the CA certificate's SHA-256 it prints: it is how anyone checks
+   the CA a machine enrolled. Dukovo Ops shows it with a button that
+   copies it.
+4. If the pull request could not be opened, `./ob release key
+   secure-boot pr` opens it.
+5. If it stops after the CA is made and before the certificates are
+   checked, `ca.pem` is there and it refuses to run again. The CA is in
+   both YubiKeys, so finish by hand with `tools/yubikey-piv.py`, as the
+   ceremony ran it: `secure-boot-key SERIAL`, then `certify
+   OTHER_SERIAL --subject "Dukovo Secure Boot signing (YubiKey SERIAL)"`
+   with the key on the standard input, into `yubikey-SERIAL.pem`, then
+   `system-release secure-boot check-keys --yubikey-helper
+   tools/yubikey-piv.py --dir releases/keys/secure-boot`, and last
+   `./ob release key secure-boot pr`.
 
 ## Building a release twice
 

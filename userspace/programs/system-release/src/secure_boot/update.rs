@@ -38,30 +38,9 @@ pub fn payload(
         name: variable,
         vendor: IMAGE_SECURITY_DATABASE,
         attributes: KEY_VARIABLE | APPEND_WRITE,
-        time: efi_time(seconds)?,
+        time: Time::from_unix(seconds)
+            .ok_or_else(|| format!("{seconds} seconds is not a time a variable's write can have"))?,
         data: &list,
     };
     auth2::signed(&write, signer).map_err(|err| err.to_string())
-}
-
-/// The `EFI_TIME` of `seconds` since 1970, to the second, in UTC.
-fn efi_time(seconds: i64) -> Result<Time, String> {
-    // TUF's form of a time is `YYYY-MM-DDTHH:MM:SSZ`.
-    let text = tuf::time::format(seconds);
-    let field = |from: usize, to: usize| {
-        text.get(from..to)
-            .and_then(|digits| digits.parse::<u16>().ok())
-            .ok_or_else(|| format!("{seconds} seconds is not a time a variable's write can have"))
-    };
-    let small = |from: usize| {
-        field(from, from + 2).and_then(|n| u8::try_from(n).map_err(|err| err.to_string()))
-    };
-    Ok(Time {
-        year: field(0, 4)?,
-        month: small(5)?,
-        day: small(8)?,
-        hour: small(11)?,
-        minute: small(14)?,
-        second: small(17)?,
-    })
 }

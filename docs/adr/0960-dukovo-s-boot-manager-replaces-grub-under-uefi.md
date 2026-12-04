@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0960. Dukovo's boot manager replaces GRUB under UEFI
 
-- Status: Accepted
+- Status: Accepted; the boot manager, the startup images and the memory test are signed for Secure Boot since [0966](0966-boot-programs-are-signed-with-authenticode-in-dukovo-s-own-rust-after-the-three-builds-agree-and-a-signed-release-strips-back-to-ci-s-build.md)
 - Date: 2026-12-04
 
 ## Context
