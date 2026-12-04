@@ -21,6 +21,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::resample::{self, Resampler};
+use super::transcribe::Said;
+use super::vocabulary::Clip;
 
 /// The frames of one period: 20 ms at the output's rate.
 pub const PERIOD_FRAMES: usize = (resample::TO / 50) as usize;
@@ -45,6 +47,27 @@ pub enum Piece<S> {
     Sound(S),
     /// This many samples of silence.
     Silence(u32),
+}
+
+/// The pieces that say `said`: each word's recording, with [`WORD_GAP`]
+/// between two words and [`SENTENCE_GAP`] where a sentence ends. `samples`
+/// gives a recording's samples.
+pub fn pieces<S>(said: &[Said], mut samples: impl FnMut(Clip) -> S) -> Vec<Piece<S>> {
+    let mut pieces = Vec::new();
+    let mut gap = 0;
+    for item in said {
+        match *item {
+            Said::Stop => gap = SENTENCE_GAP,
+            Said::Word(clip) => {
+                if !pieces.is_empty() {
+                    pieces.push(Piece::Silence(gap.max(WORD_GAP)));
+                }
+                pieces.push(Piece::Sound(samples(clip)));
+                gap = 0;
+            }
+        }
+    }
+    pieces
 }
 
 /// A sound output the player hands periods to.
@@ -239,10 +262,10 @@ mod tests {
             true
         }
         fn collect(&mut self) {
-            if self.running {
-                if let Some(period) = self.held.pop_front() {
-                    self.played.push(period);
-                }
+            if self.running
+                && let Some(period) = self.held.pop_front()
+            {
+                self.played.push(period);
             }
         }
         fn in_flight(&self) -> u32 {
@@ -371,6 +394,41 @@ mod tests {
         assert_eq!(player.pump(&mut output), Pumped::Failed);
         assert!(!player.speaking());
         assert_eq!(player.pump(&mut output), Pumped::Failed);
+    }
+
+    #[test]
+    fn words_have_a_short_gap_between_them_and_sentences_a_long_one() {
+        use crate::speech::transcribe::Said;
+        use crate::speech::vocabulary::{Clip, clip_of};
+
+        let (one, two) = (clip_of("one"), clip_of("two"));
+        let said = [
+            Said::Stop,
+            Said::Word(one),
+            Said::Word(two),
+            Said::Stop,
+            Said::Stop,
+            Said::Word(one),
+            Said::Stop,
+        ];
+        let shape: Vec<(usize, u32)> = pieces(&said, Clip::index)
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Sound(index) => (index, 0),
+                Piece::Silence(samples) => (usize::MAX, samples),
+            })
+            .collect();
+        let gap = |samples| (usize::MAX, samples);
+        assert_eq!(
+            shape,
+            [
+                (one.index(), 0),
+                gap(WORD_GAP),
+                (two.index(), 0),
+                gap(SENTENCE_GAP),
+                (one.index(), 0)
+            ]
+        );
     }
 
     #[test]

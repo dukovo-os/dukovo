@@ -70,8 +70,7 @@ pub struct Key {
 impl Key {
     /// Whether a Shift key was held, as far as the firmware says.
     pub fn shift_held(&self) -> bool {
-        self.modifiers_known()
-            && self.shift_state & (LEFT_SHIFT_PRESSED | RIGHT_SHIFT_PRESSED) != 0
+        self.modifiers_known() && self.shift_state & (LEFT_SHIFT_PRESSED | RIGHT_SHIFT_PRESSED) != 0
     }
 
     /// Whether a Control key and an Alt key were both held, as far as the

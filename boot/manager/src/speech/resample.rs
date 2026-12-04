@@ -166,7 +166,8 @@ mod tests {
                 let got = f64::from(cubic(points, t));
                 let wanted = reference(points, f64::from(step) / 32.0);
                 assert!((got - wanted).abs() <= 2.0, "{points:?} at {step}/32: {got} {wanted}");
-                clamped += usize::from(wanted == f64::from(i16::MAX) || wanted == f64::from(i16::MIN));
+                clamped +=
+                    usize::from(wanted == f64::from(i16::MAX) || wanted == f64::from(i16::MIN));
             }
         }
         assert!(clamped > 2, "the steps overshoot, so some samples are clamped");

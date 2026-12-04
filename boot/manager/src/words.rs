@@ -332,6 +332,27 @@ impl Spoken {
     }
 }
 
+/// The line below the menu when the sound card stopped answering while
+/// speech was on (design 1.2 step 1c, 3.3). Speech cannot say it, so it
+/// has no recording and is not in [`all`].
+pub const SPEECH_STOPPED: &str = "Speech stopped: the sound card did not answer.";
+
+/// The line below the menu when speech was asked for and cannot play,
+/// with the reason: no sound card that plays, or no speech file of this
+/// boot manager. Not in [`all`], as [`SPEECH_STOPPED`].
+#[must_use]
+pub fn no_speech(reason: &str) -> String {
+    format!("Speech cannot play: {reason}.")
+}
+
+/// The line below the menu that names the codec speech plays through
+/// (vendor and device), which a lab run looks for in the serial log. Not
+/// in [`all`]: it is not said.
+#[must_use]
+pub fn speech_plays(codec: &str) -> String {
+    format!("speech: playing through {codec}")
+}
+
 /// `installed.cfg.in`'s first sentence for a machine whose root is not found.
 #[must_use]
 pub fn no_system(root: &str) -> String {

@@ -17,12 +17,15 @@
 //! - [`player`] plays what a sentence says through an output, resampled
 //!   ([`resample`]) to the sound card's rate, with the pauses between
 //!   words and sentences.
+//! - [`announce`] says which sentences the menu says, and when: the
+//!   screen as it appears, the entry a key chose, the countdown.
 //!
 //! The sentences themselves are [`crate::words`]'s. If a sentence is
 //! spelled out or says nothing, look in [`transcribe::unrecorded`] for the
 //! words it has no recording of, and run `./ob boot speech --check`.
 
 pub mod adpcm;
+pub mod announce;
 pub mod data;
 pub mod player;
 pub mod resample;

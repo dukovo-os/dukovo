@@ -12,6 +12,15 @@
 //! it comes back, asks the plan what follows and opens that screen. Every
 //! write that cannot be made is noted below the menu and the start goes on
 //! as the plan's `if_unwritten` and `Plan::start` say.
+//!
+//! Speech (design 1.2 step 1c): Ctrl+Alt+S, or `start_speech=on` in
+//! `start.env`, opens the voice ([`crate::voice`]), and the menu then says
+//! what `boot_manager::speech::announce` says for each effect, holds its
+//! countdown until the screen's first announcement has played, and says
+//! what starts before it starts. The voice is dropped before every start,
+//! which gives the sound card back as the firmware left it. A sound card
+//! that stops answering stops speech for that start, with a line below
+//! the menu.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -24,8 +33,11 @@ use boot_manager::menu::{Chosen, Effect, Menu, Screen};
 use boot_manager::plan::{
     Action, Attempt, Item, Kind, Next, Notice, Plan, SavedEntry, Start, StateWrite, TrialStep,
 };
+use boot_manager::speech::announce::{self, Cause};
+use boot_manager::speech::data::Speech;
+use boot_manager::speech::player::Pumped;
 use boot_manager::text::{Scene, Stopped};
-use boot_manager::tune;
+use boot_manager::tune::{self, Note};
 use boot_manager::words::{self, Fixed};
 use efiapi::Firmware;
 use efiapi::event::{self, Event};
@@ -38,9 +50,24 @@ use crate::input::Input;
 use crate::screen::Drawer;
 use crate::start::Starter;
 use crate::times::Times;
+use crate::voice::{self, Voice};
 
 /// The time between two looks at the keys, and what the countdown counts.
 const TICK_MS: u32 = 10;
+
+/// The longest the screen's first announcement holds the countdown: a
+/// voice that never ends must not keep a machine nobody is at from
+/// starting.
+const HOLD_LIMIT_MS: u32 = 60_000;
+
+/// The longest the words before a start are waited for.
+const LAST_WORDS_MS: u32 = 4_000;
+
+/// The machine's start settings, where speech is kept on.
+const START_ENV: &str = "boot/grub/start.env";
+
+/// The variable of `start.env` that keeps speech on.
+const START_SPEECH: &str = "start_speech";
 
 /// A start the menu or the countdown ended in.
 struct Picked {
@@ -64,6 +91,42 @@ struct Context<'a> {
     stopped: Option<(String, String, String, bool)>,
 }
 
+impl Context<'_> {
+    /// Calls `at` with the scene of `menu`: the menu's state and what this
+    /// context adds to it.
+    fn scene<R>(&self, menu: &Menu<'_>, at: impl FnOnce(&Scene<'_>) -> R) -> R {
+        let stopped = self.stopped.as_ref().map(|(title, reason, next, previous)| Stopped {
+            title,
+            reason,
+            next,
+            previous: *previous,
+        });
+        let starts = self.plan.trouble.as_ref().map_or(1, |trouble| trouble.starts);
+        at(&Scene { menu, starts, notices: &self.notices, stopped: stopped.as_ref() })
+    }
+}
+
+/// Speech in the session (design 1.2 step 1c).
+pub struct Speaking<'fw> {
+    /// Whether speech is on.
+    on: bool,
+    /// The voice: open while speech is on, and after it is turned off until
+    /// "Speech off." has played. Dropped before every start.
+    voice: Option<Voice<'fw>>,
+    /// The recordings, once read.
+    recordings: Option<&'static Speech<'static>>,
+    /// While the screen's first announcement is said, how long it has held
+    /// the countdown, in milliseconds.
+    announcing: Option<u32>,
+}
+
+impl Speaking<'_> {
+    /// Speech off, with nothing opened or read.
+    pub fn off() -> Self {
+        Speaking { on: false, voice: None, recordings: None, announcing: None }
+    }
+}
+
 /// The program's state from the start sequence on.
 pub struct Session<'fw> {
     pub firmware: &'fw Firmware,
@@ -82,9 +145,11 @@ pub struct Session<'fw> {
     /// Whether the stick's tune has played: it plays once, when the menu
     /// first shows.
     pub tuned: bool,
+    /// Speech.
+    pub speech: Speaking<'fw>,
 }
 
-impl Session<'_> {
+impl<'fw> Session<'fw> {
     /// The first write, before the menu shows: `once` written back empty
     /// and flushed, so that a choice that fails is not tried again. False
     /// when the plan acts on a choice that could not be written back: it
@@ -120,17 +185,22 @@ impl Session<'_> {
     /// Opens the screen the plan or the failure asks for and waits until a
     /// start is chosen or its countdown ends.
     fn run_menu(&mut self, plan: &Plan, next: Option<&Next>, failed: Option<&Failed>) -> Picked {
+        // Speech kept on in `start.env` speaks from the first menu, and
+        // speech turned on speaks again after a start that came back.
+        let wanted = self.speech.on || (next.is_none() && plan.speech());
+        self.speech.on = wanted && self.open_voice();
+        let speaking = self.speech.on;
         let (mut menu, effect) = match next {
-            None => Menu::open(plan),
-            Some(next) => Menu::failed(plan, next),
+            None => Menu::open_with(plan, speaking),
+            Some(next) => Menu::failed_with(plan, next, speaking),
         };
         let context = self.context(plan, next, failed);
         let timer = Event::periodic(self.firmware, Duration::from_millis(u64::from(TICK_MS))).ok();
         self.times.wait_begins();
-        let mut effects = Vec::from([effect]);
+        let mut effects = Vec::from([(Cause::Opened, effect)]);
         loop {
-            for effect in effects.drain(..) {
-                if let Some(picked) = self.apply(&context, &menu, effect, failed) {
+            for (cause, effect) in effects.drain(..) {
+                if let Some(picked) = self.apply(&context, &mut menu, &cause, effect, failed) {
                     return picked;
                 }
             }
@@ -144,11 +214,21 @@ impl Session<'_> {
                         event::stall(self.firmware, usize::try_from(TICK_MS * 1000).unwrap_or(0));
                 }
             }
+            self.pump(&mut menu);
             let hidden = menu.screen() == Screen::Hidden;
             for key in self.input.poll(self.screen.ports(), TICK_MS, hidden) {
-                effects.push(menu.key(key));
+                let on = menu.screen();
+                // The edit line before the key, which names what a key
+                // deleted.
+                let line = if self.speech.on && on == Screen::Edit {
+                    menu.edit_line().cloned()
+                } else {
+                    None
+                };
+                let effect = menu.key(key);
+                effects.push((Cause::Key { key, on, line }, effect));
             }
-            effects.push(menu.tick(TICK_MS));
+            effects.push((Cause::Tick, menu.tick(TICK_MS)));
         }
     }
 
@@ -193,47 +273,66 @@ impl Session<'_> {
         }
     }
 
-    /// Does what the menu asked: draws, or returns the start it ended in.
+    /// Does what the menu asked: draws, says what it says, turns speech on
+    /// or off, or returns the start it ended in.
     fn apply<'p>(
         &mut self,
         context: &Context<'_>,
-        menu: &Menu<'p>,
+        menu: &mut Menu<'p>,
+        cause: &Cause,
         effect: Effect<'p>,
         failed: Option<&Failed>,
     ) -> Option<Picked> {
         match effect {
-            Effect::Nothing => None,
-            Effect::Open(_) => {
-                self.draw(context, menu, true);
-                None
+            Effect::Nothing => return None,
+            Effect::Open(_) => self.draw(context, menu, true),
+            Effect::Redraw(_) => self.draw(context, menu, false),
+            Effect::Speech => {
+                self.turn_speech(context, menu);
+                return None;
             }
-            Effect::Redraw(_) => {
-                self.draw(context, menu, false);
-                None
+            Effect::Start(_) => {}
+        }
+        if self.speech.on
+            && let Some(voice) = &mut self.speech.voice
+            && let Some(said) =
+                context.scene(menu, |scene| announce::of_effect(scene, cause, &effect))
+        {
+            voice.say(&said);
+            if *cause == Cause::Opened {
+                self.speech.announcing = Some(0);
             }
+        }
+        match effect {
             Effect::Start(chosen) => picked(context, chosen, failed),
+            _ => None,
         }
     }
 
     fn draw(&mut self, context: &Context<'_>, menu: &Menu<'_>, clear: bool) {
-        let stopped = context.stopped.as_ref().map(|(title, reason, next, previous)| Stopped {
-            title,
-            reason,
-            next,
-            previous: *previous,
-        });
-        let starts = context.plan.trouble.as_ref().map_or(1, |trouble| trouble.starts);
-        let scene = Scene { menu, starts, notices: &context.notices, stopped: stopped.as_ref() };
-        self.screen.show(&scene, clear);
+        context.scene(menu, |scene| self.screen.show(scene, clear));
         if clear {
             self.printed = 0;
         }
+        self.print_notes();
+        if clear && menu.screen() != Screen::Hidden {
+            self.play_tune(context.plan);
+        }
+    }
+
+    /// Says the notes the screen has not shown yet below it.
+    fn print_notes(&mut self) {
         for note in &self.notes[self.printed..] {
             self.screen.note(note);
         }
         self.printed = self.notes.len();
-        if clear && menu.screen() != Screen::Hidden {
-            self.play_tune(context.plan);
+    }
+
+    /// Adds `note` to the notes, unless it is there already: a line about
+    /// speech is not said again for each menu after a start that came back.
+    fn note_once(&mut self, note: String) {
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
         }
     }
 
@@ -244,17 +343,158 @@ impl Session<'_> {
             return;
         }
         self.tuned = true;
-        for note in tune::RISING {
+        self.play(&tune::RISING);
+    }
+
+    /// Plays `tune` on the machine's speaker.
+    fn play(&self, tune: &[Note]) {
+        for note in tune {
             // A machine with no speaker, or one that refuses a tone, is
-            // silent: the tune is for those who cannot see, and the
+            // silent: the tones are for those who cannot see, and the
             // screen still says everything.
             let _ = speaker::tone(self.firmware, note.hertz, note.milliseconds);
         }
     }
 
+    /// Ctrl+Alt+S: speech on, or off when it is on. Turned on, it says so,
+    /// and the screen; on a system's own partition it is kept on in
+    /// `start.env`, or no longer kept when it is turned off.
+    fn turn_speech(&mut self, context: &Context<'_>, menu: &mut Menu<'_>) {
+        if self.speech.on {
+            self.speech.on = false;
+            self.speech.announcing = None;
+            // Turned off, the countdown runs again and nothing is drawn.
+            let _ = menu.set_speech(false);
+            self.keep_speech(context.plan, false);
+            if let Some(voice) = &mut self.speech.voice {
+                voice.say(&announce::speech_off());
+            }
+            return;
+        }
+        if !self.open_voice() {
+            if menu.screen() != Screen::Hidden {
+                self.print_notes();
+            }
+            return;
+        }
+        self.speech.on = true;
+        match menu.set_speech(true) {
+            Effect::Open(_) => self.draw(context, menu, true),
+            Effect::Redraw(_) => self.draw(context, menu, false),
+            _ => self.print_notes(),
+        }
+        let kept = self.keep_speech(context.plan, true);
+        let mut said = announce::speech_on(kept);
+        said.extend(context.scene(menu, announce::screen));
+        if let Some(voice) = &mut self.speech.voice {
+            voice.say(&said);
+            self.speech.announcing = Some(0);
+        }
+    }
+
+    /// Opens the voice if it is not open: the recordings, read the first
+    /// time, and the sound card. False, with the low tones and a line below
+    /// the menu, when speech cannot play.
+    fn open_voice(&mut self) -> bool {
+        if self.speech.voice.is_some() {
+            return true;
+        }
+        let opened = match self.speech.recordings {
+            Some(recordings) => Ok(recordings),
+            None => voice::recordings(&self.disk),
+        }
+        .and_then(|recordings| {
+            self.speech.recordings = Some(recordings);
+            Voice::open(self.firmware, recordings)
+        });
+        match opened {
+            Ok(voice) => {
+                self.note_once(words::speech_plays(voice.codec()));
+                self.speech.voice = Some(voice);
+                true
+            }
+            Err(reason) => {
+                self.note_once(words::no_speech(&reason));
+                self.play(&tune::NO_SPEECH);
+                false
+            }
+        }
+    }
+
+    /// Plays on what speech says, at each tick. The screen's first
+    /// announcement, once it has played, or held the countdown for
+    /// [`HOLD_LIMIT_MS`], lets the countdown run. A sound card that fails
+    /// stops speech, with a line below the menu.
+    fn pump(&mut self, menu: &mut Menu<'_>) {
+        let Some(voice) = &mut self.speech.voice else { return };
+        let pumped = voice.pump();
+        if let Some(held) = &mut self.speech.announcing {
+            *held += TICK_MS;
+            if pumped != Pumped::Speaking || *held >= HOLD_LIMIT_MS {
+                menu.announced();
+                self.speech.announcing = None;
+            }
+        }
+        match pumped {
+            Pumped::Speaking => {}
+            // Speech turned off has said so: the sound card goes back.
+            Pumped::Quiet if !self.speech.on => self.speech.voice = None,
+            Pumped::Quiet => {}
+            Pumped::Failed => {
+                self.speech.voice = None;
+                self.speech.on = false;
+                // Turned off, the countdown runs again and nothing is drawn.
+                let _ = menu.set_speech(false);
+                self.notes.push(String::from(words::SPEECH_STOPPED));
+                if menu.screen() != Screen::Hidden {
+                    self.print_notes();
+                }
+            }
+        }
+    }
+
+    /// On a system's own partition, keeps speech on, or no longer, in
+    /// `start.env`, written in place as `once` is. True when `start.env`
+    /// now keeps it on. A stick keeps nothing: speech lasts that start.
+    fn keep_speech(&mut self, plan: &Plan, on: bool) -> bool {
+        if plan.kind() == Kind::Live {
+            return false;
+        }
+        let Some(block) = self.read(START_ENV) else { return false };
+        let Some(mut variables) = envblock::parse(&block) else {
+            self.notes.push(format!("{START_ENV} is not a start settings block"));
+            return false;
+        };
+        if (envblock::get(&variables, START_SPEECH) == Some("on")) == on {
+            return on;
+        }
+        variables.retain(|(name, _)| name != START_SPEECH);
+        if on {
+            variables.push((String::from(START_SPEECH), String::from("on")));
+        }
+        let comments = envblock::comments(&block);
+        self.write_variables(START_ENV, &comments, &variables) && on
+    }
+
+    /// Says what starts, to the end or for at most [`LAST_WORDS_MS`], and
+    /// gives the sound card back: nothing starts with it open (design 1.2
+    /// step 1c, 3.3).
+    fn last_words(&mut self, title: &str) {
+        self.speech.announcing = None;
+        let Some(mut voice) = self.speech.voice.take() else { return };
+        if self.speech.on {
+            // A voice that fails here has nothing more to say: the start
+            // goes on.
+            let _ = voice.say_to_end(self.firmware, &announce::starting(title), LAST_WORDS_MS);
+        }
+        // Dropping the voice halts the controller and frees its memory.
+        drop(voice);
+    }
+
     /// Makes the writes of `picked` in GRUB's order and starts it. Returns
     /// only when the start came back.
     fn start(&mut self, plan: &mut Plan, picked: Picked) -> Failed {
+        self.last_words(&picked.title);
         let Start { saved_entry, trial, step } = picked.start;
         if let Some(entry) = saved_entry {
             self.save_entry(entry);
@@ -294,7 +534,7 @@ impl Session<'_> {
         let Some(block) = self.read(trial::PATH) else { return false };
         let Some(mut variables) = envblock::parse(&block) else { return false };
         set(&mut variables, trial::VARIABLES[4], &step.number.to_string());
-        if !self.write_variables(trial::PATH, &variables) {
+        if !self.write_variables(trial::PATH, &[], &variables) {
             return false;
         }
         let taken = self.read(trial::PATH).and_then(|block| Trial::decode(&block));
@@ -311,13 +551,20 @@ impl Session<'_> {
         let Some(block) = self.read(GRUBENV) else { return };
         let mut variables = envblock::parse(&block).unwrap_or_default();
         set(&mut variables, "saved_entry", entry.id());
-        self.write_variables(GRUBENV, &variables);
+        self.write_variables(GRUBENV, &[], &variables);
     }
 
-    fn write_variables(&mut self, path: &str, variables: &[(String, String)]) -> bool {
+    /// Writes the block of `comments` and `variables` over the env block
+    /// at `path`; false, and a note, when it was not written.
+    fn write_variables(
+        &mut self,
+        path: &str,
+        comments: &[&str],
+        variables: &[(String, String)],
+    ) -> bool {
         let pairs: Vec<(&str, &str)> =
             variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-        match envblock::write(&[], &pairs) {
+        match envblock::write(comments, &pairs) {
             Some(block) => self.write(path, &block),
             None => {
                 self.notes

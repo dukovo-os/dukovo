@@ -52,6 +52,8 @@ mod sound;
 mod start;
 #[cfg(target_os = "uefi")]
 mod times;
+#[cfg(target_os = "uefi")]
+mod voice;
 
 #[cfg(target_os = "uefi")]
 mod program {
@@ -70,7 +72,7 @@ mod program {
     use crate::read;
     use crate::screen::{Drawer, GraphicsScreen, TextScreen};
     use crate::serial::Ports;
-    use crate::session::Session;
+    use crate::session::{Session, Speaking};
     use crate::start::Starter;
     use crate::times::Times;
 
@@ -137,6 +139,7 @@ mod program {
             notes,
             printed: 0,
             tuned: false,
+            speech: Speaking::off(),
         };
         if !session.clear_once(&plan) {
             // A choice of `reboot --into` that cannot be taken back would

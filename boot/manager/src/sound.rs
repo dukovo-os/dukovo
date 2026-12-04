@@ -111,11 +111,6 @@ impl<'fw> Sound<'fw> {
     pub fn codec(&self) -> &str {
         &self.codec
     }
-
-    /// The driver's host, for one call.
-    fn glue(&self) -> Glue<'_, 'fw> {
-        Glue { firmware: self.firmware, device: self.enabled.device() }
-    }
 }
 
 impl Output for Sound<'_> {
