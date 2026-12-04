@@ -7,14 +7,16 @@
 //! the move from GRUB ([`crate::sysupdate::keep_boot`]).
 //!
 //! `put` writes the boot manager at `EFI/Dukovo/boot.efi` and at the
-//! firmware's fallback path `EFI/BOOT/BOOTX64.EFI`, and with `--entry` a
-//! firmware entry for it. `slots` writes each slot's folder
+//! firmware's fallback path `EFI/BOOT/BOOTX64.EFI`, with its voice
+//! ([`speech_file`]) written first, and with `--entry` a firmware entry
+//! for it. `slots` writes each slot's folder
 //! ([`crate::sysupdate::esp_slot`]). `settings` writes `start.env`, the
-//! machine's start settings (dukovo-start(5)), and makes the block
-//! `reboot --into` writes its choice in. `status` says what started this
-//! system and what each partition holds, as the web console reads it
-//! with `--json`. The partitions are written unmounted, through the
-//! kernel's FAT crate, as rgrub-setup(8) writes GRUB's.
+//! machine's start settings (dukovo-start(5)) with whether the boot menu
+//! speaks, and makes the block `reboot --into` writes its choice in.
+//! `status` says what started this system, what each partition holds and
+//! whether the boot menu speaks, as the web console reads it with
+//! `--json`. The partitions are written unmounted, through the kernel's
+//! FAT crate, as rgrub-setup(8) writes GRUB's.
 //!
 //! When a start does not go as the status says, `boot-setup status`
 //! first, then the move's state in `/system/state/boot/move` and the log
@@ -35,6 +37,7 @@ use crate::secureboot::own;
 use crate::sysupdate::esp_slot::{self, Disk, Listed, Partition};
 use crate::sysupdate::keep_boot::{self, Move};
 use crate::sysupdate::place;
+use crate::sysupdate::speech_file::{self, Voice};
 use crate::util::{self, Fail};
 
 /// Where the system keeps the boot manager of its release.
@@ -55,7 +58,7 @@ pub const ENTRY_LOADER: &str = r"\EFI\Dukovo\boot.efi";
 const USAGE: &str = "usage: boot-setup put [-d DIR] [--entry first|try|none] PARTITION\n       \
                      boot-setup slots --root ROOT PARTITION\n       \
                      boot-setup settings --root UUID [--console FLAG] [--cmdline FLAGS] \
-                     [--timeout SECONDS] PARTITION\n       \
+                     [--timeout SECONDS] [--speech on|off] PARTITION\n       \
                      boot-setup status [--json]";
 
 /// What `boot-setup settings` writes: the machine's start settings.
@@ -70,6 +73,8 @@ pub struct Settings {
     pub cmdline: String,
     /// The menu's timeout in seconds.
     pub timeout: u32,
+    /// Whether the boot menu speaks from the start (`start_speech`).
+    pub speech: bool,
 }
 
 impl Settings {
@@ -80,15 +85,20 @@ impl Settings {
     /// If the settings do not fit a block.
     pub fn block(&self) -> Result<[u8; envblock::BLOCK], String> {
         let timeout = self.timeout.to_string();
+        let mut variables = vec![
+            ("start_kind", "installed"),
+            ("start_root", &self.root),
+            ("start_console", &self.console),
+            ("start_cmdline", &self.cmdline),
+            ("start_timeout", &timeout),
+        ];
+        // The boot manager reads an absent `start_speech` as off.
+        if self.speech {
+            variables.push(("start_speech", "on"));
+        }
         envblock::write(
             &["# The machine's start settings, read by the boot manager (dukovo-start(5))"],
-            &[
-                ("start_kind", "installed"),
-                ("start_root", &self.root),
-                ("start_console", &self.console),
-                ("start_cmdline", &self.cmdline),
-                ("start_timeout", &timeout),
-            ],
+            &variables,
         )
         .ok_or_else(|| "the start settings do not fit a block of 1024 bytes".to_string())
     }
@@ -107,6 +117,15 @@ pub(crate) fn write_checked(
         Ok(_) => Err(format!("{name}: {path} does not read back as written")),
         Err(why) => Err(format!("{name}: {path}: {why}")),
     }
+}
+
+/// Whether the `start.env` of `partition` says the boot menu speaks. A
+/// block that is missing or does not read says it does not, as the boot
+/// manager takes it.
+pub(crate) fn speech_on(partition: &dyn Partition) -> bool {
+    let block = partition.read(START_ENV, envblock::BLOCK).ok().flatten();
+    let variables = block.as_deref().and_then(envblock::parse);
+    variables.is_some_and(|variables| envblock::get(&variables, "start_speech") == Some("on"))
 }
 
 /// Writes `start.env` of `settings` on `partition`, and the block of
@@ -129,24 +148,46 @@ pub fn put_settings(partition: &mut dyn Partition, settings: &Settings) -> Resul
 }
 
 /// Writes the boot manager `manager` at `EFI/Dukovo/boot.efi` of
-/// `partition`, and read back.
+/// `partition`, and read back, after its `voice` if the release has one.
+/// The partition's old voice files stay: the caller removes them
+/// ([`speech_file::forget_others`]) once every path of the boot manager is
+/// written.
 ///
 /// # Errors
 ///
-/// As [`write_checked`].
-pub fn put_manager_file(partition: &mut dyn Partition, manager: &[u8]) -> Result<(), String> {
+/// As [`write_checked`]; the boot manager is not written when its voice
+/// could not be.
+pub(crate) fn put_manager_file(
+    partition: &mut dyn Partition,
+    manager: &[u8],
+    voice: Option<&Voice>,
+) -> Result<(), String> {
+    if let Some((name, bytes)) = voice {
+        speech_file::put(partition, name, bytes)?;
+    }
     write_checked(partition, keep_boot::MANAGER, manager)
 }
 
-/// Writes the boot manager at both its paths: `EFI/Dukovo/boot.efi`, then
-/// the firmware's fallback path.
+/// Writes the boot manager at both its paths: its voice, then
+/// `EFI/Dukovo/boot.efi`, then the firmware's fallback path, and last
+/// removes the voices of other boot managers. Nothing is removed when a
+/// write failed, so that an older boot manager still on the partition finds
+/// its own voice.
 ///
 /// # Errors
 ///
-/// As [`write_checked`].
-pub fn put_manager(partition: &mut dyn Partition, manager: &[u8]) -> Result<(), String> {
-    put_manager_file(partition, manager)?;
-    write_checked(partition, keep_boot::FALLBACK, manager)
+/// As [`put_manager_file`].
+pub(crate) fn put_manager(
+    partition: &mut dyn Partition,
+    manager: &[u8],
+    voice: Option<&Voice>,
+) -> Result<(), String> {
+    put_manager_file(partition, manager, voice)?;
+    write_checked(partition, keep_boot::FALLBACK, manager)?;
+    if let Some((name, _)) = voice {
+        speech_file::forget_others(partition, name);
+    }
+    Ok(())
 }
 
 /// boot-setup(8).
@@ -229,15 +270,10 @@ fn put(args: &mut Args) -> Result<i32, Fail> {
     };
     let path = dir.join(MANAGER_FILE);
     let manager = std::fs::read(&path).map_err(|err| util::failed(&path.display(), err))?;
+    let voice = speech_file::release_file(&dir).map_err(util::fail)?;
     let mut partition = writable(target, "put the boot manager on")?;
-    put_manager(&mut partition, &manager).map_err(util::fail)?;
-    println!(
-        "Put the boot manager on {}: {} and {} ({} KiB)",
-        partition.name(),
-        keep_boot::MANAGER,
-        keep_boot::FALLBACK,
-        manager.len().div_ceil(1024)
-    );
+    put_manager(&mut partition, &manager, voice.as_ref()).map_err(util::fail)?;
+    println!("{}", put_line(partition.name(), manager.len(), voice.as_ref()));
     say_needs_signature();
     if entry != Entry::None {
         let (disk, number) = disk_and_number(target)?;
@@ -247,6 +283,24 @@ fn put(args: &mut Args) -> Result<i32, Fail> {
         println!("Boot entry {made:04X} \"{ENTRY_LABEL}\" starts it");
     }
     Ok(0)
+}
+
+/// What `boot-setup put` says it wrote on `partition`: a boot manager of
+/// `manager` bytes, and its `voice` or that the release has none.
+fn put_line(partition: &str, manager: usize, voice: Option<&Voice>) -> String {
+    let with = match voice {
+        Some((_, bytes)) => {
+            let tenths = (bytes.len() * 10).div_ceil(1 << 20);
+            format!("with its voice ({}.{} MiB)", tenths / 10, tenths % 10)
+        }
+        None => "without a voice".to_string(),
+    };
+    format!(
+        "Put the boot manager on {partition}: {} and {} ({} KiB), {with}",
+        keep_boot::MANAGER,
+        keep_boot::FALLBACK,
+        manager.div_ceil(1024)
+    )
 }
 
 /// Makes the firmware's entry for the boot manager at `path`, or finds
@@ -328,6 +382,7 @@ fn say_needs_signature() {
 /// `boot-setup settings`.
 fn settings(args: &mut Args) -> Result<i32, Fail> {
     let (mut root, mut console, mut cmdline, mut timeout) = (None, String::new(), String::new(), 1);
+    let mut speech = None;
     let mut operands = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
@@ -342,6 +397,15 @@ fn settings(args: &mut Args) -> Result<i32, Fail> {
             }
             Arg::Long(l) if l == "cmdline" => cmdline = args.text()?.trim().to_string(),
             Arg::Long(l) if l == "timeout" => timeout = args.number()?,
+            Arg::Long(l) if l == "speech" => {
+                speech = Some(match args.text()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => {
+                        return Err(util::usage(format!("--speech takes on or off, not {other}")));
+                    }
+                });
+            }
             Arg::Operand(operand) => operands.push(operand),
             other => return Err(args.unknown(&other)),
         }
@@ -350,10 +414,26 @@ fn settings(args: &mut Args) -> Result<i32, Fail> {
         return Err(util::usage("say --root UUID and the EFI system partition".into()));
     };
     let mut partition = writable(target, "write the start settings on")?;
-    let settings = Settings { root, console, cmdline, timeout };
-    put_settings(&mut partition, &settings).map_err(util::fail)?;
-    println!("Wrote {START_ENV} on {}: the root {}", partition.name(), settings.root);
+    let settings = Settings { root, console, cmdline, timeout, speech: false };
+    let line = write_settings(&mut partition, settings, speech).map_err(util::fail)?;
+    println!("{line}");
     Ok(0)
+}
+
+/// Writes `settings` on `partition` with the speech `speech` says, or the
+/// one its `start.env` has now, so that a run that changes the root or the
+/// timeout never turns speech off. Gives the line `boot-setup settings`
+/// prints.
+fn write_settings(
+    partition: &mut dyn Partition,
+    settings: Settings,
+    speech: Option<bool>,
+) -> Result<String, String> {
+    let speech = speech.unwrap_or_else(|| speech_on(partition));
+    let settings = Settings { speech, ..settings };
+    put_settings(partition, &settings)?;
+    let said = if speech { ", speech on" } else { "" };
+    Ok(format!("Wrote {START_ENV} on {}: the root {}{said}", partition.name(), settings.root))
 }
 
 /// What a partition's copy of a file is, against the running release's.
@@ -409,6 +489,10 @@ pub struct Status {
     /// why they are not read.
     pub entries: Vec<EntryStatus>,
     pub entries_unread: Option<String>,
+    /// Whether the boot menu speaks from the start: the `start.env` of the
+    /// first partition says so, the one the move and the firmware's entry
+    /// read their settings from.
+    pub speech: bool,
     /// The partitions, where the system has slots.
     pub partitions: Vec<PartitionStatus>,
     /// Why the partitions are not listed, if they are not.
@@ -447,6 +531,10 @@ impl Status {
                 }
             }
         }
+        text.push_str(&format!(
+            "Speech in the boot menu: {}\n",
+            if self.speech { "on" } else { "off" }
+        ));
         if let Some(why) = &self.partitions_unlisted {
             text.push_str(&format!("EFI system partitions: {why}\n"));
         }
@@ -559,6 +647,7 @@ fn gather() -> Status {
         moved_version,
         entries,
         entries_unread,
+        speech: false,
         partitions: Vec::new(),
         partitions_unlisted: None,
     };
@@ -566,6 +655,7 @@ fn gather() -> Status {
         Ok(names) => {
             let manager =
                 std::fs::read(Path::new(MANAGER_DIR).join(MANAGER_FILE)).unwrap_or_default();
+            status.speech = names.first().is_some_and(|name| speech_on(&Disk::of(name)));
             for name in names {
                 status.partitions.push(partition_status(&Disk::of(&name), &manager));
             }
@@ -605,7 +695,20 @@ mod tests {
             console: " console=ttyS0".into(),
             cmdline: "quiet".into(),
             timeout: 3,
+            speech: false,
         }
+    }
+
+    const VOICE: &str = "speech-0123456789abcdef.dat";
+    const OLD_VOICE: &str = "EFI/Dukovo/speech-00112233445566ff.dat";
+
+    fn voice(bytes: &[u8]) -> Voice {
+        (VOICE.to_string(), bytes.to_vec())
+    }
+
+    /// The start settings block of `speech`, as a partition holds it.
+    fn start_env(speech: bool) -> Vec<u8> {
+        Settings { speech, ..settings() }.block().unwrap().to_vec()
     }
 
     #[test]
@@ -620,6 +723,60 @@ mod tests {
         assert_eq!(get("start_timeout"), Some("3"));
         let long = Settings { cmdline: "x".repeat(2000), ..settings() };
         assert!(long.block().unwrap_err().contains("do not fit"));
+    }
+
+    #[test]
+    fn speech_is_in_the_block_when_on_and_absent_when_off() {
+        let on = settings_with_speech(true);
+        let read = envblock::parse(&on).unwrap();
+        assert_eq!(envblock::get(&read, "start_speech"), Some("on"));
+        let names: Vec<&str> = read.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names.last(), Some(&"start_speech"));
+        assert_eq!(names[names.len() - 2], "start_timeout");
+        let off = settings_with_speech(false);
+        let read = envblock::parse(&off).unwrap();
+        assert_eq!(envblock::get(&read, "start_speech"), None);
+        assert_eq!(envblock::get(&read, "start_timeout"), Some("3"));
+    }
+
+    fn settings_with_speech(speech: bool) -> [u8; envblock::BLOCK] {
+        Settings { speech, ..settings() }.block().unwrap()
+    }
+
+    #[test]
+    fn a_partitions_speech_is_what_its_start_settings_say() {
+        let mut partition = Fake::new("vda1");
+        assert!(!speech_on(&partition), "no block is off");
+        partition.files.insert(START_ENV.into(), start_env(true));
+        assert!(speech_on(&partition));
+        partition.files.insert(START_ENV.into(), start_env(false));
+        assert!(!speech_on(&partition));
+        partition.files.insert(START_ENV.into(), vec![7; 1024]);
+        assert!(!speech_on(&partition), "a block that does not read is off");
+    }
+
+    #[test]
+    fn settings_run_without_speech_keep_what_the_partition_has() {
+        let mut partition = Fake::new("vda1");
+        partition.files.insert(START_ENV.into(), start_env(true));
+        let moved = Settings { root: "other-root".into(), timeout: 9, ..settings() };
+        let line = write_settings(&mut partition, moved.clone(), None).unwrap();
+        assert_eq!(line, "Wrote boot/grub/start.env on vda1: the root other-root, speech on");
+        assert!(speech_on(&partition));
+        let read = envblock::parse(&partition.files[START_ENV]).unwrap();
+        assert_eq!(envblock::get(&read, "start_timeout"), Some("9"));
+        let line = write_settings(&mut partition, moved.clone(), Some(false)).unwrap();
+        assert_eq!(line, "Wrote boot/grub/start.env on vda1: the root other-root");
+        assert!(!speech_on(&partition));
+        // Off stays off without the option, and a new install has no block.
+        write_settings(&mut partition, moved.clone(), None).unwrap();
+        assert!(!speech_on(&partition));
+        let mut fresh = Fake::new("vdb1");
+        write_settings(&mut fresh, moved.clone(), None).unwrap();
+        assert!(!speech_on(&fresh));
+        let line = write_settings(&mut fresh, moved, Some(true)).unwrap();
+        assert!(line.ends_with(", speech on"), "{line}");
+        assert!(speech_on(&fresh));
     }
 
     #[test]
@@ -644,12 +801,76 @@ mod tests {
     #[test]
     fn the_boot_manager_goes_to_both_paths_and_is_read_back() {
         let mut partition = Fake::new("vda1");
-        put_manager(&mut partition, b"manager").unwrap();
+        put_manager(&mut partition, b"manager", None).unwrap();
         assert_eq!(partition.files["EFI/Dukovo/boot.efi"], b"manager");
         assert_eq!(partition.files["EFI/BOOT/BOOTX64.EFI"], b"manager");
         partition.corrupts = Some("EFI/BOOT/BOOTX64.EFI".into());
-        let why = put_manager(&mut partition, b"manager").unwrap_err();
+        let why = put_manager(&mut partition, b"manager", None).unwrap_err();
         assert!(why.contains("EFI/BOOT/BOOTX64.EFI does not read back"), "{why}");
+    }
+
+    #[test]
+    fn the_voice_is_written_before_the_boot_manager_and_the_old_one_goes_last() {
+        let mut partition = Fake::new("vda1");
+        partition.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        put_manager(&mut partition, b"manager", Some(&voice(b"voice"))).unwrap();
+        assert_eq!(
+            partition.changes,
+            [
+                format!("write EFI/Dukovo/{VOICE}"),
+                "write EFI/Dukovo/boot.efi".to_string(),
+                "write EFI/BOOT/BOOTX64.EFI".to_string(),
+                format!("remove {OLD_VOICE}"),
+            ]
+        );
+        assert_eq!(partition.files[&format!("EFI/Dukovo/{VOICE}")], b"voice");
+        assert!(!partition.files.contains_key(OLD_VOICE));
+    }
+
+    #[test]
+    fn a_second_identical_put_writes_the_voice_no_more() {
+        let mut partition = Fake::new("vda1");
+        put_manager(&mut partition, b"manager", Some(&voice(b"voice"))).unwrap();
+        partition.changes.clear();
+        put_manager(&mut partition, b"manager", Some(&voice(b"voice"))).unwrap();
+        assert_eq!(partition.changes, ["write EFI/Dukovo/boot.efi", "write EFI/BOOT/BOOTX64.EFI"]);
+    }
+
+    #[test]
+    fn a_failed_write_of_the_boot_manager_leaves_the_old_voice_for_the_old_boot_manager() {
+        let mut partition = Fake::new("vda1");
+        partition.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        partition.corrupts = Some("EFI/BOOT/BOOTX64.EFI".into());
+        let why = put_manager(&mut partition, b"manager", Some(&voice(b"voice"))).unwrap_err();
+        assert!(why.contains("does not read back"), "{why}");
+        assert_eq!(partition.files[OLD_VOICE], b"old voice");
+        assert!(!partition.changes.iter().any(|change| change.starts_with("remove")));
+        // A voice that cannot be written stops the boot manager's write.
+        let mut partition = Fake::new("vdb1");
+        partition.corrupts = Some(format!("EFI/Dukovo/{VOICE}"));
+        assert!(put_manager(&mut partition, b"manager", Some(&voice(b"voice"))).is_err());
+        assert!(!partition.files.contains_key("EFI/Dukovo/boot.efi"));
+    }
+
+    #[test]
+    fn a_release_with_no_voice_writes_none_and_removes_none() {
+        let mut partition = Fake::new("vda1");
+        partition.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        put_manager(&mut partition, b"manager", None).unwrap();
+        assert_eq!(partition.changes, ["write EFI/Dukovo/boot.efi", "write EFI/BOOT/BOOTX64.EFI"]);
+        assert_eq!(partition.files[OLD_VOICE], b"old voice");
+    }
+
+    #[test]
+    fn put_says_what_it_wrote_with_its_voice_or_without_one() {
+        let line = put_line("vda1", 812 * 1024, Some(&voice(&vec![0; 1_468_006])));
+        assert_eq!(
+            line,
+            "Put the boot manager on vda1: EFI/Dukovo/boot.efi and EFI/BOOT/BOOTX64.EFI \
+             (812 KiB), with its voice (1.4 MiB)"
+        );
+        let line = put_line("vda1", 812 * 1024, None);
+        assert!(line.ends_with("(812 KiB), without a voice"), "{line}");
     }
 
     #[test]
@@ -706,6 +927,7 @@ mod tests {
                 path: r"HD(1,GPT,x)/File(\EFI\Dukovo\boot.efi)".into(),
             }],
             entries_unread: None,
+            speech: true,
             partitions: vec![PartitionStatus {
                 name: "vda1".into(),
                 manager: Some(Held::Current),
@@ -724,11 +946,16 @@ mod tests {
             "  EFI/BOOT/BOOTX64.EFI: another loader\n",
             "  EFI/Dukovo/a: Dukovo 1.2.0\n",
             "  EFI/Dukovo/b: no startup files\n",
+            "Speech in the boot menu: on\n",
         ] {
             assert!(text.contains(line), "{line:?} is not in\n{text}");
         }
         let json = serde_json::to_string(&status).unwrap();
         assert!(json.starts_with(r#"{"format":1,"started_by":"grub","moved":"tried""#), "{json}");
         assert!(json.contains(r#""fallback":"another""#), "{json}");
+        assert!(json.contains(r#""speech":true"#), "{json}");
+        let off = Status { speech: false, ..status };
+        assert!(off.text().contains("Speech in the boot menu: off\n"));
+        assert!(serde_json::to_string(&off).unwrap().contains(r#""speech":false"#));
     }
 }

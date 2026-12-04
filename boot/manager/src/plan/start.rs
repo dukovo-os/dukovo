@@ -32,6 +32,10 @@ fn word_text(word: Word) -> String {
     }
 }
 
+/// The kernel word that starts the stick's live system speaking: the
+/// screen reader, and the installer with it (ADR 0324).
+const SPEECH: &str = "speech";
+
 /// A slot state to write, whole, over the copy `over`: the program encodes
 /// `state` with `State::encode` and writes it to `over.path()` in place. A
 /// write that cannot be made is a write that did not happen.
@@ -141,6 +145,25 @@ pub struct Edit {
 }
 
 impl Plan {
+    /// What choosing `action` writes and starts once a person turned speech
+    /// on in the menu: the stick's live system then starts with the kernel
+    /// word `speech`, as its *Install Dukovo with speech* entry starts it,
+    /// so that the screen reader and the installer speak (design 1.2 step
+    /// 1c, 2 and 6). Every other start is [`Plan::start`]'s.
+    #[must_use]
+    pub fn start_spoken(&self, action: &Action) -> Start {
+        let mut start = self.start(action);
+        if let Action::Live { words } = action
+            && !words.split(' ').any(|word| word == SPEECH)
+            && let Launch::Image { request, .. } = &mut start.step.launch
+        {
+            let words =
+                if words.is_empty() { String::from(SPEECH) } else { format!("{words} {SPEECH}") };
+            *request = stick_start(&words, &self.context.machine_flags);
+        }
+        start
+    }
+
     /// What choosing `action` writes and starts.
     #[must_use]
     pub fn start(&self, action: &Action) -> Start {

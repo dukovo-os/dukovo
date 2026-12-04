@@ -143,13 +143,20 @@ pub fn find_release(release: Option<&Path>, log: &mut Log) -> Result<Source, Str
     Ok(Source { repo, stick, disc, release: opened.release })
 }
 
-/// Installs the release onto the disk the answers name.
+/// Installs the release onto the disk the answers name. With `speech`, the
+/// installer was started with speech, and the installed system's boot menu
+/// speaks from its first start (`start_speech`).
 ///
 /// # Errors
 ///
 /// The step that failed and why. The disk is then not ready to start:
 /// the installer must run again.
-pub fn install(answers: &Answers, source: &Source, log: &mut Log) -> Result<(), String> {
+pub fn install(
+    answers: &Answers,
+    source: &Source,
+    speech: bool,
+    log: &mut Log,
+) -> Result<(), String> {
     let disk = answers.target();
     log.installing(&answers.disks(), &source.release.version);
     log.step(Step::Disk);
@@ -163,8 +170,8 @@ pub fn install(answers: &Answers, source: &Source, log: &mut Log) -> Result<(), 
     format(&planned, disk, log)?;
     let root = Path::new(WORK).join("root");
     mount(&parts.root, &root, &["-t", "btrfs", "-o", "compress"], log)?;
-    let done =
-        mirror(&parts, &root, log).and_then(|()| fill_root(answers, source, &parts, &root, log));
+    let done = mirror(&parts, &root, log)
+        .and_then(|()| fill_root(answers, source, &parts, &root, speech, log));
     // The root is unmounted whatever happened, so that its writes reach
     // the disk and the installer can run again.
     let unmounted = run_when_free(log, "umount", &[&path(&root)]);
@@ -401,6 +408,7 @@ fn fill_root(
     source: &Source,
     parts: &Parts,
     root: &Path,
+    speech: bool,
     log: &mut Log,
 ) -> Result<(), String> {
     log.step(Step::Subvolumes);
@@ -417,7 +425,7 @@ fn fill_root(
     settings::write(answers, &target)?;
     features::turn_on(answers, &target, log)?;
     let console = answers.serial_console(machine::on_serial_console());
-    install_startup(parts, root, console, log)?;
+    install_startup(parts, root, console, speech, log)?;
     install_rescue(&parts.boot, source, log)?;
     save(answers, &target, log)
 }
@@ -450,12 +458,14 @@ fn copy_system(source: &Source, root: &Path, log: &mut Log) -> Result<(), String
 /// other, so that the system's sign-in is on that port too (ADRs 0318 and
 /// 0480), and serial(8) writes the serial console's settings beside it,
 /// which the boot loaders read, so that the port keeps the line the install
-/// ran at (ADR 0481). Where the firmware's variables can be written, its
-/// entry for Dukovo is made, first, for the first disk.
+/// ran at (ADR 0481). With `speech`, the boot menu speaks from the first
+/// start. Where the firmware's variables can be written, its entry for
+/// Dukovo is made, first, for the first disk.
 fn install_startup(
     parts: &Parts,
     root: &Path,
     serial_console: bool,
+    speech: bool,
     log: &mut Log,
 ) -> Result<(), String> {
     log.step(Step::Startup);
@@ -478,6 +488,7 @@ fn install_startup(
         console: console.as_deref(),
         serial: &serial,
         keep_serial: false,
+        speech,
     };
     let entries = machine::boot_entries();
     for (number, disk) in parts.boot.iter().enumerate() {
@@ -530,6 +541,10 @@ pub(crate) struct Startup<'a> {
     /// Whether a partition that has serial console settings keeps them, as
     /// a repair of a system's startup keeps what the system had.
     pub(crate) keep_serial: bool,
+    /// Whether the installer or Repair startup was started with speech: the
+    /// boot menu then speaks from the start. Without it, `boot-setup` keeps
+    /// what the partition's start settings say, which a new install has off.
+    pub(crate) speech: bool,
 }
 
 /// Puts the boot loaders and the start settings of `startup` on `disk`:
@@ -606,7 +621,8 @@ fn boot_setup(
 /// The arguments of each boot-setup(8) command that puts `startup` on
 /// `partition`, in the order they run: each slot's startup folder, the
 /// start settings, then the boot manager, with the firmware's entry for it
-/// first if `entry_first`. The boot manager comes last, so that an install
+/// first if `entry_first`. The start settings carry `--speech on` when
+/// `startup` has speech, and nothing about speech otherwise. The boot manager comes last, so that an install
 /// that stops part way never leaves a firmware entry, or the fallback path,
 /// starting a boot manager with nothing to start.
 fn boot_setup_arguments(partition: &str, startup: &Startup, entry_first: bool) -> [Vec<String>; 3] {
@@ -622,6 +638,9 @@ fn boot_setup_arguments(partition: &str, startup: &Startup, entry_first: bool) -
     }
     if let Some(seconds) = menu_value(startup.menu, "dukovo_timeout") {
         settings.extend(["--timeout".to_string(), seconds.to_string()]);
+    }
+    if startup.speech {
+        settings.extend(["--speech".to_string(), "on".to_string()]);
     }
     settings.push(partition.to_string());
     [
@@ -793,6 +812,7 @@ mod tests {
             console,
             serial,
             keep_serial: false,
+            speech: false,
         }
     }
 
@@ -809,6 +829,32 @@ mod tests {
                 vec!["put", "--entry", "none", "/devices/vda2"],
             ]
         );
+    }
+
+    #[test]
+    fn speech_goes_to_the_settings_only_when_the_installer_has_it() {
+        let slot = Path::new("/tmp/install/root/@system.a");
+        let serial = serial_arguments(false);
+        let mut with = startup(slot, &serial, None);
+        with.menu = "set dukovo_timeout=5\n";
+        with.speech = true;
+        let commands = boot_setup_arguments("/devices/vda2", &with, false);
+        assert_eq!(
+            commands[1],
+            [
+                "settings",
+                "--root",
+                "90c9a303-3954-4174-8f8b-ee75a92a9eb0",
+                "--timeout",
+                "5",
+                "--speech",
+                "on",
+                "/devices/vda2"
+            ]
+        );
+        with.speech = false;
+        let commands = boot_setup_arguments("/devices/vda2", &with, false);
+        assert!(!commands.iter().flatten().any(|argument| argument == "--speech"));
     }
 
     #[test]

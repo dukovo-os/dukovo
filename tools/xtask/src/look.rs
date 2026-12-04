@@ -472,6 +472,7 @@ fn installed(
         timeout: 5,
         default: LiveDefault::Install,
         extras: Vec::new(),
+        speech: false,
     };
     decide(&Inputs {
         kind: Kind::Installed,

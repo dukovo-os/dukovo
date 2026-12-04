@@ -69,6 +69,7 @@ mod security;
 mod shellbench;
 mod signoff;
 mod site;
+mod speech;
 mod test;
 mod tla;
 mod tuf;
@@ -99,6 +100,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ports", "Build the ports (the C library and programs from elsewhere) into out/sysroot"),
     ("crates", "Fetch the crates.io crates the kernel patches, and patch them into kernel/patched"),
     ("image", "Build the bootable USB image, an ISO or an installed system's disk"),
+    ("boot", "Record the boot menu's voice with eSpeak NG, or check the recordings"),
     ("run", "Boot the image in QEMU with the serial console on this terminal"),
     ("test", "Run unit tests, then boot the image in QEMU under UEFI and BIOS"),
     ("catalog", "Make and sign the catalog's TUF repository, with YubiKeys"),
@@ -275,6 +277,29 @@ DUKOVO_LIVE partition holds the signed release the installer installs
                        Take the password from the first line of this file
   --test-cost          Hash the password at the boot tests' Argon2id cost, which
                        is quick to check under emulation, and to guess"
+        }
+        "boot" => {
+            "Usage: ./ob boot speech [--check]
+
+Records the boot menu's voice (release 1.2, step 1c): every text of the boot
+manager's vocabulary (boot/manager/src/speech/vocabulary.rs), spoken by the
+eSpeak NG that the espeak-ng port builds for this machine, in the screen
+reader's voice and rate (readerd's defaults: en, 175 words a minute), 22,050
+Hz mono, with the silence at each end cut, one gain so that the loudest
+sample is at -6 dBFS, and IMA ADPCM. It writes boot/speech/clips/NNNN.ima,
+one for each entry, and boot/speech/clips.toml, which names each clip's text,
+sample count, start and SHA-256 and the engine, voice and rate; only the files
+that change are written, and a clip no entry names is removed. The recordings
+are kept in the tree and `./ob build` and `./ob image` join them into
+speech.dat, so that every build of a release has the same voice.
+
+eSpeak NG is the port's build for this machine, target/ports/work/espeak-ng/
+build/host, which `./ob ports` makes; OB_ESPEAK_HOST names the folder of
+another checkout's.
+
+  --check      Record nothing: fail, naming the entry, when a text was added,
+               removed, changed or moved, or a clip is not the file
+               clips.toml hashes; the builds make the same check"
         }
         "run" => {
             "Usage: ./ob run [--bios | --uefi] [--media usb|cdrom|ide-cdrom|disk] [--installed] [--headless]
@@ -1292,6 +1317,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
             userspace::install_headers(&ctx)?;
             ports::build_and_pack(&ctx, &rebuild).map(|_| ())
         }
+        "boot" => speech::command(&ctx, &mut args),
         "image" => {
             let kinds = [
                 (args.flag("--iso"), image::Kind::Iso),

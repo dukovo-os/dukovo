@@ -87,6 +87,7 @@ impl World {
                 timeout: 5,
                 default: LiveDefault::Install,
                 extras: Vec::new(),
+                speech: false,
             },
             serial_console: None,
             copies: [Some(state()), Some(State { generation: 0, ..state() })],

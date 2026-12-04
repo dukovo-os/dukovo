@@ -47,6 +47,7 @@ pub mod block;
 pub mod console;
 pub mod cpu;
 pub mod devpath;
+pub mod dma;
 pub mod event;
 pub mod file;
 mod firmware;

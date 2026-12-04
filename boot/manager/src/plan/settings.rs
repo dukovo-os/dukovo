@@ -67,6 +67,10 @@ pub struct Settings {
     pub default: LiveDefault,
     /// `start_extra1_title` and `start_extra1_flags`, and the three after.
     pub extras: Vec<Extra>,
+    /// `start_speech`: whether the menu speaks from the start (design 1.2
+    /// step 1c, 2). `on`, or off when absent; any other value is off, as
+    /// speech is never a reason to call the whole block missing.
+    pub speech: bool,
 }
 
 impl Settings {
@@ -82,6 +86,7 @@ impl Settings {
             timeout: 10,
             default: LiveDefault::Install,
             extras: Vec::new(),
+            speech: false,
         }
     }
 
@@ -133,6 +138,7 @@ impl Settings {
             timeout,
             default,
             extras,
+            speech: get("start_speech") == Some("on"),
         })
     }
 }

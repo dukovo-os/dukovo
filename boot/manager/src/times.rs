@@ -61,7 +61,7 @@ impl Times {
 }
 
 /// The counter's rate in cycles a second, measured against `Stall`.
-fn counter_hertz(firmware: &Firmware) -> Option<u64> {
+pub(crate) fn counter_hertz(firmware: &Firmware) -> Option<u64> {
     let before = cpu::rdtsc();
     event::stall(firmware, CALIBRATION_US).ok()?;
     let cycles = cpu::rdtsc().saturating_sub(before);

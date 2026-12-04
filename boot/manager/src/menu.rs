@@ -13,6 +13,14 @@
 //! The screens are the menu, Troubleshooting, the start-trouble screen, the
 //! could-not-start screen and the edit line. Before any of them the menu may
 //! be hidden for a second: nothing is drawn, and Esc, F4 or Shift shows it.
+//!
+//! With speech on (design 1.2 step 1c, 2), the menu always shows, and its
+//! countdown is at least [`SPOKEN_WAIT_SECONDS`] and is held until the
+//! program says the first announcement has ended ([`Menu::announced`]), so
+//! that a person who cannot see the screen hears what will start and has
+//! time to choose. Ctrl+Alt+S is [`Key::Speech`] on every screen, which
+//! changes nothing here: the program turns speech on or off and tells the
+//! menu with [`Menu::set_speech`].
 //! When keys do something unexpected, compare the state with the key
 //! sequence in `menu/tests.rs`: each key has its test.
 
@@ -59,6 +67,8 @@ pub enum Key {
     Delete,
     /// A character.
     Char(char),
+    /// Ctrl+Alt+S: speech on or off.
+    Speech,
 }
 
 /// What shows.
@@ -118,6 +128,8 @@ pub enum Effect<'a> {
     Open(Screen),
     /// Start.
     Start(Chosen<'a>),
+    /// Turn speech on, or off if it is on.
+    Speech,
 }
 
 /// What starts.
@@ -160,7 +172,13 @@ pub struct Menu<'a> {
     wait_ms: Option<u32>,
     line: Option<(EditLine, &'a Entry, Screen)>,
     note: Option<Note>,
+    /// Whether the countdown waits for the first announcement to end.
+    held: bool,
 }
+
+/// The shortest countdown while speech is on, counted from the end of the
+/// first announcement.
+pub const SPOKEN_WAIT_SECONDS: u32 = 10;
 
 fn rows_of(entries: &[Entry]) -> Vec<Row> {
     entries
@@ -183,8 +201,20 @@ impl<'a> Menu<'a> {
     /// wait at all.
     #[must_use]
     pub fn open(plan: &'a Plan) -> (Menu<'a>, Effect<'a>) {
+        Menu::open_with(plan, false)
+    }
+
+    /// [`Menu::open`], and with `speaking` the menu shows in each case, and
+    /// a countdown is held and at least [`SPOKEN_WAIT_SECONDS`].
+    #[must_use]
+    pub fn open_with(plan: &'a Plan, speaking: bool) -> (Menu<'a>, Effect<'a>) {
         let mut menu = Menu::on(plan, Screen::Menu, &plan.entries, plan.default);
-        let effect = match (plan.show, &plan.trouble) {
+        let show = match plan.show {
+            Show::Now if speaking => Show::Menu { timeout: 0 },
+            Show::Hidden { seconds } if speaking => Show::Menu { timeout: seconds },
+            show => show,
+        };
+        let effect = match (show, &plan.trouble) {
             (Show::Now, _) => menu.start_selected(),
             (Show::Wait, _) => Effect::Open(Screen::Menu),
             (Show::Hidden { seconds }, _) => {
@@ -201,12 +231,30 @@ impl<'a> Menu<'a> {
                 Effect::Open(Screen::Menu)
             }
         };
+        if speaking {
+            menu.hold();
+        }
         (menu, effect)
     }
 
     /// The screen after a start returned: what [`Plan::after_failure`] said.
     #[must_use]
     pub fn failed(plan: &'a Plan, next: &Next) -> (Menu<'a>, Effect<'a>) {
+        Menu::failed_with(plan, next, false)
+    }
+
+    /// [`Menu::failed`], and with `speaking` a countdown is held as
+    /// [`Menu::open_with`] holds it.
+    #[must_use]
+    pub fn failed_with(plan: &'a Plan, next: &Next, speaking: bool) -> (Menu<'a>, Effect<'a>) {
+        let (mut menu, effect) = Menu::failed_screen(plan, next);
+        if speaking {
+            menu.hold();
+        }
+        (menu, effect)
+    }
+
+    fn failed_screen(plan: &'a Plan, next: &Next) -> (Menu<'a>, Effect<'a>) {
         let mut menu = Menu::on(plan, Screen::Menu, &plan.entries, plan.default);
         match next {
             Next::Menu { default, seconds } => {
@@ -241,6 +289,7 @@ impl<'a> Menu<'a> {
             wait_ms: None,
             line: None,
             note: None,
+            held: false,
         }
     }
 
@@ -314,10 +363,53 @@ impl<'a> Menu<'a> {
         }
     }
 
+    /// Holds a running countdown until [`Menu::announced`], at no less than
+    /// [`SPOKEN_WAIT_SECONDS`]. True when it changed what the countdown
+    /// shows.
+    fn hold(&mut self) -> bool {
+        let Some(was) = self.wait_ms else { return false };
+        self.held = true;
+        let now = was.max(SPOKEN_WAIT_SECONDS * 1000);
+        self.wait_ms = Some(now);
+        seconds_of(now) != seconds_of(was)
+    }
+
+    /// Speech was turned on or off. Turned on, a running countdown is held
+    /// as [`Menu::open_with`] holds it, and a hidden menu shows and waits for a
+    /// person, as a key in the hidden second makes it; turned off, the
+    /// countdown runs again.
+    pub fn set_speech(&mut self, on: bool) -> Effect<'a> {
+        if !on {
+            self.held = false;
+            return Effect::Nothing;
+        }
+        if self.screen == Screen::Hidden {
+            self.wait_ms = None;
+            self.screen = Screen::Menu;
+            return Effect::Open(Screen::Menu);
+        }
+        if self.hold() { Effect::Redraw(Redraw::Footer) } else { Effect::Nothing }
+    }
+
+    /// The first announcement of the screen has ended: a held countdown
+    /// runs.
+    pub fn announced(&mut self) {
+        self.held = false;
+    }
+
+    /// Whether the countdown is held for the first announcement.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.held && self.wait_ms.is_some()
+    }
+
     /// Time has passed: `elapsed_ms` since the last call. The countdown
     /// ends in the start of the chosen line, which is the default unless a
-    /// key moved it, and a key stops the countdown.
+    /// key moved it, and a key stops the countdown. A held countdown waits.
     pub fn tick(&mut self, elapsed_ms: u32) -> Effect<'a> {
+        if self.held {
+            return Effect::Nothing;
+        }
         let Some(was) = self.wait_ms else { return Effect::Nothing };
         let left = was.saturating_sub(elapsed_ms);
         if left == 0 {
@@ -334,6 +426,9 @@ impl<'a> Menu<'a> {
 
     /// A key was pressed.
     pub fn key(&mut self, key: Key) -> Effect<'a> {
+        if key == Key::Speech {
+            return Effect::Speech;
+        }
         match self.screen {
             Screen::Hidden => self.hidden_key(key),
             // Shift is a key only in the hidden second: one still held as
@@ -485,7 +580,7 @@ impl<'a> Menu<'a> {
             Key::Backspace => line.backspace(),
             Key::Delete => line.delete(),
             Key::Char(c) => line.insert(c),
-            Key::Up | Key::Down | Key::F4 | Key::ShiftHeld => Changed::No,
+            Key::Up | Key::Down | Key::F4 | Key::ShiftHeld | Key::Speech => Changed::No,
         };
         if changed == Changed::No { Effect::Nothing } else { Effect::Redraw(Redraw::Line) }
     }

@@ -134,6 +134,8 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "efiapi",
  "fatmap",
+ "radix-hda",
+ "radix-hw",
  "radix-look",
  "slots",
  "startup-image",
@@ -350,6 +352,7 @@ name = "efiapi"
 version = "1.0.0-alpha.1"
 dependencies = [
  "r-efi",
+ "radix-hw",
 ]
 
 [[package]]
@@ -733,6 +736,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "radix-audio"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
+]
+
+[[package]]
 name = "radix-bitlocker"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -796,6 +806,14 @@ dependencies = [
  "radix-pstate",
  "radix-sensors",
  "radix-vmware",
+]
+
+[[package]]
+name = "radix-hda"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-audio",
+ "radix-hw",
 ]
 
 [[package]]

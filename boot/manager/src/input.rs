@@ -53,6 +53,9 @@ impl<'fw> Input<'fw> {
 
 /// The menu's key for a stroke, if it has one.
 fn key_of(stroke: &Stroke) -> Option<Key> {
+    if is_speech(stroke) {
+        return Some(Key::Speech);
+    }
     match stroke.scan_code {
         scan::UP => Some(Key::Up),
         scan::DOWN => Some(Key::Down),
@@ -71,4 +74,19 @@ fn key_of(stroke: &Stroke) -> Option<Key> {
         },
         _ => None,
     }
+}
+
+/// Whether the stroke is Ctrl+Alt+S, which turns speech on or off (design
+/// 1.2 step 1c, 2). Firmware gives the S as itself or as the control
+/// character Ctrl+S types (0x13). A firmware that does not say which
+/// modifier keys are held, with Simple Text Input alone, gives only the
+/// control character, so Ctrl+S is enough there: no other key of the menu
+/// is a control character.
+fn is_speech(stroke: &Stroke) -> bool {
+    stroke.scan_code == 0
+        && match stroke.character {
+            Some('s' | 'S') => stroke.control_alt_held(),
+            Some('\u{13}') => stroke.control_alt_held() || !stroke.modifiers_known(),
+            _ => false,
+        }
 }

@@ -451,3 +451,80 @@ fn shift_still_held_as_the_menu_shows_does_not_stop_the_countdown() {
     assert_eq!(menu.key(Key::ShiftHeld), Effect::Nothing);
     assert_eq!(menu.seconds_left(), Some(5));
 }
+
+#[test]
+fn with_speech_a_hidden_menu_shows_and_its_countdown_waits_for_the_first_announcement() {
+    let plan = World::new().plan();
+    let (mut menu, effect) = Menu::open_with(&plan, true);
+    assert_eq!((effect, menu.screen()), (Effect::Open(Screen::Menu), Screen::Menu));
+    assert_eq!(menu.seconds_left(), Some(SPOKEN_WAIT_SECONDS));
+    assert!(menu.held());
+    assert_eq!(menu.tick(60_000), Effect::Nothing);
+    assert_eq!(menu.seconds_left(), Some(SPOKEN_WAIT_SECONDS));
+    menu.announced();
+    assert!(!menu.held());
+    assert_eq!(menu.tick(9_000), Effect::Redraw(Redraw::Footer));
+    assert_eq!(id_of(&menu.tick(1_000)), "dukovo");
+}
+
+#[test]
+fn with_speech_a_menu_that_starts_at_once_shows_and_counts_ten_seconds() {
+    let mut world = World::new();
+    world.settings.timeout = 0;
+    let plan = world.plan();
+    assert!(matches!(Menu::open(&plan).1, Effect::Start(_)));
+    let (menu, effect) = Menu::open_with(&plan, true);
+    assert_eq!(effect, Effect::Open(Screen::Menu));
+    assert_eq!(menu.seconds_left(), Some(10));
+    assert!(menu.held());
+}
+
+#[test]
+fn with_speech_a_longer_countdown_keeps_its_length() {
+    let mut world = World::new();
+    world.shift_held = true;
+    world.settings.timeout = 30;
+    let plan = world.plan();
+    let (menu, _) = Menu::open_with(&plan, true);
+    assert_eq!(menu.seconds_left(), Some(30));
+}
+
+#[test]
+fn a_menu_that_waits_for_a_person_waits_with_speech_too() {
+    let plan = shown();
+    let next = plan.after_failure(Attempt::Slot(Slot::A));
+    let (menu, _) = Menu::failed_with(&plan, &next, true);
+    assert_eq!(menu.seconds_left(), Some(10));
+    assert!(menu.held());
+}
+
+#[test]
+fn ctrl_alt_s_asks_for_speech_and_leaves_the_countdown_and_the_line_alone() {
+    let plan = shown();
+    let (mut menu, _) = Menu::open(&plan);
+    assert_eq!(menu.key(Key::Speech), Effect::Speech);
+    assert_eq!(menu.seconds_left(), Some(5));
+    // Turned on: the countdown is held, and at least ten seconds.
+    assert_eq!(menu.set_speech(true), Effect::Redraw(Redraw::Footer));
+    assert_eq!((menu.seconds_left(), menu.held()), (Some(10), true));
+    assert_eq!(menu.tick(5_000), Effect::Nothing);
+    // Turned off: it runs again.
+    assert_eq!(menu.set_speech(false), Effect::Nothing);
+    assert_eq!(menu.tick(1_000), Effect::Redraw(Redraw::Footer));
+    assert_eq!(menu.seconds_left(), Some(9));
+    // On the edit line, it types nothing.
+    let (mut menu, _) = Menu::open(&plan);
+    menu.key(Key::Char('e'));
+    let before = String::from(menu.edit_line().unwrap().flags());
+    assert_eq!(menu.key(Key::Speech), Effect::Speech);
+    assert_eq!(menu.edit_line().unwrap().flags(), before);
+}
+
+#[test]
+fn speech_turned_on_in_the_hidden_second_shows_the_menu_waiting_for_a_person() {
+    let plan = World::new().plan();
+    let (mut menu, _) = Menu::open(&plan);
+    assert_eq!(menu.key(Key::Speech), Effect::Speech);
+    assert_eq!(menu.set_speech(true), Effect::Open(Screen::Menu));
+    assert_eq!((menu.screen(), menu.seconds_left()), (Screen::Menu, None));
+}

@@ -13,7 +13,7 @@ boot-setup - put Dukovo's boot manager and its files on an EFI system partition
 
 *boot-setup slots* *--root* _top_ _partition_
 
-*boot-setup settings* *--root* _uuid_ [*--console* _flag_] [*--cmdline* _flags_] [*--timeout* _seconds_] _partition_
+*boot-setup settings* *--root* _uuid_ [*--console* _flag_] [*--cmdline* _flags_] [*--timeout* _seconds_] [*--speech* *on*|*off*] _partition_
 
 *boot-setup status* [*--json*]
 
@@ -33,7 +33,10 @@ partition in use.
 	Writes the boot manager, the _boot.efi_ of _/system/boot/dukovo_ (or
 	of _directory_), as _EFI/Dukovo/boot.efi_ and as _EFI/BOOT/BOOTX64.EFI_,
 	the file firmware starts a disk by when it has no entry of its own,
-	in place of what is there. With *--entry first*, it also makes the
+	in place of what is there. The boot manager's voice, the
+	_speech-<hash>.dat_ beside it, is written as _EFI/Dukovo/speech-<hash>.dat_
+	first, and the voices of other boot managers are removed once both
+	paths are written; a release without a voice writes none. With *--entry first*, it also makes the
 	firmware's boot entry "Dukovo" for _EFI/Dukovo/boot.efi_ (or finds
 	the one there) and puts it first in the firmware's order, deleting
 	the firmware's other entries named "Dukovo", as an earlier install
@@ -63,13 +66,22 @@ partition in use.
 	*reboot --into* writes its choice for the next start in, empty where
 	it is not there; a choice waiting there is never written over.
 
+	*--speech on* makes the boot menu speak from the start (*start_speech*,
+	*dukovo-start*(5)); *--speech off* turns it off. Without *--speech*,
+	*settings* keeps what the partition's _start.env_ says now, off where
+	it has none, so that a run that changes the root or the timeout never
+	turns speech off. The line it prints says "speech on" when it is.
+
 *status*
 	Says what started this system (Dukovo's boot manager or GRUB), where
 	the move from GRUB is, the firmware's entries that start the boot
 	manager, and, for each EFI system partition, whether
 	_EFI/Dukovo/boot.efi_ and _EFI/BOOT/BOOTX64.EFI_ are the running
 	release's boot manager, another version of it, or another loader,
-	and the version each slot's folder holds. With *--json*, the same as
+	and the version each slot's folder holds. It also says whether the
+	boot menu speaks from the start, "Speech in the boot menu: on" or
+	"off", as the first EFI system partition's _start.env_ has it; the
+	JSON field is *speech*, true or false. With *--json*, the same as
 	one JSON object, for the web console.
 
 # OPTIONS
@@ -87,6 +99,9 @@ partition in use.
 *--console* _flag_, *--cmdline* _flags_, *--timeout* _seconds_
 	For *settings*: the kernel's console word, extra words for its
 	command line, and the menu's wait.
+
+*--speech* *on*|*off*
+	For *settings*: whether the boot menu speaks from the start.
 
 *--json*
 	For *status*: JSON.
@@ -108,6 +123,9 @@ _/system/boot/dukovo/boot.efi_
 
 _EFI/Dukovo/boot.efi_, _EFI/BOOT/BOOTX64.EFI_
 	Where *put* writes it.
+
+_EFI/Dukovo/speech-<hash>.dat_
+	The boot manager's voice, beside the boot manager it was built with.
 
 _EFI/Dukovo/a/_, _EFI/Dukovo/b/_
 	A slot's startup files, where *slots* writes them.
