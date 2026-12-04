@@ -225,8 +225,9 @@ them, and the host never offers to upgrade them.
 ### Hyper-V
 
 Make a generation 2 machine, which starts by UEFI, on the `.vhdx`, and
-turn its Secure Boot off (Settings, Security), as Dukovo images are not
-signed for Secure Boot before 1.0:
+turn its Secure Boot off (Settings, Security): Hyper-V's Secure Boot
+templates trust Microsoft's certificates alone, and Dukovo's boot
+programs are signed with Dukovo's ([Secure Boot](secure-boot.md)):
 
 ```
 PS> New-VM -Name dukovo -Generation 2 -MemoryStartupBytes 4GB `

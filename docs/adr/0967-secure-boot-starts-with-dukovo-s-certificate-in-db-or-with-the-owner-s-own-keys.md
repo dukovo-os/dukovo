@@ -166,16 +166,18 @@ refusal says why and that nothing was changed.
   YubiKey, changes the keys of a machine made from the image),
   `kek-dukovo.der`, `kek-microsoft-2011.der`, `kek-microsoft-2023.der`,
   `db-dukovo.der`, `dbx.bin` and `gcloud.txt`, the `gcloud compute images
-  create` line that names them; for AWS, `uefi-data.bin`, the blob
-  `aws ec2 register-image --uefi-data` takes, and `aws.txt`. Google Cloud
-  replaces its default keys with the ones given, so the image starts with
-  Dukovo's certificate and nothing else needs enrolling. `ob` uploads
-  nothing. The keys come from the system tree the image was made from,
-  not from the checkout, so that the folder matches what the image
-  starts. [For the reviewer to complete from part F2's report: whether
-  AWS publishes the format of `uefi-data.bin` or only python-uefivars
-  describes it; if only the tool does, say here that the host test
-  against the tool is the format's contract.]
+  create` line that names them; for AWS, the same keys as the signature
+  lists the variables hold (`pk.esl`, `kek.esl`, `db.esl`, with
+  `dbx.bin`) and `aws.txt`. AWS takes the four variables in one blob,
+  `aws ec2 register-image --uefi-data`, and documents how to make it with
+  its own tool, `uefivars.py` of python-uefivars, not how the blob is laid
+  out; `aws.txt` gives that tool's command and then `register-image`, so
+  `ob` writes no blob it could not check against what AWS reads. Each
+  cloud replaces its default keys with the ones given, so the image
+  starts with Dukovo's certificate and nothing else needs enrolling. `ob`
+  uploads nothing. The keys come from the system tree the image was made
+  from, not from the checkout, so that the folder matches what the image
+  starts.
 
 ## Consequences
 
