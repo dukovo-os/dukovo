@@ -17,7 +17,8 @@
 //! with the boot manager's own look from the letters `ob` built the boot
 //! manager with, for the plan and menu of a fresh installed image. On a
 //! difference, the case's folder holds the screen, the expected picture
-//! and where they differ, as PNG files named boot-boot-manager-menu-*.
+//! and where they differ, as PNG files whose names begin with
+//! boot-boot-manager-menu.
 
 use super::super::*;
 use super::start_menu::cut_short;

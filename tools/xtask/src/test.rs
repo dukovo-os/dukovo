@@ -13014,6 +13014,13 @@ mod tests {
                 quoted.is_none(),
                 "test/cases/{name}.rs: a `//!` line starts with `: {quoted:?}"
             );
+            // scdoc's bold runs from one `*` to the next within a
+            // paragraph, and refuses a paragraph that leaves one open.
+            let open = doc.split("\n\n").find(|paragraph| paragraph.matches('*').count() % 2 == 1);
+            assert!(
+                open.is_none(),
+                "test/cases/{name}.rs: a paragraph has an odd number of *: {open:?}"
+            );
         }
         assert_eq!(file_doc("// SPDX\n\n//! One\n//!\n//! two\nuse x;"), "One\n\ntwo");
     }
