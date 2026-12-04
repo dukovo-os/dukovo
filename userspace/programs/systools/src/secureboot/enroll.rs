@@ -84,17 +84,26 @@ pub struct Wanted {
     /// The signature lists dbx is given when it holds nothing: the
     /// revocation list Dukovo carries.
     pub dbx: Option<Vec<u8>>,
+    /// Whether db and KEK are written whole, holding [`Wanted::db`] and
+    /// [`Wanted::kek`] alone, in place of what the firmware holds: for an
+    /// owner's own keys that leave out the certificates the firmware came
+    /// with. Otherwise they are appended to what it holds.
+    pub replace: bool,
 }
 
-/// One write of an enrollment before PK's: an append of signature lists.
+/// One write of an enrollment before PK's: signature lists appended to a
+/// variable, or written in place of what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     /// The variable.
     pub key: Key,
-    /// What it adds.
+    /// What it adds, or holds afterwards.
     pub lists: Vec<u8>,
     /// How many entries that is, for what `enroll` says.
     pub entries: usize,
+    /// Whether `lists` are appended; otherwise they replace what the
+    /// variable holds.
+    pub append: bool,
 }
 
 /// Why an enrollment does not start.
@@ -138,7 +147,8 @@ impl std::fmt::Display for Refusal {
 
 /// The writes that put `wanted` into the firmware `store`, before PK's:
 /// each variable's certificates it does not hold yet (a certificate it
-/// holds under another owner counts as held), and dbx's lists when it
+/// holds under another owner counts as held), or, when `wanted.replace`,
+/// every one of them in place of what it holds; and dbx's lists when it
 /// holds nothing.
 ///
 /// # Errors
@@ -158,8 +168,8 @@ pub fn plan(store: &dyn Store, wanted: &Wanted) -> Result<Vec<Step>, Refusal> {
         for cert in certificates {
             Certificate::parse(&cert.der)
                 .map_err(|err| Refusal::NotACertificate(err.to_string()))?;
-            let present =
-                held.iter().any(|entry| entry.kind == CERT_X509 && entry.data == cert.der);
+            let present = !wanted.replace
+                && held.iter().any(|entry| entry.kind == CERT_X509 && entry.data == cert.der);
             if present || planned.contains(&cert.der.as_slice()) {
                 continue;
             }
@@ -170,7 +180,7 @@ pub fn plan(store: &dyn Store, wanted: &Wanted) -> Result<Vec<Step>, Refusal> {
             planned.push(&cert.der);
         }
         if !planned.is_empty() {
-            steps.push(Step { key, lists, entries: planned.len() });
+            steps.push(Step { key, lists, entries: planned.len(), append: !wanted.replace });
         }
     }
     if let Some(dbx) = &wanted.dbx
@@ -178,7 +188,7 @@ pub fn plan(store: &dyn Store, wanted: &Wanted) -> Result<Vec<Step>, Refusal> {
     {
         let entries = vars::entries(dbx).map_err(Refusal::Unreadable)?.len();
         if entries > 0 {
-            steps.push(Step { key: Key::Dbx, lists: dbx.clone(), entries });
+            steps.push(Step { key: Key::Dbx, lists: dbx.clone(), entries, append: true });
         }
     }
     Ok(steps)
@@ -272,10 +282,11 @@ pub fn apply(
     let mut written = Vec::new();
     let stop = |written: &Vec<Key>, error| Stopped { written: written.clone(), error };
     for step in steps {
+        let attributes = if step.append { KEY_VARIABLE | APPEND_WRITE } else { KEY_VARIABLE };
         let write = Write {
             name: step.key.name(),
             vendor: step.key.vendor(),
-            attributes: KEY_VARIABLE | APPEND_WRITE,
+            attributes,
             time: now,
             data: &step.lists,
         };
@@ -287,7 +298,7 @@ pub fn apply(
                     .map_err(|err| stop(&written, StopError::Sign(step.key, err.to_string())))?
             }
         };
-        write_checked(store, step.key, &payload, &step.lists, true)
+        write_checked(store, step.key, &payload, &step.lists, step.append)
             .map_err(|error| stop(&written, StopError::Write(error)))?;
         written.push(step.key);
     }

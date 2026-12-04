@@ -44,6 +44,7 @@ fn dukovo() -> Wanted {
         db: vec![Cert::dukovo(ca())],
         kek: vec![Cert::dukovo(ca())],
         dbx: Some(esl::write(CERT_SHA256, &entries).unwrap()),
+        replace: false,
     }
 }
 
@@ -206,6 +207,7 @@ fn an_owners_writes_are_signed_by_the_key_that_will_hold_each() {
         db: vec![Cert::dukovo(db.certificate().to_vec())],
         kek: vec![Cert::dukovo(kek.certificate().to_vec())],
         dbx: None,
+        replace: false,
     };
     let mut firmware = Recording { firmware: Fake::setup_mode(), payloads: Vec::new() };
     let steps = plan(&firmware, &wanted).unwrap();
@@ -224,6 +226,52 @@ fn an_owners_writes_are_signed_by_the_key_that_will_hold_each() {
         signed_by,
         [(Key::Db, true, false), (Key::Kek, false, true), (Key::Pk, false, true)]
     );
+}
+
+#[test]
+fn an_owner_who_leaves_out_the_firmwares_certificates_has_db_and_kek_written_whole() {
+    let (pk, kek, db) = (named("host PK"), named("host KEK"), named("host db"));
+    let theirs = named("Microsoft Corporation UEFI CA 2011");
+    let mut firmware = Fake::setup_mode();
+    for key in [Key::Db, Key::Kek] {
+        let lists =
+            esl::write(CERT_X509, &[Entry { owner: MICROSOFT_OWNER, data: theirs.certificate() }]);
+        firmware.values.insert(key, lists.unwrap());
+    }
+    let mut wanted = dukovo();
+    wanted.db = vec![Cert::dukovo(db.certificate().to_vec()), Cert::dukovo(ca())];
+    wanted.kek = vec![Cert::dukovo(kek.certificate().to_vec())];
+    wanted.replace = true;
+    let steps = plan(&firmware, &wanted).unwrap();
+    let appends: Vec<(Key, bool, usize)> =
+        steps.iter().map(|step| (step.key, step.append, step.entries)).collect();
+    assert_eq!(appends, [(Key::Db, false, 2), (Key::Kek, false, 1), (Key::Dbx, true, 2)]);
+
+    apply(&mut firmware, &steps, &pk, Some(&Signers { kek: &kek, pk: &pk }), NOW).unwrap();
+
+    let held = |key| vars::entries(&firmware.read(key).unwrap().unwrap()).unwrap();
+    let db_held: Vec<Vec<u8>> = held(Key::Db).into_iter().map(|entry| entry.data).collect();
+    assert_eq!(db_held, [db.certificate().to_vec(), ca()]);
+    let kek_held: Vec<Vec<u8>> = held(Key::Kek).into_iter().map(|entry| entry.data).collect();
+    assert_eq!(kek_held, [kek.certificate().to_vec()]);
+    assert_eq!(
+        firmware.wrote[..2],
+        [Wrote { key: Key::Db, append: false }, Wrote { key: Key::Kek, append: false }]
+    );
+}
+
+#[test]
+fn an_owner_who_keeps_the_firmwares_certificates_appends_to_them() {
+    let theirs = named("Microsoft Corporation UEFI CA 2011");
+    let mut firmware = Fake::setup_mode();
+    let lists =
+        esl::write(CERT_X509, &[Entry { owner: MICROSOFT_OWNER, data: theirs.certificate() }]);
+    firmware.values.insert(Key::Db, lists.unwrap());
+    let steps = plan(&firmware, &dukovo()).unwrap();
+    assert!(steps.iter().all(|step| step.append));
+    apply(&mut firmware, &steps, &named("machine"), None, NOW).unwrap();
+    let db = vars::entries(&firmware.read(Key::Db).unwrap().unwrap()).unwrap();
+    assert_eq!(db.len(), 2, "what the firmware held stays");
 }
 
 #[test]
