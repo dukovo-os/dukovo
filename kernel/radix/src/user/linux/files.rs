@@ -343,7 +343,8 @@ pub fn openat(
     let lead = magic::lead(user, &path, true)?;
     if let Some(Lead::Map(process, file)) = lead {
         // A map file, whose reads and writes the kernel answers.
-        return namespaces::open_map(user, &process, file, open.native.close_on_exec)
+        let writable = !open.read_only;
+        return namespaces::open_map(user, &process, file, writable, open.native.close_on_exec)
             .map(descriptor);
     }
     following_lead(

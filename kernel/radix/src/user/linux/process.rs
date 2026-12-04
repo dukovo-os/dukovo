@@ -229,7 +229,7 @@ fn process(
     let mut pidfd_slot = None;
     let parent = user.process.memberships();
     let memberships = match spaces {
-        Some(spaces) => spaces.child_record(&parent)?,
+        Some(spaces) => spaces.child_record(user, &parent)?,
         None => Memberships::for_child(&parent)?,
     };
     let forked =

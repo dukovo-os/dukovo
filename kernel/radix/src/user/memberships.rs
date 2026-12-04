@@ -37,6 +37,7 @@ use super::linux::namespaces::{self, Linked};
 use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
 use super::objects::{self, Object};
+use super::posix::Directory;
 use super::users::UserMapRef;
 use super::{Result, UserRef, cap_error, error};
 use crate::caps;
@@ -65,6 +66,132 @@ pub struct MountSpace {
     /// The map that owns it: the one its maker was in; `None` for one
     /// whose maker was in none, or that no call of the Linux table made.
     pub owner: Option<UserMapRef>,
+    /// The path of the process's root from the namespace's root, as the
+    /// `chroot`s it called led there (names joined by `/`, without a
+    /// leading one); `None` for a process whose root is the namespace's.
+    /// A copy of the namespace puts the process at the same path in it.
+    pub chroot: Option<Directory>,
+    /// The root a `pivot_root(".", ".")` left, which lies on top of the new
+    /// one and which no name reaches: only `umount2` of the root drops it.
+    pub stacked_old: Option<Location>,
+}
+
+impl MountSpace {
+    /// A namespace whose root is `root` and owner `owner`, that its process
+    /// has not `chroot`ed or pivoted out of.
+    pub fn of(root: Location, owner: Option<UserMapRef>) -> MountSpace {
+        MountSpace { root, owner, chroot: None, stacked_old: None }
+    }
+}
+
+/// Which map owns a namespace, as a process's record of it has it.
+#[derive(Clone, Default)]
+pub enum Owner {
+    /// No call of the Linux table made or joined it for the process: it
+    /// is owned by the map the process was started in, which is the one it
+    /// is in until it enters another ([`Owners::keep`] records it then).
+    #[default]
+    Initial,
+    /// The machine's own map: no map a process is in.
+    Machine,
+    /// A user map.
+    Map(UserMapRef),
+}
+
+impl Owner {
+    /// The owner `map` is, `None` for the machine's.
+    pub fn of(map: Option<UserMapRef>) -> Owner {
+        map.map_or(Owner::Machine, Owner::Map)
+    }
+
+    /// The map, `None` for the machine's, a process in `own` has it be.
+    pub fn map(&self, own: Option<&UserMapRef>) -> Option<UserMapRef> {
+        match self {
+            Owner::Initial => own.cloned(),
+            Owner::Machine => None,
+            Owner::Map(map) => Some(map.clone()),
+        }
+    }
+}
+
+/// The owner of each namespace a process is in whose space is kept apart
+/// from its mount namespace's: what a link or file of it guards (ADR 0639).
+/// Linux's `ns->user_ns`, which is the map that was current when the
+/// namespace was made or joined, whatever map the process is in later.
+#[derive(Clone, Default)]
+pub struct Owners {
+    /// Its own number space (`pid`).
+    pub numbers: Owner,
+    /// The number space of its children (`pid_for_children`).
+    pub children: Owner,
+    /// Its System V objects' place (`ipc`).
+    pub ipc: Owner,
+    /// Its cgroup namespace.
+    pub cgroup: Owner,
+    /// Its host name (`uts`).
+    pub host: Owner,
+    /// Its network space (`net`).
+    pub network: Owner,
+}
+
+impl Owners {
+    /// Owners that are all the initial one.
+    pub const fn none() -> Owners {
+        Owners {
+            numbers: Owner::Initial,
+            children: Owner::Initial,
+            ipc: Owner::Initial,
+            cgroup: Owner::Initial,
+            host: Owner::Initial,
+            network: Owner::Initial,
+        }
+    }
+
+    /// Whether every owner is the initial one, which a record needs none for.
+    pub fn is_initial(&self) -> bool {
+        [&self.numbers, &self.children, &self.ipc, &self.cgroup, &self.host, &self.network]
+            .into_iter()
+            .all(|owner| matches!(owner, Owner::Initial))
+    }
+
+    /// Puts the owners `set` holds, those that are not the initial one, in
+    /// place of these.
+    pub fn put(&mut self, set: &Owners) {
+        let pairs = [
+            (&mut self.numbers, &set.numbers),
+            (&mut self.children, &set.children),
+            (&mut self.ipc, &set.ipc),
+            (&mut self.cgroup, &set.cgroup),
+            (&mut self.host, &set.host),
+            (&mut self.network, &set.network),
+        ];
+        for (own, new) in pairs {
+            if !matches!(new, Owner::Initial) {
+                *own = new.clone();
+            }
+        }
+    }
+
+    /// The initial owners that stay with the map `own`, which the process
+    /// is about to leave for another, as owners of the namespaces `exist`
+    /// say it is in (in the order of the fields): the others stay initial.
+    pub fn keep(&self, own: Option<&UserMapRef>, exist: [bool; 6]) -> Owners {
+        let held = |owner: &Owner, exists: bool| {
+            if exists && matches!(owner, Owner::Initial) {
+                Owner::of(own.cloned())
+            } else {
+                Owner::Initial
+            }
+        };
+        Owners {
+            numbers: held(&self.numbers, exist[0]),
+            children: held(&self.children, exist[1]),
+            ipc: held(&self.ipc, exist[2]),
+            cgroup: held(&self.cgroup, exist[3]),
+            host: held(&self.host, exist[4]),
+            network: held(&self.network, exist[5]),
+        }
+    }
 }
 
 /// The spaces a process is a member of, other than the machine's.
@@ -84,6 +211,8 @@ pub struct Memberships {
     /// Its cgroup namespace: the domain it is rooted at and its id; `None`
     /// for its domain's own.
     pub cgroup: Option<(DomainRef, u64)>,
+    /// The maps that own the namespaces of its other kinds.
+    pub owners: Owners,
 }
 
 impl Memberships {
@@ -100,7 +229,14 @@ impl Memberships {
     /// The memberships of a process in no space of any kind but the
     /// machine's.
     pub const fn none() -> Memberships {
-        Memberships { numbers: None, children: None, ipc: None, mount: None, cgroup: None }
+        Memberships {
+            numbers: None,
+            children: None,
+            ipc: None,
+            mount: None,
+            cgroup: None,
+            owners: Owners::none(),
+        }
     }
 
     /// Whether it is in no space but the machine's: the process needs none.
@@ -110,6 +246,7 @@ impl Memberships {
             && self.ipc.is_none()
             && self.mount.is_none()
             && self.cgroup.is_none()
+            && self.owners.is_initial()
     }
 
     /// What a child `fork` makes of a process that has `parent`'s record is
@@ -120,11 +257,19 @@ impl Memberships {
     pub fn child_of(parent: Option<&Memberships>) -> Memberships {
         match parent {
             None => Memberships::none(),
-            Some(parent) => Memberships {
-                numbers: parent.children.clone().or_else(|| parent.numbers.clone()),
-                children: None,
-                ..parent.clone()
-            },
+            Some(parent) => {
+                let mut owners = parent.owners.clone();
+                if parent.children.is_some() {
+                    owners.numbers = owners.children.clone();
+                }
+                owners.children = Owner::Initial;
+                Memberships {
+                    numbers: parent.children.clone().or_else(|| parent.numbers.clone()),
+                    children: None,
+                    owners,
+                    ..parent.clone()
+                }
+            }
         }
     }
 

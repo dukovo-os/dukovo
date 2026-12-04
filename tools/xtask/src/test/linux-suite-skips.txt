@@ -202,9 +202,10 @@ file_attr04 sets extended attributes: "setting and removing extended attributes"
 removexattr01 sets extended attributes: "setting and removing extended attributes"
 removexattr02 sets extended attributes: "setting and removing extended attributes"
 
+chroot03 checks the errors of `chroot`, which the table answers now (a lookup's ENAMETOOLONG, ENOTDIR, ENOENT, EFAULT and ELOOP) and no run of this suite has judged: "other calls the table does not have are ENOSYS"
+
 adjtimex03 calls what the table does not have: "other calls the table does not have are ENOSYS"
 cachestat02 calls what the table does not have: "other calls the table does not have are ENOSYS"
-chroot03 calls what the table does not have: "other calls the table does not have are ENOSYS"
 fchmodat2_02 calls what the table does not have: "other calls the table does not have are ENOSYS"
 futex_waitv01 calls what the table does not have: "other calls the table does not have are ENOSYS"
 futex_waitv02 calls what the table does not have: "other calls the table does not have are ENOSYS"

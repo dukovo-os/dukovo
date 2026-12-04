@@ -16,8 +16,12 @@
 //!   filesystem type.
 //! - [`fs_type`] says which of the types Dukovo mounts a name is.
 //! - [`classify_umount`] checks `umount2`'s flags.
+//! - [`check_flags`] is what `path_mount` refuses before it asks for
+//!   privilege, which [`classify_mount`]'s rest follows.
+//! - [`directory_after`] says what a working directory's text is once the
+//!   root has moved, as `chroot` and `pivot_root` move it.
 
-use crate::errno::EINVAL;
+use crate::errno::{EINVAL, ENAMETOOLONG};
 
 /// Mount read-only.
 pub const MS_RDONLY: u64 = 1;
@@ -100,6 +104,18 @@ pub enum Op {
         /// `MS_RDONLY`.
         read_only: bool,
     },
+}
+
+/// What `path_mount` refuses before it asks the caller's privilege: a call
+/// with `MS_NOUSER`, which no program mounts. The rest of the flags are
+/// read after the privilege is, by [`classify_mount`].
+///
+/// # Errors
+///
+/// EINVAL.
+pub fn check_flags(flags: u64) -> Result<(), i32> {
+    let flags = if flags & MS_MGC_MSK == MS_MGC_VAL { flags & !MS_MGC_MSK } else { flags };
+    if flags & MS_NOUSER != 0 { Err(EINVAL) } else { Ok(()) }
 }
 
 /// The operation `flags` ask `mount` for, by `path_mount`'s order.
@@ -193,4 +209,70 @@ pub fn classify_umount(flags: u64) -> Result<Umount, i32> {
         force: flags & MNT_FORCE != 0,
         no_follow: flags & UMOUNT_NOFOLLOW != 0,
     })
+}
+
+/// The part of `path`, a path from a root (names joined by `/`, with or
+/// without a leading one), that is names: no slash at its start or end.
+fn names(path: &[u8]) -> &[u8] {
+    let start = path.iter().position(|&b| b != b'/').unwrap_or(path.len());
+    let path = &path[start..];
+    let end = path.iter().rposition(|&b| b != b'/').map_or(0, |at| at + 1);
+    &path[..end]
+}
+
+/// Whether `path` is `at` or lies beneath it, both as [`names`] has them.
+fn beneath(path: &[u8], at: &[u8]) -> bool {
+    path.starts_with(at) && (path.len() == at.len() || at.is_empty() || path[at.len()] == b'/')
+}
+
+/// The text of a working directory once the root has moved to `new`: both
+/// are paths from the old root (names joined by `/`, with or without a
+/// leading one), and the text it writes to `out` is a path from the new
+/// root that starts with `/`, `/` for the root itself. Returns its length.
+///
+/// - At or beneath `new`: the old text without the prefix `new` makes.
+/// - Elsewhere, if the old root is attached at `put_old` (a path from the
+///   new root) as `pivot_root` does: the old tree is there, so the old
+///   text follows `put_old`'s.
+/// - Otherwise, `/`: no path leads to it.
+///
+/// # Errors
+///
+/// ENAMETOOLONG if the text does not fit `out`.
+pub fn directory_after(
+    cwd: &[u8],
+    new: &[u8],
+    put_old: Option<&[u8]>,
+    out: &mut [u8],
+) -> Result<usize, i32> {
+    let (cwd, new) = (names(cwd), names(new));
+    let mut len = 0;
+    let mut put = |bytes: &[u8]| -> Result<(), i32> {
+        let to = out.get_mut(len..len + bytes.len()).ok_or(ENAMETOOLONG)?;
+        to.copy_from_slice(bytes);
+        len += bytes.len();
+        Ok(())
+    };
+    if beneath(cwd, new) {
+        let rest = &cwd[new.len()..];
+        if rest.is_empty() {
+            put(b"/")?;
+        } else if rest[0] == b'/' {
+            put(rest)?;
+        } else {
+            put(b"/")?;
+            put(rest)?;
+        }
+    } else if let Some(old) = put_old {
+        let old = names(old);
+        put(b"/")?;
+        put(old)?;
+        if !old.is_empty() && !cwd.is_empty() {
+            put(b"/")?;
+        }
+        put(cwd)?;
+    } else {
+        put(b"/")?;
+    }
+    Ok(len)
 }

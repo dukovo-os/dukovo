@@ -8,31 +8,36 @@
 //! which the root's capability needs the control right for and a
 //! container's program does not hold.
 //!
-//! A path is read from the process's root: a relative one beneath its
-//! working directory's, and `.`, `..` and repeated slashes taken out of it
-//! as text, as the views take a place's path as a list of names. A symbolic
-//! link on the way to a target is therefore not followed when it is put
-//! there, though the target must exist, as Linux's own lookup finds it. A
-//! mount at the root of the view itself is EBUSY.
+//! A path is looked up as Linux's lookup does, from the process's root, or
+//! from its working directory's path if relative, and what it leads to is
+//! named by the canonical path it has in the view ([`canonical`]): every
+//! symbolic link followed on the way (at most 40, ELOOP), `..` taken after
+//! the link before it, ENOENT or ENOTDIR as a lookup gives them. So a bind
+//! onto `/lib/modules` attaches at `usr/lib/modules` where `/lib` is a link
+//! to `usr/lib`. The last name is not followed for `umount2` with
+//! `UMOUNT_NOFOLLOW`. A mount at the root of the view itself is EBUSY.
 //!
 //! The caller needs CAP_SYS_ADMIN over the user map that owns its mount
 //! namespace (`super::namespaces::mount_owner`), which is its own for a
 //! container's program, and no process outside every map has any: EPERM,
-//! after the lookup of the target and before anything else is checked, as
-//! Linux's `may_mount` is.
+//! after the lookup of the target and `MS_NOUSER`'s EINVAL, and before
+//! anything else is checked, as Linux's `may_mount` is.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use radix_abi::directory::PathFlags;
 use radix_abi::startup::SLOT_ROOT;
 use radix_cap::Rights;
 use radix_linux::credentials::CAP_SYS_CHROOT;
-use radix_linux::errno::{EACCES, EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOTDIR, EPERM};
+use radix_linux::errno::{
+    EACCES, EBUSY, EINVAL, ELOOP, ENAMETOOLONG, ENOENT, ENOMEM, ENOTDIR, EPERM,
+};
 use radix_linux::mounts::{self, FsType, Op};
 use radix_mm::Kmalloc;
 use radix_vfs::mount::Location;
 use radix_vfs::view::AttachFlags;
-use radix_vfs::{Kind, Who, want};
+use radix_vfs::{Kind, PATH_MAX, SliceMut, Who, want};
 
 use super::namespaces::{self, mount_errno};
 use super::{Error, Result, fail, kmalloc, paths};
@@ -63,40 +68,45 @@ fn refused(err: radix_vfs::Error) -> Error {
     Error::Errno(mount_errno(err))
 }
 
-/// `path`, a path from the root, as a list of names with no `.`, `..` or
-/// empty name: `.` and repeated slashes are dropped, and `..` takes the name
-/// before it away (at the root it stays there, as Linux's does).
-fn clean(path: &[u8]) -> Result<Vec<u8, Kmalloc>> {
-    let mut out =
-        radix_mm::bytes::zeroed(path.len() + 1, kmalloc()).map_err(|_| Error::Errno(ENOMEM))?;
-    let mut len = 0;
-    for part in path.split(|&b| b == b'/') {
-        match part {
-            b"" | b"." => {}
-            b".." => len = out[..len].iter().rposition(|&b| b == b'/').unwrap_or(0),
-            name => {
-                if len > 0 {
-                    out[len] = b'/';
-                    len += 1;
-                }
-                out[len..len + name.len()].copy_from_slice(name);
-                len += name.len();
-            }
-        }
-    }
-    out.truncate(len);
-    Ok(out)
-}
-
-/// The path the string at `address` names, from the root, cleaned: ENOENT
-/// for an empty one, as a lookup of it is.
-fn path_at(user: &UserRef, address: u64) -> Result<Vec<u8, Kmalloc>> {
-    let raw = paths::read(address)?;
+/// The canonical path in the view of the path `raw`, as given to a call
+/// (relative to the working directory unless it starts with `/`): the names
+/// from the root, joined by `/` (none for the root itself), as the view's
+/// lookup leads to it for `who` ([`radix_vfs::mount::Vfs::real_path_of`]),
+/// with the last name's link followed if `follow`.
+fn canonical(
+    user: &UserRef,
+    root: &Root,
+    who: &Who,
+    raw: &[u8],
+    follow: bool,
+) -> Result<Vec<u8, Kmalloc>> {
     if raw.is_empty() {
         return fail(ENOENT);
     }
-    let place = paths::place(user, paths::AT_FDCWD, &raw, false)?;
-    clean(&place.path)
+    let place = paths::place(user, paths::AT_FDCWD, raw, false)?;
+    let mut out =
+        radix_mm::bytes::zeroed(PATH_MAX + 1, kmalloc()).map_err(|_| Error::Errno(ENOMEM))?;
+    let found = vfs()
+        .map_err(Error::Native)?
+        .real_path_of(who, &root.file.at, text(&place.path)?, follow, &mut SliceMut(&mut out))
+        .map_err(|err| Error::Native(fs::status(err)))?;
+    if found > PATH_MAX {
+        return fail(ENAMETOOLONG);
+    }
+    // The root itself is `.`.
+    out.truncate(if out[..found] == *b"." { 0 } else { found });
+    Ok(out)
+}
+
+/// [`canonical`] of the path the string at `address` holds.
+fn path_at(
+    user: &UserRef,
+    root: &Root,
+    who: &Who,
+    address: u64,
+    follow: bool,
+) -> Result<Vec<u8, Kmalloc>> {
+    canonical(user, root, who, &paths::read(address)?, follow)
 }
 
 /// `path` as the views take it.
@@ -165,13 +175,16 @@ pub fn mount(
 ) -> Result<u64> {
     let source = string(source)?;
     let fstype = string(fstype)?;
-    let at = path_at(user, target)?;
     let root = root(user)?;
     let me = Caller::new();
     let who = who(&me, root.rights, &root.file).map_err(Error::Native)?;
+    let at = path_at(user, &root, &who, target, true)?;
     let place = find(&root, &who, &at, false)?;
-    let op = mounts::classify_mount(flags).map_err(Error::Errno)?;
+    // In `path_mount`'s order: `MS_NOUSER`, then the privilege, then what
+    // the other flags ask.
+    mounts::check_flags(flags).map_err(Error::Errno)?;
     may_mount(user)?;
+    let op = mounts::classify_mount(flags).map_err(Error::Errno)?;
     let view = &root.file.at;
     let vfs = vfs().map_err(Error::Native)?;
     let path = text(&at)?;
@@ -241,8 +254,7 @@ fn source_place(
     source: Option<Vec<u8, Kmalloc>>,
 ) -> Result<Location> {
     let source = source.filter(|source| !source.is_empty()).ok_or(Error::Errno(EINVAL))?;
-    let place = paths::place(user, paths::AT_FDCWD, &source, false)?;
-    find(root, who, &clean(&place.path)?, false)
+    find(root, who, &canonical(user, root, who, &source, true)?, false)
 }
 
 /// Mounts at `path` what the process's view shows at `served`, `/proc`,
@@ -272,8 +284,7 @@ fn move_attachment(
     at: &[u8],
 ) -> Result<()> {
     let source = source.filter(|source| !source.is_empty()).ok_or(Error::Errno(EINVAL))?;
-    let place = paths::place(user, paths::AT_FDCWD, &source, false)?;
-    let from_path = clean(&place.path)?;
+    let from_path = canonical(user, root, who, &source, true)?;
     let from = find(root, who, &from_path, false)?;
     let (view, vfs) = (&root.file.at, vfs().map_err(Error::Native)?);
     // The root of the view is no attachment's, and a mount does not move
@@ -303,56 +314,118 @@ fn move_attachment(
     Ok(())
 }
 
-/// `umount2(target, flags)`: takes away the attachment at `target`.
+/// `umount2(target, flags)`: takes away the attachment at `target`, in
+/// Linux's order of checks (`can_umount`).
 ///
 /// - EINVAL: a flag it does not take or `MNT_EXPIRE`
 ///   ([`mounts::classify_umount`]); a target that is no attachment's, which
 ///   the view's root is not, or is locked (Linux's `MNT_LOCKED`).
+/// - EPERM: no CAP_SYS_ADMIN over the namespace's map; and then, for a
+///   mount that may go, `MNT_FORCE`, which Linux asks CAP_SYS_ADMIN in the
+///   machine's own map for.
 /// - EBUSY: attachments lie on top of it beneath the target, unless
 ///   `MNT_DETACH`, which takes them too.
-/// - EPERM: no CAP_SYS_ADMIN over the namespace's map; and `MNT_FORCE`,
-///   which Linux asks CAP_SYS_ADMIN in the machine's own map for.
+///
+/// The root of the view is none, but for the old root `pivot_root(".",
+/// ".")` left on top of the new one: `MNT_DETACH` drops it (0), and without
+/// it the call is EBUSY.
 pub fn umount2(user: &UserRef, target: u64, flags: u64) -> Result<u64> {
     let how = mounts::classify_umount(flags).map_err(Error::Errno)?;
-    let at = path_at(user, target)?;
     let root = root(user)?;
     let me = Caller::new();
     let who = who(&me, root.rights, &root.file).map_err(Error::Native)?;
-    find(&root, &who, &at, how.no_follow)?;
+    let at = path_at(user, &root, &who, target, !how.no_follow)?;
     may_mount(user)?;
+    if at.is_empty() {
+        return drop_stacked(user, how);
+    }
+    let vfs = vfs().map_err(Error::Native)?;
+    let view = &root.file.at;
+    let state = vfs.attachment_state(view, text(&at)?).map_err(|_| Error::Errno(EINVAL))?;
+    // Locked: Linux says so with EINVAL, before it asks for the force.
+    if state.flags.locked {
+        return fail(EINVAL);
+    }
     if how.force && !namespaces::admin_over(user, None) {
         return fail(EPERM);
     }
-    if at.is_empty() {
-        return fail(EINVAL);
-    }
-    let vfs = vfs().map_err(Error::Native)?;
-    match vfs.detach(&root.file.at, text(&at)?, how.detach) {
+    match vfs.detach(view, text(&at)?, how.detach) {
         Ok(()) => Ok(0),
-        // Locked: Linux says so with EINVAL.
         Err(radix_vfs::Error::NotPermitted) => fail(EINVAL),
         Err(err) => Err(refused(err)),
+    }
+}
+
+/// `umount2` of the root of the view: it is the old root a
+/// `pivot_root(".", ".")` stacked, if one did, which only `MNT_DETACH`
+/// takes (EBUSY if not); EINVAL if none did.
+fn drop_stacked(user: &UserRef, how: mounts::Umount) -> Result<u64> {
+    if user.process.mount_space().is_none_or(|space| space.stacked_old.is_none()) {
+        return fail(EINVAL);
+    }
+    if how.force && !namespaces::admin_over(user, None) {
+        return fail(EPERM);
+    }
+    if !how.detach {
+        return fail(EBUSY);
+    }
+    user.process
+        .change_memberships(|now| {
+            let mut record = now.clone();
+            if let Some(space) = &mut record.mount {
+                space.stacked_old = None;
+            }
+            Ok(record)
+        })
+        .map_err(Error::Native)?;
+    Ok(0)
+}
+
+/// Notes the working directory text a root that moved to `new` leaves the
+/// caller's: a path from the old root, which is the root of the view itself
+/// when empty. `put_old` is where the old root is attached beneath the new
+/// one, if it is ([`mounts::directory_after`]).
+fn move_directory(user: &UserRef, new: &[u8], put_old: Option<&[u8]>) -> Result<()> {
+    let held = user.process.posix.lock().directory.clone();
+    let cwd = held.as_ref().map_or(&b"/"[..], |held| &held[..]);
+    let room = cwd.len() + put_old.map_or(0, <[u8]>::len) + 2;
+    let mut out = radix_mm::bytes::zeroed(room, kmalloc()).map_err(|_| Error::Errno(ENOMEM))?;
+    let len = mounts::directory_after(cwd, new, put_old, &mut out).map_err(Error::Errno)?;
+    if crate::user::posix::set_directory(&user.process, &out[..len]) {
+        Ok(())
+    } else {
+        fail(ENOMEM)
     }
 }
 
 /// `pivot_root(new_root, put_old)`: the caller's root becomes a copy of
 /// the attachment at `new_root`, with the old root attached at `put_old`
 /// in it, which the process and the programs it starts from now see; other
-/// processes keep theirs.
+/// processes keep theirs. Its working directory's text is made right for
+/// the new root ([`mounts::directory_after`]): at or beneath `new_root`
+/// without its path, elsewhere beneath `put_old`, where the old tree is.
 ///
 /// - EPERM: no CAP_SYS_ADMIN over the namespace's map, before any lookup.
-/// - ENOENT, ENOTDIR: the paths, which must be directories.
-/// - EBUSY: `new_root` is the root.
+/// - ENOENT, ENOTDIR, ELOOP: the paths, which must be directories.
+/// - EBUSY: `new_root` is the root; the old root of a `pivot_root(".",
+///   ".")` is still stacked on the root, which the process's root has to
+///   be rid of first (`umount2`).
 /// - EINVAL: `new_root` is no attachment's or is locked, `put_old` is not
-///   beneath it (nor is it `new_root` itself, which Dukovo does not take),
-///   or the process's root is not the root of its mount namespace.
+///   at or beneath it, or the process's root is not the root of its mount
+///   namespace.
+///
+/// With `put_old` the same place as `new_root`, as runc and crun call it
+/// (`chdir(rootfs)`, `pivot_root(".", ".")`), the old root is attached
+/// nowhere: it lies on top of the new one, no name reaches it, and
+/// `umount2` of the root with `MNT_DETACH` lets go of it
+/// ([`MountSpace::stacked_old`]).
 pub fn pivot_root(user: &UserRef, new_root: u64, put_old: u64) -> Result<u64> {
     may_mount(user)?;
-    let new = path_at(user, new_root)?;
-    let old = path_at(user, put_old)?;
     let root = root(user)?;
     let me = Caller::new();
     let who = who(&me, root.rights, &root.file).map_err(Error::Native)?;
+    let new = path_at(user, &root, &who, new_root, true)?;
+    let old = path_at(user, &root, &who, put_old, true)?;
     let new_place = find(&root, &who, &new, false)?;
     let old_place = find(&root, &who, &old, false)?;
     for place in [&new_place, &old_place] {
@@ -369,36 +442,53 @@ pub fn pivot_root(user: &UserRef, new_root: u64, put_old: u64) -> Result<u64> {
     }
     let state =
         vfs.attachment_state(&root.file.at, text(&new)?).map_err(|_| Error::Errno(EINVAL))?;
-    if state.flags.locked || !within(&old, &new) || old.len() == new.len() {
+    let stacked = old == new;
+    if state.flags.locked || !(stacked || within(&old, &new)) {
         return fail(EINVAL);
     }
-    let beneath = text(&old[new.len() + 1..])?;
+    // One old root is on top of the root already; no second is stacked.
+    if stacked && user.process.mount_space().is_some_and(|space| space.stacked_old.is_some()) {
+        return fail(EBUSY);
+    }
     let own = user.process.credentials().inside.as_ref().map(|inside| inside.map.clone());
     let owner = own.as_ref().map_or(0, |map| map.id);
     let was = root.file.at.mount.view_owner().unwrap_or(0);
     let id = crate::user::memberships::next_id();
-    let made = vfs
-        .pivot_root(&root.file.at, &new_place, beneath, was != owner, id, owner)
-        .map_err(refused)?;
+    let beneath = if stacked { None } else { Some(&old[new.len() + 1..]) };
+    let made = match beneath {
+        None => vfs.pivot_root_over(&root.file.at, &new_place, was != owner, id, owner),
+        Some(beneath) => {
+            vfs.pivot_root(&root.file.at, &new_place, text(beneath)?, was != owner, id, owner)
+        }
+    }
+    .map_err(refused)?;
     let file = FileObject::new(made.clone(), root.file.name.clone()).ok_or(Error::Errno(ENOMEM))?;
-    namespaces::put_root(user, &file, root.rights, Some(MountSpace { root: made, owner: own }))?;
+    let space = MountSpace {
+        root: made,
+        owner: own,
+        chroot: None,
+        stacked_old: stacked.then(|| root.file.at.clone()),
+    };
+    namespaces::put_root(user, &file, root.rights, Some(space))?;
+    move_directory(user, &new, beneath)?;
     Ok(0)
 }
 
 /// `chroot(path)`: the caller's root becomes the place at `path`, a
-/// directory it may search; its mount namespace stays the one it is in.
+/// directory it may search; its mount namespace stays the one it is in,
+/// and a copy of the namespace puts it at the same path
+/// ([`MountSpace::chroot`]). Its working directory's text is made right for
+/// the new root: at or beneath `path` without its path, and `/` elsewhere,
+/// as `chdir(dir); chroot(".")` needs.
 ///
 /// - ENOENT, ENOTDIR, ELOOP, EACCES: the walk to it, and the permission
 ///   to search it.
 /// - EPERM without CAP_SYS_CHROOT in the user map the process is in.
-///
-/// Its working directory is not changed, as Linux's is not: a program
-/// calls `chdir("/")`.
 pub fn chroot(user: &UserRef, path: u64) -> Result<u64> {
-    let at = path_at(user, path)?;
     let root = root(user)?;
     let me = Caller::new();
     let who = who(&me, root.rights, &root.file).map_err(Error::Native)?;
+    let at = path_at(user, &root, &who, path, true)?;
     let place = find(&root, &who, &at, false)?;
     if place.node.kind() != Kind::Directory {
         return fail(ENOTDIR);
@@ -409,11 +499,19 @@ pub fn chroot(user: &UserRef, path: u64) -> Result<u64> {
         return fail(EPERM);
     }
     let file = FileObject::new(place, root.file.name.clone()).ok_or(Error::Errno(ENOMEM))?;
-    // The namespace's root is kept: the process's own is no longer it.
-    let space = match user.process.mount_space() {
-        Some(_) => None,
-        None => Some(MountSpace { root: root.file.at.clone(), owner: None }),
+    // The namespace's root is kept: the process's own is no longer it. Its
+    // path is where the `chroot`s led, each from the root before it.
+    let mut space =
+        user.process.mount_space().unwrap_or_else(|| MountSpace::of(root.file.at.clone(), None));
+    let before = space.chroot.as_deref().map_or(&[][..], |before| &before[..]);
+    let led = paths::joined(before, &at)?;
+    // `.` is the namespace's root itself.
+    space.chroot = if led[..] == *b"." {
+        None
+    } else {
+        Some(Arc::try_new_in(led, kmalloc()).map_err(|_| Error::Errno(ENOMEM))?)
     };
-    namespaces::put_root(user, &file, root.rights, space)?;
+    namespaces::put_root(user, &file, root.rights, Some(space))?;
+    move_directory(user, &at, None)?;
     Ok(0)
 }

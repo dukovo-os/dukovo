@@ -1068,6 +1068,33 @@ impl crate::mount::Vfs {
         id: u64,
         owner: u64,
     ) -> Result<Location> {
+        self.pivot_root_with(root, new, Some(old), lock_all, id, owner)
+    }
+
+    /// [`Vfs::pivot_root`] for `pivot_root(".", ".")`, where the old root
+    /// lies on top of the new one: it is attached nowhere. No walk from the
+    /// new root reaches it, and the caller keeps `root`, which it holds
+    /// still, until it lets go.
+    pub fn pivot_root_over(
+        &self,
+        root: &Location,
+        new: &Location,
+        lock_all: bool,
+        id: u64,
+        owner: u64,
+    ) -> Result<Location> {
+        self.pivot_root_with(root, new, None, lock_all, id, owner)
+    }
+
+    fn pivot_root_with(
+        &self,
+        root: &Location,
+        new: &Location,
+        old: Option<&str>,
+        lock_all: bool,
+        id: u64,
+        owner: u64,
+    ) -> Result<Location> {
         let old_view = root.mount.view.as_ref().ok_or(Error::NotSupported)?;
         if !root.is_view_root() {
             return Err(Error::NotSupported);
@@ -1095,7 +1122,9 @@ impl crate::mount::Vfs {
         let mut lists = Lists::write(&made.mount)?;
         let flags = AttachFlags { read_only: false, locked: plan.locked };
         lists.replay(self, &made, ".", Placement::Under, &plan, flags)?;
-        lists.put_over(self, &made, old, root.clone(), AttachFlags::default())?;
+        if let Some(old) = old {
+            lists.put_over(self, &made, old, root.clone(), AttachFlags::default())?;
+        }
         drop(lists);
         Ok(made)
     }

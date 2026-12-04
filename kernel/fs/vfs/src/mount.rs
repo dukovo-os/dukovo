@@ -1182,7 +1182,22 @@ impl Vfs {
         path: &str,
         out: &mut dyn crate::Out,
     ) -> Result<usize> {
-        self.walk(who, base, path, true, |chain, names| put_real_path(chain, names, out))
+        self.real_path_of(who, base, path, true, out)
+    }
+
+    /// [`Vfs::real_path`], leaving the last name as it is when it is a
+    /// symbolic link and `follow` is not set (unless a `/` follows it): the
+    /// path Linux's lookup of a name for `umount2` with `UMOUNT_NOFOLLOW`
+    /// takes.
+    pub fn real_path_of(
+        &self,
+        who: &Who,
+        base: &Location,
+        path: &str,
+        follow: bool,
+        out: &mut dyn crate::Out,
+    ) -> Result<usize> {
+        self.walk(who, base, path, follow, |chain, names| put_real_path(chain, names, out))
     }
 
     /// [`Vfs::real_path`] for `who` to go into the directory `path` leads

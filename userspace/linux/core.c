@@ -3278,6 +3278,9 @@ static void ns_links(void) {
 #define LINUX_MS_BIND 4096UL
 #define LINUX_MS_REC 16384UL
 #define LINUX_MNT_DETACH 2UL
+#define LINUX_MS_PRIVATE (1UL << 18)
+#define LINUX_UMOUNT_NOFOLLOW 8UL
+#define LINUX_NS_GET_OWNER_UID 0xb704UL
 
 // The number in the namespace link `name` of /proc/self/ns, which reads
 // `kind:[number]`, 0 if it is not one: `pid_for_children` reads `pid`.
@@ -3803,6 +3806,286 @@ static void mount_rules(void) {
 	rmdir(mount_source);
 }
 
+// The line of the map file `path` (one line), as its three numbers; 0, or -1
+// if it cannot be read or is not one.
+static int read_map_line(const char *path, unsigned long line[3]) {
+	FILE *map = fopen(path, "r");
+	if(!map)
+		return -1;
+	int got = fscanf(map, "%lu %lu %lu", &line[0], &line[1], &line[2]);
+	fclose(map);
+	return got == 3 ? 0 : -1;
+}
+
+// A user namespace made inside another maps through it: the outside ids of
+// its lines are the other's, a map file shows them as the reader's
+// namespace numbers them, and the namespace's owner is the id it has there.
+// Opening the other's `setgroups` to write needs privilege over it, and a
+// namespace made in one that maps no id for its maker is refused.
+static void unshare_nested_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	char path[PATH_MAX], other[96];
+	unsigned long line[3];
+	in_scratch(path, sizeof(path), "nested-file");
+	make_file(path, 1, 'n', 0644);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	// A process that stays in the first namespace while this one makes the
+	// second.
+	int hold[2];
+	CHECK(pipe(hold) == 0);
+	fflush(stdout);
+	pid_t keeper = fork();
+	if(keeper == 0) {
+		char byte;
+		close(hold[1]);
+		_exit(read(hold[0], &byte, 1) >= 0 ? 0 : 1);
+	}
+	CHECK(keeper > 0);
+	close(hold[0]);
+	// The second maps its root to the first's, which is the program's own
+	// id there.
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(0, 0) == 0);
+	CHECK(getuid() == 0 && getgid() == 0);
+	// Its own map shows the lines as written, in its parent's ids.
+	CHECK(read_map_line("/proc/self/uid_map", line) == 0);
+	CHECK(line[0] == 0 && line[1] == 0 && line[2] == 1);
+	// The first one's, read from inside this one, shows the id this one
+	// gives the person it maps: the machine's id is not what shows.
+	snprintf(other, sizeof(other), "/proc/%d/uid_map", (int)keeper);
+	CHECK(read_map_line(other, line) == 0);
+	CHECK(line[0] == 0 && line[1] == 0 && line[2] == 1);
+	// The owner of this namespace is who made it: root in it, however the
+	// person is numbered outside.
+	int user = open("/proc/self/ns/user", O_RDONLY | O_CLOEXEC);
+	CHECK(user >= 0);
+	unsigned int owner = LINUX_OVERFLOW_ID;
+	CHECK(ioctl(user, LINUX_NS_GET_OWNER_UID, &owner) == 0 && owner == 0);
+	close(user);
+	// The program's own file is root's here. (Dukovo shows a file's owner
+	// as a map gives it through a directory capability that was given the
+	// map, not for a namespace the program made.)
+	struct stat st;
+	if(!on_dukovo)
+		CHECK(stat(path, &st) == 0 && st.st_uid == 0);
+	// Writing the first one's setgroups needs privilege over it, which this
+	// namespace's program does not have, though it has over its own.
+	snprintf(other, sizeof(other), "/proc/%d/setgroups", (int)keeper);
+	CHECK_ERROR(open(other, O_WRONLY), EACCES);
+	int own = open("/proc/self/setgroups", O_WRONLY);
+	CHECK(own >= 0);
+	if(own >= 0)
+		close(own);
+	// A third is made with the second mapped, and none can be made in it
+	// before its own map is written: no id of its maker is mapped there.
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK_ERROR(syscall(SYS_unshare, CLONE_NEWUSER), EPERM);
+	close(hold[1]);
+	if(keeper > 0)
+		CHECK_EXITED(keeper, 0);
+	unlink(path);
+}
+
+// unshare(CLONE_NEWUSER) in a namespace of the program's own.
+static void unshare_nested(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	in_child(unshare_nested_body);
+}
+
+// The paths the root cases use: a directory with a file `marker` in it, or
+// a place for a memory filesystem that will have one.
+static char root_dir[512], root_marker[640];
+
+// What `pivot_root(".", ".")` is for, as runc and crun call it: with the
+// working directory in the new root, the old root lies on top of it, and
+// `umount2(".", MNT_DETACH)` lets go of it; then `/` is the new root and
+// the working directory in it.
+static void pivot_root_dot_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_NEWNS) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	CHECK(syscall(SYS_mount, NULL, "/", NULL, LINUX_MS_REC | LINUX_MS_PRIVATE, NULL) == 0);
+	CHECK(syscall(SYS_mount, "tmpfs", root_dir, "tmpfs", 0UL, NULL) == 0);
+	snprintf(root_marker, sizeof(root_marker), "%s/marker", root_dir);
+	make_file(root_marker, 1, 'r', 0644);
+	CHECK(chdir(root_dir) == 0);
+	CHECK(syscall(SYS_pivot_root, ".", ".") == 0);
+	// The working directory is the new root, and nothing has `/marker` yet
+	// by the old root's names.
+	char cwd[PATH_MAX];
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0);
+	CHECK(access("/marker", F_OK) == 0);
+	// The old root goes with MNT_DETACH, which Dukovo asks for, as it has
+	// no count of what else is using it.
+	if(on_dukovo)
+		CHECK_ERROR(syscall(SYS_umount2, ".", 0L), EBUSY);
+	CHECK(syscall(SYS_umount2, ".", LINUX_MNT_DETACH) == 0);
+	CHECK(chdir("/") == 0);
+	CHECK(access("/marker", F_OK) == 0);
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0);
+	// Nothing of the old root is stacked now, and the root is no mount
+	// Dukovo takes away.
+	if(on_dukovo)
+		CHECK_ERROR(syscall(SYS_umount2, "/", LINUX_MNT_DETACH), EINVAL);
+}
+
+// pivot_root(".", ".") in a mount namespace of the program's own.
+static void pivot_root_dot(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	make_directory(root_dir, sizeof(root_dir), "pivot-root");
+	in_child(pivot_root_dot_body);
+	// The memory filesystem was the child's.
+	CHECK(rmdir(root_dir) == 0);
+}
+
+// chroot to the working directory, which a program that has gone into a
+// directory does: it is `/` then, with its marker, and the working
+// directory in it. The mount namespace a chrooted program makes keeps it
+// there.
+static void chroot_dot_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	char cwd[PATH_MAX];
+	CHECK(chdir(root_dir) == 0);
+	CHECK(syscall(SYS_chroot, ".") == 0);
+	CHECK(access("/marker", F_OK) == 0);
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0);
+	// A mount namespace made in the chroot is a copy of the whole one with
+	// the program at the same place in it; a user namespace is refused.
+	CHECK_ERROR(syscall(SYS_unshare, CLONE_NEWUSER), EPERM);
+	CHECK(syscall(SYS_unshare, CLONE_NEWNS) == 0);
+	CHECK(access("/marker", F_OK) == 0);
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0);
+}
+
+// chroot(".") in a user namespace of the program's own.
+static void chroot_dot(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	make_directory(root_dir, sizeof(root_dir), "chroot-root");
+	snprintf(root_marker, sizeof(root_marker), "%s/marker", root_dir);
+	make_file(root_marker, 1, 'c', 0644);
+	in_child(chroot_dot_body);
+	// The program's own root is as it was.
+	CHECK(access(root_marker, F_OK) == 0);
+	unlink(root_marker);
+	rmdir(root_dir);
+}
+
+// A bind mount through a symbolic link goes where the link leads: `link`
+// to `real`, and a bind onto `link/sub` is seen at `real/sub`, as the
+// lookup of Linux finds it, and goes by either name.
+static void bind_through_link_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	char through[640], real[640];
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWNS) == 0);
+	snprintf(through, sizeof(through), "%s/link/sub", scratch);
+	snprintf(real, sizeof(real), "%s/real/sub", scratch);
+	CHECK(!shows_file(real));
+	CHECK(syscall(SYS_mount, mount_source, through, NULL, LINUX_MS_BIND, NULL) == 0);
+	CHECK(shows_file(real));
+	CHECK(shows_file(through));
+	CHECK(syscall(SYS_umount2, through, 0L) == 0);
+	CHECK(!shows_file(real));
+	// Where the link itself is, and not followed, there is no mount.
+	char link[640];
+	snprintf(link, sizeof(link), "%s/link", scratch);
+	CHECK_ERROR(syscall(SYS_umount2, link, LINUX_UMOUNT_NOFOLLOW), EINVAL);
+}
+
+// mount through a symbolic link.
+static void bind_through_link(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	char path[512];
+	make_directory(mount_source, sizeof(mount_source), "link-source");
+	snprintf(mount_file, sizeof(mount_file), "%s/file", mount_source);
+	make_file(mount_file, 1, 'l', 0644);
+	make_directory(path, sizeof(path), "real");
+	snprintf(mount_inner, sizeof(mount_inner), "%s/sub", path);
+	CHECK(mkdir(mount_inner, 0755) == 0);
+	snprintf(mount_through, sizeof(mount_through), "%s/link", scratch);
+	CHECK(symlink("real", mount_through) == 0);
+	in_child(bind_through_link_body);
+	unlink(mount_through);
+	rmdir(mount_inner);
+	rmdir(path);
+	unlink(mount_file);
+	rmdir(mount_source);
+}
+
+// A namespace is owned by the user namespace that made it, whatever the
+// program is in later: made in the first of two, the second's programs
+// have no privilege over it, though they are in a child of the one that
+// made it and a namespace of their own is theirs to join.
+static void setns_owner_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_NEWNET) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	unsigned long first = namespace_number("net");
+	// The second user namespace, with the first's network namespace still
+	// the program's.
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(0, 0) == 0);
+	CHECK(namespace_number("net") == first);
+	pid_t parent = getpid();
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		char path[64];
+		snprintf(path, sizeof(path), "/proc/%d/ns/net", (int)parent);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		if(fd < 0)
+			_exit(2);
+		if(syscall(SYS_unshare, CLONE_NEWNET) != 0)
+			_exit(3);
+		unsigned long own = namespace_number("net");
+		errno = 0;
+		long joined = syscall(SYS_setns, fd, CLONE_NEWNET);
+		if(joined != -1 || errno != EPERM)
+			_exit(4);
+		_exit(namespace_number("net") == own && own != first ? 0 : 5);
+	}
+	CHECK(child > 0);
+	if(child > 0)
+		CHECK_EXITED(child, 0);
+}
+
+// setns refuses a namespace a program is not privileged over, by the user
+// namespace that was the owner's when it was made.
+static void setns_owner(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(setns_owner_body);
+}
+
 struct test_case {
 	const char *name;
 	void (*run)(void);
@@ -3861,6 +4144,11 @@ static const struct test_case CASES[] = {
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
 	{"mount_rules", mount_rules},
+	{"unshare_nested", unshare_nested},
+	{"pivot_root_dot", pivot_root_dot},
+	{"chroot_dot", chroot_dot},
+	{"bind_through_link", bind_through_link},
+	{"setns_owner", setns_owner},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };

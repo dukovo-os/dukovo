@@ -68,9 +68,17 @@ fn number(bytes: &[u8]) -> (u32, usize) {
     (value as u32, digits)
 }
 
-/// Whether `byte` is one of C's `isspace` characters.
+/// Whether `byte` is one of the kernel's `isspace` characters: C's, and the
+/// no-break space 0xA0, which `lib/ctype.c` marks as one.
 fn is_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | 0xa0)
+}
+
+/// `text` up to its first NUL: the writes of a map file are read as C
+/// strings, as `memdup_user_nul` makes them.
+fn c_string(text: &[u8]) -> &[u8] {
+    let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+    &text[..end]
 }
 
 /// `bytes` past its leading spaces.
@@ -100,7 +108,9 @@ fn line(line: &[u8]) -> Option<Extent> {
 /// Reads the lines of a write to `uid_map` or `gid_map` into `out`, and
 /// returns how many there are, as Linux's `map_write` reads them: each
 /// `inside outside count` with decimal numbers, spaces between them and
-/// nothing after, a newline ending each line but possibly the last.
+/// nothing after, a newline ending each line but possibly the last. The
+/// text ends at its first NUL, and a space is any the kernel's `isspace`
+/// takes, 0xA0 too.
 ///
 /// # Errors
 ///
@@ -111,7 +121,7 @@ fn line(line: &[u8]) -> Option<Extent> {
 /// line at all.
 pub fn parse(text: &[u8], out: &mut [Extent; EXTENTS_MAX]) -> Result<usize, i32> {
     let mut count = 0;
-    let mut rest = text;
+    let mut rest = c_string(text);
     loop {
         // As `map_write` cuts its buffer: a line ends at its newline, and
         // another follows only if text does.
@@ -179,6 +189,33 @@ pub fn within_parent(parent: Option<&[Extent]>, extent: &Extent) -> bool {
     parent.iter().any(|line| lies_within(extent, line.inside, line.count))
 }
 
+/// The first machine id that stands for the ids of `extent`'s outside
+/// range, which are ids of the parent map whose lines are `parent`, each
+/// with its outside ids in machine ids already: the whole range must lie
+/// in one line `r` of the parent's, and its machine id is
+/// `r.outside + (outside - r.inside)`. A map made below the machine's has
+/// its lines as written. `None` if no one line holds the range.
+pub fn compose(parent: impl IntoIterator<Item = Extent>, extent: &Extent) -> Option<u32> {
+    parent.into_iter().find(|line| lies_within(extent, line.inside, line.count)).map(|line| {
+        // The range lies within the line, so this stays below 2^32.
+        line.outside + (extent.outside - line.inside)
+    })
+}
+
+/// The id that machine ids `machine` to `machine + count - 1` have in the
+/// map whose lines are `reader`: the inside id of the line whose outside
+/// range, in machine ids, holds all of them. `None` if no one line does,
+/// which a map shows as `(u32)-1`, as `from_kuid` gives.
+pub fn lift(reader: impl IntoIterator<Item = Extent>, machine: u32, count: u32) -> Option<u32> {
+    let end = u64::from(machine) + u64::from(count);
+    reader
+        .into_iter()
+        .find(|line| {
+            machine >= line.outside && end <= u64::from(line.outside) + u64::from(line.count)
+        })
+        .map(|line| line.inside + (machine - line.outside))
+}
+
 /// Who writes a map, as [`permitted`] asks of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Writer {
@@ -187,9 +224,11 @@ pub struct Writer {
     pub privileged: bool,
     /// Whether its effective user is the one who made the map.
     pub maker: bool,
-    /// The effective id of the process that made the map, in the parent's
-    /// ids: the only id a writer without the capability may map.
-    pub maker_id: u32,
+    /// The writer's own effective id, in the parent's ids: the only id a
+    /// writer without the capability may map. It is the writer's, as
+    /// `new_idmap_permitted` compares the line with `cred->euid` of the
+    /// process that opened the file.
+    pub own_id: u32,
     /// For `gid_map`, whether `setgroups` has been given up by writing
     /// `deny`.
     pub groups_denied: bool,
@@ -197,7 +236,7 @@ pub struct Writer {
 
 /// Linux's `new_idmap_permitted` for the lines `lines`, once each is within
 /// the parent ([`within_parent`]): any lines if the writer is privileged;
-/// otherwise one line of one id, the one `maker_id` names, by the maker,
+/// otherwise one line of one id, the writer's own (`own_id`), by the maker,
 /// and for `gid_map` only after `setgroups` is given up.
 ///
 /// # Errors
@@ -208,7 +247,7 @@ pub fn permitted(lines: &[Extent], group: bool, writer: &Writer) -> Result<(), i
         return Ok(());
     }
     let own = match lines {
-        [line] => line.count == 1 && line.outside == writer.maker_id,
+        [line] => line.count == 1 && line.outside == writer.own_id,
         _ => false,
     };
     if own && writer.maker && (!group || writer.groups_denied) { Ok(()) } else { Err(EPERM) }
@@ -226,6 +265,7 @@ pub fn parse_setgroups(text: &[u8]) -> Result<bool, i32> {
     if text.len() > SETGROUPS_WRITE_MAX {
         return Err(EINVAL);
     }
+    let text = c_string(text);
     let (allow, rest) = if let Some(rest) = text.strip_prefix(b"allow") {
         (true, rest)
     } else if let Some(rest) = text.strip_prefix(b"deny") {
@@ -384,7 +424,7 @@ mod tests {
     }
 
     fn writer(privileged: bool) -> Writer {
-        Writer { privileged, maker: true, maker_id: 1000, groups_denied: false }
+        Writer { privileged, maker: true, own_id: 1000, groups_denied: false }
     }
 
     #[test]
@@ -429,6 +469,97 @@ mod tests {
         }
         assert_eq!(setgroups_text(true), "allow\n");
         assert_eq!(setgroups_text(false), "deny\n");
+    }
+
+    #[test]
+    fn the_writers_own_id_is_the_one_it_may_map() {
+        // The id is the writer's, not the maker's: a writer whose id in the
+        // parent is 7 maps 7 and no other.
+        let seven = Writer { own_id: 7, ..writer(false) };
+        assert_eq!(permitted(&[one(0, 7, 1)], false, &seven), Ok(()));
+        assert_eq!(permitted(&[one(0, 1000, 1)], false, &seven), Err(EPERM));
+        let denied = Writer { groups_denied: true, ..seven };
+        assert_eq!(permitted(&[one(0, 7, 1)], true, &denied), Ok(()));
+        assert_eq!(permitted(&[one(0, 1000, 1)], true, &denied), Err(EPERM));
+    }
+
+    #[test]
+    fn a_write_is_a_c_string_that_ends_at_its_first_nul() {
+        assert_eq!(parsed("0 0 1\0junk"), Ok(vec![one(0, 0, 1)]));
+        assert_eq!(parsed("0 0 1\n\0 5 5 5"), Ok(vec![one(0, 0, 1)]));
+        assert_eq!(parsed("0 0 1\n1 1 1\0"), Ok(vec![one(0, 0, 1), one(1, 1, 1)]));
+        // Nothing before the NUL is no line.
+        assert_eq!(parsed("\x000 0 1"), Err(EINVAL));
+        assert_eq!(parsed("0 0\0 1"), Err(EINVAL));
+        assert_eq!(parse_setgroups(b"deny\0xy"), Ok(false));
+        assert_eq!(parse_setgroups(b"allow\0"), Ok(true));
+        assert_eq!(parse_setgroups(b"\0deny"), Err(EINVAL));
+    }
+
+    #[test]
+    fn the_kernels_space_holds_the_no_break_space_too() {
+        assert_eq!(parsed("0\u{a0}0\u{a0}1"), Err(EINVAL), "UTF-8 is two bytes, 0xC2 0xA0");
+        let mut out = [Extent::default(); EXTENTS_MAX];
+        let count = parse(b"0\xa00\xa01", &mut out).unwrap();
+        assert_eq!(&out[..count], &[one(0, 0, 1)]);
+        let count = parse(b"\xa0 0 \xa0 5\xa0 1\xa0\n", &mut out).unwrap();
+        assert_eq!(&out[..count], &[one(0, 5, 1)]);
+        assert_eq!(parse_setgroups(b"deny\xa0"), Ok(false));
+    }
+
+    #[test]
+    fn a_line_is_composed_through_the_parents_lines_into_machine_ids() {
+        // A container's map, as a runtime makes it: machine ids outside.
+        let container = [one(0, 1000, 1), one(1, 100_000, 65536)];
+        // `unshare -U` inside it, mapping its root to the container's.
+        assert_eq!(compose(container, &one(0, 0, 1)), Some(1000));
+        // One id of the second line, and the edges of it.
+        assert_eq!(compose(container, &one(0, 5, 1)), Some(100_004));
+        assert_eq!(compose(container, &one(0, 1, 1)), Some(100_000));
+        assert_eq!(compose(container, &one(0, 65536, 1)), Some(165_535));
+        assert_eq!(compose(container, &one(0, 1, 65536)), Some(100_000));
+        // Past the line, across two lines, or in none: no one line holds it.
+        assert_eq!(compose(container, &one(0, 65537, 1)), None);
+        assert_eq!(compose(container, &one(0, 65536, 2)), None);
+        assert_eq!(compose(container, &one(0, 0, 2)), None);
+        assert_eq!(compose(container, &one(0, 70_000, 1)), None);
+        assert_eq!(compose([], &one(0, 0, 1)), None);
+    }
+
+    #[test]
+    fn composing_through_three_levels_gives_the_machines_ids() {
+        // The machine's ids 1000 and 100000.. are the first map's 0 and 1..,
+        // the second map makes the first's 1.. its 10.., and the third the
+        // second's 12 its 0.
+        let first = [one(0, 1000, 1), one(1, 100_000, 65536)];
+        let second_written = one(10, 1, 100);
+        let second =
+            [Extent { outside: compose(first, &second_written).unwrap(), ..second_written }];
+        assert_eq!(second, [one(10, 100_000, 100)]);
+        let third_written = one(0, 12, 1);
+        let third = [Extent { outside: compose(second, &third_written).unwrap(), ..third_written }];
+        assert_eq!(third, [one(0, 100_002, 1)]);
+        // A line past the second's 10..109 is no id of its parent.
+        assert_eq!(compose(second, &one(0, 110, 1)), None);
+        assert_eq!(compose(second, &one(0, 109, 1)), Some(100_099));
+    }
+
+    #[test]
+    fn a_machine_id_is_lifted_into_the_readers_ids() {
+        let reader = [one(0, 1000, 1), one(1, 100_000, 65536)];
+        assert_eq!(lift(reader, 1000, 1), Some(0));
+        assert_eq!(lift(reader, 100_000, 1), Some(1));
+        assert_eq!(lift(reader, 100_004, 3), Some(5));
+        assert_eq!(lift(reader, 165_535, 1), Some(65536));
+        // Past the line, across two, or in none: shown as (u32)-1.
+        assert_eq!(lift(reader, 165_535, 2), None);
+        assert_eq!(lift(reader, 999, 1), None);
+        assert_eq!(lift(reader, 1000, 2), None);
+        assert_eq!(lift([], 0, 1), None);
+        // What composing made, lifting gives back.
+        let written = one(3, 5, 7);
+        let machine = compose(reader, &written).unwrap();
+        assert_eq!(lift(reader, machine, 7), Some(written.outside));
     }
 
     #[test]

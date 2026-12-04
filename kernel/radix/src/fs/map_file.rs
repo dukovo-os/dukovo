@@ -25,7 +25,6 @@ use radix_abi::process::PipeFlags;
 use radix_linux::errno::{ENOMEM, EPERM};
 use radix_linux::idmap::{self, EXTENTS_MAX, Extent, WRITE_MAX};
 use radix_linux::magic::MapFile;
-use radix_vfs::owners::IdRange;
 use radix_vfs::{Access, Error, In, Kind, Node, NodeRef, Out, Result, Stat, mem};
 
 use super::own_file;
@@ -41,6 +40,10 @@ pub struct MapFileNode {
     which: MapFile,
     /// The map it is of: `None` for the machine's.
     map: Option<UserMapRef>,
+    /// The map the process that opened it was in: the ids a read shows
+    /// outside the map are the ones it numbers them by, as Linux's
+    /// `seq_user_ns` of the opener's credentials has it.
+    reader: Option<UserMapRef>,
 }
 
 /// Text in kernel memory that grows as it is written, or fails.
@@ -65,8 +68,14 @@ impl MapFileNode {
             (MapFile::Uid | MapFile::Gid, None) => {
                 idmap::text(&[Extent { inside: 0, outside: 0, count: u32::MAX }], &mut text)
             }
-            (MapFile::Uid, Some(map)) => lines(map.map.users(), &mut text),
-            (MapFile::Gid, Some(map)) => lines(map.map.groups(), &mut text),
+            (MapFile::Uid, Some(map)) => {
+                let seen = users::seen(map, Which::Users, self.reader.as_ref());
+                lines(&seen.map_err(|_| Error::NoMemory)?, &mut text)
+            }
+            (MapFile::Gid, Some(map)) => {
+                let seen = users::seen(map, Which::Groups, self.reader.as_ref());
+                lines(&seen.map_err(|_| Error::NoMemory)?, &mut text)
+            }
             (MapFile::Setgroups, map) => {
                 let allowed = !map.as_ref().is_some_and(|map| map.setgroups_denied());
                 text.write_str(idmap::setgroups_text(allowed))
@@ -77,13 +86,9 @@ impl MapFileNode {
     }
 }
 
-/// Writes the lines of `ranges`.
-fn lines(ranges: &[IdRange], text: &mut Text) -> fmt::Result {
-    for range in ranges {
-        let line = Extent { inside: range.inside, outside: range.outside, count: range.count };
-        idmap::text(&[line], text)?;
-    }
-    Ok(())
+/// Writes `lines`.
+fn lines(lines: &[Extent], text: &mut Text) -> fmt::Result {
+    idmap::text(lines, text)
 }
 
 /// The error of the call that the errno of a write to a map stands for.
@@ -175,8 +180,9 @@ pub fn make(
     close_on_exec: bool,
 ) -> core::result::Result<(), Status> {
     let id = crate::user::memberships::next_id();
+    let reader = user.process.credentials().inside.as_ref().map(|inside| inside.map.clone());
     let node: NodeRef =
-        mem::arc(MapFileNode { id, which, map }).map_err(|_| Kernel::NoMemory.status(0))?;
+        mem::arc(MapFileNode { id, which, map, reader }).map_err(|_| Kernel::NoMemory.status(0))?;
     let flags = if close_on_exec { PipeFlags::CLOSE_ON_EXEC } else { PipeFlags::NONE };
     own_file::install(user, node, to, flags)
 }

@@ -60,7 +60,7 @@ use crate::net::space::{self, SpaceRef as NetworkRef};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
 use crate::user::host::HostNameRef;
-use crate::user::memberships::{Memberships, MembershipsRef, MountSpace};
+use crate::user::memberships::{Memberships, MembershipsRef, MountSpace, Owner, Owners};
 use crate::user::numbers::{self, NumbersRef};
 use crate::user::objects::{self, Object};
 use crate::user::process::{ProcessObject, ProcessRef};
@@ -95,7 +95,8 @@ pub struct Linked {
     pub id: u64,
     /// The namespace.
     pub space: Space,
-    /// The map a process needs CAP_SYS_ADMIN over to join it.
+    /// The map a process needs CAP_SYS_ADMIN over to join it: the one that
+    /// owned it when it was made or joined ([`Owners`]).
     pub guard: Option<UserMapRef>,
 }
 
@@ -108,7 +109,7 @@ fn root_view(process: &ProcessObject) -> Option<MountSpace> {
     }
     let (_, root) = objects::directory(process.cspace(), SLOT_ROOT, Rights::NONE).ok()?;
     root.at.mount.view_id()?;
-    Some(MountSpace { root: root.at.clone(), owner: None })
+    Some(MountSpace::of(root.at.clone(), None))
 }
 
 /// The place of the System V objects `process` reaches, if it is not the
@@ -122,22 +123,57 @@ fn ipc_of(process: &ProcessObject) -> Option<crate::fs::shm::ipc::IpcRef> {
     ipc.id().map(|_| ipc)
 }
 
-/// The namespace `namespace` of `process`.
+/// The map that owns the mount namespace `space`, for a process in `own`
+/// (`None` for no map): the one that was current when it was made or
+/// joined if it was by a call of the Linux table, else the one a runtime
+/// made its view for, found among the maps the process is in or is below.
+/// `Err` for one owned by a map neither.
+fn owner_of_mount(
+    space: &MountSpace,
+    own: Option<&UserMapRef>,
+) -> core::result::Result<Option<UserMapRef>, ()> {
+    if let Some(owner) = &space.owner {
+        return Ok(Some(owner.clone()));
+    }
+    let id = space.root.mount.view_owner().unwrap_or(0);
+    if id == 0 {
+        return Ok(None);
+    }
+    let mut at = own.cloned();
+    while let Some(map) = at {
+        if map.id == id {
+            return Ok(Some(map));
+        }
+        let parent = map.parent.clone();
+        at = parent;
+    }
+    Err(())
+}
+
+/// The namespace `namespace` of `process`. Its guard is the map that owned
+/// it when it was made or joined ([`Owners`]), whatever map the process has
+/// entered since.
 #[inline(never)]
 pub fn linked(process: &ProcessObject, namespace: Namespace) -> Linked {
     let credentials = process.credentials();
     let own = credentials.inside.as_ref().map(|inside| inside.map.clone());
+    let record = process.memberships();
+    let owner = |pick: fn(&Owners) -> &Owner| {
+        let owner = record.as_deref().map_or(Owner::Initial, |held| pick(&held.owners).clone());
+        owner.map(own.as_ref())
+    };
     let machine = || Linked { id: namespace.machine_id(), space: Space::Machine, guard: None };
     match namespace {
         Namespace::Pid | Namespace::PidForChildren => {
-            let numbers = match namespace {
-                Namespace::PidForChildren => {
-                    process.children_numbers().or_else(|| process.numbers())
-                }
-                _ => process.numbers(),
+            let (numbers, guard) = match namespace {
+                Namespace::PidForChildren => match process.children_numbers() {
+                    Some(children) => (Some(children), owner(|owners| &owners.children)),
+                    None => (process.numbers(), owner(|owners| &owners.numbers)),
+                },
+                _ => (process.numbers(), owner(|owners| &owners.numbers)),
             };
             match numbers {
-                Some(space) => Linked { id: space.id(), space: Space::Numbers(space), guard: own },
+                Some(space) => Linked { id: space.id(), space: Space::Numbers(space), guard },
                 None => machine(),
             }
         }
@@ -146,18 +182,24 @@ pub fn linked(process: &ProcessObject, namespace: Namespace) -> Linked {
             None => Linked { id: namespace.machine_id(), space: Space::Machine, guard: None },
         },
         Namespace::Uts => match crate::user::host::held_rights(process) {
-            Some((host, rights)) => {
-                Linked { id: host.id(), space: Space::Host(host, rights), guard: own }
-            }
+            Some((host, rights)) => Linked {
+                id: host.id(),
+                space: Space::Host(host, rights),
+                guard: owner(|owners| &owners.host),
+            },
             None => machine(),
         },
         Namespace::Ipc => match ipc_of(process) {
-            Some(ipc) => Linked { id: ipc.id().unwrap_or(0), space: Space::Ipc(ipc), guard: own },
+            Some(ipc) => Linked {
+                id: ipc.id().unwrap_or(0),
+                space: Space::Ipc(ipc),
+                guard: owner(|owners| &owners.ipc),
+            },
             None => machine(),
         },
         Namespace::Mnt => match root_view(process) {
             Some(space) => {
-                let guard = space.owner.clone().or(own);
+                let guard = owner_of_mount(&space, own.as_ref()).unwrap_or_else(|()| own.clone());
                 let id = space.root.mount.view_id().unwrap_or(namespace.machine_id());
                 Linked { id, space: Space::Mount(space), guard }
             }
@@ -173,12 +215,20 @@ pub fn linked(process: &ProcessObject, namespace: Namespace) -> Linked {
                 }
             };
             match id {
-                Some(id) => Linked { id, space: Space::Cgroup(domain, id), guard: own },
+                Some(id) => Linked {
+                    id,
+                    space: Space::Cgroup(domain, id),
+                    guard: owner(|owners| &owners.cgroup),
+                },
                 None => machine(),
             }
         }
         Namespace::Net => match process.network() {
-            Some(space) => Linked { id: space.id(), space: Space::Network(space), guard: own },
+            Some(space) => Linked {
+                id: space.id(),
+                space: Space::Network(space),
+                guard: owner(|owners| &owners.network),
+            },
             None => machine(),
         },
         Namespace::Time | Namespace::TimeForChildren => machine(),
@@ -234,14 +284,21 @@ pub fn open(
 
 /// Opens the file `file` of `process`'s user map (`uid_map`, `gid_map` or
 /// `setgroups`) into the lowest free descriptor, closed by `exec` if
-/// `close_on_exec`: its slot. The file is of the map the process is in now.
+/// `close_on_exec`: its slot. The file is of the map the process is in now,
+/// and shows ids as the caller's map numbers them. `setgroups` opened to
+/// write (`writable`) needs CAP_SYS_ADMIN over the map: EACCES, as Linux's
+/// `proc_setgroups_open` answers; the other two ask when they are written.
 pub fn open_map(
     user: &UserRef,
     process: &ProcessObject,
     file: MapFile,
+    writable: bool,
     close_on_exec: bool,
 ) -> Result<u32> {
     let map = process.credentials().inside.as_ref().map(|inside| inside.map.clone());
+    if writable && file == MapFile::Setgroups && !admin_over(user, map.as_ref()) {
+        return fail(EACCES);
+    }
     into_free(user, 0, |slot| {
         crate::fs::map_file::make(user, file, map.clone(), slot, close_on_exec)?;
         Ok(slot)
@@ -412,24 +469,8 @@ pub fn chrooted(process: &ProcessObject) -> bool {
 /// no capability over.
 pub fn mount_owner(process: &ProcessObject) -> core::result::Result<Option<UserMapRef>, ()> {
     let root = root_view(process).ok_or(())?;
-    if let Some(owner) = root.owner {
-        return Ok(Some(owner));
-    }
-    let id = root.root.mount.view_owner().unwrap_or(0);
-    if id == 0 {
-        return Ok(None);
-    }
-    // Made by a runtime for the map the container's processes are in, or
-    // one of those above it.
-    let mut at = process.credentials().inside.as_ref().map(|inside| inside.map.clone());
-    while let Some(map) = at {
-        if map.id == id {
-            return Ok(Some(map));
-        }
-        let parent = map.parent.clone();
-        at = parent;
-    }
-    Err(())
+    let own = process.credentials().inside.as_ref().map(|inside| inside.map.clone());
+    owner_of_mount(&root, own.as_ref())
 }
 
 /// A capability waiting in a free slot of the caller's, which a call
@@ -468,16 +509,55 @@ pub struct Spaces {
     host: Option<(HostNameRef, Rights)>,
     /// Its network space.
     network: Option<NetworkRef>,
+    /// The owners of the namespaces it makes or joins, as the process's
+    /// record has them from then on; the initial one for each it does not.
+    /// The one for the number space is `children`'s.
+    owners: Owners,
     /// Whether its working directory is the new root (a mount join).
     at_root: bool,
 }
 
+/// What a process has once it leaves the map it is in for another: the map,
+/// and which namespaces it is in apart from the machine's, so that those
+/// that were the map's in the sense of [`Owner::Initial`] stay its
+/// ([`Owners::keep`]).
+struct Leaving {
+    own: Option<UserMapRef>,
+    exist: [bool; 6],
+}
+
+impl Leaving {
+    /// Of `process`, whose namespaces are those its calls reach now.
+    #[inline(never)]
+    fn of(process: &ProcessObject) -> Leaving {
+        let own = process.credentials().inside.as_ref().map(|inside| inside.map.clone());
+        let apart = |namespace| !matches!(linked(process, namespace).space, Space::Machine);
+        let exist = [
+            process.numbers().is_some(),
+            process.children_numbers().is_some(),
+            apart(Namespace::Ipc),
+            apart(Namespace::Cgroup),
+            apart(Namespace::Uts),
+            process.network().is_some(),
+        ];
+        Leaving { own, exist }
+    }
+}
+
 impl Spaces {
-    /// The memberships a process whose are `now` has once it is in them.
-    fn after(&self, now: Option<&Memberships>) -> Memberships {
+    /// The memberships a process whose are `now` has once it is in them,
+    /// having left the map it was in if `leaving` says it does.
+    fn after(&self, now: Option<&Memberships>, leaving: Option<&Leaving>) -> Memberships {
         let mut record = now.cloned().unwrap_or(Memberships::none());
+        if let Some(leaving) = leaving {
+            let kept = record.owners.keep(leaving.own.as_ref(), leaving.exist);
+            record.owners.put(&kept);
+        }
         if let Some(children) = &self.numbers {
             record.children.clone_from(children);
+            if children.is_some() {
+                record.owners.children = self.owners.children.clone();
+            }
         }
         self.keep_others(&mut record);
         record
@@ -494,19 +574,37 @@ impl Spaces {
         if let Some((space, _, _)) = &self.mount {
             record.mount = Some(space.clone());
         }
+        let mut set = self.owners.clone();
+        set.numbers = Owner::Initial;
+        set.children = Owner::Initial;
+        record.owners.put(&set);
     }
 
-    /// The memberships of a child a `clone` makes of a process whose are
-    /// `parent`: its parent's, but in the spaces made for it, and in the
-    /// number space it is process 1 of.
+    /// The memberships of a child a `clone` makes of the caller's process,
+    /// whose are `parent`: its parent's, but in the spaces made for it, and
+    /// in the number space it is process 1 of.
     ///
     /// # Errors
     ///
     /// ENOMEM.
-    pub fn child_record(&self, parent: &Option<MembershipsRef>) -> Result<Option<MembershipsRef>> {
+    pub fn child_record(
+        &self,
+        user: &UserRef,
+        parent: &Option<MembershipsRef>,
+    ) -> Result<Option<MembershipsRef>> {
         let mut record = Memberships::child_of(parent.as_deref());
+        if self.user.is_some() {
+            // The child leaves the map its parent is in, with the
+            // namespaces it shares.
+            let mut leaving = Leaving::of(&user.process);
+            leaving.exist[0] |= leaving.exist[1];
+            leaving.exist[1] = false;
+            let kept = record.owners.keep(leaving.own.as_ref(), leaving.exist);
+            record.owners.put(&kept);
+        }
         if let Some(Some(space)) = &self.numbers {
             record.numbers = Some(space.clone());
+            record.owners.numbers = self.owners.children.clone();
         }
         self.keep_others(&mut record);
         if record.is_none() {
@@ -576,11 +674,12 @@ impl Spaces {
         let mut staged = Slots::default();
         let now = process.memberships();
         let credentials = process.credentials();
+        let leaving = self.user.as_ref().map(|_| Leaving::of(process));
         let made = self.stage_slots(user, &mut staged).and_then(|()| {
-            let record = if self.is_memberships_empty() {
+            let record = if self.is_memberships_empty(now.as_deref(), leaving.as_ref()) {
                 None
             } else {
-                let record = self.after(now.as_deref());
+                let record = self.after(now.as_deref(), leaving.as_ref());
                 Some(record.record().map_err(|_| Error::Errno(ENOMEM))?)
             };
             let entered = match &self.user {
@@ -606,7 +705,7 @@ impl Spaces {
         {
             // Another thread changed them first: made again from what it
             // left.
-            let _ = process.change_memberships(|held| Ok(self.after(Some(held))));
+            let _ = process.change_memberships(|held| Ok(self.after(Some(held), leaving.as_ref())));
         }
         if let (Some(map), Some(new)) = (&self.user, entered)
             && process.replace_credentials(&credentials, new).is_err()
@@ -632,12 +731,20 @@ impl Spaces {
         Ok(())
     }
 
-    /// Whether it changes none of the process's memberships.
-    fn is_memberships_empty(&self) -> bool {
+    /// Whether it changes none of the process's memberships, `now`: no
+    /// space, and no owner it keeps for the map it leaves.
+    fn is_memberships_empty(&self, now: Option<&Memberships>, leaving: Option<&Leaving>) -> bool {
+        let kept = match (now, leaving) {
+            (Some(now), Some(leaving)) => now.owners.keep(leaving.own.as_ref(), leaving.exist),
+            (None, Some(leaving)) => Owners::none().keep(leaving.own.as_ref(), leaving.exist),
+            _ => Owners::none(),
+        };
         self.numbers.is_none()
             && self.ipc.is_none()
             && self.cgroup.is_none()
             && self.mount.is_none()
+            && self.owners.is_initial()
+            && kept.is_initial()
     }
 
     /// Puts `child`, a process `clone` made that has not run, in them: its
@@ -711,21 +818,31 @@ pub fn put_root(
         )?;
         Ok(slot)
     })?;
-    if let Some(space) = space {
-        let kept = user.process.change_memberships(|now| {
-            let mut record = now.clone();
-            record.mount = Some(space.clone());
-            Ok(record)
-        });
-        if let Err(status) = kept {
-            let _ = caps::delete_by(user, SlotRef::new(user.cspace, scratch));
-            return Err(Error::Native(status));
-        }
+    if let Some(space) = space
+        && let Err(status) = keep_mount_space(&user.process, &space)
+    {
+        let _ = caps::delete_by(user, SlotRef::new(user.cspace, scratch));
+        return Err(Error::Native(status));
     }
     let to = SlotRef::new(user.cspace, SLOT_ROOT);
     let _ = caps::delete(to);
     let _ = caps::move_cap(SlotRef::new(user.cspace, scratch), to);
     Ok(())
+}
+
+/// Makes `space` the mount namespace in `process`'s memberships. Out of
+/// line, so that the record it copies is not in the frame of its callers
+/// (ADR 0058).
+#[inline(never)]
+fn keep_mount_space(
+    process: &ProcessObject,
+    space: &MountSpace,
+) -> core::result::Result<(), radix_abi::Status> {
+    process.change_memberships(|now| {
+        let mut record = now.clone();
+        record.mount = Some(space.clone());
+        Ok(record)
+    })
 }
 
 /// The root of `process` as a file, with the capability's rights: what a
@@ -747,29 +864,43 @@ fn owner_after(spaces: &Spaces, own: Option<UserMapRef>) -> Option<UserMapRef> {
 /// attachment of it locked if `owner` is not the map that owns the one it
 /// is a copy of (as Linux locks the mounts of a namespace copied into a new
 /// user namespace). The machine's root, which is no view, is a view of its
-/// own over it.
+/// own over it. A process that called `chroot` is a copy of the whole
+/// namespace, and is put at the same path in the copy: the root it is
+/// given is where its `chroot`s led there ([`MountSpace::chroot`]).
 fn copy_mount(user: &UserRef, owner: Option<&UserMapRef>) -> Result<(MountSpace, FileRef, Rights)> {
     let process = &user.process;
-    // A copy would put a chrooted process back at the namespace's root.
-    if chrooted(process) {
-        return fail(EPERM);
-    }
     let (rights, root) = root_file(process)?;
+    // The namespace's root, and the path the process's lies at from it.
+    let (from, chroot) = match process.mount_space() {
+        Some(space) if chrooted(process) => match space.chroot {
+            Some(path) => (space.root, Some(path)),
+            None => return fail(EPERM),
+        },
+        _ => (root.at.clone(), None),
+    };
     let me = crate::user::users::Caller::new();
     let who = crate::user::files::who(&me, rights, &root)?;
     let vfs = crate::user::files::vfs()?;
     let id = crate::user::memberships::next_id();
     let owner_id = owner.map_or(0, |map| map.id);
-    let at = match root.at.mount.view_owner() {
-        Some(was) => vfs.copy_view(&root.at, was != owner_id, id, owner_id),
+    let at = match from.mount.view_owner() {
+        Some(was) => vfs.copy_view(&from, was != owner_id, id, owner_id),
         None => vfs.make_view(&who, id, owner_id).and_then(|at| {
-            vfs.attach_under(&at, ".", &root.at, &who, AttachFlags::default())?;
+            vfs.attach_under(&at, ".", &from, &who, AttachFlags::default())?;
             Ok(at)
         }),
     }
     .map_err(|err| Error::Errno(mount_errno(err)))?;
-    let file = FileObject::new(at.clone(), root.name.clone()).ok_or(Error::Errno(ENOMEM))?;
-    Ok((MountSpace { root: at, owner: owner.cloned() }, file, rights))
+    let place = match &chroot {
+        Some(path) => {
+            let path = core::str::from_utf8(path).map_err(|_| Error::Errno(ENOENT))?;
+            vfs.resolve(&who, &at, path).map_err(|err| Error::Errno(mount_errno(err)))?
+        }
+        None => at.clone(),
+    };
+    let file = FileObject::new(place, root.name.clone()).ok_or(Error::Errno(ENOMEM))?;
+    let space = MountSpace { root: at, owner: owner.cloned(), chroot, stacked_old: None };
+    Ok((space, file, rights))
 }
 
 /// The errno a view call's error stands for.
@@ -815,9 +946,10 @@ fn current_ipc(process: &ProcessObject) -> Option<IpcRef> {
 ///
 /// # Errors
 ///
-/// EPERM for NEWUSER from a chrooted process, and for any other without
-/// CAP_SYS_ADMIN over the map that owns it, and for NEWNS from a chrooted
-/// process; ENOSPC for a user map or a number space too deep; ENOMEM.
+/// EPERM for NEWUSER from a chrooted process or one whose user or group the
+/// map it is in has no id for ([`users::creatable`]), and for any other
+/// without CAP_SYS_ADMIN over the map that owns it; ENOSPC for a user map or
+/// a number space too deep; ENOMEM.
 pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces> {
     let process = &user.process;
     // A call on the caller's own process changes what its threads share:
@@ -830,9 +962,7 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
     }
     let mut spaces = Spaces::default();
     if flags & clone::CLONE_NEWUSER != 0 {
-        if chrooted(process) {
-            return fail(EPERM);
-        }
+        users::creatable(process, chrooted(process)).map_err(Error::Errno)?;
         spaces.user = Some(users::make_pending(process).map_err(Error::Errno)?);
     }
     let rest = flags & !clone::CLONE_NEWUSER;
@@ -847,14 +977,19 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
     if rest & clone::CLONE_NEWNS != 0 {
         spaces.mount = Some(copy_mount(user, owner.as_ref())?);
     }
+    // Each space made is owned by the map that makes it, whatever map the
+    // process enters later.
+    let owned = Owner::of(owner.clone());
     if rest & clone::CLONE_NEWUTS != 0 {
         let names = super::process::host_names(process);
         spaces.host = Some((crate::user::host::copy(names)?, ObjectKind::HostName.rights()));
+        spaces.owners.host = owned.clone();
     }
     if rest & clone::CLONE_NEWIPC != 0 {
         let current = current_ipc(process).ok_or(Error::Errno(ENOMEM))?;
         let id = crate::user::memberships::next_id();
         spaces.ipc = Some(current.apart(id)?);
+        spaces.owners.ipc = owned.clone();
     }
     if rest & clone::CLONE_NEWPID != 0 {
         let parent = process.children_numbers().or_else(|| process.numbers());
@@ -866,15 +1001,18 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
             }
         })?;
         spaces.numbers = Some(Some(made));
+        spaces.owners.children = owned.clone();
     }
     if rest & clone::CLONE_NEWCGROUP != 0 {
         let domain = process.account().domain().clone();
         spaces.cgroup = Some((domain, crate::user::memberships::next_id()));
+        spaces.owners.cgroup = owned.clone();
     }
     if rest & clone::CLONE_NEWNET != 0 {
         let authority = net_authority(user);
         let space = space::make(authority, process.user(), process.network(), false)?;
         spaces.network = Some(space);
+        spaces.owners.network = owned;
     }
     Ok(spaces)
 }
@@ -886,9 +1024,11 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
 ///   and in a process of several threads `CLONE_THREAD`, `CLONE_SIGHAND`,
 ///   `CLONE_VM`, `CLONE_NEWUSER` and `CLONE_NEWNS` (Linux changes the
 ///   calling thread's, where Dukovo's root is the process's).
-/// - EPERM: `CLONE_NEWUSER` or `CLONE_NEWNS` from a chrooted process, and
-///   any other `CLONE_NEW*` flag without CAP_SYS_ADMIN over the map the
-///   call leaves it in.
+/// - EPERM: `CLONE_NEWUSER` from a chrooted process or one whose user or
+///   group the map it is in has no id for, and any other `CLONE_NEW*` flag
+///   without CAP_SYS_ADMIN over the map the call leaves it in. A chrooted
+///   process's `CLONE_NEWNS` copies the namespace and leaves the process at
+///   the same path in it.
 /// - ENOSPC: a user map 32 deep or a number space 8 deep.
 /// - ENOMEM.
 ///
@@ -977,24 +1117,44 @@ fn may_join(
 /// What joining `join` changes, added to `spaces`.
 #[inline(never)]
 fn add_join(user: &UserRef, spaces: &mut Spaces, join: Join) -> Result<()> {
+    // What it joins is owned by the map the file guards, which stays its
+    // owner whatever the process is in.
+    let owner = Owner::of(join.guard.clone());
     match join.space {
         Space::Users(map) => spaces.user = Some(map),
         Space::Numbers(space) => {
             let own = user.process.numbers();
             let is_own = own.as_ref().is_some_and(|own| Arc::ptr_eq(own, &space));
             spaces.numbers = Some(if is_own { None } else { Some(space) });
+            spaces.owners.children = owner;
         }
-        Space::Host(host, rights) => spaces.host = Some((host, rights)),
-        Space::Ipc(ipc) => spaces.ipc = Some(ipc),
-        Space::Mount(space) => {
+        Space::Host(host, rights) => {
+            spaces.host = Some((host, rights));
+            spaces.owners.host = owner;
+        }
+        Space::Ipc(ipc) => {
+            spaces.ipc = Some(ipc);
+            spaces.owners.ipc = owner;
+        }
+        Space::Mount(mut space) => {
             let (rights, root) = root_file(&user.process)?;
             let file = FileObject::new(space.root.clone(), root.name.clone())
                 .ok_or(Error::Errno(ENOMEM))?;
+            // The process is at the namespace's root, with no `chroot` and
+            // no old root of a pivot beneath it.
+            space.chroot = None;
+            space.stacked_old = None;
             spaces.mount = Some((space, file, rights));
             spaces.at_root = true;
         }
-        Space::Cgroup(domain, id) => spaces.cgroup = Some((domain, id)),
-        Space::Network(space) => spaces.network = Some(space),
+        Space::Cgroup(domain, id) => {
+            spaces.cgroup = Some((domain, id));
+            spaces.owners.cgroup = owner;
+        }
+        Space::Network(space) => {
+            spaces.network = Some(space);
+            spaces.owners.network = owner;
+        }
         Space::Machine => {}
     }
     Ok(())
@@ -1027,8 +1187,8 @@ fn pidfd_process(user: &UserRef, slot: u32) -> Option<ProcessRef> {
 ///
 /// - EBADF for a descriptor that is not open; EINVAL for one that is
 ///   neither a namespace file nor a pidfd, for an `nstype` that is not the
-///   file's kind, and for a pidfd's flags that are none or not a
-///   `CLONE_NEW*`.
+///   file's kind, and for a pidfd's flags that are none, not a
+///   `CLONE_NEW*`, or `CLONE_NEWTIME` (one clock), whatever else they hold.
 /// - EINVAL for its own user map (re-entering), for a pid space neither its
 ///   own nor below it, and for a user or mount join in a process of
 ///   several threads.
@@ -1057,14 +1217,16 @@ pub fn setns(user: &UserRef, fd: u64, nstype: u64) -> Result<u64> {
         let joining_user = namespace == Namespace::User;
         join_one(user, &mut spaces, Join { namespace, space, guard }, own.as_ref(), joining_user)?;
     } else if let Some(target) = pidfd_process(user, slot) {
+        // Without CLONE_NEWTIME (0x80): one clock, so that a kernel without
+        // time namespaces refuses the flag with the others, before any is
+        // joined (`check_setns_flags`).
         const KNOWN: u32 = 0x0002_0000
             | 0x0200_0000
             | 0x0400_0000
             | 0x0800_0000
             | 0x1000_0000
             | 0x2000_0000
-            | 0x4000_0000
-            | 0x80;
+            | 0x4000_0000;
         if nstype == 0 || nstype & !KNOWN != 0 {
             return fail(EINVAL);
         }
@@ -1076,11 +1238,6 @@ pub fn setns(user: &UserRef, fd: u64, nstype: u64) -> Result<u64> {
             let Linked { space, guard, .. } = linked(&target, namespace);
             let join = Join { namespace, space, guard };
             join_one(user, &mut spaces, join, own.as_ref(), joining_user)?;
-        }
-        // One clock: a time namespace is the machine's, which no process
-        // has the capability over.
-        if nstype & Namespace::Time.clone_flag() != 0 {
-            return fail(EPERM);
         }
     } else {
         return fail(EINVAL);

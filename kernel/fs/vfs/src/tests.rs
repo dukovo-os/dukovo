@@ -689,6 +689,19 @@ fn symbolic_links_are_followed() {
     };
     assert_eq!(real(&root, "rel/file"), "a/b/file");
     assert_eq!(real(&root, "a/up"), "a/b/file");
+    // The last name stays a link when it is not to be followed, unless a
+    // `/` follows it; a link before it is followed all the same.
+    let kept = |path: &str, follow: bool| {
+        let mut out = [0u8; 64];
+        let n = vfs.real_path_of(&K, &root, path, follow, &mut SliceMut(&mut out[..])).unwrap();
+        String::from(core::str::from_utf8(&out[..n]).unwrap())
+    };
+    assert_eq!(kept("rel", false), "rel");
+    assert_eq!(kept("rel", true), "a/b");
+    assert_eq!(kept("rel/", false), "a/b");
+    assert_eq!(kept("a/up", false), "a/up");
+    assert_eq!(kept("rel/file", false), "a/b/file");
+    assert_eq!(kept("dangling", false), "dangling");
     assert_eq!(real(&root, "rel/.."), "a");
     assert_eq!(real(&root, "rel/../../a/b/.."), "a");
     // `..` after a file, here the one `abs` leads to, is not there.
@@ -4464,6 +4477,31 @@ mod view_stack {
         assert_eq!(vfs.detach(&nested, "data", true), Err(Error::NotPermitted));
         assert_eq!(read(&vfs, &nested, "old/bin/sh").unwrap(), b"sh");
         vfs.detach(&nested, "old", false).unwrap();
+    }
+
+    #[test]
+    fn pivot_root_over_keeps_the_new_root_and_attaches_the_old_one_nowhere() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach_under(&view, "newroot", &place(&vfs, "newroot"), &ALICE, RW).unwrap();
+        vfs.attach(&view, "newroot/data", &place(&vfs, "scratch"), &ALICE, LOCKED).unwrap();
+        let new = place_in(&vfs, &view, "newroot");
+        let pivoted = vfs.pivot_root_over(&view, &new, false, 7, 3).unwrap();
+        assert_eq!(pivoted.mount.view_id(), Some(7));
+        assert_eq!(read(&vfs, &pivoted, "bin/ash").unwrap(), b"ash");
+        assert_eq!(read(&vfs, &pivoted, "data/note").unwrap(), b"note");
+        assert_eq!(vfs.detach(&pivoted, "data", false), Err(Error::NotPermitted));
+        // Nothing of the old root is reached by any name, `..` included.
+        assert_eq!(vfs.stat(&ALICE, &pivoted, "old/bin").err(), Some(Error::NotFound));
+        assert_eq!(vfs.stat(&ALICE, &pivoted, "bin/sh").err(), Some(Error::NotFound));
+        assert_eq!(vfs.stat(&ALICE, &pivoted, "..").unwrap().kind, Kind::Directory);
+        assert_eq!(read(&vfs, &pivoted, "../bin/ash").unwrap(), b"ash");
+        // The old view is as it was, and its root is still the caller's to
+        // hold, as it is the one the pivot left.
+        assert_eq!(read(&vfs, &view, "bin/sh").unwrap(), b"sh");
+        assert_eq!(read(&vfs, &view, "newroot/bin/ash").unwrap(), b"ash");
+        // As `pivot_root` refuses what has no view's root to leave.
+        assert_eq!(vfs.pivot_root_over(&new, &new, false, 8, 0).err(), Some(Error::NotSupported));
     }
 
     #[test]

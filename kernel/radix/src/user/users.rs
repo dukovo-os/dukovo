@@ -43,7 +43,7 @@ use radix_linux::credentials::{
 };
 use radix_linux::errno::{EINVAL, ENOMEM, ENOSPC, EPERM};
 use radix_linux::idmap::{self, Extent, Writer};
-use radix_sync::SpinLock;
+use radix_sync::{Once, SpinLock};
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::mode;
 use radix_vfs::owners::{IdMap, IdRange, InsideWho, RANGES_MAX, UNMAPPED};
@@ -68,7 +68,9 @@ const LEVEL_MAX: u32 = 32;
 /// A user map.
 #[derive(Debug)]
 pub struct UserMap {
-    /// Its ranges, and the person who made it.
+    /// Its ranges, and the person who made it. The outside ids of a map made
+    /// below another are machine ids: [`set_ranges`] composes the lines
+    /// written through its parent's.
     pub map: IdMap,
     /// Its number, which radix-user-map(2)'s `info` gives so that linuxd
     /// can tell maps apart.
@@ -92,6 +94,33 @@ pub struct UserMap {
     /// Whether `/proc/<n>/setgroups` has been given up by writing `deny`:
     /// the map's `setgroups` is refused for good.
     setgroups_denied: AtomicBool,
+    /// The lines written to `uid_map` and `gid_map` of a map made below
+    /// another, as written: with outside ids in the parent's. Its `map`
+    /// holds them composed through the parent's lines into machine ids,
+    /// which what the files show and check against are.
+    written: Written,
+}
+
+/// The lines of a nested map as they were written ([`UserMap::written`]).
+struct Written {
+    users: Once<KVec<IdRange>>,
+    groups: Once<KVec<IdRange>>,
+}
+
+impl Written {
+    /// Lines not written yet.
+    const fn new() -> Written {
+        Written { users: Once::new(), groups: Once::new() }
+    }
+}
+
+impl core::fmt::Debug for Written {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Written")
+            .field("users", &self.users.get().map(|lines| &lines[..]))
+            .field("groups", &self.groups.get().map(|lines| &lines[..]))
+            .finish()
+    }
 }
 
 /// A map, shared by its capabilities, the directory capabilities it is on
@@ -121,7 +150,19 @@ impl UserMap {
             pending: false,
             maker,
             setgroups_denied: AtomicBool::new(false),
+            written: Written::new(),
         }
+    }
+
+    /// Its lines of `which` kind as they were written, with outside ids in
+    /// its parent's ids: its ranges themselves if it has no parent, which
+    /// are the machine's already.
+    pub fn written(&self, which: Which) -> &[IdRange] {
+        let lines = match which {
+            Which::Users => self.written.users.get(),
+            Which::Groups => self.written.groups.get(),
+        };
+        lines.map_or_else(|| which.of(self), |lines| &lines[..])
     }
 
     /// Whether `setgroups` may be called inside it, as Linux's
@@ -380,6 +421,48 @@ impl Which {
     }
 }
 
+/// `range` as the lines of a map file have it.
+fn extent(range: &IdRange) -> Extent {
+    Extent { inside: range.inside, outside: range.outside, count: range.count }
+}
+
+/// The lines `uid_map` or `gid_map` (`which`) of `map` show to a process in
+/// the map `reader` (`None` for no map), as Linux's `map_show` writes them:
+/// their outside ids are the ids that machine ids have in the namespace the
+/// reader reads in, which is its own, or its parent's when it is in `map`
+/// itself. So a reader in the map or in its parent sees the lines as they
+/// were written; one in no map sees machine ids, composed; one in an
+/// ancestor between sees them as its map numbers them; and an id the
+/// reader's map holds none for shows as `u32::MAX`, as `from_kuid` gives.
+///
+/// # Errors
+///
+/// ENOMEM.
+pub fn seen(
+    map: &UserMapRef,
+    which: Which,
+    reader: Option<&UserMapRef>,
+) -> core::result::Result<KVec<Extent>, i32> {
+    let is = |other: Option<&UserMapRef>| match (reader, other) {
+        (None, None) => true,
+        (Some(a), Some(b)) => KArc::ptr_eq(a, b),
+        _ => false,
+    };
+    let near = is(Some(map)) || is(map.parent.as_ref());
+    let ranges = if near { map.written(which) } else { which.of(map) };
+    let mut lines = mem::vec_with_capacity(ranges.len()).map_err(|_| ENOMEM)?;
+    for range in ranges {
+        let mut line = extent(range);
+        if !near && let Some(reader) = reader {
+            // Only the first id of a line is looked up, as `map_show` does.
+            line.outside = idmap::lift(which.of(reader).iter().map(extent), range.outside, 1)
+                .unwrap_or(u32::MAX);
+        }
+        mem::push(&mut lines, line).map_err(|_| ENOMEM)?;
+    }
+    Ok(lines)
+}
+
 /// Whether a process with `credentials` has capability `cap` in the user
 /// map `target` (the machine's for `None`), by Linux's `cap_capable`: it
 /// holds it in the map it is in; or the map it is in is `target` or an
@@ -446,8 +529,42 @@ pub fn make_pending(process: &ProcessObject) -> core::result::Result<UserMapRef,
         pending: true,
         maker,
         setgroups_denied: AtomicBool::new(false),
+        written: Written::new(),
     };
     mem::arc(map).map_err(|_| ENOMEM)
+}
+
+/// Whether a process may make a user map for `unshare(CLONE_NEWUSER)` or a
+/// `clone` with it, in Linux's order (`create_user_ns`): a map no more than
+/// 32 deep below the machine's; the process is not in a `chroot`
+/// (`chrooted`); and the user and group it acts as have ids in the map it
+/// is in, `kuid_has_mapping` for each. A process in no map always has.
+///
+/// # Errors
+///
+/// ENOSPC, EPERM.
+pub fn creatable(process: &ProcessObject, chrooted: bool) -> core::result::Result<(), i32> {
+    let credentials = process.credentials();
+    let level = credentials.inside.as_ref().map_or(0, |inside| inside.map.level);
+    if level > LEVEL_MAX {
+        return Err(ENOSPC);
+    }
+    if chrooted {
+        return Err(EPERM);
+    }
+    match &credentials.inside {
+        Some(inside) => {
+            let held = &inside.credentials;
+            if inside.map.map.has_user(held.effective_user)
+                && inside.map.map.has_group(held.effective_group)
+            {
+                Ok(())
+            } else {
+                Err(EPERM)
+            }
+        }
+        None => Ok(()),
+    }
 }
 
 /// radix-process(2)'s `user_map_pending`: [`make_pending`] for the caller,
@@ -537,8 +654,11 @@ pub fn writable(
 
 /// Sets the ranges `lines` of `which` kind of `map`, written by `process`
 /// ([`writable`] has said it may write): each outside range lies within
-/// the parent's inside ids (EPERM if not), and the writer is allowed these
-/// ids by Linux's `new_idmap_permitted` ([`idmap::permitted`]).
+/// one of the parent's inside ranges (EPERM if not), and the writer is
+/// allowed these ids by Linux's `new_idmap_permitted` ([`idmap::permitted`]).
+/// A map made below another holds the lines composed through the parent's
+/// ranges, which are machine ids already ([`idmap::compose`]), and keeps
+/// them as written for its files ([`UserMap::written`]).
 ///
 /// # Errors
 ///
@@ -551,26 +671,33 @@ pub fn set_ranges(
     lines: &[Extent],
 ) -> core::result::Result<(), i32> {
     let credentials = process.credentials();
-    let in_parent = |line: &Extent| match &map.parent {
-        None => true,
-        Some(parent) => {
-            which.of(parent).iter().any(|r| idmap::lies_within(line, r.inside, r.count))
-        }
-    };
-    if !lines.iter().all(in_parent) {
-        return Err(EPERM);
-    }
     let mut ranges = mem::vec_with_capacity(lines.len()).map_err(|_| ENOMEM)?;
     for line in lines {
-        let range = IdRange { inside: line.inside, outside: line.outside, count: line.count };
+        let outside = match &map.parent {
+            None => line.outside,
+            Some(parent) => {
+                idmap::compose(which.of(parent).iter().map(extent), line).ok_or(EPERM)?
+            }
+        };
+        let range = IdRange { inside: line.inside, outside, count: line.count };
         mem::push(&mut ranges, range).map_err(|_| ENOMEM)?;
+    }
+    let mut written: KVec<IdRange> = mem::vec();
+    if map.parent.is_some() {
+        written = mem::vec_with_capacity(lines.len()).map_err(|_| ENOMEM)?;
+        for line in lines {
+            let range = IdRange { inside: line.inside, outside: line.outside, count: line.count };
+            mem::push(&mut written, range).map_err(|_| ENOMEM)?;
+        }
+        // In the order the map keeps its own, by inside id.
+        written.sort_unstable_by_key(|range| range.inside);
     }
     let group = which == Which::Groups;
     let _writing = WRITES.lock();
     let writer = Writer {
         privileged: capable(&credentials, map.parent.as_ref(), which.setid()),
         maker: credentials.identity.user == map.map.owner,
-        maker_id: if group { map.maker.1 } else { map.maker.0 },
+        own_id: writer_id(&credentials, map, group),
         groups_denied: map.setgroups_denied(),
     };
     idmap::permitted(lines, group, &writer)?;
@@ -582,7 +709,37 @@ pub fn set_ranges(
         radix_vfs::Error::NotPermitted => EPERM,
         radix_vfs::Error::NoMemory => ENOMEM,
         _ => EINVAL,
-    })
+    })?;
+    if map.parent.is_some() {
+        let cell = match which {
+            Which::Users => &map.written.users,
+            Which::Groups => &map.written.groups,
+        };
+        // Set once, as the ranges are, under the same lock.
+        let _ = cell.set(written);
+    }
+    Ok(())
+}
+
+/// The writer's own effective user (group for `group`) in the ids of the
+/// map's parent, which `new_idmap_permitted` compares the one id a writer
+/// without the capability maps with: for a writer in the parent, its own
+/// effective id there (the person it acts for outside every map); for one
+/// in the map itself, the one that made it, whose it still is.
+fn writer_id(credentials: &credentials::Credentials, map: &UserMapRef, group: bool) -> u32 {
+    match &credentials.inside {
+        Some(inside) if KArc::ptr_eq(&inside.map, map) => {
+            if group {
+                map.maker.1
+            } else {
+                map.maker.0
+            }
+        }
+        Some(inside) if group => inside.credentials.effective_group,
+        Some(inside) => inside.credentials.effective_user,
+        None if group => credentials.identity.group,
+        None => credentials.identity.user,
+    }
 }
 
 /// Writes `allow` (true) or `deny` to the map's `setgroups`, as Linux's

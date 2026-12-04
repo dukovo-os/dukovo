@@ -2200,6 +2200,66 @@ fn mount_flags_pick_the_operation_as_path_mount_does() {
 }
 
 #[test]
+fn mount_refuses_the_flag_no_program_has_before_it_asks_for_privilege() {
+    use crate::mounts::*;
+    assert_eq!(check_flags(0), Ok(()));
+    assert_eq!(check_flags(MS_BIND | MS_REC | MS_RDONLY), Ok(()));
+    // Which of the propagation flags are too many is the later check's.
+    assert_eq!(check_flags(MS_PRIVATE | MS_SHARED | MS_RDONLY), Ok(()));
+    assert_eq!(check_flags(MS_NOUSER), Err(EINVAL));
+    assert_eq!(check_flags(MS_NOUSER | MS_BIND), Err(EINVAL));
+    // The magic number's own high bits include that flag's, and go with it.
+    assert_eq!(check_flags(MS_MGC_VAL | MS_BIND), Ok(()));
+    assert_eq!(check_flags(MS_MGC_VAL | MS_NOUSER), Ok(()));
+}
+
+fn moved(cwd: &str, new: &str, put_old: Option<&str>) -> String {
+    let mut out = [0u8; 64];
+    let len = crate::mounts::directory_after(
+        cwd.as_bytes(),
+        new.as_bytes(),
+        put_old.map(str::as_bytes),
+        &mut out,
+    )
+    .unwrap();
+    String::from_utf8(out[..len].to_vec()).unwrap()
+}
+
+#[test]
+fn a_working_directory_beneath_the_new_root_loses_the_roots_path() {
+    assert_eq!(moved("/new", "new", None), "/");
+    assert_eq!(moved("/new/sub/deeper", "new", None), "/sub/deeper");
+    assert_eq!(moved("new/sub", "/new/", None), "/sub");
+    assert_eq!(moved("/a/b/c", "a/b", Some("old")), "/c");
+    // The root of the whole tree takes nothing off.
+    assert_eq!(moved("/x/y", "", None), "/x/y");
+    assert_eq!(moved("/", "", None), "/");
+    // A name that only starts as the new root's is not beneath it.
+    assert_eq!(moved("/newer", "new", None), "/");
+}
+
+#[test]
+fn a_working_directory_elsewhere_is_in_the_old_tree_where_the_old_root_is_attached() {
+    assert_eq!(moved("/other", "new", Some("old")), "/old/other");
+    assert_eq!(moved("/", "new", Some("old")), "/old");
+    assert_eq!(moved("/", "new", Some("a/old")), "/a/old");
+    assert_eq!(moved("/x/y", "new", Some("/old/")), "/old/x/y");
+    // Where no path leads to it: the root.
+    assert_eq!(moved("/other", "new", None), "/");
+    assert_eq!(moved("/", "new", None), "/");
+}
+
+#[test]
+fn a_moved_working_directory_that_does_not_fit_is_enametoolong() {
+    let mut out = [0u8; 4];
+    assert_eq!(
+        crate::mounts::directory_after(b"/new/sub/deeper", b"new", None, &mut out),
+        Err(ENAMETOOLONG)
+    );
+    assert_eq!(crate::mounts::directory_after(b"/new/sub", b"new", None, &mut out), Ok(4));
+}
+
+#[test]
 fn a_propagation_change_takes_one_flag_and_no_other_but_rec_and_silent() {
     use crate::mounts::*;
     for kind in [MS_SHARED, MS_PRIVATE, MS_SLAVE, MS_UNBINDABLE] {
@@ -2251,5 +2311,19 @@ proptest! {
     fn no_mount_or_umount_flags_make_the_classifiers_panic(flags in any::<u64>()) {
         let _ = crate::mounts::classify_mount(flags);
         let _ = crate::mounts::classify_umount(flags);
+        let _ = crate::mounts::check_flags(flags);
+    }
+
+    #[test]
+    fn no_working_directory_makes_the_moved_one_panic(
+        cwd in proptest::collection::vec(any::<u8>(), 0..24),
+        new in proptest::collection::vec(any::<u8>(), 0..24),
+        old in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..24)),
+    ) {
+        let mut out = [0u8; 40];
+        if let Ok(len) = crate::mounts::directory_after(&cwd, &new, old.as_deref(), &mut out) {
+            prop_assert_eq!(out[0], b'/');
+            prop_assert!(len >= 1);
+        }
     }
 }
