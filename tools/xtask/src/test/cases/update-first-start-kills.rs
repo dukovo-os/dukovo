@@ -3,7 +3,7 @@
 
 //! An update's first start, killed again and again, ends on a slot that
 //! works (ADR 0536). The test update is staged and the machine restarted,
-//! so that GRUB starts slot B as a try. The machine is then reset, as a
+//! so that the boot manager starts slot B as a try. The machine is then reset, as a
 //! power cut would, after a random time of 1 to 40 seconds, again and
 //! again: 6 times, or as many as the environment variable OB_TEST_KILLS
 //! says. The seed of the times is printed, and OB_TEST_SEED sets it, so

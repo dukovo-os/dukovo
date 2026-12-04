@@ -5,9 +5,9 @@
 //! tries (ADR 0452). The test update staged into slot B starts its kernel
 //! with `test-hang`, which has Spark stop responding once it has started
 //! QEMU's i6300esb watchdog, at every start; the watchdog restarts the
-//! machine 10 seconds later. GRUB takes a try before each start, and
-//! shows its menu after the first; with none left, it starts slot A,
-//! saying the update failed, and slot A's health check acknowledges the
+//! machine 10 seconds later. The boot manager takes a try before each start,
+//! and shows its start-trouble screen after the first; with none left, it
+//! starts slot A, and slot A's health check acknowledges the
 //! fallback.
 
 use super::super::*;
@@ -37,7 +37,7 @@ fn update_hang(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     started(vm, 'a')?;
     stage(vm, "hang")?;
     restart(vm)?;
-    tries(vm, &version, "spark: not responding, as the kernel's test-hang asks, at every start")?;
+    tries(vm, "spark: not responding, as the kernel's test-hang asks, at every start")?;
     vm.expect("spark: the update in slot b fell back: putting the settings from before it back")?;
     vm.expect_ahead("spark: the watchdog restarted the machine: the last boot stopped responding")?;
     started(vm, 'a')?;

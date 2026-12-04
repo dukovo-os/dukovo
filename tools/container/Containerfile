@@ -32,7 +32,7 @@ RUN test -n "$RUST_TOOLCHAIN" \
         | CARGO_HOME=/usr/local/cargo sh -s -- -y --no-modify-path --profile minimal \
             --default-toolchain "$RUST_TOOLCHAIN" \
             --component rustfmt,clippy,rust-src,llvm-tools \
-            --target aarch64-unknown-none \
+            --target aarch64-unknown-none,x86_64-unknown-uefi \
     && chmod -R a+rX /usr/local/rustup /usr/local/cargo
 
 # GitHub's release downloads sometimes answer 504 for a while; build the

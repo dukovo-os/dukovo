@@ -842,6 +842,17 @@ pub fn bisect_result(search: &Search) -> Vec<String> {
     lines
 }
 
+/// Where the machine's own boot options are, on the EFI system partition:
+/// the boot manager reads them from its start settings (boot-setup(8)
+/// *settings* writes them), GRUB from its own file.
+fn own_options() -> &'static str {
+    if util::kernel_word("loader=").as_deref() == Some("dukovo") {
+        "boot/grub/start.env"
+    } else {
+        "boot/grub/installed.cfg"
+    }
+}
+
 /// The fix of `lever`, which the owner takes.
 fn fix(search: &Search, lever: &Lever) -> Vec<String> {
     match (lever.kind, &lever.before) {
@@ -861,12 +872,13 @@ fn fix(search: &Search, lever: &Lever) -> Vec<String> {
         )],
         (Kind::Options, before) => vec![format!(
             "Start {} ran with `{}`, and start {} with `{}`. serial(8) sets the console's \
-             flags; the others are the slot's, or the machine's own in boot/grub/installed.cfg \
-             on the EFI system partition.",
+             flags; the others are the slot's, or the machine's own in {} on the EFI system \
+             partition.",
             search.good,
             before.as_deref().unwrap_or_default(),
             search.failed,
-            lever.after
+            lever.after,
+            own_options()
         )],
     }
 }

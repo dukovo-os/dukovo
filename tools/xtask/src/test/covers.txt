@@ -231,6 +231,17 @@ blocking userspace/posix/blockingtest.c userspace/programs/accounts/ userspace/p
 blocking userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 blocking userspace/programs/systools/src/firewall.rs userspace/programs/systools/src/netd.rs
 blocking userspace/spark/tests/services/blocking/
+boot-manager-fallback boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-fallback userspace/programs/systools/src/sysupdate/esp_slot.rs
+boot-manager-memory boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-menu boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-menu tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs
+boot-manager-move boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-move userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
+boot-manager-move userspace/programs/systools/src/rgrub.rs
+boot-manager-move-refused boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-move-refused userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
+boot-manager-serial-amt boot/manager/ boot/stub/ boot/startup-image/
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
 braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
@@ -960,6 +971,8 @@ rcu kernel/lib/sync/
 rdisk userspace/programs/disk/ userspace/programs/systools/src/mkfs.rs
 rdisk userspace/programs/systools/src/rdisk.rs userspace/programs/systools/src/swap.rs
 rdisk userspace/programs/systools/src/volumed.rs
+reboot-into boot/manager/ userspace/programs/slots/src/once.rs userspace/programs/systools/src/power.rs
+reboot-into-bios userspace/programs/systools/src/power.rs
 repair-startup image/grub/installed.cfg.in image/grub/menu.cfg image/grub/rescue.cfg kernel/fs/btrfs/
 repair-startup kernel/fs/fat/ userspace/programs/disk/ userspace/programs/installer/
 repair-startup userspace/programs/slots/ userspace/programs/system-release/
@@ -1085,7 +1098,7 @@ sshd userspace/posix/sshtest.c userspace/programs/accounts/ userspace/programs/s
 sshd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/last.rs
 sshd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/signals.rs
 stack-overflow kernel/arch/
-start-menu image/grub/installed.cfg.in image/grub/menu.cfg tools/xtask/src/grub_theme.rs
+start-menu boot/manager/ tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs
 startup userspace/defaults/spark/services/sysupdate.toml userspace/programs/spark-api/
 startup userspace/programs/systools/src/startup.rs userspace/programs/systools/src/sysupdate/
 startup-trouble userspace/programs/consoled/

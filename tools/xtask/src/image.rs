@@ -35,11 +35,15 @@ use crate::config::{self, Profile};
 use crate::process::{self, step};
 use disk::blockfile::BlockFile;
 
+use crate::boot::{self, Boot};
 use crate::grub::{self, Grub};
 use crate::identity::Ids;
 use crate::{
     Context, Ctx, Error, Result, VERSION, kernel, lab, licenses, release, rootfs, userspace,
 };
+
+mod uefi;
+pub use uefi::restage_startup;
 
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
@@ -666,10 +670,9 @@ fn disk_check(
     let cmdline = spec.cmdline.trim();
     let space = if cmdline.is_empty() { "" } else { " " };
     Ok(format!(
-        "\nmenuentry \"Dukovo disk check: erases the disk with serial {serial}\" {{\n    \
-         multiboot2 /boot/radix {cmdline}{space}selftest=bench init-after-selftest -- \
-         --no-volumes --posix {DISK_CHECK_PROGRAM} --yes-erase {serial} --bench \
-         {BENCH_PROGRAM}\n{}    boot\n}}\n",
+        "\nmenuentry \"{}\" {{\n    multiboot2 /boot/radix {cmdline}{space}{}\n{}    boot\n}}\n",
+        uefi::disk_check_title(serial),
+        uefi::disk_check_flags(serial),
         module_lines(modules)
     ))
 }
@@ -700,6 +703,7 @@ pub fn build(ctx: &Ctx, spec: &ImageSpec<'_>) -> Result<()> {
     }
     let grub = grub::build(ctx)?;
     let memtest = crate::memtest::build(ctx)?;
+    let boot = boot::build(ctx)?;
 
     step(&format!("Assembling the boot image {}", ctx.display(&spec.output)));
     for dir in [&spec.staging, &grub_work(spec)] {
@@ -776,11 +780,23 @@ pub fn build(ctx: &Ctx, spec: &ImageSpec<'_>) -> Result<()> {
         )?;
     }
     std::fs::write(&cfg_path, grub_cfg).context(|| format!("writing {}", cfg_path.display()))?;
+    // UEFI starts every image but an installed system's through its startup
+    // image, which names the files the staging holds now.
+    let start = match spec.menu {
+        Menu::Installed(_) => None,
+        _ => Some(uefi::start_files(ctx, spec, &boot, &modules)?),
+    };
+    if let (Some(start), false) = (&start, spec.iso) {
+        uefi::write_start_files(&boot, start, &spec.staging)?;
+    }
     // An installed system's slot state, beside its menu, in both copies:
     // slot A, the only one, as dukovo-install(8) leaves it (ADR 0452).
     if installed {
         write_slot_state(&spec.staging)?;
         write_rescue_entry(ctx, &spec.staging)?;
+    }
+    if let Menu::Installed(uuid) = spec.menu {
+        uefi::write_installed_start(ctx, spec, &boot, uuid, &spec.staging)?;
     }
     if let Some(rescue) = spec.rescue {
         copy_tree(rescue, &spec.staging)?;
@@ -793,7 +809,8 @@ pub fn build(ctx: &Ctx, spec: &ImageSpec<'_>) -> Result<()> {
     let ids = Ids::new(VERSION, time, spec.kind);
     process::create_dir(&grub_work(spec))?;
     if spec.iso {
-        make_iso(ctx, spec, &grub, &ids)?;
+        let start = start.as_ref().expect("an ISO starts the live system");
+        make_iso(ctx, spec, &grub, &ids, (&boot, start))?;
     } else {
         make_stick(ctx, spec, &grub, &ids)?;
     }
@@ -890,7 +907,6 @@ const INSTALLED_ESP_BYTES: u64 = 512 << 20;
 /// stick or a disk under either firmware.
 fn make_stick(ctx: &Ctx, spec: &ImageSpec<'_>, grub: &Grub, ids: &Ids) -> Result<()> {
     let images = grub.disk_images(ctx, &grub_work(spec))?;
-    process::copy(&images.efi, &spec.staging.join("EFI/BOOT/BOOTX64.EFI"))?;
     let read = |path: &Path| std::fs::read(path).context(|| format!("reading {}", path.display()));
     let (boot, core) = (read(&images.boot)?, read(&images.core)?);
 
@@ -1042,28 +1058,37 @@ fn tree_bytes(dir: &Path) -> Result<u64> {
 /// Makes the ISO `spec.output` of the staging directory with xorriso
 /// (ADR 0306), for optical media, which El Torito boots: GRUB's
 /// `cdboot.img` and a `core.img` for a CD under a PC's BIOS, and under
-/// UEFI a FAT image holding UEFI's GRUB, which finds the disc by the
-/// UUID GRUB reads from its time of making.
-fn make_iso(ctx: &Ctx, spec: &ImageSpec<'_>, grub: &Grub, ids: &Ids) -> Result<()> {
+/// UEFI a FAT image holding the boot manager, the live system's startup
+/// image, its kernel and archives, and `start.env`: firmware reads no
+/// ISO 9660, so the files the boot manager starts are in the image too.
+fn make_iso(
+    ctx: &Ctx,
+    spec: &ImageSpec<'_>,
+    grub: &Grub,
+    ids: &Ids,
+    (boot, start): (&Boot, &uefi::StartFiles),
+) -> Result<()> {
     let time = ids.epoch();
     let work = grub_work(spec);
-    let (date, uuid) = iso_date(time);
+    let (date, _) = iso_date(time);
     // grub-mkimage puts `cdboot.img` before `core.img` for a CD.
     let eltorito = spec.staging.join(ELTORITO);
     process::create_dir(eltorito.parent().expect("the El Torito image has a parent"))?;
     grub.mkimage(ctx, "i386-pc-eltorito", "/boot/grub", None, &eltorito)?;
 
-    let early = work.join("early.cfg");
-    let config =
-        format!("search --no-floppy --fs-uuid --set=root {uuid}\nset prefix=($root)/boot/grub\n");
-    std::fs::write(&early, config).context(|| format!("writing {}", early.display()))?;
     let tree = work.join("efi");
-    let app = tree.join("EFI/BOOT/BOOTX64.EFI");
-    process::create_dir(app.parent().expect("BOOTX64.EFI has a parent"))?;
-    grub.mkimage(ctx, "x86_64-efi", "/boot/grub", Some(&early), &app)?;
-    let size = std::fs::metadata(&app).context(|| format!("reading {}", app.display()))?.len();
+    uefi::write_start_files(boot, start, &tree)?;
+    for name in uefi::ISO_BOOT_FILES {
+        let from = spec.staging.join(name);
+        if from.exists() {
+            let to = tree.join(name);
+            process::create_dir(to.parent().expect("a file of the image has a folder"))?;
+            process::copy(&from, &to)?;
+        }
+    }
+    let content = tree_bytes(&tree)?;
     let efi_img = spec.staging.join(EFI_IMAGE);
-    let sectors = (size + (1 << 20)).next_multiple_of(1 << 20) / SECTOR as u64;
+    let sectors = (content + content / 8 + (4 << 20)).next_multiple_of(1 << 20) / SECTOR as u64;
     let device = new_disk(&efi_img, sectors)?;
     let shown = efi_img.display().to_string();
     let options = disk::fat::Options {
@@ -1442,7 +1467,25 @@ pub fn stage_system(
             })
             .context(|| format!("writing {}", path.display()))?;
     }
-    add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))
+    add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))?;
+    // After the slot's other files: the images name the kernel and the
+    // archive by hash, and Rescue's archive by the files of the whole tree.
+    restage_startup(ctx, system, VERSION, "")
+}
+
+/// Writes `bytes` to `path`, a file of a slot's startup folder: mode 0644,
+/// dated `time` (seconds since 1970) as the folder's other files are.
+fn write_startup_file(path: &Path, bytes: &[u8], time: u64) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, bytes).context(|| format!("writing {}", path.display()))?;
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| {
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time))
+        })
+        .context(|| format!("dating {}", path.display()))
 }
 
 /// Removes `dir` if it is there, and makes it again, empty.

@@ -179,12 +179,14 @@ _target/userspace/_).
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
 	contains.
 
-	Both boot with GRUB 2.12, which *ob* builds from the GNU project's
-	tarball the first time, checked against its pinned SHA-256, into
+	Both start Dukovo's boot manager under UEFI, which *ob* builds from
+	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
+	from the GNU project's tarball the first time, checked against its pinned SHA-256, into
 	_.cache/grub_, with GCC, flex, gawk and Bison (some two minutes).
 	The disk image is a GPT that Dukovo's own code makes: a BIOS boot
 	partition holding GRUB's _core.img_, the EFI system partition,
-	FAT32, which the kernel's FAT crate fills, and DUKOVO_LIVE, the
+	FAT32, which the kernel's FAT crate fills with the boot manager, the
+	startup image and GRUB's files, and DUKOVO_LIVE, the
 	third: Btrfs made and filled by the kernel's Btrfs crate, as
 	*mkfs-btrfs*(8) makes one, whose read-only subvolume _release_ holds
 	the release, signed with this machine's keys, which *ob* makes in
@@ -218,12 +220,12 @@ _target/userspace/_).
 	*--installed*
 		Make the disk of an installed system,
 		_out/dukovo-VERSION-x86_64-installed.img_, instead: the same three
-		partitions, but GRUB finds the root by its Btrfs UUID and starts
-		the kernel and the startup archive, Spark alone, from its system
-		slot, _@system.a/startup_, and the system runs from the disk, not
-		from memory (ADR 0307). Its EFI system partition holds only GRUB,
-		its menu and the microcode, if any. See *Installed systems* in
-		*dukovo-boot*(7).
+		partitions, but the boot manager starts the kernel and the startup
+		archive, Spark alone, from slot A's folder on the EFI system
+		partition, _EFI/Dukovo/a_ (ADR 0962), and GRUB under a BIOS from
+		the system slot, _@system.a/startup_, which it finds by the
+		root's Btrfs UUID; the system runs from the disk, not from memory
+		(ADR 0307). See *Installed systems* in *dukovo-boot*(7).
 
 	*--cloud*
 		Make a cloud machine's disk,
@@ -522,17 +524,21 @@ _target/userspace/_).
 	chose. *--point* needs *--log*, and leaves out *--points* and *--part*.
 
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
-	verifiers (ADR 0536), in _userspace/programs/fuzz_: *release-list*,
-	*tuf-root*, *tuf-targets*, *tuf-snapshot*, *tuf-timestamp*, *rollout*,
-	*advisories*, *canary-report* and *slot-state*. The TUF targets feed
-	mutated metadata through the trusted-metadata update with a fixed root,
-	so that its signature checks run; a target with an encoder checks that
-	what it reads, it writes back and reads again as it was. Each target
-	runs for *--seconds* seconds (60 without it), or only the one *--target*
-	names, on a corpus in a folder of its own under _.cache/fuzz/_, which
-	starts from the seeds kept in git under
-	_userspace/programs/fuzz/corpus/_ and which the run adds to. A crash
-	fails the run, and its input is left in a folder of the target's under
+	verifiers (ADR 0536) and of the boot manager's readers (ADR 0960), in
+	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
+	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
+	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
+	sectors, searched for the three files of the slot state) and
+	*startup-image* (a startup image's sections and the start request).
+	The TUF targets feed mutated metadata through the trusted-metadata
+	update with a fixed root, so that its signature checks run; a target
+	with an encoder checks that what it reads, it writes back and reads
+	again as it was. Each target runs for *--seconds* seconds (60 without
+	it), or only the one *--target* names, on a corpus in a folder of its
+	own under _.cache/fuzz/_, which starts from the seeds kept in git
+	under _userspace/programs/fuzz/corpus/_ and which the run adds
+	to. A crash fails the run, and its input is left in a folder of the
+	target's under
 	_out/fuzz/_: *cargo fuzz run --fuzz-dir userspace/programs/fuzz*
 	_name_ _input_ runs it again. It needs the cargo-fuzz release that
 	*ob doctor* names, installed with *cargo install --locked
@@ -3104,7 +3110,7 @@ _rust-toolchain.toml_
 	The pinned Rust toolchain.
 
 _image/grub/grub.cfg.in_
-	Template for the GRUB menu in every image.
+	Template for the GRUB menu in every image, which a BIOS shows.
 
 _kernel/targets/x86_64-radix-kernel.json_
 	The kernel's Rust target specification.

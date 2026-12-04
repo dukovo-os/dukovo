@@ -118,6 +118,7 @@ mod backup_errors;
 mod balance;
 mod blkid;
 mod blockdev;
+mod boot_setup;
 mod braille;
 mod btrfs;
 mod bundled;
@@ -435,6 +436,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("resize-ntfs", ntfs::resize_ntfs),
     ("resolvectl", resolvectl::main),
     ("resolved", resolved::main),
+    ("boot-setup", boot_setup::main),
     ("rgrub-setup", rgrub::main),
     ("rtrace", rtrace::main),
     ("script", script::main),

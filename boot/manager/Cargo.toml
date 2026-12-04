@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "boot-manager"
+description = "Dukovo's boot manager (ADR 0960): the start menu on UEFI machines, which reads and writes the slot state as GRUB does and starts each system's startup image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# The library holds every decision, with no firmware calls, so that it is
+# tested on the host (`ob test unit`); the program in `src/main.rs` makes
+# the firmware calls through `efiapi`.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "boot-manager"
+path = "src/main.rs"
+test = false
+
+# `make` adds the writer of the letters' file, which `ob` uses to draw them
+# on the host; the program only reads it.
+[features]
+make = ["radix-look/make"]
+
+[dependencies]
+# The colors, the glow, the mark and the masks of the boot screens, which
+# the kernel's startup screen draws too (ADR 0964).
+radix-look = { path = "../../kernel/lib/look" }
+slots = { path = "../../userspace/programs/slots" }
+startup-image = { path = "../startup-image" }
+
+# The tests write masks and letters' files as `ob` does.
+[dev-dependencies]
+radix-look = { path = "../../kernel/lib/look", features = ["make"] }
+
+# The program's firmware calls; the library builds and tests on the host
+# without them.
+[target.'cfg(target_os = "uefi")'.dependencies]
+efiapi = { path = "../efiapi" }
+fatmap = { path = "../fatmap" }
+
+[lints]
+workspace = true

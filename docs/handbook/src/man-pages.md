@@ -18,6 +18,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `radix-proc(5)` | `/processes`: the processes, the mounts, memory and uptime as text |
 | `radix-sysfs(5)` | `/kernel`: the kernel's view of the hardware and its settings, one value per file, in Linux's layout |
 | `dukovo-boot(7)` | How Dukovo boots, its consoles, the kernel command line and microcode |
+| `dukovo-start(5)` | The startup image, the start request, `start.env` and the startup files on the EFI system partition |
 | `radix-debug(7)` | Panic reports, the crash log and crash dump, the kernel debugger, the lock checker, GDB and trace points |
 | `radix-capabilities(7)` | Capabilities: object kinds, rights, badges, sealing, delegation and revocation |
 | `radix-scheduling(7)` | Threads, scheduling classes, priority inheritance, RCU, resource domains and the out-of-memory policy |
@@ -42,7 +43,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `nukesh(1)` | Nukesh, the shell: options, start-up files, scripts, the line editor, history, completion, job control, POSIX mode and its limits |
 | `coreutils(1)`, `7zz(1)` | What the ported core utilities and 7-Zip do on Dukovo |
 | `systools(1)`, `ps(1)`, `top(1)`, `free(1)`, `df(1)`, `uptime(1)`, `w(1)`, `who(1)`, `last(1)`, `lastlog(8)`, `pidstat(1)`, `vmstat(8)`, `lsof(8)`, `scrub(8)`, `subvolume(8)`, `mkswap(8)`, `swapon(8)`, `swapoff(8)`, `dmesg(1)`, `kill(1)`, `pgrep(1)`, `renice(1)`, `ionice(1)`, `taskset(1)`, `watch(1)`, `tree(1)`, `hexdump(1)`, `xxd(1)`, `column(1)`, `which(1)`, `script(1)`, `chmod(1)`, `chown(1)`, `getfacl(1)`, `setfacl(1)`, `reach(1)` | Dukovo's own administration tools, with the Linux tools' names, options and output |
-| `rdisk(8)`, `rdisk-layout(5)`, `mkfs(8)`, `mkfs-fat(8)`, `mkfs-exfat(8)`, `fsck-fat(8)`, `mkfs-btrfs(8)`, `fsck-btrfs(8)`, `resize-ntfs(8)`, `rgrub-setup(8)`, `efiboot(8)` | Partitioning disks at a prompt or from a layout file, making and checking FAT, exFAT and Btrfs filesystems, checking and shrinking NTFS volumes, putting GRUB on disks, and the firmware's boot entries |
+| `rdisk(8)`, `rdisk-layout(5)`, `mkfs(8)`, `mkfs-fat(8)`, `mkfs-exfat(8)`, `fsck-fat(8)`, `mkfs-btrfs(8)`, `fsck-btrfs(8)`, `resize-ntfs(8)`, `rgrub-setup(8)`, `boot-setup(8)`, `efiboot(8)` | Partitioning disks at a prompt or from a layout file, making and checking FAT, exFAT and Btrfs filesystems, checking and shrinking NTFS volumes, putting GRUB or Dukovo's boot manager on disks, and the firmware's boot entries |
 | `cloud-setup(8)`, `cloud-config(5)` | Setting a cloud machine up at its first boot from its config disk or its cloud's metadata service, and the user data it reads |
 | `guest-agent(8)` | Answering a virtual machine's host in QEMU's guest agent protocol: its addresses and system, and a clean shutdown |
 | `logd(8)`, `log(1)`, `journalctl(1)`, `logger(1)`, `logtrim(8)`, `log(5)` | The system's log and its audit log: what logd keeps, who reads what, how to read it by service, level, time and boot, how a script writes to it, and how much it keeps |

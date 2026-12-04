@@ -202,5 +202,7 @@ fuzz = []
 workspace = true
 
 [dev-dependencies]
+# A stub to make startup images of in tests.
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 # admind's tests ask over HTTP/2, as a browser does.
 hyper = { version = "1.12.0", default-features = false, features = ["client", "http1", "http2"] }

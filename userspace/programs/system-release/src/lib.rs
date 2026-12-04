@@ -37,6 +37,7 @@ pub mod canary;
 pub mod ceremony;
 pub mod cli;
 pub mod firmware;
+pub mod image;
 pub mod list;
 pub mod medium;
 pub mod receiver;

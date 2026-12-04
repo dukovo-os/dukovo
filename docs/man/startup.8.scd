@@ -56,6 +56,16 @@ one that was ready last by the time it started, as systemd-analyze
 critical-chain does. The firmware's and the boot loader's times are not
 known on every computer; where they are not, the line says so.
 
+When Dukovo's boot manager started the computer, the boot loader's time
+is the boot manager's own, from its start to the start of the system, and
+the time it waited for a person or its countdown, the hidden second
+included, is shown beside it as *menu*, as in *boot loader 0.08 s, menu
+4.2 s*, and is not part of the total. The firmware's table counts that
+wait as the boot loader's, which a start through GRUB still shows. The
+boot manager keeps the two times in the UEFI variables *StartLoaderUSec*
+and *StartMenuWaitUSec* (*dukovo-start*(5)); where the firmware refuses
+them, the line shows the firmware's own time.
+
 A start that settles more than 20% and at least two seconds later than the
 median of the last five good starts is reported by the health check, in the
 log and as a notification, with the step that grew most and the service
@@ -92,6 +102,10 @@ _/system/state/starts/_
 _/kernel/boot/times_
 	The firmware's and the kernel's times (*radix-sysfs*(5)).
 
+*StartLoaderUSec*, *StartMenuWaitUSec*
+	The boot manager's own time and the menu's wait, UEFI variables under
+	Dukovo's vendor GUID (*dukovo-start*(5)).
+
 # SEE ALSO
 
-*troubleshoot*(8), *changes*(1), *service*(8), *sysupdate*(8)
+*troubleshoot*(8), *changes*(1), *service*(8), *sysupdate*(8), *dukovo-start*(5)

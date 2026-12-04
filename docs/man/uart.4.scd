@@ -73,7 +73,7 @@ kind, or *spcr=off*, keeps the port from being a console: it runs as its
 flag gives, or at 115200 baud, and the log line says nothing of the
 firmware. _/kernel/class/tty/ttyS_n_/firmware_console_ holds the port's
 line as console options, *57600n8*, whatever the command line says
-(*radix-sysfs*(5)), and *serial*(8) shows the port. GRUB shows its menu
+(*radix-sysfs*(5)), and *serial*(8) shows the port. The boot menu shows
 on the same port at the same speed, on the install stick and on an
 installed system that has *serial console auto* (ADR 0481).
 

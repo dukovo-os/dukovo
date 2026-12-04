@@ -9,6 +9,6 @@ channel = "nightly-2026-10-15"
 components = ["rustfmt", "clippy", "rust-src", "llvm-tools"]
 # The x86-64 kernel builds `core` from rust-src for its own target
 # (kernel/targets/); aarch64-unknown-none is for CI's check of the AArch64
-# HAL stubs.
-targets = ["aarch64-unknown-none"]
+# HAL stubs, and x86_64-unknown-uefi for the boot programs (boot/).
+targets = ["aarch64-unknown-none", "x86_64-unknown-uefi"]
 profile = "minimal"

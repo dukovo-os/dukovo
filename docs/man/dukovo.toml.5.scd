@@ -34,12 +34,14 @@ override the file.
 
 # BOOT SECTION
 
-*[boot]* controls how GRUB starts the kernel in images built by *ob image*
-and *ob run*. Test images built by *ob test* ignore it: they use a zero
+*[boot]* controls how the boot menu starts the kernel in images built by
+*ob image*
+and *ob run*: Dukovo's boot manager under UEFI and GRUB under a BIOS.
+Test images built by *ob test* ignore it: they use a zero
 timeout and the flags each test needs.
 
 *boot.timeout* = _seconds_
-	How long the GRUB menu waits before booting Dukovo, from 0 to 600.
+	How long the boot menu waits before starting Dukovo, from 0 to 600.
 	The default is 3. An installed system's menu waits this long only
 	when Shift is held as the computer starts, or when the computer has
 	Windows; otherwise it stays hidden for a second, or none with 0
@@ -50,7 +52,7 @@ timeout and the flags each test needs.
 	"loglevel=debug". The flags the kernel understands are listed in
 	*dukovo-boot*(7). Only letters, digits, spaces and the characters
 	*. \_ = , : / + -* are allowed, because the value is written into
-	GRUB's configuration. The default is empty. *ob image --cmdline* and
+	GRUB's configuration and the startup image. The default is empty. *ob image --cmdline* and
 	*ob run --cmdline* override it.
 
 # IMAGE SECTION

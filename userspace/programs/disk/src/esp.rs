@@ -142,3 +142,223 @@ pub fn overwrite_file(device: Device, path: &str, data: &[u8]) -> Result<(), Str
     }
     fs.sync().map_err(describe)
 }
+
+/// The directory that holds `path`'s last name, and that name; `None` if a
+/// directory on the way is not there.
+fn parent_of(fs: &FatFs, path: &str) -> Result<Option<(NodeRef, String)>, String> {
+    let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+    let (last, dirs) = names.split_last().ok_or("no file is named")?;
+    let mut dir = fs.root();
+    for name in dirs {
+        dir = match dir.lookup(name) {
+            Ok(found) => found,
+            Err(Error::NotFound | Error::NotDirectory) => return Ok(None),
+            Err(err) => return Err(describe(err)),
+        };
+    }
+    Ok(Some((dir, (*last).to_string())))
+}
+
+/// Removes the entry `name` of `dir`, and what a directory of that name
+/// holds first, as a FAT directory must be empty to go.
+fn remove_all(dir: &NodeRef, name: &str) -> Result<(), Error> {
+    let node = match dir.lookup(name) {
+        Err(Error::NotFound) => return Ok(()),
+        found => found?,
+    };
+    if node.kind() == Kind::Directory {
+        let mut names = Vec::new();
+        node.list(0, &mut |_, entry, _| {
+            names.push(entry.to_string());
+            true
+        })?;
+        for entry in names {
+            remove_all(&node, &entry)?;
+        }
+    }
+    dir.remove(name)
+}
+
+/// Removes the file `path` of the FAT on `device`. A file that is not
+/// there stays not there, which is no error.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, or one too damaged to write.
+pub fn remove_file(device: Device, path: &str) -> Result<(), String> {
+    radix_vfs::set_clock(now);
+    let fs = FatFs::mount(BlockFile::new(device, false).into_ref(), false).map_err(describe)?;
+    let Some((dir, name)) = parent_of(&fs, path)? else { return Ok(()) };
+    match dir.lookup(&name) {
+        Ok(node) if node.kind() == Kind::Directory => {
+            return Err(format!("{path} is a directory, not a file"));
+        }
+        Ok(_) => dir.remove(&name).map_err(describe)?,
+        Err(Error::NotFound) => return Ok(()),
+        Err(err) => return Err(describe(err)),
+    }
+    fs.sync().map_err(describe)
+}
+
+/// Removes the directory `path` of the FAT on `device` with everything in
+/// it; a file of that name goes too. Nothing there is no error.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, or one too damaged to write.
+pub fn remove_tree(device: Device, path: &str) -> Result<(), String> {
+    radix_vfs::set_clock(now);
+    let fs = FatFs::mount(BlockFile::new(device, false).into_ref(), false).map_err(describe)?;
+    let Some((dir, name)) = parent_of(&fs, path)? else { return Ok(()) };
+    remove_all(&dir, &name).map_err(describe)?;
+    fs.sync().map_err(describe)
+}
+
+/// Renames the file `path` of the FAT on `device` to `name`, in the same
+/// folder, in place of a file of that name there.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, one too damaged to write, or no such file.
+pub fn rename(device: Device, path: &str, name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains('/') {
+        return Err(format!("{name} is not a name in the folder of {path}"));
+    }
+    radix_vfs::set_clock(now);
+    let fs = FatFs::mount(BlockFile::new(device, false).into_ref(), false).map_err(describe)?;
+    let (dir, from) = parent_of(&fs, path)?.ok_or_else(|| format!("{path} is not there"))?;
+    dir.rename(&from, &*dir, name).map_err(describe)?;
+    fs.sync().map_err(describe)
+}
+
+/// How many bytes the files and folders under `path` of the FAT on
+/// `device` take, in their clusters: what removing `path` frees. 0 when
+/// nothing is there.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, or one too damaged to read.
+pub fn tree_bytes(device: Device, path: &str) -> Result<u64, String> {
+    let fs = FatFs::mount(BlockFile::new(device, true).into_ref(), true).map_err(describe)?;
+    let Some((dir, name)) = parent_of(&fs, path)? else { return Ok(0) };
+    taken(&dir, &name).map_err(describe)
+}
+
+/// The bytes the clusters of the entry `name` of `dir` take, with all a
+/// directory of that name holds.
+fn taken(dir: &NodeRef, name: &str) -> Result<u64, Error> {
+    let node = match dir.lookup(name) {
+        Err(Error::NotFound) => return Ok(0),
+        found => found?,
+    };
+    let own = node.stat().allocated;
+    if node.kind() != Kind::Directory {
+        return Ok(own);
+    }
+    let mut names = Vec::new();
+    node.list(0, &mut |_, entry, _| {
+        names.push(entry.to_string());
+        true
+    })?;
+    names.iter().try_fold(own, |sum, entry| Ok(sum + taken(&node, entry)?))
+}
+
+/// How many bytes the FAT on `device` has free, in whole clusters.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, or one too damaged to read.
+pub fn free_bytes(device: Device) -> Result<u64, String> {
+    let fs = FatFs::mount(BlockFile::new(device, true).into_ref(), true).map_err(describe)?;
+    let info = fs.info();
+    Ok(info.free.saturating_mul(u64::from(info.block_size)))
+}
+
+#[cfg(all(test, feature = "fat"))]
+mod tests {
+    use std::fs::OpenOptions;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::{Rng, fat};
+
+    /// A FAT32 image of 40 MiB in a scratch file, gone when dropped.
+    struct Image(PathBuf);
+
+    impl Image {
+        fn new(name: &str) -> Image {
+            let path =
+                std::env::temp_dir().join(format!("disk-esp-{}-{name}.img", std::process::id()));
+            std::fs::File::create(&path).unwrap().set_len(40 << 20).unwrap();
+            let image = Image(path);
+            let options = fat::Options { bits: Some(32), ..fat::Options::default() };
+            fat::format(&image.device(), &options, &mut Rng::seeded(9)).unwrap();
+            image
+        }
+
+        fn device(&self) -> Device {
+            let file = OpenOptions::new().read(true).write(true).open(&self.0).unwrap();
+            let len = file.metadata().unwrap().len();
+            Device::whole(file, len, 512)
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_folder_goes_with_everything_in_it() {
+        let image = Image::new("tree");
+        for path in ["EFI/Dukovo/a/radix", "EFI/Dukovo/a/sub/deep", "EFI/Dukovo/b/radix"] {
+            put_file(image.device(), path, b"bytes").unwrap();
+        }
+        remove_tree(image.device(), "EFI/Dukovo/a").unwrap();
+        assert_eq!(has_file(image.device(), "EFI/Dukovo/a/radix"), Ok(false));
+        assert_eq!(has_file(image.device(), "EFI/Dukovo/a/sub/deep"), Ok(false));
+        assert_eq!(has_file(image.device(), "EFI/Dukovo/b/radix"), Ok(true));
+        // Nothing there, or nothing on the way, is nothing to remove.
+        remove_tree(image.device(), "EFI/Dukovo/a").unwrap();
+        remove_tree(image.device(), "none/at/all").unwrap();
+    }
+
+    #[test]
+    fn a_file_goes_and_a_folder_is_not_one() {
+        let image = Image::new("file");
+        put_file(image.device(), "EFI/BOOT/BOOTX64.EFI", b"loader").unwrap();
+        assert!(remove_file(image.device(), "EFI/BOOT").unwrap_err().contains("directory"));
+        remove_file(image.device(), "EFI/BOOT/BOOTX64.EFI").unwrap();
+        assert_eq!(has_file(image.device(), "EFI/BOOT/BOOTX64.EFI"), Ok(false));
+        remove_file(image.device(), "EFI/BOOT/BOOTX64.EFI").unwrap();
+    }
+
+    #[test]
+    fn a_file_is_renamed_in_its_folder_over_one_of_that_name() {
+        let image = Image::new("rename");
+        put_file(image.device(), "EFI/Dukovo/boot.new", b"new").unwrap();
+        put_file(image.device(), "EFI/Dukovo/boot.efi", b"old").unwrap();
+        rename(image.device(), "EFI/Dukovo/boot.new", "boot.efi").unwrap();
+        assert_eq!(read_file(image.device(), "EFI/Dukovo/boot.efi", 16), Ok(Some(b"new".to_vec())));
+        assert_eq!(has_file(image.device(), "EFI/Dukovo/boot.new"), Ok(false));
+        assert!(rename(image.device(), "EFI/Dukovo/none", "x").is_err());
+        assert!(rename(image.device(), "EFI/Dukovo/boot.efi", "a/b").is_err());
+    }
+
+    #[test]
+    fn the_free_room_falls_by_what_a_file_takes_and_comes_back() {
+        let image = Image::new("free");
+        let before = free_bytes(image.device()).unwrap();
+        put_file(image.device(), "EFI/x/big", &vec![7u8; 3 << 20]).unwrap();
+        let after = free_bytes(image.device()).unwrap();
+        assert!(before - after >= 3 << 20 && before - after < 4 << 20, "{before} {after}");
+        // What a folder takes is what removing it gives back.
+        let taken = tree_bytes(image.device(), "EFI").unwrap();
+        assert!(taken >= 3 << 20, "{taken}");
+        remove_tree(image.device(), "EFI").unwrap();
+        assert_eq!(free_bytes(image.device()).unwrap(), before);
+        assert_eq!(before - after, taken);
+        assert_eq!(tree_bytes(image.device(), "EFI").unwrap(), 0);
+    }
+}

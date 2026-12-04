@@ -13,6 +13,7 @@ mod account;
 mod ansible;
 mod baseline;
 mod bench;
+mod boot;
 mod btrfs;
 mod bundles;
 mod catalog;
@@ -42,6 +43,7 @@ mod libc_check;
 mod licenses;
 mod lint;
 mod linux_desktop;
+mod look;
 mod manuals;
 mod memtest;
 mod patched;
@@ -145,8 +147,9 @@ fn command_usage(name: &str) -> Option<&'static str> {
             "Usage: ./ob setup
 
 Installs the Rust toolchain pinned in rust-toolchain.toml with rustup,
-including its rust-src component (the kernel builds `core` itself) and the
-aarch64-unknown-none target (CI checks the AArch64 HAL stubs), then runs
+including its rust-src component (the kernel builds `core` itself), the
+aarch64-unknown-none target (CI checks the AArch64 HAL stubs) and the
+x86_64-unknown-uefi target (the boot manager and the stub), then runs
 `./ob doctor` and `./ob crates`, so that editors find the crates the kernel
 patches."
         }
@@ -1488,6 +1491,7 @@ mod tests {
     fn workspace_versions_match() {
         for (path, manifest) in [
             ("kernel/Cargo.toml", include_str!("../../../kernel/Cargo.toml")),
+            ("boot/Cargo.toml", include_str!("../../../boot/Cargo.toml")),
             ("userspace/Cargo.toml", include_str!("../../../userspace/Cargo.toml")),
             (
                 "userspace/programs/Cargo.toml",

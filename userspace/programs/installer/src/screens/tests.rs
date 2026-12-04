@@ -533,7 +533,7 @@ fn the_free_space_layout_keeps_the_partitions_there() {
         "3  BIOS boot",
         "2  EFI system        512 MiB   FAT32",
         "5  Dukovo root",
-        "GRUB for UEFI and BIOS",
+        "Dukovo's boot manager for UEFI, and GRUB for a BIOS",
         "Untouched sda",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
@@ -616,7 +616,7 @@ fn the_manual_layout_is_chosen_on_the_rdisk_screen() {
         "format  1  linux",
         "make    2  EFI system",
         "make    3  Dukovo root",
-        "GRUB for UEFI (the disk has no BIOS boot partition)",
+        "Dukovo's boot manager for UEFI (the disk has no BIOS boot partition)",
         "Type vdb to confirm",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
@@ -655,7 +655,7 @@ fn g_lays_out_the_guided_partitions_on_a_blank_disk() {
     answers.check().unwrap();
     assert_eq!(answers.target(), "vda");
     assert!(answers.disk.changes[0].new_table);
-    assert!(screen(&app).contains("GRUB for UEFI and BIOS"));
+    assert!(screen(&app).contains("Dukovo's boot manager for UEFI, and GRUB for a BIOS"));
 }
 
 #[test]
@@ -933,7 +933,7 @@ fn the_progress_follows_the_log_to_the_end() {
     for needle in [
         "✓  Partitioning vda",
         "•  Copying Dukovo 0.14.0 into its slot",
-        "○  Installing GRUB",
+        "○  Installing the boot loaders",
         "49%",
         "$ subvolume create",
     ] {
@@ -1137,7 +1137,7 @@ fn next_to_windows_shrinks_it_and_reviews_each_change() {
         "5  Swap              1.0 GiB",
         "6  Dukovo root",
         "(Windows Boot Manager found on sda1)",
-        "GRUB for UEFI on Dukovo boot and a UEFI boot entry \"Dukovo\"",
+        "Dukovo's boot manager for UEFI on Dukovo boot, and a UEFI boot entry",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");
     }
@@ -1238,7 +1238,7 @@ fn a_mirror_erases_both_disks_and_reviews_each() {
         "Create    on vdb:",
         "2  EFI system        512 MiB   FAT32",
         "Btrfs RAID1, at /",
-        "GRUB for UEFI and BIOS on both disks",
+        "Dukovo's boot manager for UEFI, and GRUB for a BIOS, on both disks",
         "Untouched sda",
     ] {
         assert!(shown.contains(needle), "{needle}:\n{shown}");

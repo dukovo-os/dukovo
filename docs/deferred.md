@@ -385,6 +385,20 @@ These come from finished work; the releases themselves are in the
 | zellij | Needs Wasmtime | Release 1.19 |
 | Ogg Opus and Vorbis for music CDs (ADR 0447) | Needs the media service's libopus port | The media service |
 | Crash dumps of all the kernel's memory, which a post-mortem tool reads with the kernel's symbols (ADR 0483) | The text dump holds the state a person reads without a tool; a dump of memory is as large as the RAM and needs somewhere to be written from the panic path | Release 1.27 |
+| A Microsoft-signed shim, so that PCs and clouds that trust only Microsoft's keys start Dukovo with Secure Boot on without enrolling a key (ADR 0960) | An EV code-signing certificate costs about $350 a year plus a hardware token; the boot manager stays ready for it | Use that justifies the cost |
+| BIOS machines starting from the slot folders on the EFI system partition; they start from the slot on the root through GRUB (ADR 0962) | The boot manager is a UEFI program | Release 1.2, step 4a |
+| A boot test of the move from GRUB on a firmware that refuses variable writes, where the boot manager takes the fallback path at once (ADR 0963) | OVMF keeps the writes to a read-only store in memory, so QEMU cannot refuse them; the host tests of `keep_boot` cover the step | A machine or cloud in the lab whose firmware refuses them |
+| Memory regions beyond the first 128 of Multiboot2's memory map: the kernel keeps 128 and drops the rest without a message (`MAX_REGIONS` in `kernel/arch/x86_64/src/memory.rs`) | The first 128 hold the memory a machine has in practice | A machine with more regions |
+| Five-level paging (LA57) in the stub's trampoline: written, but not run on hardware (ADR 0961) | It needs a machine with LA57 | Such a machine |
+| `sha2` 0.10.9 gives a future-incompatibility warning for its SHA-NI path on `x86_64-unknown-uefi`, and 0.11 does not build there with the pinned nightly (ADR 0961) | The warning is harmless today | The next toolchain |
+| A debug build of the boot programs crashes LLVM on `sha2`; the release build is fine, and `ob` builds release only | Nothing builds a debug UEFI program | The next toolchain |
+| Supervisor (kernel) shadow stacks (release 1.2's CET) | Linux has none either; the kernel's indirect-branch tracking and user shadow stacks come first | A need |
+| Hibernation's signed and encrypted image (release 1.2) | Needs suspend-to-disk | Release 1.14 |
+| Smart cards and security keys inside remote desktop sessions (release 1.2) | Needs remote desktop | Release 1.8 |
+| The Password manager app, with import and the breach check (release 1.2's key store is its service) | An app of the UI kit | Release 1.8.0 |
+| Attestation of many machines from one console (release 1.2 attests one) | Needs Fleet | Release 1.22 |
+| A card maker's own PKCS#11 module for cards that are not PIV (release 1.2) | PIV covers the common cards and keys | A need |
+| Unlocking an encrypted root and signing in on a graphical screen (release 1.2 asks on the console) | Needs the lock screen | Release 1.3 |
 
 ## Waiting on a port, an upstream or a description
 

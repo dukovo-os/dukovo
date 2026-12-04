@@ -143,8 +143,8 @@ the title ends with *(serial console)*. The review's settings then end
 with *serial console*, and the installed system keeps a console on the
 port the screens are on, at the line they ran at, such as 57600n8, so
 that its sign-in is on the serial port too (*install-answers*(5)'s
-*serial_console*, ADRs 0318 and 0481): after GRUB and the start menu
-are on the EFI system partition, the installer has *serial*(8) write
+*serial_console*, ADRs 0318 and 0481): after the boot loaders and the
+start settings are on the EFI system partition, the installer has *serial*(8) write
 the serial console's settings there, which the boot menu reads, so that
 the menu shows on the port too, at that speed (*dukovo-boot*(7)). An
 install on a screen writes the firmware's console: the menu on the port
@@ -234,19 +234,22 @@ An install then runs these steps, each printed as it starts:
   network cards in _/system/settings_, and the accounts, the
   administrator's and the others', with their passwords' hashes, where
   only *authd*(8) reads them.
-. *Installing GRUB*: GRUB for a BIOS in the first sector and the BIOS
-  boot partition, and for UEFI in the EFI system partition, with
-  *rgrub-setup*(8), so that the disk starts under either firmware, and
-  the menu that starts the slot, naming the root by its UUID (ADR 0307).
-  The menu stays hidden unless Shift is held as the computer starts,
-  and the system starts quietly (ADR 0426).
+. *Installing the boot loaders*: for UEFI, Dukovo's boot manager, the
+  slot's startup files and the start settings on the EFI system
+  partition, with *boot-setup*(8); for a BIOS, GRUB in the first sector
+  and the BIOS boot partition, with *rgrub-setup*(8), and the menu GRUB
+  reads. Either way the system is started from the slot, naming the
+  root by its UUID (ADR 0307), so that the disk starts under either
+  firmware. The menu stays hidden unless Shift is held as the computer
+  starts, and the system starts quietly (ADR 0426).
   A disk given no BIOS boot partition, by the manual layout or next to
-  Windows, gets GRUB for UEFI alone. Under UEFI the menu also offers
+  Windows, starts under UEFI alone. Under UEFI the menu also offers
   *Windows Boot Manager* when it finds Windows, and the firmware's
   settings; it then always shows, and chooses again the system chosen
-  last. Next to Windows, *efiboot*(8) also makes the firmware's boot
-  entry *Dukovo*, first in its boot order, and Windows' boot files are
-  left as they are (ADR 0314). A mirror gets GRUB and the menu on both
+  last. Where the firmware's variables can be written, *boot-setup*(8)
+  also makes the firmware's boot entry *Dukovo*, first in its boot
+  order; next to Windows, Windows' boot files are left as they are (ADR
+  0314). A mirror gets the boot loaders and the start settings on both
   disks, so that either starts the system when the other has failed
   (ADR 0315).
 . *Putting Rescue on the EFI system partition*: the release being
@@ -300,16 +303,17 @@ From the DVD, it says to remove the install disc.
 *--repair-startup*
 	Repair the startup of each installed Dukovo on the computer's
 	disks (ADR 0503), as the install stick's *Repair startup of an
-	installed Dukovo* entry does, on the hotkey R: GRUB put back on
-	the disk for UEFI, and for a BIOS where the disk has a BIOS boot
-	partition; the start menu written again from the slot that starts,
+	installed Dukovo* entry does, on the hotkey R: Dukovo's boot
+	manager, each slot's startup files and the start settings put back
+	on the disk for UEFI, and GRUB for a BIOS where the disk has a BIOS
+	boot partition; the start menu written again from the slot that starts,
 	for the root's UUID, with Rescue's entry, GRUB's environment and the
 	serial console the menu had, its settings kept where the partition
 	has them (ADR 0481); the slot state kept when it is whole
 	and names a slot that is there, and otherwise the slot that is
 	there made the default; the count of starts not seen through set
 	back to none; and Dukovo's firmware boot entry made first again
-	where the firmware has one. Nothing in the root changes.
+	where the firmware's variables can be written. Nothing in the root changes.
 
 	An EFI system partition whose FAT cannot be read is made again.
 	That erases the partition, with the startup files of any other
@@ -318,8 +322,8 @@ From the DVD, it says to remove the install disc.
 	only once the disk's name, as *sda* or *nvme0n1*, has been typed
 	after the question; Enter alone, or any other answer, leaves the
 	partition as it is and that disk unrepaired. It is made as FAT32
-	labelled _DUKOVO_ and filled as an install fills it, with GRUB, the
-	menu, the slot state and the serial console's settings, and with
+	labelled _DUKOVO_ and filled as an install fills it, with the boot
+	loaders, the start settings, the menu, the slot state and the serial console's settings, and with
 	Rescue's files of the release on the stick, each checked against its
 	signed list. The settings the unreadable partition had for a serial
 	console are lost with it: the menu and the console settings are

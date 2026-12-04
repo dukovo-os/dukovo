@@ -19,6 +19,10 @@ publish.workspace = true
 radix-bootfs = { path = "../../kernel/lib/bootfs", features = ["write"] }
 radix-cpuflaws = { path = "../../kernel/lib/cpuflaws" }
 radix-fbcon = { path = "../../kernel/lib/fbcon" }
+# The boot screens' look (ADR 0964): `ob` draws the kernel's marks into its
+# masks, the boot menu's letters into the boot manager's, and the boot
+# tests' reference pictures with it.
+radix-look = { path = "../../kernel/lib/look", features = ["make"] }
 radix-hal = { path = "../../kernel/hal" }
 radix-kdb = { path = "../../kernel/lib/kdb" }
 radix-ksyms = { path = "../../kernel/lib/ksyms" }
@@ -58,12 +62,26 @@ window-frame = { path = "../../userspace/programs/window-frame" }
 # The slot state on an installed system's EFI system partition and what
 # a slot says of itself, written as dukovo-install(8) and sysupdate(8)
 # write them (ADRs 0451 and 0452).
+# The boot menu's look and plan, so that the boot test draws the screen it
+# expects with the program's own code, and the menu's letters' file.
+boot-manager = { path = "../../boot/manager", features = ["make"] }
 slots = { path = "../../userspace/programs/slots" }
+# The startup images' sections and the SHA-256 that names each file in
+# them (ADR 0961), and the assembler of Rescue's boot archive, whose hash
+# the release's `startup/live.efi` names (ADR 0961).
+startup-image = { path = "../../boot/startup-image" }
+system-release = { path = "../../userspace/programs/system-release" }
 # The interface compiler, for the man(2) pages and C headers of abi/*.ridl.
 ridlc = { path = "../ridlc" }
 # Markdown for the support center's pages, from the handbook, the design
 # notes and the decision records (ADR 0419).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# The boot screens' mark, drawn from image/boot/mark.svg as
+# window-pointers draws its drawings (ADR 0964); and the boot menu's
+# letters, drawn from the noto-sans port's fonts as window-frame draws
+# them.
+resvg = { version = "0.50.0", default-features = false }
+swash = "0.2.10"
 rustc-demangle = "0.1"
 # SHA-256, for the restic-backup boot test's S3 server, which checks AWS's
 # signatures (ADR 0465).

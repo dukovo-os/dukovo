@@ -46,6 +46,13 @@ pub fn seconds(ms: u64) -> String {
     format!("{}.{} s", tenths / 10, tenths % 10)
 }
 
+/// `ms` as seconds with a hundredth: `0.08 s`.
+#[must_use]
+pub fn hundredths(ms: u64) -> String {
+    let hundredths = (ms + 5) / 10;
+    format!("{}.{:02} s", hundredths / 100, hundredths % 100)
+}
+
 /// One step of a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Step {
@@ -157,8 +164,15 @@ pub fn report(start: &Start, times: &Times) -> String {
     let mut text = format!("{}\n", changes::start_line(start));
     let mut rows = Vec::new();
     for step in steps(times) {
-        let how = step.ms.map_or("not known".to_string(), seconds);
+        // The boot manager's own time is short, and to a hundredth.
+        let how = match (step.name, step.ms, times.menu_ms) {
+            ("boot loader", Some(ms), Some(_)) => hundredths(ms),
+            (_, ms, _) => ms.map_or("not known".to_string(), seconds),
+        };
         let note = match (step.name, step.ms) {
+            ("boot loader", Some(_)) if times.menu_ms.is_some() => {
+                format!("menu {}", seconds(times.menu_ms.unwrap_or(0)))
+            }
             ("services", _) => {
                 format!("settled {} after the kernel started", seconds(times.settled_ms))
             }
@@ -548,6 +562,7 @@ mod tests {
         Times {
             firmware_ms: Some(1800),
             loader_ms: Some(900),
+            menu_ms: None,
             spark_ms: Some(1200),
             settled_ms: 5000 + extra,
             sign_in_ms: None,
@@ -647,6 +662,18 @@ mod tests {
         let found = slowest(&many);
         assert_eq!(found.len(), 10);
         assert_eq!((found[0].0.name.as_str(), found[9].0.name.as_str()), ("s14", "s05"));
+    }
+
+    #[test]
+    fn a_start_by_the_boot_manager_shows_its_own_time_and_the_menu_s() {
+        let mut times = times(3000);
+        times.loader_ms = Some(80);
+        times.menu_ms = Some(4200);
+        let said = report(&start(7, Outcome::Good, Some(times.clone())), &times);
+        assert!(said.contains("boot loader  0.08 s     menu 4.2 s"), "{said}");
+        times.menu_ms = None;
+        let said = report(&start(7, Outcome::Good, Some(times.clone())), &times);
+        assert!(said.contains("boot loader  0.1 s"), "{said}");
     }
 
     #[test]

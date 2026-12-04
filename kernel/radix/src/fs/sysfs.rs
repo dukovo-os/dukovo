@@ -874,11 +874,13 @@ impl Listing for Blocks {
         dir.add("size", value(move |text| writeln!(text, "{}", info.sectors))?)?;
         dir.add("ro", value(move |text| writeln!(text, "{}", u8::from(info.read_only)))?)?;
         // A partition has its number and first sector, and its disk the
-        // queue, as on Linux.
+        // queue, as on Linux; its type and PARTUUID, which Linux has only
+        // through udev, are here too.
         if let Some(place) = place {
             dir.add("partition", value(move |text| writeln!(text, "{}", place.number))?)?;
             dir.add("start", value(move |text| writeln!(text, "{}", place.first))?)?;
             dir.add("parttype", value(move |text| writeln!(text, "{}", place.kind))?)?;
+            dir.add("partuuid", value(move |text| writeln!(text, "{}", place.unique))?)?;
             return Ok(dir);
         }
         // Whether its medium comes and goes, as Linux has it; for a drive

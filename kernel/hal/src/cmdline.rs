@@ -389,6 +389,18 @@ pub const FLAGS: &[Flag] = &[
                   /system; slot A without it",
     },
     Flag {
+        name: "loader",
+        value: Some("name"),
+        summary: "for Spark, not the kernel: the boot loader that started the system: `dukovo` for \
+                  Dukovo's boot manager",
+    },
+    Flag {
+        name: "image",
+        value: Some("version"),
+        summary: "for Spark, not the kernel: the version of the startup image the system started \
+                  from",
+    },
+    Flag {
         name: "fallback",
         value: Some("slot"),
         summary: "for Spark, not the kernel: the update in this slot failed, so the version \
@@ -694,6 +706,14 @@ mod tests {
     fn the_flags_ob_test_gives_are_known() {
         let line = CommandLine::new("selftest=crash-reboot init-after-selftest panic=0 qemu-exit");
         assert_eq!(line.unknown().count(), 0, "{:?}", line.unknown().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_boot_managers_words_are_known() {
+        let line = CommandLine::new("root=UUID=x slot=a loader=dukovo image=1.2.0 panic=10 quiet");
+        assert_eq!(line.unknown().collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(line.value("loader"), Some("dukovo"));
+        assert_eq!(line.value("image"), Some("1.2.0"));
     }
 
     #[test]

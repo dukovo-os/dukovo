@@ -62,38 +62,11 @@ pub trait Variables {
 }
 
 /// The firmware's variables, through the kernel.
-struct Firmware;
+pub(crate) struct Firmware;
 
 impl Variables for Firmware {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, Status> {
-        let name = ucs2(name);
-        let mut data = vec![0; 1024];
-        loop {
-            let read = platform::efi_variable(
-                &SYS,
-                SLOT_PLATFORM,
-                platform::GLOBAL_VARIABLE_LOW,
-                platform::GLOBAL_VARIABLE_HIGH,
-                &name,
-                &mut data,
-            );
-            match read {
-                Ok(read) if read.length as usize <= data.len() => {
-                    data.truncate(read.length as usize);
-                    return Ok(Some(data));
-                }
-                // Longer than the buffer: nothing was copied; again with
-                // room enough, which the kernel caps.
-                Ok(read) if read.length <= u64::from(platform::EFI_VARIABLE_MAX) => {
-                    data.resize(read.length as usize, 0);
-                }
-                Ok(_) => return Err(FileError::TooBig.status(0)),
-                Err(status) if FileError::from_status(status) == Some(FileError::NotFound) => {
-                    return Ok(None);
-                }
-                Err(status) => return Err(status),
-            }
-        }
+        get_of(platform::GLOBAL_VARIABLE_LOW, platform::GLOBAL_VARIABLE_HIGH, name)
     }
 
     fn set(&mut self, name: &str, data: &[u8]) -> Result<(), Status> {
@@ -142,6 +115,36 @@ impl Variables for Firmware {
                 }
                 Err(status) => return Err(status),
             }
+        }
+    }
+}
+
+/// The variable `name` of the vendor `low`/`high` (its GUID as the kernel
+/// takes it), `None` where there is none.
+///
+/// # Errors
+///
+/// What the kernel refuses with.
+pub(crate) fn get_of(low: u64, high: u64, name: &str) -> Result<Option<Vec<u8>>, Status> {
+    let name = ucs2(name);
+    let mut data = vec![0; 1024];
+    loop {
+        let read = platform::efi_variable(&SYS, SLOT_PLATFORM, low, high, &name, &mut data);
+        match read {
+            Ok(read) if read.length as usize <= data.len() => {
+                data.truncate(read.length as usize);
+                return Ok(Some(data));
+            }
+            // Longer than the buffer: nothing was copied; again with
+            // room enough, which the kernel caps.
+            Ok(read) if read.length <= u64::from(platform::EFI_VARIABLE_MAX) => {
+                data.resize(read.length as usize, 0);
+            }
+            Ok(_) => return Err(FileError::TooBig.status(0)),
+            Err(status) if FileError::from_status(status) == Some(FileError::NotFound) => {
+                return Ok(None);
+            }
+            Err(status) => return Err(status),
         }
     }
 }
@@ -509,7 +512,7 @@ fn list(variables: &dyn Variables, verbose: bool) -> Result<String, Status> {
 }
 
 /// What to say when the kernel refused.
-fn refused(status: Status) -> Fail {
+pub(crate) fn refused(status: Status) -> Fail {
     let why = match (Kernel::from_status(status), FileError::from_status(status)) {
         (Some(Kernel::NoSuchSlot | Kernel::EmptySlot | Kernel::WrongKind), _) => {
             "the firmware's variables need an administrator: run it with sudo".to_string()
@@ -597,7 +600,11 @@ mod node {
 /// The device path for `loader` on partition `part` of `disk`: the
 /// partition by its number, place and GUID or the disk's signature, then
 /// the file.
-fn partition_path(disk: &OsString, part: u32, loader: Option<&str>) -> Result<Vec<u8>, Fail> {
+pub(crate) fn partition_path(
+    disk: &OsString,
+    part: u32,
+    loader: Option<&str>,
+) -> Result<Vec<u8>, Fail> {
     let opened = blockdev::open(disk, false, None)?;
     let device = opened.device().map_err(|e| util::failed(&opened.shown, e))?;
     let found = disk::read(&device).map_err(|e| util::fail(format!("{}: {e}", opened.shown)))?;
@@ -615,6 +622,37 @@ fn partition_path(disk: &OsString, part: u32, loader: Option<&str>) -> Result<Ve
     };
     let loader = loader_path(loader.unwrap_or(DEFAULT_LOADER));
     Ok(hard_drive_path(part, partition.first, partition.sectors(), signature, &loader))
+}
+
+/// The device path for `loader` on partition `part` from what the kernel
+/// tells of it (radix-sysfs(5)) instead of the disk's table: its first
+/// block and its size in the disk's logical blocks, and its PARTUUID,
+/// `1c2a6bd5-01` (an MBR disk's signature and the partition's number) or a
+/// GPT partition's GUID. A service that holds a partition and not its
+/// disk, as the update health check holds the EFI system partitions,
+/// makes an entry with it.
+pub(crate) fn partition_path_of(
+    part: u32,
+    first: u64,
+    blocks: u64,
+    partuuid: &str,
+    loader: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let signature = match disk::Guid::from_text(partuuid) {
+        Some(guid) => Signature::Gpt(guid.0),
+        None => partuuid
+            .split_once('-')
+            .filter(|(signature, number)| {
+                signature.len() == 8
+                    && !number.is_empty()
+                    && number.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+            .and_then(|(signature, _)| u32::from_str_radix(signature, 16).ok())
+            .map(Signature::Mbr)
+            .ok_or_else(|| format!("`{partuuid}` is no PARTUUID"))?,
+    };
+    let loader = loader_path(loader.unwrap_or(DEFAULT_LOADER));
+    Ok(hard_drive_path(part, first, blocks, signature, &loader))
 }
 
 /// How a hard drive node names its partition's disk.
@@ -667,7 +705,7 @@ fn hard_drive_path(
 /// A device path as text, as efibootmgr -v shows it: the nodes it knows
 /// by their names in UEFI's text form (UEFI 2.10, section 10.6), others
 /// as `Path(type,subtype,bytes)`.
-fn path_text(path: &[u8]) -> String {
+pub(crate) fn path_text(path: &[u8]) -> String {
     let mut text = String::new();
     let mut rest = path;
     while rest.len() >= 4 {
@@ -785,6 +823,91 @@ fn pnp_vendor(hid: u32) -> String {
     // Five bits a letter, from bit 10 down, in the ID's low 16 bits.
     let id = hid & 0xffff;
     [10, 5, 0].iter().map(|shift| char::from(b'@' + ((id >> shift) & 0x1f) as u8)).collect()
+}
+
+/// A boot entry of the firmware, for the programs that keep Dukovo's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// Its number: the `0005` of `Boot0005`.
+    pub number: u16,
+    /// What the firmware's menu shows.
+    pub description: String,
+    /// The device path it starts, as `efiboot --verbose` shows it.
+    pub path: String,
+    /// That device path's bytes, which tell two entries apart where their
+    /// text may not.
+    pub device_path: Vec<u8>,
+}
+
+/// Every boot entry there is that reads as a load option, in order of
+/// number.
+pub(crate) fn entries(variables: &dyn Variables) -> Result<Vec<Entry>, Status> {
+    let mut found = Vec::new();
+    for number in boot_entries(variables)? {
+        let Some(bytes) = variables.get(&boot_name(number))? else { continue };
+        if let Some(option) = LoadOption::parse(&bytes) {
+            found.push(Entry {
+                number,
+                description: option.description,
+                path: path_text(&option.path),
+                device_path: option.path,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// Makes the active boot entry `label` that starts the device path `path`
+/// ([`partition_path`]) under the first number free, and returns it. It is
+/// in no order yet.
+pub(crate) fn add_entry(
+    variables: &mut dyn Variables,
+    label: &str,
+    path: Vec<u8>,
+) -> Result<u16, Status> {
+    let taken = boot_entries(variables)?;
+    let number = (0..=u16::MAX)
+        .find(|number| !taken.contains(number))
+        .ok_or(FileError::NoSpace.status(0))?;
+    let option = LoadOption {
+        attributes: LOAD_OPTION_ACTIVE,
+        description: label.to_string(),
+        path,
+        optional: Vec::new(),
+    };
+    variables.set(&boot_name(number), &option.encode())?;
+    Ok(number)
+}
+
+/// Puts entry `number` first in `BootOrder`.
+pub(crate) fn put_first(variables: &mut dyn Variables, number: u16) -> Result<(), Status> {
+    let mut order = boot_order(variables)?;
+    order.retain(|&entry| entry != number);
+    order.insert(0, number);
+    variables.set("BootOrder", &numbers(&order))
+}
+
+/// Makes entry `number` the one to start at the next start alone.
+pub(crate) fn start_next(variables: &mut dyn Variables, number: u16) -> Result<(), Status> {
+    variables.set("BootNext", &number.to_le_bytes())
+}
+
+/// The entry to start at the next start alone, if one is set.
+pub(crate) fn next_start(variables: &dyn Variables) -> Result<Option<u16>, Status> {
+    Ok(variables.get("BootNext")?.and_then(|bytes| words(&bytes).first().copied()))
+}
+
+/// Deletes entry `number`, and takes it out of `BootOrder` and `BootNext`.
+pub(crate) fn delete_entry(variables: &mut dyn Variables, number: u16) -> Result<(), Status> {
+    if next_start(variables)? == Some(number) {
+        variables.delete("BootNext")?;
+    }
+    let order = boot_order(variables)?;
+    if order.contains(&number) {
+        let rest: Vec<u16> = order.into_iter().filter(|&entry| entry != number).collect();
+        variables.set("BootOrder", &numbers(&rest))?;
+    }
+    variables.delete(&boot_name(number))
 }
 
 #[cfg(test)]
@@ -920,6 +1043,23 @@ mod tests {
         let mbr = hard_drive_path(2, 63, 1000, Signature::Mbr(0x1234_abcd), "\\a.efi");
         assert_eq!(path_text(&mbr), "HD(2,MBR,0x1234abcd,0x3f,0x3e8)/File(\\a.efi)");
         assert_eq!(loader_path("EFI/dukovo/grubx64.efi"), "\\EFI\\dukovo\\grubx64.efi");
+    }
+
+    #[test]
+    fn paths_from_the_kernel_s_partuuid_are_the_table_s() {
+        let gpt = "4c5f2a4e-0d1b-4a7e-9e3b-2c1d0e8f6a5b";
+        let guid = disk::Guid::from_text(gpt).unwrap();
+        let from_table = hard_drive_path(1, 0x800, 0x10_0000, Signature::Gpt(guid.0), "\\a.efi");
+        let from_kernel = partition_path_of(1, 0x800, 0x10_0000, gpt, Some("a.efi")).unwrap();
+        assert_eq!(from_kernel, from_table);
+        let mbr = partition_path_of(2, 63, 1000, "1234abcd-02", Some("\\a.efi")).unwrap();
+        assert_eq!(path_text(&mbr), "HD(2,MBR,0x1234abcd,0x3f,0x3e8)/File(\\a.efi)");
+        let default = partition_path_of(2, 63, 1000, "1234abcd-02", None).unwrap();
+        assert!(path_text(&default).ends_with("File(\\EFI\\BOOT\\BOOTX64.EFI)"));
+        for odd in ["", "1234abcd", "1234abc-02", "xyz", "1234abcd-02-03x"] {
+            let refused = partition_path_of(1, 1, 1, odd, None).unwrap_err();
+            assert!(refused.contains("is no PARTUUID"), "{odd}: {refused}");
+        }
     }
 
     #[test]

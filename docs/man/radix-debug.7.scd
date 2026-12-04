@@ -919,7 +919,7 @@ gdb -x out/qemu/radix.gdb
 addresses it was linked at and GDB's symbols match. The script loads the
 kernel's symbols from _out/sysroot/boot/radix_, connects to QEMU, sets a hardware breakpoint on *radix_arch_entry*, the
 first Rust function, and continues. A hardware breakpoint is used because
-the firmware and GRUB overwrite memory, which removes software
+the firmware and the boot loader overwrite memory, which removes software
 breakpoints set before the kernel is loaded. From there the usual GDB
 commands work: *bt*, *info registers*, *break* _function_, *next*,
 *print*. Add *--debug* to *ob run* for an unoptimised kernel that steps

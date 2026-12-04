@@ -14,7 +14,7 @@
 //! ([`next_draw`]) and sends that. All else here is the same for both.
 //!
 //! With the `quiet` flag, as an installed system starts (ADR 0426), the
-//! screen shows the startup screen instead: Dukovo's name and a bar that
+//! screen shows the startup screen instead: Dukovo's mark and a ring that
 //! fills as the kernel and then Spark's services start ([`progress`],
 //! [`started_process`]). The log is kept, unseen, and shows again
 //! ([`reveal`]) when Esc is pressed, when an error is logged, or when no
@@ -58,19 +58,18 @@ static HANDED_OVER: AtomicBool = AtomicBool::new(false);
 static ERROR_AT: AtomicU64 = AtomicU64::new(0);
 /// Set while the startup screen shows in place of the log.
 static QUIET: AtomicBool = AtomicBool::new(false);
-/// How far the startup screen's bar is, of 1000.
+/// How far the startup screen's ring is, of 1000.
 static PROGRESS: AtomicU32 = AtomicU32::new(0);
 /// When the startup screen gives way to the log if no program has taken
 /// the screen, in `sched::now_ns`; 0 while it does not show.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
 
-/// The startup screen's name and hint.
-const TITLE: &str = "Dukovo";
+/// The startup screen's hint.
 const HINT: &str = "Esc shows the messages";
 /// How long after the boot began the startup screen gives way to the log,
 /// if no program has taken the screen: a boot that stops shows why.
 const QUIET_NS: u64 = 60_000_000_000;
-/// Where the bar is when Spark starts, of 1000; the services' processes
+/// Where the ring is when Spark starts, of 1000; the services' processes
 /// fill it from there towards [`STARTED_MOST`].
 pub const SPARK_STARTS: u32 = 500;
 const STARTED_MOST: u32 = 950;
@@ -262,7 +261,7 @@ fn put_sent(
     let Some(font) = font_for(size) else { return Err(storage) };
     let console = screen.insert(Console::without_framebuffer(size, font, storage)?);
     if QUIET.load(Ordering::Relaxed) {
-        console.draw_splash(TITLE, HINT, PROGRESS.load(Ordering::Relaxed));
+        console.draw_splash(HINT, PROGRESS.load(Ordering::Relaxed));
     }
     Ok(())
 }
@@ -295,7 +294,7 @@ pub fn next_draw(cells: &mut [u32]) -> Option<Draw> {
 pub fn redraw() {
     if let Some(console) = SCREEN.lock_irq().as_mut() {
         if QUIET.load(Ordering::Relaxed) && !TAKEN_OVER.load(Ordering::Relaxed) {
-            console.draw_splash(TITLE, HINT, PROGRESS.load(Ordering::Relaxed));
+            console.draw_splash(HINT, PROGRESS.load(Ordering::Relaxed));
         } else {
             console.repaint();
         }
@@ -310,12 +309,12 @@ pub fn quiet() {
     QUIET.store(true, Ordering::Relaxed);
     QUIET_UNTIL.store(QUIET_NS, Ordering::Relaxed);
     if let Some(console) = screen.as_mut() {
-        console.draw_splash(TITLE, HINT, PROGRESS.load(Ordering::Relaxed));
+        console.draw_splash(HINT, PROGRESS.load(Ordering::Relaxed));
     }
 }
 
-/// Moves the startup screen's bar to `per_mille` of 1000, if it is
-/// further than the bar is.
+/// Moves the startup screen's ring to `per_mille` of 1000, if it is
+/// further than the ring is.
 pub fn progress(per_mille: u32) {
     let before = PROGRESS.fetch_max(per_mille, Ordering::Relaxed);
     if before >= per_mille || !QUIET.load(Ordering::Relaxed) {
@@ -332,7 +331,7 @@ pub fn progress(per_mille: u32) {
 }
 
 /// A process was made: once Spark runs, each moves the startup screen's
-/// bar an eighth of the way that is left.
+/// ring an eighth of the way that is left.
 pub fn started_process() {
     if !QUIET.load(Ordering::Relaxed) {
         return;

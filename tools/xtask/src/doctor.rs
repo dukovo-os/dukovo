@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::process::{self, step};
-use crate::{Ctx, Error, Result, btrfs, kernel, patched, ports, qemu, tla};
+use crate::{Ctx, Error, Result, boot, btrfs, kernel, patched, ports, qemu, tla};
 
 /// mdBook release the handbook is built and tested with.
 pub const MDBOOK_VERSION: &str = "0.4.52";
@@ -238,6 +238,11 @@ fn aarch64_target(ctx: &Ctx) -> Option<String> {
     dir.is_dir().then(|| kernel::AARCH64_TARGET.to_string())
 }
 
+fn uefi_target(ctx: &Ctx) -> Option<String> {
+    let dir = sysroot(ctx)?.join("lib/rustlib").join(boot::TARGET);
+    dir.is_dir().then(|| boot::TARGET.to_string())
+}
+
 fn requirements() -> Vec<Requirement> {
     vec![
         Requirement {
@@ -265,6 +270,13 @@ fn requirements() -> Vec<Requirement> {
             name: "AArch64 target",
             purpose: "Rust's aarch64-unknown-none library, for checking the HAL stubs",
             found: aarch64_target,
+            packages: Packages { apt: None, dnf: None, pacman: None },
+            fallback: Some("./ob setup".into()),
+        },
+        Requirement {
+            name: "UEFI target",
+            purpose: "Rust's x86_64-unknown-uefi library, for the boot manager and its stub",
+            found: uefi_target,
             packages: Packages { apt: None, dnf: None, pacman: None },
             fallback: Some("./ob setup".into()),
         },
@@ -905,7 +917,7 @@ pub fn setup(ctx: &Ctx) -> Result<()> {
     let mut cmd = Command::new("rustup");
     cmd.args(["toolchain", "install", &channel, "--profile", "minimal"])
         .args(["--component", "rustfmt,clippy,rust-src,llvm-tools"])
-        .args(["--target", kernel::AARCH64_TARGET])
+        .args(["--target", &format!("{},{}", kernel::AARCH64_TARGET, boot::TARGET)])
         .current_dir(&ctx.root);
     process::run(ctx, &mut cmd)?;
     step("Checking host tools");

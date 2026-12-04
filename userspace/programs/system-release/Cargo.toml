@@ -19,6 +19,9 @@ radix-bootfs = { path = "../../../kernel/lib/bootfs", features = ["write"] }
 # The SHA-256 of every file, ring's, which ob patches in from the
 # rust-crates port (ADR 0192).
 ring = "0.17.14"
+# The startup images' `.about` and `.modules`, which Rescue's copy is
+# checked against (ADR 0961).
+startup-image = { path = "../../../boot/startup-image" }
 # The release list, in JSON.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
@@ -30,3 +33,7 @@ tuf = { path = "../tuf" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# A stub to make startup images of in tests.
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }

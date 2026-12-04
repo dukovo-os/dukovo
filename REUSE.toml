@@ -12,6 +12,7 @@ version = 1
 [[annotations]]
 path = [
     "Cargo.lock",
+    "boot/Cargo.lock",
     "kernel/Cargo.lock",
     "userspace/Cargo.lock",
     "userspace/programs/Cargo.lock",
@@ -339,5 +340,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # marks: they identify Dukovo and are not covered by the code license.
 [[annotations]]
 path = "docs/images/dukovo-logo-*.svg"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
+
+# The logo's mark alone, which the boot menu and the kernel's startup
+# screen draw (ADR 0964), and the masks `ob` draws from it for the
+# kernel, byte for byte, so that a header would change what they hold.
+[[annotations]]
+path = ["image/boot/mark.svg", "kernel/lib/look/src/marks.bin"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"

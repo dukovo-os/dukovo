@@ -39,7 +39,8 @@ with why, when it took more than two seconds to answer.
 *on* starts readerd now and with the system from then on; *off* stops it
 and keeps it stopped. To hear the installer and the live system from the
 first screen, choose *Install with speech* on the stick's menu, which
-GRUB plays a rising tune before: it starts readerd for that boot alone,
+plays a rising tune as it shows, or press *S* there: it starts readerd
+for that boot alone,
 with the kernel flag *speech*.
 
 *voice* sets eSpeak NG's voice: a language such as *en*, *en-us*, *de*

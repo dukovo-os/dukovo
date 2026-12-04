@@ -80,7 +80,12 @@ Only the trusted computing base may use `unsafe` (ADR 0730). Today that is:
   `radix-rt` (its start-up and heap), for the programs without Rust's
   standard library; the user-mode tests `usertests`, which make raw calls
   on purpose; and **sysapi** (`userspace/programs/sysapi`), for the
-  programs on the standard library.
+  programs on the standard library;
+- the firmware crate `boot/efiapi` (ADR 0960), through which the boot
+  manager and the startup image's stub call UEFI: the firmware's calls
+  are function pointers and tables it lays out, and the hand-off to the
+  kernel is assembly. It wraps each in a safe function, as sysapi does
+  for the system, and no other crate of `boot/` uses `unsafe`.
 
 Every other crate starts each of its targets with
 `#![forbid(unsafe_code)]`: its library, its programs, its tests, benchmarks

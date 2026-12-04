@@ -79,6 +79,7 @@ members = [
     "lib/input",
     "lib/iopt",
     "lib/kdb",
+    "lib/look",
     "lib/klog",
     "lib/lockdep",
     "lib/mca",

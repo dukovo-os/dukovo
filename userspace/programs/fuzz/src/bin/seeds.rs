@@ -5,14 +5,25 @@
 //! from the fixtures of the crates' unit tests: `cargo run --bin seeds`
 //! in this folder. The corpus is kept in git, and `ob test fuzz` copies
 //! it into the cache the targets grow it in.
+//!
+//! The FAT volume of `fatmap-locate` is made the way fatmap's tests make
+//! one, with `mkfs.fat` and `mcopy` (dosfstools and mtools), and its
+//! directory entries are given a fixed date, so that a run writes the
+//! bytes the last one did.
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::json;
 use slots::state::{Slot, State};
 use slots::trial::Trial;
+use startup_image::about::{self, About, Kind as ImageKind};
+use startup_image::cmdline::{self, SlotStart};
+use startup_image::modules::{self, FileRef, Module, Modules};
+use startup_image::pe;
+use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp};
 
@@ -46,6 +57,128 @@ fn release(version: &str, files: Vec<Entry>) -> Release {
         updates_from: "0.14.0".into(),
         files,
     }
+}
+
+/// The 512-byte sector of every volume here.
+const SECTOR: usize = 512;
+
+/// `FAT date 2026-01-01`, which the volume's entries are given: 46 years
+/// after 1980, month 1, day 1.
+const FAT_DATE: u16 = (46 << 9) | (1 << 5) | 1;
+
+/// A tool of dosfstools or mtools. dosfstools put theirs in the sbin
+/// directories, which a user's `PATH` may lack.
+fn tool(name: &str) -> Command {
+    let path = ["/usr/sbin", "/sbin"]
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from(name));
+    let mut command = Command::new(path);
+    // mtools otherwise compares an image's size with a disk's geometry.
+    command.env("MTOOLS_SKIP_CHECK", "1");
+    command
+}
+
+fn run(command: &mut Command) {
+    let output = command.output().unwrap_or_else(|error| {
+        panic!("{command:?}: {error}; the FAT seed needs dosfstools and mtools")
+    });
+    assert!(output.status.success(), "{command:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A GRUB environment block as the slot state keeps them: 1024 bytes,
+/// padded with `#`.
+fn env_block(name: &str) -> Vec<u8> {
+    let mut block =
+        format!("# GRUB Environment Block\nname={name}\nsaved_entry=dukovo\n").into_bytes();
+    block.resize(1024, b'#');
+    block
+}
+
+/// A FAT12 volume of 64 KiB with the three files the boot manager looks
+/// for in `boot/grub`.
+fn fat_volume() -> Vec<u8> {
+    let scratch = std::env::temp_dir().join(format!("update-fuzz-seeds-{}", std::process::id()));
+    // A folder of this name is only there if a run of the same process id
+    // died part way; it is usually not there at all.
+    let _ = std::fs::remove_dir_all(&scratch);
+    let folder = scratch.join("stage/boot/grub");
+    std::fs::create_dir_all(&folder).expect("the staging folder is made");
+    for name in ["grubenv", "state", "once"] {
+        std::fs::write(folder.join(name), env_block(name)).expect("the file is staged");
+    }
+    // `mcopy -m` keeps these times, in the files and the folders.
+    let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600);
+    let stage = scratch.join("stage/boot");
+    let files = ["grubenv", "state", "once"].map(|name| folder.join(name));
+    for path in [&stage, &folder].into_iter().chain(&files) {
+        std::fs::File::open(path).and_then(|file| file.set_modified(fixed)).expect("a time is set");
+    }
+    let image = scratch.join("volume.img");
+    std::fs::File::create(&image)
+        .and_then(|file| file.set_len(64 << 10))
+        .expect("the image is made");
+    run(tool("mkfs.fat").args(["-F", "12", "-S", "512", "-s", "1", "-i", "44554B4F"]).arg(&image));
+    run(tool("mcopy")
+        .args(["-s", "-m", "-n", "-i"])
+        .arg(&image)
+        .arg(scratch.join("stage/boot"))
+        .arg("::"));
+    let mut bytes = std::fs::read(&image).expect("the image is read");
+    // The seed is read; a folder left in the temporary directory harms
+    // nothing.
+    let _ = std::fs::remove_dir_all(&scratch);
+    fix_root_dates(&mut bytes);
+    bytes
+}
+
+/// Gives the entries of the root directory the date every other entry has:
+/// `mcopy` stamps the folder it makes in the root with the time of the
+/// run.
+fn fix_root_dates(volume: &mut [u8]) {
+    let word = |at: usize| usize::from(u16::from_le_bytes([volume[at], volume[at + 1]]));
+    let (reserved, fats, fat_sectors) = (word(14), usize::from(volume[16]), word(22));
+    let root = (reserved + fats * fat_sectors) * SECTOR;
+    let entries = word(17);
+    for entry in volume[root..root + entries * 32].as_chunks_mut::<32>().0 {
+        // Not free, not deleted, not a part of a long name.
+        if entry[0] == 0 || entry[0] == 0xe5 || entry[11] == 0x0f {
+            continue;
+        }
+        // Creation time, creation date, last access, write time, write date.
+        for (at, value) in
+            [(0x0e, 0), (0x10, FAT_DATE), (0x12, FAT_DATE), (0x16, 0), (0x18, FAT_DATE)]
+        {
+            entry[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
+        }
+    }
+}
+
+/// A startup image as `ob` makes one from the stub: `.about`, `.flags`,
+/// `.modules` and `.sbat` added.
+fn startup_image() -> Vec<u8> {
+    let about = About {
+        name: Some("Dukovo".into()),
+        version: Some("1.2.0".into()),
+        date: Some("2026-12-01".into()),
+        kind: ImageKind::Slot,
+        other: Vec::new(),
+    };
+    let file = |name: &str| FileRef { sha256: [7; 32], name: name.into() };
+    let modules = Modules {
+        kernel: file("radix"),
+        modules: vec![Module { word: "bootfs".into(), file: file("bootfs.img") }],
+    };
+    let about = about::write(&about).expect("the about is written");
+    let modules = modules::write(&modules).expect("the modules are written");
+    let sections: [(&str, &[u8]); 4] = [
+        (".about", about.as_bytes()),
+        (".flags", b"quiet console=ttyS0"),
+        (".modules", modules.as_bytes()),
+        (".sbat", b"sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"),
+    ];
+    pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
 
 fn main() {
@@ -91,4 +224,17 @@ fn main() {
     put("slot-state", "staged", &staged.encode());
     let trial = Trial::new(1, Slot::B, "quiet console=ttyS0,115200n8").expect("a try is valid");
     put("slot-state", "trial", &trial.encode());
+
+    put("fatmap-locate", "volume", &fat_volume());
+
+    put("startup-image", "image", &startup_image());
+    let start = cmdline::slot_start(&SlotStart {
+        word: "",
+        root: "0b6e5c4e-9bd9-4f0e-8a5c-1f6d2f5b7a11",
+        slot: "a",
+        quiet: true,
+        console: "console=ttyS0",
+        machine_flags: "",
+    });
+    put("startup-image", "request", &request::encode(&start).expect("the request is written"));
 }

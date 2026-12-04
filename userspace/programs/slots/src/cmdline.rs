@@ -8,7 +8,8 @@
 //! tries, which the default starts with, so that Spark puts the settings
 //! from before it back before any service starts (ADR 0454); and
 //! `trial=N`, a try of `changes bisect` the menu started in place of the
-//! usual start ([`crate::trial`], ADR 0475). Only the words before a lone
+//! usual start ([`crate::trial`], ADR 0475); and `image=`, the startup
+//! image's version, which Spark holds to the slot's. Only the words before a lone
 //! `--` are the kernel's; a flag's last value counts, as the kernel takes
 //! it.
 
@@ -56,6 +57,32 @@ pub fn parse(line: &str) -> Boot {
     boot
 }
 
+/// The version of the startup image Dukovo's boot manager started the
+/// system from, `image=` (dukovo-boot(7)); none for a start without it, as
+/// GRUB's.
+#[must_use]
+pub fn image(line: &str) -> Option<&str> {
+    line.split_ascii_whitespace()
+        .take_while(|&word| word != "--")
+        .filter_map(|word| word.strip_prefix("image="))
+        .last()
+}
+
+/// Why Spark stops the start when the startup image it came from, `image=`
+/// of `line`, is not the release the slot holds, `held` (the version in the
+/// slot's `startup/slot.env`): the startup files on the EFI system
+/// partition are then not the slot's, as after a partition changed by
+/// hand. None when they agree, or when the start names no image.
+#[must_use]
+pub fn image_mismatch(line: &str, held: &str) -> Option<alloc::string::String> {
+    let image = image(line).filter(|&image| image != held)?;
+    let slot = parse(line).system().letter().to_ascii_uppercase();
+    Some(alloc::format!(
+        "slot {slot} holds Dukovo {held}, but started from the startup image of Dukovo {image}; \
+         the startup files on the EFI system partition do not match the slot"
+    ))
+}
+
 /// The try `text` numbers, as the menu writes it: 1 to the highest, in
 /// digits with no leading 0.
 fn try_number(text: &str) -> Option<u8> {
@@ -66,6 +93,24 @@ fn try_number(text: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_image_of_another_release_than_the_slot_stops_the_start() {
+        let line = "root=UUID=x slot=b loader=dukovo image=1.2.0 panic=10 quiet";
+        assert_eq!(image(line), Some("1.2.0"));
+        assert_eq!(image_mismatch(line, "1.2.0"), None);
+        assert_eq!(
+            image_mismatch(line, "1.2.1").as_deref(),
+            Some(
+                "slot B holds Dukovo 1.2.1, but started from the startup image of Dukovo 1.2.0; \
+                 the startup files on the EFI system partition do not match the slot"
+            )
+        );
+        // GRUB's starts name no image, and words after a lone `--` are not
+        // the kernel's.
+        assert_eq!(image_mismatch("root=UUID=x slot=a panic=10", "1.2.1"), None);
+        assert_eq!(image_mismatch("slot=a -- image=1.0.0", "1.2.1"), None);
+    }
 
     #[test]
     fn reads_the_slot_and_the_fallback_before_a_lone_dashes() {

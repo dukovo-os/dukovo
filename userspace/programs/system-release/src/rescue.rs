@@ -157,9 +157,6 @@ fn write_new(
     let named = new.join(RELEASE).join(VERSION);
     std::fs::write(&named, format!("{}\n", release.version))
         .map_err(|err| format!("{}: {err}", named.display()))?;
-    let built = tuf::time::parse(&release.built)
-        .and_then(|seconds| u64::try_from(seconds).ok())
-        .ok_or("the release has no build time")?;
     let mut written = Written { files: 0, bytes: 0 };
     make_dir(&new.join(STARTUP))?;
     for entry in release.files.iter().filter(|e| e.path.starts_with("startup/")) {
@@ -173,25 +170,68 @@ fn write_new(
         written.files += 1;
         written.bytes += size;
     }
-    let archive = new.join(ARCHIVE);
-    let mut out = create(&archive)?;
-    let archived = write_archive(&mut out, release, built, file)?;
-    out.sync_all().map_err(|err| format!("{}: {err}", archive.display()))?;
-    written.files += archived.0;
-    written.bytes += archived.1;
+    let path = new.join(ARCHIVE);
+    let mut out = create(&path)?;
+    archive(release, file, &mut out)?;
+    out.sync_all().map_err(|err| format!("{}: {err}", path.display()))?;
     drop(out);
+    let (files, bytes) = archived(release);
+    written.files += files;
+    written.bytes += bytes;
     check(new, release)?;
+    check_image(new)?;
     Ok(written)
 }
 
-/// Writes the boot archive of `release`: `system/`, then each entry but
-/// the startup folder's beneath it, dated `built`.
-fn write_archive(
-    out: &mut std::fs::File,
+/// How many files the boot archive of `release` holds, and their bytes.
+fn archived(release: &Release) -> (usize, u64) {
+    release
+        .files
+        .iter()
+        .filter(|e| e.path != STARTUP && !e.path.starts_with("startup/"))
+        .filter_map(|e| e.file())
+        .fold((0, 0), |(files, bytes), (_, size)| (files + 1, bytes + size))
+}
+
+/// A writer that hashes what passes through it.
+struct Hashing<'a> {
+    out: &'a mut dyn std::io::Write,
+    digest: ring::digest::Context,
+}
+
+impl std::io::Write for Hashing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.out.write(bytes)?;
+        self.digest.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Writes the boot archive of `release` to `out`: `system/`, then each
+/// entry but the startup folder's beneath it, in the order of their
+/// paths, each file's bytes from `file` checked against the signed list
+/// as they pass. The archive is a pure function of the list and the
+/// files' bytes: modes come from the list, and the one time in it is
+/// the list's own build time. Returns its SHA-256, which the release's
+/// `startup/live.efi` names, so that `ob` and a running system make the
+/// same archive.
+///
+/// # Errors
+///
+/// If the list has no build time, a file is not the one the list names,
+/// or `out` cannot be written.
+pub fn archive(
     release: &Release,
-    built: u64,
     file: &dyn Fn(&Entry) -> PathBuf,
-) -> Result<(usize, u64), String> {
+    out: &mut dyn std::io::Write,
+) -> Result<[u8; 32], String> {
+    let built = tuf::time::parse(&release.built)
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .ok_or("the release has no build time")?;
     let mut entries: Vec<&Entry> = release
         .files
         .iter()
@@ -199,53 +239,78 @@ fn write_archive(
         .collect();
     // A directory before what is in it, as the archive's reader wants.
     entries.sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
+    let mut out = Hashing { out, digest: ring::digest::Context::new(&ring::digest::SHA256) };
     let mut headers = Headers::new();
     let named = |path: &str| format!("system/{path}");
-    let put = |out: &mut std::fs::File, bytes: &[u8]| {
+    let put = |out: &mut Hashing<'_>, bytes: &[u8]| {
         out.write_all(bytes).map_err(|err| format!("the boot archive: {err}"))
     };
     let header = |result: Result<[u8; radix_bootfs::BLOCK], radix_bootfs::Error>, path: &str| {
         result.map_err(|err| format!("the boot archive: /system/{path}: {err:?}"))
     };
-    put(out, &header(headers.directory(ARCHIVE, 0o755, built), "")?)?;
-    let (mut files, mut bytes) = (0, 0);
+    put(&mut out, &header(headers.directory(ARCHIVE, 0o755, built), "")?)?;
     for entry in entries {
         let path = named(&entry.path);
         match entry.kind {
             Kind::Directory => {
-                put(
-                    out,
-                    &header(headers.directory(&path, entry.mode_bits(), built), &entry.path)?,
-                )?;
+                let block = header(headers.directory(&path, entry.mode_bits(), built), &entry.path);
+                put(&mut out, &block?)?;
             }
             Kind::Link => {
                 let target = entry.target.as_deref().unwrap_or_default();
-                put(out, &header(headers.symlink(&path, target, built), &entry.path)?)?;
+                put(&mut out, &header(headers.symlink(&path, target, built), &entry.path)?)?;
             }
             Kind::File => {
                 let (sha256, size) =
                     entry.file().ok_or_else(|| format!("/system/{}: no hash", entry.path))?;
-                put(
-                    out,
-                    &header(headers.file(&path, entry.mode_bits(), built, size), &entry.path)?,
-                )?;
-                copy_checked(&file(entry), out, sha256, size, &entry.path)?;
-                let zeros = padding(size);
-                put(out, &END[..zeros])?;
-                files += 1;
-                bytes += size;
+                let block =
+                    header(headers.file(&path, entry.mode_bits(), built, size), &entry.path);
+                put(&mut out, &block?)?;
+                copy_checked(&file(entry), &mut out, sha256, size, &entry.path)?;
+                put(&mut out, &END[..padding(size)])?;
             }
         }
     }
-    put(out, &END)?;
-    Ok((files, bytes))
+    put(&mut out, &END)?;
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(out.digest.finish().as_ref());
+    Ok(hash)
+}
+
+/// Refuses a new copy at `dir` whose boot archive is not the one its
+/// `startup/live.efi` names: the boot manager would load an archive whose
+/// hash the image does not hold, and Rescue would not start. A release
+/// with no `startup/live.efi` is one from before the boot manager, which
+/// names nothing.
+fn check_image(dir: &Path) -> Result<(), String> {
+    let image = dir.join(STARTUP).join("live.efi");
+    let Ok(bytes) = std::fs::read(&image) else { return Ok(()) };
+    let shown = image.display();
+    let read = crate::image::read(&bytes).map_err(|why| format!("{shown}: {why}"))?;
+    let named = read
+        .modules
+        .modules
+        .iter()
+        .find(|module| module.word == "bootfs")
+        .ok_or_else(|| format!("{shown} names no bootfs archive"))?;
+    let path = dir.join(ARCHIVE);
+    let held =
+        crate::list::sha256_file(&path).map_err(|why| format!("{}: {why}", path.display()))?;
+    if held != startup_image::hash::to_hex(&named.file.sha256) {
+        return Err(format!(
+            "the boot archive written at {} is not the one {shown} names (its SHA-256 is {held}); \
+             the copy is not switched in",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Copies the file at `from` to `out`, checking as it goes that it is
 /// the `size` bytes of SHA-256 `sha256` the release lists for `path`.
 fn copy_checked(
     from: &Path,
-    out: &mut std::fs::File,
+    out: &mut dyn std::io::Write,
     sha256: &str,
     size: u64,
     path: &str,
@@ -762,6 +827,86 @@ mod tests {
         extra.path = "zzz".into();
         more.files.push(extra);
         assert!(fails(&bytes, &more).contains("lacks /system/zzz"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A live startup image whose `.modules` names `archive` as its boot
+    /// archive.
+    fn live_image(archive: &[u8; 32]) -> Vec<u8> {
+        let zeros = "0".repeat(64);
+        let modules = format!(
+            "kernel {zeros} radix\nmodule bootfs {} system\n",
+            startup_image::hash::to_hex(archive)
+        );
+        startup_image::pe::with_sections(
+            &startup_image::pe::test_stub(),
+            &[
+                (".about", b"format=1\nkind=live\nversion=0.15.0\n"),
+                (".flags", b"live"),
+                (".modules", modules.as_bytes()),
+                (".sbat", b"sbat,1\n"),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// Puts `image` in the slot's startup folder and signs the release of
+    /// the slot again.
+    fn with_live_image(dir: &Path, keys: &Keys, image: &[u8]) -> Release {
+        let slot = dir.join("slot");
+        let live = slot.join("startup/live.efi");
+        std::fs::write(&live, image).unwrap();
+        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let about = About {
+            version: "0.15.0".into(),
+            commit: "01d66b7".into(),
+            toolchain: "nightly-2026-10-15".into(),
+            built: 1_793_923_200,
+            updates_from: "0.14.0".into(),
+        };
+        let release = Release::of_tree(&slot, about).unwrap();
+        std::fs::remove_dir_all(dir.join("repo")).unwrap();
+        repo::publish(keys, &slot, &release, &dir.join("repo")).unwrap();
+        release
+    }
+
+    #[test]
+    fn the_archive_is_the_same_bytes_and_hash_each_time_it_is_made() {
+        let dir = scratch("rescue-archive");
+        let (_, release) = published(&dir);
+        let slot = dir.join("slot");
+        let from_slot = |entry: &Entry| slot.join(&entry.path);
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        let hash = archive(&release, &from_slot, &mut first).unwrap();
+        assert_eq!(archive(&release, &from_slot, &mut second).unwrap(), hash);
+        assert_eq!(first, second);
+        assert_eq!(hex(&hash), hex(ring::digest::digest(&ring::digest::SHA256, &first).as_ref()));
+        let damaged = |entry: &Entry| {
+            if entry.path == "commands/spark" { slot.join("empty") } else { slot.join(&entry.path) }
+        };
+        let why = archive(&release, &damaged, &mut std::io::sink()).unwrap_err();
+        assert!(why.contains("/system/commands/spark"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_switched_in_only_if_its_archive_is_the_one_its_image_names() {
+        let dir = scratch("rescue-image");
+        let (keys, release) = published(&dir);
+        let slot = dir.join("slot");
+        let from_slot = |entry: &Entry| slot.join(&entry.path);
+        let hash = archive(&release, &from_slot, &mut std::io::sink()).unwrap();
+        let esp = dir.join("esp");
+
+        let release = with_live_image(&dir, &keys, &live_image(&hash));
+        write(&esp, &dir.join("repo"), &release, &from_slot).unwrap();
+        let held = std::fs::read(esp.join(DIR).join(ARCHIVE)).unwrap();
+
+        let release = with_live_image(&dir, &keys, &live_image(&[7; 32]));
+        let why = write(&esp, &dir.join("repo"), &release, &from_slot).unwrap_err();
+        assert!(why.contains("is not the one") && why.contains("live.efi"), "{why}");
+        assert!(!esp.join(NEW).exists());
+        assert_eq!(std::fs::read(esp.join(DIR).join(ARCHIVE)).unwrap(), held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
