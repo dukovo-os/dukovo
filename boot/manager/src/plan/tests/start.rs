@@ -256,3 +256,14 @@ fn edit_is_for_entries_that_start_a_kernel() {
         assert!(plan.edit(action_of(&plan, id)).is_ok(), "{id}");
     }
 }
+
+#[test]
+fn a_launch_says_which_slot_it_starts() {
+    let plan = World::new().plan();
+    let usual = plan.start(action_of(&plan, "dukovo"));
+    assert_eq!(usual.step.launch.slot(), Some(Slot::A));
+    let previous = plan.start(action_of(&plan, "dukovo-previous"));
+    assert_eq!(previous.step.launch.slot(), Some(Slot::B));
+    assert_eq!(plan.start(action_of(&plan, "rescue")).step.launch.slot(), None);
+    assert_eq!(Launch::Windows.slot(), None);
+}

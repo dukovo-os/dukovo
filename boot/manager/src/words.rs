@@ -131,6 +131,9 @@ pub enum Fixed {
     NoOtherDisk,
     /// The could-not-start screen's line when it cannot say more.
     NoReason,
+    /// The note when a choice of `reboot --into` cannot be cleared, so it
+    /// is not taken.
+    OnceNotCleared,
 }
 
 impl Fixed {
@@ -172,6 +175,9 @@ impl Fixed {
                 "No disk but the stick has an EFI system partition with EFI/BOOT/BOOTX64.EFI."
             }
             Fixed::NoReason => "The firmware gave no reason.",
+            Fixed::OnceNotCleared => {
+                "The start chosen by reboot --into is not taken: it could not be cleared."
+            }
         }
     }
 }

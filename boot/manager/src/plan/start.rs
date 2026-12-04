@@ -69,6 +69,16 @@ pub enum Launch {
     FirstDisk,
 }
 
+impl Launch {
+    /// The slot whose startup image this starts, if it is one.
+    #[must_use]
+    pub fn slot(&self) -> Option<Slot> {
+        let Launch::Image { path, .. } = self else { return None };
+        let letter = path.strip_prefix("\\EFI\\Dukovo\\")?.strip_suffix("\\startup.efi")?;
+        Slot::named(letter)
+    }
+}
+
 /// A slot write and a start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {

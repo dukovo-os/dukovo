@@ -9,6 +9,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 # The library holds every decision, with no firmware calls, so that it is
 # tested on the host (`ob test unit`); the program in `src/main.rs` makes
@@ -16,9 +17,20 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "boot-manager"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 slots = { path = "../../userspace/programs/slots" }
 startup-image = { path = "../startup-image" }
+
+# The program's firmware calls; the library builds and tests on the host
+# without them.
+[target.'cfg(target_os = "uefi")'.dependencies]
+efiapi = { path = "../efiapi" }
+fatmap = { path = "../fatmap" }
 
 [lints]
 workspace = true

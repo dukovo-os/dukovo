@@ -9,7 +9,10 @@
 //! `menu.cfg`, `rescue.cfg` and `live.cfg.in`. [`menu`] is the menu's
 //! state: the chosen entry, the countdown and what each key does.
 //! [`words`] holds every sentence the boot manager shows, in one table, so
-//! the screen, the serial ports and step 1c's speech say the same.
+//! the screen, the serial ports and step 1c's speech say the same. [`text`]
+//! turns the menu into lines of ASCII for the serial ports and the text
+//! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
+//! names the serial ports the menu runs on and reads ACPI's SPCR table.
 //!
 //! The program (`src/main.rs`) reads the partition, asks these modules and
 //! does what they say. Everything here is tested on the host.
@@ -19,6 +22,9 @@
 
 extern crate alloc;
 
+pub mod keys;
 pub mod menu;
 pub mod plan;
+pub mod ports;
+pub mod text;
 pub mod words;

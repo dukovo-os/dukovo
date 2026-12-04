@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Starting what the plan says (design 3.6.6).
+//!
+//! [`Starter::run`] makes the firmware calls for one [`Launch`]: an image
+//! is loaded from its file's device path, given its request as load
+//! options and started; Windows and the memory test are images with other
+//! options; the firmware's settings are asked for through `OsIndications`
+//! and a reset; the stick's "Boot from first disk" starts the first image
+//! of the firmware's boot list that is not on the stick's own disk. It
+//! returns only when nothing started or what started came back, with the
+//! reason in words for the could-not-start screen: the image's exit data
+//! (the stub says there what it could not do), else the firmware's status,
+//! else "The firmware gave no reason." The writes that come before a start
+//! are `main.rs`'s, in the order `Plan::start` gives.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::iter;
+
+use boot_manager::plan::Launch;
+use boot_manager::words::Fixed;
+use efiapi::devpath::DevicePath;
+use efiapi::file::{self, Volume};
+use efiapi::image::{self, Exit};
+use efiapi::{Firmware, Handle, reset, vars};
+use startup_image::request;
+
+/// Windows Boot Manager's file, on the partition that has it.
+const WINDOWS: &str = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+
+/// The firmware's own fallback loader, which "Boot from first disk" looks
+/// for on the other disks.
+const FALLBACK_LOADER: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+/// Where the program starts things from.
+pub struct Starter<'fw> {
+    firmware: &'fw Firmware,
+    /// The partition the boot manager started from.
+    device: Handle,
+    /// The partition that holds Windows Boot Manager.
+    windows: Option<Handle>,
+}
+
+impl<'fw> Starter<'fw> {
+    /// A starter for the partition `device`.
+    pub fn new(firmware: &'fw Firmware, device: Handle, windows: Option<Handle>) -> Starter<'fw> {
+        Starter { firmware, device, windows }
+    }
+
+    /// Starts `launch`; comes back only with the reason it did not start or
+    /// came back.
+    pub fn run(&self, launch: &Launch) -> String {
+        match launch {
+            Launch::Image { path, request } => match request::encode(request) {
+                Ok(options) => self.image(self.device, path, &options),
+                Err(error) => format!("the start request cannot be written: {error}"),
+            },
+            Launch::Windows => match self.windows {
+                Some(device) => self.image(device, WINDOWS, &[]),
+                None => String::from("Windows Boot Manager is not on any disk."),
+            },
+            Launch::Memtest { path, options } => {
+                self.image(self.device, path, &text_options(options))
+            }
+            Launch::FirmwareSettings => self.firmware_settings(),
+            Launch::FirstDisk => self.first_disk(),
+        }
+    }
+
+    /// Loads the file `path` of the partition `device` and starts it.
+    fn image(&self, device: Handle, path: &str, options: &[u8]) -> String {
+        let loaded = DevicePath::of_handle(self.firmware, device)
+            .and_then(|device| DevicePath::file(path).map(|file| device.join(&file)))
+            .and_then(|full| self.load(&full, options));
+        match loaded {
+            Ok(exit) => reason(&exit),
+            Err(status) => format!("{path}: {status}"),
+        }
+    }
+
+    /// Loads the image at `path`, sets its load options and runs it.
+    fn load(&self, path: &DevicePath, options: &[u8]) -> efiapi::Result<Exit> {
+        let mut child = image::load_image(self.firmware, path)?;
+        if !options.is_empty() {
+            child.set_load_options(options)?;
+        }
+        Ok(child.start())
+    }
+
+    /// Sets bit 0 of `OsIndications` and resets, which starts the firmware's
+    /// own setup. Returns only when the variable cannot be set.
+    fn firmware_settings(&self) -> String {
+        let indications = vars::os_indications(self.firmware).unwrap_or(0);
+        match vars::set_os_indications(self.firmware, indications | 1) {
+            Ok(()) => reset::cold(self.firmware),
+            Err(status) => format!("the firmware's settings cannot be asked for: {status}"),
+        }
+    }
+
+    /// The first entry of `BootOrder` that is not on this disk and loads,
+    /// else the fallback loader of the first other disk that is not
+    /// another stick; else the words of `live.cfg.in`.
+    fn first_disk(&self) -> String {
+        let own =
+            DevicePath::of_handle(self.firmware, self.device).map_or_default(|path| disk_of(&path));
+        let order = vars::boot_order(self.firmware).unwrap_or_default();
+        for number in order {
+            let Ok(Some(option)) = vars::boot_option(self.firmware, number) else { continue };
+            let active = option.attributes & 1 != 0;
+            if !active || disk_of(&option.device_path) == own {
+                continue;
+            }
+            if let Ok(exit) = self.load(&option.device_path, &option.optional_data) {
+                return reason(&exit);
+            }
+        }
+        let others = file::file_systems(self.firmware).unwrap_or_default();
+        for handle in others.into_iter().filter(|&handle| handle != self.device) {
+            let Ok(volume) = Volume::open(self.firmware, handle) else { continue };
+            let has = |path: &str| volume.open_file(path).is_ok();
+            if has(FALLBACK_LOADER) && !has("\\boot\\live.efi") {
+                return self.image(handle, FALLBACK_LOADER, &[]);
+            }
+        }
+        String::from(Fixed::NoOtherDisk.text())
+    }
+}
+
+/// Why a start came back: what the image said, else the firmware's status.
+fn reason(exit: &Exit) -> String {
+    if !exit.message.is_empty() {
+        exit.message.clone()
+    } else if exit.status.is_error() {
+        format!("{}", exit.status)
+    } else {
+        String::from(Fixed::NoReason.text())
+    }
+}
+
+/// A command line as an EFI program reads load options: UTF-16LE with a NUL.
+fn text_options(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.encode_utf16().chain(iter::once(0)).flat_map(u16::to_le_bytes).collect()
+}
+
+/// The nodes of `path` that name its disk: those before the first media
+/// node (the partition and the file).
+fn disk_of(path: &DevicePath) -> Vec<(u8, u8, Vec<u8>)> {
+    const MEDIA: u8 = 4;
+    path.nodes()
+        .take_while(|node| node.kind != MEDIA)
+        .map(|node| (node.kind, node.subtype, node.data.to_vec()))
+        .collect()
+}
