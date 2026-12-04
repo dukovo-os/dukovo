@@ -78,3 +78,16 @@ fn the_newest_list_is_the_one_with_the_latest_date() {
     fixtures::carry(&none, &[]);
     assert!(newest_list(&Carried::read(&none).unwrap().unwrap()).unwrap().is_none());
 }
+
+#[test]
+fn a_rescue_that_cannot_be_written_is_said_and_does_not_stop_sign() {
+    assert_eq!(rescue_said(Ok(false)), None);
+    assert_eq!(
+        rescue_said(Ok(true)).unwrap(),
+        "Rescue of this release, which waited for your signature, is written."
+    );
+    let said =
+        rescue_said(Err(util::fail(String::from("updates.dukovo.org does not answer")))).unwrap();
+    assert!(said.contains("is not written (updates.dukovo.org does not answer)"), "{said}");
+    assert!(said.ends_with("the next `secureboot sign` writes it."), "{said}");
+}

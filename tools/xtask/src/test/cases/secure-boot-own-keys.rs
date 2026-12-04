@@ -15,9 +15,12 @@
 //! certificate of Dukovo's in db. An update staged then is written with
 //! Dukovo's signature alone, which the firmware would refuse: the stage says
 //! that it is held until it is signed for Secure Boot, and slot A stays the
-//! next start. *secureboot sign* adds the owner's signature to the staged
-//! slot and offers it, and the start after it is slot B, which proves
-//! itself.
+//! next start. Rescue waits for the owner's signature too: the installed
+//! test image has no Rescue of its release, and its health check asks for
+//! one. *secureboot sign* adds the owner's signature to the staged slot and
+//! offers it, and the start after it is slot B, which proves itself. The
+//! machine has no update server, from which Rescue's signed metadata
+//! would come, so *sign* says that Rescue is not written and goes on.
 
 use super::super::*;
 use super::secure_boot::{
@@ -60,13 +63,14 @@ fn put_passphrase(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Signs the boot programs of every EFI system partition with the owner's
-/// key, and completes an update that was held for it.
+/// key, and completes an update that was held for it. The command's last
+/// line follows its status, so that a failure's screen shows why.
 fn sign(vm: &mut Vm) -> Result<(), String> {
     run(
         vm,
         &format!(
             "secureboot sign --passphrase-file {PASSPHRASE_FILE} > /tmp/said 2>&1; echo \
-             \"sign: $?\""
+             \"sign: $?\"; tail -n 1 /tmp/said"
         ),
         &["sign: 0"],
     )
@@ -142,6 +146,11 @@ fn secure_boot_own_keys(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     put_passphrase(vm)?;
     stage_held(vm)?;
     sign(vm)?;
+    run(
+        vm,
+        "echo \"rescue: $(grep -c 'which waits for your signature, is not written' /tmp/said)\"",
+        &["rescue: 1"],
+    )?;
     run(
         vm,
         "sysupdate status",
