@@ -82,7 +82,8 @@ fn elf_plan_the_kernel() {
     let plan = plan(&bytes).unwrap();
     let first = &plan.segments[0];
     assert!(first.paddr <= plan.entry && plan.entry < first.paddr + first.memsz);
-    assert_eq!(plan.low, 1 << 20);
+    // linker.ld puts the kernel at 16 MiB.
+    assert_eq!(plan.low, 16 << 20);
     assert_eq!(first.paddr, plan.low);
     assert!(plan.high > plan.low);
     for pair in plan.segments.windows(2) {
