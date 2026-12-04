@@ -952,6 +952,33 @@ fn a_stop_keeps_the_periods_and_a_start_plays_them_from_the_list_start() {
 }
 
 #[test]
+fn a_discard_drops_what_has_not_played_and_the_next_start_plays_what_follows() {
+    let fake = Fake::new(vec![(0, qemu_output())]);
+    let (mut hda, mut host) = bind(&fake);
+    hda.configure(48000, 2, 2048, 8, &mut host).unwrap();
+    for byte in 1..=4u8 {
+        assert!(hda.submit(&period(byte)));
+    }
+    assert!(hda.start(&mut host, 0));
+    let _ = fake.play(2048 + 1024);
+    assert!(!hda.discard(), "a stream that plays keeps its periods");
+    assert!(hda.stop(&mut host, 1_000_000));
+    assert!(hda.discard());
+    assert_eq!(hda.in_flight(), 0);
+    assert_eq!(hda.collect(1_000_000), None);
+    assert!(hda.submit(&period(9)));
+    assert!(hda.start(&mut host, 2_000_000));
+    // The new period plays first, and the dropped ones never do: not
+    // straight after it, nor a lap later.
+    assert_eq!(fake.play(2048), period(9));
+    assert_eq!(hda.collect(3_000_000), Some(true));
+    assert_eq!(hda.collect(3_000_000), None);
+    assert_eq!(hda.in_flight(), 0);
+    let lap = fake.play(47 * 2048);
+    assert!(lap.iter().all(|&byte| byte == 0));
+}
+
+#[test]
 fn a_stream_that_stands_still_fails() {
     let fake = Fake::new(vec![(0, qemu_output())]);
     let (mut hda, mut host) = bind(&fake);

@@ -49,14 +49,21 @@ pub struct Device<'fw> {
     firmware: PhantomData<&'fw Firmware>,
 }
 
-/// A device's memory decoding and bus mastering, turned on by
-/// [`Device::enable`] and set back to what they were when dropped.
-pub struct Enabled<'d, 'fw> {
-    device: &'d Device<'fw>,
+/// A device whose memory decoding and bus mastering [`Device::enable`]
+/// turned on, set back to what they were when dropped.
+pub struct Enabled<'fw> {
+    device: Device<'fw>,
     before: pci_io::Attribute,
 }
 
-impl Drop for Enabled<'_, '_> {
+impl<'fw> Enabled<'fw> {
+    /// The device.
+    pub fn device(&self) -> &Device<'fw> {
+        &self.device
+    }
+}
+
+impl Drop for Enabled<'_> {
     fn drop(&mut self) {
         // A device left with its bus mastering on is one the kernel resets
         // as it finds it; nothing better can be done here.
@@ -378,13 +385,14 @@ impl<'fw> Device<'fw> {
 
     /// Turns on the device's memory decoding and bus mastering, as a
     /// driver must before it uses the device's registers and its DMA
-    /// memory, until the value it gives back is dropped.
+    /// memory, until the value it gives back, which holds the device, is
+    /// dropped.
     ///
     /// # Errors
     ///
     /// The firmware's status, or `EFI_UNSUPPORTED` when the device cannot
     /// do both.
-    pub fn enable(&self) -> Result<Enabled<'_, 'fw>> {
+    pub fn enable(self) -> Result<Enabled<'fw>> {
         let wanted = pci_io::ATTRIBUTE_MEMORY | pci_io::ATTRIBUTE_BUS_MASTER;
         let supported = self.attributes(pci_io::ATTRIBUTE_OPERATION_SUPPORTED, 0)?;
         if supported & wanted != wanted {

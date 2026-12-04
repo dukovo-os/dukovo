@@ -399,6 +399,13 @@ impl Hda {
         self.stream.as_mut().is_none_or(|stream| stream.stop(&mmio, host, now_ns))
     }
 
+    /// Drops the periods not yet played, while the output is stopped, so
+    /// that the next start plays only what is handed over after; false
+    /// while it plays. The stream and its memory stay.
+    pub fn discard(&mut self) -> bool {
+        self.stream.as_mut().is_none_or(Stream::discard)
+    }
+
     /// Lets go of the stream and every period in it.
     pub fn release(&mut self, host: &mut dyn Host) {
         if let Some(mut stream) = self.stream.take() {

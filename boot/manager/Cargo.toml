@@ -45,6 +45,10 @@ startup-image = { path = "../startup-image", features = ["test-stub"] }
 [target.'cfg(target_os = "uefi")'.dependencies]
 efiapi = { path = "../efiapi" }
 fatmap = { path = "../fatmap" }
+# The machine's HD Audio controller, which the menu's speech plays
+# through, driven by the kernel's own driver (design 1.2 step 1c, 3).
+radix-hda = { path = "../../kernel/drivers/hda" }
+radix-hw = { path = "../../kernel/lib/hw" }
 
 [lints]
 workspace = true

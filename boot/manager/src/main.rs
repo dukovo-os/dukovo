@@ -47,6 +47,8 @@ mod serial;
 #[cfg(target_os = "uefi")]
 mod session;
 #[cfg(target_os = "uefi")]
+mod sound;
+#[cfg(target_os = "uefi")]
 mod start;
 #[cfg(target_os = "uefi")]
 mod times;
