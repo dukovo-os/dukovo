@@ -4,8 +4,9 @@
 //! Speech kept on in an installed system's *start.env*, under UEFI
 //! (design 1.2 step 1c, 2 and 7.2). The first start is seen through, and
 //! *boot-setup settings --speech on* writes *start_speech=on* with a menu
-//! timeout of 0, in the first boot, as a person would on the system. The
-//! case does it that way and does not write the file on the host before
+//! timeout of 0, and the root, serial console and flags *start.env* held,
+//! in the first boot, as a person would on the system. The case does it
+//! that way and does not write the file on the host before
 //! the boot: the harness has no way to change an installed image's
 //! *start.env* but its flags, and the command is what the setting is for.
 //! QEMU's Intel HD Audio controller with an output codec is the sound
@@ -46,38 +47,41 @@ pub const CASE: Case = Case {
     second: None,
 };
 
-/// Writes *start.env* again with speech on and the case's own flags and
-/// timeout, through *boot-setup settings*, which wants the root's UUID that
-/// *start.env* holds already.
-fn keep_speech(vm: &mut Vm, case: &Case) -> Result<(), String> {
+/// Writes *start.env* again with speech on and a timeout of 0, through
+/// *boot-setup settings*, with the root, the serial console and the
+/// machine's flags that *start.env* holds already.
+fn keep_speech(vm: &mut Vm) -> Result<(), String> {
     run(
         vm,
         &format!(
-            "mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && U=$(grep '^start_root=' \
-             /tmp/esp/boot/grub/start.env) && umount /tmp/esp && boot-setup settings --root \
-             \"${{U#start_root=}}\" --cmdline '{}' --timeout 0 --speech on {ESP} && echo \
-             \"kept: $((6 * 7))\"",
-            case.cmdline
+            "mkdir -p /tmp/esp && mount -t fat {ESP} /tmp/esp && E=/tmp/esp/boot/grub/start.env \
+             && R=$(sed -n 's/^start_root=//p' $E) && C=$(sed -n 's/^start_console=//p' $E) && \
+             L=$(sed -n 's/^start_cmdline=//p' $E) && umount /tmp/esp && boot-setup settings \
+             --root \"$R\" --console \"$C\" --cmdline \"$L\" --timeout 0 --speech on {ESP} && \
+             echo \"kept: $((6 * 7))\""
         ),
         &["kept: 42"],
     )
 }
 
 /// The `boot-manager-speech-kept` test.
-fn boot_manager_speech_kept(vm: &mut Vm, case: &Case) -> Result<(), String> {
+fn boot_manager_speech_kept(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     started(vm, 'a')?;
     // A start that was not seen through shows the start-trouble screen,
     // which is not the menu this case is about.
     vm.expect_anywhere(&format!(
         "sysupdate: this start of slot A (Dukovo {VERSION}) is seen through"
     ))?;
-    keep_speech(vm, case)?;
+    keep_speech(vm)?;
 
     let heard = listening(vm, "speech-kept", |vm| {
         restart(vm)?;
         // No key from here on: the menu shows, speaks and counts down.
+        // The countdown's line and the note below the menu are each drawn
+        // where they go on the screen, so the note may come before or
+        // after the first countdown line on the serial port.
         vm.expect("in 10 s")?;
-        vm.expect("speech: playing through")?;
+        vm.expect_anywhere("speech: playing through")?;
         vm.expect("in 5 s")?;
         started(vm, 'a')
     })?;
