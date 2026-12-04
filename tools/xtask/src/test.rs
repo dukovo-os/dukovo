@@ -193,6 +193,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-iso9660",
     "radix-kdb",
     "radix-klog",
+    "radix-look",
     "radix-lockdep",
     "radix-ksyms",
     "radix-mana",

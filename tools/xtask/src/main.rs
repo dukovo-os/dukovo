@@ -43,6 +43,7 @@ mod libc_check;
 mod licenses;
 mod lint;
 mod linux_desktop;
+mod look;
 mod manuals;
 mod memtest;
 mod patched;

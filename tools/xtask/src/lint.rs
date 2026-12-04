@@ -4,7 +4,7 @@
 //! `ob lint` and `ob fmt`.
 
 use crate::process::{self, step};
-use crate::{Ctx, Result, boot, kernel, ports, test, unsafe_code, userspace};
+use crate::{Ctx, Result, boot, kernel, look, ports, test, unsafe_code, userspace};
 
 /// The Cargo workspaces in the repository.
 pub(crate) const MANIFESTS: &[&str] = &[
@@ -40,6 +40,7 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     }
 
     unsafe_code::check(ctx)?;
+    look::check(ctx)?;
 
     step("Running Clippy on the build tool");
     let mut cmd = process::cargo(ctx);
