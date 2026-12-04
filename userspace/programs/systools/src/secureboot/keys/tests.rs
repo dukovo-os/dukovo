@@ -84,6 +84,23 @@ fn another_passphrase_is_told_and_a_damaged_file_is_not_called_that() {
 }
 
 #[test]
+fn the_cost_is_fixed_and_a_file_that_asks_more_is_refused_before_any_work() {
+    let sealed = seal(b"key", &passphrase("correct horse"), QUICK).unwrap();
+    let stanza = |sealed: &[u8]| {
+        let text = String::from_utf8_lossy(sealed).into_owned();
+        text.lines().find(|line| line.starts_with("-> scrypt ")).unwrap().to_string()
+    };
+    assert!(stanza(&sealed).ends_with(" 2"), "{}", stanza(&sealed));
+    assert_eq!(open(&sealed, &passphrase("correct horse")).unwrap(), b"key");
+    // The same file asking one more than the fixed cost: refused as too
+    // much work, not as a wrong passphrase, and before scrypt runs.
+    let line = stanza(&sealed);
+    let more = format!("{} {}", line.rsplit_once(' ').unwrap().0, WORK_FACTOR + 1);
+    let costly = String::from_utf8_lossy(&sealed).replacen(&line, &more, 1).into_bytes();
+    assert!(matches!(open(&costly, &passphrase("correct horse")), Err(Unlock::Failed(_))));
+}
+
+#[test]
 fn a_failure_takes_away_the_files_it_wrote() {
     let state = fixtures::scratch("keys-cut");
     // The certificate's temporary name is taken by a folder, so writing it

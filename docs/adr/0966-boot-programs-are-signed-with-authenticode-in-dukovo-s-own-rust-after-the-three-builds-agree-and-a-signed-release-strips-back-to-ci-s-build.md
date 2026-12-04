@@ -118,8 +118,10 @@ path that matters.
 - The YubiKey asks for one PIN and one touch for the four files. A touch
   that times out leaves the tree as it was.
 - Under Secure Boot a startup image changed by one byte is refused by the
-  firmware, which says `Security Violation`, and the boot manager's
-  fall-back of ADR 0960 starts the other slot.
+  firmware (`Access Denied` from OVMF, `Security Violation` from firmware
+  that defers a refused image), the boot manager's could-not-start screen
+  says that Secure Boot refused it, and the fall-back of ADR 0960 starts
+  the other slot.
 - Dukovo carries its own signer in the trusted path of every release, so
   its tests are the contract: the oracles run on CI and fail there when
   one of the tools is missing, and skip with a note on a developer's
