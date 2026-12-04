@@ -43,6 +43,10 @@ pub(super) const FALLBACK: &str = "EFI/BOOT/BOOTX64.EFI";
 /// entry names.
 const INSTALLED_MANAGER: &str = "EFI/Dukovo/boot.efi";
 
+/// The folder of the boot menu's speech file, on the partition the manager
+/// started from, whether as [`INSTALLED_MANAGER`] or as [`FALLBACK`].
+const SPEECH_FOLDER: &str = "EFI/Dukovo";
+
 /// What an ISO's EFI image copies from the staging beside the startup
 /// image: the kernel, the live system's archives, the memory test and the
 /// microcode, as the start menu's entries and `.modules` name them.
@@ -100,6 +104,16 @@ fn put(path: &Path, bytes: &[u8]) -> Result<()> {
         process::create_dir(parent)?;
     }
     std::fs::write(path, bytes).context(|| format!("writing {}", path.display()))
+}
+
+/// Puts the boot menu's speech file, under the name the manager looks for,
+/// in `dir`, the root of an EFI system partition. It goes before the manager
+/// does, so that a partition that is half written never has a manager that
+/// names a file it lacks.
+fn put_speech(boot: &Boot, dir: &Path) -> Result<()> {
+    let speech =
+        std::fs::read(&boot.speech).context(|| format!("reading {}", boot.speech.display()))?;
+    put(&dir.join(SPEECH_FOLDER).join(&boot.speech_name), &speech)
 }
 
 /// The files `spec` boots a stick, a DVD or a test image from, as
@@ -183,6 +197,7 @@ fn tests_env(timeout: &str, disk_check: Option<&str>) -> Result<[u8; envblock::B
 pub(super) fn write_start_files(boot: &Boot, files: &StartFiles, dir: &Path) -> Result<()> {
     let manager =
         std::fs::read(&boot.manager).context(|| format!("reading {}", boot.manager.display()))?;
+    put_speech(boot, dir)?;
     put(&dir.join(FALLBACK), &manager)?;
     put(&dir.join(files.image_path), &files.image)?;
     put(&dir.join(START_ENV), &files.env)
@@ -227,6 +242,7 @@ pub(super) fn write_installed_start(
     put(&folder.join("startup.efi"), &image)?;
     let manager =
         std::fs::read(&boot.manager).context(|| format!("reading {}", boot.manager.display()))?;
+    put_speech(boot, esp)?;
     put(&esp.join(INSTALLED_MANAGER), &manager)?;
     put(&esp.join(FALLBACK), &manager)?;
     let (uuid, timeout) = (uuid_text(root), spec.timeout.to_string());

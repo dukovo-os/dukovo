@@ -14,7 +14,9 @@
 //! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
 //! names the serial ports the menu runs on and reads ACPI's SPCR table.
 //! [`sbat`] decides whether a startup image's stub has been revoked, and
-//! what the machine's revocation level is.
+//! what the machine's revocation level is. [`speech`] is the recorded
+//! voice: the texts that have a recording, how a sentence is made of them
+//! and how the recordings are kept.
 //!
 //! The program (`src/main.rs`) reads the partition, asks these modules and
 //! does what they say. Everything here is tested on the host.
