@@ -78,11 +78,11 @@ a Linux too old for the call, unless the program has linuxd (below).
 
 Some calls are refused for good, as Linux refuses a program without the
 privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
-*kexec_load* and the module calls are ENOSYS; *mount*, *umount2*,
-*pivot_root*, *reboot*, *swapon*, *swapoff*, *settimeofday* and
-*clock_settime* are EPERM, and so are *sethostname* and *setdomainname*
-for a program that may not change a host name (above), as is a
-*clone* that asks for a new namespace.
+*kexec_load* and the module calls are ENOSYS; *reboot*, *swapon*,
+*swapoff*, *settimeofday* and *clock_settime* are EPERM, and so are
+*sethostname* and *setdomainname* for a program that may not change a host
+name (above). The calls that make and join namespaces and change the tree
+are answered below (NAMESPACES AND MOUNTS).
 
 # CALLS LINUXD ANSWERS
 
@@ -123,27 +123,39 @@ open asks for, which it must have (EACCES), sharing its description, as
 Linux shares a pipe's. Any other process's links, and these met part way
 through a path, are linuxd's _/proc_'s.
 
-The links of _/proc/self/ns_ (ADR 0634) read *kind:[*_id_*]*: *pid* and
-*pid_for_children* give the process's number space's id, *user* its user
-map's, *uts* its host name's, *ipc* the id of the memory filesystem its
-System V calls reach, *mnt* the id of the view that is its root, as under
-*linux run* and in a container, and *cgroup* its resource domain's, when
-it has one of its own, and Linux's fixed id of the machine's namespace
-otherwise, as *net*, *time* and *time_for_children* always do: *net*
-until a later step of Phase 18 gives a container a network of its own. An *open* of one gives a file whose inode
-number is the id, read only; its *ioctl*s *NS_GET_NSTYPE*,
-*NS_GET_OWNER_UID*, *NS_GET_USERNS* and *NS_GET_PARENT* answer as Linux's
-for a namespace whose parent is out of sight, and *setns* with one takes
-only a namespace the process is in.
+The links of _/proc/self/ns_ (ADR 0634, 0638, 0639) read
+*kind:[*_id_*]*: *pid* gives the process's number space's id, and
+*pid_for_children* its children's, which an *unshare* of *CLONE_NEWPID*
+changes; *user* gives its user map's, *uts* its host name's, *ipc* the id
+of the memory filesystem its System V calls reach, *mnt* the id of its
+mount namespace, which is the view that is its root, as under *linux run*
+and in a container, or the one *unshare*, *setns* or *pivot_root* gave it,
+*cgroup* its resource domain's or the cgroup namespace it was given, and
+*net* the id of its network space (*radix-network-space*(2)); each is
+Linux's fixed id of the machine's namespace when the process has none of
+its own, as *time* and *time_for_children* always are. An *open* of one
+gives a file whose inode number is the id, read only; its *ioctl*s
+*NS_GET_NSTYPE*, *NS_GET_OWNER_UID*, *NS_GET_USERNS* and *NS_GET_PARENT*
+answer as Linux's for a namespace whose parent is out of sight, and
+*setns* takes it (NAMESPACES AND MOUNTS).
+
+The same links, and _uid_map_, _gid_map_ and _setgroups_, of another
+process are the kernel's too when the process is in the caller's number
+space or below it and has the caller's real user (EACCES for another real
+user's, ENOENT for a number no process has there), whether or not linuxd
+serves _/proc_. Any other link of another process, and these met part way
+through a path, are linuxd's _/proc_'s.
 
 A container's _/proc_ and _/sys/fs/cgroup_ are linuxd's too, from
 *linuxd serve --container* (*linuxd*(8)): _/proc_ lists the processes in
 the container's number space by the numbers the Linux table gives its
 programs, *status*'s *Uid*, *Gid*, *NStgid*, *NSpid* and *NSpgid* are
 the container's, the folder of a process has *uid_map*, *gid_map* and
-*setgroups* from its user map, _/proc/sys/kernel/hostname_ and
-_domainname_ are the host name object's, and the cgroup files are the
-container's resource domain.
+*setgroups* from its user map and a *net* folder of the files of the
+network space it is in, _/proc/sys/kernel/hostname_ and _domainname_ are
+the host name object's, _/proc/sys/net/ipv4_ has the four settings of the
+reader's network space, and the cgroup files are the container's resource
+domain.
 
 # DESCRIPTORS
 
@@ -330,16 +342,158 @@ changes only its ids inside the map, which the process's maker could set
 itself with *set_credentials*. Refusals are logged on the kernel log's
 *seccomp:* lines, at most ten in five seconds.
 
+# NAMESPACES AND MOUNTS
+
+*unshare*, *setns*, *clone*, *clone3*, *mount*, *umount2*, *pivot_root* and
+*chroot* follow Linux's rules (ADR 0639). A namespace other than a user
+namespace needs CAP_SYS_ADMIN in the user map the process is in, and is
+owned by the map the process was in when it made it; a mount needs
+CAP_SYS_ADMIN over the map that owns the process's mount namespace, and
+*chroot* needs CAP_SYS_CHROOT. A call changes nothing unless every part of
+it succeeds. A process that makes a namespace never holds more than its
+maker did: a namespace is made below the process's own, and a join needs
+the capability over the namespace's owner (*radix-containers*(7)).
+
+*unshare*(_flags_) makes the namespaces *CLONE_NEWUSER* first, so that the
+process holds every capability in the new map when the others are made,
+then *CLONE_NEWNS*, *CLONE_NEWUTS*, *CLONE_NEWIPC*, *CLONE_NEWPID*,
+*CLONE_NEWCGROUP* and *CLONE_NEWNET*.
+
+- EINVAL: a flag that is not *CLONE_FILES*, *CLONE_FS*, *CLONE_SYSVSEM*,
+  *CLONE_THREAD*, *CLONE_SIGHAND*, *CLONE_VM* or a *CLONE_NEW\** one;
+  *CLONE_NEWTIME* (the machine has one clock); *CLONE_THREAD*,
+  *CLONE_SIGHAND* and *CLONE_VM* in a process of several threads, as on
+  Linux; and *CLONE_NEWUSER* and *CLONE_NEWNS* in one, where Linux changes
+  the calling thread's alone and here the user map and the root are the
+  process's.
+- EPERM: *CLONE_NEWUSER* from a process whose root is not its mount
+  namespace's (a *chroot*) or whose user or group its map has no id for,
+  and any other *CLONE_NEW\** flag without CAP_SYS_ADMIN.
+- ENOSPC: a user map 32 deep, or a number space 8 deep (*LEVEL_MAX*, where
+  Linux allows 32).
+- ENOMEM.
+
+*CLONE_FILES*, *CLONE_FS* and *CLONE_SYSVSEM* alone return 0: no process
+shares what they would unshare. A new number space is the process's
+children's, so its next *fork* is process 1 of it. A new network space has
+its *lo* down and no place on a segment, as Linux's has; *ip link set lo
+up* brings it up (*linuxd*(8), NETLINK).
+
+*clone* and *clone3* with *CLONE_NEW\** flags do as *unshare* does for the
+child before it runs; with *CLONE_NEWPID* the child is process 1 of the new
+space. Linux's EINVALs stay: *CLONE_FS* with *CLONE_NEWNS* or
+*CLONE_NEWUSER*, and *CLONE_THREAD* with *CLONE_NEWUSER* or *CLONE_NEWPID*.
+
+*setns*(_fd_, _nstype_) takes a file of a namespace, as an *open* of a link
+in _/proc/N/ns_ gives, or a process file (*pidfd_open*) with
+*CLONE_NEW\** flags in _nstype_, which joins each of those namespaces of
+that process, all or none, as Linux 5.8 does. An _nstype_ of 0 takes the
+file's own kind.
+
+- EBADF: _fd_ is not open.
+- EINVAL: _fd_ is neither a namespace file nor a process file; _nstype_ is
+  not the file's kind; the file is the process's own user map; a number
+  space is neither the process's own nor below it; a user or mount join in
+  a process of several threads; a process file with flags that are none, are
+  not *CLONE_NEW\** ones, or include *CLONE_NEWTIME*.
+- EPERM: no CAP_SYS_ADMIN over the map that owns the target and in the map
+  the process is in (the one it joins, for a user join in the same call); a
+  mount join also needs CAP_SYS_CHROOT; and a namespace of the machine's is
+  owned by no map a process holds the capability over.
+
+After a user join the process holds every capability in the map, and after a
+mount join its root and working directory are the new mount namespace's
+root.
+
+*mount*(_source_, _target_, _fstype_, _flags_, _data_) takes:
+
+- *MS_BIND*, and *MS_BIND* with *MS_REC*, which attach what _source_ leads to
+  over _target_. EINVAL for no _source_ and, for a plain bind, a place with a
+  locked attachment beneath it, a hidden one included; *MS_REC* copies them
+  with their locks.
+- *MS_REMOUNT* with *MS_BIND*, with or without *MS_RDONLY*, which makes the
+  attachment at _target_ read-only or writable. EINVAL if it is none; EPERM
+  for a locked read-only one made writable. *MS_REMOUNT* without *MS_BIND*,
+  which changes a filesystem's own flags, is EPERM.
+- *MS_MOVE*, which moves the attachment at _source_, with what is attached
+  beneath it, to _target_. EINVAL for the root of the view and for one that
+  is locked or has a locked one on top of it; ELOOP for a _target_ within
+  _source_.
+- *MS_SHARED*, *MS_SLAVE*, *MS_PRIVATE* and *MS_UNBINDABLE*, with *MS_REC*,
+  at the root of the view or of an attachment, which are taken and change
+  nothing, as no mount propagates (EINVAL for any other place).
+- A new mount of _fstype_ *tmpfs*, a memory filesystem of its own, and of
+  *proc*, *sysfs* and *cgroup2*, which show the process's own _/proc_,
+  _/sys_ and _/sys/fs/cgroup_ as its view shows them, served by linuxd:
+  EPERM when the view shows none, and when attachments over it are locked
+  that a new mount would show past (Linux's *mount_too_revealing*). EINVAL
+  for no _fstype_. EPERM for any other type, *mqueue* and every block device
+  among them. The _data_ is not read.
+
+Every _target_ and _source_ is looked up as Linux looks a path up, with the
+links on the way followed (ELOOP past 40), ENOENT or ENOTDIR as a walk gives
+them, and ENOTDIR for a _target_ that is no directory. A mount at the root of
+the view itself is EBUSY. EPERM without CAP_SYS_ADMIN over the owner of the
+mount namespace, after the lookup of _target_ and *MS_NOUSER*'s EINVAL.
+
+*umount2*(_target_, _flags_) takes away the top attachment at _target_, and
+what is attached on top of it too with *MNT_DETACH*; *UMOUNT_NOFOLLOW* does
+not follow a final link, and *MNT_FORCE* is taken.
+
+- EINVAL: _target_ is no attachment's, or is locked, as Linux's *MNT_LOCKED*
+  mounts are; and *MNT_EXPIRE*, which Linux answers by expiring a mount on
+  the second call.
+- EBUSY: attachments lie on top of it, without *MNT_DETACH*.
+- EPERM: no CAP_SYS_ADMIN over the mount namespace's map, and *MNT_FORCE*
+  without CAP_SYS_ADMIN in the machine's own map.
+
+*pivot_root*(_new_root_, _put_old_) copies the tree at _new_root_ into a view
+of its own, attaches the old root at _put_old_ in it, and makes it the
+process's root and mount namespace, and puts its working directory where
+Linux does. Other processes keep their own roots.
+
+- EPERM: no CAP_SYS_ADMIN over the mount namespace's map, before any lookup.
+- ENOENT, ENOTDIR, ELOOP: the paths, which must be directories.
+- EBUSY: _new_root_ is the root, or the old root of a *pivot_root(".", ".")* is
+  still on top of the root.
+- EINVAL: _new_root_ is no attachment's or is locked, _put_old_ is not at or
+  beneath it, or the process's root is not the root of its mount namespace.
+
+With _put_old_ the same place as _new_root_, as runc and crun call it, the old
+root is attached nowhere: it lies on top of the new one, no name reaches it,
+and *umount2*(*"."*, *MNT_DETACH*) lets go of it.
+
+*chroot*(_path_) makes the directory at _path_ the process's root and leaves
+its mount namespace as it is: ENOENT, ENOTDIR, ELOOP and EACCES as a walk,
+and EPERM without CAP_SYS_CHROOT in the user map the process is in.
+
+The files _/proc/N/uid_map_ and _gid_map_ set the ids of a user
+namespace the process made with *unshare* or *clone*, once each, by Linux's
+rules (*radix-containers*(7)): at most 340 lines in 4095 bytes; EINVAL for
+text Linux refuses; EPERM for a second write, for an outside range that is
+not within the parent map's ids, and, without CAP_SETUID (CAP_SETGID) in the
+parent map, for more than one line that maps the writer's own id, which for
+_gid_map_ needs *deny* in _setgroups_ first. Until they are written every id
+inside the map is 65534.
+
 # NOT YET
 
-A later step of Phase 18 brings the rest of the namespaces: a program
-makes none of its own and joins no other's, so those calls are ENOSYS or
-EPERM, as above, and *setns* takes only its own. The other gaps are rows of
+Some of Linux's namespace and mount behavior is left out, each with a row of
+_docs/deferred.md_: mount propagation, so that *MS_SHARED* and *MS_SLAVE* do
+nothing; *pivot_root* of any process's root but the caller's; *CLONE_NEWTIME*;
+mounting block devices and any filesystem but the four above; a *proc* mount
+that shows the processes of a nested number space, where it shows the
+container's; joining a namespace by a file bind-mounted from its link;
+mount namespaces of one thread (*unshare* of *CLONE_NEWNS* in a process of
+several threads is EINVAL); set-user-ID, set-group-ID and file capabilities
+for a program reached from a user map made by a program; and Linux's check
+that mapping the parent's id 0 needs CAP_SETFCAP. The other gaps are rows of
 _docs/deferred.md_.
 
 # SEE ALSO
 
 *radix-posix*(7), *radix-processes*(7), *radix-containers*(7), *radix-files*(7),
 *radix-vdso*(7), *radix-address-space*(2), *radix-event-queue*(2),
-*radix-file*(2), *radix-jit*(2), *radix-linux-call*(2), *radix-process*(2), *linux*(1),
-*linuxd*(8), *ob*(1)
+*radix-file*(2), *radix-jit*(2), *radix-linux-call*(2), *radix-process*(2),
+*radix-network-space*(2), *radix-user-map*(2), *linux*(1), *linuxd*(8),
+*hull*(1), *ob*(1)

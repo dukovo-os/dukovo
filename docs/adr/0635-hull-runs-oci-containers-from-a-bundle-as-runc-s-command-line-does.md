@@ -5,7 +5,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0635. Hull runs OCI containers from a bundle, as runc's command line does
 
-- Status: Accepted
+- Status: Accepted; a container has a network space of its own since
+  [0638](0638-a-network-space-gives-containers-addresses-and-ports-of-their-own-on-the-machine-s-sockets.md),
+  and a mount namespace left out is its maker's, a namespace path is joined
+  and the container's sysctls are set since
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
 - Date: 2026-12-01
 
 ## Context

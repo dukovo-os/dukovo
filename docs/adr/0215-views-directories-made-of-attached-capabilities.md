@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0215. Views: directories made of attached capabilities
 
-- Status: Accepted
+- Status: Accepted; an attachment may lie over another and be detached, a
+  view is copied, and an attachment is locked, since
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
 - Date: 2026-10-31
 
 ## Context

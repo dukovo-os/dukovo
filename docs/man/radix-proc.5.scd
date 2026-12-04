@@ -39,8 +39,8 @@ _/processes/net_ are the exception: they are in Linux's formats, which
 This page describes _/processes_ as of Phase 13 of the roadmap.
 
 Each process's directory belongs to the user and group it acts for,
-with mode 0555. Its *status* and *hostname* are 0444, and its other
-files 0400, so another user sees a process's number, name, state and
+with mode 0555. Its *status* and *hostname* are 0444, its *net* folder 0555
+with files of 0400, and its other files 0400, so another user sees a process's number, name, state and
 host name but not its arguments, files, memory or threads, unless the
 capability they look through has the bypass right (*radix-names*(2), ADR
 0214).
@@ -202,6 +202,20 @@ _/processes/_*n*_/hostname_
 	The host name the process holds in *SLOT_HOST* (*radix-host-name*(2),
 	ADR 0634), as the lines *name* and *domain*; empty for a process
 	that holds none. Mode 0444, as *status*. (Since Phase 18.)
+
+_/processes/_*n*_/net_
+	A folder of the files *dev*, *route*, *tcp*, *udp*, *tcp6*, *udp6*,
+	*if_inet6* and *ipv6_route*, each in the format, and with the
+	meaning, of the file of the same name in _/processes/net_ (below),
+	for the network the process is in. A process in no network space
+	has the machine's. One in a network space of its own
+	(*radix-network-space*(2), ADR 0638) has the space's *lo* and *eth0*,
+	with its place on a segment, its routes, and its own sockets, those
+	on its addresses, and nothing of the machine's. The text is made when
+	a file is opened, for the space the process is in then, and a process
+	that has gone has empty files. *linuxd*(8) gives a Linux program
+	these as its _/proc/_*n*_/net_. Mode 0555, its files 0400. (Since
+	Phase 18.)
 
 _/processes/_*n*_/threads_
 	A line per thread, of the fields *number*, *run* (*running*,
@@ -450,4 +464,5 @@ vda /volumes/vda fat rw label=RADIX16
 
 *systools*(1), *ps*(1), *top*(1), *lsof*(8), *ss*(8), *radix-sysfs*(5),
 *radix-files*(7), *radix-processes*(7), *radix-scheduling*(7), *spark*(8),
-*service.toml*(5), *radix-resource-domain*(2)
+*service.toml*(5), *radix-resource-domain*(2), *radix-network-space*(2),
+*linuxd*(8)

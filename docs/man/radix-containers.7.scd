@@ -5,8 +5,8 @@ radix-containers(7) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-radix-containers - number spaces, user maps, owner records, host names and
-the mapped gate, the kernel's parts of a container
+radix-containers - number spaces, user maps, owner records, host names,
+network spaces and the mapped gate, the kernel's parts of a container
 
 # DESCRIPTION
 
@@ -18,10 +18,13 @@ before the process runs. This page is for the programmer who writes that
 runtime or reads what a container's programs see. *hull*(1) is the
 runtime Dukovo ships, and the Linux table's side is in *radix-linux*(7).
 
-Every part is made by a method of *radix-process*(2) (version 15), is
-a capability with its own rights (*radix-capabilities*(7)), and is given
-to a process with *join*, which only works on a process the caller made
-that has not run. What a Linux container calls:
+The parts are made by methods of *radix-process*(2) (version 16),
+*radix-network*(2) and *radix-directory*(2), are capabilities with their
+own rights (*radix-capabilities*(7)), and are given to a process with
+*join*, which only works on a process the caller made that has not run.
+A Linux program in a container makes more of them for itself with the
+namespace calls of the Linux table (NAMESPACE CALLS, below). What a Linux
+container calls:
 
 [[ *Linux*
 :[ *Radix*
@@ -36,8 +39,8 @@ that has not run. What a Linux container calls:
 :  host name
 :  *radix-host-name*(2), kind 30
 |  mount namespace
-:  a view, made by the runtime (*radix-files*(7))
-:  none
+:  a view (*radix-files*(7)), made by the runtime or copied by the Linux table
+:  *radix-directory*(2)
 |  cgroup
 :  resource domain
 :  *radix-resource-domain*(2)
@@ -45,8 +48,8 @@ that has not run. What a Linux container calls:
 :  the memory filesystem of the view's _/dev/shm_
 :  *radix-linux*(7)
 |  network namespace
-:  not yet
-:  none
+:  network space
+:  *radix-network-space*(2), kind 31
 |  time namespace
 :  none: one clock for every container
 :  none
@@ -147,14 +150,44 @@ capabilities and set-ID bits at *exec*) follow Linux's rules for a process
 in a map, and are what they were for one outside. The kernel's own checks
 of files and processes see the process's real user whatever the record says.
 
+## A map a program makes
+
+A Linux program's *unshare(CLONE_NEWUSER)* makes a map with
+*user_map_pending* (*radix-process*(2), version 16): a map of the caller's
+own user below the map the caller is in (the machine's, if it is in
+none), with no ranges. A map is at most 32 deep (*invalid_argument*).
+Every id inside it shows as 65534 until its ranges are set, once for each
+kind, by *set_ranges* (*radix-user-map*(2), version 2) or by a write to
+_/proc/N/uid_map_ and _gid_map_, which the kernel serves for a process
+in the caller's number space or below it that has the caller's real user.
+Its outside ids are ids of the map below which it is made, and each range
+must lie within that map's inside ids. A write is Linux's: at most 340
+lines in 4095 bytes, EINVAL for text Linux refuses, EPERM for a second
+write of a kind, and, unless the writer holds CAP_SETUID (CAP_SETGID) in
+the parent map, one line that maps its own id, for groups only after
+_setgroups_ holds *deny*.
+
+A process in a map it made acts for the ids that its map and the maps
+above it compose. It owns the files those ids stand for, sees a file's
+owner and group by its own ids (65534 for one it has none for), and names
+the ids a *chown* gives by them (EINVAL for one it has none for). Its
+capabilities count only over a file whose owner and group it has ids for,
+and it is never given a set-user-ID or set-group-ID program's ids. The
+kernel's own checks still see the real user alone.
+
 ## Seeing another process's spaces
 
 *namespace_of* puts in a slot a capability, with the read and write
-rights, to the number space, user map or host name (*numbers*, *users* or
-*host*) that process *pid* is in, which is how a runtime joins a running
-container. It fails with *invalid_argument* for a process in none of that
-kind and *not_permitted* unless the caller's user is the process's real
-user, and needs the control right on the caller's own process.
+rights, to the number space, user map, host name or network space
+(*numbers*, *users*, *host* or *network*) that process *pid* is in, which
+is how a runtime joins a running container. For *ipc*, *mount* and
+*cgroup*, which no capability stands for, it puts in the slot a read-only
+file that is the process's namespace of that kind, as opening
+_/proc/PID/ns/NAME_ gives, which *join* (an *ipc* or *cgroup* file,
+version 16) and the Linux table's *setns* take. It fails with
+*invalid_argument* for a process in none of that kind and *not_permitted*
+unless the caller's user is the process's real user, and needs the
+control right on the caller's own process.
 
 # OWNER RECORDS
 
@@ -251,11 +284,96 @@ for every program that holds it, with CAP_SYS_ADMIN inside the program's
 user map and the write right on the slot, and are EPERM otherwise.
 _/processes/_*n*_/hostname_ shows what a process holds.
 
+# NETWORK SPACES
+
+A *network space* (*radix-network-space*(2), kind 31, ADR 0638) is the
+network a container's programs have: a loopback of its own, *lo* with
+127.0.0.1/8 and ::1; tables of ports of its own, so that a port a socket
+of the space holds is free to every other space and to the machine; at
+most one place on a *segment*; the ports it publishes; and four settings.
+*make_space* (*radix-network*(2), version 8) makes one from a network
+capability, up, with no place on a segment, and keeps that capability's
+rights and ports as what its sockets and published ports may use of the
+machine. A Linux program's *unshare(CLONE_NEWNET)* makes one below the
+caller's with *lo* down, as Linux's is.
+
+A program finds its space in *SLOT_NETWORK* (24, *radix-startup*(2)),
+which a socket made through it is made in. *join* of a space (with the
+read right) puts the process in it and empties the process's other
+network slots, so that it holds no network capability of the machine's;
+*fork* copies it. Its id is the one _/proc/self/ns/net_ shows.
+
+A *segment* is a small network of the person's own, found by a name of 1
+to 15 letters, digits, *.*, *-* and *\_* (*open_segment*, *radix-network*(2)),
+that goes with its last member. A new one is 10.88.0.0/16 and fd00:88::/64
+unless it is given prefixes, its gateway is the first host of each, and it
+holds at most 1024 spaces. The spaces on one reach one another by the
+addresses the segment gives them, directly, never through the machine's
+cards or its firewall. A space on no segment has its loopback alone, and a
+space has no multicast and no broadcast.
+
+A socket of a space that connects or sends to an address outside the
+segment goes out through the machine's stacks with a port the machine's
+tables give it, taken through the rights and ports the space was made with:
+the machine's address, routes, firewall rules and connections carry it, and
+nothing is copied. Its _getsockname_ still shows the space's address. The
+gateway is the machine: port 53 goes to its resolver at 127.0.0.53, and any
+other port to its own address, the first card's, so that a service bound to
+every address or to the card answers and one bound to 127.0.0.1 alone does
+not. *publish* has the machine's interfaces give a port of the machine to
+a port of a socket of the space, which sees the real client's address; it
+needs the receive right for the machine's port, and other machines reach it
+as the firewall's rules allow (*firewall*(8)).
+
+The Linux table's side is in *radix-linux*(7): _/proc/self/ns/net_ shows the
+space's id, *linuxd*(8) answers a program's netlink sockets and
+_/proc/sys/net/ipv4_ from its space, and the kernel's _/processes/N/net_
+shows each process the network it is in (*radix-proc*(5)).
+
+# NAMESPACE CALLS
+
+A Linux program makes and joins namespaces with *unshare*, *setns* and the
+*CLONE_NEW\** flags of *clone* and *clone3*, and changes its tree with
+*mount*, *umount2*, *pivot_root* and *chroot* (ADR 0639). The calls
+and their errors are in *radix-linux*(7). They follow Linux's rules: a
+namespace other than a user namespace needs CAP_SYS_ADMIN in the user map
+the caller is in, a mount needs it over the map that owns the caller's
+mount namespace, and *chroot* needs CAP_SYS_CHROOT.
+
+Each call only ever narrows what a process sees. A user map, number space,
+host name, memory filesystem, view, cgroup namespace or network space it
+makes is below the caller's own and owned by the user map the caller was in
+when it made it, and a join needs the capability over the namespace's owner,
+which a process has only for its own map and the maps below it. A call
+changes nothing unless every part of it succeeds.
+
+A mount namespace is a view (*radix-files*(7)). Its names keep a stack of
+what is attached, so that a place may be attached over another
+(*attach_over*) and taken away (*detach*), as a mount lies over a mount,
+and a view is copied (*copy_view*) for *CLONE_NEWNS*. An attachment may be
+*locked*, as Linux's mounts are in a mount namespace copied into a new user
+namespace: no *detach* takes it away, and *umount2* of it is EINVAL. A copy
+made by a caller in another user map than the view's owner locks every
+attachment it holds, and Hull attaches everything it attaches locked, so
+that no process of a container, privileged or not, detaches a mask or a
+read-only place. A plain bind of a path with a locked attachment beneath
+it, one hidden by a later attachment too, is EINVAL, and *rbind* copies
+them with their locks. *make_view_as* makes the view of a container with no
+mount namespace of its own, which shows its maker's.
+
+Nothing a program does with these calls reaches a place a mask hides, a
+read-only place made writable, or another container's namespaces and files.
+The TLA+ specification _kernel/radix/tla/Narrowing.tla_ checks it, and ADR
+0639 has what TLC found.
+
 # THE SLOTS A CONTAINER'S PROCESSES GET
 
 [[ *Slot*
 :[ *Name*
 :[ *Holds*
+|  24
+:  *SLOT_NETWORK*
+:  the network space, for the sockets of the container's programs
 |  56
 :  *SLOT_DOMAIN*
 :  the resource domain, for a container's *linuxd*(8) to show the cgroup files
@@ -280,10 +398,13 @@ before the process has run:
   with the limits the container asks for. The write right on the person's
   domain is enough to make it.
 . A number space, a user map and a host name, with *make_number_space*,
-  *make_user_map* and *make_host_name*.
+  *make_user_map* and *make_host_name*; and, for a network of its own, a
+  network space with *make_space*, put on a segment, given its settings and
+  its published ports.
 . The process, with *create*, and the view it runs in.
-. *join* of the number space, the user map and the host name. The process
-  becomes process 1 of the space and the root of the map.
+. *join* of the number space, the user map, the host name and the network
+  space. The process becomes process 1 of the space and the root of the
+  map.
 . *set_credentials*, to narrow the map's root to what the container's
   profile gives it.
 . *exec_filter*, with the container's seccomp program, and the flag
@@ -298,6 +419,7 @@ container, and one level for the container's own division.
 # SEE ALSO
 
 *radix-process*(2), *radix-number-space*(2), *radix-user-map*(2),
-*radix-host-name*(2), *radix-directory*(2), *radix-resource-domain*(2),
-*radix-startup*(2), *radix-processes*(7), *radix-files*(7),
-*radix-linux*(7), *radix-ipc*(7), *linuxd*(8), *hull*(1)
+*radix-host-name*(2), *radix-network*(2), *radix-network-space*(2),
+*radix-directory*(2), *radix-resource-domain*(2), *radix-startup*(2),
+*radix-processes*(7), *radix-files*(7), *radix-linux*(7), *radix-ipc*(7),
+*radix-proc*(5), *firewall*(8), *linuxd*(8), *hull*(1)

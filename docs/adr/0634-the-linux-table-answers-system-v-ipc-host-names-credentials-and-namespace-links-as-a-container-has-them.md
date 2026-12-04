@@ -5,7 +5,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0634. The Linux table answers System V IPC, host names, credentials and namespace links as a container has them
 
-- Status: Accepted
+- Status: Accepted; `net` shows a network space's id since
+  [0638](0638-a-network-space-gives-containers-addresses-and-ports-of-their-own-on-the-machine-s-sockets.md),
+  and `setns` takes any namespace, `unshare` and `clone` make them, and the
+  links of the other processes are the kernel's, since
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
 - Date: 2026-12-01
 
 ## Context

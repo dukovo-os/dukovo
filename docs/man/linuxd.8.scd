@@ -78,6 +78,28 @@ process (*radix-proc*(5), *radix-processes*(7)), in Linux's formats, so
 that *ps*, *top*, *free* and the language runtimes that read them find
 what they look for.
 
+*The network.* _/proc/net_ leads to _self/net_, and each process's folder
+has a *net* folder of *dev*, *route*, *tcp*, *udp*, *tcp6*, *udp6*,
+*if_inet6* and *ipv6_route*, in Linux's formats. They are the kernel's
+_/processes/_*n*_/net_ files of the network space that process is in
+(*radix-proc*(5), ADR 0638): a process in a network space of its own shows
+its *lo* and *eth0* and its own sockets, and one in none shows the
+machine's, as _/processes/net_ does.
+
+_/proc/sys/net/ipv4_ has four files, *ip_forward*, *ping_group_range*,
+*ip_unprivileged_port_start* and *ip_local_port_range*, that are the
+settings (*radix-network-space*(2), *setting*) of the network space of the
+process that reads them, made again at each read, so that two programs in
+two spaces read their own. A process in none reads what Linux shows a
+machine that does not forward: *0*, *0 2147483647*, *1024* and *49152
+65535*. The files are root's and 0644. A write takes one line, which
+replaces the setting, as *echo 1 > ip_forward* does (the open's *O_TRUNC*
+cuts nothing): EINVAL for a value the setting does not take, or an empty
+one, and EACCES for a process in no space, whose settings are the kernel's,
+and for any other file of _/proc/sys_, which are all read-only. Whether the
+writer may is the file's mode: only root of the container's user map does,
+where Linux also lets a process that has CAP_NET_ADMIN.
+
 The mounts a program sees in _/proc/mounts_ and _/proc/self/mountinfo_
 are the ones *linux* put in its view: _/usr_ as *linux-base*, _/proc_ as
 *proc*, _/sys_ as *sysfs*, _/tmp_ as *tmpfs*, and each folder of yours as
@@ -198,15 +220,50 @@ are absent, as the kernel has no CPU quota and no CPU sets.
 A netlink socket of the *NETLINK_ROUTE* protocol is a file of linuxd's
 filesystem, in a folder no one lists, which linuxd opens and gives to the
 program as the descriptor *socket* returns. It answers the dump requests
-*RTM_GETLINK*, *RTM_GETADDR* and *RTM_GETROUTE*, from _/kernel/class/net_
-and _/processes/net_, which is what *getifaddrs*(3), Go's
-*net.Interfaces* and Node's *os.networkInterfaces* read; any other
-request gets an *NLMSG_ERROR* of EOPNOTSUPP. *bind* gives the socket the
-asking process's number as its port, *recvmsg* takes the queued answer
-(*MSG_PEEK*, *MSG_TRUNC* and *MSG_DONTWAIT* work), nothing queued is
-EAGAIN, and the socket options *SO_RCVBUF*, *SO_SNDBUF* and the
-*NETLINK_\** ones are accepted and remembered. There are no multicast
-groups.
+*RTM_GETLINK*, *RTM_GETADDR* and *RTM_GETROUTE*, and an *RTM_GETLINK* for
+one interface by number or name (ENODEV for one it has not), which is what
+*getifaddrs*(3), Go's *net.Interfaces* and Node's *os.networkInterfaces*
+read; any other request to get gets an *NLMSG_ERROR* of EOPNOTSUPP.
+*bind* gives the socket the asking process's number as its port, *recvmsg*
+takes the queued answer (*MSG_PEEK*, *MSG_TRUNC* and *MSG_DONTWAIT* work),
+nothing queued is EAGAIN, and the socket options *SO_RCVBUF*, *SO_SNDBUF*
+and the *NETLINK_\** ones are accepted and remembered. There are no
+multicast groups.
+
+*Its network.* A program in a network space (*radix-network-space*(2), ADR
+0638) has the space's network, as a Linux socket has the network namespace
+of the process that opened it. The kernel puts a capability to the space in
+linuxd's slot when the socket is made (*radix-linux-call*(2)'s
+*network_space*), with the control right if the program held CAP_NET_ADMIN
+in its user map, and the socket keeps it. The interfaces and their
+addresses are the space's *links*, *lo* and, with a place on a segment,
+*eth0*, and the routes are the *net/route* and *net/ipv6_route* of a
+process in it (*radix-proc*(5)). A program in no space has the machine's,
+from _/kernel/class/net_ and _/processes/net_.
+
+*Changes.* A program that held CAP_NET_ADMIN when it made the socket may
+change its space with:
+
+- *RTM_NEWADDR* and *RTM_DELADDR* of an IPv4 or IPv6 address of *lo*, given
+  as *IFA_LOCAL* or *IFA_ADDRESS*, at most four with its own two;
+- *RTM_NEWLINK* with *IFF_UP* in *ifi_change*, which brings *lo* up or
+  down, as *ip link set lo up* does in a space an *unshare* made, whose
+  *lo* is down.
+
+A request that works is answered with an *NLMSG_ERROR* of 0 if it asks for
+an acknowledgment. The others are an *NLMSG_ERROR* of: EPERM for any
+request to change from a program that had no CAP_NET_ADMIN; EINVAL for a
+message that is short, an address of the wrong length, a prefix that is too
+long or an address that is not a unicast one, and for a request that names
+no interface; ENODEV for an interface the space has not; EOPNOTSUPP for
+any change to *eth0*, whose addresses and state the segment gives, for a
+family that is neither IPv4 nor IPv6, for *RTM_NEWLINK* without *IFF_UP* in
+its change mask (an MTU, a name), and for every other request to change
+(*RTM_SETLINK*, *RTM_NEWROUTE* and the rest); EEXIST for an address the
+link has; EADDRNOTAVAIL for one it has not; ENOSPC for more than four. A
+program in no space changes nothing: its request is EPERM, or EOPNOTSUPP
+for root, as the machine's network is the kernel's to set (*ip*(8)).
+
 
 # STARTING AND STARTING AGAIN
 
@@ -245,4 +302,5 @@ _/tmp/.linux-PID/mounts_
 
 *linux*(1), *radix-linux*(7), *radix-linux-call*(2), *radix-directory*(2),
 *radix-proc*(5), *radix-processes*(7), *radix-number-space*(2),
-*radix-user-map*(2), *radix-host-name*(2), *radix-resource-domain*(2)
+*radix-user-map*(2), *radix-host-name*(2), *radix-resource-domain*(2),
+*radix-network-space*(2), *ip*(8)
