@@ -19,7 +19,10 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use r_efi::base::{Guid, Status};
-use r_efi::system::{BootServices, OPEN_PROTOCOL_GET_PROTOCOL, RuntimeServices, SystemTable};
+use r_efi::system::{
+    BootServices, OPEN_PROTOCOL_GET_PROTOCOL, OPEN_PROTOCOL_TEST_PROTOCOL, RuntimeServices,
+    SystemTable,
+};
 
 use crate::Result;
 use crate::memory::MemoryMap;
@@ -216,6 +219,24 @@ pub(crate) fn open_protocol<P>(
     };
     check(status)?;
     NonNull::new(interface.cast()).ok_or(Status::NOT_FOUND)
+}
+
+/// Whether `handle` offers protocol `guid`, which may be a tag with no
+/// interface, as the Console Out Device protocol is.
+pub(crate) fn offers(firmware: &Firmware, handle: Handle, guid: &Guid) -> bool {
+    // SAFETY: with TEST_PROTOCOL, OpenProtocol only says whether the
+    // handle offers the protocol, and writes no interface.
+    let status = unsafe {
+        (boot(firmware).open_protocol)(
+            handle.as_raw(),
+            ptr::from_ref(guid).cast_mut(),
+            ptr::null_mut(),
+            image_handle().as_raw(),
+            ptr::null_mut(),
+            OPEN_PROTOCOL_TEST_PROTOCOL,
+        )
+    };
+    status == Status::SUCCESS
 }
 
 /// The first interface of protocol `guid` that any handle offers.

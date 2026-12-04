@@ -353,11 +353,11 @@ review-release = { $medium ->
     [disc] Dukovo { $version }, the disc's signed system release
    *[stick] Dukovo { $version }, the stick's signed system release
 }
-review-grub = GRUB for UEFI and BIOS
-review-grub-uefi = GRUB for UEFI (the disk has no BIOS boot partition)
-review-grub-mirror = GRUB for UEFI and BIOS on both disks, so that either starts the computer
+review-boot = Dukovo's boot manager for UEFI, and GRUB for a BIOS
+review-boot-uefi = Dukovo's boot manager for UEFI (the disk has no BIOS boot partition)
+review-boot-mirror = Dukovo's boot manager for UEFI, and GRUB for a BIOS, on both disks, so that either starts the computer
 review-mirror-note = Btrfs RAID1, at /
-review-grub-beside = GRUB for UEFI on Dukovo boot and a UEFI boot entry "Dukovo"; Windows' boot files are not touched
+review-boot-beside = Dukovo's boot manager for UEFI on Dukovo boot, and a UEFI boot entry "Dukovo"; Windows' boot files are not touched
 review-shrink = Shrink
 review-shrink-windows = Windows (C:) on { $disk } from { $from } to { $to } ({ $used } in use; its files are kept)
 review-keep = Keep

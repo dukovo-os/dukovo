@@ -174,11 +174,12 @@ fn segments(loaded: &Loaded<'_>) -> Result<Vec<handoff::Segment>, Failure> {
         .collect()
 }
 
-/// The framebuffer of the firmware's current graphics mode. A mode with
-/// none to write to, or no graphics output, gives the kernel no tag, as
-/// GRUB does; a mode the kernel cannot draw in says why on the serial log.
+/// The framebuffer of the firmware's current graphics mode, on the screen
+/// the console writes to ([`Gop::open_framebuffer`]). No graphics output
+/// with a frame buffer gives the kernel no tag, as GRUB does; a mode the
+/// kernel cannot draw in says why on the serial log.
 fn screen(firmware: &Firmware) -> Option<Framebuffer> {
-    let gop = Gop::open(firmware).ok()?;
+    let gop = Gop::open_framebuffer(firmware).ok()?;
     let base = gop.framebuffer()?.base;
     let mode = gop.mode();
     let format = match mode.format {

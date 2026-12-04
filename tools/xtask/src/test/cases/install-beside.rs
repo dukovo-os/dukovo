@@ -14,10 +14,11 @@
 //! host, Windows' partitions must be kept, its boot files untouched, and
 //! ntfs-3g must find C: sound, of the size asked for and marked for
 //! Windows to check, with every file as the host wrote it. The second
-//! boot is from that disk alone, by the firmware's entry *Dukovo*: GRUB's
-//! menu must offer *Windows Boot Manager* and the firmware's settings and
-//! start Dukovo, where alice signs in and finds that GRUB remembered
-//! Dukovo in its environment block.
+//! boot is from that disk alone, by the firmware's entry *Dukovo*: the
+//! boot manager's menu must offer *Windows Boot Manager* and the firmware's
+//! settings and start Dukovo, where alice signs in and finds that the boot
+//! manager remembered Dukovo in GRUB's environment block, which the two
+//! share.
 
 use std::path::Path;
 use std::process::Command;
@@ -29,7 +30,7 @@ use super::install_uefi::{
 
 pub const CASE: Case = Case {
     name: "install-beside",
-    about: "The live system installs Dukovo next to Windows under UEFI from an answers file: C: shrunk from 32 to 12 GiB by resize-ntfs, Dukovo's partitions in the space it gave, a UEFI boot entry made; the host finds Windows' partitions kept, its boot files untouched and C: sound with its files, and the disk then boots by that entry, where GRUB's menu offers Windows Boot Manager, alice signs in, and GRUB remembered Dukovo",
+    about: "The live system installs Dukovo next to Windows under UEFI from an answers file: C: shrunk from 32 to 12 GiB by resize-ntfs, Dukovo's partitions in the space it gave, a UEFI boot entry made; the host finds Windows' partitions kept, its boot files untouched and C: sound with its files, and the disk then boots by that entry, where the boot manager's menu offers Windows Boot Manager, alice signs in, and the boot manager remembered Dukovo",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -82,8 +83,8 @@ const CLUSTER: u32 = 4096;
 const SPACE_MIB: u64 = 20 << 10;
 
 /// Where Windows Boot Manager is on Windows' EFI system partition, and
-/// what the test's stand-in for it holds: GRUB's menu looks for the
-/// file, and never starts it here.
+/// what the test's stand-in for it holds: the boot manager's menu looks
+/// for the file, and never starts it here.
 const BOOT_MANAGER: &str = "::/EFI/Microsoft/Boot/bootmgfw.efi";
 const STAND_IN: &[u8] = b"A stand-in for Windows Boot Manager, which the test never starts.\n";
 
@@ -208,16 +209,16 @@ fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 }
 
 /// The second boot, from the disk alone: the firmware starts its entry
-/// *Dukovo*, on Dukovo's EFI system partition, partition 5; GRUB's menu
-/// offers Windows and the firmware's settings and starts Dukovo, where
-/// alice signs in. GRUB wrote the entry it started to its environment
-/// block, which alice reads through sudo: the host cannot, since this
-/// boot's writes never reach the disk's file (QEMU's `snapshot=on`).
+/// *Dukovo*, on Dukovo's EFI system partition, partition 5; the boot
+/// manager's menu, drawn on the serial port too, offers Windows and the
+/// firmware's settings and starts Dukovo, where alice signs in. The boot
+/// manager wrote the entry it started to GRUB's environment block, which
+/// alice reads through sudo: the host cannot, since this boot's writes
+/// never reach the disk's file (QEMU's `snapshot=on`).
 fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("\"Dukovo\" from HD(5,GPT,")?;
     vm.expect("Windows Boot Manager")?;
     vm.expect("UEFI firmware settings")?;
-    vm.expect("Booting `Dukovo Server")?;
     signed_in(vm)?;
     // A script, so that sudo's prompt, which names the command, fits on
     // its line; in alice's home, since root has a /tmp of its own.
