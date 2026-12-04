@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crate::config::{Firmware, Media};
 use crate::image::{self, ImageSpec, LiveStart, Menu, crc32};
 use crate::process::{self, step};
-use crate::qemu::{self, Machine, Serial};
+use crate::qemu::{self, Machine, READ_ONLY_VARIABLES, Serial};
 use crate::{
     Args, Context as _, Ctx, Error, Result, VERSION, boot, btrfs, corpus, doctor, fixture, kernel,
     screen, tla, userspace,
@@ -3894,11 +3894,9 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     process::run(ctx, &mut cmd)?;
 
     step("Running unit tests for the boot libraries on the host");
-    let mut cmd = boot::cargo(ctx, "test");
-    for library in boot::HOST_LIBRARIES {
-        cmd.args(["-p", library]);
+    for mut cmd in boot::host_tests(ctx) {
+        process::run(ctx, &mut cmd)?;
     }
-    process::run(ctx, &mut cmd)?;
 
     step("Running unit tests for the programs on Rust's standard library on the host");
     let mut cmd = userspace::host_cargo(ctx, "test");
@@ -4110,12 +4108,14 @@ fn cmdline_slot() -> String {
     format!("{:-<CMDLINE_SLOT$}", "ob-test-cmdline")
 }
 
-/// How many places of a test image's boot menu hold the command line: an
-/// installed system's GRUB configuration once, for every entry of its
-/// slot's menu (`dukovo_cmdline`, ADR 0451), or the live menu's Install
-/// Dukovo, Install Dukovo with speech, Repair startup (ADR 0503), Try
-/// Dukovo and Install Dukovo (serial console) (dukovo-boot(7)).
-const CMDLINE_ENTRIES: usize = 5;
+/// How many places of a test image hold the command line: an installed
+/// system's GRUB configuration once, for every entry of its slot's menu
+/// (`dukovo_cmdline`, ADR 0451), or the live menu's Install Dukovo,
+/// Install Dukovo with speech, Repair startup (ADR 0503), Try Dukovo and
+/// Install Dukovo (serial console) (dukovo-boot(7)); and under UEFI the
+/// boot manager's `start.env` (an installed system's, a stick's) or the
+/// test image's `.flags`.
+const CMDLINE_ENTRIES: usize = 6;
 
 /// A copy of a test image with `cmdline` in its command-line slots, one
 /// in each menu entry that holds it.
@@ -4129,7 +4129,7 @@ pub fn with_cmdline(image: &[u8], cmdline: &str) -> Result<Vec<u8>, String> {
         .collect();
     if found.is_empty() || found.len() > CMDLINE_ENTRIES {
         return Err(format!(
-            "the test image holds the command-line slot {} times, not one to five",
+            "the test image holds the command-line slot {} times, not one to six",
             found.len()
         ));
     }
@@ -4383,6 +4383,10 @@ fn make_test_updates(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
             std::os::unix::fs::symlink("/system/commands/missing", &path)
                 .context(|| format!("linking {}", path.display()))?;
         }
+        // The slot's startup image carries the version and flags the
+        // boot manager shows and starts it with, and Rescue's names the
+        // archive of the changed tree.
+        image::restage_startup(ctx, &tree, &version, update.flags)?;
         let repository = out.join(update.name);
         crate::release::make_as(ctx, &tree, &repository, &version, VERSION)?;
         keep_new_files(&repository, &installed)?;
@@ -4644,6 +4648,7 @@ fn make_update_server(ctx: &Ctx, built: &Built, dir: &Path) -> Result<()> {
             "old" => version.clone(),
             _ => VERSION.to_string(),
         };
+        image::restage_startup(ctx, &tree, &version, "")?;
         let release = staging.join(format!("{name}-release"));
         crate::release::make_with(ctx, &keys, &tree, &release, &version, &updates_from)?;
         hashes.push(file_hashes(ctx, &tree)?);
@@ -7175,13 +7180,6 @@ impl Vm {
         self.expect_first_in(needles, std::convert::identity)
     }
 
-    /// Waits until GRUB prints `line` after the previous match, whether
-    /// or not GRUB broke it in two (see [`unwrap_grub`]). A boot entry's
-    /// title holds versions, so whether it breaks changes with them.
-    pub fn expect_grub(&mut self, line: &str) -> Result<(), String> {
-        self.expect_first_in(&[line], |log| unwrap_grub(&log)).map(|_| ())
-    }
-
     /// [`Vm::expect_first`] in the log as `read` gives it, which keeps
     /// each byte in its place.
     fn expect_first_in(
@@ -7798,16 +7796,6 @@ pub fn clean_log(raw: &str) -> String {
         }
     }
     out
-}
-
-/// A cleaned serial log with the breaks GRUB makes in long lines taken
-/// out. GRUB wraps what it prints at the terminal's width, 80 columns on
-/// the serial port: a line that would reach the last column breaks at
-/// its last space before it, a line break in the space's place
-/// (print_ucs4_terminal, in GRUB's normal/term.c). So every line break
-/// becomes a space again; both are a byte, so each byte keeps its place.
-fn unwrap_grub(log: &str) -> String {
-    log.replace('\n', " ")
 }
 
 /// Fails unless some line of `screen` contains each of `needles`.
@@ -12941,22 +12929,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_line_grub_broke() {
-        // 80 columns: GRUB breaks it at the space before "failed".
-        let line =
-            "  Booting `Dukovo Server 1.0.0-alpha.1 (the update to 1.0.1-test.broken failed)'";
-        assert_eq!(line.len(), 80);
-        let printed = clean_log(
-            "  Booting `Dukovo Server 1.0.0-alpha.1 (the update to 1.0.1-test.broken\r\n\
-             failed)'\r\n\r\nspark: started",
-        );
-        assert!(!printed.contains(line.trim_start()));
-        let unwrapped = unwrap_grub(&printed);
-        assert_eq!(unwrapped.len(), printed.len());
-        assert_eq!(unwrapped.find(line.trim_start()), printed.find("Booting"));
-    }
-
-    #[test]
     fn a_failure_shows_the_whole_panic_report() {
         let numbered =
             |count: usize| (0..count).map(|i| format!("line {i}\n")).collect::<Vec<_>>().concat();
@@ -13010,17 +12982,18 @@ mod tests {
         let filled = String::from_utf8(with_cmdline(&twice, "kdb").unwrap()).unwrap();
         assert_eq!(filled.matches("kdb ").count(), 2);
         assert!(filled.contains("radix startup-trouble kdb "));
-        // The live menu's five entries that start Dukovo are filled too.
-        let five_times = format!("{slot}{slot}{slot}{slot}{slot}").into_bytes();
+        // The live menu's five entries that start Dukovo are filled too,
+        // and the boot manager's startup image's flags: six in all.
+        let six_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
         assert_eq!(
-            String::from_utf8(with_cmdline(&five_times, "x").unwrap())
+            String::from_utf8(with_cmdline(&six_times, "x").unwrap())
                 .unwrap()
                 .matches("x ")
                 .count(),
-            5
+            6
         );
-        let six_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
-        assert!(with_cmdline(&six_times, "x").is_err());
+        let seven_times = format!("{slot}{slot}{slot}{slot}{slot}{slot}{slot}").into_bytes();
+        assert!(with_cmdline(&seven_times, "x").is_err());
         // Padded by bytes, so a line with wider characters fills it too.
         let wide = String::from_utf8(with_cmdline(&image, "hostname=Dukovó").unwrap()).unwrap();
         assert_eq!(wide.len(), image.len());

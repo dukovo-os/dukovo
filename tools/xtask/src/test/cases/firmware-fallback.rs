@@ -4,21 +4,20 @@
 //! Firmware sets are updates of their own (ADR 0468). *sysupdate
 //! firmware stage* puts a signed test set's microcode in the root's
 //! *@firmware* store and stages slot B as a snapshot of slot A that
-//! names it. At the restart GRUB loads the set's microcode from the
+//! names it. At the restart the boot manager loads the set's microcode from the
 //! store, which the kernel reports in */kernel/firmware/microcode*, and
 //! the health check makes the slot the default, keeping the devices of
 //! the start: the root's partition and a second network card. A newer set
 //! is staged and the machine powered off; it comes back without the
 //! card. The newer set's try finds the card missing and falls back to
-//! slot B, with the set before it, GRUB saying the firmware update
-//! failed, and slot B, no try, only logs the card; changes(1) names what
+//! slot B, with the set before it, the start-trouble screen showing, and slot B, no try, only logs the card; changes(1) names what
 //! the failed start changed (ADR 0500), and the screen tells of it, with
 //! the menu offering Troubleshooting (ADR 0501). Then a set whose
 //! microcode is damaged is staged: the kernel uses none of it, and its
 //! try falls back too. The store keeps only the sets a slot names.
 
 use super::super::*;
-use super::update_stage::{UPDATE_DISKS, UPDATES, power_off, restart, run, started};
+use super::update_stage::{UPDATE_DISKS, UPDATES, power_off, restart, run, start_trouble, started};
 
 pub const CASE: Case = Case {
     name: "firmware-fallback",
@@ -88,7 +87,8 @@ fn first_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         ],
     )?;
 
-    // The try, from the hidden menu: GRUB loads the set's microcode.
+    // The try, from the hidden menu: the boot manager passes the set's
+    // microcode to the start.
     restart(vm)?;
     started(vm, 'b')?;
     vm.expect(&format!(
@@ -141,7 +141,7 @@ fn second_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         "sysupdate: the update gives up its tries; restarting into slot B (Dukovo {VERSION}, \
          firmware {good})"
     ))?;
-    vm.expect_grub(&format!("Booting `Dukovo Server {VERSION} (the firmware update to {newer} failed)'"))?;
+    start_trouble(vm)?;
     vm.expect("spark: the update in slot a fell back: putting the settings from before it back")?;
     // The health check and tty1 come in either order.
     vm.expect("spark: started slot b, @system.b")?;
@@ -200,7 +200,7 @@ fn second_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         ),
         &[],
     )?;
-    vm.expect_grub(&format!("Booting `Dukovo Server {VERSION} (the firmware update to {broken} failed)'"))?;
+    start_trouble(vm)?;
     // As after the first: the health check and tty1 come in either order,
     // and the bottom line tells of the failed try until a key is pressed.
     vm.expect("spark: started slot b, @system.b")?;

@@ -66,6 +66,10 @@ pub const ARCHIVE: &[(&str, &str)] = &[
     ("system/tests/storage", "storage"),
 ];
 
+/// Where each release keeps the boot manager, in the boot archive and so in
+/// the release's `system` (design 3.2.5).
+pub const BOOT_MANAGER_PATH: &str = "system/boot/dukovo/boot.efi";
+
 /// Empty directories of the boot archive: mount points under `/system`
 /// for what Spark mounts there (spark(8)).
 pub const ARCHIVE_DIRS: &[&str] =
@@ -189,6 +193,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/balance", "systools"),
     ("system/commands/batch", "systools"),
     ("system/commands/blkid", "systools"),
+    ("system/commands/boot-setup", "systools"),
     ("system/commands/braille", "systools"),
     ("system/commands/brailled", "systools"),
     ("system/commands/btrfsck", "systools"),
@@ -835,6 +840,10 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         files.push((path.to_string(), file));
     }
     crate::manuals::install(ctx, &mut files)?;
+    // Dukovo's boot manager, which the system puts on the EFI system
+    // partitions (ADR 0960), and which each release proves before it
+    // replaces the one there.
+    files.push((BOOT_MANAGER_PATH.to_string(), crate::boot::build(ctx)?.manager));
     // GRUB's images, which rgrub-setup(8) puts on disks (ADR 0306).
     let grub = crate::grub::build(ctx)?;
     let images = grub.disk_images(ctx, &ctx.out.join("sysroot").join(crate::grub::SYSTEM_DIR))?;

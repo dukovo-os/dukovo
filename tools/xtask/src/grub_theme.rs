@@ -39,8 +39,6 @@ const MENU_CELLS: u32 = 54;
 
 /// The installer's colours (its `look.rs`), as GRUB reads them.
 const SLATE: &str = "#15181c";
-/// The menu's background, behind everything else.
-pub const BACKGROUND: [u8; 3] = [0x15, 0x18, 0x1c];
 const CREAM: &str = "#d9d4ca";
 const GREY: &str = "#7c8896";
 const SAND: &str = "#e9c48b";

@@ -767,7 +767,7 @@ pub fn rescue(ctx: &Ctx, repo: &Path, esp: &Path) -> Result<()> {
 }
 
 /// The commit the tree is at, or `unknown` outside a git checkout.
-fn commit(ctx: &Ctx) -> String {
+pub(crate) fn commit(ctx: &Ctx) -> String {
     Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&ctx.root)
@@ -779,7 +779,7 @@ fn commit(ctx: &Ctx) -> String {
 }
 
 /// The toolchain rust-toolchain.toml pins, such as `nightly-2026-10-15`.
-fn toolchain(ctx: &Ctx) -> Result<String> {
+pub(crate) fn toolchain(ctx: &Ctx) -> Result<String> {
     let path = ctx.root.join("rust-toolchain.toml");
     let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
     let file: toml::Value = toml::from_str(&text)

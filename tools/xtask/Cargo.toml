@@ -59,6 +59,11 @@ window-frame = { path = "../../userspace/programs/window-frame" }
 # a slot says of itself, written as dukovo-install(8) and sysupdate(8)
 # write them (ADRs 0451 and 0452).
 slots = { path = "../../userspace/programs/slots" }
+# The startup images' sections and the SHA-256 that names each file in
+# them (ADR 0961), and the assembler of Rescue's boot archive, whose hash
+# the release's `startup/live.efi` names (ADR 0961).
+startup-image = { path = "../../boot/startup-image" }
+system-release = { path = "../../userspace/programs/system-release" }
 # The interface compiler, for the man(2) pages and C headers of abi/*.ridl.
 ridlc = { path = "../ridlc" }
 # Markdown for the support center's pages, from the handbook, the design

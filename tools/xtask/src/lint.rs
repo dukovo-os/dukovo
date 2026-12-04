@@ -84,12 +84,9 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     process::run(ctx, &mut cmd)?;
 
     step("Running Clippy on the boot libraries' host tests");
-    let mut cmd = boot::cargo(ctx, "clippy");
-    for library in boot::HOST_LIBRARIES {
-        cmd.args(["-p", library]);
+    for mut cmd in boot::host_lints(ctx) {
+        process::run(ctx, &mut cmd)?;
     }
-    cmd.args(["--all-targets", "--", "-D", "warnings"]);
-    process::run(ctx, &mut cmd)?;
 
     step("Running Clippy on the host tests of the programs on Rust's standard library");
     let mut cmd = userspace::host_cargo(ctx, "clippy");

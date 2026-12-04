@@ -4,18 +4,17 @@
 //! An update whose kernel panics falls back by itself after its three
 //! tries (ADR 0452). The test update staged into slot B starts its kernel
 //! with `selftest=page-fault`, which panics early in each start; the
-//! menu's `panic=10` restarts the machine 10 seconds later. GRUB takes a
-//! try before each start, and shows its menu after the first, as that
-//! start was not seen through. With none left, it starts slot A, saying
-//! the update failed, and slot A's health check acknowledges the
-//! fallback.
+//! menu's `panic=10` restarts the machine 10 seconds later. The boot manager
+//! takes a try before each start, and shows its start-trouble screen after
+//! the first, as that start was not seen through. With none left, it starts
+//! slot A, and slot A's health check acknowledges the fallback.
 
 use super::super::*;
-use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, started};
+use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, start_trouble, started};
 
 pub const CASE: Case = Case {
     name: "update-panic",
-    about: "an update whose kernel panics at every start uses up its three tries, GRUB counting each before the start, and slot A starts by itself after them (ADR 0452)",
+    about: "an update whose kernel panics at every start uses up its three tries, the boot manager counting each before the start, and slot A starts by itself after them (ADR 0452)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -36,7 +35,7 @@ fn update_panic(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     started(vm, 'a')?;
     stage(vm, "panic")?;
     restart(vm)?;
-    tries(vm, &version, "Radix panic on CPU ")?;
+    tries(vm, "Radix panic on CPU ")?;
     vm.expect("spark: the update in slot b fell back: putting the settings from before it back")?;
     started(vm, 'a')?;
     vm.expect(&format!(
@@ -53,17 +52,17 @@ fn update_panic(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 
 /// Follows the update's three tries, each a start of slot B that does not
 /// come up, as the kernel's log line `failure` says, and the fallback's
-/// start of slot A after them, which GRUB's menu says: the first try from
-/// a hidden menu, as the start before it was seen through, and the others
-/// from the menu shown.
-pub fn tries(vm: &mut Vm, version: &str, failure: &str) -> Result<(), String> {
+/// start of slot A after them. The first try starts from a hidden menu, as
+/// the start before it was seen through; the others, and slot A's after
+/// them, follow a start that was not, so the start-trouble screen shows.
+pub fn tries(vm: &mut Vm, failure: &str) -> Result<(), String> {
     for (n, word) in ["first", "second", "last"].iter().enumerate() {
         if n > 0 {
-            vm.expect_grub(&format!("Booting `Dukovo Server {version} (update, {word} try)'"))?;
+            start_trouble(vm)?;
         }
         vm.expect(" slot=b ")?;
         vm.expect(failure).map_err(|err| format!("the {word} try: {err}"))?;
     }
-    vm.expect_grub(&format!("Booting `Dukovo Server {VERSION} (the update to {version} failed)'"))?;
-    Ok(())
+    start_trouble(vm)?;
+    vm.expect(" slot=a ")
 }
