@@ -60,9 +60,98 @@ const DSP_CLASS: (u8, u8) = (0x04, 0x01);
 /// N chipsets, and Raptor Lake S's.
 const INTEL_DSP_HDA: [u16; 5] = [0x7ad0, 0x51c8, 0x51cc, 0x54c8, 0x7a50];
 
+/// A PCI function's configuration space, which the kernel reaches through
+/// the machine's ECAM window ([`Function`]) and the boot manager through
+/// the firmware's PCI I/O protocol: what [`is_hda`] and [`prepare`] read
+/// and write.
+pub trait ConfigSpace {
+    /// Reads the byte at `offset`.
+    fn read8(&self, offset: usize) -> u8;
+    /// Reads the 16 bits at `offset`, a multiple of 2.
+    fn read16(&self, offset: usize) -> u16;
+    /// Writes the byte at `offset`.
+    fn write8(&self, offset: usize, value: u8);
+    /// Writes the 16 bits at `offset`, a multiple of 2.
+    fn write16(&self, offset: usize, value: u16);
+
+    /// The vendor ID.
+    fn vendor_id(&self) -> u16 {
+        self.read16(0x00)
+    }
+
+    /// The device ID.
+    fn device_id(&self) -> u16 {
+        self.read16(0x02)
+    }
+
+    /// The class, subclass and programming interface.
+    fn class(&self) -> (u8, u8, u8) {
+        (self.read8(0x0b), self.read8(0x0a), self.read8(0x09))
+    }
+
+    /// The offset of its first capability with ID `id`: the list the
+    /// status register says is there, followed for at most 48 entries and
+    /// only within the standard header, as [`Function::find_capability`]
+    /// follows it.
+    fn find_capability(&self, id: u8) -> Option<usize> {
+        const STATUS: usize = 0x06;
+        const STATUS_CAPABILITIES: u16 = 1 << 4;
+        const FIRST: usize = 0x34;
+        if self.read16(STATUS) & STATUS_CAPABILITIES == 0 {
+            return None;
+        }
+        let mut next = self.read8(FIRST) & !0x3;
+        for _ in 0..48 {
+            if next < 0x40 {
+                return None;
+            }
+            let offset = usize::from(next);
+            if self.read8(offset) == id {
+                return Some(offset);
+            }
+            next = self.read8(offset + 1) & !0x3;
+        }
+        None
+    }
+}
+
+impl ConfigSpace for Function {
+    fn read8(&self, offset: usize) -> u8 {
+        Function::read8(self, offset)
+    }
+
+    fn read16(&self, offset: usize) -> u16 {
+        Function::read16(self, offset)
+    }
+
+    fn write8(&self, offset: usize, value: u8) {
+        Function::write8(self, offset, value);
+    }
+
+    fn write16(&self, offset: usize, value: u16) {
+        Function::write16(self, offset, value);
+    }
+
+    fn vendor_id(&self) -> u16 {
+        Function::vendor_id(self)
+    }
+
+    fn device_id(&self) -> u16 {
+        Function::device_id(self)
+    }
+
+    fn class(&self) -> (u8, u8, u8) {
+        Function::class(self)
+    }
+
+    fn find_capability(&self, id: u8) -> Option<usize> {
+        Function::find_capability(self, id)
+    }
+}
+
 /// Whether `function` is an HDA controller: any of the HDA class, or one
 /// of Intel's that shows as a DSP but answers as HDA ([`INTEL_DSP_HDA`]).
-pub fn is_hda(function: &Function) -> bool {
+pub fn is_hda(function: &(impl ConfigSpace + ?Sized)) -> bool {
     let (class, subclass, _) = function.class();
     (class, subclass) == PCI_CLASS
         || ((class, subclass) == DSP_CLASS
@@ -94,7 +183,7 @@ const ENABLE_NO_SNOOP: u16 = 1 << 11;
 /// stay silent otherwise), ATI's, AMD's and NVIDIA's are told to snoop,
 /// and none may mark a request No Snoop, which would let it read memory
 /// past the CPU's caches.
-pub fn prepare(function: &Function) {
+pub fn prepare(function: &(impl ConfigSpace + ?Sized)) {
     let vendor = function.vendor_id();
     if vendor == INTEL {
         let tcsel = function.read8(TCSEL);

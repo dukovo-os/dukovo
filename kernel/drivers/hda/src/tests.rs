@@ -1047,6 +1047,49 @@ fn controller_config(vendor: u16) -> (Arc<Config>, radix_hw::pci::Function) {
     (config, function)
 }
 
+/// A configuration space in plain memory, reached only through
+/// [`ConfigSpace`], as the boot manager's is.
+struct Plain(Mutex<Vec<u8>>);
+
+impl ConfigSpace for Plain {
+    fn read8(&self, offset: usize) -> u8 {
+        self.0.lock().unwrap()[offset]
+    }
+
+    fn read16(&self, offset: usize) -> u16 {
+        let bytes = self.0.lock().unwrap();
+        u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+    }
+
+    fn write8(&self, offset: usize, value: u8) {
+        self.0.lock().unwrap()[offset] = value;
+    }
+
+    fn write16(&self, offset: usize, value: u16) {
+        self.0.lock().unwrap()[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[test]
+fn a_configuration_space_reached_another_way_is_read_and_set_up_the_same() {
+    let (ecam, function) = controller_config(0x8086);
+    let plain = Plain(Mutex::new(ecam.0.lock().unwrap().clone()));
+    assert_eq!(
+        (plain.vendor_id(), plain.device_id(), plain.class()),
+        (function.vendor_id(), function.device_id(), function.class())
+    );
+    let express = radix_hw::pci::capability::EXPRESS;
+    assert_eq!(ConfigSpace::find_capability(&plain, express), Some(0x60));
+    assert_eq!(ConfigSpace::find_capability(&plain, 0x05), None);
+    assert!(is_hda(&plain));
+    prepare(&plain);
+    prepare(&function);
+    assert_eq!(*plain.0.lock().unwrap(), *ecam.0.lock().unwrap());
+    // A list that points back at itself ends.
+    plain.0.lock().unwrap()[0x61] = 0x60;
+    assert_eq!(ConfigSpace::find_capability(&plain, 0x05), None);
+}
+
 #[test]
 fn pci_setup_snoops() {
     // Intel's: traffic class 0, and no No Snoop.
