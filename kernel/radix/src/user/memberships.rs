@@ -112,6 +112,37 @@ impl Memberships {
             && self.cgroup.is_none()
     }
 
+    /// What a child `fork` makes of a process that has `parent`'s record is
+    /// a member of: the number space `parent` made for its children
+    /// (`unshare(CLONE_NEWPID)`) if it made one, where the first of them is
+    /// process 1, and its own number space otherwise; and the others of
+    /// its.
+    pub fn child_of(parent: Option<&Memberships>) -> Memberships {
+        match parent {
+            None => Memberships::none(),
+            Some(parent) => Memberships {
+                numbers: parent.children.clone().or_else(|| parent.numbers.clone()),
+                children: None,
+                ..parent.clone()
+            },
+        }
+    }
+
+    /// The record a child `fork` makes of a process with `this` record is a
+    /// member of ([`Memberships::child_of`]): the process's own record,
+    /// shared, unless it made a number space for its children.
+    ///
+    /// # Errors
+    ///
+    /// no_memory.
+    pub fn for_child(this: &Option<MembershipsRef>) -> Result<Option<MembershipsRef>> {
+        match this {
+            Some(record) if record.children.is_none() => Ok(Some(record.clone())),
+            Some(record) => Memberships::child_of(Some(record)).record().map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Puts it on the heap, shared.
     ///
     /// # Errors

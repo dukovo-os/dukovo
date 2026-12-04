@@ -313,6 +313,14 @@ fn table_error(err: TableError) -> Status {
 }
 
 impl Ipc {
+    /// A new place of System V objects, as `unshare(CLONE_NEWIPC)` makes:
+    /// none yet, and its segments' pages charged to the room this one's
+    /// are, so that a container's shared memory stays within its limit.
+    /// `id` is what [`Ipc::id`] gives.
+    pub fn apart(&self, id: u64) -> Result<IpcRef> {
+        Ipc::new(self.room.clone(), Some(id))
+    }
+
     /// No objects yet; segments' pages are charged to `room`. `id` is what
     /// [`Ipc::id`] gives.
     pub fn new(room: RoomRef, id: Option<u64>) -> Result<IpcRef> {

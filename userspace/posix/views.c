@@ -86,7 +86,7 @@ static uint64_t open_in(uint32_t dir, const char *path, uint64_t rights, uint32_
 
 // Attaches what `what` holds at `path` in the view in `view`.
 static uint64_t attach(uint32_t view, const char *path, uint32_t what) {
-	return radix_directory_attach(view, path, strlen(path), what);
+	return radix_directory_attach(view, path, strlen(path), what, false);
 }
 
 // Opens `path` beneath `dir` with `rights` and attaches it at `at` in

@@ -603,6 +603,29 @@ impl ProcessObject {
         }
     }
 
+    /// Puts `new` in place of its memberships if they are still `old`, as
+    /// [`ProcessObject::memberships`] gave them, and says whether it did:
+    /// `unshare` and `setns` make the new record first, so that nothing can
+    /// fail once they change what the process is in.
+    pub fn swap_memberships(
+        &self,
+        old: &Option<MembershipsRef>,
+        new: Option<MembershipsRef>,
+    ) -> bool {
+        let mut state = self.state.lock();
+        let same = match (&state.memberships, old) {
+            (Some(held), Some(read)) => Arc::ptr_eq(held, read),
+            (held, read) => held.is_none() && read.is_none(),
+        };
+        if !same {
+            return false;
+        }
+        let replaced = core::mem::replace(&mut state.memberships, new);
+        drop(state);
+        drop(replaced);
+        true
+    }
+
     /// The network space it is in, `None` for the machine's (ADR 0638).
     pub fn network(&self) -> Option<NetworkRef> {
         self.network.lock().clone()

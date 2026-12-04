@@ -244,6 +244,15 @@ enum Placement {
     Under,
 }
 
+/// What [`Vfs::attachment_state`] says of an attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachState {
+    /// How the newest attachment at the path was made.
+    pub flags: AttachFlags,
+    /// Whether a locked attachment lies on top of it beneath the path.
+    pub locked_on_top: bool,
+}
+
 /// A node beneath another in a view's tree, with the one it is in.
 struct Beneath {
     /// Its parent's index among the nodes listed before it, or [`TOP`].
@@ -628,9 +637,6 @@ impl<'a> Lists<'a> {
         if above.next().is_some() && !lazy {
             return Err(Error::InUse);
         }
-        if self.attached.iter().chain(self.unders.iter()).any(|e| on_top(e) && e.1.locked) {
-            return Err(Error::NotPermitted);
-        }
         self.attached.retain(|e| !on_top(e));
         self.unders.retain(|e| !on_top(e));
         let list = match placement {
@@ -682,6 +688,47 @@ impl<'a> Lists<'a> {
         for (i, item) in below.iter().enumerate().rev() {
             self.prune_node(&parent_of(&root, &below, i), item.name()?, &item.node)?;
         }
+        Ok(())
+    }
+
+    /// What the newest attachment at `path` beneath `dir` is, and whether
+    /// a locked one lies on top of it beneath `path`.
+    fn state(&self, dir: &Location, path: &str) -> Result<AttachState> {
+        let chain = self.find(dir, path)?;
+        let node = match chain.last() {
+            Some((parent, name)) => parent.lookup(name)?,
+            None => dir.node.clone(),
+        };
+        let (_, newest) = self.newest(&node).ok_or(Error::InvalidArgument)?;
+        let (seq, flags) = (newest.seq, newest.flags());
+        let below = beneath(&node)?;
+        let locked_on_top = self.attached.iter().chain(self.unders.iter()).any(|(on, a)| {
+            a.locked && a.seq > seq && below.iter().any(|b| address(&b.node) == address(on))
+        });
+        Ok(AttachState { flags, locked_on_top })
+    }
+
+    /// Makes the newest attachment at `path` beneath `dir` read-only or
+    /// writable again.
+    fn remount(&mut self, dir: &Location, path: &str, read_only: bool) -> Result<()> {
+        let chain = self.find(dir, path)?;
+        let node = match chain.last() {
+            Some((parent, name)) => parent.lookup(name)?,
+            None => dir.node.clone(),
+        };
+        let (placement, newest) = self.newest(&node).ok_or(Error::InvalidArgument)?;
+        // What was attached locked and read-only stays so: it hides what a
+        // writable place would show.
+        if newest.locked && newest.read_only && !read_only {
+            return Err(Error::NotPermitted);
+        }
+        let list = match placement {
+            Placement::Over => &mut self.attached,
+            Placement::Under => &mut self.unders,
+        };
+        let at = list.iter().rposition(|(on, _)| address(on) == address(&node));
+        let (_, entry) = at.and_then(|index| list.get_mut(index)).ok_or(Error::InvalidArgument)?;
+        entry.read_only = read_only;
         Ok(())
     }
 
@@ -855,10 +902,31 @@ impl crate::mount::Vfs {
     /// attachments were made on top of it beneath `path` and not `lazy`,
     /// [`Error::InvalidArgument`] if nothing is attached at `path`, and
     /// [`Error::NotSupported`] if `dir` is not a view's. With `lazy`, the
-    /// attachments on top of it beneath `path` go too, but never a locked
-    /// one, which fails with [`Error::NotPermitted`] and changes nothing.
+    /// attachments on top of it beneath `path` go too, the locked ones
+    /// among them, as a lazy unmount of a mount takes the mounts of its
+    /// tree that cannot be unmounted by themselves: what they show goes
+    /// with the one that shows them.
     pub fn detach(&self, dir: &Location, path: &str, lazy: bool) -> Result<()> {
         Lists::write(&dir.mount)?.detach(dir, path, lazy)
+    }
+
+    /// How the newest attachment at `path` beneath `dir`, a directory of a
+    /// view, was made, and whether a locked one lies on top of it beneath
+    /// `path`: what a move or a remount asks before it changes anything.
+    /// Fails with [`Error::InvalidArgument`] if nothing is attached at
+    /// `path`, and [`Error::NotSupported`] if `dir` is not a view's.
+    pub fn attachment_state(&self, dir: &Location, path: &str) -> Result<AttachState> {
+        Lists::read(&dir.mount)?.state(dir, path)
+    }
+
+    /// Makes the newest attachment at `path` beneath `dir`, a directory
+    /// of a view, read-only, or writable again (`mount -o remount,bind`).
+    /// Fails with [`Error::NotPermitted`] for one attached locked and
+    /// read-only, which stays read-only, [`Error::InvalidArgument`] if
+    /// nothing is attached at `path`, and [`Error::NotSupported`] if `dir`
+    /// is not a view's.
+    pub fn remount(&self, dir: &Location, path: &str, read_only: bool) -> Result<()> {
+        Lists::write(&dir.mount)?.remount(dir, path, read_only)
     }
 
     /// Attaches `what`, a directory, a file or a device node, at `path`
@@ -1237,6 +1305,7 @@ fn copy_once(
         let index = below.iter().position(|b| address(&b.node) == address(on));
         index.map(|i| copies[i].clone()).ok_or(Error::NotFound)
     };
+    let attachments;
     {
         let lists = Lists::read(&root.mount)?;
         let grown = lists.attached.len() > rooms_attached || lists.unders.len() > rooms_unders;
@@ -1257,12 +1326,15 @@ fn copy_once(
             let _ =
                 unders.push_within_capacity((copy_of(on)?, Attached { locked, ..entry.clone() }));
         }
-        made.attachments.store(source.attachments.load(Ordering::Relaxed), Ordering::Relaxed);
-        // Nothing else holds the copy yet, so these wait for no one and
-        // make nothing.
-        *made.attached.lock() = attached;
-        *made.unders.lock() = unders;
+        attachments = source.attachments.load(Ordering::Relaxed);
     }
+    // After the source's locks are let go, so that no lock of one view is
+    // taken while another's are held, as the lock checker orders them by
+    // where they are made. Nothing else holds the copy yet, so these wait
+    // for no one and make nothing.
+    made.attachments.store(attachments, Ordering::Relaxed);
+    *made.attached.lock() = attached;
+    *made.unders.lock() = unders;
     Ok(Some(Location::new(mount, copy_root)))
 }
 

@@ -10,8 +10,11 @@
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, a descriptor's owner, getcpu,
 // the vDSO, a PID namespace's numbers, sequenced packet sockets, System V
-// shared memory and semaphores, the namespace links of /proc/self/ns, and
-// a container's credentials, host name and seccomp profile.
+// shared memory and semaphores, the namespace links of /proc/self/ns,
+// user namespaces and their maps, unshare and setns of every kind, a child
+// that is process 1 of a new PID namespace, bind mounts in a mount
+// namespace of the program's own, and a container's credentials, host name
+// and seccomp profile.
 // Where a C library would hide a call's own rules (the raw clone, brk,
 // getcwd, getdents64, statx, futex, the interval timers), the program
 // makes the call itself, so that it is the system's answer that is checked.
@@ -1710,11 +1713,11 @@ static void robust_list(void) {
 }
 
 // What an unprivileged program may not do. io_uring is not there on Dukovo,
-// and Linux may or may not have it, with a call that makes no ring; a
-// new user namespace is refused on Dukovo and Linux may allow one, in which
-// case the case has nothing to check; mount, reboot (with a magic number
-// no reboot takes) and sethostname are for a privileged user, so they run
-// as an unprivileged one only.
+// and Linux may or may not have it, with a call that makes no ring; mount,
+// reboot (with a magic number no reboot takes) and sethostname are for a
+// privileged user, so they run as an unprivileged one only. A new user
+// namespace is made by an unprivileged program on Dukovo and on a Linux
+// machine that allows it; one that does not says EPERM.
 static void refused(void) {
 	struct { unsigned char bytes[120]; } params;
 	memset(&params, 0, sizeof(params));
@@ -1733,13 +1736,10 @@ static void refused(void) {
 	long pid = syscall(SYS_clone, (long)(CLONE_NEWUSER | SIGCHLD), 0L, 0L, 0L, 0L);
 	if(pid == 0)
 		_exit(0);
-	if(pid > 0) {
-		CHECK(!on_dukovo);
+	if(pid > 0)
 		CHECK_EXITED(pid, 0);
-		note("this system allows a new user namespace");
-	} else if(on_dukovo) {
-		CHECK(errno == EPERM);
-	}
+	else
+		CHECK(!on_dukovo && errno == EPERM);
 }
 
 // The identity calls agree with what the program was started with: the
@@ -3265,6 +3265,544 @@ static void ns_links(void) {
 	CHECK_ERROR(readlink("/proc/self/ns/none", link, sizeof(link)), ENOENT);
 }
 
+// What linux/sched.h, linux/mount.h, linux/capability.h and the kernel's
+// overflow ids call what the namespace cases use.
+#ifndef CLONE_NEWCGROUP
+#define CLONE_NEWCGROUP 0x02000000
+#endif
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#define LINUX_CAP_SYS_ADMIN 21
+#define LINUX_OVERFLOW_ID 65534U
+#define LINUX_MS_BIND 4096UL
+#define LINUX_MS_REC 16384UL
+#define LINUX_MNT_DETACH 2UL
+
+// The number in the namespace link `name` of /proc/self/ns, which reads
+// `kind:[number]`, 0 if it is not one: `pid_for_children` reads `pid`.
+static unsigned long link_number(const char *name, const char *kind) {
+	char path[64], link[96], expected[32];
+	snprintf(path, sizeof(path), "/proc/self/ns/%s", name);
+	ssize_t len = readlink(path, link, sizeof(link) - 1);
+	if(len <= 0)
+		return 0;
+	link[len] = 0;
+	unsigned long number = 0;
+	int end = 0;
+	snprintf(expected, sizeof(expected), "%s:[%%lu]%%n", kind);
+	if(sscanf(link, expected, &number, &end) != 1 || end != len)
+		return 0;
+	return number;
+}
+
+// Whether this program holds CAP_SYS_ADMIN in the user namespace it is in:
+// the superuser of a Linux machine does, an unprivileged program does not
+// until it makes a namespace of its own.
+static int has_admin(void) {
+	struct cap_header header = {LINUX_CAP_VERSION_3, 0};
+	struct cap_data data[2];
+	return syscall(SYS_capget, &header, data) == 0 &&
+			(data[0].effective & (1U << LINUX_CAP_SYS_ADMIN)) != 0;
+}
+
+// Writes `text` to the file `path` in one write from its start, as the
+// files of a user map are written; 0 if it was all taken, else -1 with the
+// errno of the open or the write.
+static int write_once(const char *path, const char *text) {
+	int fd = open(path, O_WRONLY);
+	if(fd < 0)
+		return -1;
+	size_t len = strlen(text);
+	ssize_t wrote = write(fd, text, len);
+	int saved = errno;
+	close(fd);
+	errno = saved;
+	return wrote == (ssize_t)len ? 0 : -1;
+}
+
+// Makes the user namespace this program is in map the user and group it
+// was in the one outside, `uid` and `gid`, to root: an unprivileged
+// program may map only its own ids, and its groups only after setgroups
+// says deny. 0, or -1 with the errno of the write that was refused.
+static int map_to_root(uid_t uid, gid_t gid) {
+	char line[64];
+	if(write_once("/proc/self/setgroups", "deny") != 0)
+		return -1;
+	snprintf(line, sizeof(line), "0 %u 1\n", (unsigned)gid);
+	if(write_once("/proc/self/gid_map", line) != 0)
+		return -1;
+	snprintf(line, sizeof(line), "0 %u 1\n", (unsigned)uid);
+	return write_once("/proc/self/uid_map", line);
+}
+
+// Runs `body` in a child process that ends with 1 if a check of it failed
+// (it says which, with the case's name): what a case does to the
+// namespaces of its process is no concern of the cases after it.
+static void in_child(void (*body)(void)) {
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		case_failures = 0;
+		body();
+		fflush(stdout);
+		_exit(case_failures ? 1 : 0);
+	}
+	CHECK(child > 0);
+	if(child > 0)
+		CHECK_EXITED(child, 0);
+}
+
+// Whether a program may make user namespaces and be privileged in them. On
+// Dukovo it may; on a Linux machine it may unless the machine forbids it
+// (a container's profile, or Ubuntu's AppArmor, which takes the privilege
+// away unless kernel.apparmor_restrict_unprivileged_userns is 0), and a
+// case that has none to run on says so.
+static int namespaces_allowed(void) {
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0)
+		_exit(syscall(SYS_unshare, CLONE_NEWUSER) == 0 &&
+						syscall(SYS_unshare, CLONE_NEWUTS) == 0
+				? 0
+				: 1);
+	CHECK(child > 0);
+	if(child < 0)
+		return 0;
+	int status = wait_raw(child);
+	if(WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		return 1;
+	if(on_dukovo)
+		FAIL("a program makes a user namespace and is privileged in it");
+	else
+		skip("this machine does not let a program make a user namespace");
+	return 0;
+}
+
+static atomic_int idle_stop;
+
+// A thread that does nothing until `idle_stop` is set.
+static void *idle_thread(void *argument) {
+	(void)argument;
+	while(!atomic_load(&idle_stop))
+		sleep_ms(5);
+	return NULL;
+}
+
+// A user namespace is no one a process of several threads can make for
+// one thread: EINVAL, whatever the program's privilege.
+static void unshare_user_threads(void) {
+	pthread_t thread;
+	atomic_store(&idle_stop, 0);
+	CHECK(pthread_create(&thread, NULL, idle_thread, NULL) == 0);
+	unsigned long before = namespace_number("user");
+	CHECK_ERROR(syscall(SYS_unshare, CLONE_NEWUSER), EINVAL);
+	CHECK(namespace_number("user") == before);
+	atomic_store(&idle_stop, 1);
+	pthread_join(thread, NULL);
+}
+
+// A new user namespace has no ids mapped: every id is the overflow id and
+// the program is privileged in it. Its maps are written once and the ids
+// an unprivileged program may map are its own.
+static void unshare_user_map(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	unsigned long before = namespace_number("user");
+	CHECK(before != 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	unsigned long after = namespace_number("user");
+	CHECK(after != 0 && after != before);
+	CHECK(getuid() == LINUX_OVERFLOW_ID && geteuid() == LINUX_OVERFLOW_ID);
+	CHECK(getgid() == LINUX_OVERFLOW_ID && getegid() == LINUX_OVERFLOW_ID);
+	CHECK(has_admin());
+	CHECK(map_holds(0) == 0);
+	char line[64];
+	// What a map file does not take.
+	CHECK_ERROR(write_once("/proc/self/uid_map", "junk\n"), EINVAL);
+	CHECK_ERROR(write_once("/proc/self/uid_map", "0 0 0\n"), EINVAL);
+	if(uid != 0) {
+		// Only the program's own id, and its group's only after setgroups
+		// says deny.
+		CHECK_ERROR(write_once("/proc/self/uid_map", "0 0 1\n"), EPERM);
+		snprintf(line, sizeof(line), "0 %u 1\n", (unsigned)gid);
+		CHECK_ERROR(write_once("/proc/self/gid_map", line), EPERM);
+	}
+	CHECK(map_to_root(uid, gid) == 0);
+	CHECK(getuid() == 0 && geteuid() == 0 && getgid() == 0 && getegid() == 0);
+	CHECK(map_holds(0) == 1 && map_holds(1) == 0);
+	// A map is written once.
+	snprintf(line, sizeof(line), "0 %u 1\n", (unsigned)uid);
+	CHECK_ERROR(write_once("/proc/self/uid_map", line), EPERM);
+	CHECK_ERROR(write_once("/proc/self/gid_map", line), EPERM);
+	// Mapped, the program makes another user namespace in this one.
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(namespace_number("user") != after);
+}
+
+// unshare(CLONE_NEWUSER): not in a process of several threads, and what
+// the new namespace gives and takes.
+static void unshare_user(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(unshare_user_threads);
+	in_child(unshare_user_map);
+}
+
+// The namespaces unshare makes besides the user's, and the link of
+// /proc/self/ns that names each: a new process number space is the
+// children's, which Linux's link shows only once one has been made.
+static const struct {
+	unsigned long flag;
+	const char *name, *kind;
+} KINDS[] = {
+	{CLONE_NEWUTS, "uts", "uts"},
+	{CLONE_NEWIPC, "ipc", "ipc"},
+	{CLONE_NEWNET, "net", "net"},
+	{CLONE_NEWCGROUP, "cgroup", "cgroup"},
+	{CLONE_NEWNS, "mnt", "mnt"},
+	{CLONE_NEWPID, NULL, NULL},
+};
+
+enum { KIND_COUNT = sizeof(KINDS) / sizeof(KINDS[0]) };
+
+// Without a user namespace of its own an unprivileged program may make
+// none of the others, and a call that asks for two makes neither.
+static void unshare_kinds_refused(void) {
+	unsigned long uts = namespace_number("uts"), ipc = namespace_number("ipc");
+	for(int i = 0; i < KIND_COUNT; i++)
+		CHECK_ERROR(syscall(SYS_unshare, KINDS[i].flag), EPERM);
+	CHECK_ERROR(syscall(SYS_unshare, CLONE_NEWUTS | CLONE_NEWIPC), EPERM);
+	CHECK(namespace_number("uts") == uts && namespace_number("ipc") == ipc);
+	// A flag it does not take is refused before anything is made.
+	CHECK_ERROR(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_PARENT), EINVAL);
+	CHECK(syscall(SYS_unshare, 0L) == 0);
+}
+
+// In a user namespace of its own the program makes each of the others, and
+// each one's link names a number it did not have; the user's stays. A new
+// process number space has the process it makes next as its process 1.
+static void unshare_kinds_each(void) {
+	char old_host[65], host[65];
+	CHECK(gethostname(old_host, sizeof(old_host)) == 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	unsigned long user = namespace_number("user");
+	CHECK(user != 0);
+	for(int i = 0; i < KIND_COUNT; i++) {
+		if(!KINDS[i].name)
+			continue;
+		unsigned long before = link_number(KINDS[i].name, KINDS[i].kind);
+		CHECK(before != 0);
+		CHECK(syscall(SYS_unshare, KINDS[i].flag) == 0);
+		unsigned long after = link_number(KINDS[i].name, KINDS[i].kind);
+		CHECK(after != 0 && after != before);
+	}
+	CHECK(namespace_number("user") == user);
+	// The new host name space has the name the old one had, and a name
+	// set in it is its own.
+	CHECK(gethostname(host, sizeof(host)) == 0 && strcmp(host, old_host) == 0);
+	CHECK(sethostname("linux-core-ns", 13) == 0);
+	CHECK(gethostname(host, sizeof(host)) == 0 && strcmp(host, "linux-core-ns") == 0);
+	// The process's own number space stays, and its child's is a new one.
+	unsigned long outer = namespace_number("pid");
+	CHECK(syscall(SYS_unshare, CLONE_NEWPID) == 0);
+	CHECK(namespace_number("pid") == outer);
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0)
+		_exit(getpid() == 1 && namespace_number("pid") != outer &&
+						namespace_number("pid") != 0
+				? 0
+				: 1);
+	CHECK(child > 1);
+	if(child > 0)
+		CHECK_EXITED(child, 0);
+}
+
+// One call makes the user namespace first, so that the others it asks for
+// are the new one's to make.
+static void unshare_kinds_together(void) {
+	unsigned long user = namespace_number("user"), uts = namespace_number("uts");
+	unsigned long net = namespace_number("net");
+	CHECK(syscall(SYS_unshare, CLONE_NEWNET | CLONE_NEWUTS | CLONE_NEWUSER) == 0);
+	CHECK(namespace_number("user") != user);
+	CHECK(namespace_number("uts") != uts);
+	CHECK(namespace_number("net") != net);
+}
+
+// unshare of the other namespaces: EPERM without privilege, a new
+// namespace for each in a user namespace of the program's own, and a host
+// name the old space does not see change.
+static void unshare_kinds(void) {
+	if(!namespaces_allowed())
+		return;
+	char host[65], now[65];
+	CHECK(gethostname(host, sizeof(host)) == 0);
+	if(has_admin())
+		note("the refusals are not tried as the superuser");
+	else
+		in_child(unshare_kinds_refused);
+	in_child(unshare_kinds_each);
+	in_child(unshare_kinds_together);
+	CHECK(gethostname(now, sizeof(now)) == 0 && strcmp(now, host) == 0);
+}
+
+// setns joins a namespace a file names: the net namespace the program was
+// in when it kept the file, after it went to another; and those of another
+// process, named by a descriptor of it, all or none.
+static void setns_back_body(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_NEWNET) == 0);
+	unsigned long first = namespace_number("net");
+	int saved = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	CHECK(saved >= 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWNET) == 0);
+	unsigned long second = namespace_number("net");
+	CHECK(first != 0 && second != 0 && second != first);
+	CHECK(syscall(SYS_setns, saved, CLONE_NEWNET) == 0);
+	CHECK(namespace_number("net") == first);
+	CHECK(syscall(SYS_unshare, CLONE_NEWNET) == 0);
+	CHECK(syscall(SYS_setns, saved, 0L) == 0);
+	CHECK(namespace_number("net") == first);
+	close(saved);
+	// Another process that stays in the namespaces this one is in now, the
+	// host names' one made by this program's user namespace too: a
+	// namespace is joined with privilege over the user namespace that made
+	// it.
+	CHECK(syscall(SYS_unshare, CLONE_NEWUTS) == 0);
+	int hold[2];
+	CHECK(pipe(hold) == 0);
+	fflush(stdout);
+	pid_t keeper = fork();
+	if(keeper == 0) {
+		char byte;
+		close(hold[1]);
+		_exit(read(hold[0], &byte, 1) >= 0 ? 0 : 1);
+	}
+	CHECK(keeper > 0);
+	close(hold[0]);
+	int pidfd = (int)syscall(SYS_pidfd_open, (long)keeper, 0L);
+	CHECK(pidfd >= 0);
+	unsigned long uts = namespace_number("uts");
+	CHECK(syscall(SYS_unshare, CLONE_NEWUTS | CLONE_NEWNET) == 0);
+	unsigned long net = namespace_number("net");
+	CHECK(namespace_number("uts") != uts && net != first);
+	// The IPC namespace is the machine's, which this program has no
+	// privilege over: the call joins none of the namespaces it names.
+	CHECK_ERROR(syscall(SYS_setns, pidfd, CLONE_NEWNET | CLONE_NEWIPC), EPERM);
+	CHECK(namespace_number("net") == net);
+	CHECK(syscall(SYS_setns, pidfd, CLONE_NEWNET | CLONE_NEWUTS) == 0);
+	CHECK(namespace_number("uts") == uts && namespace_number("net") == first);
+	close(pidfd);
+	close(hold[1]);
+	if(keeper > 0)
+		CHECK_EXITED(keeper, 0);
+}
+
+// A program leaves a namespace and goes back to it by a file it kept.
+static void setns_back(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(setns_back_body);
+}
+
+// What setns refuses: a file that is no namespace's or no file, a kind
+// that is not the file's, flags a process descriptor does not take, the
+// user namespace the program is in, and a process number space above the
+// one it is in.
+static void setns_errors_body(void) {
+	char path[PATH_MAX];
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	int net = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	int user = open("/proc/self/ns/user", O_RDONLY | O_CLOEXEC);
+	CHECK(net >= 0 && user >= 0);
+	// A kind that is not the file's, and a file that is not a namespace's.
+	CHECK_ERROR(syscall(SYS_setns, net, CLONE_NEWUTS), EINVAL);
+	CHECK_ERROR(syscall(SYS_setns, -1L, 0L), EBADF);
+	int plain = open(in_scratch(path, sizeof(path), "setns-plain"), O_RDWR | O_CREAT | O_TRUNC,
+			0600);
+	CHECK(plain >= 0);
+	CHECK_ERROR(syscall(SYS_setns, plain, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_setns, plain, CLONE_NEWNET), EINVAL);
+	close(plain);
+	unlink(path);
+	// The user namespace it is in: joining it would gain nothing.
+	CHECK_ERROR(syscall(SYS_setns, user, CLONE_NEWUSER), EINVAL);
+	CHECK_ERROR(syscall(SYS_setns, user, 0L), EINVAL);
+	// A process descriptor takes flags, and some of them.
+	int pidfd = (int)syscall(SYS_pidfd_open, (long)getpid(), 0L);
+	if(pidfd >= 0) {
+		CHECK_ERROR(syscall(SYS_setns, pidfd, 0L), EINVAL);
+		CHECK_ERROR(syscall(SYS_setns, pidfd, 1L), EINVAL);
+		close(pidfd);
+	}
+	close(net);
+	close(user);
+	// A number space above: the namespace the program is a process of was
+	// made by the user namespace it is in, so that it may ask to join it.
+	CHECK(syscall(SYS_unshare, CLONE_NEWPID) == 0);
+	fflush(stdout);
+	pid_t first = fork();
+	if(first == 0) {
+		int above = open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
+		if(above < 0 || syscall(SYS_unshare, CLONE_NEWPID) != 0)
+			_exit(2);
+		pid_t second = fork();
+		if(second == 0) {
+			errno = 0;
+			long joined = syscall(SYS_setns, above, CLONE_NEWPID);
+			_exit(joined == -1 && errno == EINVAL ? 0 : 3);
+		}
+		int status = wait_raw(second);
+		_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 4);
+	}
+	CHECK(first > 0);
+	if(first > 0)
+		CHECK_EXITED(first, 0);
+}
+
+// setns refuses what Linux's does.
+static void setns_errors(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(setns_errors_body);
+}
+
+// A child made with CLONE_NEWPID is process 1 of a new number space, which
+// the program's own number for it is not.
+static void clone_newpid_body(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	unsigned long outer = namespace_number("pid");
+	int pipes[2];
+	CHECK(pipe(pipes) == 0);
+	fflush(stdout);
+	long pid = syscall(SYS_clone, (long)(CLONE_NEWPID | SIGCHLD), 0L, 0L, 0L, 0L);
+	if(pid == 0) {
+		close(pipes[0]);
+		int code = 0;
+		if(getpid() != 1)
+			code |= 1;
+		if(namespace_number("pid") == outer || namespace_number("pid") == 0)
+			code |= 2;
+		// What it makes is process 2.
+		pid_t next = (pid_t)syscall(SYS_clone, (long)SIGCHLD, 0L, 0L, 0L, 0L);
+		if(next == 0)
+			_exit(getpid() == 2 ? 0 : 1);
+		int status = wait_raw(next);
+		if(next != 2 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			code |= 4;
+		char byte = (char)code;
+		if(write(pipes[1], &byte, 1) != 1)
+			_exit(5);
+		_exit(code);
+	}
+	CHECK(pid > 1);
+	close(pipes[1]);
+	char byte = 99;
+	CHECK(read(pipes[0], &byte, 1) == 1 && byte == 0);
+	close(pipes[0]);
+	if(pid > 0)
+		CHECK_EXITED(pid, 0);
+	// This program's own number space is the one it had.
+	CHECK(namespace_number("pid") == outer);
+	CHECK(getpid() != 1);
+}
+
+// clone(CLONE_NEWPID) in a user namespace of the program's own.
+static void clone_newpid(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(clone_newpid_body);
+}
+
+// The paths the mount rules use, made before the program leaves its
+// namespaces: `source` with a file in it, an empty `target`, and `tree`
+// with a place `tree/mounted` to mount on.
+static char mount_source[512], mount_target[512], mount_tree[512];
+static char mount_inner[640], mount_file[640], mount_through[640];
+
+// Whether the file made in `source` is there through `directory`.
+static int shows_file(const char *directory) {
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/file", directory);
+	return access(path, F_OK) == 0;
+}
+
+// What a mount namespace of the program's own allows: a bind of a
+// directory to another, undone by umount2, then the rules a copy of the
+// namespace made by another user namespace adds: what was mounted before
+// is locked there, a plain bind of a directory with a locked mount in it
+// is EINVAL, and the recursive bind has the lock still on the copy.
+static void mount_rules_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWNS) == 0);
+	// A bind shows the directory at the target, and a lookup of a path
+	// that is not there fails.
+	CHECK(syscall(SYS_mount, mount_source, mount_target, NULL, LINUX_MS_BIND, NULL) == 0);
+	CHECK(shows_file(mount_target));
+	CHECK(syscall(SYS_umount2, mount_target, 0L) == 0);
+	CHECK(!shows_file(mount_target));
+	CHECK_ERROR(syscall(SYS_umount2, mount_target, 0L), EINVAL);
+	char missing[640];
+	snprintf(missing, sizeof(missing), "%s/missing", mount_target);
+	CHECK_ERROR(syscall(SYS_mount, mount_source, missing, NULL, LINUX_MS_BIND, NULL), ENOENT);
+	CHECK_ERROR(syscall(SYS_mount, missing, mount_target, NULL, LINUX_MS_BIND, NULL), ENOENT);
+	CHECK(syscall(SYS_mount, mount_source, mount_target, NULL, LINUX_MS_BIND | LINUX_MS_REC,
+				  NULL) == 0);
+	CHECK(shows_file(mount_target));
+	CHECK(syscall(SYS_umount2, mount_target, LINUX_MNT_DETACH) == 0);
+	CHECK(!shows_file(mount_target));
+	// A mount a program of this namespace made, which the namespace made
+	// next by another user namespace holds locked.
+	CHECK(syscall(SYS_mount, mount_source, mount_inner, NULL, LINUX_MS_BIND, NULL) == 0);
+	CHECK(shows_file(mount_inner));
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_NEWNS) == 0);
+	CHECK(shows_file(mount_inner));
+	CHECK_ERROR(syscall(SYS_umount2, mount_inner, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_mount, mount_tree, mount_target, NULL, LINUX_MS_BIND, NULL), EINVAL);
+	CHECK(!shows_file(mount_target));
+	CHECK(syscall(SYS_mount, mount_tree, mount_target, NULL, LINUX_MS_BIND | LINUX_MS_REC,
+				  NULL) == 0);
+	snprintf(mount_through, sizeof(mount_through), "%s/mounted", mount_target);
+	CHECK(shows_file(mount_through));
+	// The copy keeps the lock on what lay beneath, and the tree's top may
+	// go only with what is on it.
+	CHECK_ERROR(syscall(SYS_umount2, mount_through, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_umount2, mount_target, 0L), EBUSY);
+	CHECK(syscall(SYS_umount2, mount_target, LINUX_MNT_DETACH) == 0);
+	CHECK(!shows_file(mount_through));
+	CHECK(shows_file(mount_inner));
+}
+
+// mount's bind and recursive bind, and umount2, in a mount namespace made
+// by a user namespace of the program's own.
+static void mount_rules(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	make_directory(mount_source, sizeof(mount_source), "mount-source");
+	snprintf(mount_file, sizeof(mount_file), "%s/file", mount_source);
+	make_file(mount_file, 1, 'm', 0644);
+	make_directory(mount_target, sizeof(mount_target), "mount-target");
+	make_directory(mount_tree, sizeof(mount_tree), "mount-tree");
+	snprintf(mount_inner, sizeof(mount_inner), "%s/mounted", mount_tree);
+	CHECK(mkdir(mount_inner, 0755) == 0);
+	in_child(mount_rules_body);
+	// None of it reached the namespace the program is in.
+	CHECK(!shows_file(mount_target));
+	CHECK(!shows_file(mount_inner));
+	unlink(mount_file);
+	rmdir(mount_inner);
+	rmdir(mount_tree);
+	rmdir(mount_target);
+	rmdir(mount_source);
+}
+
 struct test_case {
 	const char *name;
 	void (*run)(void);
@@ -3317,6 +3855,12 @@ static const struct test_case CASES[] = {
 	{"seqpacket", seqpacket},
 	{"sysv", sysv},
 	{"ns_links", ns_links},
+	{"unshare_user", unshare_user},
+	{"unshare_kinds", unshare_kinds},
+	{"setns_back", setns_back},
+	{"setns_errors", setns_errors},
+	{"clone_newpid", clone_newpid},
+	{"mount_rules", mount_rules},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };

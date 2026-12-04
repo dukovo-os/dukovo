@@ -49,6 +49,7 @@ mod ipc;
 mod kernel_files;
 mod magic;
 mod memory;
+mod mounts;
 mod names;
 pub(crate) mod namespaces;
 mod notify;
@@ -438,6 +439,11 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::FUTEX => time::futex(user, a)?,
         nr::UNAME => process::uname(user, a[0])?,
         nr::SETNS => namespaces::setns(user, a[0], a[1])?,
+        nr::UNSHARE => namespaces::unshare(user, a[0])?,
+        nr::MOUNT => mounts::mount(user, a[0], a[1], a[2], a[3], a[4])?,
+        nr::UMOUNT2 => mounts::umount2(user, a[0], a[1])?,
+        nr::PIVOT_ROOT => mounts::pivot_root(user, a[0], a[1])?,
+        nr::CHROOT => mounts::chroot(user, a[0])?,
         nr::SETHOSTNAME => process::sethostname(user, a[0], a[1], false)?,
         nr::SETDOMAINNAME => process::sethostname(user, a[0], a[1], true)?,
         nr::GETUID => system::get_id(me, user, false, false)?,
@@ -490,14 +496,9 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         | nr::KEXEC_FILE_LOAD
         | nr::INIT_MODULE
         | nr::FINIT_MODULE => return fail(ENOSYS),
-        nr::REBOOT
-        | nr::MOUNT
-        | nr::UMOUNT2
-        | nr::PIVOT_ROOT
-        | nr::SWAPON
-        | nr::SWAPOFF
-        | nr::SETTIMEOFDAY
-        | nr::CLOCK_SETTIME => return fail(EPERM),
+        nr::REBOOT | nr::SWAPON | nr::SWAPOFF | nr::SETTIMEOFDAY | nr::CLOCK_SETTIME => {
+            return fail(EPERM);
+        }
         // Any other: linuxd's, if the program has it (ADR 0618).
         number => forward::forward(me, user, number, a).unwrap_or(Err(Error::Errno(ENOSYS)))?,
     };

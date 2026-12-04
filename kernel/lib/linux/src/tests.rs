@@ -2170,3 +2170,86 @@ fn an_exec_filter_needs_no_new_privs_outside_a_user_map_alone() {
     assert!(exec_filter_permitted(false, true));
     assert!(exec_filter_permitted(true, true));
 }
+
+#[test]
+fn mount_flags_pick_the_operation_as_path_mount_does() {
+    use crate::mounts::*;
+    // A plain call mounts a new filesystem, read-only if asked.
+    assert_eq!(classify_mount(0), Ok(Op::New { read_only: false }));
+    assert_eq!(classify_mount(MS_RDONLY | MS_NOSUID), Ok(Op::New { read_only: true }));
+    // The magic number is dropped; MS_NOUSER is refused with it or without.
+    assert_eq!(classify_mount(MS_MGC_VAL | MS_BIND), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_NOUSER), Err(EINVAL));
+    assert_eq!(classify_mount(MS_NOUSER | MS_BIND), Err(EINVAL));
+    // Binds, and the remount that changes one's flags.
+    assert_eq!(classify_mount(MS_BIND | MS_REC), Ok(Op::Bind { recursive: true }));
+    assert_eq!(classify_mount(MS_BIND | MS_RDONLY), Ok(Op::Bind { recursive: false }));
+    assert_eq!(
+        classify_mount(MS_REMOUNT | MS_BIND | MS_RDONLY),
+        Ok(Op::Reconfigure { read_only: true })
+    );
+    assert_eq!(classify_mount(MS_REMOUNT | MS_BIND), Ok(Op::Reconfigure { read_only: false }));
+    // A remount alone is of the filesystem, whatever else is asked.
+    assert_eq!(classify_mount(MS_REMOUNT | MS_RDONLY), Ok(Op::Remount));
+    assert_eq!(classify_mount(MS_REMOUNT | MS_MOVE), Ok(Op::Remount));
+    // A bind comes before a move and a propagation change.
+    assert_eq!(classify_mount(MS_BIND | MS_MOVE), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_BIND | MS_PRIVATE), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_MOVE), Ok(Op::Move));
+    assert_eq!(classify_mount(MS_PRIVATE | MS_MOVE), Err(EINVAL));
+}
+
+#[test]
+fn a_propagation_change_takes_one_flag_and_no_other_but_rec_and_silent() {
+    use crate::mounts::*;
+    for kind in [MS_SHARED, MS_PRIVATE, MS_SLAVE, MS_UNBINDABLE] {
+        assert_eq!(classify_mount(kind), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_REC), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_REC | MS_SILENT), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_RDONLY), Err(EINVAL));
+        assert_eq!(classify_mount(kind | MS_NOSUID | MS_REC), Err(EINVAL));
+    }
+    assert_eq!(classify_mount(MS_SHARED | MS_PRIVATE), Err(EINVAL));
+    assert_eq!(classify_mount(MS_SLAVE | MS_UNBINDABLE | MS_REC), Err(EINVAL));
+}
+
+#[test]
+fn mount_names_the_types_dukovo_mounts() {
+    use crate::mounts::{FsType, fs_type};
+    assert_eq!(fs_type(b"tmpfs"), FsType::Tmpfs);
+    assert_eq!(fs_type(b"proc"), FsType::Proc);
+    assert_eq!(fs_type(b"sysfs"), FsType::Sysfs);
+    assert_eq!(fs_type(b"cgroup2"), FsType::Cgroup2);
+    assert_eq!(fs_type(b"mqueue"), FsType::Mqueue);
+    for other in [&b"ext4"[..], b"overlay", b"devpts", b"cgroup", b"", b"TMPFS", b"tmpfs "] {
+        assert_eq!(fs_type(other), FsType::Other);
+    }
+}
+
+#[test]
+fn umount_flags_are_the_four_linux_has_and_expire_is_refused() {
+    use crate::mounts::*;
+    assert_eq!(classify_umount(0), Ok(Umount { detach: false, force: false, no_follow: false }));
+    assert_eq!(
+        classify_umount(MNT_DETACH | UMOUNT_NOFOLLOW),
+        Ok(Umount { detach: true, force: false, no_follow: true })
+    );
+    assert_eq!(
+        classify_umount(MNT_FORCE),
+        Ok(Umount { detach: false, force: true, no_follow: false })
+    );
+    // Anything else is EINVAL; so is MNT_EXPIRE, for which no list of
+    // expired mounts is kept.
+    assert_eq!(classify_umount(16), Err(EINVAL));
+    assert_eq!(classify_umount(MNT_EXPIRE), Err(EINVAL));
+    assert_eq!(classify_umount(MNT_EXPIRE | MNT_DETACH), Err(EINVAL));
+    assert_eq!(classify_umount(1 << 40), Err(EINVAL));
+}
+
+proptest! {
+    #[test]
+    fn no_mount_or_umount_flags_make_the_classifiers_panic(flags in any::<u64>()) {
+        let _ = crate::mounts::classify_mount(flags);
+        let _ = crate::mounts::classify_umount(flags);
+    }
+}

@@ -469,9 +469,21 @@ pub fn user_map_pending(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<A
     answer(label, 0, [0; 8])
 }
 
-/// Puts `process`, which runs, in the pending map `map` with every
-/// capability in it, as Linux's `unshare(CLONE_NEWUSER)` does: its
-/// credentials record is replaced whole, and the name it acts for stays.
+/// The credentials record of a process that has `now` once it is in `map`
+/// with every capability there, as Linux's `unshare(CLONE_NEWUSER)` and
+/// `setns` give: the name it acts for stays.
+///
+/// # Errors
+///
+/// no_memory.
+pub fn entering(now: &credentials::Credentials, map: &UserMapRef) -> Result<CredentialsRef> {
+    let inside = Inside { map: map.clone(), credentials: Credentials::ROOT };
+    credentials::Credentials::record(now.identity.clone(), Some(inside))
+}
+
+/// Puts `process`, which runs, in the map `map` with every capability in
+/// it, as Linux's `unshare(CLONE_NEWUSER)` does: its credentials record is
+/// replaced whole ([`entering`]).
 ///
 /// # Errors
 ///
@@ -479,9 +491,7 @@ pub fn user_map_pending(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<A
 pub fn enter(process: &ProcessObject, map: &UserMapRef) -> core::result::Result<(), i32> {
     loop {
         let now = process.credentials();
-        let inside = Inside { map: map.clone(), credentials: Credentials::ROOT };
-        let new = credentials::Credentials::record(now.identity.clone(), Some(inside))
-            .map_err(|_| ENOMEM)?;
+        let new = entering(&now, map).map_err(|_| ENOMEM)?;
         if process.replace_credentials(&now, new).is_ok() {
             return Ok(());
         }

@@ -61,6 +61,8 @@
 //!   `fcntl`.
 //! - [`magic`]: which paths name a process's own links in /proc that the
 //!   kernel answers (`/proc/self/exe`, `/dev/fd/<n>` and the like).
+//! - [`mounts`]: the flags of `mount` and `umount2`, and which operation
+//!   Linux's checks make of them (ADR 0639).
 //! - [`seccomp`]: the operations, flags and modes of `seccomp(2)` and of
 //!   `prctl`'s seccomp options, and `struct sock_fprog`.
 
@@ -79,6 +81,7 @@ pub mod ipc;
 pub mod kernel_files;
 pub mod magic;
 pub mod memfd;
+pub mod mounts;
 pub mod notify;
 pub mod nr;
 pub mod poll;

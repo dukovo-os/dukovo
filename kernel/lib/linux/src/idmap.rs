@@ -335,7 +335,12 @@ mod tests {
     }
 
     fn lines(count: usize) -> String {
-        (0..count).map(|n| format!("{n} {n} 1\n")).collect()
+        use core::fmt::Write;
+        let mut text = String::new();
+        for n in 0..count {
+            let _ = writeln!(text, "{n} {n} 1");
+        }
+        text
     }
 
     #[test]

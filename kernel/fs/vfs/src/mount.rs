@@ -268,7 +268,7 @@ impl Location {
     }
 
     /// Whether it is a view's root.
-    pub(crate) fn is_view_root(&self) -> bool {
+    pub fn is_view_root(&self) -> bool {
         self.in_view() && address(&self.node) == address(&self.mount.root)
     }
 

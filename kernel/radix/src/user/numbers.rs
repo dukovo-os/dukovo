@@ -138,6 +138,12 @@ impl NumberSpace {
         }
     }
 
+    /// Whether it is `outer` or below it: any space is, if `outer` is the
+    /// machine's (`None`).
+    pub fn within(&self, outer: Option<&NumbersRef>) -> bool {
+        outer.is_none_or(|outer| self.is_within(outer))
+    }
+
     /// Whether it is `outer` or below it.
     fn is_within(&self, outer: &NumberSpace) -> bool {
         let mut at = Some(self);

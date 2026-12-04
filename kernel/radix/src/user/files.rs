@@ -509,7 +509,7 @@ fn user_range(buffer: UserBuffer) -> Result<(u64, usize)> {
     Ok((buffer.address, len as usize))
 }
 
-fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
+pub(super) fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
     fs::vfs().ok_or(error(Kernel::Gone))
 }
 
@@ -4636,7 +4636,7 @@ fn check_access(who: &Who, at: &Location, wanted: u16) -> Result<()> {
     Ok(())
 }
 
-fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
+pub(super) fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
     let vfs = vfs()?;
     if flags.contains(PathFlags::NO_FOLLOW) {
         vfs.resolve_link(who, at, path)

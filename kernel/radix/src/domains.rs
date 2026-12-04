@@ -373,7 +373,7 @@ impl Domain {
     pub fn share_namespace(&self, with: &DomainRef) -> Result<(), DomainError> {
         let mut above = self.parent.as_ref();
         while let Some(domain) = above {
-            if core::ptr::eq(&**domain, &**with) {
+            if Arc::ptr_eq(domain, with) {
                 self.namespace.store(with.namespace.load(Ordering::Acquire), Ordering::Release);
                 self.shares.store(true, Ordering::Release);
                 return Ok(());

@@ -31,8 +31,10 @@
 //! identities, the lowest free descriptor, the umask, a pseudo-terminal's
 //! settings through the C library's termios calls, the vDSO's clocks and
 //! CPU number against the calls', System V shared memory and semaphores,
-//! and the namespace links of /proc/self/ns. The same file runs on a Linux machine, which
-//! is how its expectations are known to be Linux's.
+//! the namespace links of /proc/self/ns, and the namespace calls: user maps,
+//! unshare, setns, a new PID namespace and mounts (ADR 0639). The same file
+//! runs on a Linux machine, which is how its expectations are known to be
+//! Linux's.
 //!
 //! Then the test programs of userspace/posix that pass on a Linux machine as
 //! they are ([`ON_LINUX`]) run from /tmp, alone and under a time limit, and
@@ -71,7 +73,7 @@ const CORE_MUSL: &str = "linux-core-musl";
 
 /// How many cases linux-core has: the table of userspace/linux/core.c, which
 /// a unit test counts.
-const CORE_CASES: usize = 46;
+const CORE_CASES: usize = 52;
 
 /// How many of them skip under `linux run`: the PID namespace's numbers,
 /// which take process 1 of a PID namespace, as `hull run` gives
@@ -202,7 +204,7 @@ const DISKS: &[Disk] = &[linux_files_disk(64 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-programs",
-    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 46 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, signals and restarts, interval timers and pause, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, umask, terminal settings, waits on thousands of descriptors, vectored I/O, descriptor owners, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs, sequenced packet sockets, System V shared memory and semaphores and the namespace links of /proc/self/ns (ADR 0634), and a PID namespace's numbers, which it skips unless it is process 1 of one, ADR 0631), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc, each run in a domain of its own below the owner's, ADR 0630) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
+    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 52 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, signals and restarts, interval timers and pause, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, umask, terminal settings, waits on thousands of descriptors, vectored I/O, descriptor owners, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs, sequenced packet sockets, System V shared memory and semaphores the namespace links of /proc/self/ns (ADR 0634), user namespaces and their maps, unshare and setns of every kind, a child that is process 1 of a new PID namespace and bind mounts, locked ones included, in a mount namespace of its own (ADR 0639), and a PID namespace's numbers, which it skips unless it is process 1 of one, ADR 0631), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc, each run in a domain of its own below the owner's, ADR 0630) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",

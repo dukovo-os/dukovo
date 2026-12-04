@@ -4113,7 +4113,7 @@ mod view_stack {
     }
 
     #[test]
-    fn a_locked_attachment_is_not_detached_lazily_or_not() {
+    fn a_locked_attachment_is_not_detached_but_goes_lazily_with_the_one_beneath_it() {
         let vfs = world();
         let view = vfs.make_view(&ALICE, 1, 0).unwrap();
         vfs.attach(&view, "d", &place(&vfs, "scratch"), &ALICE, LOCKED).unwrap();
@@ -4121,13 +4121,16 @@ mod view_stack {
         assert_eq!(vfs.detach(&view, "d", true), Err(Error::NotPermitted));
         assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
 
-        // Over an unlocked attachment, a locked one on top blocks a lazy
-        // detach of what is beneath, and nothing is taken.
+        // Over an unlocked attachment, a locked one on top cannot be taken
+        // by itself, and a lazy detach of what is beneath takes it with
+        // the rest, as a lazy unmount does.
         vfs.attach(&view, "e", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
         vfs.attach_over(&view, "e/inner", &place(&vfs, "mask"), &ALICE, LOCKED).unwrap();
-        assert_eq!(vfs.detach(&view, "e", true), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&view, "e/inner", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&view, "e", false), Err(Error::InUse));
         assert_eq!(read(&vfs, &view, "e/note").unwrap(), b"note");
-        assert!(listed(&vfs, &place_in(&vfs, &view, "e/inner")).is_empty());
+        vfs.detach(&view, "e", true).unwrap();
+        assert_eq!(vfs.stat(&K, &view, "e").err(), Some(Error::NotFound));
 
         // A call that attaches over a locked one is allowed, as it is for a
         // mount, and the locked one stays beneath.
@@ -4540,6 +4543,42 @@ mod view_stack {
         });
         assert!(whole > 0, "{busy} tries gave no copy");
         assert_eq!(read(&vfs, &view, "keep/inner/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn an_attachment_says_how_it_was_made_and_is_remounted() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        let scratch = place(&vfs, "scratch");
+        vfs.attach(&view, "open", &scratch, &ALICE, RW).unwrap();
+        vfs.attach(&view, "shut", &scratch, &ALICE, LOCKED).unwrap();
+        vfs.attach(
+            &view,
+            "shut_ro",
+            &scratch,
+            &ALICE,
+            super::AttachFlags { read_only: true, locked: true },
+        )
+        .unwrap();
+        vfs.attach_over(&view, "open/inner", &scratch, &ALICE, LOCKED).unwrap();
+        let state = |path| vfs.attachment_state(&view, path);
+        assert_eq!(state("shut").map(|s| (s.flags, s.locked_on_top)), Ok((LOCKED, false)));
+        assert_eq!(state("open").map(|s| s.locked_on_top), Ok(true));
+        assert_eq!(state("nothing").err(), Some(Error::InvalidArgument));
+        assert_eq!(state("").err(), Some(Error::InvalidArgument));
+
+        // Read-only and back, and what was locked read-only stays so.
+        assert_eq!(writable(&vfs, &view, "open/note"), Ok(()));
+        vfs.remount(&view, "open", true).unwrap();
+        assert_eq!(writable(&vfs, &view, "open/note"), Err(Error::ReadOnly));
+        vfs.remount(&view, "open", false).unwrap();
+        assert_eq!(writable(&vfs, &view, "open/note"), Ok(()));
+        vfs.remount(&view, "shut", true).unwrap();
+        assert_eq!(state("shut").map(|s| s.flags.read_only), Ok(true));
+        assert_eq!(vfs.remount(&view, "shut_ro", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.remount(&view, "shut_ro", true), Ok(()));
+        assert_eq!(vfs.remount(&view, "", true), Err(Error::InvalidArgument));
+        assert_eq!(vfs.remount(&vfs.root(), "x", true), Err(Error::NotSupported));
     }
 
     #[test]
