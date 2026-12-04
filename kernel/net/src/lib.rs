@@ -957,9 +957,18 @@ impl<L: Link> Stack<L> {
         self.sockets.iter().filter_map(|(_, socket)| Shown::of(socket))
     }
 
-    /// Whether `address` is one of the interface's own.
+    /// Whether `address` is one of the interface's own: every address if
+    /// [`set_any_ip`](Self::set_any_ip) is on.
     pub fn has_address(&self, address: impl Into<IpAddress>) -> bool {
         self.iface.has_ip_addr(address.into())
+    }
+
+    /// Has the interface take the packets of every address as its own, as
+    /// smoltcp's AnyIP does, so that a stack that stands for a network
+    /// of many hosts holds the addresses of none of them (ADR 0638): a
+    /// socket bound to an address takes the packets of that address alone.
+    pub fn set_any_ip(&mut self, on: bool) {
+        self.iface.set_any_ip(on);
     }
 
     /// Whether `to` is on one of the interface's networks: for IPv6, a

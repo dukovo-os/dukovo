@@ -933,10 +933,19 @@ impl State {
         let bound = self.local;
         if !way.outside
             && let Some((Some(address), _)) = bound
-            && !interface.stack.lock().has_address(address)
         {
-            // Bound to an address the way to `to` does not go from.
-            return Err(status(Kernel::Unreachable));
+            let goes_from = match way.from {
+                // A segment's stack takes the packets of every address, so
+                // that what it holds says nothing: a socket of a space goes
+                // from the space's own address there and from no other
+                // member's.
+                Some(own) => own == address,
+                None => interface.stack.lock().has_address(address),
+            };
+            if !goes_from {
+                // Bound to an address the way to `to` does not go from.
+                return Err(status(Kernel::Unreachable));
+            }
         }
         let Ports { held, port, machine, from } = self.connection_ports(&way)?;
         self.parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;

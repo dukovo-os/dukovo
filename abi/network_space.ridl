@@ -8,7 +8,7 @@
 //! its own, and tables of ports of its own: a port a socket of the space
 //! holds is free to every other space and to the machine. A space has at
 //! most one place on a segment, a small network of a person's own, named,
-//! which holds the addresses of the spaces on it and its gateway's:
+//! which has the addresses of the spaces on it and its gateway's:
 //! members reach one another by those addresses, never through the
 //! machine's cards or its firewall. The default segment is 10.88.0.0/16
 //! and fd00:88::/64, its gateway the first host of each. A space on none
@@ -167,11 +167,12 @@ interface network_space = 0x003a version 1 {
     /// capability from radix-network(2)'s `open_segment`: `v4` is the IPv4
     /// address it takes there, 4 bytes, and `v6` the IPv6 one, 16 bytes,
     /// each the next free host of the segment's prefix if empty. A segment
-    /// holds at most seven spaces at once. Fails with exists if the space
+    /// holds at most 1024 spaces at once, as many as the ports of a Linux
+    /// bridge. Fails with exists if the space
     /// has a place, occupied if an address is taken or is the gateway's,
     /// invalid_argument for one that is not a host of the prefix or a
     /// length that is neither 0 nor the address's, no_room if the segment
-    /// has no free host or seven spaces, and wrong_kind if `segment` is a
+    /// has no free host or 1024 spaces, and wrong_kind if `segment` is a
     /// space and not a segment's capability. Needs the control right on
     /// both. (Since Phase 18, ADR 0638.)
     method join_segment = 5 (segment: slot, v4: in bytes, v6: in bytes) -> ()
@@ -236,13 +237,14 @@ interface network_space = 0x003a version 1 {
     /// as Linux's files under /proc/sys/net/ipv4 and ip_forward take and
     /// show it, each a line of text: `ip_forward` (0 or 1),
     /// `ping_group_range` (two group numbers, the first and the last of
-    /// the groups whose programs may make ping sockets), `ip_unprivileged_port_start`
-    /// (the first port a capability without the control right may bind in
-    /// the space, 0 at first, so that every one may) and `ip_local_port_range`
-    /// (the first and last of the ports the kernel picks, 49152 to 65535
-    /// at first). Writes
-    /// the text the setting has now to `text`, as much as fits, and returns
-    /// its length. Fails with not_found for another name, and
+    /// the groups whose programs may make ping sockets: 0 and 2147483647 at
+    /// first, every group, as the machine has no limit by group, and the
+    /// network capability's send right decides who makes a ping socket),
+    /// `ip_unprivileged_port_start` (the first port a capability without
+    /// the control right may bind in the space, 0 at first, so that every
+    /// one may) and `ip_local_port_range` (the first and last of the ports
+    /// the kernel picks, 49152 to 65535 at first). Writes the text the
+    /// setting has now to `text`, as much as fits, and returns its length. Fails with not_found for another name, and
     /// invalid_argument for a value it does not take. Reading needs the
     /// read right, changing the control right. (Since Phase 18, ADR
     /// 0638.)

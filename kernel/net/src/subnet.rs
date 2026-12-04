@@ -10,13 +10,21 @@
 //! member takes the next free host of each, or the one it asks for. The
 //! kernel's code that holds the spaces and their stacks decides nothing
 //! here, so that the host tests run these rules as they are.
+//!
+//! A segment's stack holds only the gateway's two addresses and takes the
+//! packets of every address as its own (`Stack::set_any_ip`), so that
+//! however many members it has, it holds the addresses of none. A member's
+//! sockets on it are bound to the member's own two addresses
+//! ([`own_on_segment`]), so that what is sent to an address reaches the
+//! sockets of that member and no other's.
 
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
-/// The most members a segment has at once. Its stack holds the addresses
-/// of each, an IPv4 one and an IPv6 one, and the gateway's two; a stack
-/// holds 16 addresses, 8 of them IPv4's.
-pub const MEMBERS_MAX: usize = 7;
+/// The most members a segment has at once: as many as the ports of a
+/// Linux bridge, which `BR_MAX_PORTS` in its source limits to 1024. Rootless
+/// Podman's default network holds as many containers as the host has
+/// memory for.
+pub const MEMBERS_MAX: usize = 1024;
 
 /// The port the gateway carries to the machine's resolver, whatever the
 /// protocol: DNS's. See [`carried`].
@@ -156,6 +164,15 @@ pub fn route(to: IpAddress, own: impl Fn(IpAddress) -> bool, segment: Option<&Pr
         (true, true) => Route::Gateway,
         (true, false) => Route::Segment,
     }
+}
+
+/// Whether a socket of a space whose own addresses on a segment are `v4`
+/// and `v6` may be bound to `address` there, or send from it: its own and
+/// no other, so that it never takes another member's packets nor sends
+/// as another member. The gateway's address, a loopback address and the
+/// others of the prefix are not its own.
+pub fn own_on_segment(address: IpAddress, v4: Ipv4Address, v6: Ipv6Address) -> bool {
+    address == IpAddress::Ipv4(v4) || address == IpAddress::Ipv6(v6)
 }
 
 /// Why no address was chosen.

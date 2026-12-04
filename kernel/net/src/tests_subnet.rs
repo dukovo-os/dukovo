@@ -7,9 +7,14 @@
 
 use std::collections::HashSet;
 
+use smoltcp::socket::tcp;
+use smoltcp::wire::IpListenEndpoint;
+
 use crate::subnet::{
-    Choice, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6, route,
+    Choice, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6, own_on_segment,
+    route,
 };
+use crate::tests::tcp_memory;
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 const fn v4(a: u8, b: u8, c: u8, d: u8) -> Ipv4Address {
@@ -156,9 +161,12 @@ fn the_first_member_takes_the_host_after_the_gateway() {
 fn each_member_takes_the_next_free_host() {
     let prefix = Prefixes::DEFAULT.v4();
     let mut held: HashSet<Ipv4Address> = HashSet::new();
-    for expected in 2..2 + MEMBERS_MAX as u8 {
+    // A segment holds as many members as a Linux bridge has ports.
+    assert_eq!(MEMBERS_MAX, 1024);
+    for expected in 2..2 + MEMBERS_MAX as u32 {
         let address = choose_v4(prefix, None, |a| held.contains(&a)).unwrap();
-        assert_eq!(address, v4(10, 88, 0, expected));
+        let [_, _, third, fourth] = expected.to_be_bytes();
+        assert_eq!(address, v4(10, 88, third, fourth));
         held.insert(address);
     }
     // One that left leaves its host to the next.
@@ -177,6 +185,29 @@ fn each_member_takes_the_next_free_host_in_ipv6() {
     }
     held.remove(&v6(3));
     assert_eq!(choose_v6(prefix, None, |a| held.contains(&a)), Ok(v6(3)));
+    // With every one of the most members in, the next host is still found.
+    held.insert(v6(3));
+    assert_eq!(choose_v6(prefix, None, |a| held.contains(&a)), Ok(v6(2 + MEMBERS_MAX as u16)));
+}
+
+#[test]
+fn a_member_is_bound_to_its_own_addresses_and_no_others() {
+    let (mine4, mine6) = (v4(10, 88, 0, 2), v6(2));
+    // Its own two.
+    assert!(own_on_segment(IpAddress::Ipv4(mine4), mine4, mine6));
+    assert!(own_on_segment(IpAddress::Ipv6(mine6), mine4, mine6));
+    // Another member's, in either version of IP.
+    assert!(!own_on_segment(ip4(10, 88, 0, 3), mine4, mine6));
+    assert!(!own_on_segment(ip6(3), mine4, mine6));
+    // The gateway's, the network's and the broadcast address of the prefix.
+    assert!(!own_on_segment(ip4(10, 88, 0, 1), mine4, mine6));
+    assert!(!own_on_segment(ip6(1), mine4, mine6));
+    assert!(!own_on_segment(ip4(10, 88, 0, 0), mine4, mine6));
+    assert!(!own_on_segment(ip4(10, 88, 255, 255), mine4, mine6));
+    // A loopback address, and an address of the other version made of its host bits.
+    assert!(!own_on_segment(ip4(127, 0, 0, 1), mine4, mine6));
+    assert!(!own_on_segment(IpAddress::Ipv6(Ipv6Address::LOCALHOST), mine4, mine6));
+    assert!(!own_on_segment(IpAddress::Ipv6(Ipv6Address::UNSPECIFIED), mine4, mine6));
 }
 
 #[test]
@@ -249,4 +280,91 @@ fn the_gateway_has_nowhere_to_carry_to_when_the_machine_has_no_address() {
     let card4 = v4(10, 0, 2, 15);
     assert_eq!(carried(80, false, None, Some(Ipv6Address::LOCALHOST)), None);
     assert_eq!(carried(80, true, Some(card4), None), None);
+}
+
+/// A segment's stack as the kernel makes it: the gateway's two addresses
+/// of the prefixes and no others, taking every packet as its own.
+fn segment_stack() -> crate::Stack<crate::Loopback> {
+    let prefixes = Prefixes::DEFAULT;
+    let mut stack = crate::tests::loopback();
+    stack.set_ipv4_addresses(&[Ipv4Cidr::new(prefixes.gateway_v4(), prefixes.v4().prefix_len())]);
+    stack.set_ipv6_addresses(&[Ipv6Cidr::new(prefixes.gateway_v6(), prefixes.v6().prefix_len())]);
+    stack.set_any_ip(true);
+    stack
+}
+
+/// Polls `stack` for a while, as a sender and a timer thread would.
+fn run(stack: &mut crate::Stack<crate::Loopback>) {
+    for round in 1..=8u64 {
+        stack.poll(round * 1_000_000);
+    }
+}
+
+/// Makes a TCP socket on `stack` that listens at `at`, port 80, and one
+/// that connects from `from` to `to`, port 80; the state of each.
+fn connection(
+    stack: &mut crate::Stack<crate::Loopback>,
+    at: IpAddress,
+    from: IpAddress,
+    to: IpAddress,
+) -> (tcp::State, tcp::State) {
+    let listener = stack.add_socket(tcp_memory().socket()).ok().unwrap();
+    let on = IpListenEndpoint { addr: Some(at), port: 80 };
+    stack.socket_mut::<tcp::Socket<'static>>(listener).unwrap().listen(on).unwrap();
+    let client = stack.add_socket(tcp_memory().socket()).ok().unwrap();
+    stack.connect(client, (to, 80), Some(from), 49152).unwrap();
+    run(stack);
+    (
+        stack.socket_mut::<tcp::Socket<'static>>(listener).unwrap().state(),
+        stack.socket_mut::<tcp::Socket<'static>>(client).unwrap().state(),
+    )
+}
+
+#[test]
+fn a_segment_stack_that_holds_only_the_gateway_carries_a_member_to_another() {
+    // The gateway is all it holds, and the members' addresses are on the
+    // prefix.
+    let mut stack = segment_stack();
+    assert!(stack.ipv4_addresses().eq([Ipv4Cidr::new(v4(10, 88, 0, 1), 16)]));
+    assert!(stack.ipv6_addresses().eq([Ipv6Cidr::new(v6(1), 64)]));
+    let (served, client) =
+        connection(&mut stack, ip4(10, 88, 0, 3), ip4(10, 88, 0, 2), ip4(10, 88, 0, 3));
+    assert_eq!((served, client), (tcp::State::Established, tcp::State::Established));
+    let mut stack = segment_stack();
+    let (served, client) = connection(&mut stack, ip6(3), ip6(2), ip6(3));
+    assert_eq!((served, client), (tcp::State::Established, tcp::State::Established));
+}
+
+#[test]
+fn a_socket_bound_to_a_member_takes_the_packets_of_that_member_alone() {
+    // A listener at another member's address does not take what goes to a
+    // third's: the connection is refused, in either version of IP.
+    let mut stack = segment_stack();
+    let (served, client) =
+        connection(&mut stack, ip4(10, 88, 0, 4), ip4(10, 88, 0, 2), ip4(10, 88, 0, 3));
+    assert_eq!((served, client), (tcp::State::Listen, tcp::State::Closed));
+    let mut stack = segment_stack();
+    let (served, client) = connection(&mut stack, ip6(4), ip6(2), ip6(3));
+    assert_eq!((served, client), (tcp::State::Listen, tcp::State::Closed));
+}
+
+#[test]
+fn an_address_no_member_holds_is_refused_not_taken_by_the_gateway() {
+    // The gateway's own sockets are not those of the members: a listener at
+    // the gateway's address does not take the connection to a member's.
+    let mut stack = segment_stack();
+    let (served, client) =
+        connection(&mut stack, ip4(10, 88, 0, 1), ip4(10, 88, 0, 2), ip4(10, 88, 0, 9));
+    assert_eq!((served, client), (tcp::State::Listen, tcp::State::Closed));
+}
+
+#[test]
+fn without_any_ip_a_stack_takes_only_the_addresses_it_holds() {
+    // Why a segment's stack is set to take every address: holding the
+    // gateway's alone, it would drop what goes to a member.
+    let mut stack = segment_stack();
+    stack.set_any_ip(false);
+    let (served, client) =
+        connection(&mut stack, ip4(10, 88, 0, 3), ip4(10, 88, 0, 2), ip4(10, 88, 0, 3));
+    assert_ne!((served, client), (tcp::State::Established, tcp::State::Established));
 }

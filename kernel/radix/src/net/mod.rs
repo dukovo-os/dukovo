@@ -79,6 +79,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::ipv6::{self, Event, Kind};
 use radix_net::smoltcp::iface::{SocketHandle, SocketStorage};
 use radix_net::smoltcp::socket::{AnySocket, icmp, tcp};
+use radix_net::subnet::Prefixes;
 use radix_net::{
     IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, Link, Loopback, Medium, Memory,
     PingMemory, Pinger, Reporter, Stack, TAGGED_FRAME,
@@ -1324,15 +1325,19 @@ pub fn space_loopback() -> Option<Arc<Interface, Kmalloc>> {
     Some(interface)
 }
 
-/// The stack of a new segment of the prefixes `v4` and `v6`, with the
-/// gateway's addresses, the first host of each, which are the members'
-/// to come (ADR 0638).
-pub fn segment_stack(v4: Ipv4Address, v6: Ipv6Address) -> Option<Arc<Interface, Kmalloc>> {
+/// The stack of a new segment of `prefixes` (ADR 0638): it holds the
+/// gateway's addresses, the first host of each prefix, and takes the
+/// packets of every address as its own, so that its members, of whom there
+/// are up to a thousand, need no address of theirs on it: a member's
+/// sockets on it are bound to its own addresses.
+pub fn segment_stack(prefixes: Prefixes) -> Option<Arc<Interface, Kmalloc>> {
     let interface = space_stack(true)?;
     {
+        let (v4, v6) = (prefixes.v4(), prefixes.v6());
         let mut stack = interface.stack.lock();
-        stack.set_ipv4_addresses(&[Ipv4Cidr::new(v4, 32)]);
-        stack.set_ipv6_addresses(&[Ipv6Cidr::new(v6, 128)]);
+        stack.set_ipv4_addresses(&[Ipv4Cidr::new(prefixes.gateway_v4(), v4.prefix_len())]);
+        stack.set_ipv6_addresses(&[Ipv6Cidr::new(prefixes.gateway_v6(), v6.prefix_len())]);
+        stack.set_any_ip(true);
     }
     Some(interface)
 }

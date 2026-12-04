@@ -139,8 +139,8 @@ pub fn route(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     Ok(())
 }
 
-/// `place`, if `interface` is its stack: a segment's, which holds each
-/// member's addresses, of which a space's files show its own.
+/// `place`, if `interface` is its stack: a segment's, which has the sockets
+/// of every member, of which a space's files show its own.
 fn segment<'a>(interface: &InterfaceRef, place: Option<&'a Where>) -> Option<&'a Where> {
     place.filter(|place| interface.is(&place.interface))
 }

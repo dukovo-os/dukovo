@@ -8,9 +8,12 @@
 //! by whoever sends on it), tables of ports of its own, at most one place on
 //! a [`Segment`], the ports it published, and its settings. A segment is a
 //! small network by name, a person's own: a stack on a loopback link that
-//! holds the address of each space that is a member and the gateway's, so
-//! that members reach one another through it and never through the
-//! machine's cards or its firewall. Which way a packet goes, which address a
+//! holds the gateway's addresses and takes the packets of every address as
+//! its own, so that its members, up to [`MEMBERS_MAX`] of them, reach one
+//! another through it and never through the machine's cards or its
+//! firewall, and the stack holds the address of none of them: a member's
+//! sockets on it are bound to its own addresses and no other member's.
+//! Which way a packet goes, which address a
 //! member takes and where the gateway carries what is sent to it are
 //! `radix_net::subnet`'s, which the host tests run.
 //!
@@ -19,12 +22,13 @@
 //! machine's tables taken through the authority the space was made with: the
 //! space keeps the rights and ports of the capability it was made from.
 //!
-//! Locking, outermost first: [`SEGMENTS`], then a segment's `members`
-//! (which no stack lock is taken under, and nothing allocated), then a
-//! space's `place` (before its segment's stack), and a space's `published`,
-//! which a socket's state lock is never taken under and a machine's stack
-//! lock may be (a socket's pools are made from a copy of the list, after it
-//! is let go).
+//! Locking, outermost first: [`SEGMENTS`], which a segment's `members` may
+//! be taken under; a space's `place`, before its segment's `members` and
+//! stack; and a space's `published`, which a socket's state lock is never
+//! taken under and a machine's stack lock may be (a socket's pools are made
+//! from a copy of the list, after it is let go). No stack lock is taken
+//! under `SEGMENTS` or `members`, and nothing is allocated under either or
+//! under `place`: room is made first, with no lock held.
 
 use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
@@ -69,6 +73,46 @@ fn error(kind: Kernel) -> Status {
     kind.status(0)
 }
 
+/// Makes room in `list` for one more item, with no lock held while it
+/// allocates, up to `limit` items: a list that holds that many has none
+/// made. `Err` if there is no memory for it.
+fn make_room<T>(list: &Mutex<Vec<T, Kmalloc>>, limit: usize) -> Result<(), ()> {
+    loop {
+        let wanted = {
+            let guard = list.lock();
+            if guard.capacity() > guard.len() || guard.len() >= limit {
+                return Ok(());
+            }
+            (guard.len() * 2 + 4).min(limit)
+        };
+        let mut bigger = Vec::new_in(kmalloc());
+        bigger.try_reserve_exact(wanted).map_err(|_| ())?;
+        let mut guard = list.lock();
+        if guard.capacity() > guard.len() {
+            // Another thread made room.
+            return Ok(());
+        }
+        if guard.len() >= bigger.capacity() {
+            // Another thread grew it, and filled it: its length is asked
+            // again.
+            continue;
+        }
+        core::mem::swap(&mut *guard, &mut bigger);
+        // What it held moves to the vector with room for it, in the order it
+        // had, and the old one is freed once the lock is let go.
+        let mut old = bigger.into_iter();
+        for kept in old.by_ref() {
+            // The new vector has room for every one: its capacity is more
+            // than the length the old one had, which was checked above with
+            // the lock held.
+            let _ = guard.push_within_capacity(kept);
+        }
+        drop(guard);
+        drop(old);
+        return Ok(());
+    }
+}
+
 /// Adds `item` to `list`, making the room for it with no lock held:
 /// `item` back if there is no memory for that.
 fn push<T>(list: &Mutex<Vec<T, Kmalloc>>, mut item: T) -> Result<(), T> {
@@ -78,22 +122,9 @@ fn push<T>(list: &Mutex<Vec<T, Kmalloc>>, mut item: T) -> Result<(), T> {
             Ok(_) => return Ok(()),
             Err(back) => item = back,
         }
-        let wanted = guard.len() * 2 + 4;
         drop(guard);
-        let mut bigger = Vec::new_in(kmalloc());
-        if bigger.try_reserve_exact(wanted).is_err() {
+        if make_room(list, usize::MAX).is_err() {
             return Err(item);
-        }
-        let mut guard = list.lock();
-        if guard.capacity() > guard.len() {
-            // Another thread made room.
-            continue;
-        }
-        core::mem::swap(&mut *guard, &mut bigger);
-        // What it held moves to the vector with room for it, in the other
-        // order, and the old one is freed.
-        while let Some(kept) = bigger.pop() {
-            let _ = guard.push_within_capacity(kept);
         }
     }
 }
@@ -108,7 +139,10 @@ static SEGMENTS: Mutex<Vec<Weak<Segment, Kmalloc>, Kmalloc>> =
 pub struct Settings {
     /// `ip_forward`.
     pub forward: bool,
-    /// `ping_group_range`, the first and the last group.
+    /// `ping_group_range`, the first and the last group. It is kept and
+    /// shown as a Linux program expects, and gates nothing: which programs
+    /// may make ping sockets is the network capability's send right, as
+    /// on the machine.
     pub ping_groups: (u32, u32),
     /// `ip_unprivileged_port_start`: 0 at first, so that every holder of
     /// the receive right may bind any port of the space.
@@ -116,6 +150,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The machine has no `ping_group_range` of its own: a program makes a
+    /// ping socket if its network capability has the send right, whatever
+    /// its group is (`user::network`), so every group may. A space shows
+    /// that as Linux writes it, 0 to 2147483647, which is also what
+    /// Podman's default network has, so that a Linux program that reads
+    /// the range finds its group allowed, as it is.
     const DEFAULT: Settings =
         Settings { forward: false, ping_groups: (0, i32::MAX as u32), unprivileged_start: 0 };
 }
@@ -315,11 +355,10 @@ pub fn open_segment(
     // No segment of that name: made with no lock held, and added if no one
     // else added one meanwhile.
     let prefixes = wanted.unwrap_or(Prefixes::DEFAULT);
-    let interface = super::segment_stack(prefixes.gateway_v4(), prefixes.gateway_v6())
-        .ok_or(error(Kernel::NoMemory))?;
-    let mut members = Vec::new_in(kmalloc());
-    members.try_reserve_exact(MEMBERS_MAX).map_err(|_| error(Kernel::NoMemory))?;
-    let segment = Segment { owner, name: text, prefixes, interface, members: Mutex::new(members) };
+    let interface = super::segment_stack(prefixes).ok_or(error(Kernel::NoMemory))?;
+    // Its list of members has room made as they come.
+    let members = Mutex::new(Vec::new_in(kmalloc()));
+    let segment = Segment { owner, name: text, prefixes, interface, members };
     let segment = Arc::try_new_in(segment, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
     if let Some(other) = found(&wanted)? {
         return Ok(other);
@@ -334,25 +373,6 @@ impl Segment {
     pub fn name(&self) -> &str {
         self.name.as_str()
     }
-
-    /// Gives its stack the addresses of its members and the gateway's,
-    /// as they are now: called with no lock held.
-    fn sync(&self) {
-        let mut v4 = [Ipv4Cidr::new(self.prefixes.gateway_v4(), 32); MEMBERS_MAX + 1];
-        let mut v6 = [Ipv6Cidr::new(self.prefixes.gateway_v6(), 128); MEMBERS_MAX + 1];
-        let mut count = 1;
-        let mut stack = self.interface.stack.lock();
-        {
-            let members = self.members.lock();
-            for member in members.iter() {
-                v4[count] = Ipv4Cidr::new(member.v4, 32);
-                v6[count] = Ipv6Cidr::new(member.v6, 128);
-                count += 1;
-            }
-        }
-        stack.set_ipv4_addresses(&v4[..count]);
-        stack.set_ipv6_addresses(&v6[..count]);
-    }
 }
 
 /// Why [`join`] failed.
@@ -364,7 +384,7 @@ pub enum JoinError {
     Occupied,
     /// An address asked for is not a host of the prefix.
     Invalid,
-    /// The segment has no free host, or seven members.
+    /// The segment has no free host, or [`MEMBERS_MAX`] members.
     NoRoom,
     /// No memory.
     NoMemory,
@@ -407,20 +427,41 @@ pub fn join(
     v4: Option<Ipv4Address>,
     v6: Option<Ipv6Address>,
 ) -> Result<(), JoinError> {
+    loop {
+        // Room for the member is made first, with no lock held: nothing
+        // allocates under `place`.
+        make_room(&segment.members, MEMBERS_MAX).map_err(|()| JoinError::NoMemory)?;
+        match join_once(space, segment, v4, v6) {
+            Ok(()) => return Ok(()),
+            Err(Some(err)) => return Err(err),
+            // Another space took the room that was made: made again.
+            Err(None) => {}
+        }
+    }
+}
+
+/// [`join`], once: `Err(None)` if the list of members had no room left for
+/// one more.
+fn join_once(
+    space: &SpaceRef,
+    segment: &SegmentRef,
+    v4: Option<Ipv4Address>,
+    v6: Option<Ipv6Address>,
+) -> Result<(), Option<JoinError>> {
     let mut place = space.place.lock();
     if place.is_some() {
-        return Err(JoinError::Exists);
+        return Err(Some(JoinError::Exists));
     }
     let (v4, v6) = {
         let mut members = segment.members.lock();
         members.retain(|member| member.space.strong_count() > 0);
         if members.len() >= MEMBERS_MAX {
-            return Err(JoinError::NoRoom);
+            return Err(Some(JoinError::NoRoom));
         }
         let chosen = |choice: Choice| match choice {
-            Choice::Outside => JoinError::Invalid,
-            Choice::Occupied => JoinError::Occupied,
-            Choice::NoRoom => JoinError::NoRoom,
+            Choice::Outside => Some(JoinError::Invalid),
+            Choice::Occupied => Some(JoinError::Occupied),
+            Choice::NoRoom => Some(JoinError::NoRoom),
         };
         let v4 = subnet::choose_v4(segment.prefixes.v4(), v4, |at| {
             members.iter().any(|member| member.v4 == at)
@@ -430,12 +471,13 @@ pub fn join(
             members.iter().any(|member| member.v6 == at)
         })
         .map_err(chosen)?;
-        // Room for seven was made with the segment.
         let member = Member { v4, v6, space: Arc::downgrade(space) };
-        members.push_within_capacity(member).map_err(|_| JoinError::NoMemory)?;
+        members.push_within_capacity(member).map_err(|_| None)?;
         (v4, v6)
     };
-    segment.sync();
+    // The segment's stack holds the gateway's addresses alone and takes
+    // every packet: the member's addresses are on its `lo` and on its
+    // sockets, which are bound to them.
     space.lo_add(Some(Ipv4Cidr::new(v4, 32)), Some(Ipv6Cidr::new(v6, 128)));
     *place = Some(Place { segment: segment.clone(), v4, v6 });
     info!("Net: network space {} joined segment {} as {v4}, {v6}", space.id, segment.name());
@@ -455,7 +497,6 @@ impl Place {
     fn depart(self, space: &NetworkSpace) {
         let Place { segment, v4, v6 } = self;
         segment.members.lock().retain(|member| member.v4 != v4);
-        segment.sync();
         space.lo_remove(v4, v6);
     }
 }
@@ -566,9 +607,7 @@ impl NetworkSpace {
                         found[at] = Some((segment, Some(IpAddress::Ipv6(place.v6))));
                     }
                 }
-                Some(own)
-                    if own == IpAddress::Ipv4(place.v4) || own == IpAddress::Ipv6(place.v6) =>
-                {
+                Some(own) if subnet::own_on_segment(own, place.v4, place.v6) => {
                     found[at] = Some((segment, Some(own)));
                 }
                 Some(_) => {}
