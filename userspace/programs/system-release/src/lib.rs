@@ -45,6 +45,7 @@ pub mod rekor;
 pub mod repo;
 pub mod rescue;
 pub mod rollout;
+pub mod secure_boot;
 pub mod store;
 pub mod sums;
 pub mod updates;

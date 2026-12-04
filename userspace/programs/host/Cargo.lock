@@ -5944,6 +5944,7 @@ dependencies = [
 name = "system-release"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "authenticode",
  "httparse",
  "radix-bootfs",
  "ring",
