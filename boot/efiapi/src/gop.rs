@@ -6,8 +6,15 @@
 //! The boot manager keeps the firmware's current mode (so nothing flickers
 //! between the firmware's logo, the menu and the kernel's own screen),
 //! draws into a buffer of its own and sends the changed rows with
-//! [`Gop::blt`]. The stub reads the current mode and the frame buffer's
-//! place for the kernel's framebuffer tag (design 3.4.2).
+//! [`Gop::blt`], on the console's screen, which is every screen where the
+//! firmware's console splitter draws on several. The stub reads the
+//! current mode and the frame buffer's place for the kernel's framebuffer
+//! tag (design 3.4.2) from [`Gop::open_framebuffer`]: a splitter that draws
+//! on two screens has no frame buffer of its own.
+//!
+//! If the kernel finds no firmware screen on a machine with two graphics
+//! cards, look at which outputs have a frame buffer and which carry the
+//! Console Out Device protocol.
 
 use alloc::vec::Vec;
 use core::ptr::{self, NonNull};
@@ -18,8 +25,22 @@ use r_efi::protocols::graphics_output::{
     Protocol,
 };
 
-use crate::firmware::{Handle, check, free_pool, locate_protocol, open_protocol, system_table};
-use crate::{Firmware, Result, Status};
+use crate::firmware::{
+    Handle, check, free_pool, locate_handles, locate_protocol, offers, open_protocol, system_table,
+};
+use crate::{Firmware, Guid, Result, Status};
+
+/// The protocol, with no interface, that marks a device the console
+/// writes to (EDK II's `gEfiConsoleOutDeviceGuid`, which UEFI's console
+/// drivers install): d3b36f2c-d551-11d4-9a46-0090273fc14d.
+const CONSOLE_OUT_DEVICE: Guid = Guid::from_fields(
+    0xd3b3_6f2c,
+    0xd551,
+    0x11d4,
+    0x9a,
+    0x46,
+    &[0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+);
 
 /// The bit masks of a pixel in a mode that gives them
 /// ([`PixelFormat::Bitmask`]).
@@ -129,6 +150,32 @@ impl<'fw> Gop<'fw> {
         Ok(Gop { firmware, protocol })
     }
 
+    /// The screen whose frame buffer the kernel takes: of the graphics
+    /// outputs with a frame buffer, the first that the console writes to,
+    /// or else the first. Linux's EFI stub chooses the same way.
+    ///
+    /// # Errors
+    ///
+    /// `EFI_NOT_FOUND` when no graphics output has a frame buffer.
+    pub fn open_framebuffer(firmware: &'fw Firmware) -> Result<Gop<'fw>> {
+        let mut first = None;
+        for handle in locate_handles(firmware, &graphics_output::PROTOCOL_GUID)? {
+            let Ok(protocol) = open_protocol(firmware, handle, &graphics_output::PROTOCOL_GUID)
+            else {
+                continue;
+            };
+            let gop = Gop { firmware, protocol };
+            if gop.framebuffer().is_none() {
+                continue;
+            }
+            if offers(firmware, handle, &CONSOLE_OUT_DEVICE) {
+                return Ok(gop);
+            }
+            first.get_or_insert(gop);
+        }
+        first.ok_or(Status::NOT_FOUND)
+    }
+
     /// The current mode.
     pub fn mode(&self) -> ModeInfo {
         let mode = self.record();
@@ -138,13 +185,16 @@ impl<'fw> Gop<'fw> {
         describe(mode.mode, info)
     }
 
-    /// Where the frame buffer is, unless the mode has none to write to.
+    /// Where the frame buffer is, unless the mode has none to write to: a
+    /// mode that takes only [`Gop::blt`], or one that gives no address, as
+    /// a console splitter's over several screens does.
     pub fn framebuffer(&self) -> Option<Framebuffer> {
         if self.mode().format == PixelFormat::BltOnly {
             return None;
         }
         let mode = self.record();
-        Some(Framebuffer { base: mode.frame_buffer_base, size: mode.frame_buffer_size })
+        (mode.frame_buffer_base != 0 && mode.frame_buffer_size != 0)
+            .then_some(Framebuffer { base: mode.frame_buffer_base, size: mode.frame_buffer_size })
     }
 
     /// Every mode the screen has, the current one among them.

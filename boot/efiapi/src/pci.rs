@@ -128,6 +128,27 @@ pub fn devices(firmware: &Firmware) -> Result<Vec<Device<'_>>> {
         .collect()
 }
 
+/// The base class of a mass storage controller (PCI Code and ID
+/// Assignment, 1.2): SATA, NVMe, SAS and the rest.
+const MASS_STORAGE: u8 = 0x01;
+
+/// The offset of the base class in a device's configuration space.
+const BASE_CLASS: u32 = 0x0B;
+
+/// The handle of every PCI mass storage controller: the controllers the
+/// machine's disks hang from.
+///
+/// # Errors
+///
+/// The firmware's status.
+pub(crate) fn storage_controllers(firmware: &Firmware) -> Result<Vec<Handle>> {
+    Ok(devices(firmware)?
+        .into_iter()
+        .filter(|device| device.config_read8(BASE_CLASS).is_ok_and(|class| class == MASS_STORAGE))
+        .map(|device| device.handle)
+        .collect())
+}
+
 impl RootBridge<'_> {
     /// Reads the byte at I/O port `port`.
     ///

@@ -12,7 +12,8 @@
 //! card. The newer set's try finds the card missing and falls back to
 //! slot B, with the set before it, the start-trouble screen showing, and slot B, no try, only logs the card; changes(1) names what
 //! the failed start changed (ADR 0500), and the screen tells of it, with
-//! the menu offering Troubleshooting (ADR 0501). Then a set whose
+//! the start-trouble screen offering More choices, where Troubleshooting
+//! is (ADR 0501). Then a set whose
 //! microcode is damaged is staged: the kernel uses none of it, and its
 //! try falls back too. The store keeps only the sets a slot names.
 
@@ -134,9 +135,12 @@ fn second_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     );
     vm.expect("spark: started slot a, @system.a")?;
     let named = format!("slot A (Dukovo {VERSION}, firmware {newer})");
-    verdict(vm, &named, "failed its health check: the network card ", &[&format!(
-        "({SPARE_MAC}), there at the last good start, is missing"
-    )])?;
+    verdict(
+        vm,
+        &named,
+        "failed its health check: the network card ",
+        &[&format!("({SPARE_MAC}), there at the last good start, is missing")],
+    )?;
     vm.expect(&format!(
         "sysupdate: the update gives up its tries; restarting into slot B (Dukovo {VERSION}, \
          firmware {good})"
@@ -155,11 +159,11 @@ fn second_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
          the update"
     ))?;
     vm.expect("; tty1 is shown")?;
-    // The menu offered Troubleshooting, and the screen's bottom line
-    // tells of the failed try until a key is pressed (ADR 0501): Enter,
-    // which leaves the shell a fresh prompt. The sign-in screens show
-    // what changed.
-    vm.expect_anywhere("Troubleshooting")?;
+    // The start-trouble screen offered More choices, where Troubleshooting
+    // is, and the screen's bottom line tells of the failed try until a key
+    // is pressed (ADR 0501): Enter, which leaves the shell a fresh prompt.
+    // The sign-in screens show what changed.
+    vm.expect_anywhere("More choices")?;
     vm.expect_screen(&["sysupdate: Start ", " failed its health check: the network card "])?;
     vm.press(&["ret"])?;
     run(
@@ -223,9 +227,7 @@ fn second_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     )?;
     run(
         vm,
-        &format!(
-            "[ -e /volumes/*/@firmware/sets/{newer}.json ] || echo \"collected: $((5 * 9))\""
-        ),
+        &format!("[ -e /volumes/*/@firmware/sets/{newer}.json ] || echo \"collected: $((5 * 9))\""),
         &["collected: 45"],
     )?;
     power_off(vm)

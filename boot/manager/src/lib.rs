@@ -17,6 +17,8 @@
 //! what the machine's revocation level is. [`speech`] is the recorded
 //! voice: the texts that have a recording, how a sentence is made of them
 //! and how the recordings are kept.
+//! [`first_disk`] says which of the firmware's boot options the stick's
+//! *Boot from first disk* may start.
 //!
 //! The program (`src/main.rs`) reads the partition, asks these modules and
 //! does what they say. Everything here is tested on the host.
@@ -26,6 +28,7 @@
 
 extern crate alloc;
 
+pub mod first_disk;
 pub mod keys;
 pub mod look;
 pub mod menu;

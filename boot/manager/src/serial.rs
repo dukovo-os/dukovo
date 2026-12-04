@@ -10,16 +10,21 @@
 //! table says. A port that does not answer its scratch register is passed
 //! over without a word. A port the firmware's `ConOut` already writes to
 //! (an ACPI `PNP0501` node with the port's number, or the PCI node of the
-//! device) is not driven here, since each line would then show twice; it
-//! still counts as answered for the memory test's console flag.
+//! device) is *mirrored*: the text menu writes its lines to `ConOut`,
+//! which shows them there, so it is not drawn on here, since each line
+//! would then show twice. The graphical menu writes nothing to `ConOut`,
+//! so it draws on a mirrored port itself ([`Ports::draw_on_mirrored`]).
+//! A mirrored port keeps the speed the firmware set, and its keys come
+//! through the firmware's keyboard, which reads them before this module
+//! could. It counts as answered for the memory test's console flag.
 //!
 //! A port is programmed as the kernel's UART driver does
 //! (`kernel/drivers/uart/src/lib.rs`): interrupts off, the divisor of its
 //! speed, 8N1, FIFOs on, DTR and RTS raised. The menu is drawn on a port
 //! with cursor moves, and its keys come from polling the receiver; a lone
 //! ESC is Esc after 50 ms (`boot_manager::keys`). If a port shows nothing,
-//! check that `serial.env` names it, and that the firmware's own console is
-//! not already on it: the menu then shows through `ConOut` and not here.
+//! check that `serial.env` names it; a mirrored port shows the text menu
+//! through `ConOut` and the graphical one from here.
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -105,6 +110,8 @@ pub struct Port<'fw> {
     decoder: Decoder,
     fifo: bool,
     dead: bool,
+    /// Whether the firmware's `ConOut` writes to it too.
+    mirrored: bool,
     /// The rows last drawn, to draw only those that change.
     shown: Vec<Line>,
 }
@@ -204,6 +211,9 @@ impl Port<'_> {
 pub struct Ports<'fw> {
     ports: Vec<Port<'fw>>,
     answered: Vec<Wanted>,
+    /// Whether the menu is drawn on the mirrored ports too: the graphical
+    /// menu's, which `ConOut` does not carry.
+    mirrored_drawn: bool,
     /// What could not be said on a screen: ports that did not answer.
     pub problems: Vec<String>,
 }
@@ -225,7 +235,12 @@ impl<'fw> Ports<'fw> {
     ) -> Ports<'fw> {
         let bridges = Rc::new(pci::root_bridges(firmware).unwrap_or_default());
         let mut devices = pci::devices(firmware).unwrap_or_default();
-        let mut ports = Ports { ports: Vec::new(), answered: Vec::new(), problems: Vec::new() };
+        let mut ports = Ports {
+            ports: Vec::new(),
+            answered: Vec::new(),
+            mirrored_drawn: false,
+            problems: Vec::new(),
+        };
         let mut opened: Vec<Place> = Vec::new();
         let table = acpi::table(firmware, b"SPCR").and_then(|bytes| Spcr::parse(&bytes));
         for want in wanted {
@@ -256,6 +271,7 @@ impl<'fw> Ports<'fw> {
                 decoder: Decoder::new(),
                 fifo: false,
                 dead: false,
+                mirrored: false,
                 shown: Vec::new(),
             };
             if !port.answers() {
@@ -264,6 +280,9 @@ impl<'fw> Ports<'fw> {
             opened.push(place);
             ports.answered.push(Wanted { name: want.name, speed });
             if console.is_some_and(|path| names(path, place)) {
+                // The firmware set its speed, and writes to it at that.
+                port.mirrored = true;
+                ports.ports.push(port);
                 continue;
             }
             match ports::divisor(speed) {
@@ -286,15 +305,23 @@ impl<'fw> Ports<'fw> {
         &self.answered
     }
 
+    /// Draws the menu on the mirrored ports too, as the graphical menu
+    /// must: it writes nothing to `ConOut`.
+    pub fn draw_on_mirrored(&mut self) {
+        self.mirrored_drawn = true;
+    }
+
     /// The ports the menu is drawn on.
     pub fn each(&mut self) -> impl Iterator<Item = &mut Port<'fw>> {
-        self.ports.iter_mut().filter(|port| !port.dead)
+        let mirrored_drawn = self.mirrored_drawn;
+        self.ports.iter_mut().filter(move |port| !port.dead && (mirrored_drawn || !port.mirrored))
     }
 
     /// Reads what the ports received since the last call and passes each key
     /// to `out`; `elapsed_ms` is the time since then, for a lone ESC.
     pub fn poll(&mut self, elapsed_ms: u32, out: &mut impl FnMut(Key)) {
-        for port in self.ports.iter_mut().filter(|port| !port.dead) {
+        // A mirrored port's keys are the firmware keyboard's.
+        for port in self.ports.iter_mut().filter(|port| !port.dead && !port.mirrored) {
             for _ in 0..POLL_BYTES {
                 if port.registers.read(register::STATUS) & STATUS_DATA_READY == 0
                     || port.registers.read(register::STATUS) == GONE

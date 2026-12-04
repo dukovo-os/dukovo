@@ -4217,27 +4217,44 @@ fn utf8_length(first: u8) -> usize {
 /// hold the menu to it.
 pub(crate) const FIRST_DISK_ENTRY: usize = 6;
 
-/// A copy of a test image whose menu starts *Boot from first disk* when
-/// nobody chooses, its entry [`FIRST_DISK_ENTRY`]: the menu's `set
-/// default=try` becomes `set default=6`, padded with spaces to its
-/// length, so that nothing else in the image moves.
+/// A copy of a test image whose menus let *Boot from first disk*, entry
+/// [`FIRST_DISK_ENTRY`], start. GRUB's, for a BIOS, starts it when nobody
+/// chooses: its `set default=try` becomes `set default=6`, padded with
+/// spaces to its length. The boot manager's, for UEFI, has no such
+/// default, so its start settings wait 30 seconds where they started Try
+/// at once, and the case chooses the entry by keys
+/// ([`cases::install_manual`]): `start_timeout=0` becomes
+/// `start_timeout=30`, taking one byte of the block's padding. Nothing
+/// else in the image moves.
 fn booting_first_disk(mut image: Vec<u8>) -> Result<Vec<u8>, String> {
     const TRY: &[u8] = b"\nset default=try\n";
     const FIRST_DISK: &[u8] = b"\nset default=6  \n";
     const _: () = assert!(FIRST_DISK[13] == b'0' + FIRST_DISK_ENTRY as u8);
-    let found: Vec<usize> = image
-        .windows(TRY.len())
-        .enumerate()
-        .filter(|(_, window)| *window == TRY)
-        .map(|(at, _)| at)
-        .collect();
-    if found.is_empty() {
+    const AT_ONCE: &[u8] = b"\nstart_timeout=0\nstart_default=try\n#";
+    const WAITS: &[u8] = b"\nstart_timeout=30\nstart_default=try\n";
+    const _: () = assert!(AT_ONCE.len() == WAITS.len());
+    if replace_all(&mut image, TRY, FIRST_DISK) == 0 {
         return Err("the test image's menu has no `set default=try`".into());
     }
-    for at in found {
-        image[at..at + TRY.len()].copy_from_slice(FIRST_DISK);
+    if replace_all(&mut image, AT_ONCE, WAITS) == 0 {
+        return Err("the test image's start settings do not start Try at once".into());
     }
     Ok(image)
+}
+
+/// Writes `to` over each `from` in `bytes`, of the same length, and says
+/// how many there were.
+fn replace_all(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
+    let found: Vec<usize> = bytes
+        .windows(from.len())
+        .enumerate()
+        .filter(|(_, window)| *window == from)
+        .map(|(at, _)| at)
+        .collect();
+    for &at in &found {
+        bytes[at..at + from.len()].copy_from_slice(to);
+    }
+    found.len()
 }
 
 /// Each test image `cases` boot, of the kind and for the media they ask,
@@ -13040,6 +13057,13 @@ mod tests {
             assert!(
                 quoted.is_none(),
                 "test/cases/{name}.rs: a `//!` line starts with `: {quoted:?}"
+            );
+            // scdoc's bold runs from one `*` to the next within a
+            // paragraph, and refuses a paragraph that leaves one open.
+            let open = doc.split("\n\n").find(|paragraph| paragraph.matches('*').count() % 2 == 1);
+            assert!(
+                open.is_none(),
+                "test/cases/{name}.rs: a paragraph has an odd number of *: {open:?}"
             );
         }
         assert_eq!(file_doc("// SPDX\n\n//! One\n//!\n//! two\nuse x;"), "One\n\ntwo");

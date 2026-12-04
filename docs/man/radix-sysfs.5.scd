@@ -151,6 +151,16 @@ _/kernel/block/_*name*_/parttype_
 	(*c12a7328-f81f-11d2-ba4b-00a0c93ec93b* for an EFI system
 	partition). Linux has it only through udev; Radix has it here.
 
+_/kernel/block/_*name*_/partuuid_
+	For a partition: what tells it apart from every other, as
+	*lsblk*(8)'s PARTUUID and *blkid*(8) give it: a GPT partition's own
+	GUID in lowercase, or for an MBR partition its disk's signature and
+	its number in hexadecimal (*1c2a6bd5-01*). A UEFI device path names a
+	partition's disk by it, so *sysupdate*(8) makes the firmware's entry
+	for the boot manager from it and this folder's _partition_, _start_
+	and _size_, holding the EFI system partition and not its disk. Linux
+	has it only through udev; Radix has it here.
+
 _/kernel/block/_*name*_/device/model_, _serial_, _firmware_rev_
 	For a SATA, NVMe or USB disk or an SD card: its model, serial number and firmware
 	revision, as it gives them, without the padding. A USB disk's model

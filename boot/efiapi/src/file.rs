@@ -15,10 +15,12 @@
 use alloc::vec::Vec;
 use core::ptr::{self, NonNull};
 
+use r_efi::protocols::block_io;
 use r_efi::protocols::file::{self, MODE_READ};
 use r_efi::protocols::simple_file_system;
 
-use crate::firmware::{Handle, check, locate_handles, open_protocol, utf16z};
+use crate::firmware::{Handle, check, connect, locate_handles, open_protocol, utf16z};
+use crate::pci;
 use crate::{Firmware, Result, Status};
 
 /// The most a single `Read` asks of the firmware, which some drivers
@@ -40,12 +42,29 @@ pub struct File<'fw> {
     protocol: NonNull<file::Protocol>,
 }
 
-/// Every handle that offers a file system.
+/// Every handle that offers a file system, once the firmware has started
+/// its drivers on every disk.
+///
+/// A firmware may start them only along the path it booted: the disk
+/// controller, the disk and the one partition (OVMF does so when QEMU
+/// names its boot devices, and a firmware set to start fast does too), so
+/// that the machine's other partitions and disks offer no file system.
+/// Every mass storage controller and every disk and partition is connected
+/// first, as the firmware's own boot manager does when its first choice
+/// fails; network and USB controllers are left as they are.
 ///
 /// # Errors
 ///
 /// The firmware's status.
 pub fn file_systems(firmware: &Firmware) -> Result<Vec<Handle>> {
+    // The disks are listed once their controllers are connected, which
+    // makes them.
+    for handle in pci::storage_controllers(firmware).unwrap_or_default() {
+        connect(firmware, handle);
+    }
+    for handle in locate_handles(firmware, &block_io::PROTOCOL_GUID).unwrap_or_default() {
+        connect(firmware, handle);
+    }
     locate_handles(firmware, &simple_file_system::PROTOCOL_GUID)
 }
 

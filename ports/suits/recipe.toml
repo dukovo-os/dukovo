@@ -37,6 +37,7 @@ tree = [
 	"kernel/lib/fbcon",
 	"kernel/lib/hw",
 	"kernel/lib/klog",
+	"kernel/lib/look",
 	"kernel/lib/pstate",
 	"kernel/lib/sensors",
 	"kernel/lib/sync",

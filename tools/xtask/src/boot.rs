@@ -149,10 +149,13 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     cmd.args(["-p", "boot-manager", "-p", "boot-stub", "--target", TARGET, "--release"]);
     // The checkout's, the crates' and Rust's paths, which panic messages
     // hold, written as names that are the same on every machine (ADR 0535).
-    cmd.arg("--config").arg(format!(
-        "target.{TARGET}.rustflags={}",
-        crate::repro::toml_array(&crate::repro::rustc_flags(ctx))
-    ));
+    // The target's prebuilt `core` and `alloc` name their sources as
+    // `/rustc/<commit>/library`, which rustc would otherwise write as the
+    // path of this machine's rust-src.
+    let mut flags = crate::repro::rustc_flags(ctx);
+    flags.push(String::from("-Ztranslate-remapped-path-to-local-path=no"));
+    cmd.arg("--config")
+        .arg(format!("target.{TARGET}.rustflags={}", crate::repro::toml_array(&flags)));
     process::run(ctx, &mut cmd)?;
     let dir = ctx.target.join("boot").join(TARGET).join("release");
     let built = dir.join("boot-manager.efi");

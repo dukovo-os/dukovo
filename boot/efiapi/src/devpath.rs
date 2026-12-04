@@ -239,6 +239,18 @@ impl DevicePath {
         Ok(DevicePath { bytes })
     }
 
+    /// This path without its first node: what follows the partition node
+    /// of a path that starts at its partition, to [`join`](DevicePath::join)
+    /// to the partition's own path. A path of the end node alone stays as
+    /// it is.
+    #[must_use]
+    pub fn without_first(&self) -> DevicePath {
+        match split(&self.bytes) {
+            Some((node, rest)) if node.kind != TYPE_END => DevicePath { bytes: rest.to_vec() },
+            _ => self.clone(),
+        }
+    }
+
     /// This path followed by `tail`: this path's nodes without its end
     /// node, then all of `tail`.
     pub fn join(&self, tail: &DevicePath) -> DevicePath {

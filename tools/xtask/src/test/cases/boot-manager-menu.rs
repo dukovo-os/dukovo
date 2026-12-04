@@ -6,8 +6,8 @@
 //! started again and cut short once its services run; the next start shows
 //! the start-trouble screen. The serial port gets its words: the title
 //! "Dukovo did not finish starting last time", then every choice, Start
-//! normally first, Start only the essentials, Rescue: repair, restore or
-//! reinstall, and More choices last. Enter starts Dukovo within 40 seconds
+//! normally first, Start only the essentials, and More choices last (the
+//! test image has no Rescue to offer). Enter starts Dukovo within 40 seconds
 //! of the key under KVM, from the key to Spark's start of slot A. The
 //! serial text menu is drawn by cursor moves, so the test expects words,
 //! never whole lines or their columns.
@@ -17,7 +17,8 @@
 //! with the boot manager's own look from the letters `ob` built the boot
 //! manager with, for the plan and menu of a fresh installed image. On a
 //! difference, the case's folder holds the screen, the expected picture
-//! and where they differ, as PNG files named boot-boot-manager-menu-*.
+//! and where they differ, as PNG files whose names begin with
+//! boot-boot-manager-menu.
 //!
 //! This machine has no sound card, so Ctrl+Alt+S, which turns the boot
 //! manager's speech on, cannot play: the serial port gets the line "Speech
@@ -31,7 +32,7 @@ use super::update_stage::{power_off, started};
 /// The test.
 pub const CASE: Case = Case {
     name: "boot-manager-menu",
-    about: "after a start cut short, the boot manager's start-trouble screen, drawn pixel for pixel as its look draws it, says on the serial port that Dukovo did not finish starting last time and offers Start normally, Start only the essentials, Rescue and More choices, Ctrl+Alt+S says it cannot speak with no sound card, and Enter starts Dukovo within 40 seconds (design 1.2 step 1a and 1c)",
+    about: "after a start cut short, the boot manager's start-trouble screen, drawn pixel for pixel as its look draws it, says on the serial port that Dukovo did not finish starting last time and offers Start normally, Start only the essentials and More choices, Ctrl+Alt+S says it cannot speak with no sound card, and Enter starts Dukovo within 40 seconds (design 1.2 step 1a and 1c)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -117,8 +118,6 @@ fn shows_the_start_trouble_screen(vm: &mut Vm) -> Result<(), String> {
 /// Shows the screen, and starts Dukovo with Enter.
 fn boot_manager_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     cut_short(vm)?;
-    vm.expect("Start only the essentials")?;
-    vm.expect("Rescue: repair, restore or reinstall")?;
     vm.press(&["down"])?;
     shows_the_start_trouble_screen(vm)?;
     // Back to the first choice, which Enter starts as a start normally does.

@@ -88,6 +88,9 @@ that has no startup image has nothing to start.
   repaired from the stick: Repair startup puts it back
   (dukovo-install(8)).
 - BIOS machines never move: GRUB stays.
+- The health check, which makes the move, holds the platform capability
+  (`admin.hardware` in its service file) for the firmware's variables,
+  and writes the move's state in `/system/state/boot`.
 - A machine that moved has the boot manager at both paths and one entry,
   "Dukovo", first in the firmware's order. Another operating system's
   entries are left as they are.

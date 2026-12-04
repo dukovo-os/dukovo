@@ -550,7 +550,10 @@ pub fn follow(root: &Root) {
 }
 
 fn follow_locked(root: &Root) -> Result<(), String> {
-    let Ok(manager) = std::fs::read(RELEASE_MANAGER) else { return Ok(()) };
+    // Every release carries it, so a file that cannot be read is a fault
+    // of this system (such as a view without its folder), and is said.
+    let manager =
+        std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
     let voice = speech_file::release_file(Path::new(RELEASE_DIR))?;
     let version = stage::running_version(root).map_err(|why| why.message)?;
     let names = place::partitions(root).map_err(|why| why.message)?;
@@ -731,13 +734,29 @@ fn everything_of(root: &Root, grub_cfg: &str) -> Result<Everything, String> {
     Ok(Everything { slots, settings: settings_of(grub_cfg, &root.uuid)?, manager, voice })
 }
 
-/// The firmware's device path for the boot manager on the partition `name`.
+/// The firmware's device path for the boot manager on the partition
+/// `name`, from what the kernel tells of it (radix-sysfs(5)): the health
+/// check holds the EFI system partitions and not their disks, whose
+/// tables `boot-setup` reads.
 fn entry_path_of(name: &str) -> Result<Vec<u8>, String> {
-    let number = crate::probe::block_text(name, "partition")
-        .and_then(|text| text.trim().parse().ok())
-        .ok_or_else(|| format!("{name} is not a partition of a disk"))?;
-    let disk = std::ffi::OsString::from(crate::probe::disk_of(name));
-    efiboot::partition_path(&disk, number, Some(ENTRY_LOADER)).map_err(|why| why.message)
+    let read = |what: &str| {
+        crate::probe::block_text(name, what)
+            .ok_or_else(|| format!("/kernel/block/{name}/{what} cannot be read"))
+    };
+    let number = |what: &str| -> Result<u64, String> {
+        read(what)?.parse().map_err(|_| format!("/kernel/block/{name}/{what} is no number"))
+    };
+    let part = u32::try_from(number("partition")?)
+        .map_err(|_| format!("{name} is not a partition of a disk"))?;
+    // The kernel counts 512-byte sectors, and a device path the disk's
+    // logical blocks.
+    let per_block =
+        crate::probe::block_text(crate::probe::disk_of(name), "queue/logical_block_size")
+            .and_then(|text| text.parse::<u64>().ok())
+            .filter(|size| *size >= 512 && size % 512 == 0)
+            .map_or(1, |size| size / 512);
+    let (first, blocks) = (number("start")? / per_block, number("size")? / per_block);
+    efiboot::partition_path_of(part, first, blocks, &read("partuuid")?, Some(ENTRY_LOADER))
 }
 
 #[cfg(test)]

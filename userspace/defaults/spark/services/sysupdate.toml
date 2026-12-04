@@ -59,6 +59,15 @@ memory = "64M"
 # - The hardware state, where a memory test asked for at a start is kept
 #   with its history and what was asked is cleared once the start is seen
 #   through (hardware(8)).
+# - The boot state, where the move from GRUB to the boot manager is kept,
+#   and the firmware's variables, through the platform capability: the
+#   move tries the boot manager once through BootNext and then puts it
+#   first in BootOrder (ADR 0963). The release's boot manager, which it
+#   copies to the EFI system partitions, is in /system/boot/dukovo, which
+#   is not among what every service reads.
+# - The Secure Boot state, which says whether the machine runs under its
+#   owner's own keys, and then a boot program signed by Dukovo alone is
+#   held for the owner's signature instead of being written (ADR 0967).
 [permissions]
 files.root-subvolumes = ["@system.a", "@system.b", "@system.new", "@firmware"]
 files.efi-system = "read-write"
@@ -72,6 +81,7 @@ files.read-write = [
     "/system/state/starts",
     "/system/state/bisect",
     "/system/state/hardware",
+    "/system/state/boot",
     "/system/live/sysupdate",
     "/system/live/sign-in",
     "/system/live/spark/control",
@@ -82,5 +92,8 @@ files.read = [
     "/system/state/bundled/installed",
     "/system/state/bundled/services",
     "/system/state/troubleshoot",
+    "/system/boot/dukovo",
+    "/system/state/secureboot",
     "/processes",
 ]
+admin.hardware = true

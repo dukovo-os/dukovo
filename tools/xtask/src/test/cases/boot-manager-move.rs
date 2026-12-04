@@ -56,9 +56,16 @@ pub fn started_by_grub(vm: &mut Vm) -> Result<(), String> {
     restart(vm)?;
     started(vm, 'b')?;
     vm.expect(&format!("sysupdate: slot B (Dukovo {version}) proved itself"))?;
+    // Proving itself starts Rescue's write, which holds the EFI system
+    // partition mounted, and rgrub-setup refuses a mounted partition: it
+    // waits for the write to end.
+    vm.expect(&format!("sysupdate: Rescue is being written from Dukovo {version}"))?;
     run(
         vm,
-        &format!("rgrub-setup --efi {ESP} && echo \"grub: $((6 * 7))\""),
+        &format!(
+            "while service sysupdate-stage status > /dev/null; do sleep 2; done; rgrub-setup \
+             --efi {ESP} && echo \"grub: $((6 * 7))\""
+        ),
         &["grub: 42"],
     )?;
     restart(vm)?;
