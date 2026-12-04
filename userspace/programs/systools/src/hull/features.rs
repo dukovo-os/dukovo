@@ -443,6 +443,9 @@ mod tests {
         let joinable = listed("org.dukovo.hull.namespace-paths");
         let types = strings(&document["linux"]["namespaces"]);
         assert_eq!(joinable, JOINABLE);
+        // Every type but the mount namespace is joined by its path.
+        assert_eq!(joinable, ["cgroup", "ipc", "network", "pid", "user", "uts"]);
+        assert!(types.iter().any(|kind| kind == "mount"));
         for kind in &types {
             let name = match kind.as_str() {
                 "mount" => "mnt",

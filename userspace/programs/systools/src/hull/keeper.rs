@@ -8,9 +8,11 @@
 //!
 //! It holds the view, the domain, the number space, user map, host name
 //! and network space, and linuxd's endpoint, connection and root, in the
-//! slots `assemble.rs` names, and process 1, which it makes and sets up but
-//! does not run until `start`. A command asks it one request for each
-//! connection:
+//! slots `assemble.rs` names, and the files of the IPC and cgroup
+//! namespaces of the processes a bundle's paths name, as descriptors
+//! `create` gives it, which each process it makes joins. It holds process
+//! 1, which it makes and sets up but does not run until `start`. A
+//! command asks it one request for each connection:
 //!
 //! - `first N ...`: it makes process 1, `config.json`'s `process` in the
 //!   state folder, as it makes `exec`'s (below) but without running it,
@@ -43,6 +45,8 @@
 //! - `connect {...}`, `disconnect`, `publish {...}`, `unpublish {...}`: it
 //!   puts its network space on a segment, takes it off, and publishes a
 //!   machine port to a port of it, or stops (`hull network`, ADR 0638);
+//!   a container that shares another process's space is refused, as that
+//!   one's space is its to change;
 //! - `address`: it answers `ok` and where its space is on its segment as
 //!   JSON, or `ok` alone for a container on the person's own network or on
 //!   none, which `state` shows.
@@ -559,11 +563,12 @@ mod running {
         ExecRequest, PROGRAM, Request, Restarts, answer, connection, listen, request_of, socket,
     };
     use crate::hull::assemble::{
-        self, Daemon, Joined, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT, KEEPER_LINUXD,
-        KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made, Program, System,
+        self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
+        KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made,
+        Program, System,
     };
     use crate::hull::commands::{CONFIG, own_ids};
-    use crate::hull::network::{Join, Unpublish};
+    use crate::hull::network::{self, Join, Unpublish};
     use crate::hull::plan::{self, Limits, Membership, Network, Publish};
     use crate::hull::seccomp;
     use crate::hull::state::NOT_RUNNING;
@@ -589,6 +594,18 @@ mod running {
         plan_in(dir).ok().and_then(|plan| plan.process.oom_score_adj).unwrap_or(0)
     }
 
+    /// The file of a namespace the container joined by path, which `create`
+    /// gave the keeper as descriptor `n`: none for a namespace that the
+    /// container does not join.
+    fn held_file(n: u32, membership: Option<Membership>) -> Result<Option<OwnedFd>, Fail> {
+        if !matches!(membership, Some(Membership::Of(_))) {
+            return Ok(None);
+        }
+        sysapi::fd::handed_down(n.cast_signed())
+            .map(Some)
+            .map_err(|error| fail(format!("descriptor {n}: {error}")))
+    }
+
     /// What the keeper holds and watches.
     struct Keeper {
         kernel: Kernel,
@@ -604,6 +621,10 @@ mod running {
         first_end: Option<OwnedFd>,
         started: bool,
         view: OwnedFd,
+        /// The files of the IPC and cgroup namespaces of other processes
+        /// that the container joins by path, which `create` gave it.
+        ipc: Option<OwnedFd>,
+        cgroup: Option<OwnedFd>,
         /// The processes `exec` started, which are the keeper's children.
         sessions: Vec<Session>,
         /// The descriptors linuxd is started from, kept open.
@@ -660,6 +681,9 @@ mod running {
             oom_score_adj: oom_score_adj(dir),
         };
         let view = fds.remove(2);
+        let namespaces = plan_in(dir).ok().map(|plan| plan.namespaces);
+        let ipc = held_file(KEEPER_IPC, namespaces.map(|have| have.ipc))?;
+        let cgroup = held_file(KEEPER_CGROUP, namespaces.map(|have| have.cgroup))?;
         let kernel = Kernel::new();
         let path = socket(dir);
         let listener =
@@ -675,6 +699,8 @@ mod running {
             first_end: None,
             started: false,
             view,
+            ipc,
+            cgroup,
             sessions: Vec::new(),
             _held: fds,
             done: false,
@@ -823,6 +849,8 @@ mod running {
                 users: startup::SLOT_USERS,
                 host: (plan.namespaces.uts != Membership::Maker).then_some(startup::SLOT_HOST),
                 network: (plan.network != Network::Host).then_some(KEEPER_SPACE),
+                ipc: self.ipc.as_ref().map(sysapi::kernel::slot_of),
+                cgroup: self.cgroup.as_ref().map(sysapi::kernel::slot_of),
                 endpoint: KEEPER_ENDPOINT,
             }
         }
@@ -833,18 +861,10 @@ mod running {
         /// # Errors
         ///
         /// For a container on the person's own network, which has no
-        /// space to change, or in the namespace of another's, which is not
-        /// this one's to change.
+        /// space to change, or in the space of another process, which is
+        /// that one's to change ([`network::changeable`]).
         fn own_space(&self) -> Result<u32, String> {
-            match self.plan()?.network {
-                Network::Space { .. } => Ok(KEEPER_SPACE),
-                Network::Host => Err("the container is on the person's own network, and has no \
-                                      network space of its own to change"
-                    .into()),
-                Network::Join(_) => Err("the container is in the network namespace of another \
-                                         process, which is not its own to change"
-                    .into()),
-            }
+            network::changeable(&self.plan()?.network).map(|()| KEEPER_SPACE)
         }
 
         /// Puts the container's space on the network `join` names.

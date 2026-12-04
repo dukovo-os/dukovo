@@ -209,10 +209,11 @@ pub const PORTS_ANNOTATION: &str = "org.dukovo.hull.ports";
 pub const DEFAULT_SEGMENT: &str = "default";
 
 /// The types of namespace a path can name for a container to join: the
-/// ones a process joins by a capability (`process join`). The kernel gives
-/// the other three, `cgroup`, `ipc` and `mount`, as a file only a Linux
-/// program's `setns` takes.
-pub const JOINABLE: [&str; 4] = ["network", "pid", "user", "uts"];
+/// ones a process joins through `process join`, by a capability or, for
+/// `cgroup` and `ipc`, by the file `namespace_of` gives. A `mount`
+/// namespace is left out: Hull builds a container's root in the mount
+/// namespace it has, and cannot do that inside another process's.
+pub const JOINABLE: [&str; 6] = ["cgroup", "ipc", "network", "pid", "user", "uts"];
 
 /// The person's own numbers, which a container with no user namespace
 /// acts as, under the numbers its `config.json` gives the process, and the
@@ -686,8 +687,8 @@ fn link_name(kind: &str) -> &str {
 /// Only a path that names a process's own link is taken: a namespace is
 /// joined through its process (`namespace_of`), and the kernel gives each
 /// process's namespaces to its own person alone. The link's name must be
-/// the type's, as the specification asks, and a type whose namespace no
-/// process can be asked for as a capability is refused here, with why.
+/// the type's, as the specification asks, and a type Hull cannot join
+/// (`mount`) is refused here, with why.
 fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
     let name = link_name(kind);
     let form = "of the form /proc/PID/ns/NAME or /proc/self/ns/NAME";
@@ -731,12 +732,8 @@ fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, C
     if !JOINABLE.contains(&kind) {
         return unsupported(
             field,
-            &format!(
-                "it joins an existing '{kind}' namespace by its path, and the kernel gives that \
-                 namespace as a file that only a Linux program's setns can join, not to a \
-                 container Hull makes; leave the path out, or the type, to have one of its own \
-                 or its maker's"
-            ),
+            "Hull sets up a container's root in a mount namespace of its own or its maker's, \
+             and cannot set one up inside another process's; leave the path out, or the type",
         );
     }
     Ok(pid)
@@ -2040,7 +2037,7 @@ mod tests {
                 text: with_linux(
                     r#"{"namespaces": [{"type": "mount", "path": "/proc/1/ns/mnt"}]}"#,
                 ),
-                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it joins an existing 'mount' namespace by its path, and the kernel gives that namespace as a file that only a Linux program's setns can join, not to a container Hull makes; leave the path out, or the type, to have one of its own or its maker's.",
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: Hull sets up a container's root in a mount namespace of its own or its maker's, and cannot set one up inside another process's; leave the path out, or the type.",
             },
             Refusal {
                 what: "sysctl",
@@ -2286,12 +2283,14 @@ mod tests {
 
     #[test]
     fn a_path_names_the_process_whose_namespace_the_container_joins() {
-        for (kind, name) in [("pid", "pid"), ("user", "user"), ("uts", "uts")] {
-            let plan = planned(&with_path(kind, &format!("/proc/77/ns/{name}"))).unwrap();
+        for kind in ["pid", "user", "uts", "ipc", "cgroup"] {
+            let plan = planned(&with_path(kind, &format!("/proc/77/ns/{kind}"))).unwrap();
             let namespaces = plan.namespaces;
             let member = match kind {
                 "pid" => namespaces.pid,
                 "user" => namespaces.user,
+                "ipc" => namespaces.ipc,
+                "cgroup" => namespaces.cgroup,
                 _ => namespaces.uts,
             };
             assert_eq!(member, Membership::Of(77), "{kind}");
@@ -2367,20 +2366,18 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_only_a_setns_can_join_is_refused_with_its_reason() {
-        for (kind, name) in [("cgroup", "cgroup"), ("ipc", "ipc"), ("mount", "mnt")] {
-            let message = refusal(&with_path(kind, &format!("/proc/77/ns/{name}")));
-            assert_eq!(
-                message,
-                format!(
-                    "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it \
-                     joins an existing '{kind}' namespace by its path, and the kernel gives that \
-                     namespace as a file that only a Linux program's setns can join, not to a \
-                     container Hull makes; leave the path out, or the type, to have one of its \
-                     own or its maker's."
-                )
-            );
-        }
+    fn a_mount_namespace_path_is_refused_with_its_reason() {
+        let message = refusal(&with_path("mount", "/proc/77/ns/mnt"));
+        assert_eq!(
+            message,
+            "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: Hull sets up \
+             a container's root in a mount namespace of its own or its maker's, and cannot set \
+             one up inside another process's; leave the path out, or the type."
+        );
+        // A path of another process's own is refused the same: the type is
+        // what Hull cannot join.
+        let own = refusal(&with_path("mount", "/proc/self/ns/mnt"));
+        assert_eq!(own, message);
     }
 
     #[test]

@@ -29,7 +29,12 @@
 //! A namespace the bundle names by path (`/proc/<pid>/ns/<name>`) is
 //! that process's, found through `namespace_of`, and one it leaves out
 //! is its maker's: the domain's cgroup namespace, the person's network
-//! and IPC, the maker's own view. The network space is made from the
+//! and IPC, the maker's own view. The IPC and cgroup namespaces of a
+//! process are files, which the keeper holds and each process of the
+//! container joins; `/dev/shm` of a container in another process's IPC
+//! namespace is a memory filesystem of its own, as a new namespace's,
+//! since it belongs to the mount table and not to the IPC namespace. The
+//! network space is made from the
 //! person's network capability, put on its segment and given its
 //! settings and published ports while Hull still holds it; the keeper
 //! keeps it for `connect`, `disconnect`, `publish` and `unpublish`, and
@@ -121,6 +126,11 @@ pub const KEEPER_FS_ROOT: u32 = 4;
 pub const KEEPER_VIEW: u32 = 5;
 pub const KEEPER_LINUXD_ROOT: u32 = 6;
 pub const KEEPER_LINUXD: u32 = 7;
+/// The keeper's descriptors for the files of the IPC and cgroup namespaces
+/// of another process that the container joins by path, each held only
+/// when the container has one.
+pub const KEEPER_IPC: u32 = 8;
+pub const KEEPER_CGROUP: u32 = 9;
 
 /// The program the keeper is: systools, by this name.
 pub const HULL: &str = "/system/commands/hull";
@@ -638,6 +648,10 @@ struct Objects {
     base: u32,
     mapped: u32,
     ipc: u32,
+    /// The files of the IPC and cgroup namespaces of the processes the
+    /// bundle's paths name.
+    ipc_namespace: Option<u32>,
+    cgroup_namespace: Option<u32>,
     endpoint: u32,
     fs_root: u32,
 }
@@ -648,6 +662,20 @@ fn number_space(sys: &mut dyn System, pid: Membership) -> Result<u32, String> {
     match pid {
         Membership::Of(pid) => sys.namespace_of(pid, NamespaceKind::Numbers),
         Membership::New | Membership::Maker => sys.make_number_space(),
+    }
+}
+
+/// The file of the namespace of `kind` of the process a path names, for
+/// a container that joins one: its IPC and cgroup namespaces, which no
+/// capability stands for.
+fn namespace_file(
+    sys: &mut dyn System,
+    membership: Membership,
+    kind: NamespaceKind,
+) -> Result<Option<u32>, String> {
+    match membership {
+        Membership::Of(pid) => sys.namespace_of(pid, kind).map(Some),
+        Membership::New | Membership::Maker => Ok(None),
     }
 }
 
@@ -773,14 +801,32 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     // The container's files of the person's are opened through the map,
     // so that owners show as the container's ids (ADR 0632).
     let mapped = sys.map_owners(base, users)?;
-    let ipc = if plan.namespaces.ipc.is_new() {
-        sys.memory_filesystem(base)?
-    } else {
+    // The container's `/dev/shm` is its own memory filesystem in an IPC
+    // namespace of its own and in another process's: a mount of the mount
+    // table, which that namespace does not change.
+    let ipc_namespace = namespace_file(sys, plan.namespaces.ipc, NamespaceKind::Ipc)?;
+    let cgroup_namespace = namespace_file(sys, plan.namespaces.cgroup, NamespaceKind::Cgroup)?;
+    let ipc = if plan.namespaces.ipc == Membership::Maker {
         sys.open(mapped, "/devices/shm", true, true)?
+    } else {
+        sys.memory_filesystem(base)?
     };
     let endpoint = sys.make_endpoint()?;
     let fs_root = sys.serve_fuse(held.connection)?;
-    let o = Objects { domain, numbers, users, host, space, base, mapped, ipc, endpoint, fs_root };
+    let o = Objects {
+        domain,
+        numbers,
+        users,
+        host,
+        space,
+        base,
+        mapped,
+        ipc,
+        ipc_namespace,
+        cgroup_namespace,
+        endpoint,
+        fs_root,
+    };
     let processes = sys.processes(domain)?;
     let daemon_root = sys.make_view(base)?;
     let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
@@ -951,6 +997,12 @@ fn start_keeper(
     if let Some(space) = o.space {
         shares.push((space, KEEPER_SPACE, Rights::ALL));
     }
+    if let Some(file) = o.ipc_namespace {
+        shares.push((file, fd(KEEPER_IPC), Rights::ALL));
+    }
+    if let Some(file) = o.cgroup_namespace {
+        shares.push((file, fd(KEEPER_CGROUP), Rights::ALL));
+    }
     for (n, &slot) in (0..).zip(&held.daemon_stdio) {
         shares.push((slot, fd(n), Rights::ALL));
     }
@@ -1051,7 +1103,8 @@ pub fn exec_in_view(
 
 /// What the keeper puts each process of a container in, process 1 and
 /// those of `exec`, as it holds them: the domain, the view, the number
-/// space, user map, host name and network space, and linuxd's endpoint.
+/// space, user map, host name, network space and the files of the IPC and
+/// cgroup namespaces it joined by path, and linuxd's endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct Joined {
     pub domain: u32,
@@ -1063,6 +1116,12 @@ pub struct Joined {
     /// The network space, for a container with a `network` namespace; the
     /// person's own network is given to a container without one.
     pub network: Option<u32>,
+    /// The file of the IPC namespace of the process a path names, for a
+    /// container that joined one: a process of its own has the IPC
+    /// namespace its maker's, or one `unshare` makes.
+    pub ipc: Option<u32>,
+    /// The file of the cgroup namespace of the process a path names.
+    pub cgroup: Option<u32>,
     pub endpoint: u32,
 }
 
@@ -1115,6 +1174,10 @@ fn set_up(
     sys.join(child, joined.users)?;
     if let Some(host) = joined.host {
         sys.join(child, host)?;
+    }
+    // After the numbers: that join makes the process's record whole.
+    for file in [joined.ipc, joined.cgroup].into_iter().flatten() {
+        sys.join(child, file)?;
     }
     if let Some(space) = joined.network {
         // Without the control right, as Linux's CAP_NET_ADMIN is not had

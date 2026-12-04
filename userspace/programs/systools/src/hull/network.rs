@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cli::NetworkCommand;
 use super::keeper::{self, Request};
-use super::plan::{self, DEFAULT_SEGMENT, Protocol, Publish};
+use super::plan::{self, DEFAULT_SEGMENT, Network, Protocol, Publish};
 use super::state::{Container, NETWORKS};
 use crate::util::{Fail, fail};
 
@@ -257,7 +257,15 @@ fn all(root: &Path) -> Result<Vec<Definition>, Fail> {
     Ok(networks)
 }
 
-/// Writes the network's file, whole or not at all.
+/// Writes the network's file, whole or not at all, and fails if a file by
+/// that name is there: it is written under a name of this process's and
+/// then linked to the network's, which a name that is taken refuses, so
+/// that two `create`s of one name at once leave the first one's file as
+/// it was written (a rename would replace it).
+///
+/// # Errors
+///
+/// "network NAME exists", or the file's failure.
 fn save(root: &Path, definition: &Definition) -> Result<(), Fail> {
     let dir = folder(root);
     DirBuilder::new()
@@ -266,20 +274,28 @@ fn save(root: &Path, definition: &Definition) -> Result<(), Fail> {
         .create(&dir)
         .map_err(|error| fail(format!("{}: {error}", dir.display())))?;
     let path = file(root, &definition.name);
-    let temp = dir.join(format!("{}.json.tmp", definition.name));
+    let temp = dir.join(format!("{}.json.{}.tmp", definition.name, std::process::id()));
     let text = serde_json::to_vec_pretty(definition).map_err(|error| fail(error.to_string()))?;
-    let mut written = OpenOptions::new()
+    let written = OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
         .mode(0o600)
         .open(&temp)
-        .map_err(|error| fail(format!("{}: {error}", temp.display())))?;
-    written
-        .write_all(&text)
-        .and_then(|()| written.sync_all())
-        .map_err(|error| fail(format!("{}: {error}", temp.display())))?;
-    fs::rename(&temp, &path).map_err(|error| fail(format!("{}: {error}", path.display())))
+        .and_then(|mut written| written.write_all(&text).and_then(|()| written.sync_all()))
+        .map_err(|error| fail(format!("{}: {error}", temp.display())));
+    let linked = written.and_then(|()| {
+        fs::hard_link(&temp, &path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                fail(format!("network {} exists", definition.name))
+            } else {
+                fail(format!("{}: {error}", path.display()))
+            }
+        })
+    });
+    // The temporary name goes whether or not the link was made.
+    let _ = fs::remove_file(&temp);
+    linked
 }
 
 /// Where the container in `dir` is on its segment, or `None` for one that
@@ -306,6 +322,26 @@ fn members(root: &Path, name: &str) -> Vec<(String, Place)> {
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found
+}
+
+/// Whether `hull network connect`, `disconnect`, `publish` and `unpublish`
+/// may change the network space of a container that has `network`: only
+/// a space the container made. One it joined by a path is another
+/// process's, and so is the person's own network, which is no space.
+///
+/// # Errors
+///
+/// Why the container's network is not its to change.
+pub fn changeable(network: &Network) -> Result<(), String> {
+    match network {
+        Network::Space { .. } => Ok(()),
+        Network::Host => Err("the container is on the person's own network, and has no network \
+                              space of its own to change"
+            .into()),
+        Network::Join(pid) => {
+            Err(format!("the container shares the network of process {pid}; change that one's"))
+        }
+    }
 }
 
 /// `hull network`: runs `command`, as the person whose containers are
@@ -340,6 +376,8 @@ fn create(
     subnet6: Option<&str>,
 ) -> Result<i32, Fail> {
     let definition = Definition::new(name, subnet, subnet6).map_err(fail)?;
+    // The file may be made between this look and the save, which then
+    // fails as well: `save` never replaces one.
     if file(root, name).exists() {
         return Err(fail(format!("network {name} exists")));
     }
@@ -560,6 +598,36 @@ mod tests {
         let built_in = remove(&root, "default").unwrap_err().message;
         assert!(built_in.contains("built in"), "{built_in}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_network_made_between_the_look_and_the_save_is_not_replaced() {
+        let root = folder_of("race");
+        create(&root, "lab", Some("10.89.0.0/24"), None).unwrap();
+        // What a second `create` does after its look found no file, which
+        // another `create` made since.
+        let other = Definition::new("lab", Some("10.90.0.0/24"), None).unwrap();
+        let refused = save(&root, &other).unwrap_err().message;
+        assert_eq!(refused, "network lab exists");
+        assert_eq!(load(&root, "lab").unwrap().subnet.as_deref(), Some("10.89.0.0/24"));
+        // Nothing of the failed save is left beside it.
+        let names: Vec<String> = fs::read_dir(folder(&root))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["lab.json"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_a_space_the_container_made_is_its_to_change() {
+        let made = Network::Space { segment: "lab".into(), publish: Vec::new() };
+        assert_eq!(changeable(&made), Ok(()));
+        assert_eq!(
+            changeable(&Network::Join(77)).unwrap_err(),
+            "the container shares the network of process 77; change that one's"
+        );
+        assert!(changeable(&Network::Host).unwrap_err().contains("own network"));
     }
 
     #[test]

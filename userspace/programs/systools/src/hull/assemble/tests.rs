@@ -402,6 +402,8 @@ const JOINED: Joined = Joined {
     users: 92,
     host: Some(93),
     network: Some(95),
+    ipc: None,
+    cgroup: None,
     endpoint: 94,
 };
 
@@ -499,6 +501,101 @@ fn the_ipc_filesystem_is_its_own_with_an_ipc_namespace_and_the_persons_without()
     result.unwrap();
     let mapped = fake.made("map_owners");
     assert!(fake.has(&format!("open {mapped} /devices/shm folder=true write=true")));
+}
+
+/// `ALL` with the type `kind` joined by the path of process 77's, which
+/// `ALL` leaves a `cgroup` out of.
+fn joining(kind: &str) -> String {
+    let path = format!(r#"{{"type": "{kind}", "path": "/proc/77/ns/{kind}"}}"#);
+    if kind == "cgroup" {
+        return ALL.replace(r#"{"type": "pid"}"#, &format!(r#"{{"type": "pid"}}, {path}"#));
+    }
+    ALL.replace(&format!(r#"{{"type": "{kind}"}}"#), &path)
+}
+
+#[test]
+fn an_ipc_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_shm_is_its_own() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &joining("ipc"), ""), None);
+    result.unwrap();
+    let file = fake.made("namespace_of 77 Ipc");
+    let keeper = fake.made("create_process ->");
+    let rights = Rights::ALL.bits();
+    let slot = startup::SLOT_FD_BASE + KEEPER_IPC;
+    assert!(fake.has(&format!("share {keeper} {file} {slot} {rights}")), "{:#?}", fake.calls);
+    // /dev/shm is the container's own, as a new namespace's has it, and
+    // never the person's.
+    let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
+    assert!(fake.has(&format!("memory_filesystem {base}")));
+    assert!(!fake.calls.iter().any(|call| call.contains("/devices/shm")));
+    assert!(!fake.has("namespace_of 77 Cgroup"));
+    // Without one, or with a namespace of its own, nothing is held.
+    for linux in [ALL.to_string(), without("ipc")] {
+        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+        result.unwrap();
+        assert!(!fake.has("namespace_of"), "{linux}");
+        // No call shares anything into the keeper's slot for it.
+        let slot = (startup::SLOT_FD_BASE + KEEPER_IPC).to_string();
+        let shared =
+            fake.all("share ").into_iter().any(|call| call.split(' ').nth(3) == Some(&slot));
+        assert!(!shared, "{slot}");
+    }
+}
+
+#[test]
+fn a_cgroup_namespace_joined_by_its_path_is_a_file_the_keeper_holds_and_none_is_shared() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &joining("cgroup"), ""), None);
+    result.unwrap();
+    let file = fake.made("namespace_of 77 Cgroup");
+    let keeper = fake.made("create_process ->");
+    let rights = Rights::ALL.bits();
+    let slot = startup::SLOT_FD_BASE + KEEPER_CGROUP;
+    assert!(fake.has(&format!("share {keeper} {file} {slot} {rights}")), "{:#?}", fake.calls);
+    assert!(!fake.has("share_cgroup_namespace"));
+    assert!(!fake.has("namespace_of 77 Ipc"));
+}
+
+#[test]
+fn every_process_joins_the_ipc_and_cgroup_files_after_its_numbers() {
+    let joined = Joined { ipc: Some(96), cgroup: Some(97), ..JOINED };
+    let mut fake = Fake::new();
+    let made = make_process(&mut fake, &joined, &plan().process, Some(&[0u8; 16]), &FIRST_FDS);
+    let first = made.unwrap().slot;
+    // A join of the numbers makes the process's record whole, so those of
+    // the files come after it; then the network, and the filter.
+    let order = [
+        format!("join {first} 91"),
+        format!("join {first} 92"),
+        format!("join {first} 93"),
+        format!("join {first} 96"),
+        format!("join {first} 97"),
+        "narrow 95".to_string(),
+        format!("exec_filter {first} 16 0"),
+    ];
+    let indexes: Vec<usize> = order.iter().map(|call| fake.at(call)).collect();
+    assert!(indexes.windows(2).all(|pair| pair[0] < pair[1]), "{:#?}", fake.calls);
+    // A container that joined none has its processes join the four spaces
+    // it made.
+    let (made, fake) = first_of(&plan(), None, None);
+    made.unwrap();
+    assert_eq!(fake.all("join ").len(), 4, "{:#?}", fake.calls);
+    // And the process `exec` makes is put in them the same way.
+    let mut fake = Fake::new();
+    fake.programs.insert("/bin/sh".into());
+    let started = exec_process(&mut fake, &joined, &plan().process, None, &[]);
+    started.unwrap();
+    let child = fake.made("create_process_in 89");
+    for file in [96, 97] {
+        assert!(fake.has(&format!("join {child} {file}")), "{file}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_joined_stops_the_process_that_joins_it() {
+    let joined = Joined { ipc: Some(96), ..JOINED };
+    let mut fake = Fake::new();
+    fake.failing = Some("join");
+    let made = make_process(&mut fake, &joined, &plan().process, None, &FIRST_FDS);
+    assert_eq!(made.unwrap_err(), "join: refused");
 }
 
 #[test]
