@@ -13,6 +13,7 @@ mod account;
 mod ansible;
 mod baseline;
 mod bench;
+mod boot;
 mod btrfs;
 mod bundles;
 mod catalog;
@@ -1488,6 +1489,7 @@ mod tests {
     fn workspace_versions_match() {
         for (path, manifest) in [
             ("kernel/Cargo.toml", include_str!("../../../kernel/Cargo.toml")),
+            ("boot/Cargo.toml", include_str!("../../../boot/Cargo.toml")),
             ("userspace/Cargo.toml", include_str!("../../../userspace/Cargo.toml")),
             (
                 "userspace/programs/Cargo.toml",

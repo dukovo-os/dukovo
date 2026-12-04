@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "efiapi"
+description = "The UEFI firmware's services as safe functions for Dukovo's boot programs, and the hand-off to the kernel (ADR 0960)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+r-efi = "7.2.0"
+
+[lints]
+workspace = true

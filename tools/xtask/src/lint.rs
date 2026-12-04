@@ -4,11 +4,16 @@
 //! `ob lint` and `ob fmt`.
 
 use crate::process::{self, step};
-use crate::{Ctx, Result, kernel, ports, test, unsafe_code, userspace};
+use crate::{Ctx, Result, boot, kernel, ports, test, unsafe_code, userspace};
 
 /// The Cargo workspaces in the repository.
-pub(crate) const MANIFESTS: &[&str] =
-    &["Cargo.toml", "kernel/Cargo.toml", "userspace/Cargo.toml", "userspace/programs/Cargo.toml"];
+pub(crate) const MANIFESTS: &[&str] = &[
+    "Cargo.toml",
+    "kernel/Cargo.toml",
+    "userspace/Cargo.toml",
+    "userspace/programs/Cargo.toml",
+    "boot/Cargo.toml",
+];
 
 /// The fuzz targets' workspace (ADR 0536), formatted as the rest. It has
 /// no lints of its own, so it is not one of [`MANIFESTS`].
@@ -68,6 +73,19 @@ pub fn lint(ctx: &Ctx) -> Result<()> {
     step("Running Clippy on the kernel libraries and their host tests");
     let mut cmd = kernel::cargo(ctx, "clippy")?;
     for library in test::KERNEL_LIBRARIES {
+        cmd.args(["-p", library]);
+    }
+    cmd.args(["--all-targets", "--", "-D", "warnings"]);
+    process::run(ctx, &mut cmd)?;
+
+    step("Running Clippy on the boot programs");
+    let mut cmd = boot::cargo(ctx, "clippy");
+    cmd.args(["--workspace", "--target", boot::TARGET, "--", "-D", "warnings"]);
+    process::run(ctx, &mut cmd)?;
+
+    step("Running Clippy on the boot libraries' host tests");
+    let mut cmd = boot::cargo(ctx, "clippy");
+    for library in boot::HOST_LIBRARIES {
         cmd.args(["-p", library]);
     }
     cmd.args(["--all-targets", "--", "-D", "warnings"]);

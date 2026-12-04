@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "startup-image"
+description = "Dukovo's startup image (ADR 0961): the stub's added PE sections, the start request the boot manager passes it, and the Multiboot2 hand-off it builds for the kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2 = { version = "0.10.9", default-features = false }
+
+[dev-dependencies]
+radix-bootinfo = { path = "../../kernel/lib/bootinfo" }
+
+[lints]
+workspace = true

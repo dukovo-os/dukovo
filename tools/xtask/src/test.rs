@@ -25,7 +25,7 @@ use crate::image::{self, ImageSpec, LiveStart, Menu, crc32};
 use crate::process::{self, step};
 use crate::qemu::{self, Machine, Serial};
 use crate::{
-    Args, Context as _, Ctx, Error, Result, VERSION, btrfs, corpus, doctor, fixture, kernel,
+    Args, Context as _, Ctx, Error, Result, VERSION, boot, btrfs, corpus, doctor, fixture, kernel,
     screen, tla, userspace,
 };
 
@@ -3890,6 +3890,13 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     }
     if let Some(progs) = btrfs::for_tests(ctx)? {
         cmd.env("RADIX_BTRFS_PROGS", progs);
+    }
+    process::run(ctx, &mut cmd)?;
+
+    step("Running unit tests for the boot libraries on the host");
+    let mut cmd = boot::cargo(ctx, "test");
+    for library in boot::HOST_LIBRARIES {
+        cmd.args(["-p", library]);
     }
     process::run(ctx, &mut cmd)?;
 
