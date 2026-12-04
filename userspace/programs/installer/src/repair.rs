@@ -112,6 +112,7 @@ pub fn state_to_keep(found: Option<State>, present: impl Fn(Slot) -> bool) -> Op
 #[must_use]
 pub fn run() -> u8 {
     println!("Repair startup");
+    let speech = machine::with_speech();
     println!("Looking for Dukovo on this computer's disks...");
     let stick = disks::live_medium().ok().map(|medium| medium.disk);
     let mut names: Vec<String> = fs::read_dir(BLOCK)
@@ -127,7 +128,7 @@ pub fn run() -> u8 {
         println!("{}", nothing_found(machine::sata_mode()));
         1
     } else {
-        repair_all(&found)
+        repair_all(&found, speech)
     };
     if machine::secure_boot() {
         println!("{SECURE_BOOT_ON}");
@@ -226,7 +227,9 @@ fn confirmed(found: &Found) -> bool {
 }
 
 /// Repairs each of `found`, saying what it did; 0 if each was repaired.
-fn repair_all(found: &[Found]) -> u8 {
+/// With `speech`, Repair startup was started with speech, and each system's
+/// boot menu speaks from then on.
+fn repair_all(found: &[Found], speech: bool) -> u8 {
     let _ = fs::create_dir_all(install::WORK);
     let mut log = match Log::create(Path::new(LOG), false) {
         Ok(log) => log,
@@ -237,7 +240,7 @@ fn repair_all(found: &[Found]) -> u8 {
     };
     let mut status = 0;
     for one in found {
-        match repair(one, &mut log) {
+        match repair(one, speech, &mut log) {
             Ok(said) => said.iter().for_each(|line| println!("{line}")),
             Err(why) => {
                 println!("Repair startup could not repair {}: {why}", one.disk);
@@ -254,11 +257,11 @@ fn repair_all(found: &[Found]) -> u8 {
 }
 
 /// Repairs the startup of `found`; what it did, in words.
-fn repair(found: &Found, log: &mut Log) -> Result<Vec<String>, String> {
+fn repair(found: &Found, speech: bool, log: &mut Log) -> Result<Vec<String>, String> {
     let uuid = install::btrfs_uuid(&found.root)?;
     let root = Path::new(install::WORK).join("root");
     install::mount(&found.root, &root, &["-t", "btrfs", "-o", "ro"], log)?;
-    let repaired = repair_mounted(found, &root, &uuid, log);
+    let repaired = repair_mounted(found, &root, &uuid, speech, log);
     let unmounted = install::run_when_free(log, "umount", &[&install::path(&root)]);
     let said = repaired?;
     unmounted?;
@@ -326,6 +329,7 @@ fn repair_mounted(
     found: &Found,
     root: &Path,
     uuid: &str,
+    speech: bool,
     log: &mut Log,
 ) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
@@ -376,6 +380,7 @@ fn repair_mounted(
         serial: &arguments,
         // A system that has serial console settings keeps them.
         keep_serial: true,
+        speech,
     };
     let entries = machine::boot_entries();
     install::startup_on(&disk, &startup, entries, log)?;

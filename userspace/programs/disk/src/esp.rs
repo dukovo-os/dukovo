@@ -98,6 +98,29 @@ fn find(mut node: NodeRef, path: &str) -> Result<Option<NodeRef>, String> {
     Ok(Some(node))
 }
 
+/// The names of the files directly in the directory `path` of the FAT on
+/// `device`, in the order the directory has them; none when the directory
+/// is not there. Nothing is written.
+///
+/// # Errors
+///
+/// If `device` holds no FAT, or one too damaged to read.
+pub fn list_files(device: Device, path: &str) -> Result<Vec<String>, String> {
+    let fs = FatFs::mount(BlockFile::new(device, true).into_ref(), true).map_err(describe)?;
+    let Some(dir) = find(fs.root(), path)?.filter(|node| node.kind() == Kind::Directory) else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    dir.list(0, &mut |_, entry, kind| {
+        if kind == Kind::File {
+            names.push(entry.to_string());
+        }
+        true
+    })
+    .map_err(describe)?;
+    Ok(names)
+}
+
 /// The first `most` bytes of the file `path` of the FAT on `device`, or
 /// `None` if it has none. Nothing is written.
 ///
@@ -322,6 +345,19 @@ mod tests {
         // Nothing there, or nothing on the way, is nothing to remove.
         remove_tree(image.device(), "EFI/Dukovo/a").unwrap();
         remove_tree(image.device(), "none/at/all").unwrap();
+    }
+
+    #[test]
+    fn the_files_of_a_folder_are_listed_without_its_folders() {
+        let image = Image::new("list");
+        for path in ["EFI/Dukovo/boot.efi", "EFI/Dukovo/speech-x.dat", "EFI/Dukovo/a/radix"] {
+            put_file(image.device(), path, b"bytes").unwrap();
+        }
+        let mut names = list_files(image.device(), "EFI/Dukovo").unwrap();
+        names.sort();
+        assert_eq!(names, ["boot.efi", "speech-x.dat"]);
+        assert_eq!(list_files(image.device(), "EFI/none"), Ok(Vec::new()));
+        assert_eq!(list_files(image.device(), "EFI/Dukovo/boot.efi"), Ok(Vec::new()));
     }
 
     #[test]
