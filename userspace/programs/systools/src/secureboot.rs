@@ -160,7 +160,16 @@ fn status(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     let dukovo = util::kernel_word("loader=").as_deref() == Some("dukovo");
-    let report = status::gather(&Firmware, &Places::system(), dukovo);
+    let mut report = status::gather(&Firmware, &Places::system(), dukovo);
+    // Who signed the copy the firmware starts, which carries the owner's
+    // signature where `sign` added it: only root reads the partitions, and
+    // the release's copy stands in for anyone else.
+    if dukovo
+        && util::own_user() == 0
+        && let Some(bytes) = started_manager()
+    {
+        report.manager = status::manager_of(&bytes);
+    }
     if json {
         let line = serde_json::to_string(&report).map_err(|err| util::fail(err.to_string()))?;
         println!("{line}");
@@ -168,6 +177,16 @@ fn status(args: &mut Args) -> Result<i32, Fail> {
         print!("{}", report.text());
     }
     Ok(0)
+}
+
+/// The boot manager on the first EFI system partition that holds one:
+/// they are kept the same, by the release and by `sign`.
+fn started_manager() -> Option<Vec<u8>> {
+    let names = programs::all_partitions().ok()?;
+    names.iter().find_map(|name| {
+        let disk = Disk::of(name);
+        disk.read(keep_boot::MANAGER, programs::MOST + 1).ok().flatten()
+    })
 }
 
 /// The carried files of `places`, or why there are none to apply.

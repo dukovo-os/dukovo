@@ -65,9 +65,12 @@ Lockdown: on (integrity)
 
 	_Secure Boot_ is the firmware's *SecureBoot*, *SetupMode*, *AuditMode*
 	and *DeployedMode*. _Started by_ is the boot loader that started the
-	system, and for Dukovo's boot manager the certificates that signed
-	_/system/boot/dukovo/boot.efi_ with a signature that vouches for it;
-	the line says when the file is not there or is not signed. _Keys_ names
+	system, and for Dukovo's boot manager the certificates that signed it
+	with a signature that vouches for it: for root, the copy on the EFI
+	system partition that the firmware starts, which carries the owner's
+	signature once *sign* added it; for anyone else, the release's copy,
+	_/system/boot/dukovo/boot.efi_. The line says when the file is not
+	there or is not signed. _Keys_ names
 	the way the machine starts: *Dukovo's certificate in db*, *the owner's
 	own keys* (the certificate in *db* is the one in
 	_/system/state/secureboot/db.pem_), *firmware's keys only* (Dukovo

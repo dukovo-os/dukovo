@@ -209,12 +209,19 @@ fn revocation_dates(
 
 /// The boot manager's file and who signed it.
 fn read_manager(places: &Places) -> Manager {
-    let bytes = match std::fs::read(&places.manager) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Manager::Missing,
-        Err(err) => return Manager::Unreadable { why: err.to_string() },
-    };
-    match programs::signers(&bytes) {
+    match std::fs::read(&places.manager) {
+        Ok(bytes) => manager_of(&bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Manager::Missing,
+        Err(err) => Manager::Unreadable { why: err.to_string() },
+    }
+}
+
+/// Who signed the boot manager `bytes`: the release's copy, or the one on
+/// an EFI system partition, which carries the owner's signature too once
+/// `secureboot sign` added it.
+#[must_use]
+pub fn manager_of(bytes: &[u8]) -> Manager {
+    match programs::signers(bytes) {
         Ok(signers) if signers.is_empty() => Manager::Unsigned,
         Ok(signers) => Manager::Signed { signers },
         Err(why) => Manager::Unreadable { why },
