@@ -127,6 +127,7 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
         ["key", "secure-boot"] => crate::release_secure_boot::key(ctx, false),
         ["key", "secure-boot", "--replace"] => crate::release_secure_boot::key(ctx, true),
+        ["key", "secure-boot", "pr"] => crate::release_secure_boot::propose(ctx),
         ["verify-build", version] => crate::release_secure_boot::verify_build(ctx, version),
         ["root"] => root(ctx, None),
         ["root", "--repo", repo] => root(ctx, Some(Path::new(repo))),
