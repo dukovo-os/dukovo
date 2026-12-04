@@ -55,6 +55,12 @@ tuf = { path = "../tuf" }
 # secureboot(8)'s key variables: their signature lists, the signed
 # writes of them and the certificates in them (ADR 0967).
 authenticode = { path = "../authenticode" }
+# secureboot(8) makes RSA keys for the firmware's PK, KEK and db with
+# RustCrypto's rsa (Apache-2.0 OR MIT), which generates and nothing else
+# here: ring signs with them. Its random numbers are the kernel's, through
+# getrandom's SysRng.
+rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding"] }
+getrandom = { version = "0.4.3", default-features = false, features = ["sys_rng"] }
 # system-release(8) checks a signed system release, such as an install
 # stick's, with the crate ob signs releases with (ADR 0308).
 system-release = { path = "../system-release" }

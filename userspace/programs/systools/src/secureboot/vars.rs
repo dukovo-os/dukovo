@@ -161,8 +161,11 @@ impl Store for Firmware {
 
     fn mode(&self) -> Result<Mode, Status> {
         let flag = |name: &str| -> Result<Option<bool>, Status> {
-            let value =
-                efiboot::get_of(platform::GLOBAL_VARIABLE_LOW, platform::GLOBAL_VARIABLE_HIGH, name)?;
+            let value = efiboot::get_of(
+                platform::GLOBAL_VARIABLE_LOW,
+                platform::GLOBAL_VARIABLE_HIGH,
+                name,
+            )?;
             Ok(value.map(|bytes| bytes.first() == Some(&1)))
         };
         let setup_mode = flag("SetupMode")?;
