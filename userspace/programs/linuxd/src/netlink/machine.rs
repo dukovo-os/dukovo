@@ -20,11 +20,21 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
-/// IFF_BROADCAST, IFF_RUNNING and IFF_LOWER_UP, the interface flags this
-/// module reads or adds.
+use super::space::SpaceLink;
+
+/// IFF_UP, IFF_BROADCAST, IFF_LOOPBACK, IFF_RUNNING, IFF_MULTICAST and
+/// IFF_LOWER_UP, the interface flags this module reads or adds.
+const IFF_UP: u32 = 0x1;
 const IFF_BROADCAST: u32 = 0x2;
+const IFF_LOOPBACK: u32 = 0x8;
 const IFF_RUNNING: u32 = 0x40;
+const IFF_MULTICAST: u32 = 0x1000;
 const IFF_LOWER_UP: u32 = 0x1_0000;
+
+/// `ifi_type` of a loopback interface and of an Ethernet one
+/// (ARPHRD_LOOPBACK and ARPHRD_ETHER).
+const ARPHRD_LOOPBACK: u16 = 772;
+const ARPHRD_ETHER: u16 = 1;
 
 /// IF_OPER_UNKNOWN, IF_OPER_DOWN and IF_OPER_UP, `IFLA_OPERSTATE`.
 const IF_OPER_UNKNOWN: u8 = 0;
@@ -420,23 +430,88 @@ pub(super) fn parse_ipv4(link: &Link, text: &str) -> Vec<Address> {
     text.lines()
         .filter_map(|line| {
             let (address, prefix_len) = parse_cidr::<Ipv4Addr>(line.trim(), 32)?;
-            // Linux gives no broadcast address to a /31 or a /32, nor to
-            // an interface that has none.
-            let broadcast = (link.flags & IFF_BROADCAST != 0 && prefix_len < 31).then(|| {
-                let mask = u32::MAX << (32 - u32::from(prefix_len));
-                Ipv4Addr::from(u32::from(address) | !mask)
-            });
-            Some(Address {
-                index: link.index,
-                address: IpAddr::V4(address),
-                prefix_len,
-                scope: scope_v4(address),
-                flags: IFA_F_PERMANENT,
-                broadcast,
-                label: Some(link.name.clone()),
-                preferred: u32::MAX,
-                valid: u32::MAX,
-            })
+            Some(ipv4_address(link, address, prefix_len))
+        })
+        .collect()
+}
+
+/// The IPv4 address `address`/`prefix_len` of `link`, which stays for
+/// good.
+fn ipv4_address(link: &Link, address: Ipv4Addr, prefix_len: u8) -> Address {
+    // Linux gives no broadcast address to a /31 or a /32, nor to an
+    // interface that has none.
+    let broadcast = (link.flags & IFF_BROADCAST != 0 && prefix_len < 31).then(|| {
+        let mask = u32::MAX << (32 - u32::from(prefix_len));
+        Ipv4Addr::from(u32::from(address) | !mask)
+    });
+    Address {
+        index: link.index,
+        address: IpAddr::V4(address),
+        prefix_len,
+        scope: scope_v4(address),
+        flags: IFA_F_PERMANENT,
+        broadcast,
+        label: Some(link.name.clone()),
+        preferred: u32::MAX,
+        valid: u32::MAX,
+    }
+}
+
+/// The IPv6 address `address`/`prefix_len` of `link`, which stays for
+/// good: one that was given, as the `ipv6` file says it.
+fn ipv6_address(link: &Link, address: Ipv6Addr, prefix_len: u8) -> Address {
+    Address {
+        index: link.index,
+        address: IpAddr::V6(address),
+        prefix_len,
+        scope: scope_v6(address),
+        flags: IFA_F_PERMANENT,
+        broadcast: None,
+        label: None,
+        preferred: u32::MAX,
+        valid: u32::MAX,
+    }
+}
+
+/// The interface a network space's `link` is, with the flags Linux shows
+/// for `lo` and for an Ethernet card: a loopback is up and runs with an
+/// unknown operating state, a card that is up is up in that state, and
+/// one that is down has no `RUNNING` or `LOWER_UP` flag. The space keeps
+/// no hardware address for its card and no counters, so they are left
+/// empty; `lo` has the all-zero address Linux gives it.
+pub(super) fn link_of_space(link: &SpaceLink) -> Link {
+    let mut flags = if link.loopback { IFF_LOOPBACK } else { IFF_BROADCAST | IFF_MULTICAST };
+    let operstate = match (link.up, link.loopback) {
+        (false, _) => IF_OPER_DOWN,
+        (true, true) => IF_OPER_UNKNOWN,
+        (true, false) => IF_OPER_UP,
+    };
+    if link.up {
+        flags |= IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+    }
+    let zeros = if link.loopback { vec![0; 6] } else { Vec::new() };
+    Link {
+        index: link.index,
+        name: link.name.clone(),
+        kind: if link.loopback { ARPHRD_LOOPBACK } else { ARPHRD_ETHER },
+        flags,
+        mtu: link.mtu,
+        address: zeros.clone(),
+        broadcast: zeros,
+        operstate,
+        stats: Stats::default(),
+    }
+}
+
+/// The addresses a network space's `link` has, as `link` (from
+/// [`link_of_space`]) shows them.
+pub(super) fn addresses_of_space(link: &Link, listed: &SpaceLink) -> Vec<Address> {
+    listed
+        .addresses
+        .iter()
+        .map(|&(address, prefix_len)| match address {
+            IpAddr::V4(address) => ipv4_address(link, address, prefix_len),
+            IpAddr::V6(address) => ipv6_address(link, address, prefix_len),
         })
         .collect()
 }

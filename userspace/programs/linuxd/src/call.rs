@@ -10,11 +10,15 @@
 //! handlers of the calls work through [`Process`], so that the host's
 //! tests run them against [`Fake`], a process in memory.
 
+use std::sync::Arc;
+
 use radix_abi::capability::{self, ObjectKind};
 use radix_abi::directory::FileStatus;
+use radix_abi::errors::Kernel;
 use radix_abi::linux_call::{self, GiveFlags};
 use radix_abi::{file, number_space, process, startup};
 
+use crate::netlink::space::{KernelSpace, Space};
 use crate::sys::{SYS, errno_of};
 
 /// What a handler answers: Linux's result, or the errno it fails with.
@@ -75,6 +79,12 @@ pub trait Process {
     /// The node number (`st_ino`) of the file the caller's descriptor `fd`
     /// holds: EBADF if it is not open, ENOTSOCK if it is not a file.
     fn node_of(&mut self, fd: i32) -> Result<u64, i32>;
+
+    /// The network space the caller's sockets are made in (ADR 0638), with
+    /// the control right only if the caller has CAP_NET_ADMIN in it; none
+    /// for a caller in the machine's. EMFILE if linuxd has no descriptor
+    /// to hold it in.
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32>;
 }
 
 /// Reads a value of Linux's, laid out as the caller's memory holds it,
@@ -212,6 +222,19 @@ impl Process for Call {
         let id = &status[FileStatus::OFFSET_ID..FileStatus::OFFSET_ID + 8];
         Ok(u64::from_le_bytes(id.try_into().expect("eight bytes")))
     }
+
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
+        let slot = self.slot;
+        // The descriptor holds the capability for as long as the socket
+        // does, and the space closes it.
+        match sysapi::kernel::new_descriptor(|to| linux_call::network_space(&SYS, slot, to)) {
+            Ok(fd) => Ok(Some(Arc::new(KernelSpace::new(fd)?))),
+            // The caller is in the machine's network, which has no space.
+            Err(status) if Kernel::from_status(status) == Some(Kernel::InvalidArgument) => Ok(None),
+            Err(status) if Kernel::from_status(status) == Some(Kernel::NoRoom) => Err(libc::EMFILE),
+            Err(status) => Err(errno_of(status)),
+        }
+    }
 }
 
 /// A process in memory, for the host's tests: its memory a list of
@@ -227,6 +250,9 @@ pub struct Fake {
     pub descriptors: std::collections::BTreeMap<i32, (ObjectKind, Option<u64>)>,
     /// What linuxd's slots hold, for `give`, as the descriptors do.
     pub slots: std::collections::BTreeMap<u32, (ObjectKind, Option<u64>)>,
+    /// What `network_space` answers: the space its sockets are made in, if
+    /// it is in one, or the errno that fails the call.
+    pub space: Result<Option<Arc<dyn Space>>, i32>,
 }
 
 #[cfg(test)]
@@ -238,6 +264,7 @@ impl Fake {
             regions: vec![(address, vec![0; len])],
             descriptors: std::collections::BTreeMap::new(),
             slots: std::collections::BTreeMap::new(),
+            space: Ok(None),
         }
     }
 
@@ -309,6 +336,10 @@ impl Process for Fake {
             (ObjectKind::File, Some(node)) => Ok(node),
             _ => Err(libc::ENOTSOCK),
         }
+    }
+
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
+        self.space.clone()
     }
 }
 

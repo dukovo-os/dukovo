@@ -68,7 +68,7 @@ fn names(children: &[Child]) -> Vec<&str> {
 }
 
 fn text(tree: &Tree<Fake>, node: Node) -> String {
-    String::from_utf8(tree.open(node).unwrap()).unwrap()
+    String::from_utf8(tree.open(node, 0).unwrap()).unwrap()
 }
 
 fn process(pid: u64, entry: Entry) -> Node {
@@ -331,7 +331,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
         texts.push(child.name.clone());
         let Some(pid) = decimal(&child.name) else { continue };
         for entry in [Entry::Status, Entry::Stat, Entry::Statm, Entry::Comm, Entry::Cmdline] {
-            if let Ok(bytes) = tree.open(process(pid, entry)) {
+            if let Ok(bytes) = tree.open(process(pid, entry), 0) {
                 texts.push(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
@@ -340,7 +340,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
             let tid = decimal(&task.name).unwrap();
             for entry in [Entry::Status, Entry::Stat] {
                 let node = Node::thread(pid, tid, entry).unwrap();
-                texts.push(String::from_utf8_lossy(&tree.open(node).unwrap()).into_owned());
+                texts.push(String::from_utf8_lossy(&tree.open(node, 0).unwrap()).into_owned());
             }
         }
     }
@@ -379,7 +379,7 @@ fn a_number_it_is_given_is_taken_back_to_the_machines() {
     // number is no name in the container's `/proc`.
     let tree = tree();
     assert_eq!(text(&tree, process(2, Entry::Cmdline)), "sleep\0 5\0");
-    assert_eq!(tree.open(process(80005, Entry::Cmdline)), Err(libc::ENOENT));
+    assert_eq!(tree.open(process(80005, Entry::Cmdline), 0), Err(libc::ENOENT));
 }
 
 #[test]
@@ -391,4 +391,41 @@ fn a_process_that_has_ended_is_gone_from_the_containers_files() {
         .in_container(Box::new(space()));
     assert_eq!(tree.attr(process(2, Entry::Dir), 80001), Err(libc::ENOENT));
     assert_eq!(cgroup(&tree, "cgroup.procs"), "1\n");
+}
+
+#[test]
+fn the_net_files_of_a_container_process_are_the_kernels_of_its_machine_number() {
+    // `/proc/2/net/route` is the file of the network the process is in,
+    // which the kernel keeps in the folder of its machine number.
+    let machine = machine()
+        .with("/processes/80005/net/route", "Iface\tDestination\teth0\n")
+        .with("/processes/80001/net/route", "Iface\tDestination\tinit\n");
+    let tree = Tree::new(machine, Arc::new(Netlinks::new(Box::new(NoFiles))), None, (1000, 100))
+        .in_container(Box::new(space()));
+    assert_eq!(text(&tree, process(2, Entry::NetRoute)), "Iface\tDestination\teth0\n");
+    assert_eq!(text(&tree, process(1, Entry::NetRoute)), "Iface\tDestination\tinit\n");
+    assert_eq!(tree.open(process(80005, Entry::NetRoute), 0), Err(libc::ENOENT));
+}
+
+#[test]
+fn a_container_process_reads_and_writes_the_settings_of_its_space() {
+    // The reader is named by its machine number, as the filesystem's
+    // requests name it, and its space is the kernel's for that process.
+    let network = Arc::new(crate::netlink::space::FakeSpace::new(true));
+    let shared: Arc<dyn crate::netlink::space::Space> = network.clone();
+    let tree = Tree::new(
+        machine().with_space(80001, shared),
+        Arc::new(Netlinks::new(Box::new(NoFiles))),
+        None,
+        (1000, 100),
+    )
+    .in_container(Box::new(space()));
+    let forward = Node::Fixed(Fixed::Ipv4Forward);
+    assert_eq!(tree.open(forward, 80001).unwrap(), b"0\n");
+    tree.write(forward, 80001, b"1\n").unwrap();
+    assert_eq!(tree.open(forward, 80001).unwrap(), b"1\n");
+    // A process of the container that is on the person's network, as one
+    // of a container with no network namespace is, has the machine's.
+    assert_eq!(tree.open(forward, 80005).unwrap(), b"0\n");
+    assert_eq!(tree.write(forward, 80005, b"1"), Err(libc::EACCES));
 }

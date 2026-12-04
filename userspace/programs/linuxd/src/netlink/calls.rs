@@ -17,7 +17,7 @@ use crate::call::{Answer, Process, read_value};
 use crate::serve::nr;
 use crate::sys::slot_of;
 
-use super::socket::{Caller, NlAddress};
+use super::socket::{Caller, NlAddress, Origin};
 use super::{Netlinks, id_of};
 
 /// AF_NETLINK, SOCK_DGRAM and SOCK_RAW, the types `socket` takes, and
@@ -78,9 +78,12 @@ pub(super) fn socket(netlinks: &Netlinks, process: &mut dyn Process, args: &[u64
     if int(args[2]) != NETLINK_ROUTE {
         return Err(libc::EPROTONOSUPPORT);
     }
+    // The socket keeps the network space it is made in. A program whose
+    // space cannot be had does not get the machine's network in its place.
+    let origin = Origin { space: process.network_space()?, process: process.who().process };
     // The file is opened with the table free: opening it reaches linuxd's
     // filesystem, which asks the table whether the socket exists.
-    let id = netlinks.table().create(kind);
+    let id = netlinks.table().create(kind, origin);
     let file = netlinks.files.open(id).inspect_err(|_| netlinks.table().remove(id))?;
     // SOCK_NONBLOCK needs no flag: linuxd never waits in any call.
     let given = process.give(slot_of(file.as_raw_fd()), requested & SOCK_CLOEXEC != 0);
@@ -99,7 +102,7 @@ pub(super) fn call(
     let node = process.node_of(int(args[0]))?;
     let id = id_of(node).filter(|&id| netlinks.exists(id)).ok_or(libc::ENOTSOCK)?;
     let who = process.who();
-    let caller = Caller { process: who.local_process, root: who.user == 0 };
+    let caller = Caller { process: who.local_process, machine: who.process, root: who.user == 0 };
     match number {
         nr::BIND => bind(netlinks, process, id, &caller, args),
         nr::CONNECT => connect(netlinks, process, id, &caller, args),

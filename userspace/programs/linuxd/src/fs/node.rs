@@ -106,6 +106,12 @@ pub enum Generated {
     Somaxconn,
     /// `/proc/sys/net/ipv4/ip_local_port_range`.
     PortRange,
+    /// `/proc/sys/net/ipv4/ip_forward`.
+    IpForward,
+    /// `/proc/sys/net/ipv4/ping_group_range`.
+    PingGroupRange,
+    /// `/proc/sys/net/ipv4/ip_unprivileged_port_start`.
+    UnprivilegedPortStart,
     /// `/sys/fs/cgroup/memory.current` of the machine.
     MemoryCurrent,
     /// `/proc/sys/kernel/domainname`.
@@ -248,9 +254,28 @@ fixed_nodes! {
         is What::Generated(Generated::Cgroup(CgroupFile::IoMax));
     CgroupIoStat: "io.stat" in SysFsCgroup
         is What::Generated(Generated::Cgroup(CgroupFile::IoStat));
+
+    Ipv4Forward: "ip_forward" in NetIpv4 is What::Generated(Generated::IpForward);
+    Ipv4PingGroupRange: "ping_group_range" in NetIpv4
+        is What::Generated(Generated::PingGroupRange);
+    Ipv4UnprivilegedPortStart: "ip_unprivileged_port_start" in NetIpv4
+        is What::Generated(Generated::UnprivilegedPortStart);
 }
 
 impl Fixed {
+    /// The name of the network space's setting the node shows, which the
+    /// reader's space keeps (`setting` of radix-network-space(2)): the
+    /// node is a sysctl of `/proc/sys/net/ipv4` that a space has.
+    pub fn setting(self) -> Option<&'static str> {
+        match self {
+            Fixed::Ipv4Forward => Some("ip_forward"),
+            Fixed::Ipv4PingGroupRange => Some("ping_group_range"),
+            Fixed::Ipv4UnprivilegedPortStart => Some("ip_unprivileged_port_start"),
+            Fixed::Ipv4PortRange => Some("ip_local_port_range"),
+            _ => None,
+        }
+    }
+
     /// The cgroup file the node is, in a container, where the node is one
     /// of `/sys/fs/cgroup`'s that a container's domain has figures for.
     /// `cpu.max` is not: the kernel has no CPU quota.
@@ -490,17 +515,19 @@ impl Entry {
         (self as usize) < Entry::THREAD_ENTRIES
     }
 
-    /// The kernel's file a net entry copies.
-    pub fn net_path(self) -> Option<&'static str> {
+    /// The name of the file of the kernel's `/processes/<n>/net` that a
+    /// net entry copies, which shows the network of the space process
+    /// `n` is in.
+    pub fn net_file(self) -> Option<&'static str> {
         Some(match self {
-            Entry::NetDev => "/processes/net/dev",
-            Entry::NetRoute => "/processes/net/route",
-            Entry::NetTcp => "/processes/net/tcp",
-            Entry::NetUdp => "/processes/net/udp",
-            Entry::NetTcp6 => "/processes/net/tcp6",
-            Entry::NetUdp6 => "/processes/net/udp6",
-            Entry::NetIfInet6 => "/processes/net/if_inet6",
-            Entry::NetIpv6Route => "/processes/net/ipv6_route",
+            Entry::NetDev => "dev",
+            Entry::NetRoute => "route",
+            Entry::NetTcp => "tcp",
+            Entry::NetUdp => "udp",
+            Entry::NetTcp6 => "tcp6",
+            Entry::NetUdp6 => "udp6",
+            Entry::NetIfInet6 => "if_inet6",
+            Entry::NetIpv6Route => "ipv6_route",
             _ => return None,
         })
     }
@@ -677,6 +704,16 @@ fn within(number: u64, first: u32, limit: u32) -> Option<u32> {
 }
 
 impl Node {
+    /// The name of the network space's setting the node shows, if it is
+    /// the file of one: what the reader's space keeps, which the reader
+    /// may read and, if the file's permissions say so, write.
+    pub fn setting(self) -> Option<&'static str> {
+        match self {
+            Node::Fixed(fixed) => fixed.setting(),
+            _ => None,
+        }
+    }
+
     /// A file or directory of process `pid`, if the process has a node.
     pub fn process(pid: u64, entry: Entry) -> Option<Node> {
         Some(Node::Process { pid: within(pid, 1, PROCESS_LIMIT)?, entry })
@@ -777,7 +814,7 @@ impl Node {
         match self {
             Node::Fixed(fixed) => Node::Fixed(fixed.parent()),
             Node::Process { entry: Entry::Dir, .. } => Node::Fixed(Fixed::Proc),
-            Node::Process { pid, entry } if entry.net_path().is_some() => {
+            Node::Process { pid, entry } if entry.net_file().is_some() => {
                 Node::Process { pid, entry: Entry::Net }
             }
             Node::Process { pid, .. } => Node::Process { pid, entry: Entry::Dir },

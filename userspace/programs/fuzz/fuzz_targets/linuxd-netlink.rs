@@ -11,7 +11,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use linuxd::netlink::wire::{self, Action, HEADER, Lookup};
+use linuxd::netlink::wire::{self, Action, Change, HEADER, Lookup};
 
 /// NLMSG_ERROR, the type of the answer to a request that fails.
 const NLMSG_ERROR: u16 = 2;
@@ -32,15 +32,20 @@ fuzz_target!(|data: &[u8]| {
     }
     assert!(taken <= data.len() / HEADER);
 
-    // The two kinds of sender are served alike, except for the errno of a
-    // request that would change the network.
-    let plain: Vec<_> = wire::requests(data, false).collect();
-    let root: Vec<_> = wire::requests(data, true).collect();
+    // The two kinds of sender that may change nothing are served alike,
+    // except for the errno of a request that would change the network.
+    let plain: Vec<_> = wire::requests(data, Change::Denied).collect();
+    let root: Vec<_> = wire::requests(data, Change::Unsupported).collect();
+    let space: Vec<_> = wire::requests(data, Change::Allowed).collect();
     assert_eq!(plain.len(), taken);
     assert_eq!(root.len(), taken);
+    assert_eq!(space.len(), taken);
 
-    for ((message, action), (same, with_right)) in plain.into_iter().zip(root) {
+    for (((message, action), (same, with_right)), (also, allowed)) in
+        plain.into_iter().zip(root).zip(space)
+    {
         assert_eq!(message, same);
+        assert_eq!(message, also);
         match (action, with_right) {
             (Action::Refuse(without), Action::Refuse(with)) => {
                 assert!(matches!(without, EPERM | EOPNOTSUPP | EINVAL));
@@ -53,6 +58,24 @@ fuzz_target!(|data: &[u8]| {
             Action::Link(Lookup::Index(index)) => assert!(index > 0),
             Action::Link(Lookup::Name(name)) => assert!(name.len() <= 15 && !name.contains(&0)),
             Action::Ignore | Action::Refuse(_) => {}
+            Action::Address { .. } | Action::LinkState { .. } => {
+                panic!("a sender that may change nothing changed something")
+            }
+        }
+
+        // A sender that may change a space is served as the others for
+        // what reads, and what it changes is one address of a length its
+        // family has, or one interface that is named.
+        match allowed {
+            Action::Address { address, prefix, .. } => {
+                assert!(prefix <= if address.is_ipv4() { 32 } else { 128 });
+            }
+            Action::LinkState { lookup: Lookup::Index(index), .. } => assert!(index > 0),
+            Action::LinkState { lookup: Lookup::Name(name), .. } => {
+                assert!(name.len() <= 15 && !name.contains(&0));
+            }
+            Action::Refuse(errno) => assert!(matches!(errno, EOPNOTSUPP | EINVAL | EPERM)),
+            read => assert_eq!(read, action),
         }
 
         // An error for the request reads back as one message that echoes

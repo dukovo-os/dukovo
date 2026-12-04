@@ -10,11 +10,13 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use radix_abi::capability::ObjectKind;
 
 use super::machine::{Fixed, Link, Stats};
+use super::space::{FakeSpace, Space};
 use super::wire::{self, HEADER};
 use super::{Netlinks, SocketFiles, id_of, node_of};
 use crate::call::{Answer, Fake, Process, Who};
@@ -123,6 +125,10 @@ impl Process for Program {
     fn node_of(&mut self, fd: i32) -> Result<u64, i32> {
         self.memory.node_of(fd)
     }
+
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
+        self.memory.network_space()
+    }
 }
 
 /// What a receive gave the program.
@@ -161,6 +167,25 @@ impl Session {
         };
         let program = Program { memory: Fake::new(who, BASE, MEMORY), opened, full: None };
         Session { netlinks, program }
+    }
+
+    /// A program whose sockets are made in `space`, whose routes are read
+    /// from the files of `processes`.
+    fn in_space(space: &Arc<FakeSpace>, processes: &PathBuf) -> Session {
+        let mut session = Session::new(Fixed::qemu());
+        let opened = Opened::default();
+        let machine = Box::new(Fixed::qemu());
+        session.netlinks = Netlinks::with_machine(Box::new(Files(opened.clone())), machine)
+            .with_processes(processes);
+        session.program.opened = opened;
+        session.enter(space);
+        session
+    }
+
+    /// Puts the program in `space`, as the sockets it makes next find it.
+    fn enter(&mut self, space: &Arc<FakeSpace>) {
+        let space: Arc<dyn Space> = space.clone();
+        self.program.memory.space = Ok(Some(space));
     }
 
     fn call(&mut self, number: u64, args: [u64; 6]) -> Answer {
@@ -1139,4 +1164,202 @@ fn two_programs_of_a_process_each_get_all_of_a_list() {
     assert_eq!(session.list(second, 4096).len(), 5);
     let pids = [session.own_address(first).0, session.own_address(second).0];
     assert_eq!(pids, [PROCESS as u32, 0xffff_f000]);
+}
+
+/// A folder of processes with the route files of process `PROCESS`'s
+/// space: the network 10.88.0.0/16 and a default route through its
+/// gateway, and fd00:88::/64.
+fn processes_with_routes(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("linuxd-space-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let net = folder.join(PROCESS.to_string()).join("net");
+    std::fs::create_dir_all(&net).unwrap();
+    std::fs::write(
+        net.join("route"),
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+         eth0\t0000580A\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
+         eth0\t00000000\t0100580A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        net.join("ipv6_route"),
+        "fd000088000000000000000000000000 40 00000000000000000000000000000000 00 \
+         00000000000000000000000000000000 00000100 00000000 00000000 00000001     eth0\n",
+    )
+    .unwrap();
+    folder
+}
+
+/// The names in a list of RTM_NEWLINK messages.
+fn names(links: &[Vec<u8>]) -> Vec<String> {
+    links.iter().map(|link| link_name(link)).collect()
+}
+
+#[test]
+fn a_socket_in_a_space_lists_the_spaces_interfaces_and_not_the_machines() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("links");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    assert_eq!(names(&session.list(fd, 4096)), ["lo", "eth0"]);
+    // One of them by name, as `ip link show eth0` asks.
+    let mut by_name = vec![0u8; 16];
+    by_name.extend_from_slice(&[9, 0, 3, 0, b'e', b't', b'h', b'0', 0, 0, 0, 0]);
+    session.send(fd, &request(RTM_GETLINK, NLM_F_REQUEST, 2, &by_name)).unwrap();
+    assert_eq!(link_name(&session.receive(fd, 4096, 0).unwrap().bytes), "eth0");
+    // The machine's card is not in it.
+    let mut machines = vec![0u8; 16];
+    machines.extend_from_slice(&[9, 0, 3, 0, b'n', b'e', b't', b'0', 0, 0, 0, 0]);
+    session.send(fd, &request(RTM_GETLINK, NLM_F_REQUEST, 3, &machines)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), -libc::ENODEV);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_socket_in_a_space_lists_its_addresses_and_the_routes_of_a_process_in_it() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("routes");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    session.send(fd, &glibc_request(RTM_GETADDR, 1)).unwrap();
+    // 127.0.0.1 and 10.88.0.2, then ::1 and fd00:88::2.
+    assert_eq!(session.list(fd, 4096).len(), 4);
+    session.send(fd, &go_request(RTM_GETROUTE, 2, 2)).unwrap();
+    assert_eq!(session.list(fd, 4096).len(), 2);
+    session.send(fd, &glibc_request(RTM_GETROUTE, 3)).unwrap();
+    assert_eq!(session.list(fd, 4096).len(), 3);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_space_with_no_route_files_lists_no_routes() {
+    let space = Arc::new(FakeSpace::new(true));
+    let mut session = Session::in_space(&space, &PathBuf::from("/nowhere"));
+    let fd = session.route_socket();
+    session.send(fd, &glibc_request(RTM_GETROUTE, 1)).unwrap();
+    assert!(session.list(fd, 4096).is_empty());
+}
+
+#[test]
+fn a_socket_keeps_the_space_it_was_made_in() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("kept");
+    let mut session = Session::in_space(&space, &folder);
+    let inside = session.route_socket();
+    // The program leaves the space, as a process of the machine's
+    // network does: its next socket is the machine's, and the first is
+    // still the space's.
+    session.program.memory.space = Ok(None);
+    let outside = session.route_socket();
+    session.send(inside, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    session.send(outside, &glibc_request(RTM_GETLINK, 2)).unwrap();
+    assert_eq!(names(&session.list(inside, 4096)), ["lo", "eth0"]);
+    assert_eq!(names(&session.list(outside, 4096)), ["lo", "net0"]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_socket_whose_space_cannot_be_had_is_not_made_and_the_machines_is_not_shown() {
+    let mut session = Session::new(Fixed::qemu());
+    session.program.memory.space = Err(libc::EMFILE);
+    assert_eq!(session.open(SOCK_RAW, 0), Err(libc::EMFILE));
+    assert!(session.netlinks.ids().is_empty());
+}
+
+#[test]
+fn a_program_with_the_right_adds_an_address_to_lo_and_reads_it_back() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("add");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    let body = [2, 8, 0, 0, 1, 0, 0, 0, 8, 0, 2, 0, 127, 0, 0, 2];
+    session.send(fd, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 5, &body)).unwrap();
+    let ack = session.receive(fd, 4096, 0).unwrap().bytes;
+    assert_eq!((error_of(&ack), seq_of(&ack)), (0, 5));
+    assert_eq!(space.calls(), ["address 1 true 127.0.0.2/8"]);
+    session.send(fd, &go_request(RTM_GETADDR, 6, 2)).unwrap();
+    // 127.0.0.1 and 127.0.0.2 of lo, and 10.88.0.2 of eth0.
+    assert_eq!(session.list(fd, 4096).len(), 3);
+    // Taken away again, an address that is not there is not.
+    session.send(fd, &request(21, NLM_F_REQUEST | NLM_F_ACK, 7, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), 0);
+    session.send(fd, &request(21, NLM_F_REQUEST | NLM_F_ACK, 8, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), -libc::EADDRNOTAVAIL);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_program_with_the_right_brings_lo_up_and_down() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("link");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    // ifinfomsg: index 1, IFF_UP in flags and in the change mask.
+    let mut body = vec![0u8; 16];
+    body[4..8].copy_from_slice(&1i32.to_ne_bytes());
+    body[12..16].copy_from_slice(&1u32.to_ne_bytes());
+    session.send(fd, &request(RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), 0);
+    body[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    session.send(fd, &request(RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 2, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(fd, 4096, 0).unwrap().bytes), 0);
+    assert_eq!(space.calls(), ["set_link 1 false", "set_link 1 true"]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_program_without_the_right_is_refused_and_the_space_is_not_changed() {
+    let space = Arc::new(FakeSpace::new(false));
+    let folder = processes_with_routes("denied");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    let body = [2, 8, 0, 0, 1, 0, 0, 0, 8, 0, 2, 0, 127, 0, 0, 2];
+    session.send(fd, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 5, &body)).unwrap();
+    let answer = session.receive(fd, 4096, 0).unwrap().bytes;
+    assert_eq!((error_of(&answer), seq_of(&answer)), (-libc::EPERM, 5));
+    assert!(space.calls().is_empty());
+    // Even as root of the machine: the right is the space's.
+    let mut root = Session::in_space(&space, &folder);
+    root.program.memory.who.user = 0;
+    let fd = root.route_socket();
+    root.send(fd, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 6, &body)).unwrap();
+    assert_eq!(error_of(&root.receive(fd, 4096, 0).unwrap().bytes), -libc::EPERM);
+    // What reads is served.
+    root.send(fd, &glibc_request(RTM_GETLINK, 7)).unwrap();
+    assert_eq!(root.list(fd, 4096).len(), 2);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_right_a_socket_has_is_the_one_its_program_had_when_it_made_it() {
+    let allowed = Arc::new(FakeSpace::new(true));
+    let denied = Arc::new(FakeSpace::new(false));
+    let folder = processes_with_routes("right");
+    let mut session = Session::in_space(&allowed, &folder);
+    let first = session.route_socket();
+    session.enter(&denied);
+    let second = session.route_socket();
+    let body = [2, 8, 0, 0, 1, 0, 0, 0, 8, 0, 2, 0, 127, 0, 0, 2];
+    session.send(first, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 1, &body)).unwrap();
+    session.send(second, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 2, &body)).unwrap();
+    assert_eq!(error_of(&session.receive(first, 4096, 0).unwrap().bytes), 0);
+    assert_eq!(error_of(&session.receive(second, 4096, 0).unwrap().bytes), -libc::EPERM);
+    assert_eq!(allowed.calls().len(), 1);
+    assert!(denied.calls().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_write_on_the_file_of_a_socket_in_a_space_reads_the_space_with_its_makers_routes() {
+    let space = Arc::new(FakeSpace::new(true));
+    let folder = processes_with_routes("file");
+    let mut session = Session::in_space(&space, &folder);
+    let fd = session.route_socket();
+    let id = id_of(session.program.memory.descriptors[&fd].1.unwrap()).unwrap();
+    // The file has no process to name: the one that made the socket is.
+    assert_eq!(session.netlinks.write(id, &go_request(RTM_GETROUTE, 3, 2)), Ok(17));
+    let first = session.netlinks.read(id, 4096).unwrap();
+    assert_eq!(type_of(&first), RTM_NEWROUTE);
+    let _ = std::fs::remove_dir_all(&folder);
 }

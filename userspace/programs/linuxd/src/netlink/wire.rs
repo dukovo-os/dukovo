@@ -6,11 +6,14 @@
 //!
 //! [`messages`] takes a datagram apart as Linux's `netlink_rcv_skb` does,
 //! and [`classify`] says what rtnetlink makes of each message: list a
-//! table, describe one interface, refuse with an errno, or take it
-//! without an answer. [`Builder`] writes the messages `answer` sends
-//! back. Everything here reads bytes a program chose, so each length is
+//! table, describe one interface, change an address or an interface of a
+//! network space that the sender may change, refuse with an errno, or
+//! take it without an answer. [`Builder`] writes the messages `answer`
+//! sends back. Everything here reads bytes a program chose, so each length is
 //! checked before it is used and no input makes it fail or panic; the
 //! fuzz target `linuxd-netlink` feeds it arbitrary bytes.
+
+use std::net::IpAddr;
 
 /// The size of `struct nlmsghdr`.
 pub const HEADER: usize = 16;
@@ -40,6 +43,8 @@ pub(super) const RTM_NEWLINK: u16 = 16;
 const RTM_GETLINK: u16 = 18;
 /// RTM_NEWADDR.
 pub(super) const RTM_NEWADDR: u16 = 20;
+/// RTM_DELADDR.
+const RTM_DELADDR: u16 = 21;
 /// RTM_GETADDR.
 const RTM_GETADDR: u16 = 22;
 /// RTM_NEWROUTE.
@@ -53,8 +58,22 @@ const RTNL_KIND_GET: u16 = 2;
 
 /// IFLA_IFNAME, the attribute that names an interface in a request.
 const IFLA_IFNAME: u16 = 3;
-/// The size of `struct ifinfomsg`, which an RTM_GETLINK starts with.
+/// The size of `struct ifinfomsg`, which an RTM_GETLINK or RTM_NEWLINK
+/// starts with.
 const IFINFOMSG: usize = 16;
+/// IFF_UP, the flag an RTM_NEWLINK sets or clears to bring an interface
+/// up or down.
+const IFF_UP: u32 = 0x1;
+
+/// IFA_ADDRESS and IFA_LOCAL, the attributes that give the address of an
+/// RTM_NEWADDR or RTM_DELADDR (and that an answer lists it with).
+pub(super) const IFA_ADDRESS: u16 = 1;
+pub(super) const IFA_LOCAL: u16 = 2;
+/// The size of `struct ifaddrmsg`, which those two start with.
+const IFADDRMSG: usize = 8;
+/// AF_INET and AF_INET6.
+const AF_INET: u8 = 2;
+const AF_INET6: u8 = 10;
 /// The longest interface name, without its NUL (IFNAMSIZ - 1).
 const NAME_MAX: usize = 15;
 /// NLA_TYPE_MASK: the bits of an attribute's type that are not flags.
@@ -162,21 +181,53 @@ pub enum Action<'a> {
     },
     /// Describes one interface.
     Link(Lookup<'a>),
+    /// Adds (RTM_NEWADDR) or takes away (RTM_DELADDR) an address of the
+    /// interface numbered `index`.
+    Address {
+        /// Whether it is added.
+        add: bool,
+        /// `ifa_index`.
+        index: u32,
+        /// IFA_LOCAL, or else IFA_ADDRESS.
+        address: IpAddr,
+        /// `ifa_prefixlen`, at most the address's length in bits.
+        prefix: u8,
+    },
+    /// Brings an interface up or down (RTM_NEWLINK with IFF_UP in its
+    /// change mask).
+    LinkState {
+        /// The interface.
+        lookup: Lookup<'a>,
+        /// Whether IFF_UP is set in its flags.
+        up: bool,
+    },
 }
 
-/// The messages of `datagram` with what rtnetlink does with each; `root`
-/// says whether the sender may change the machine's network, which
-/// decides the errno a request that would change it gets.
+/// What the sender of a request may change of the network it asks about,
+/// which decides what a request to change it gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing: EPERM, as for a program without CAP_NET_ADMIN.
+    Denied,
+    /// Nothing, and not for lack of the right: the machine's network is
+    /// the kernel's to set, so a request to change it is EOPNOTSUPP.
+    Unsupported,
+    /// What a network space lets its holder change.
+    Allowed,
+}
+
+/// The messages of `datagram` with what rtnetlink does with each, for a
+/// sender that may `change` the network as that says.
 pub fn requests(
     datagram: &[u8],
-    root: bool,
+    change: Change,
 ) -> impl Iterator<Item = (Message<'_>, Action<'_>)> + '_ {
-    messages(datagram).map(move |message| (message, classify(&message, root)))
+    messages(datagram).map(move |message| (message, classify(&message, change)))
 }
 
 /// What rtnetlink does with `message`, in the order of its
 /// `rtnetlink_rcv_msg`.
-pub fn classify<'a>(message: &Message<'a>, root: bool) -> Action<'a> {
+pub fn classify<'a>(message: &Message<'a>, change: Change) -> Action<'a> {
     // Messages that are not requests, and control messages, are skipped.
     if message.flags & NLM_F_REQUEST == 0 || message.kind < NLMSG_MIN_TYPE {
         return Action::Ignore;
@@ -188,10 +239,14 @@ pub fn classify<'a>(message: &Message<'a>, root: bool) -> Action<'a> {
     let Some(&family) = message.payload.first() else {
         return Action::Ignore;
     };
-    // Only requests that read are served; the rest need the right to
-    // change the network, which a person without it is told first.
+    // Requests that change the network need the right to, which a person
+    // without it is told first.
     if message.kind & 3 != RTNL_KIND_GET {
-        return Action::Refuse(if root { libc::EOPNOTSUPP } else { libc::EPERM });
+        return match change {
+            Change::Denied => Action::Refuse(libc::EPERM),
+            Change::Unsupported => Action::Refuse(libc::EOPNOTSUPP),
+            Change::Allowed => change_request(message),
+        };
     }
     let dump = message.flags & NLM_F_DUMP != 0;
     match (message.kind, dump) {
@@ -203,11 +258,20 @@ pub fn classify<'a>(message: &Message<'a>, root: bool) -> Action<'a> {
     }
 }
 
-/// The interface a single RTM_GETLINK names: by number if it gives one,
-/// else by IFLA_IFNAME; EINVAL if it names none or is malformed.
+/// The interface a single RTM_GETLINK names.
 fn link_request(payload: &[u8]) -> Action<'_> {
+    match lookup(payload) {
+        Ok(lookup) => Action::Link(lookup),
+        Err(errno) => Action::Refuse(errno),
+    }
+}
+
+/// The interface a request that starts with `struct ifinfomsg` names: by
+/// number if it gives one, else by IFLA_IFNAME; EINVAL if it names none
+/// or is malformed.
+fn lookup(payload: &[u8]) -> Result<Lookup<'_>, i32> {
     let Some(index) = u32_at(payload, 4).filter(|_| payload.len() >= IFINFOMSG) else {
-        return Action::Refuse(libc::EINVAL);
+        return Err(libc::EINVAL);
     };
     let mut name = None;
     for (kind, value) in attributes(&payload[IFINFOMSG..]) {
@@ -218,16 +282,89 @@ fn link_request(payload: &[u8]) -> Action<'_> {
         // dropped before the length is checked.
         let text = value.strip_suffix(&[0]).unwrap_or(value);
         if value.is_empty() || text.len() > NAME_MAX {
-            return Action::Refuse(libc::EINVAL);
+            return Err(libc::EINVAL);
         }
         name = text.split(|&byte| byte == 0).next();
     }
     // `ifi_index` is a signed number: a negative one names nothing.
     match (i32::try_from(index), name) {
-        (Ok(index @ 1..), _) => Action::Link(Lookup::Index(index.unsigned_abs())),
-        (_, Some(name)) => Action::Link(Lookup::Name(name)),
-        _ => Action::Refuse(libc::EINVAL),
+        (Ok(index @ 1..), _) => Ok(Lookup::Index(index.unsigned_abs())),
+        (_, Some(name)) => Ok(Lookup::Name(name)),
+        _ => Err(libc::EINVAL),
     }
+}
+
+/// A request to change a network space that its sender may change: an
+/// address added or taken away, or an interface brought up or down.
+/// Anything else rtnetlink does is EOPNOTSUPP here.
+fn change_request<'a>(message: &Message<'a>) -> Action<'a> {
+    match message.kind {
+        RTM_NEWADDR => address_request(message.payload, true),
+        RTM_DELADDR => address_request(message.payload, false),
+        RTM_NEWLINK => link_state_request(message.payload),
+        _ => Action::Refuse(libc::EOPNOTSUPP),
+    }
+}
+
+/// An RTM_NEWADDR or RTM_DELADDR: `struct ifaddrmsg`, then the address
+/// as IFA_LOCAL, or as IFA_ADDRESS where there is no IFA_LOCAL, as
+/// Linux's IPv4 and IPv6 take it. EINVAL for one that is short, has no
+/// address or has one of the wrong length or a prefix too long, and
+/// EOPNOTSUPP for a family that is neither.
+fn address_request(payload: &[u8], add: bool) -> Action<'_> {
+    if payload.len() < IFADDRMSG {
+        return Action::Refuse(libc::EINVAL);
+    }
+    let (family, prefix) = (payload[0], payload[1]);
+    let Some(index) = u32_at(payload, 4) else {
+        return Action::Refuse(libc::EINVAL);
+    };
+    let bits = match family {
+        AF_INET => 32,
+        AF_INET6 => 128,
+        _ => return Action::Refuse(libc::EOPNOTSUPP),
+    };
+    let (mut local, mut address) = (None, None);
+    for (kind, value) in attributes(&payload[IFADDRMSG..]) {
+        match kind {
+            IFA_LOCAL => local = Some(value),
+            IFA_ADDRESS => address = Some(value),
+            _ => {}
+        }
+    }
+    let Some(bytes) = local.or(address) else {
+        return Action::Refuse(libc::EINVAL);
+    };
+    // The attribute has the family's length: 4 bytes or 16.
+    let address = match family {
+        AF_INET => <[u8; 4]>::try_from(bytes).map(IpAddr::from),
+        _ => <[u8; 16]>::try_from(bytes).map(IpAddr::from),
+    };
+    let Ok(address) = address else {
+        return Action::Refuse(libc::EINVAL);
+    };
+    if prefix > bits {
+        return Action::Refuse(libc::EINVAL);
+    }
+    Action::Address { add, index, address, prefix }
+}
+
+/// An RTM_NEWLINK that brings an interface up or down: `struct
+/// ifinfomsg`, whose `ifi_change` names IFF_UP and `ifi_flags` says which
+/// way, and the interface by number or name. Any other change (an MTU, a
+/// name) is EOPNOTSUPP.
+fn link_state_request(payload: &[u8]) -> Action<'_> {
+    let lookup = match lookup(payload) {
+        Ok(lookup) => lookup,
+        Err(errno) => return Action::Refuse(errno),
+    };
+    let (Some(flags), Some(change)) = (u32_at(payload, 8), u32_at(payload, 12)) else {
+        return Action::Refuse(libc::EINVAL);
+    };
+    if change & IFF_UP == 0 {
+        return Action::Refuse(libc::EOPNOTSUPP);
+    }
+    Action::LinkState { lookup, up: flags & IFF_UP != 0 }
 }
 
 /// The attributes in `bytes` as (type without flags, value): the list
@@ -327,6 +464,8 @@ pub fn error(errno: i32, request: &Message<'_>, pid: u32, cap_ack: bool) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use super::*;
 
     /// A request header and `payload`, with the length it needs.
@@ -341,8 +480,8 @@ mod tests {
         bytes
     }
 
-    fn only(datagram: &[u8], root: bool) -> Action<'_> {
-        let all: Vec<_> = requests(datagram, root).collect();
+    fn only(datagram: &[u8], change: Change) -> Action<'_> {
+        let all: Vec<_> = requests(datagram, change).collect();
         assert_eq!(all.len(), 1);
         all[0].1
     }
@@ -356,7 +495,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].payload, [2]);
         assert_eq!(found[0].seq, 1);
-        assert_eq!(only(&bytes, false), Action::Dump { table: Table::Routes, family: 2 });
+        assert_eq!(only(&bytes, Change::Denied), Action::Dump { table: Table::Routes, family: 2 });
     }
 
     #[test]
@@ -393,30 +532,159 @@ mod tests {
     fn a_dump_is_asked_for_by_either_of_its_two_flags() {
         for flags in [0x100, 0x200, 0x300] {
             let bytes = request(RTM_GETLINK, NLM_F_REQUEST | flags, 1, &[0; 16]);
-            assert_eq!(only(&bytes, false), Action::Dump { table: Table::Links, family: 0 });
+            assert_eq!(
+                only(&bytes, Change::Denied),
+                Action::Dump { table: Table::Links, family: 0 }
+            );
         }
     }
 
     #[test]
     fn what_is_not_a_request_or_not_rtnetlink_is_skipped() {
         let reply = request(RTM_GETLINK, 0, 1, &[0; 16]);
-        assert_eq!(only(&reply, false), Action::Ignore);
+        assert_eq!(only(&reply, Change::Denied), Action::Ignore);
         let noop = request(1, NLM_F_REQUEST, 1, &[0; 16]);
-        assert_eq!(only(&noop, false), Action::Ignore);
+        assert_eq!(only(&noop, Change::Denied), Action::Ignore);
         let empty = request(RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 1, &[]);
-        assert_eq!(only(&empty, false), Action::Ignore);
+        assert_eq!(only(&empty, Change::Denied), Action::Ignore);
         let beyond = request(RTM_MAX + 1, NLM_F_REQUEST, 1, &[0]);
-        assert_eq!(only(&beyond, false), Action::Refuse(libc::EOPNOTSUPP));
+        assert_eq!(only(&beyond, Change::Denied), Action::Refuse(libc::EOPNOTSUPP));
     }
 
     #[test]
     fn a_request_to_change_the_network_is_refused_by_who_may_not() {
-        // RTM_NEWADDR and RTM_DELROUTE.
-        for kind in [RTM_NEWADDR, 25] {
+        // RTM_NEWADDR, RTM_NEWLINK and RTM_DELROUTE.
+        for kind in [RTM_NEWADDR, RTM_NEWLINK, 25] {
             let bytes = request(kind, NLM_F_REQUEST | NLM_F_ACK, 1, &[0; 8]);
-            assert_eq!(only(&bytes, false), Action::Refuse(libc::EPERM));
-            assert_eq!(only(&bytes, true), Action::Refuse(libc::EOPNOTSUPP));
+            assert_eq!(only(&bytes, Change::Denied), Action::Refuse(libc::EPERM));
+            assert_eq!(only(&bytes, Change::Unsupported), Action::Refuse(libc::EOPNOTSUPP));
         }
+    }
+
+    /// An RTM_NEWADDR or RTM_DELADDR body: `ifaddrmsg` for `family`,
+    /// `prefix` and `index`, then `attributes`.
+    fn address_body(family: u8, prefix: u8, index: u32, attributes: &[u8]) -> Vec<u8> {
+        let mut body = vec![family, prefix, 0, 0];
+        body.extend_from_slice(&index.to_ne_bytes());
+        body.extend_from_slice(attributes);
+        body
+    }
+
+    #[test]
+    fn an_address_is_added_or_taken_away_as_the_request_says() {
+        let local = attribute(IFA_LOCAL, &[127, 0, 0, 2]);
+        let added = request(RTM_NEWADDR, NLM_F_REQUEST, 1, &address_body(AF_INET, 8, 1, &local));
+        let address = IpAddr::from([127, 0, 0, 2]);
+        assert_eq!(
+            only(&added, Change::Allowed),
+            Action::Address { add: true, index: 1, address, prefix: 8 }
+        );
+        let taken = request(RTM_DELADDR, NLM_F_REQUEST, 2, &address_body(AF_INET, 8, 1, &local));
+        assert_eq!(
+            only(&taken, Change::Allowed),
+            Action::Address { add: false, index: 1, address, prefix: 8 }
+        );
+        let v6 = attribute(IFA_ADDRESS, &Ipv6Addr::LOCALHOST.octets());
+        let added = request(RTM_NEWADDR, NLM_F_REQUEST, 3, &address_body(AF_INET6, 128, 1, &v6));
+        assert_eq!(
+            only(&added, Change::Allowed),
+            Action::Address {
+                add: true,
+                index: 1,
+                address: Ipv6Addr::LOCALHOST.into(),
+                prefix: 128
+            }
+        );
+    }
+
+    #[test]
+    fn the_local_address_wins_over_the_address_beside_it() {
+        let mut both = attribute(IFA_ADDRESS, &[10, 0, 0, 9]);
+        both.extend_from_slice(&attribute(IFA_LOCAL, &[127, 0, 0, 2]));
+        let bytes = request(RTM_NEWADDR, NLM_F_REQUEST, 1, &address_body(AF_INET, 8, 1, &both));
+        let Action::Address { address, .. } = only(&bytes, Change::Allowed) else {
+            panic!("not an address")
+        };
+        assert_eq!(address, IpAddr::from([127, 0, 0, 2]));
+    }
+
+    #[test]
+    fn an_address_request_that_is_malformed_is_invalid_and_another_family_is_not_supported() {
+        let local = attribute(IFA_LOCAL, &[127, 0, 0, 2]);
+        let cases = [
+            // A short body, no address, an address of the wrong length,
+            // and a prefix longer than the address.
+            (vec![2, 8, 0, 0, 1, 0, 0], libc::EINVAL),
+            (address_body(AF_INET, 8, 1, &[]), libc::EINVAL),
+            (address_body(AF_INET6, 8, 1, &local), libc::EINVAL),
+            (address_body(AF_INET, 8, 1, &attribute(IFA_LOCAL, &[1, 2, 3])), libc::EINVAL),
+            (address_body(AF_INET, 33, 1, &local), libc::EINVAL),
+            // AF_PACKET has no addresses to add.
+            (address_body(17, 8, 1, &local), libc::EOPNOTSUPP),
+        ];
+        for (body, errno) in cases {
+            let bytes = request(RTM_NEWADDR, NLM_F_REQUEST, 1, &body);
+            assert_eq!(only(&bytes, Change::Allowed), Action::Refuse(errno), "{body:?}");
+        }
+        let long = address_body(AF_INET6, 129, 1, &attribute(IFA_LOCAL, &[0; 16]));
+        let bytes = request(RTM_DELADDR, NLM_F_REQUEST, 1, &long);
+        assert_eq!(only(&bytes, Change::Allowed), Action::Refuse(libc::EINVAL));
+    }
+
+    /// An RTM_NEWLINK body: `ifinfomsg` for `index` with `flags` and
+    /// `change`, then `attributes`.
+    fn state_body(index: i32, flags: u32, change: u32, attributes: &[u8]) -> Vec<u8> {
+        let mut body = link_body(index, attributes);
+        body[8..12].copy_from_slice(&flags.to_ne_bytes());
+        body[12..16].copy_from_slice(&change.to_ne_bytes());
+        body
+    }
+
+    #[test]
+    fn an_interface_is_brought_up_or_down_by_number_or_by_name() {
+        let up = request(RTM_NEWLINK, NLM_F_REQUEST, 1, &state_body(1, IFF_UP, IFF_UP, &[]));
+        assert_eq!(
+            only(&up, Change::Allowed),
+            Action::LinkState { lookup: Lookup::Index(1), up: true }
+        );
+        let name = attribute(IFLA_IFNAME, b"lo\0");
+        let down = request(RTM_NEWLINK, NLM_F_REQUEST, 2, &state_body(0, 0, IFF_UP, &name));
+        assert_eq!(
+            only(&down, Change::Allowed),
+            Action::LinkState { lookup: Lookup::Name(b"lo"), up: false }
+        );
+        // Other flags change beside it, and it is read from the mask of
+        // them all.
+        let all = request(RTM_NEWLINK, NLM_F_REQUEST, 3, &state_body(1, 0x1003, u32::MAX, &[]));
+        assert_eq!(
+            only(&all, Change::Allowed),
+            Action::LinkState { lookup: Lookup::Index(1), up: true }
+        );
+    }
+
+    #[test]
+    fn a_link_request_that_changes_nothing_we_take_is_not_supported_or_invalid() {
+        // No IFF_UP in the change mask, as `ip link set lo mtu 1400` sends.
+        let mtu =
+            request(RTM_NEWLINK, NLM_F_REQUEST, 1, &state_body(1, 0, 0, &attribute(4, &[0; 4])));
+        assert_eq!(only(&mtu, Change::Allowed), Action::Refuse(libc::EOPNOTSUPP));
+        // No interface named, a short body.
+        let none = request(RTM_NEWLINK, NLM_F_REQUEST, 1, &state_body(0, IFF_UP, IFF_UP, &[]));
+        assert_eq!(only(&none, Change::Allowed), Action::Refuse(libc::EINVAL));
+        let short = request(RTM_NEWLINK, NLM_F_REQUEST, 1, &[0; 8]);
+        assert_eq!(only(&short, Change::Allowed), Action::Refuse(libc::EINVAL));
+    }
+
+    #[test]
+    fn what_a_space_does_not_change_is_not_supported_even_to_one_that_may() {
+        // RTM_DELLINK, RTM_NEWROUTE, RTM_DELROUTE and RTM_SETLINK.
+        for kind in [17, 24, 25, 19] {
+            let bytes = request(kind, NLM_F_REQUEST, 1, &[0; 16]);
+            assert_eq!(only(&bytes, Change::Allowed), Action::Refuse(libc::EOPNOTSUPP), "{kind}");
+        }
+        // Reads are served as they are, whoever asks.
+        let dump = request(RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 1, &[0; 16]);
+        assert_eq!(only(&dump, Change::Allowed), Action::Dump { table: Table::Links, family: 0 });
     }
 
     #[test]
@@ -424,7 +692,7 @@ mod tests {
         // RTM_GETNEIGH, RTM_GETRULE and RTM_GETROUTE without a dump.
         for kind in [30, 34, RTM_GETROUTE] {
             let bytes = request(kind, NLM_F_REQUEST, 1, &[2, 0, 0, 0]);
-            assert_eq!(only(&bytes, false), Action::Refuse(libc::EOPNOTSUPP));
+            assert_eq!(only(&bytes, Change::Denied), Action::Refuse(libc::EOPNOTSUPP));
         }
     }
 
@@ -449,25 +717,25 @@ mod tests {
     #[test]
     fn one_interface_is_named_by_number_or_by_name() {
         let by_index = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(2, &[]));
-        assert_eq!(only(&by_index, false), Action::Link(Lookup::Index(2)));
+        assert_eq!(only(&by_index, Change::Denied), Action::Link(Lookup::Index(2)));
 
         let name = attribute(IFLA_IFNAME, b"net0\0");
         let by_name = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(0, &name));
-        assert_eq!(only(&by_name, false), Action::Link(Lookup::Name(b"net0")));
+        assert_eq!(only(&by_name, Change::Denied), Action::Link(Lookup::Name(b"net0")));
 
         // The number wins over a name beside it.
         let both = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(3, &name));
-        assert_eq!(only(&both, false), Action::Link(Lookup::Index(3)));
+        assert_eq!(only(&both, Change::Denied), Action::Link(Lookup::Index(3)));
     }
 
     #[test]
     fn a_request_for_one_interface_that_names_none_is_invalid() {
         for index in [0, -1] {
             let bytes = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(index, &[]));
-            assert_eq!(only(&bytes, false), Action::Refuse(libc::EINVAL));
+            assert_eq!(only(&bytes, Change::Denied), Action::Refuse(libc::EINVAL));
         }
         let short = request(RTM_GETLINK, NLM_F_REQUEST, 1, &[0; 8]);
-        assert_eq!(only(&short, false), Action::Refuse(libc::EINVAL));
+        assert_eq!(only(&short, Change::Denied), Action::Refuse(libc::EINVAL));
     }
 
     #[test]
@@ -476,11 +744,11 @@ mod tests {
         let empty = attribute(IFLA_IFNAME, b"");
         for attribute in [long, empty] {
             let bytes = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(0, &attribute));
-            assert_eq!(only(&bytes, false), Action::Refuse(libc::EINVAL));
+            assert_eq!(only(&bytes, Change::Denied), Action::Refuse(libc::EINVAL));
         }
         let longest = attribute(IFLA_IFNAME, b"fifteen-chars-x\0");
         let bytes = request(RTM_GETLINK, NLM_F_REQUEST, 1, &link_body(0, &longest));
-        assert_eq!(only(&bytes, false), Action::Link(Lookup::Name(b"fifteen-chars-x")));
+        assert_eq!(only(&bytes, Change::Denied), Action::Link(Lookup::Name(b"fifteen-chars-x")));
     }
 
     #[test]

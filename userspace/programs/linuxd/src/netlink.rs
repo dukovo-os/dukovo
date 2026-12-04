@@ -24,10 +24,22 @@
 //! `linuxd-netlink` runs) and `answer`; and what they list in `machine`,
 //! read from the kernel's own files.
 //!
+//! A program in a network space (ADR 0638) has the space's network, not
+//! the machine's: a socket keeps the space of the process that made it
+//! (`space`), lists its `lo` and `eth0` from the space's `links`, and its
+//! routes from the `net/route` and `net/ipv6_route` of a process in it.
+//! A program that had CAP_NET_ADMIN when it made the socket may also add
+//! and take away an address of `lo` (RTM_NEWADDR, RTM_DELADDR) and bring
+//! `lo` up or down (RTM_NEWLINK with IFF_UP), through the space; any
+//! other request to change it, and every one from a program without the
+//! right, is an error as Linux's is (EOPNOTSUPP and EPERM). A program in
+//! no space has the machine's network, which no request changes.
+//!
 //! When a program reads the interfaces wrongly, run `ip -j addr` and
 //! `ip route` from a Linux sandbox and compare them with
-//! `/kernel/class/net` and `/processes/net/route`: the answers are made
-//! from those files alone. The host tests of this module cover the calls
+//! `/kernel/class/net` and `/processes/net/route`, or in a network space
+//! with the space's `links` and `/processes/<n>/net/route`: the answers
+//! are made from those alone. The host tests of this module cover the calls
 //! of glibc's getifaddrs and Go's `syscall.NetlinkRIB`; the boot test
 //! `linux-view` covers them on Dukovo.
 
@@ -35,23 +47,28 @@ mod answer;
 mod calls;
 pub mod machine;
 mod socket;
+pub mod space;
 #[cfg(test)]
 mod tests;
 pub mod wire;
 
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::call::{Answer, Process};
 
 use self::machine::{Hardware, Machine};
 use self::socket::{Caller, NlAddress, Table};
+use self::space::SpaceMachine;
 
 /// The kernel's folder of network interfaces, and of their counts and
-/// routes.
+/// routes, and its folder of processes, whose `net` shows the network of
+/// the space each is in.
 const CLASS_NET: &str = "/kernel/class/net";
 const PROCESS_NET: &str = "/processes/net";
+const PROCESSES: &str = "/processes";
 
 /// How linuxd makes the file of a new socket.
 pub trait SocketFiles: Send + Sync {
@@ -107,7 +124,11 @@ pub const NODE_BASE: u64 = 1 << 62;
 /// Every netlink socket linuxd serves.
 pub struct Netlinks {
     files: Box<dyn SocketFiles>,
+    /// What a socket in no network space lists.
     machine: Box<dyn Machine>,
+    /// The kernel's folder of processes, which a socket in a space reads
+    /// its routes from.
+    processes: PathBuf,
     table: Mutex<Table>,
 }
 
@@ -121,7 +142,20 @@ impl Netlinks {
     /// No sockets yet; `files` makes their files, and `machine` says what
     /// the network is.
     pub fn with_machine(files: Box<dyn SocketFiles>, machine: Box<dyn Machine>) -> Netlinks {
-        Netlinks { files, machine, table: Mutex::new(Table::default()) }
+        Netlinks {
+            files,
+            machine,
+            processes: PathBuf::from(PROCESSES),
+            table: Mutex::new(Table::default()),
+        }
+    }
+
+    /// The same, with the routes of a space read from the processes in
+    /// the folder `processes` instead of the kernel's.
+    #[must_use]
+    pub fn with_processes(mut self, processes: impl Into<PathBuf>) -> Netlinks {
+        self.processes = processes.into();
+        self
     }
 
     /// The table, whose operations never leave it half changed, so a
@@ -190,9 +224,17 @@ impl Netlinks {
         }
         let datagram = gather()?;
         if prepared.delivers {
-            // The machine is read with the table free, since a file can
-            // be slow.
-            let replies = answer::replies(&datagram, &prepared.sender, &*self.machine);
+            // The network is read with the table free, since a file can
+            // be slow: the socket's space, or the machine's if it was
+            // made in none.
+            let replies = match &prepared.sender.space {
+                Some(space) => {
+                    let net = self.processes.join(prepared.process.to_string()).join("net");
+                    let network = SpaceMachine::new(&**space, net);
+                    answer::replies(&datagram, &prepared.sender, &network)
+                }
+                None => answer::replies(&datagram, &prepared.sender, &*self.machine),
+            };
             self.table().deliver(id, replies)?;
         }
         Ok(datagram.len())

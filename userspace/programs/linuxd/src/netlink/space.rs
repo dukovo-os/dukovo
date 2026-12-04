@@ -1,0 +1,604 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The network space a program's netlink sockets are in (ADR 0638), and
+//! the network it shows.
+//!
+//! A program in a container with a network space of its own has that
+//! space's `lo` and `eth0`, addresses and settings, not the machine's.
+//! The kernel puts a capability to the space in linuxd's slot when a
+//! socket is made (radix-linux-call(2)'s `network_space`), and the socket
+//! keeps it, as a Linux socket keeps its network namespace, with the
+//! control right only if the program had CAP_NET_ADMIN then, as netlink
+//! asks of the process that opened the socket.
+//!
+//! [`Space`] is what linuxd asks of the capability (radix-network-space(2)):
+//! [`KernelSpace`] calls the kernel, and the host's tests give one that
+//! keeps its links in memory. [`SpaceMachine`] is the [`Machine`] of a
+//! space: its interfaces and addresses from `links`, its routes from the
+//! `net/route` and `net/ipv6_route` files of a process in it
+//! (radix-proc(5)'s `/processes/<n>/net`), which the kernel keeps for
+//! the space the process is in.
+//!
+//! When a program sees an interface or an address it should not, read
+//! the space's `links` with `radix-network-space(2)` from a program that
+//! holds it, and compare them with the records [`parse_links`] reads.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::PathBuf;
+
+use radix_abi::capability::{self, Rights};
+use radix_abi::errors::{File, Kernel};
+use radix_abi::network_space::{self, SpaceAddress, SpaceLink as Record, SpaceLinkFlags};
+
+use super::machine::{self, Address, Link, Machine, Route};
+use crate::sys::{SYS, errno_of, slot_of};
+
+/// One link of a space, as `links` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceLink {
+    /// Its number: 1 for `lo`, 2 for `eth0`.
+    pub index: u32,
+    /// Whether it is up.
+    pub up: bool,
+    /// Whether it is the space's loopback.
+    pub loopback: bool,
+    /// The longest packet it takes.
+    pub mtu: u32,
+    /// Its name.
+    pub name: String,
+    /// Its addresses and their prefix lengths, in order.
+    pub addresses: Vec<(IpAddr, u8)>,
+}
+
+/// What linuxd asks of a network space; every error is the errno a
+/// netlink request or a file fails with.
+pub trait Space: Send + Sync {
+    /// The space's links.
+    fn links(&self) -> Result<Vec<SpaceLink>, i32>;
+
+    /// Brings link `index` up or down: `lo` only.
+    fn set_link(&self, index: u32, up: bool) -> Result<(), i32>;
+
+    /// Adds or takes away the address `address`/`prefix` of link
+    /// `index`: `lo` only.
+    fn address(&self, index: u32, add: bool, address: IpAddr, prefix: u8) -> Result<(), i32>;
+
+    /// The text of the setting `name` (`ip_forward` and the like), or
+    /// with `value` the text it has once it is set to it.
+    fn setting(&self, name: &str, value: Option<&str>) -> Result<String, i32>;
+
+    /// Whether the space may be changed through this capability.
+    fn control(&self) -> bool;
+}
+
+/// How many links a space lists: `lo` and `eth0`, with room for more.
+const LINKS_MAX: usize = 4;
+
+/// The longest text a setting has: the kernel's buffer for it is 48
+/// bytes.
+const SETTING_MAX: usize = 64;
+
+/// A network space of the kernel, through the capability in a descriptor
+/// of linuxd's, which it closes when it ends.
+pub struct KernelSpace {
+    fd: OwnedFd,
+    control: bool,
+}
+
+impl KernelSpace {
+    /// The space the capability in `fd` stands for, whose rights say
+    /// whether it may be changed.
+    ///
+    /// # Errors
+    ///
+    /// The errno of the kernel's answer when it cannot say what the
+    /// capability holds.
+    pub fn new(fd: OwnedFd) -> Result<KernelSpace, i32> {
+        let held = capability::info(&SYS, slot_of(fd.as_raw_fd())).map_err(errno_of)?;
+        Ok(KernelSpace { fd, control: held.rights.contains(Rights::CONTROL) })
+    }
+
+    fn slot(&self) -> u32 {
+        slot_of(self.fd.as_raw_fd())
+    }
+}
+
+/// The errno for a failed call on a space: Linux's for the interface and
+/// the address that are not there, else the C library's.
+fn errno_of_space(status: radix_abi::Status) -> i32 {
+    match (File::from_status(status), Kernel::from_status(status)) {
+        (Some(File::NoDevice), _) => libc::ENODEV,
+        (Some(File::NotFound), _) => libc::EADDRNOTAVAIL,
+        (_, Some(Kernel::MissingRights)) => libc::EPERM,
+        _ => errno_of(status),
+    }
+}
+
+impl Space for KernelSpace {
+    fn links(&self) -> Result<Vec<SpaceLink>, i32> {
+        let mut bytes = [0u8; Record::SIZE * LINKS_MAX];
+        let listed = network_space::links(&SYS, self.slot(), &mut bytes).map_err(errno_of_space)?;
+        let count = usize::try_from(listed.count).unwrap_or(LINKS_MAX).min(LINKS_MAX);
+        Ok(parse_links(&bytes[..count * Record::SIZE]))
+    }
+
+    fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {
+        network_space::set_link(&SYS, self.slot(), index, up).map_err(errno_of_space)
+    }
+
+    fn address(&self, index: u32, add: bool, address: IpAddr, prefix: u8) -> Result<(), i32> {
+        let bytes: Vec<u8> = match address {
+            IpAddr::V4(address) => address.octets().to_vec(),
+            IpAddr::V6(address) => address.octets().to_vec(),
+        };
+        network_space::address(&SYS, self.slot(), index, add, &bytes, u32::from(prefix))
+            .map_err(errno_of_space)
+    }
+
+    fn setting(&self, name: &str, value: Option<&str>) -> Result<String, i32> {
+        let mut text = [0u8; SETTING_MAX];
+        let shown = network_space::setting(
+            &SYS,
+            self.slot(),
+            name.as_bytes(),
+            value.unwrap_or_default().as_bytes(),
+            value.is_some(),
+            &mut text,
+        )
+        .map_err(errno_of_space)?;
+        let length = usize::try_from(shown.len).unwrap_or(SETTING_MAX).min(SETTING_MAX);
+        String::from_utf8(text[..length].to_vec()).map_err(|_| libc::EIO)
+    }
+
+    fn control(&self) -> bool {
+        self.control
+    }
+}
+
+/// The links of the records `links` wrote, each of `SpaceLink::SIZE`
+/// bytes: those that are whole, with the addresses of a version of IP
+/// the record names rightly.
+pub fn parse_links(bytes: &[u8]) -> Vec<SpaceLink> {
+    bytes
+        .as_chunks::<{ Record::SIZE }>()
+        .0
+        .iter()
+        .map(|record| {
+            let word =
+                |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default());
+            let name = &record[Record::OFFSET_NAME..Record::OFFSET_NAME + 16];
+            let length = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+            let count = usize::try_from(word(Record::OFFSET_ADDRESS_COUNT)).unwrap_or(usize::MAX);
+            let addresses = (0..count.min(network_space::LINK_ADDRESSES as usize))
+                .filter_map(|each| {
+                    let at = Record::OFFSET_FIRST + each * SpaceAddress::SIZE;
+                    parse_address(&record[at..at + SpaceAddress::SIZE])
+                })
+                .collect();
+            SpaceLink {
+                index: word(Record::OFFSET_INDEX),
+                up: word(Record::OFFSET_FLAGS) & SpaceLinkFlags::UP.bits() != 0,
+                loopback: word(Record::OFFSET_FLAGS) & SpaceLinkFlags::LOOPBACK.bits() != 0,
+                mtu: word(Record::OFFSET_MTU),
+                name: String::from_utf8_lossy(&name[..length]).into_owned(),
+                addresses,
+            }
+        })
+        .collect()
+}
+
+/// The address and prefix length of a `SpaceAddress` record; none for a
+/// version that is neither 4 nor 6, or a prefix longer than the address.
+fn parse_address(record: &[u8]) -> Option<(IpAddr, u8)> {
+    let ip = &record[SpaceAddress::OFFSET_IP..SpaceAddress::OFFSET_IP + 16];
+    let prefix = record[SpaceAddress::OFFSET_PREFIX];
+    match record[SpaceAddress::OFFSET_VERSION] {
+        4 if prefix <= 32 => Some((IpAddr::V4(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3])), prefix)),
+        6 if prefix <= 128 => {
+            let octets: [u8; 16] = ip.try_into().ok()?;
+            Some((IpAddr::V6(Ipv6Addr::from(octets)), prefix))
+        }
+        _ => None,
+    }
+}
+
+/// The network of a space, as netlink lists it.
+pub struct SpaceMachine<'a> {
+    space: &'a dyn Space,
+    /// `/processes/<n>/net` of a process in the space.
+    routes: PathBuf,
+}
+
+impl<'a> SpaceMachine<'a> {
+    /// The network of `space`, whose routes are in the files of `net`.
+    pub fn new(space: &'a dyn Space, net: impl Into<PathBuf>) -> SpaceMachine<'a> {
+        SpaceMachine { space, routes: net.into() }
+    }
+
+    /// The space's links as the kernel lists them now. A space that
+    /// cannot be asked has none to list, as a machine with no files has
+    /// none.
+    fn listed(&self) -> Vec<SpaceLink> {
+        self.space.links().unwrap_or_default()
+    }
+}
+
+impl Machine for SpaceMachine<'_> {
+    fn links(&self) -> Vec<Link> {
+        self.listed().iter().map(machine::link_of_space).collect()
+    }
+
+    fn addresses(&self) -> Vec<Address> {
+        self.listed()
+            .iter()
+            .flat_map(|listed| machine::addresses_of_space(&machine::link_of_space(listed), listed))
+            .collect()
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        let links = self.links();
+        let addresses = self.addresses();
+        let ipv4 = std::fs::read_to_string(self.routes.join("route")).unwrap_or_default();
+        let ipv6 = std::fs::read_to_string(self.routes.join("ipv6_route")).unwrap_or_default();
+        let mut routes = machine::parse_routes(&ipv4, &links, &addresses);
+        routes.extend(machine::parse_ipv6_routes(&ipv6, &links));
+        routes
+    }
+}
+
+/// A space in memory, for the host's tests: its links, what it was
+/// asked, and the settings it keeps.
+#[cfg(test)]
+pub struct FakeSpace {
+    /// Whether it may be changed.
+    pub control: bool,
+    /// What it keeps, which its calls change.
+    pub state: std::sync::Mutex<FakeState>,
+}
+
+/// What a [`FakeSpace`] keeps.
+#[cfg(test)]
+pub struct FakeState {
+    /// Its links.
+    pub links: Vec<SpaceLink>,
+    /// The calls that changed it, as text.
+    pub calls: Vec<String>,
+    /// The settings and their text.
+    pub settings: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+impl FakeSpace {
+    /// A space with `lo` up and a card of the default segment, as a
+    /// container that was just made has them, which `control` says may be
+    /// changed.
+    pub fn new(control: bool) -> FakeSpace {
+        let lo = SpaceLink {
+            index: 1,
+            up: true,
+            loopback: true,
+            mtu: 65536,
+            name: "lo".into(),
+            addresses: vec![
+                (IpAddr::V4(Ipv4Addr::LOCALHOST), 8),
+                (IpAddr::V6(Ipv6Addr::LOCALHOST), 128),
+            ],
+        };
+        let eth0 = SpaceLink {
+            index: 2,
+            up: true,
+            loopback: false,
+            mtu: 1500,
+            name: "eth0".into(),
+            addresses: vec![
+                (IpAddr::V4(Ipv4Addr::new(10, 88, 0, 2)), 16),
+                (IpAddr::V6(Ipv6Addr::new(0xfd00, 0x88, 0, 0, 0, 0, 0, 2)), 64),
+            ],
+        };
+        let settings = [
+            ("ip_forward", "0\n"),
+            ("ping_group_range", "0\t2147483647\n"),
+            ("ip_unprivileged_port_start", "0\n"),
+            ("ip_local_port_range", "49152\t65535\n"),
+        ];
+        FakeSpace {
+            control,
+            state: std::sync::Mutex::new(FakeState {
+                links: vec![lo, eth0],
+                calls: Vec::new(),
+                settings: settings
+                    .iter()
+                    .map(|(name, text)| ((*name).to_string(), (*text).to_string()))
+                    .collect(),
+            }),
+        }
+    }
+
+    /// The calls that changed it so far.
+    pub fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).calls.clone()
+    }
+}
+
+#[cfg(test)]
+impl Space for FakeSpace {
+    fn links(&self) -> Result<Vec<SpaceLink>, i32> {
+        Ok(self.state.lock().unwrap().links.clone())
+    }
+
+    fn set_link(&self, index: u32, up: bool) -> Result<(), i32> {
+        let mut state = self.state.lock().unwrap();
+        let link = state.links.iter_mut().find(|link| link.index == index);
+        match link {
+            None => Err(libc::ENODEV),
+            Some(link) if !link.loopback => Err(libc::EOPNOTSUPP),
+            Some(link) => {
+                link.up = up;
+                state.calls.push(format!("set_link {index} {up}"));
+                Ok(())
+            }
+        }
+    }
+
+    fn address(&self, index: u32, add: bool, address: IpAddr, prefix: u8) -> Result<(), i32> {
+        let mut state = self.state.lock().unwrap();
+        let link = state.links.iter_mut().find(|link| link.index == index);
+        let link = match link {
+            None => return Err(libc::ENODEV),
+            Some(link) if !link.loopback => return Err(libc::EOPNOTSUPP),
+            Some(link) => link,
+        };
+        let present = link.addresses.iter().position(|&(held, _)| held == address);
+        match (add, present) {
+            (true, Some(_)) => return Err(libc::EEXIST),
+            (true, None) if link.addresses.len() == network_space::LINK_ADDRESSES as usize => {
+                return Err(libc::ENOSPC);
+            }
+            (true, None) => link.addresses.push((address, prefix)),
+            (false, Some(at)) => {
+                link.addresses.remove(at);
+            }
+            (false, None) => return Err(libc::EADDRNOTAVAIL),
+        }
+        state.calls.push(format!("address {index} {add} {address}/{prefix}"));
+        Ok(())
+    }
+
+    fn setting(&self, name: &str, value: Option<&str>) -> Result<String, i32> {
+        let mut state = self.state.lock().unwrap();
+        if !state.settings.contains_key(name) {
+            return Err(libc::ENOENT);
+        }
+        if let Some(value) = value {
+            let words: Vec<&str> = value.split_whitespace().collect();
+            let numbers: Vec<Option<u32>> = words.iter().map(|word| word.parse().ok()).collect();
+            // What the kernel takes: 0 or 1, a port, or two numbers.
+            let valid = matches!(
+                (name, numbers.as_slice()),
+                ("ip_forward", [Some(0 | 1)])
+                    | ("ip_unprivileged_port_start", [Some(0..=65535)])
+                    | ("ping_group_range" | "ip_local_port_range", [Some(_), Some(_)])
+            );
+            if !valid {
+                return Err(libc::EINVAL);
+            }
+            let text = format!("{}\n", words.join("\t"));
+            state.settings.insert(name.to_string(), text);
+            state.calls.push(format!("setting {name} {value}"));
+        }
+        Ok(state.settings[name].clone())
+    }
+
+    fn control(&self) -> bool {
+        self.control
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `SpaceLink` record as the kernel writes it.
+    fn record(
+        index: u32,
+        flags: u32,
+        mtu: u32,
+        name: &str,
+        addresses: &[(u8, [u8; 16], u8)],
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; Record::SIZE];
+        bytes[Record::OFFSET_INDEX..][..4].copy_from_slice(&index.to_le_bytes());
+        bytes[Record::OFFSET_FLAGS..][..4].copy_from_slice(&flags.to_le_bytes());
+        bytes[Record::OFFSET_MTU..][..4].copy_from_slice(&mtu.to_le_bytes());
+        bytes[Record::OFFSET_ADDRESS_COUNT..][..4]
+            .copy_from_slice(&(addresses.len() as u32).to_le_bytes());
+        bytes[Record::OFFSET_NAME..][..name.len()].copy_from_slice(name.as_bytes());
+        for (each, (version, ip, prefix)) in addresses.iter().enumerate() {
+            let at = Record::OFFSET_FIRST + each * SpaceAddress::SIZE;
+            bytes[at..at + 16].copy_from_slice(ip);
+            bytes[at + SpaceAddress::OFFSET_PREFIX] = *prefix;
+            bytes[at + SpaceAddress::OFFSET_VERSION] = *version;
+        }
+        bytes
+    }
+
+    fn v4(a: u8, b: u8, c: u8, d: u8) -> [u8; 16] {
+        let mut ip = [0u8; 16];
+        ip[..4].copy_from_slice(&[a, b, c, d]);
+        ip
+    }
+
+    #[test]
+    fn the_records_of_links_are_read_with_their_addresses() {
+        let mut bytes = record(
+            1,
+            3,
+            65536,
+            "lo",
+            &[(4, v4(127, 0, 0, 1), 8), (6, Ipv6Addr::LOCALHOST.octets(), 128)],
+        );
+        bytes.extend_from_slice(&record(2, 1, 1500, "eth0", &[(4, v4(10, 88, 0, 2), 16)]));
+        let links = parse_links(&bytes);
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0],
+            SpaceLink {
+                index: 1,
+                up: true,
+                loopback: true,
+                mtu: 65536,
+                name: "lo".into(),
+                addresses: vec![
+                    (IpAddr::V4(Ipv4Addr::LOCALHOST), 8),
+                    (IpAddr::V6(Ipv6Addr::LOCALHOST), 128),
+                ],
+            }
+        );
+        assert_eq!((links[1].name.as_str(), links[1].up, links[1].loopback), ("eth0", true, false));
+        assert_eq!(links[1].addresses, [(IpAddr::V4(Ipv4Addr::new(10, 88, 0, 2)), 16)]);
+    }
+
+    #[test]
+    fn a_link_that_is_down_and_a_partial_record_are_read_as_they_are() {
+        let mut bytes = record(1, 2, 65536, "lo", &[]);
+        assert!(!parse_links(&bytes)[0].up);
+        // Bytes that do not make a whole record are no link.
+        bytes.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(parse_links(&bytes).len(), 1);
+        assert!(parse_links(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_address_of_no_version_or_a_prefix_too_long_is_left_out() {
+        let bytes = record(
+            2,
+            1,
+            1500,
+            "eth0",
+            &[
+                (5, v4(1, 2, 3, 4), 8),
+                (4, v4(1, 2, 3, 4), 33),
+                (6, [1; 16], 129),
+                (4, v4(1, 2, 3, 4), 32),
+            ],
+        );
+        assert_eq!(parse_links(&bytes)[0].addresses, [(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)), 32)]);
+    }
+
+    #[test]
+    fn a_count_past_the_four_addresses_a_record_has_reads_no_more() {
+        let mut bytes = record(1, 1, 1500, "lo", &[(4, v4(1, 1, 1, 1), 8); 4]);
+        bytes[Record::OFFSET_ADDRESS_COUNT..][..4].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(parse_links(&bytes)[0].addresses.len(), 4);
+    }
+
+    #[test]
+    fn a_name_of_fifteen_letters_and_a_name_with_no_end_are_read_whole() {
+        let bytes = record(3, 1, 1500, "fifteen-letters", &[]);
+        assert_eq!(parse_links(&bytes)[0].name, "fifteen-letters");
+        let mut bytes = record(3, 1, 1500, "", &[]);
+        bytes[Record::OFFSET_NAME..][..16].copy_from_slice(&[b'x'; 16]);
+        assert_eq!(parse_links(&bytes)[0].name, "x".repeat(16));
+    }
+
+    #[test]
+    fn a_spaces_interfaces_have_the_flags_linux_shows_them_with() {
+        let space = FakeSpace::new(true);
+        let machine = SpaceMachine::new(&space, "/nowhere");
+        let links = machine.links();
+        assert_eq!(links.len(), 2);
+        // lo: UP, LOOPBACK, RUNNING and LOWER_UP, whose state is unknown.
+        assert_eq!((links[0].name.as_str(), links[0].kind, links[0].flags), ("lo", 772, 0x1_0049));
+        assert_eq!((links[0].operstate, links[0].mtu, links[0].index), (0, 65536, 1));
+        assert_eq!(links[0].address, [0; 6]);
+        // eth0: UP, BROADCAST, MULTICAST, RUNNING and LOWER_UP, and up.
+        assert_eq!((links[1].name.as_str(), links[1].kind, links[1].flags), ("eth0", 1, 0x1_1043));
+        assert_eq!((links[1].operstate, links[1].mtu, links[1].index), (6, 1500, 2));
+        assert!(links[1].address.is_empty());
+    }
+
+    #[test]
+    fn a_loopback_that_is_down_does_not_run() {
+        let space = FakeSpace::new(true);
+        space.set_link(1, false).unwrap();
+        let machine = SpaceMachine::new(&space, "/nowhere");
+        let lo = machine.links().remove(0);
+        assert_eq!((lo.flags, lo.operstate), (0x8, 2));
+    }
+
+    #[test]
+    fn a_spaces_addresses_belong_to_their_links() {
+        let space = FakeSpace::new(true);
+        let machine = SpaceMachine::new(&space, "/nowhere");
+        let addresses = machine.addresses();
+        let shown: Vec<(u32, String, u8)> = addresses
+            .iter()
+            .map(|address| (address.index, address.address.to_string(), address.prefix_len))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (1, "127.0.0.1".to_string(), 8),
+                (1, "::1".to_string(), 128),
+                (2, "10.88.0.2".to_string(), 16),
+                (2, "fd00:88::2".to_string(), 64),
+            ]
+        );
+        // lo has no broadcast address and a host scope; eth0 has both of
+        // a card's.
+        assert_eq!((addresses[0].broadcast, addresses[0].scope), (None, 254));
+        assert_eq!(addresses[0].label.as_deref(), Some("lo"));
+        assert_eq!(addresses[2].broadcast, Some(Ipv4Addr::new(10, 88, 255, 255)));
+        assert_eq!((addresses[2].scope, addresses[2].label.as_deref()), (0, Some("eth0")));
+        assert_eq!(addresses[3].label, None);
+    }
+
+    #[test]
+    fn routes_are_read_from_the_files_of_a_process_in_the_space() {
+        let folder = std::env::temp_dir().join(format!("linuxd-space-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("route"),
+            "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+             eth0\t0000580A\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n",
+        )
+        .unwrap();
+        let space = FakeSpace::new(true);
+        let routes = SpaceMachine::new(&space, &folder).routes();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].destination.to_string(), "10.88.0.0");
+        assert_eq!((routes[0].prefix_len, routes[0].index), (16, 2));
+        assert_eq!(routes[0].source, Some("10.88.0.2".parse().unwrap()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_space_with_no_route_files_has_no_routes_and_one_that_cannot_be_asked_no_links() {
+        let space = FakeSpace::new(true);
+        assert!(SpaceMachine::new(&space, "/nowhere").routes().is_empty());
+
+        struct Gone;
+        impl Space for Gone {
+            fn links(&self) -> Result<Vec<SpaceLink>, i32> {
+                Err(libc::EIO)
+            }
+            fn set_link(&self, _: u32, _: bool) -> Result<(), i32> {
+                Err(libc::EIO)
+            }
+            fn address(&self, _: u32, _: bool, _: IpAddr, _: u8) -> Result<(), i32> {
+                Err(libc::EIO)
+            }
+            fn setting(&self, _: &str, _: Option<&str>) -> Result<String, i32> {
+                Err(libc::EIO)
+            }
+            fn control(&self) -> bool {
+                false
+            }
+        }
+        let machine = SpaceMachine::new(&Gone, "/nowhere");
+        assert!(machine.links().is_empty() && machine.addresses().is_empty());
+    }
+}
