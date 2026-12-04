@@ -231,8 +231,7 @@ fn hold(folder: &Path, version: &str) -> std::io::Result<()> {
 /// waits, writes Rescue of the release that runs, as [`write_current`]
 /// does and even while holding, and removes the note. `false` when there
 /// was no note. The files written carry no signature of the owner's: `sign`
-/// adds it in place afterward, to every boot program of each partition,
-///.
+/// adds it in place afterward, to every boot program of each partition.
 ///
 /// # Errors
 ///
