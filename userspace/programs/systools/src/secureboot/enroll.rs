@@ -249,7 +249,7 @@ impl std::fmt::Display for Stopped {
         match &self.error {
             StopError::Write(error) => error.fmt(f)?,
             StopError::Sign(key, why) => {
-                write!(f, "the write of {} could not be signed: {why}", key.name())?
+                write!(f, "the write of {} could not be signed: {why}", key.name())?;
             }
         }
         let written: Vec<&str> = self.written.iter().map(|key| key.name()).collect();

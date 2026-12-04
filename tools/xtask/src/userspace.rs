@@ -849,6 +849,10 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // Microsoft's certificates and signed updates, which secureboot(8)
     // writes to a machine's firmware (ADR 0967).
     files.extend(crate::secure_boot_objects::carried(ctx)?);
+    // Dukovo's certificate authority, which `secureboot enroll dukovo`
+    // enrolls: the project's once the key ceremony made it, the test
+    // authority for every build that signs with the test key.
+    files.extend(crate::secure_boot::carried_ca(ctx));
     // GRUB's images, which rgrub-setup(8) puts on disks (ADR 0306).
     let grub = crate::grub::build(ctx)?;
     let images = grub.disk_images(ctx, &ctx.out.join("sysroot").join(crate::grub::SYSTEM_DIR))?;

@@ -515,6 +515,13 @@ pub fn pin_root(root: &Path) {
     let _ = PINNED_ROOT.set(root.to_path_buf());
 }
 
+/// Whether the build trusts the production root: `./ob release build`
+/// pinned the system's first root, signed on the hardware keys, which the
+/// repository holds once the key ceremony made it ([`build_root`]).
+pub(crate) fn trusts_production_root(ctx: &Ctx) -> bool {
+    PINNED_ROOT.get() == Some(&ctx.root.join(REPO).join("metadata/1.root.json"))
+}
+
 /// The root a system trusts releases by, for the boot archive: its path
 /// there, [`TRUSTED_ROOT`], and a copy of this machine's, readable by
 /// all, or the one [`pin_root`] pinned.
