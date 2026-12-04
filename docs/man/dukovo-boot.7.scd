@@ -929,6 +929,17 @@ them to *init*, and the kernel does not read them.
 	*a* or *b*, which Spark mounts on _/system_ (ADR 0451). Slot A
 	without it.
 
+*loader*=_name_
+	Read by *spark*(8) and *reboot*(8), not the kernel: the boot loader
+	that started the system, *dukovo* for Dukovo's boot manager. A system
+	GRUB started has none.
+
+*image*=_version_
+	Read by *spark*(8), not the kernel: the version of the startup image
+	the boot manager started the system from. If the slot's
+	_startup/slot.env_ names another version, Spark stops the start before
+	any service runs, and the start counts as not seen through.
+
 *fallback*=_slot_
 	Read by *spark*(8), not the kernel: the update in _slot_ ran out of
 	tries or failed its health check, so the version before started.

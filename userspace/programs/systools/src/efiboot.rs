@@ -62,7 +62,7 @@ pub trait Variables {
 }
 
 /// The firmware's variables, through the kernel.
-struct Firmware;
+pub(crate) struct Firmware;
 
 impl Variables for Firmware {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, Status> {
@@ -509,7 +509,7 @@ fn list(variables: &dyn Variables, verbose: bool) -> Result<String, Status> {
 }
 
 /// What to say when the kernel refused.
-fn refused(status: Status) -> Fail {
+pub(crate) fn refused(status: Status) -> Fail {
     let why = match (Kernel::from_status(status), FileError::from_status(status)) {
         (Some(Kernel::NoSuchSlot | Kernel::EmptySlot | Kernel::WrongKind), _) => {
             "the firmware's variables need an administrator: run it with sudo".to_string()

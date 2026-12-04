@@ -933,7 +933,7 @@ fn the_progress_follows_the_log_to_the_end() {
     for needle in [
         "✓  Partitioning vda",
         "•  Copying Dukovo 0.14.0 into its slot",
-        "○  Installing GRUB",
+        "○  Installing the boot loaders",
         "49%",
         "$ subvolume create",
     ] {

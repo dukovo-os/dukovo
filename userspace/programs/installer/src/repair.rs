@@ -3,12 +3,14 @@
 
 //! Repair startup (ADR 0503): the install stick's menu entry for a
 //! computer whose installed Dukovo no longer starts, as when its EFI
-//! system partition lost GRUB or its menu, or the firmware lost its boot
-//! entry. For each Dukovo root on the computer's disks it puts GRUB back
-//! on the disk, for UEFI and, where the disk has a BIOS boot partition,
-//! for a BIOS; writes the start menu again from the slot that starts,
-//! with Rescue's entry and GRUB's environment, and the serial console's
-//! settings unless the partition has them (ADR 0481); keeps the slot state when
+//! system partition lost the boot manager or its settings, or the firmware
+//! lost its boot entry. For each Dukovo root on the computer's disks it
+//! puts the boot manager back on the disk, for UEFI, with each slot's
+//! startup folder and the start settings, and where the disk has a BIOS
+//! boot partition GRUB, for a BIOS; writes the start menu again from the
+//! slot that starts, with Rescue's entry and GRUB's environment, and the
+//! serial console's settings unless the partition has them (ADR 0481);
+//! keeps the slot state when
 //! it is whole and names a slot that is there, and otherwise has the
 //! slot that is there start; sets the count of starts not seen through
 //! back to none; and makes Dukovo's firmware boot entry first again
@@ -33,7 +35,7 @@ use std::path::Path;
 use slots::state::{self, Slot, State};
 
 use crate::disks;
-use crate::install::{self, BootDisk};
+use crate::install::{self, BootDisk, Startup};
 use crate::log::Log;
 use crate::machine::{self, SataMode};
 
@@ -89,14 +91,6 @@ pub fn find(
             Some(Found { disk, efi, bios_boot, root: root.clone() })
         })
         .collect()
-}
-
-/// The partition number of `partition` on `disk`: `sda1` and `nvme0n1p1`
-/// are 1.
-#[must_use]
-pub fn number(disk: &str, partition: &str) -> Option<u32> {
-    let rest = partition.strip_prefix(disk)?;
-    rest.strip_prefix('p').unwrap_or(rest).parse().ok()
 }
 
 /// The state to keep: `found`, the newest whole copy, when the slot it
@@ -268,7 +262,7 @@ fn on_partition(efi: &str, log: &mut Log) -> Esp {
 }
 
 /// Makes `found`'s EFI system partition again, as FAT32 labelled as an
-/// install labels it, empty: [`install::grub_on`] and the Rescue step
+/// install labels it, empty: [`install::startup_on`] and the Rescue step
 /// fill it as an install does.
 fn make_again(found: &Found, log: &mut Log) -> Result<(), String> {
     let device = install::path(&disks::device(&found.efi));
@@ -344,9 +338,20 @@ fn repair_mounted(
     let menu = install::fill_menu(&menu, uuid, console.as_deref());
     let disk =
         BootDisk { disk: found.disk.clone(), efi: found.efi.clone(), bios_boot: found.bios_boot };
-    // A system that has serial console settings keeps them.
-    install::grub_on(&disk, &slot, &menu, &install::serial_arguments(serial), true, log)?;
-    // grub_on leaves an install's state, slot A's; the one kept goes back.
+    let arguments = install::serial_arguments(serial);
+    let startup = Startup {
+        slot: &slot,
+        root,
+        uuid,
+        menu: &menu,
+        console: console.as_deref(),
+        serial: &arguments,
+        // A system that has serial console settings keeps them.
+        keep_serial: true,
+    };
+    let entries = machine::boot_entries();
+    install::startup_on(&disk, &startup, entries, log)?;
+    // startup_on leaves an install's state, slot A's; the one kept goes back.
     if kept != State::installed() {
         let esp = Path::new(install::WORK).join("esp");
         install::mount(&found.efi, &esp, &["-t", "fat"], log)?;
@@ -360,29 +365,15 @@ fn repair_mounted(
     if remade {
         said.push(rescue_back(found, log));
     }
-    let bios = if found.bios_boot { " and for a BIOS" } else { "" };
+    let bios = if found.bios_boot { ", and GRUB for a BIOS" } else { "" };
     said.push(format!(
-        "{}: GRUB is back on the disk for UEFI{bios}, with its start menu for the root {uuid}, \
-         slot {} by default, and no starts counted as not seen through.",
+        "{}: Dukovo's boot manager is back on the disk for UEFI{bios}, with its start settings \
+         for the root {uuid}, slot {} by default, and no starts counted as not seen through.",
         found.disk,
         kept.default.letter().to_uppercase()
     ));
-    if machine::boot_entries() {
-        let listed = log.run("efiboot", &[])?;
-        let numbered = number(&found.disk, &found.efi);
-        match numbered {
-            Some(at) if !install::earlier_entries(&listed).is_empty() => {
-                install::boot_entry(&found.disk, at, log)?;
-                said.push(
-                    "Dukovo's boot entry is first in the firmware's boot order again.".into(),
-                );
-            }
-            _ => said.push(
-                "The firmware starts the disk by its usual path, with no entry of Dukovo's to \
-                 put first."
-                    .into(),
-            ),
-        }
+    if entries {
+        said.push("Dukovo's boot entry is first in the firmware's boot order again.".into());
     }
     Ok(said)
 }
@@ -416,9 +407,6 @@ mod tests {
                 root: "sda4".into()
             }]
         );
-        assert_eq!(number("sda", "sda2"), Some(2));
-        assert_eq!(number("nvme0n1", "nvme0n1p1"), Some(1));
-        assert_eq!(number("sda", "sdb1"), None);
     }
 
     #[test]
