@@ -24,7 +24,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::list::hex;
+use crate::list::{hex, unhex};
 
 /// What a report's `type` says.
 pub const REPORT_TYPE: &str = "dukovo-canary-report";
@@ -71,17 +71,6 @@ pub fn valid_name(name: &str) -> bool {
 #[must_use]
 pub fn key_id(public: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, public).as_ref())
-}
-
-/// `text`, an even number of hex digits, as bytes.
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|at| text.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
-        .collect()
 }
 
 /// A canary's signing key, kept by the canary alone.

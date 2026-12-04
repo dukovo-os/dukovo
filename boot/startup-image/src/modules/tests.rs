@@ -144,3 +144,53 @@ fn modules_write_what_parse_reads_and_refuse_what_it_refuses() {
     bad_name.modules[0].file.name = "a b".into();
     assert_eq!(write(&bad_name), Err(ModulesError::BadName(2)));
 }
+
+/// A startup image of the test stub whose `.modules` is `text`.
+fn image(text: &str) -> Vec<u8> {
+    crate::pe::with_sections(
+        &crate::pe::test_stub(),
+        &[(".about", b"format=1\n"), (".modules", text.as_bytes()), (".sbat", b"sbat,1\n")],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_module_named_anew_changes_its_hash_alone() {
+    let live = format!("kernel {} radix\nmodule bootfs {} system\n", hex('a'), hex('b'));
+    let before = image(&live);
+    let after = with_hash(&before, "bootfs", &[0xcd; 32]).unwrap();
+    assert_eq!(after.len(), before.len());
+    let sections = crate::pe::sections(&after, crate::pe::Layout::File).unwrap();
+    let modules = parse(sections.get(".modules").unwrap().data).unwrap();
+    assert_eq!(modules.kernel, file(0xaa, "radix"));
+    assert_eq!(modules.modules, [module("bootfs", 0xcd, "system")]);
+    // Only the archive's 64 hex digits and the checksum's 4 bytes differ.
+    let at = before.windows(live.len()).position(|bytes| bytes == live.as_bytes()).unwrap();
+    let digits = at + live.find(&hex('b')).unwrap();
+    let checksum = crate::pe::file_layout(&after).unwrap().checksum;
+    for (offset, (old, new)) in before.iter().zip(&after).enumerate() {
+        let allowed =
+            (digits..digits + 64).contains(&offset) || (checksum..checksum + 4).contains(&offset);
+        assert!(old == new || allowed, "byte {offset:#x} changed");
+    }
+    // The checksum is the one the image's bytes give, as `with_sections`
+    // makes it: naming the archive back gives the first image's bytes.
+    assert_eq!(with_hash(&after, "bootfs", &[0xbb; 32]).unwrap(), before);
+}
+
+#[test]
+fn naming_anew_refuses_a_signed_image_and_a_word_it_does_not_have() {
+    let slot = format!("kernel {} radix\nmodule bootfs {} archive\n", hex('1'), hex('2'));
+    let unsigned = image(&slot);
+    assert_eq!(with_hash(&unsigned, "microcode", &[0; 32]), Err(RenameError::NoModule));
+    let mut signed = unsigned;
+    let entry = crate::pe::file_layout(&signed).unwrap().certificate_entry.unwrap();
+    let end = u32::try_from(signed.len()).unwrap();
+    signed[entry..entry + 4].copy_from_slice(&end.to_le_bytes());
+    signed[entry + 4..entry + 8].copy_from_slice(&8u32.to_le_bytes());
+    signed.extend_from_slice(&[0; 8]);
+    assert_eq!(
+        with_hash(&signed, "bootfs", &[0; 32]),
+        Err(RenameError::Pe(crate::pe::PeError::Signed))
+    );
+}

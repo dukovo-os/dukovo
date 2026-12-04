@@ -1740,6 +1740,23 @@ mod tests {
 
     const TEMPLATE: &str = include_str!("../../../image/grub/grub.cfg.in");
 
+    #[test]
+    fn the_signed_list_names_each_boot_program_where_the_slot_has_it() {
+        // The release list names files from the slot's top, and the slot
+        // holds what the boot archive has under `system/` without it.
+        let manager = userspace::BOOT_MANAGER_PATH.strip_prefix("system/").unwrap();
+        let mut staged = [
+            manager.to_string(),
+            format!("{SLOT_STARTUP}/{}", uefi::SLOT_IMAGE),
+            format!("{SLOT_STARTUP}/{}", uefi::LIVE_IMAGE),
+            format!("{SLOT_STARTUP}/{SLOT_MEMTEST}"),
+        ];
+        let mut listed = system_release::secure_boot::SIGNED_BOOT_FILES.map(String::from);
+        staged.sort();
+        listed.sort();
+        assert_eq!(staged, listed);
+    }
+
     /// Whether a line of `cfg` appends GRUB's plain `serial` terminal,
     /// which follows the last port configured, so that a port with a
     /// terminal of its own prints everything twice (ADR 0481).
