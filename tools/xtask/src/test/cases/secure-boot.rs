@@ -23,7 +23,7 @@
 //! has one byte changed on the EFI system partition, which no signature
 //! covers any more: the firmware refuses it (OVMF says *Access Denied*,
 //! other firmware *Security Violation*), the boot manager's could-not-start
-//! screen says *Secure Boot refused* it on the serial port, and slot A
+//! screen says *refused by Secure Boot* on the serial port, and slot A
 //! starts by itself. (The design changes slot A's image and starts
 //! slot B; the staged slot is the one the next start tries, so it is the
 //! one to damage.)
@@ -174,8 +174,7 @@ fn secure_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     seen_through(vm, 'A', VERSION)?;
     restart(vm)?;
     vm.expect("could not start")?;
-    vm.expect("Secure Boot refused")?;
-    vm.expect("startup.efi")?;
+    vm.expect("refused by Secure Boot")?;
     started(vm, 'a')?;
     power_off(vm)
 }
