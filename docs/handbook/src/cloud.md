@@ -41,6 +41,11 @@ The four last are written by the build machine's `qemu-img` (the
 the image does not carry. The image starts under UEFI and under BIOS,
 as clouds use either.
 
+The image's boot programs are signed for Secure Boot, and the
+`secure-boot` folder `ob image --cloud` writes beside the image holds the
+keys that a cloud takes to start it with Secure Boot on; [Secure
+Boot](secure-boot.md) says what that is.
+
 Give the machine a disk as large as you like: at each boot, the root's
 partition and its Btrfs grow to the disk's end (see
 [Files](files.md) for the root's layout).
@@ -220,8 +225,9 @@ them, and the host never offers to upgrade them.
 ### Hyper-V
 
 Make a generation 2 machine, which starts by UEFI, on the `.vhdx`, and
-turn its Secure Boot off (Settings, Security), as Dukovo images are not
-signed for Secure Boot before 1.0:
+turn its Secure Boot off (Settings, Security): Hyper-V's Secure Boot
+templates trust Microsoft's certificates alone, and Dukovo's boot
+programs are signed with Dukovo's ([Secure Boot](secure-boot.md)):
 
 ```
 PS> New-VM -Name dukovo -Generation 2 -MemoryStartupBytes 4GB `

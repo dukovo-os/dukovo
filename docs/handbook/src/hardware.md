@@ -227,8 +227,12 @@ RAID cards come before 1.0; until then, use disks on NVMe slots or on
 the board's own SATA controller in AHCI mode, and Btrfs RAID across plain
 disks covers most uses.
 
-**Do I need to turn off Secure Boot?** Yes, for 1.0. Signed boot comes in
-release 1.2. Cloud images boot without it.
+**Do I need to turn off Secure Boot?** To start the install stick, yes,
+unless the firmware is in setup mode, which checks nothing: Dukovo's boot
+programs are signed, and a firmware trusts them only once Dukovo's
+certificate is in it. After installing, Dukovo can put its certificate
+in the firmware and start with Secure Boot on ([Secure Boot](secure-boot.md)).
+Cloud images start with it on.
 
 **A part of mine is not listed.** Open an issue with the output of
 `lspci -nn` and `lsusb`, as [Reporting a problem](reporting-a-problem.md)
@@ -273,8 +277,9 @@ Open the firmware setup by pressing **F2** at the Dell logo, and set:
   "RAID On" for Intel Rapid Storage, which hides the disks from standard
   AHCI drivers. Windows on the SSD will not boot after this change unless
   it was prepared for it; Dukovo replaces Windows on this machine anyway.
-- **Secure Boot > Secure Boot Enable: off.** Dukovo images are not signed
-  for Secure Boot before 1.0.
+- **Secure Boot > Secure Boot Enable: off,** until Dukovo's certificate is
+  in the firmware: the firmware refuses programs it has no certificate
+  for ([Secure Boot](secure-boot.md)).
 - To test legacy BIOS boot as well, enable **Legacy Option ROMs** and the
   legacy boot list under **General > Boot Sequence**, if your firmware
   version offers them. UEFI is the normal way to boot Dukovo.

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0313. The firmware's boot entries, through its runtime services
 
-- Status: Accepted
+- Status: Accepted; the kernel also writes Secure Boot's `PK`, `KEK`, `db` and `dbx`, as signed writes only, since [0968](0968-the-kernel-locks-down-under-secure-boot.md)
 - Date: 2026-11-07
 
 ## Context

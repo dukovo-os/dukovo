@@ -908,6 +908,24 @@ left none, as when the kernel drives them itself, is not started:
 spark: not starting e1000d: the kernel left it none of the cards it drives
 ```
 
+Under the kernel's lockdown (Secure Boot is on, *dukovo-boot*(7),
+*LOCKDOWN*) cards go only to the system's own drivers, since a driver
+reaches its card's registers and the card reaches the machine's memory
+where the IOMMU allows. Spark reads _/kernel/security/lockdown_
+(*radix-sysfs*(5)) when it starts. A service whose file names cards is
+given them only if it runs a program under _/system_ and names no
+*account* (*service.toml*(5)); any other is not started, however its cards are named, and
+Spark says so, and keeps the service off as it does one with no card
+to drive:
+
+```
+spark: not starting e1000d: Secure Boot is on: only the system's own drivers may drive a card
+```
+
+The same line is in the audit log (*logd*(8)), as the other refusals of
+Spark's are. A service that names no cards is not affected, and neither is
+a machine that started with Secure Boot off.
+
 # WHAT A SERVICE'S VIEW HOLDS
 
 Beyond the places its file names, a view holds what its file asks of

@@ -116,7 +116,8 @@ an AMD processor:
 ```
 
 Machine-specific settings, such as turning Secure Boot off, are in
-[Supported hardware](hardware.md).
+[Supported hardware](hardware.md); the stick's boot programs are signed,
+and [Secure Boot](secure-boot.md) says how a computer comes to trust them.
 
 ## The install DVD
 

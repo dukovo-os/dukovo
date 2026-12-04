@@ -96,14 +96,29 @@ _.sbat_
 	Two lines of shim's SBAT format, comma-separated with six fields: the
 	header *sbat,1,SBAT Version,...*, and the stub's own entry,
 	*dukovo-stub,*_generation_*,Dukovo,dukovo-stub,*_version_*,https://dukovo.org*.
-	The generation is a number that a release raises when a flaw in the
-	stub means that no image made before it should start again. The boot
-	manager reads it before it starts the image, and refuses an image
+	The generation is a whole number that *ob* writes, from
+	*STUB_SBAT_GENERATION* in its source, which is 1; a release raises it
+	when a flaw in the stub means that no image made before it should
+	start again (ADR 0969). A line of another length, a generation that is
+	not a whole number or a first line that is not the header makes the
+	section unreadable; when several lines name the stub, the lowest
+	generation counts.
+
+	The boot manager reads the section before it starts a startup image,
+	whether a slot's, Rescue's or a test image's, and refuses an image
 	whose generation is below the machine's level (see *VARIABLES*), as a
 	start that did not happen, with the reason *revoked: this version's
-	startup image has a known flaw*; the usual fall-back follows. An image
-	with no readable _.sbat_ or no *dukovo-stub* line is refused while
-	Secure Boot is on, and started otherwise.
+	startup image has a known flaw* on the could-not-start screen; the usual
+	fall-back follows. An image with no readable _.sbat_ or no
+	*dukovo-stub* line is refused while Secure Boot is on, with the reason
+	*refused: this startup image's .sbat section cannot be read, which
+	Secure Boot needs*, and started otherwise. A boot manager that cannot
+	read *SecureBoot* takes it as on. The memory test and the Windows Boot
+	Manager are not startup images, and the check does not read them.
+
+	The firmware checks an image's signature before any of this
+	(*dukovo-boot*(7), *SECURE BOOT*): the section says how old the stub
+	is, and the signature that it is Dukovo's.
 
 # THE START REQUEST
 
@@ -313,9 +328,14 @@ afterward can lower it:
 	and the generation it was built with, and raises the variable to its
 	own generation, before it starts anything, when that is higher. A
 	boot manager that is older than another that ran on the machine thus
-	refuses what the newer one refused.
+	refuses what the newer one refused. The variable's attributes are
+	non-volatile and boot services' access, so after the boot manager no
+	program can read or change it, and the kernel's platform capability
+	does not write it (*radix-platform*(2)); the firmware's own menu can
+	still clear it, as it can any variable. A boot manager that cannot read the variable, or write
+	it, takes its own generation as the level.
 
 # SEE ALSO
 
 *dukovo-boot*(7), *boot-setup*(8), *sysupdate*(8), *reboot*(8), *startup*(8),
-*serial*(8), *spark*(8), *dukovo-rescue*(8), *changes*(1)
+*serial*(8), *spark*(8), *dukovo-rescue*(8), *secureboot*(8), *changes*(1)
