@@ -174,5 +174,6 @@ are the machine's own, with nothing to copy.
 - **Not yet:** a container on more than one segment; firewall rules between
   the containers of a segment; a change to a space's links beyond `lo`'s
   addresses and state (netlink's RTM_SETLINK, and NLM_F_REPLACE); and a
-  program without the control right changing a setting that Linux lets it
-  change with CAP_NET_ADMIN (`/proc/sys/net` files are 0644, root's).
+  process with CAP_NET_ADMIN that is not the root of its user map writing a
+  setting, which Linux lets it do (`/proc/sys/net` files are 0644,
+  root's).
