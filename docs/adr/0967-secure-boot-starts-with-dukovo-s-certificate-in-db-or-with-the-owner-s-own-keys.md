@@ -88,7 +88,9 @@ refusal says why and that nothing was changed.
   Boot PK DATE` (and `KEK`, `db`), and keeps them in
   `/system/state/secureboot/`, which only root reads: the certificates as
   PEM, and each private key encrypted with the `age` format under one
-  passphrase, asked twice. It never overwrites a key. `sign` asks for the
+  passphrase, asked twice, at a fixed scrypt cost of 2^18 (256 MiB of
+  memory, about half a second): age's own cost is timed on the machine
+  and asks 1 GiB or more on a fast one. It never overwrites a key. `sign` asks for the
   passphrase and adds the owner's `db` signature beside Dukovo's on each
   boot program of every EFI system partition, as a second signature
   (ADR 0966), and checks each against `db`'s certificate; it signs

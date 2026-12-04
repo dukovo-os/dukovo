@@ -198,7 +198,9 @@ mode, *enroll own*.
 	host name cut where a long one needs it. It refuses, naming the
 	folder, when _/system/state/secureboot/_ holds any of the files below:
 	it never overwrites a key. It asks a passphrase twice with the echo
-	off, and refuses an empty one or two that differ. It makes the folder
+	off, and refuses an empty one or two that differ. Each key is
+	encrypted with the *age* format under the passphrase, at a cost that
+	takes 256 MiB of memory and about half a second to make and to open. It makes the folder
 	readable by root alone if it is not there, and writes each file whole or
 	not at all, taking away what it wrote if one fails. It prints the paths,
 	and that *sign* and *enroll own* ask for the passphrase.
