@@ -241,8 +241,6 @@ boot-manager-move userspace/programs/systools/src/boot_setup.rs userspace/progra
 boot-manager-move userspace/programs/systools/src/rgrub.rs
 boot-manager-move-refused boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-move-refused userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
-boot-manager-no-variables boot/manager/ boot/stub/ boot/startup-image/
-boot-manager-no-variables userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
 boot-manager-serial-amt boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-speech boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
 boot-manager-speech kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs

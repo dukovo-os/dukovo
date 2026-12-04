@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crate::config::{Firmware, Media};
 use crate::image::{self, ImageSpec, LiveStart, Menu, crc32};
 use crate::process::{self, step};
-use crate::qemu::{self, Machine, READ_ONLY_VARIABLES, Serial};
+use crate::qemu::{self, Machine, Serial};
 use crate::{
     Args, Context as _, Ctx, Error, Result, VERSION, boot, btrfs, corpus, doctor, fixture, kernel,
     screen, tla, userspace,
