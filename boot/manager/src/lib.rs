@@ -13,6 +13,8 @@
 //! turns the menu into lines of ASCII for the serial ports and the text
 //! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
 //! names the serial ports the menu runs on and reads ACPI's SPCR table.
+//! [`sbat`] decides whether a startup image's stub has been revoked, and
+//! what the machine's revocation level is.
 //!
 //! The program (`src/main.rs`) reads the partition, asks these modules and
 //! does what they say. Everything here is tested on the host.
@@ -27,6 +29,7 @@ pub mod look;
 pub mod menu;
 pub mod plan;
 pub mod ports;
+pub mod sbat;
 pub mod sheet;
 pub mod text;
 pub mod tune;

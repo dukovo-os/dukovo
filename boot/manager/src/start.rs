@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use core::iter;
 
 use boot_manager::plan::Launch;
+use boot_manager::sbat;
 use boot_manager::words::Fixed;
 use efiapi::devpath::DevicePath;
 use efiapi::file::{self, Volume};
@@ -42,22 +43,38 @@ pub struct Starter<'fw> {
     device: Handle,
     /// The partition that holds Windows Boot Manager.
     windows: Option<Handle>,
+    /// The generation below which a startup image's stub is revoked.
+    sbat_level: u32,
+    /// Whether Secure Boot is on, which refuses an image with no `.sbat`.
+    secure_boot: bool,
 }
 
 impl<'fw> Starter<'fw> {
-    /// A starter for the partition `device`.
-    pub fn new(firmware: &'fw Firmware, device: Handle, windows: Option<Handle>) -> Starter<'fw> {
-        Starter { firmware, device, windows }
+    /// A starter for the partition `device`, which refuses a startup image
+    /// whose stub is below `sbat_level`.
+    pub fn new(
+        firmware: &'fw Firmware,
+        device: Handle,
+        windows: Option<Handle>,
+        sbat_level: u32,
+        secure_boot: bool,
+    ) -> Starter<'fw> {
+        Starter { firmware, device, windows, sbat_level, secure_boot }
     }
 
     /// Starts `launch`; comes back only with the reason it did not start or
     /// came back.
     pub fn run(&self, launch: &Launch) -> String {
         match launch {
-            Launch::Image { path, request } => match request::encode(request) {
-                Ok(options) => self.image(self.device, path, &options),
-                Err(error) => format!("the start request cannot be written: {error}"),
-            },
+            Launch::Image { path, request } => {
+                if let Some(refusal) = self.refusal(path) {
+                    return String::from(refusal.text());
+                }
+                match request::encode(request) {
+                    Ok(options) => self.image(self.device, path, &options),
+                    Err(error) => format!("the start request cannot be written: {error}"),
+                }
+            }
             Launch::Windows => match self.windows {
                 Some(device) => self.image(device, WINDOWS, &[]),
                 None => String::from("Windows Boot Manager is not on any disk."),
@@ -68,6 +85,17 @@ impl<'fw> Starter<'fw> {
             Launch::FirmwareSettings => self.firmware_settings(),
             Launch::FirstDisk => self.first_disk(),
         }
+    }
+
+    /// Why the startup image at `path` of this partition must not start,
+    /// from its `.sbat`. A file that cannot be read here is left to the
+    /// firmware's load, which says why in its own words.
+    fn refusal(&self, path: &str) -> Option<sbat::Refusal> {
+        let image = Volume::open(self.firmware, self.device)
+            .and_then(|volume| volume.open_file(path))
+            .and_then(|mut file| file.read_to_vec())
+            .ok()?;
+        sbat::check(&image, self.sbat_level, self.secure_boot).err()
     }
 
     /// Loads the file `path` of the partition `device` and starts it.

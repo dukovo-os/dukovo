@@ -51,7 +51,10 @@ past a few MiB is copied over memory the firmware owns.
     word the kernel finds the module by.
   - `.sbat` is two lines: the SBAT header and the stub's own entry, as
     shim's SBAT format has them, so that a revocation list can name a
-    version of the stub when Secure Boot comes.
+    version of the stub when Secure Boot comes. The entry's generation is
+    `STUB_SBAT_GENERATION` in `ob`, which a release raises when a flaw in
+    the stub must not be started again; the boot manager refuses an image
+    below the machine's level.
 - **The image holds no kernel and no archive.** It names them by hash and
   the stub reads them from beside it, so an image is about 100 KiB, the
   kernel and the startup archive stay one copy each, and every kind of
