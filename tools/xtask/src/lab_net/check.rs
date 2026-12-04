@@ -62,7 +62,7 @@ pub fn check(ctx: &Ctx) -> Result<()> {
     let (code, vars) = qemu::find_ovmf().ok_or_else(|| {
         Error::new("OVMF (UEFI firmware for QEMU) is not installed").hint("run `./ob doctor`")
     })?;
-    let kit = writer_kit(ctx)?;
+    let kit = writer_kit(ctx, false)?;
     let grub = net_grub(ctx)?;
     let dir = ctx.out.join("lab-writer-check");
     if dir.exists() {
