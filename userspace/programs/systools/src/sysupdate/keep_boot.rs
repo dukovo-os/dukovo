@@ -218,36 +218,45 @@ fn keep_on(
     Ok(())
 }
 
+/// Reads one slot's startup files, checked.
+pub(crate) type SlotFiles = Box<dyn Fn(Slot) -> Result<Vec<Prepared>, String>>;
+
 /// What the move writes, read from the system.
 pub(crate) struct Everything {
-    /// The files of each slot that has a startup image.
-    pub slots: Vec<(Slot, Vec<Prepared>)>,
+    /// Each slot that has a startup image.
+    pub slots: Vec<Slot>,
+    /// Reads a slot's files. Step 1 holds one slot's files at a time: a
+    /// slot's kernel alone is about 15 MiB, and the health check's memory
+    /// is limited (`sysupdate.toml`).
+    pub files: SlotFiles,
     /// The start settings.
     pub settings: Settings,
-    /// The running release's boot manager.
-    pub manager: Vec<u8>,
-    /// Its voice, if the release has one.
-    pub voice: Option<Voice>,
 }
 
 /// Step 1: writes everything that starts nothing: both slots' folders,
-/// `start.env` (with the speech each partition's has now) and the voice and
-/// `EFI/Dukovo/boot.efi`, on every partition, each read back, and then
-/// removes the voices of other boot managers. GRUB stays at the fallback
-/// path.
+/// `start.env` (with the speech each partition has now), the release's
+/// `voice` and `EFI/Dukovo/boot.efi` (`manager`), on every partition, each
+/// read back, and then removes the voices of other boot managers. GRUB
+/// stays at the fallback path, so a slot whose files fail their check
+/// stops the step with nothing started from what was written before it.
 pub(crate) fn write_everything(
     partitions: &mut [Box<dyn Partition>],
     everything: &Everything,
+    manager: &[u8],
+    voice: Option<&Voice>,
 ) -> Result<(), String> {
+    for &slot in &everything.slots {
+        let files = (everything.files)(slot)?;
+        for partition in partitions.iter_mut() {
+            esp_slot::put_on(partition.as_mut(), slot, &files).map_err(|why| why.message)?;
+        }
+    }
     for partition in partitions {
         let partition = partition.as_mut();
-        for (slot, files) in &everything.slots {
-            esp_slot::put_on(partition, *slot, files).map_err(|why| why.message)?;
-        }
         let speech = boot_setup::speech_on(partition);
         boot_setup::put_settings(partition, &Settings { speech, ..everything.settings.clone() })?;
-        boot_setup::put_manager_file(partition, &everything.manager, everything.voice.as_ref())?;
-        if let Some((name, _)) = &everything.voice {
+        boot_setup::put_manager_file(partition, manager, voice)?;
+        if let Some((name, _)) = voice {
             speech_file::forget_others(partition, name);
         }
     }
@@ -478,7 +487,7 @@ pub(crate) fn step(
 /// Steps 1 and 2, or 1 and 5.
 fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
     let everything = (machine.everything)()?;
-    write_everything(machine.partitions, &everything)?;
+    write_everything(machine.partitions, &everything, machine.manager, machine.voice)?;
     let mut said = vec![
         "the startup files of both slots, the start settings and the boot manager are on the EFI \
          system partitions, read back"
@@ -720,18 +729,13 @@ fn partitions_read(name: &str) -> Result<String, String> {
 
 /// What step 1 writes, from the slots of `root` and `grub_cfg`.
 fn everything_of(root: &Root, grub_cfg: &str) -> Result<Everything, String> {
-    let manager =
-        std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
-    let mut slots = Vec::new();
-    for slot in [Slot::A, Slot::B] {
-        if root.slot(slot).exists() {
-            let files = esp_slot::prepare(&root.path(""), &root.slot(slot), &Listed::Held)
-                .map_err(|why| why.message)?;
-            slots.push((slot, files));
-        }
-    }
-    let voice = speech_file::release_file(Path::new(RELEASE_DIR))?;
-    Ok(Everything { slots, settings: settings_of(grub_cfg, &root.uuid)?, manager, voice })
+    let slots = [Slot::A, Slot::B].into_iter().filter(|&slot| root.slot(slot).exists()).collect();
+    let (top, dirs) = (root.path(""), [Slot::A, Slot::B].map(|slot| (slot, root.slot(slot))));
+    let files = move |slot: Slot| {
+        let (_, dir) = dirs.iter().find(|(each, _)| *each == slot).ok_or("no such slot")?;
+        esp_slot::prepare(&top, dir, &Listed::Held).map_err(|why| why.message)
+    };
+    Ok(Everything { slots, files: Box::new(files), settings: settings_of(grub_cfg, &root.uuid)? })
 }
 
 /// The firmware's device path for the boot manager on the partition
@@ -813,10 +817,8 @@ mod tests {
     fn everything() -> Result<Everything, String> {
         let file = |name: &'static str| Prepared { name, bytes: name.as_bytes().to_vec() };
         Ok(Everything {
-            slots: vec![
-                (Slot::A, vec![file("startup.efi"), file("radix")]),
-                (Slot::B, vec![file("startup.efi"), file("radix")]),
-            ],
+            slots: vec![Slot::A, Slot::B],
+            files: Box::new(move |_| Ok(vec![file("startup.efi"), file("radix")])),
             settings: Settings {
                 root: "uuid".into(),
                 console: String::new(),
@@ -824,8 +826,6 @@ mod tests {
                 timeout: 1,
                 speech: false,
             },
-            manager: b"manager 1.2".to_vec(),
-            voice: None,
         })
     }
 
@@ -879,7 +879,7 @@ mod tests {
     fn step_1_writes_everything_and_changes_nothing_that_starts() {
         let mut parts = two_partitions();
         let all = everything().unwrap();
-        write_everything(&mut parts, &all).unwrap();
+        write_everything(&mut parts, &all, b"manager 1.2", None).unwrap();
         for at in 0..2 {
             assert_eq!(file(&parts, at, "EFI/Dukovo/a/radix"), Some(b"radix".to_vec()));
             assert_eq!(file(&parts, at, "EFI/Dukovo/b/startup.efi"), Some(b"startup.efi".to_vec()));
@@ -902,11 +902,11 @@ mod tests {
 
     #[test]
     fn step_1_writes_the_voice_before_the_boot_manager_and_removes_the_old_one_after() {
-        let all = Everything { voice: Some(voice()), ..everything().unwrap() };
         let mut part = Fake::new("vda1");
         part.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
         let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(part)];
-        write_everything(&mut parts, &all).unwrap();
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", Some(&voice()))
+            .unwrap();
         assert_eq!(file(&parts, 0, &format!("EFI/Dukovo/{VOICE}")), Some(b"voice".to_vec()));
         assert_eq!(file(&parts, 0, OLD_VOICE), None);
         assert_eq!(file(&parts, 0, MANAGER), Some(b"manager 1.2".to_vec()));
@@ -920,7 +920,7 @@ mod tests {
         });
         let fresh = Fake::new("vdb1");
         let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(on), Box::new(fresh)];
-        write_everything(&mut parts, &everything().unwrap()).unwrap();
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", None).unwrap();
         let speech = |at: usize| {
             let block = file(&parts, at, boot_setup::START_ENV).unwrap();
             let read = slots::envblock::parse(&block).unwrap();
@@ -971,7 +971,7 @@ mod tests {
         assert!(!part.changes.iter().any(|change| change.contains("speech")), "{:?}", part.changes);
         assert_eq!(part.files[OLD_VOICE], b"old voice");
         let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(Fake::new("vdb1"))];
-        write_everything(&mut parts, &everything().unwrap()).unwrap();
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", None).unwrap();
         assert_eq!(file(&parts, 0, MANAGER), Some(b"manager 1.2".to_vec()));
     }
 
@@ -1003,6 +1003,31 @@ mod tests {
             assert_eq!(file(&parts, at, &format!("EFI/Dukovo/{VOICE}")), Some(b"voice".to_vec()));
             assert_eq!(file(&parts, at, OLD_VOICE), None);
             assert_eq!(file(&parts, at, FALLBACK), Some(b"manager 1.2".to_vec()));
+        }
+    }
+
+    #[test]
+    fn step_1_reads_each_slot_s_files_once_and_stops_at_one_that_fails() {
+        let asked = std::rc::Rc::new(std::cell::Cell::new(Vec::new()));
+        let mut parts = two_partitions();
+        let mut all = everything().unwrap();
+        let seen = asked.clone();
+        all.files = Box::new(move |slot| {
+            let mut slots = seen.take();
+            slots.push(slot);
+            seen.set(slots);
+            match slot {
+                Slot::A => Ok(vec![Prepared { name: "radix", bytes: b"radix".to_vec() }]),
+                Slot::B => Err("slot B's radix is not the file its startup image names".into()),
+            }
+        });
+        let why = write_everything(&mut parts, &all, b"manager 1.2", None).unwrap_err();
+        assert!(why.contains("slot B's radix"), "{why}");
+        assert_eq!(asked.take(), [Slot::A, Slot::B], "each slot once, for both partitions");
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, "EFI/Dukovo/a/radix"), Some(b"radix".to_vec()));
+            assert_eq!(file(&parts, at, MANAGER), None, "nothing after the slot that failed");
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"grub".to_vec()));
         }
     }
 
