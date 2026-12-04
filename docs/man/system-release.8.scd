@@ -70,7 +70,7 @@ system-release - check, sign, offer, publish, pack, keep Rescue of and make keys
 
 *system-release served* [*--json*] [*--root* _file_] _url_
 
-*system-release secure-boot sign* *--tree* _dir_ *--yubikey-helper* _file_ [*--serial* _number_] *--keys* _dir_ *--unsigned-from* _dir_
+*system-release secure-boot sign* *--tree* _dir_ *--list* _file_ *--yubikey-helper* _file_ [*--serial* _number_] *--keys* _dir_
 
 *system-release secure-boot check-keys* [*--yubikey-helper* _file_] *--dir* _dir_
 
@@ -346,13 +346,16 @@ _startup/dukovo.efi_, _startup/live.efi_ and _startup/memtest_.
 *secure-boot sign* replaces the test signature that *ob* puts on each
 boot program of the tree *--tree* with a signature made in slot 94 of the
 YubiKey, with the certificate _yubikey-SERIAL.pem_ of *--keys*. For
-each program it takes off the test signature, stops unless what is left
-is the program at the same path of *--unsigned-from*, CI's tree, signs
-it, and checks the signature against _ca.pem_. Nothing is written until
-every program is signed and checked, so a touch that times out leaves the
-tree as it was; each file is then written beside the original and moved
-over it. The YubiKey asks for its PIN for each program, and for one
-touch, which it keeps for fifteen seconds. *ob release sign* runs it.
+each program it stops unless the file is the one *--list*, the list the
+builds agreed on, names, takes off the test signature, signs it, and
+checks the signature against _ca.pem_. Rescue's archive holds the boot
+manager, so its new signature changes the archive's SHA-256: _live.efi_
+is signed last, naming the archive with the signed boot manager in it,
+and nothing else of it changes. Nothing in the tree changes until every
+program is signed and checked, so a touch that times out leaves the tree
+as it was; each file is then written beside the original and moved over
+it. The YubiKey asks for its PIN once, and for a touch, which it keeps
+for fifteen seconds. *ob release sign* runs it.
 
 *secure-boot check-keys* checks the certificates in *--dir*: the CA's is
 self-signed, a CA with the right name and usage, a 2048-bit RSA key, and
@@ -507,10 +510,6 @@ or with *--json* prints *{"url": ..., "published": false}*, and succeeds.
 	The keys *keys* made; for *secure-boot sign* and *update*, the
 	folder of the Secure Boot certificates.
 
-*--unsigned-from* _dir_
-	For *secure-boot sign*, CI's tree of the build, whose boot programs
-	the tree's must be.
-
 *--dir* _dir_
 	For *secure-boot check-keys*, the folder of the certificates.
 
@@ -519,8 +518,8 @@ or with *--json* prints *{"url": ..., "published": false}*, and succeeds.
 	append to it.
 
 *--list* _file_
-	For *secure-boot fetch* and *verify-build*, the release list of the
-	build in *--tree*.
+	For *secure-boot sign*, *fetch* and *verify-build*, the release list
+	of the build in *--tree*.
 
 *--secure-boot-ca* _file_
 	The Secure Boot CA's certificate, which the boot programs of

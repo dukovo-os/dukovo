@@ -7,6 +7,7 @@
     yubikey-piv.py list
     yubikey-piv.py public SERIAL [SLOT]
     yubikey-piv.py sign SERIAL [SLOT] < MESSAGE
+    yubikey-piv.py sign-each SERIAL SLOT < HEX_LINES
     yubikey-piv.py secure-boot-ca [--replace] SERIAL_A SERIAL_B
     yubikey-piv.py secure-boot-key [--replace] SERIAL
     yubikey-piv.py certify CA_SERIAL --subject TEXT < PUBLIC_PEM
@@ -19,7 +20,8 @@ of the YubiKey with that serial number: 9c, the Digital Signature slot,
 which holds the catalog's key and is the default, or 95, which holds the
 system releases' key. `sign` asks for its PIN, asks for a touch, and
 prints in hex the DER signature, ECDSA with SHA-256, of what it reads;
-the secret half never leaves the YubiKey.
+the secret half never leaves the YubiKey. `sign-each` signs each line of
+hex it reads, a signature in hex a line as each is made, after one PIN.
 
 Slots 93 and 94 hold Dukovo's Secure Boot keys (ADR 0965), RSA-2048
 because firmware checks no other kind everywhere. Slot 93 holds the
@@ -356,6 +358,34 @@ def sign(serial, slot):
         print(sign_with(yk, piv, serial, slot, message).hex())
 
 
+def sign_each(serial, slot):
+    """Signs each line of hex on the standard input as `sign` signs its
+    input, printing each signature in hex on a line of its own as soon as
+    it is made, with one PIN for them all: `secure-boot sign` signs a
+    release's four boot programs so, with one PIN and a touch or two."""
+    yk = yubikit()
+    program = pinentry_program()
+    with device(yk, serial).open_connection(yk.SmartCardConnection) as conn:
+        piv = yk.PivSession(conn)
+        metadata = slot_metadata(yk, piv, slot)
+        if metadata is None:
+            sys.exit(f"yubikey-piv: slot {slot} of YubiKey {serial} holds no key")
+        pin = ask_pin(yk, piv, serial, program)
+        # A key whose PIN counts for one signature needs it again for each.
+        again = metadata.pin_policy == yk.PIN_POLICY.ALWAYS
+        first = True
+        for line in sys.stdin.buffer:
+            try:
+                message = bytes.fromhex(line.decode("ascii").strip())
+            except (UnicodeDecodeError, ValueError):
+                sys.exit("yubikey-piv: sign-each reads one message in hex a line")
+            if again and not first:
+                piv.verify_pin(pin)
+            first = False
+            print(sign_with(yk, piv, serial, slot, message).hex(), flush=True)
+        del pin
+
+
 def serial_number():
     """A certificate's serial number: 16 random bytes, positive, and
     exactly 16 in DER."""
@@ -509,6 +539,7 @@ def certify(ca_serial, subject_text):
 
 USAGE = (
     "usage: yubikey-piv.py list | public SERIAL [SLOT] | sign SERIAL [SLOT] < MESSAGE\n"
+    "       | sign-each SERIAL SLOT < HEX_LINES\n"
     "       | secure-boot-ca [--replace] SERIAL_A SERIAL_B | secure-boot-key [--replace] SERIAL\n"
     "       | certify CA_SERIAL --subject TEXT < PUBLIC_PEM"
 )
@@ -533,6 +564,10 @@ def main(args):
         public_or_sign(command, numbers[0], "9c")
     elif command in ("public", "sign") and len(words) == 2 and words[0].isdigit():
         public_or_sign(command, int(words[0]), words[1])
+    elif command == "sign-each" and len(words) == 2 and words[0].isdigit():
+        if words[1] not in SLOTS:
+            sys.exit(f"yubikey-piv: no slot {words[1]}: the slots are {', '.join(SLOTS)}")
+        sign_each(int(words[0]), words[1])
     elif command == "secure-boot-ca" and numbers and len(numbers) == 2:
         secure_boot_ca(numbers, replace)
     elif command == "secure-boot-key" and numbers and len(numbers) == 1:

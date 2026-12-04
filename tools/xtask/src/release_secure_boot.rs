@@ -41,7 +41,8 @@ pub(crate) fn preview(serial: Option<&str>) -> String {
     let on =
         serial.map_or_else(|| "the YubiKey plugged in".to_string(), |s| format!("YubiKey {s}"));
     format!(
-        "Secure Boot: signs boot.efi, dukovo.efi, live.efi and the memory test on {on} (one touch)"
+        "Secure Boot: signs boot.efi, dukovo.efi, live.efi and the memory test on {on} (one PIN, \
+         a touch or two)"
     )
 }
 
@@ -214,32 +215,33 @@ fn write(path: &Path, text: &str) -> Result<()> {
 
 /// The step of `ob release sign` that signs the boot programs of `tree`
 /// for Secure Boot, once the three builds agree: system-release signs
-/// them on a YubiKey, after checking that each is the program in
-/// `ci_tree`, CI's tree of the same build, and the list of the tree as it
-/// is now goes to `list`, for the release to be offered from.
+/// them on a YubiKey, after checking that each is the file `agreed`, the
+/// list the three builds agreed on, names, and the list of the tree as it
+/// is now goes to `signed`, for the release to be offered from.
 pub(crate) fn sign_boot_programs(
     ctx: &Ctx,
     serial: Option<&str>,
-    ci_tree: &Path,
     tree: &Path,
-    list: &Path,
+    agreed: &Path,
+    signed: &Path,
 ) -> Result<()> {
     step(&preview(serial));
     let tool = release::tool(ctx)?;
     // The terminal, for the YubiKey's PIN and its touch.
-    process::run(ctx, &mut sign_command(ctx, &tool, serial, ci_tree, tree)?)?;
+    process::run(ctx, &mut sign_command(ctx, &tool, serial, tree, agreed)?)?;
     step("Listing the release again, with the signed boot programs");
-    release::list_tree(ctx, tree, list)
+    release::list_tree(ctx, tree, signed)
 }
 
-/// system-release's `secure-boot sign` of `tree`, on the YubiKey `serial`
-/// or the one plugged in, with the certificates of the ceremony.
+/// system-release's `secure-boot sign` of `tree`, whose release list is
+/// `list`, on the YubiKey `serial` or the one plugged in, with the
+/// certificates of the ceremony.
 fn sign_command(
     ctx: &Ctx,
     tool: &Path,
     serial: Option<&str>,
-    ci_tree: &Path,
     tree: &Path,
+    list: &Path,
 ) -> Result<Command> {
     let mut sign = Command::new(tool);
     sign.args(["secure-boot", "sign", "--yubikey-helper"])
@@ -247,8 +249,8 @@ fn sign_command(
         .args(serial.map(|serial| ["--serial", serial]).into_iter().flatten())
         .arg("--keys")
         .arg(require_keys(ctx)?)
-        .arg("--unsigned-from")
-        .arg(ci_tree)
+        .arg("--list")
+        .arg(list)
         .arg("--tree")
         .arg(tree);
     Ok(sign)
@@ -527,9 +529,9 @@ esac
         assert_eq!(
             preview(Some("38775519")),
             "Secure Boot: signs boot.efi, dukovo.efi, live.efi and the memory test on YubiKey \
-             38775519 (one touch)"
+             38775519 (one PIN, a touch or two)"
         );
-        assert!(preview(None).ends_with("on the YubiKey plugged in (one touch)"));
+        assert!(preview(None).ends_with("on the YubiKey plugged in (one PIN, a touch or two)"));
     }
 
     fn args(cmd: &Command) -> Vec<String> {
@@ -537,12 +539,13 @@ esac
     }
 
     #[test]
-    fn signing_is_asked_for_with_the_ceremonys_keys_and_cis_tree_and_refused_without_them() {
+    fn signing_is_asked_for_with_the_ceremonys_keys_and_the_agreed_list_and_refused_without_keys() {
         let dir = scratch("sign");
         let ctx = ctx(&dir);
-        let (ci, tree) = (dir.join("ci/release-build-tree"), dir.join("out/release-build-tree"));
+        let (tree, list) =
+            (dir.join("out/release-build-tree"), dir.join("out/release-build/system.json"));
         let tool = Path::new("/bin/system-release");
-        let refused = sign_command(&ctx, tool, Some("1001"), &ci, &tree).unwrap_err();
+        let refused = sign_command(&ctx, tool, Some("1001"), &tree, &list).unwrap_err();
         assert!(refused.to_string().contains("ca.pem is not there yet"), "{refused}");
 
         std::fs::create_dir_all(dir.join(KEYS)).unwrap();
@@ -554,13 +557,13 @@ esac
             words.push(helper.display().to_string());
             words.extend(serial.iter().map(ToString::to_string));
             words.extend(["--keys".to_string(), dir.join(KEYS).display().to_string()]);
-            words.extend(["--unsigned-from".to_string(), ci.display().to_string()]);
+            words.extend(["--list".to_string(), list.display().to_string()]);
             words.extend(["--tree".to_string(), tree.display().to_string()]);
             words
         };
-        let named = sign_command(&ctx, tool, Some("1001"), &ci, &tree).unwrap();
+        let named = sign_command(&ctx, tool, Some("1001"), &tree, &list).unwrap();
         assert_eq!(args(&named), wanted(&["--serial", "1001"]));
-        let plugged = sign_command(&ctx, tool, None, &ci, &tree).unwrap();
+        let plugged = sign_command(&ctx, tool, None, &tree, &list).unwrap();
         assert_eq!(args(&plugged), wanted(&[]));
         std::fs::remove_dir_all(&dir).unwrap();
     }

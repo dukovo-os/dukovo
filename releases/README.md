@@ -147,16 +147,18 @@ and `gh` must be signed in.
    on the beta channel unless `--channel stable` names stable; with both
    YubiKeys plugged in, `--serial` names one. It checks the gates,
    downloads CI's two builds, builds the release, and stops unless the
-   three are the same. It also downloads CI's first tree and unpacks it,
-   which is large.
+   three are the same.
 4. It signs the boot programs for Secure Boot, and says so first: "Secure
    Boot: signs boot.efi, dukovo.efi, live.efi and the memory test on
-   YubiKey SERIAL (one touch)". For each, system-release takes off the
-   test signature, stops unless what is left is CI's program, signs it
-   in slot 94, and checks the signature against `keys/secure-boot/ca.pem`.
-   The YubiKey asks for its PIN once for each program, and for one
-   touch. Nothing is written until all four are signed. It then lists
-   the tree again, as `out/release-build/system-signed.json`.
+   YubiKey SERIAL (one PIN, a touch or two)". For each, system-release
+   stops unless the program is the file the three builds' list names,
+   takes off the test signature, signs it in slot 94, and checks the
+   signature against `keys/secure-boot/ca.pem`. `live.efi` is signed
+   last, naming Rescue's archive with the signed boot manager in it. The
+   YubiKey asks for its PIN once, and for a touch, which it keeps for
+   fifteen seconds. Nothing in the tree changes until all four are
+   signed. It then lists the tree again, as
+   `out/release-build/system-signed.json`.
 5. It reads what updates.dukovo.org serves into
    `out/release-sign/VERSION`, shows what it will sign, and asks for the
    version to be typed. The YubiKey then asks for its PIN and a touch.

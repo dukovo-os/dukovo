@@ -68,12 +68,7 @@ impl Signer for YubiKey {
 /// # Errors
 ///
 /// If the helper fails, or prints something other than hexadecimal.
-pub(crate) fn sign_with(
-    helper: &Path,
-    serial: u64,
-    slot: &str,
-    message: &[u8],
-) -> Result<Vec<u8>, String> {
+fn sign_with(helper: &Path, serial: u64, slot: &str, message: &[u8]) -> Result<Vec<u8>, String> {
     let hex = run_helper(helper, &helper_args("sign", serial, slot), message)?;
     let hex = hex.trim();
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {

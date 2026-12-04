@@ -2292,12 +2292,11 @@ _target/userspace/_).
 	matrix and a run of the reproducible workflow green on it. It
 	downloads that run's two builds into _out/release-sign/ci-COMMIT_,
 	runs *build*, and refuses unless all three have the same
-	_system.json.sha256_ and _files.txt_; it also downloads the first
-	build's tree. Then it signs the tree's boot programs for Secure
-	Boot, as *system-release*(8) *secure-boot sign* does, on the
-	YubiKey, or the one *--serial* names, with one touch: it stops
-	unless each program is CI's once its test signature is taken off,
-	and checks each new signature against
+	_system.json.sha256_ and _files.txt_. Then it signs the tree's boot
+	programs for Secure Boot, as *system-release*(8) *secure-boot sign*
+	does, on the YubiKey, or the one *--serial* names, with one PIN and
+	a touch or two: it stops unless each program is the file the three
+	builds' _system.json_ names, and checks each new signature against
 	_releases/keys/secure-boot/ca.pem_. The tree is listed again, as
 	_out/release-build/system-signed.json_, which *offer* signs.
 	*fetch* reads what the update server serves into

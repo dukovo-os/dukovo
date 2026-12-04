@@ -22,7 +22,7 @@ use authenticode::cert::Certificate;
 use authenticode::pe;
 
 use super::SIGNED_BOOT_FILES;
-use super::sign::verified_by;
+use super::sign::{archive_with_bytes, renamed_live, verified_by};
 use crate::list::{Entry, Release, hex};
 use crate::repo;
 
@@ -52,7 +52,7 @@ pub fn read(
         .ok_or_else(|| format!("{base} does not offer Dukovo {version}"))?;
     let served = Release::parse(&list).map_err(|err| format!("{base}: {err}"))?;
     differs_by_signatures_only(&served, local)?;
-    let mut programs = Vec::new();
+    let mut programs: Vec<(&'static str, Vec<u8>)> = Vec::new();
     for path in SIGNED_BOOT_FILES {
         let (sha256, size) =
             served.files.iter().find(|entry| entry.path == path).and_then(Entry::file).ok_or_else(
@@ -69,7 +69,19 @@ pub fn read(
         verified_by(path, &bytes, &ca)?;
         let built = std::fs::read(tree.join(path))
             .map_err(|err| format!("{}: {err}", tree.join(path).display()))?;
-        if strip(path, &bytes)? != strip(path, &built)? {
+        let mut built = strip(path, &built)?;
+        if path == SIGNED_BOOT_FILES[2] {
+            // live.efi names Rescue's archive, which holds the boot manager
+            // as served: the one program that differs by more than its
+            // signature (`sign`).
+            let manager = &programs
+                .first()
+                .ok_or("the boot manager comes before live.efi in SIGNED_BOOT_FILES")?
+                .1;
+            let archive = archive_with_bytes(tree, local, manager)?;
+            built = renamed_live(&built, &archive)?;
+        }
+        if strip(path, &bytes)? != built {
             return Err(format!(
                 "{path} as served, without its signature, is not the program this checkout builds"
             ));

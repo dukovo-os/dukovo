@@ -40,27 +40,34 @@ fn words(list: &[&str]) -> Vec<String> {
 
 /// A stand-in for tools/yubikey-piv.py with YubiKey 1001 plugged in,
 /// whose slot 94 signs with the private key `signing`, slot 93 with `ca`
-/// (each a PKCS #8 file in `form`, PEM or DER) and says `signing`'s public
-/// half. It records each call in the file `calls` of `dir`.
+/// (each a PKCS #8 file in `form`, PEM or DER), through `sign-each` as the
+/// helper does, and says `signing`'s public half. It records each call's
+/// words in the file `calls` of `dir`.
 fn fake_helper(dir: &Path, signing: &Path, ca: &Path, form: &str) -> PathBuf {
-    let sign = |key: &Path| {
-        format!(
-            "openssl dgst -sha256 -sign '{}' -keyform {form} | od -An -tx1 | tr -d ' \\n'; echo",
-            key.display()
-        )
-    };
     let script = format!(
-        "#!/bin/sh\necho \"$1 $2 $3\" >> '{}'\n\
-         case \"$1 $3\" in\n\
-         'list ') echo 1001 ;;\n\
-         'sign 94') {} ;;\n\
-         'sign 93') {} ;;\n\
-         'public 94') openssl pkey -inform {form} -in '{}' -pubout ;;\n\
-         *) exit 1 ;;\nesac\n",
-        dir.join("calls").display(),
-        sign(signing),
-        sign(ca),
-        signing.display()
+        r#"#!/usr/bin/python3
+import subprocess, sys
+args = sys.argv[1:]
+with open({calls:?}, "a") as log:
+    log.write(" ".join(args) + "\n")
+keys = {{"94": {signing:?}, "93": {ca:?}}}
+if args == ["list"]:
+    print(1001)
+elif len(args) == 3 and args[:2] == ["sign-each", "1001"] and args[2] in keys:
+    for line in sys.stdin:
+        signed = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", keys[args[2]], "-keyform", {form:?}],
+            input=bytes.fromhex(line.strip()), capture_output=True, check=True)
+        print(signed.stdout.hex(), flush=True)
+elif args == ["public", "1001", "94"]:
+    subprocess.run(
+        ["openssl", "pkey", "-inform", {form:?}, "-in", keys["94"], "-pubout"], check=True)
+else:
+    sys.exit(1)
+"#,
+        calls = dir.join("calls").display().to_string(),
+        signing = signing.display().to_string(),
+        ca = ca.display().to_string(),
     );
     let helper = dir.join("secure-boot-helper");
     std::fs::write(&helper, script).unwrap();
@@ -172,18 +179,32 @@ fn ceremony_folder(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (keys, signing, ca)
 }
 
-/// Four distinct PE files, one for each boot program, which `ob` has not
-/// signed.
-fn unsigned_programs() -> Vec<Vec<u8>> {
-    (0..4u8)
-        .map(|n| {
-            let mut image = startup_image::pe::test_stub();
-            // The last byte is in a section's data, so it changes the
-            // program and its hash.
-            *image.last_mut().unwrap() ^= n + 1;
-            image
-        })
-        .collect()
+/// A PE file of the test stub that `n` tells from the others.
+fn program(n: u8) -> Vec<u8> {
+    let mut image = startup_image::pe::test_stub();
+    // The last byte is in a section's data, so it changes the program and
+    // its hash.
+    *image.last_mut().unwrap() ^= n + 1;
+    image
+}
+
+/// Rescue's startup image, unsigned, naming `archive` as its boot archive.
+fn live_image(archive: &[u8; 32]) -> Vec<u8> {
+    let modules = format!(
+        "kernel {} radix\nmodule bootfs {} system\n",
+        "0".repeat(64),
+        startup_image::hash::to_hex(archive)
+    );
+    startup_image::pe::with_sections(
+        &startup_image::pe::test_stub(),
+        &[
+            (".about", b"format=1\nkind=live\nversion=0.18.0\n"),
+            (".flags", b"live"),
+            (".modules", modules.as_bytes()),
+            (".sbat", b"sbat,1\n"),
+        ],
+    )
+    .unwrap()
 }
 
 /// `image` signed with the test key, as `ob` signs a build.
@@ -197,24 +218,43 @@ fn test_signed(image: &[u8]) -> Vec<u8> {
     pe::add_signature(image, &pkcs7::authenticode(&hash, &key, &[]).unwrap()).unwrap()
 }
 
-/// Writes the boot programs `programs` into the tree `at`, by their paths.
-fn put_programs(at: &Path, programs: &[Vec<u8>]) {
-    for (path, program) in SIGNED_BOOT_FILES.iter().zip(programs) {
-        let file = at.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, program).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+/// Writes `bytes` at `path` of the tree `at`, with the folders above it.
+fn put(at: &Path, path: &str, bytes: &[u8]) {
+    let file = at.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-/// CI's tree of the unsigned programs, and this checkout's, which `ob`
-/// test-signed.
-fn trees(dir: &Path) -> (PathBuf, PathBuf, Vec<Vec<u8>>) {
-    let programs = unsigned_programs();
-    let (ci, local) = (dir.join("ci"), dir.join("local"));
-    put_programs(&ci, &programs);
-    put_programs(&local, &programs.iter().map(|program| test_signed(program)).collect::<Vec<_>>());
-    (ci, local, programs)
+/// The archive Rescue is made of for `list`, of the files of `tree`.
+fn archive_of(tree: &Path, list: &Release) -> [u8; 32] {
+    crate::rescue::archive(list, &|entry| tree.join(&entry.path), &mut std::io::sink()).unwrap()
+}
+
+/// The archive `live.efi` of `tree` names.
+fn named_by_live(tree: &Path) -> [u8; 32] {
+    let image = std::fs::read(tree.join("startup/live.efi")).unwrap();
+    let read = crate::image::read(&image).unwrap();
+    read.modules.modules[0].file.sha256
+}
+
+/// A tree as `ob` builds a release's: a few files, and the boot programs,
+/// which `ob` signed with the test key, `live.efi` naming Rescue's archive
+/// of the tree. Gives the tree, its list, and the four programs unsigned.
+fn built_tree(dir: &Path) -> (PathBuf, Release, Vec<Vec<u8>>) {
+    let local = dir.join("local");
+    tree(&local);
+    let mut programs: Vec<Vec<u8>> = (0..4).map(program).collect();
+    for (path, program) in SIGNED_BOOT_FILES.iter().zip(&programs) {
+        put(&local, path, &test_signed(program));
+    }
+    // Rescue's archive leaves the startup folder out, so live.efi can name
+    // the archive of the tree it is in.
+    let list = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    programs[2] = live_image(&archive_of(&local, &list));
+    put(&local, "startup/live.efi", &test_signed(&programs[2]));
+    let list = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    (local, list, programs)
 }
 
 fn test_ca() -> Vec<u8> {
@@ -222,30 +262,42 @@ fn test_ca() -> Vec<u8> {
 }
 
 #[test]
-fn the_boot_programs_are_signed_on_the_yubikey_and_strip_back_to_the_build_ci_made() {
+fn the_boot_programs_are_signed_on_the_yubikey_and_strip_back_to_the_build() {
     let dir = scratch("secure-boot-sign");
     let (keys, helper) = test_key_folder(&dir);
-    let (ci, local, unsigned) = trees(&dir);
+    let (local, list, unsigned) = built_tree(&dir);
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
 
-    let signed = sign_tree(&local, &ci, &signer, &ca).unwrap();
+    let signed = sign_tree(&local, &list, &signer, &ca).unwrap();
+    drop(signer);
 
     let paths: Vec<&str> = signed.iter().map(|program| program.path).collect();
     assert_eq!(paths, SIGNED_BOOT_FILES);
     assert!(signed.iter().all(|program| program.signer == "Dukovo Secure Boot test signing"));
-    assert_eq!(calls(&dir), ["sign 1001 94"; 4]);
+    // One run of the helper, so one PIN, for the four signatures.
+    assert_eq!(calls(&dir), ["sign-each 1001 94"]);
     let ca = Certificate::parse(&ca).unwrap();
     for (path, unsigned) in SIGNED_BOOT_FILES.iter().zip(&unsigned) {
         let file = std::fs::read(local.join(path)).unwrap();
         let verified = pe::verify(&file, std::slice::from_ref(&ca)).unwrap();
         assert_eq!(verified.index, 0, "{path}: the test signature is gone");
         assert_eq!(pe::signatures(&file).unwrap().len(), 1);
-        assert_eq!(pe::strip(&file).unwrap(), *unsigned, "{path}");
+        if *path != "startup/live.efi" {
+            assert_eq!(pe::strip(&file).unwrap(), *unsigned, "{path}");
+        }
         let mode = std::fs::metadata(local.join(path)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o644);
     }
-    assert!(!local.join("startup/.dukovo.efi.signing").exists());
+    // live.efi names Rescue's archive of the tree as signed.
+    let relisted = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    assert_eq!(named_by_live(&local), archive_of(&local, &relisted));
+    let hidden = std::fs::read_dir(local.join("boot/dukovo"))
+        .unwrap()
+        .chain(std::fs::read_dir(local.join("startup")).unwrap())
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(hidden, 0, "a file was left beside a program");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -254,12 +306,14 @@ fn the_yubikeys_signature_takes_the_place_of_the_test_signature() {
     let dir = scratch("secure-boot-sign-replaces");
     let (keys, signing, ca_key) = ceremony_folder(&dir);
     let helper = fake_helper(&dir, &signing, &ca_key, "PEM");
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
     let before = std::fs::read(local.join("startup/dukovo.efi")).unwrap();
+    let built_archive = named_by_live(&local);
+    let built_live = pe::strip(&std::fs::read(local.join("startup/live.efi")).unwrap()).unwrap();
 
-    let signed = sign_tree(&local, &ci, &signer, &ca).unwrap();
+    let signed = sign_tree(&local, &list, &signer, &ca).unwrap();
 
     assert!(
         signed.iter().all(|program| program.signer == "Dukovo Secure Boot signing (YubiKey 1001)")
@@ -270,14 +324,23 @@ fn the_yubikeys_signature_takes_the_place_of_the_test_signature() {
     pe::verify(&after, &[Certificate::parse(&ca).unwrap()]).unwrap();
     let test_ca = test_ca();
     assert!(pe::verify(&after, &[Certificate::parse(&test_ca).unwrap()]).is_err());
+    // The boot manager's new signature made Rescue's archive another, and
+    // live.efi names the new one, with nothing else of it changed.
+    let relisted = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    let archive = archive_of(&local, &relisted);
+    assert_ne!(archive, built_archive);
+    assert_eq!(named_by_live(&local), archive);
+    let live = pe::strip(&std::fs::read(local.join("startup/live.efi")).unwrap()).unwrap();
+    assert_eq!(live, super::sign::renamed_live(&built_live, &archive).unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn a_program_that_is_not_the_build_ci_made_stops_the_signing_before_the_yubikey_is_asked() {
+fn a_program_that_is_not_the_one_the_builds_agreed_on_stops_the_signing_before_the_yubikey_is_asked()
+ {
     let dir = scratch("secure-boot-sign-differs");
     let (keys, helper) = test_key_folder(&dir);
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
     let path = local.join("startup/live.efi");
@@ -285,8 +348,8 @@ fn a_program_that_is_not_the_build_ci_made_stops_the_signing_before_the_yubikey_
     changed[0x200] ^= 1;
     std::fs::write(&path, &changed).unwrap();
 
-    let error = sign_tree(&local, &ci, &signer, &ca).unwrap_err();
-    assert!(error.contains("startup/live.efi is not CI's build"), "{error}");
+    let error = sign_tree(&local, &list, &signer, &ca).unwrap_err();
+    assert!(error.contains("startup/live.efi is not the file the builds agreed on"), "{error}");
     assert!(error.contains("nothing was signed"), "{error}");
     assert!(calls(&dir).is_empty(), "the YubiKey was asked to sign");
     assert_eq!(std::fs::read(&path).unwrap(), changed);
@@ -294,17 +357,34 @@ fn a_program_that_is_not_the_build_ci_made_stops_the_signing_before_the_yubikey_
 }
 
 #[test]
+fn a_list_that_is_not_the_trees_build_signs_nothing() {
+    let dir = scratch("secure-boot-sign-other-list");
+    let (keys, helper) = test_key_folder(&dir);
+    let (local, list, _) = built_tree(&dir);
+    let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
+    let ca = certificate_file(&keys.join("ca.pem")).unwrap();
+    // Another build time makes another archive, which live.efi does not
+    // name.
+    let mut other = list.clone();
+    other.built = "2026-12-05T00:00:00Z".into();
+    let error = sign_tree(&local, &other, &signer, &ca).unwrap_err();
+    assert!(error.contains("does not name Rescue's archive"), "{error}");
+    assert!(calls(&dir).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_symbolic_link_or_a_missing_program_is_refused_where_it_is() {
     let dir = scratch("secure-boot-sign-files");
     let (keys, helper) = test_key_folder(&dir);
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
     std::fs::remove_file(local.join("startup/memtest")).unwrap();
-    let error = sign_tree(&local, &ci, &signer, &ca).unwrap_err();
+    let error = sign_tree(&local, &list, &signer, &ca).unwrap_err();
     assert!(error.contains("startup/memtest"), "{error}");
     std::os::unix::fs::symlink("live.efi", local.join("startup/memtest")).unwrap();
-    let error = sign_tree(&local, &ci, &signer, &ca).unwrap_err();
+    let error = sign_tree(&local, &list, &signer, &ca).unwrap_err();
     assert!(error.contains("is not a file"), "{error}");
     assert!(calls(&dir).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
@@ -314,18 +394,18 @@ fn a_symbolic_link_or_a_missing_program_is_refused_where_it_is() {
 fn a_yubikey_that_signs_with_another_key_writes_nothing() {
     let dir = scratch("secure-boot-sign-wrong-key");
     let (keys, _) = test_key_folder(&dir);
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     // Slot 94 signs with the CA's key, which is not the key of the
     // certificate in keys/.
     let wrong =
         fake_helper(&dir, &test_keys().join("ca-key.pk8"), &test_keys().join("ca-key.pk8"), "DER");
     let signer = YubiKeySigner::signing(&wrong, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
-    let before = std::fs::read(local.join("startup/dukovo.efi")).unwrap();
-    let error = sign_tree(&local, &ci, &signer, &ca).unwrap_err();
+    let before = std::fs::read(local.join("boot/dukovo/boot.efi")).unwrap();
+    let error = sign_tree(&local, &list, &signer, &ca).unwrap_err();
     assert!(error.contains("boot/dukovo/boot.efi"), "{error}");
     assert!(error.contains("does not verify"), "{error}");
-    assert_eq!(std::fs::read(local.join("startup/dukovo.efi")).unwrap(), before);
+    assert_eq!(std::fs::read(local.join("boot/dukovo/boot.efi")).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -334,12 +414,12 @@ fn nothing_is_written_when_the_signatures_do_not_chain_to_the_ca_given() {
     let dir = scratch("secure-boot-sign-other-ca");
     let (keys, helper) = test_key_folder(&dir);
     let (other, _, _) = ceremony_folder(&dir);
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let other_ca = certificate_file(&other.join("ca.pem")).unwrap();
     let before: Vec<Vec<u8>> =
         SIGNED_BOOT_FILES.iter().map(|path| std::fs::read(local.join(path)).unwrap()).collect();
-    let error = sign_tree(&local, &ci, &signer, &other_ca).unwrap_err();
+    let error = sign_tree(&local, &list, &signer, &other_ca).unwrap_err();
     assert!(error.contains("is not signed by the Secure Boot CA"), "{error}");
     for (path, before) in SIGNED_BOOT_FILES.iter().zip(before) {
         assert_eq!(std::fs::read(local.join(path)).unwrap(), before, "{path}");
@@ -350,10 +430,7 @@ fn nothing_is_written_when_the_signatures_do_not_chain_to_the_ca_given() {
 #[test]
 fn a_medium_takes_only_programs_the_ca_vouches_for() {
     let dir = scratch("secure-boot-medium");
-    let (_, helper) = test_key_folder(&dir);
-    let (ci, local, _) = trees(&dir);
-    tree(&local);
-    let release = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    let (local, release, unsigned) = built_tree(&dir);
     let ca = test_ca();
     // A program signed by the test key: the test CA vouches for it, and
     // the project's CA does not.
@@ -363,17 +440,12 @@ fn a_medium_takes_only_programs_the_ca_vouches_for() {
     let error = check_listed(&local, &release, &production).unwrap_err();
     assert!(error.contains("boot/dukovo/boot.efi is not signed by the Secure Boot CA"));
     // A program with no signature at all.
-    std::fs::write(
-        local.join("startup/live.efi"),
-        pe::strip(&std::fs::read(ci.join("startup/live.efi")).unwrap()).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(local.join("startup/live.efi"), &unsigned[2]).unwrap();
     let error = check_listed(&local, &release, &ca).unwrap_err();
     assert!(error.contains("startup/live.efi is not signed"), "{error}");
     // A release that lists no boot program has none to check.
-    let none = Release::of_tree(&dir.join("keys"), about("0.18.0", "0.14.1")).unwrap();
+    let none = Release::of_tree(&local.join("commands"), about("0.18.0", "0.14.1")).unwrap();
     assert_eq!(check_listed(&local, &none, &ca), Ok(0));
-    let _ = helper;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -443,7 +515,7 @@ fn an_update_is_an_append_of_the_certificate_signed_by_the_ca_in_slot_93() {
 
     let payload = update::payload("dbx", &certificate, seconds, &signer).unwrap();
 
-    assert_eq!(calls(&dir), ["sign 1001 93"]);
+    assert_eq!(calls(&dir), ["sign-each 1001 93"]);
     let list = authenticode::esl::write(
         authenticode::esl::CERT_X509,
         &[authenticode::esl::Entry { owner: super::OWNER, data: &certificate }],
@@ -488,8 +560,10 @@ fn an_update_is_for_db_or_dbx_and_of_a_certificate() {
 fn the_commands_run_from_the_command_line_with_the_options_they_are_given() {
     let dir = scratch("secure-boot-cli");
     let (keys, helper) = test_key_folder(&dir);
-    let (ci, local, _) = trees(&dir);
+    let (local, list, _) = built_tree(&dir);
     let path = |p: &Path| p.display().to_string();
+    let list_file = dir.join("system.json");
+    std::fs::write(&list_file, list.to_bytes()).unwrap();
     let (keys_s, helper_s) = (path(&keys), path(&helper));
     let sign = words(&[
         "secure-boot",
@@ -500,13 +574,14 @@ fn the_commands_run_from_the_command_line_with_the_options_they_are_given() {
         &helper_s,
         "--keys",
         &keys_s,
-        "--unsigned-from",
-        &path(&ci),
+        "--list",
+        &path(&list_file),
     ]);
-    assert_eq!(crate::cli::run(&sign[..4]), 1, "no helper, no keys, no CI tree");
+    assert_eq!(crate::cli::run(&sign[..4]), 1, "no helper, no keys, no list");
     assert_eq!(crate::cli::run(&sign), 0);
-    // The one YubiKey plugged in was named by `list`.
-    assert_eq!(calls(&dir)[0], "list  ");
+    // The one YubiKey plugged in was named by `list`, and signed the four
+    // programs in one run.
+    assert_eq!(calls(&dir), ["list", "sign-each 1001 94"]);
 
     let out = dir.join("dbx.auth");
     let update = words(&[
@@ -540,14 +615,12 @@ fn the_commands_run_from_the_command_line_with_the_options_they_are_given() {
 fn serve_signed_release(dir: &Path) -> (Server, PathBuf, Release, Vec<u8>) {
     let (keys, signing, ca_key) = ceremony_folder(dir);
     let helper = fake_helper(dir, &signing, &ca_key, "PEM");
-    let (ci, local, _) = trees(dir);
-    tree(&local);
-    let release = Release::of_tree(&local, about("0.18.0", "0.14.1")).unwrap();
+    let (local, release, _) = built_tree(dir);
     let signed = dir.join("signed");
     Command::new("cp").arg("-a").arg(&local).arg(&signed).status().unwrap();
     let signer = YubiKeySigner::signing(&helper, 1001, &keys).unwrap();
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
-    sign_tree(&signed, &ci, &signer, &ca).unwrap();
+    sign_tree(&signed, &release, &signer, &ca).unwrap();
     let server = Server::new(dir);
     server.sign_and_serve(&signed, "0.18.0", 1001);
     (server, local, release, ca)
@@ -561,9 +634,21 @@ fn the_served_release_is_this_checkouts_build_but_for_the_signatures_of_four_pro
     let programs = served::read(&server.url, &server.first, &local, &release, &ca).unwrap();
 
     assert_eq!(programs.iter().map(|(path, _)| *path).collect::<Vec<_>>(), SIGNED_BOOT_FILES);
+    // Rescue's archive as it is with the boot manager as served.
+    let with_served = dir.join("with-served");
+    Command::new("cp").arg("-a").arg(&local).arg(&with_served).status().unwrap();
+    std::fs::write(with_served.join(SIGNED_BOOT_FILES[0]), &programs[0].1).unwrap();
+    let archive = archive_of(
+        &with_served,
+        &Release::of_tree(&with_served, about("0.18.0", "0.14.1")).unwrap(),
+    );
     for (path, bytes) in &programs {
         let built = std::fs::read(local.join(path)).unwrap();
-        assert_eq!(pe::strip(bytes).unwrap(), pe::strip(&built).unwrap(), "{path}");
+        let mut expected = pe::strip(&built).unwrap();
+        if *path == "startup/live.efi" {
+            expected = super::sign::renamed_live(&expected, &archive).unwrap();
+        }
+        assert_eq!(pe::strip(bytes).unwrap(), expected, "{path}");
         assert_ne!(*bytes, built, "{path} is the one signed on a YubiKey");
     }
     std::fs::remove_dir_all(&dir).unwrap();

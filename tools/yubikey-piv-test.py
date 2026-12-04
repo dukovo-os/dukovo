@@ -469,6 +469,44 @@ class SecureBootTests(unittest.TestCase):
         self.assertEqual(card.signed, [("94", b"a boot program")])
         self.assertIn("Touch YubiKey 7 now.", err)
 
+    def test_sign_each_signs_every_line_after_one_pin(self):
+        card = self.card_with_signing_key(7)
+        asked = []
+        real = piv.ask_pin
+
+        def counted(*args):
+            asked.append(args[2])
+            return real(*args)
+
+        with mock.patch.object(piv, "ask_pin", counted):
+            out, err = self.run_helper(
+                Cards(card), "sign-each", "7", "94", stdin=b"6f6e65\n74776f\n")
+        lines = out.split()
+        self.assertEqual(len(lines), 2)
+        key = card.slots["94"].private_key.public_key()
+        for line, message in zip(lines, (b"one", b"two")):
+            key.verify(bytes.fromhex(line), message, padding.PKCS1v15(), hashes.SHA256())
+        self.assertEqual(card.signed, [("94", b"one"), ("94", b"two")])
+        self.assertEqual(asked, [7])
+        self.assertEqual(err.count("Touch YubiKey 7 now."), 2)
+
+    def test_sign_each_gives_slot_93_its_pin_before_each_signature(self):
+        card = Card(7)
+        key = rsa.generate_private_key(65537, 2048)
+        card.put("93", key, False, "ALWAYS", "ALWAYS")
+        out, _ = self.run_helper(Cards(card), "sign-each", "7", "93", stdin=b"6f6e65\n74776f\n")
+        for line, message in zip(out.split(), (b"one", b"two")):
+            key.public_key().verify(
+                bytes.fromhex(line), message, padding.PKCS1v15(), hashes.SHA256())
+        self.assertEqual(len(card.signed), 2)
+
+    def test_sign_each_refuses_a_line_that_is_not_hex(self):
+        card = self.card_with_signing_key(7)
+        why = self.refused(Cards(card), "sign-each", "7", "94", stdin=b"not hex\n")
+        self.assertIn("one message in hex a line", why)
+        self.assertEqual(card.signed, [])
+        self.assertIn("no slot 96", self.refused(Cards(card), "sign-each", "7", "96"))
+
     def test_sign_with_slot_93_needs_the_pin_each_time(self):
         card = Card(7)
         key = rsa.generate_private_key(65537, 2048)
