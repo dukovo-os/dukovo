@@ -34,8 +34,11 @@ pub const KERNEL_POLICY: &str = "kernel/deny.toml";
 /// and 0488). GRUB is under the GPL version 3, memtest86+ version 2.
 const BOOTLOADER_ALLOW: &[&str] = &["GPL-2.0-only", "GPL-3.0-or-later"];
 
-/// Licenses of closed firmware, which only a local build adds (ADR 0007).
-const FIRMWARE_ALLOW: &[&str] = &["LicenseRef-Intel-Microcode", "LicenseRef-AMD-Microcode"];
+/// Licenses of closed firmware, which only a local build adds (ADR 0007),
+/// and of the Secure Boot objects that secureboot(8) writes to a
+/// machine's firmware (ADR 0967).
+const FIRMWARE_ALLOW: &[&str] =
+    &["LicenseRef-Intel-Microcode", "LicenseRef-AMD-Microcode", "BSD-2-Clause-Patent"];
 
 /// Licenses a ported program, and what is built into it, may use beyond
 /// the kernel area's: it runs as a process of its own, so its terms reach
@@ -173,7 +176,8 @@ pub enum Area {
     Port,
     /// A separate boot loader program.
     Bootloader,
-    /// Closed firmware loaded by the kernel.
+    /// Closed firmware loaded by the kernel, and the firmware's Secure
+    /// Boot objects that secureboot(8) writes to it.
     Firmware,
 }
 
@@ -299,6 +303,8 @@ pub fn install(ctx: &Ctx, staging: &Path, extras: &Extras<'_>) -> Result<String>
                 packages.push(package);
             }
         }
+        // The user programs' archive carries them (userspace::build_for).
+        packages.push(secure_boot_objects(crate::secure_boot_objects::license(ctx)?));
     }
     packages.push(grub(extras.grub));
     packages.push(memtest(extras.memtest));
@@ -1636,6 +1642,31 @@ fn memtest(memtest: &crate::memtest::Memtest) -> Package {
              (its corresponding source). memtest86+ is a separate program that runs instead of \
              the system; see https://www.memtest.org/."
         ),
+    }
+}
+
+/// Microsoft's Secure Boot certificates and signed updates, which the
+/// boot archive carries for secureboot(8) to write to a machine's
+/// firmware (ADR 0967); `license` is the repository's `License.txt`.
+fn secure_boot_objects(license: PathBuf) -> Package {
+    Package {
+        name: "secureboot_objects".into(),
+        version: crate::secure_boot_objects::COMMIT.into(),
+        license: "BSD-2-Clause-Patent".into(),
+        area: Area::Firmware,
+        download: format!(
+            "git+{}@{}",
+            crate::secure_boot_objects::GIT,
+            crate::secure_boot_objects::COMMIT
+        ),
+        sha256: None,
+        notices: vec![license],
+        comment: "Microsoft's Secure Boot certificates, KEK and db updates and revocation \
+                  list, taken unchanged from its secureboot_objects repository at the commit \
+                  given, each file checked against the SHA-256 that \
+                  tools/xtask/src/secure_boot_objects.rs in Dukovo's source pins. They are \
+                  data that secureboot(8) writes to the firmware's variables, not programs."
+            .into(),
     }
 }
 

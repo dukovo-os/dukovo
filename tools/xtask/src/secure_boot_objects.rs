@@ -201,24 +201,43 @@ fn check(path: &std::path::Path, pinned: &str) -> Result<()> {
 ///
 /// If the repository cannot be fetched, or a file is not the one pinned.
 pub fn carried(ctx: &Ctx) -> Result<Vec<(String, PathBuf)>> {
-    let folders: Vec<String> = FOLDERS.iter().map(ToString::to_string).collect();
-    let source = ports::fetch(ctx, "secureboot-objects", GIT, COMMIT, &folders)?;
+    let source = source(ctx)?;
     let mut files = Vec::new();
     for object in &OBJECTS {
         let path = source.join(object.path);
         check(&path, object.sha256)?;
         files.push((format!("{DIR}/{}", object.name), path));
     }
-    let (name, pinned) = LICENSE;
-    let license = source.join(name);
-    check(&license, pinned)?;
-    files.push((format!("{DIR}/{name}"), license));
+    files.push((format!("{DIR}/{}", LICENSE.0), license_in(&source)?));
     let folder = ctx.target.join("secure-boot-objects");
     std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
     let path = folder.join("manifest.json");
     std::fs::write(&path, manifest()).context(|| format!("writing {}", path.display()))?;
     files.push((format!("{DIR}/manifest.json"), path));
     Ok(files)
+}
+
+/// The repository at the pinned commit, as `./ob` fetched it.
+fn source(ctx: &Ctx) -> Result<PathBuf> {
+    let folders: Vec<String> = FOLDERS.iter().map(ToString::to_string).collect();
+    ports::fetch(ctx, "secureboot-objects", GIT, COMMIT, &folders)
+}
+
+/// The repository's license file in `source`, checked.
+fn license_in(source: &std::path::Path) -> Result<PathBuf> {
+    let (name, pinned) = LICENSE;
+    let license = source.join(name);
+    check(&license, pinned)?;
+    Ok(license)
+}
+
+/// The repository's license file, for the image's license manifest.
+///
+/// # Errors
+///
+/// As [`carried`].
+pub fn license(ctx: &Ctx) -> Result<PathBuf> {
+    license_in(&source(ctx)?)
 }
 
 #[cfg(test)]
