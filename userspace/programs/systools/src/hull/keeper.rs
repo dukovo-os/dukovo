@@ -6,9 +6,9 @@
 //! other commands ask over the `SOCK_SEQPACKET` socket `keeper` in the
 //! state folder.
 //!
-//! It holds the view, the domain, the number space, user map and host
-//! name, and linuxd's endpoint, connection and root, in the slots
-//! `assemble.rs` names, and process 1, which it makes and sets up but
+//! It holds the view, the domain, the number space, user map, host name
+//! and network space, and linuxd's endpoint, connection and root, in the
+//! slots `assemble.rs` names, and process 1, which it makes and sets up but
 //! does not run until `start`. A command asks it one request for each
 //! connection:
 //!
@@ -39,7 +39,13 @@
 //!   linuxd (`kill --all`);
 //! - `stop`: it stops the domain, drops process 1 if it never ran, and
 //!   ends (`delete`, and `kill` of a container that has not started);
-//! - `update ...`: it sets the domain's limits (`update`).
+//! - `update ...`: it sets the domain's limits (`update`);
+//! - `connect {...}`, `disconnect`, `publish {...}`, `unpublish {...}`: it
+//!   puts its network space on a segment, takes it off, and publishes a
+//!   machine port to a port of it, or stops (`hull network`, ADR 0638);
+//! - `address`: it answers `ok` and where its space is on its segment as
+//!   JSON, or `ok` alone for a container on the person's own network or on
+//!   none, which `state` shows.
 //!
 //! It answers `ok`, or `error` and why, and answers only the person it
 //! runs for (`socket_state`'s user). It starts linuxd again when it ends,
@@ -59,7 +65,8 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use sysapi::net::FDS_MAX;
 
 use super::config::Process;
-use super::plan::{IoLimits, Limits};
+use super::network::{Join, Unpublish};
+use super::plan::{IoLimits, Limits, Publish};
 
 /// The socket's name in the state folder.
 pub const SOCKET: &str = "keeper";
@@ -96,6 +103,16 @@ pub enum Request {
     Kill(i32),
     Stop,
     Update(Limits),
+    /// Put the container's network space on a segment.
+    Connect(Join),
+    /// Take it off its segment.
+    Disconnect,
+    /// Publish a machine port to one of the space's.
+    Publish(Publish),
+    /// Stop publishing a machine port.
+    Unpublish(Unpublish),
+    /// Where the space is on its segment.
+    Address,
 }
 
 /// What `exec` asks the keeper to start: the process, and the number in
@@ -124,6 +141,11 @@ impl Request {
             Request::Kill(signal) => format!("kill {signal}"),
             Request::Stop => "stop".into(),
             Request::Update(limits) => format!("update {}", encode_limits(limits)),
+            Request::Connect(join) => format!("connect {}", serde_json::to_string(join)?),
+            Request::Disconnect => "disconnect".into(),
+            Request::Publish(port) => format!("publish {}", serde_json::to_string(port)?),
+            Request::Unpublish(port) => format!("unpublish {}", serde_json::to_string(port)?),
+            Request::Address => "address".into(),
         })
     }
 
@@ -153,6 +175,17 @@ impl Request {
                 signal.parse().map(Request::Kill).map_err(|_| format!("no signal: {signal}"))
             }
             ("update", limits) => decode_limits(limits).map(Request::Update),
+            ("connect", join) => serde_json::from_str(join)
+                .map(Request::Connect)
+                .map_err(|error| format!("no network to join: {error}")),
+            ("disconnect", "") => Ok(Request::Disconnect),
+            ("publish", port) => serde_json::from_str(port)
+                .map(Request::Publish)
+                .map_err(|error| format!("no port to publish: {error}")),
+            ("unpublish", port) => serde_json::from_str(port)
+                .map(Request::Unpublish)
+                .map_err(|error| format!("no port to stop publishing: {error}")),
+            ("address", "") => Ok(Request::Address),
             _ => Err(format!("no request: {line}")),
         }
     }
@@ -167,6 +200,11 @@ impl Request {
             Request::Kill(_) => "kill",
             Request::Stop => "stop",
             Request::Update(_) => "update",
+            Request::Connect(_) => "connect",
+            Request::Disconnect => "disconnect",
+            Request::Publish(_) => "publish",
+            Request::Unpublish(_) => "unpublish",
+            Request::Address => "address",
         }
     }
 }
@@ -270,11 +308,21 @@ fn answer_of(stream: &UnixStream) -> Result<String, Option<String>> {
 /// `None` when no keeper answers (it has ended with the container), or
 /// `Some` of the keeper's refusal.
 pub fn ask(dir: &Path, request: &Request) -> Result<(), Option<String>> {
+    ask_for(dir, request).map(drop)
+}
+
+/// Asks the keeper of the container in `dir`, and returns what follows
+/// its `ok`.
+///
+/// # Errors
+///
+/// As [`ask`].
+pub fn ask_for(dir: &Path, request: &Request) -> Result<String, Option<String>> {
     let stream = connect(dir).ok_or(None)?;
     let line = request.line().map_err(|error| Some(format!("asking the keeper: {error}")))?;
     sysapi::net::send_with_fds(&stream, line.as_bytes(), &[])
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
-    answer_of(&stream).map(drop)
+    answer_of(&stream)
 }
 
 /// Asks the keeper of the container in `dir`, which `create` has just
@@ -512,10 +560,11 @@ mod running {
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT, KEEPER_LINUXD,
-        KEEPER_LINUXD_ROOT, KEEPER_VIEW, Kernel, Made, Program, System,
+        KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made, Program, System,
     };
-    use crate::hull::commands::CONFIG;
-    use crate::hull::plan::{self, Ids, Limits};
+    use crate::hull::commands::{CONFIG, own_ids};
+    use crate::hull::network::{Join, Unpublish};
+    use crate::hull::plan::{self, Limits, Membership, Network, Publish};
     use crate::hull::seccomp;
     use crate::hull::state::NOT_RUNNING;
     use crate::sys::{SYS, slot_of, status_name};
@@ -531,8 +580,7 @@ mod running {
     fn plan_in(dir: &Path) -> Result<plan::Plan, String> {
         let path = dir.join(CONFIG);
         let text = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let own = Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() };
-        plan::from_json(&text, own).map_err(|error| error.to_string())
+        plan::from_json(&text, own_ids()).map_err(|error| error.to_string())
     }
 
     /// The container's `process.oomScoreAdj`, which linuxd shows, from
@@ -749,6 +797,11 @@ mod running {
                 Request::Update(ref limits) => {
                     update(&mut self.kernel, limits).map(|()| String::new())
                 }
+                Request::Connect(ref join) => self.connect(join).map(|()| String::new()),
+                Request::Disconnect => self.disconnect().map(|()| String::new()),
+                Request::Publish(ref port) => self.publish(port).map(|()| String::new()),
+                Request::Unpublish(port) => self.unpublish(port).map(|()| String::new()),
+                Request::Address => self.address(),
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -768,8 +821,65 @@ mod running {
                 view: sysapi::kernel::slot_of(&self.view),
                 numbers: startup::SLOT_NUMBERS,
                 users: startup::SLOT_USERS,
-                host: plan.namespaces.uts.then_some(startup::SLOT_HOST),
+                host: (plan.namespaces.uts != Membership::Maker).then_some(startup::SLOT_HOST),
+                network: (plan.network != Network::Host).then_some(KEEPER_SPACE),
                 endpoint: KEEPER_ENDPOINT,
+            }
+        }
+
+        /// The slot of the network space the container's own `network`
+        /// namespace is, which `connect`, `publish` and the like change.
+        ///
+        /// # Errors
+        ///
+        /// For a container on the person's own network, which has no
+        /// space to change, or in the namespace of another's, which is not
+        /// this one's to change.
+        fn own_space(&self) -> Result<u32, String> {
+            match self.plan()?.network {
+                Network::Space { .. } => Ok(KEEPER_SPACE),
+                Network::Host => Err("the container is on the person's own network, and has no \
+                                      network space of its own to change"
+                    .into()),
+                Network::Join(_) => Err("the container is in the network namespace of another \
+                                         process, which is not its own to change"
+                    .into()),
+            }
+        }
+
+        /// Puts the container's space on the network `join` names.
+        fn connect(&mut self, join: &Join) -> Result<(), String> {
+            let space = self.own_space()?;
+            assemble::connect(&mut self.kernel, space, join)
+        }
+
+        /// Takes the container's space off its segment.
+        fn disconnect(&mut self) -> Result<(), String> {
+            let space = self.own_space()?;
+            assemble::disconnect(&mut self.kernel, space)
+        }
+
+        /// Publishes the machine's port `port.host` to the container's.
+        fn publish(&mut self, port: &Publish) -> Result<(), String> {
+            let space = self.own_space()?;
+            self.kernel.publish(space, port)
+        }
+
+        /// Stops publishing the machine's port.
+        fn unpublish(&mut self, port: Unpublish) -> Result<(), String> {
+            let space = self.own_space()?;
+            self.kernel.unpublish(space, port.protocol, port.host)
+        }
+
+        /// Where the container's space is on its segment, as JSON, or
+        /// nothing for a container with no space or on no segment.
+        fn address(&mut self) -> Result<String, String> {
+            if self.plan()?.network == Network::Host {
+                return Ok(String::new());
+            }
+            match self.kernel.place(KEEPER_SPACE)? {
+                Some(place) => serde_json::to_string(&place).map_err(|error| error.to_string()),
+                None => Ok(String::new()),
             }
         }
 
@@ -790,7 +900,6 @@ mod running {
                 &plan.process,
                 filter.as_deref(),
                 &descriptors,
-                plan.network,
             )?;
             // Process 1 holds its own.
             drop(fds);
@@ -844,7 +953,6 @@ mod running {
                 &process,
                 filter.as_deref(),
                 &descriptors,
-                plan.network,
             )?;
             // The process holds its own: the caller sees the end of its
             // output once the process ends.
@@ -963,6 +1071,8 @@ mod running {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hull::network::Definition;
+    use crate::hull::plan::Protocol;
 
     fn exec_request(descriptors: Vec<u32>) -> ExecRequest {
         let process = Process {
@@ -992,9 +1102,41 @@ mod tests {
             Request::Stop,
             Request::Update(limits.clone()),
             Request::Update(Limits::default()),
+            Request::Connect(Join {
+                network: Definition::new("lab", Some("10.89.0.0/24"), None).unwrap(),
+                ip: Some("10.89.0.7".parse().unwrap()),
+            }),
+            Request::Connect(Join { network: Definition::default_network(), ip: None }),
+            Request::Disconnect,
+            Request::Publish(Publish {
+                host: 8080,
+                container: 80,
+                protocol: Protocol::Tcp,
+                address: Some("127.0.0.1".parse().unwrap()),
+            }),
+            Request::Publish(Publish {
+                host: 53,
+                container: 53,
+                protocol: Protocol::Udp,
+                address: None,
+            }),
+            Request::Unpublish(Unpublish { host: 8080, protocol: Protocol::Tcp }),
+            Request::Address,
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
+        assert_eq!(Request::Disconnect.line().unwrap(), "disconnect");
+        assert_eq!(Request::Address.line().unwrap(), "address");
+        assert!(
+            Request::line(&Request::Unpublish(Unpublish { host: 80, protocol: Protocol::Udp }))
+                .unwrap()
+                .starts_with("unpublish {")
+        );
+        assert!(Request::parse("connect").is_err());
+        assert!(Request::parse("connect {}").is_err());
+        assert!(Request::parse("disconnect now").is_err());
+        assert!(Request::parse("publish 8080").is_err());
+        assert!(Request::parse("address please").is_err());
         assert_eq!(Request::Update(limits).line().unwrap(), "update 50 16384 - 100 1 - - -");
         assert_eq!(Request::First(vec![0, 1, 2]).line().unwrap(), "first 0 1 2");
         assert!(Request::parse("first 0 one").is_err());

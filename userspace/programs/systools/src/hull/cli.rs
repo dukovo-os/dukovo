@@ -20,6 +20,8 @@
 
 use std::ffi::OsStr;
 
+use super::network::{self, Unpublish};
+use super::plan::Publish;
 use crate::args::{Arg, Args};
 use crate::util::{Fail, usage};
 
@@ -41,7 +43,16 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   list [--format table|json] [--quiet]
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
-  image unpack LAYOUT[:TAG] DIR";
+  image unpack LAYOUT[:TAG] DIR
+  network create NAME [--subnet CIDR] [--subnet6 PREFIX]
+  network remove NAME
+  network list
+  network inspect NAME
+  network connect NAME ID [--ip ADDR]
+  network disconnect NAME ID
+  network publish ID HOST:CONTAINER[/PROTO]
+  network publish ID [ADDRESS:]HOST CONTAINER[/PROTO]
+  network unpublish ID HOST[/PROTO]";
 
 /// Why `pause`, `resume`, `checkpoint`, `restore` and `ps` fail.
 pub const NOT_YET: &str = "Hull cannot pause or checkpoint a container yet";
@@ -186,6 +197,62 @@ pub enum ListFormat {
     Json,
 }
 
+/// What `hull network` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NetworkCommand {
+    /// `create`: a network with prefixes of its own, or the default's.
+    Create {
+        /// The network's name.
+        name: String,
+        /// `--subnet`: the IPv4 prefix.
+        subnet: Option<String>,
+        /// `--subnet6`: the IPv6 prefix.
+        subnet6: Option<String>,
+    },
+    /// `remove`.
+    Remove {
+        /// The network's name.
+        name: String,
+    },
+    /// `list`.
+    List,
+    /// `inspect`: the network and the containers on it.
+    Inspect {
+        /// The network's name.
+        name: String,
+    },
+    /// `connect`: a container's space takes a place on the network.
+    Connect {
+        /// The network's name.
+        name: String,
+        /// The container's ID.
+        id: String,
+        /// `--ip`: the address to take, as text.
+        ip: Option<String>,
+    },
+    /// `disconnect`: the space leaves the network.
+    Disconnect {
+        /// The network's name.
+        name: String,
+        /// The container's ID.
+        id: String,
+    },
+    /// `publish`: the machine's port goes to the container's.
+    Publish {
+        /// The container's ID.
+        id: String,
+        /// The port.
+        port: Publish,
+    },
+    /// `unpublish`.
+    Unpublish {
+        /// The container's ID.
+        id: String,
+        /// The machine's port.
+        port: Unpublish,
+    },
+}
+
 /// A command and its options.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -249,6 +316,8 @@ pub enum Command {
         /// The folder to unpack into.
         directory: String,
     },
+    /// `network`: the networks, and a container's place on one.
+    Network(NetworkCommand),
     /// `keeper`, which `create` starts and no person types: it holds the
     /// container `id` for its life (`keeper.rs`). Not in the usage lines.
     Keeper {
@@ -326,6 +395,7 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
         "list" => list(args),
         "spec" => spec(args),
         "image" => image(args),
+        "network" => network(args).map(Command::Network),
         "keeper" => keeper(args),
         refused if REFUSED.contains(&refused) => {
             Ok(Command::Refused { command: refused.to_string(), reason: NOT_YET })
@@ -648,6 +718,77 @@ fn image(args: &mut Args) -> Result<Command, Fail> {
     match <[String; 2]>::try_from(operands) {
         Ok([layout, directory]) => Ok(Command::ImageUnpack { layout, directory }),
         Err(_) => Err(wrong("image unpack needs LAYOUT[:TAG] and DIR")),
+    }
+}
+
+/// `network`'s command and its options.
+fn network(args: &mut Args) -> Result<NetworkCommand, Fail> {
+    let Some(word) = args.subcommand() else {
+        return match args.next()? {
+            Some(other) => Err(mistake(args, &other)),
+            None => Err(wrong(
+                "network needs a command: create, remove, list, inspect, connect, disconnect, \
+                 publish or unpublish",
+            )),
+        };
+    };
+    let word = word.to_string_lossy().into_owned();
+    let (mut subnet, mut subnet6, mut ip) = (None, None, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match (word.as_str(), arg) {
+            ("create", Arg::Long(long)) if long == "subnet" => subnet = Some(args.text()?),
+            ("create", Arg::Long(long)) if long == "subnet6" => subnet6 = Some(args.text()?),
+            ("connect", Arg::Long(long)) if long == "ip" => ip = Some(args.text()?),
+            (_, Arg::Operand(operand)) => operands.push(text(&operand)),
+            (_, other) => return Err(mistake(args, &other)),
+        }
+    }
+    let needs = |count: usize, what: &str| {
+        if operands.len() == count {
+            Ok(())
+        } else {
+            Err(wrong(&format!("network {word} needs {what}")))
+        }
+    };
+    match word.as_str() {
+        "create" => {
+            needs(1, "NAME")?;
+            Ok(NetworkCommand::Create { name: operands.remove(0), subnet, subnet6 })
+        }
+        "remove" => {
+            needs(1, "NAME")?;
+            Ok(NetworkCommand::Remove { name: operands.remove(0) })
+        }
+        "list" => {
+            needs(0, "no operands")?;
+            Ok(NetworkCommand::List)
+        }
+        "inspect" => {
+            needs(1, "NAME")?;
+            Ok(NetworkCommand::Inspect { name: operands.remove(0) })
+        }
+        "connect" => {
+            needs(2, "NAME and ID")?;
+            Ok(NetworkCommand::Connect { name: operands.remove(0), id: operands.remove(0), ip })
+        }
+        "disconnect" => {
+            needs(2, "NAME and ID")?;
+            Ok(NetworkCommand::Disconnect { name: operands.remove(0), id: operands.remove(0) })
+        }
+        "publish" if !operands.is_empty() => {
+            let id = operands.remove(0);
+            let port = network::publication(&operands).map_err(|why| wrong(&why))?;
+            Ok(NetworkCommand::Publish { id, port })
+        }
+        "unpublish" => {
+            needs(2, "ID and HOST[/PROTO]")?;
+            let id = operands.remove(0);
+            let port = network::unpublication(&operands[0]).map_err(|why| wrong(&why))?;
+            Ok(NetworkCommand::Unpublish { id, port })
+        }
+        "publish" => Err(wrong("network publish needs ID and a port")),
+        other => Err(wrong(&format!("{other} is no command of hull network"))),
     }
 }
 
@@ -1033,5 +1174,134 @@ mod tests {
         );
         assert!(!USAGE.contains("keeper"));
         assert!(parsed(&["keeper", "--linuxd", "4", "web"]).is_err());
+    }
+
+    #[test]
+    fn network_create_remove_list_and_inspect() {
+        let net = |items: &[&str]| match command(items) {
+            Command::Network(network) => network,
+            other => panic!("not network: {other:?}"),
+        };
+        assert_eq!(
+            net(&[
+                "network",
+                "create",
+                "lab",
+                "--subnet",
+                "10.89.0.0/24",
+                "--subnet6=fd00:89::/64"
+            ]),
+            NetworkCommand::Create {
+                name: "lab".into(),
+                subnet: Some("10.89.0.0/24".into()),
+                subnet6: Some("fd00:89::/64".into()),
+            }
+        );
+        assert_eq!(
+            net(&["network", "create", "--subnet6", "fd00:89::/64", "lab"]),
+            NetworkCommand::Create {
+                name: "lab".into(),
+                subnet: None,
+                subnet6: Some("fd00:89::/64".into()),
+            }
+        );
+        assert_eq!(
+            net(&["network", "remove", "lab"]),
+            NetworkCommand::Remove { name: "lab".into() }
+        );
+        assert_eq!(net(&["network", "list"]), NetworkCommand::List);
+        assert_eq!(
+            net(&["network", "inspect", "lab"]),
+            NetworkCommand::Inspect { name: "lab".into() }
+        );
+    }
+
+    #[test]
+    fn network_connect_and_disconnect_take_a_network_and_a_container() {
+        let net = |items: &[&str]| match command(items) {
+            Command::Network(network) => network,
+            other => panic!("not network: {other:?}"),
+        };
+        assert_eq!(
+            net(&["network", "connect", "lab", "web", "--ip", "10.89.0.7"]),
+            NetworkCommand::Connect {
+                name: "lab".into(),
+                id: "web".into(),
+                ip: Some("10.89.0.7".into()),
+            }
+        );
+        assert_eq!(
+            net(&["network", "connect", "lab", "web"]),
+            NetworkCommand::Connect { name: "lab".into(), id: "web".into(), ip: None }
+        );
+        assert_eq!(
+            net(&["network", "disconnect", "lab", "web"]),
+            NetworkCommand::Disconnect { name: "lab".into(), id: "web".into() }
+        );
+    }
+
+    #[test]
+    fn network_publish_takes_one_operand_or_two_and_unpublish_a_host_port() {
+        let net = |items: &[&str]| match command(items) {
+            Command::Network(network) => network,
+            other => panic!("not network: {other:?}"),
+        };
+        let tcp = |host, container, address| Publish {
+            host,
+            container,
+            protocol: crate::hull::plan::Protocol::Tcp,
+            address,
+        };
+        assert_eq!(
+            net(&["network", "publish", "web", "8080:80"]),
+            NetworkCommand::Publish { id: "web".into(), port: tcp(8080, 80, None) }
+        );
+        assert_eq!(
+            net(&["network", "publish", "web", "8080", "80/udp"]),
+            NetworkCommand::Publish {
+                id: "web".into(),
+                port: Publish { protocol: crate::hull::plan::Protocol::Udp, ..tcp(8080, 80, None) },
+            }
+        );
+        assert_eq!(
+            net(&["network", "publish", "web", "127.0.0.1:8080", "80"]),
+            NetworkCommand::Publish {
+                id: "web".into(),
+                port: tcp(8080, 80, Some("127.0.0.1".parse().unwrap())),
+            }
+        );
+        assert_eq!(
+            net(&["network", "unpublish", "web", "8080/udp"]),
+            NetworkCommand::Unpublish {
+                id: "web".into(),
+                port: Unpublish { host: 8080, protocol: crate::hull::plan::Protocol::Udp },
+            }
+        );
+    }
+
+    #[test]
+    fn network_commands_with_the_wrong_operands_are_refused() {
+        for items in [
+            ["network"].as_slice(),
+            &["network", "create"],
+            &["network", "create", "a", "b"],
+            &["network", "remove"],
+            &["network", "list", "extra"],
+            &["network", "inspect"],
+            &["network", "connect", "lab"],
+            &["network", "connect", "lab", "web", "--subnet", "10.0.0.0/8"],
+            &["network", "create", "lab", "--ip", "10.0.0.1"],
+            &["network", "disconnect", "lab"],
+            &["network", "publish"],
+            &["network", "publish", "web"],
+            &["network", "publish", "web", "8080"],
+            &["network", "publish", "web", "8080:80/sctp"],
+            &["network", "publish", "web", "a", "b", "c"],
+            &["network", "unpublish", "web"],
+            &["network", "unpublish", "web", "0"],
+            &["network", "dance", "x"],
+        ] {
+            assert!(parsed(items).is_err(), "{items:?}");
+        }
     }
 }

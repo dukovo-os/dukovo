@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::config::{
@@ -180,17 +181,51 @@ pub const DEFAULT_DEVICES: [&str; 7] = ["null", "zero", "full", "random", "urand
 /// The size of a page, which memory limits are counted in.
 const PAGE_SIZE: u64 = 4096;
 
-/// The `linux.sysctl` key Hull takes, which Podman sets by default.
+/// The `linux.sysctl` keys Hull takes, each with the name of the setting
+/// of a network space that holds it (`network_space`'s `setting`): the
+/// four a space has. `net.ipv4.ping_group_range` is the one Podman sets by
+/// default.
+pub const SYSCTLS: [(&str, &str); 4] = [
+    ("net.ipv4.ip_forward", "ip_forward"),
+    ("net.ipv4.ip_local_port_range", "ip_local_port_range"),
+    ("net.ipv4.ip_unprivileged_port_start", "ip_unprivileged_port_start"),
+    (PING_GROUP_RANGE, "ping_group_range"),
+];
+
+/// The key whose value a container on the person's own network takes and
+/// only records, as the person's network is not Hull's to set parameters
+/// of.
 const PING_GROUP_RANGE: &str = "net.ipv4.ping_group_range";
 
+/// The annotation that names the segment a container's network space
+/// joins, as Podman sets it for a network it made.
+pub const NETWORK_ANNOTATION: &str = "org.dukovo.hull.network";
+
+/// The annotation that lists the ports to publish, `HOST:CONTAINER/PROTO`
+/// separated by commas, with the protocol `tcp` if left out.
+pub const PORTS_ANNOTATION: &str = "org.dukovo.hull.ports";
+
+/// The segment a container's space joins when its annotations name none.
+pub const DEFAULT_SEGMENT: &str = "default";
+
+/// The types of namespace a path can name for a container to join: the
+/// ones a process joins by a capability (`process join`). The kernel gives
+/// the other three, `cgroup`, `ipc` and `mount`, as a file only a Linux
+/// program's `setns` takes.
+pub const JOINABLE: [&str; 4] = ["network", "pid", "user", "uts"];
+
 /// The person's own numbers, which a container with no user namespace
-/// acts as, under the numbers its `config.json` gives the process.
+/// acts as, under the numbers its `config.json` gives the process, and the
+/// number of the process that plans, which `/proc/self` in a namespace's
+/// path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ids {
     /// The person's user number.
     pub uid: u32,
     /// The person's group number.
     pub gid: u32,
+    /// The planning process's own number, as the person's numbers read it.
+    pub pid: u64,
 }
 
 /// Why a `config.json` is refused, in words for the person who wrote it.
@@ -264,37 +299,114 @@ pub struct IdMaps {
     pub groups: Vec<IdRange>,
     /// Whether the file asked for a user namespace. Without one, the
     /// process's user and group stand for the person's own and each of
-    /// its other groups for the overflow group, 65534, one entry each.
+    /// its other groups for the overflow group, 65534, one entry each. A
+    /// namespace joined by its path has a map of its own, and the lists
+    /// are empty.
     pub namespace: bool,
 }
 
-/// Which namespaces the container has of its own. A type left out of
-/// `linux.namespaces` is the person's own, as the specification says.
+/// How a container has the namespace of one type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // one answer for each namespace type
+pub enum Membership {
+    /// The type is left out of `linux.namespaces`: the container shares
+    /// its maker's, as the specification says.
+    Maker,
+    /// The type is named without a path: a namespace of its own.
+    New,
+    /// The type is named with `/proc/PID/ns/NAME`: the namespace of that
+    /// process, as the person's numbers number it.
+    Of(u64),
+}
+
+impl Membership {
+    /// Whether the container has a namespace of its own, made for it.
+    #[must_use]
+    pub fn is_new(self) -> bool {
+        self == Membership::New
+    }
+}
+
+/// Which namespaces the container has, other than the network's, which
+/// [`Network`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Namespaces {
-    /// Process numbers of its own.
-    pub pid: bool,
-    /// System V IPC and the message queue filesystem of its own.
-    pub ipc: bool,
-    /// A host name and domain name of its own.
-    pub uts: bool,
-    /// A mount table of its own: the view.
-    pub mount: bool,
+    /// Process numbers.
+    pub pid: Membership,
+    /// System V IPC and the message queue filesystem.
+    pub ipc: Membership,
+    /// A host name and domain name.
+    pub uts: Membership,
+    /// A mount table: the view.
+    pub mount: Membership,
     /// A view of the cgroup hierarchy rooted at its domain.
-    pub cgroup: bool,
-    /// A user map of its own.
-    pub user: bool,
+    pub cgroup: Membership,
+    /// A user map.
+    pub user: Membership,
+}
+
+/// What a published port carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// TCP's.
+    Tcp,
+    /// UDP's.
+    Udp,
+}
+
+impl Protocol {
+    /// The protocol as `HOST:CONTAINER/PROTO` writes it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        }
+    }
+}
+
+/// One port the machine's `host` port is published to: what comes to the
+/// machine's port goes to the container's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Publish {
+    /// The machine's port.
+    pub host: u16,
+    /// The container's port.
+    pub container: u16,
+    /// What it carries.
+    pub protocol: Protocol,
+    /// The machine's address it is published on, `hull network publish`
+    /// with one; all of them if none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<std::net::IpAddr>,
 }
 
 /// The container's network.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Network {
     /// No `network` namespace: the person's own network.
     Host,
-    /// A `network` namespace without a path: no network at all. A
-    /// network of its own comes with the network spaces (ADR 0638).
-    None,
+    /// A `network` namespace without a path: a network space of its own,
+    /// with a place on the named segment and the ports published.
+    Space {
+        /// The segment's name.
+        segment: String,
+        /// The ports to publish.
+        publish: Vec<Publish>,
+    },
+    /// A `network` namespace with the path `/proc/PID/ns/net`: the space
+    /// of that process.
+    Join(u64),
+}
+
+/// One kernel parameter of the container's network, as `linux.sysctl`
+/// gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// The setting's name in a network space (`ip_forward`).
+    pub name: &'static str,
+    /// Its value, as the kernel's file shows it.
+    pub value: String,
 }
 
 /// The kind of a mount, as the view makes it.
@@ -433,7 +545,7 @@ pub struct Plan {
     pub limits: Limits,
     /// The user and group maps.
     pub id_maps: IdMaps,
-    /// The namespaces the container has of its own.
+    /// The namespaces the container has, other than the network's.
     pub namespaces: Namespaces,
     /// The container's network.
     pub network: Network,
@@ -447,9 +559,10 @@ pub struct Plan {
     pub readonly_paths: Vec<String>,
     /// The process that runs as process 1.
     pub process: ProcessPlan,
-    /// `linux.sysctl`'s `net.ipv4.ping_group_range` as written, the one
-    /// parameter Hull takes.
-    pub ping_group_range: Option<String>,
+    /// `linux.sysctl`, the parameters of the network, by key. On the
+    /// person's own network, only `net.ipv4.ping_group_range`, which is
+    /// recorded and not set.
+    pub sysctl: Vec<Setting>,
     /// `linux.seccomp` as written, for the seccomp compiler.
     pub seccomp: Option<Value>,
     /// The hooks of all six kinds.
@@ -500,11 +613,12 @@ pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
     };
     let linux = config.linux.unwrap_or_default();
     let mut notes = Vec::new();
-    let (namespaces, network) = namespaces(&linux)?;
+    let (namespaces, joined) = namespaces(&linux, own)?;
+    let network = network(joined, &config.annotations)?;
     let id_maps = id_maps(&linux, namespaces.user, &process.user, own)?;
     check_host_names(&config.hostname, &config.domainname, namespaces.uts)?;
     check_linux(&linux, &mut notes)?;
-    let ping_group_range = sysctl(&linux)?;
+    let sysctl = sysctl(&linux, &network)?;
     let limits = match &linux.resources {
         Some(resources) => limits(resources, &mut notes)?,
         None => Limits::default(),
@@ -526,7 +640,7 @@ pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
         masked_paths: absolute_paths("linux.maskedPaths", &linux.masked_paths)?,
         readonly_paths: absolute_paths("linux.readonlyPaths", &linux.readonly_paths)?,
         process: process_plan(process, &mut notes)?,
-        ping_group_range,
+        sysctl,
         seccomp: linux.seccomp.filter(|seccomp| !seccomp.is_null()),
         hooks,
         annotations: config.annotations,
@@ -556,8 +670,89 @@ fn root_path(root: &Root) -> Result<String, ConfigError> {
     Ok(root.path.clone())
 }
 
-/// The namespaces the file asks for, and what the network is.
-fn namespaces(linux: &Linux) -> Result<(Namespaces, Network), ConfigError> {
+/// The name a type of namespace has under `/proc/PID/ns`, which the
+/// kernel shows for each of a process's namespaces.
+fn link_name(kind: &str) -> &str {
+    match kind {
+        "mount" => "mnt",
+        "network" => "net",
+        other => other,
+    }
+}
+
+/// The process a namespace's `path` names, `/proc/PID/ns/NAME` or
+/// `/proc/self/ns/NAME`, for the type `kind`.
+///
+/// Only a path that names a process's own link is taken: a namespace is
+/// joined through its process (`namespace_of`), and the kernel gives each
+/// process's namespaces to its own person alone. The link's name must be
+/// the type's, as the specification asks, and a type whose namespace no
+/// process can be asked for as a capability is refused here, with why.
+fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
+    let name = link_name(kind);
+    let form = "of the form /proc/PID/ns/NAME or /proc/self/ns/NAME";
+    let Some((process, link)) = path
+        .strip_prefix("/proc/")
+        .and_then(|rest| rest.split_once("/ns/"))
+        .filter(|(process, link)| !process.is_empty() && !link.contains('/'))
+    else {
+        return unsupported(
+            field,
+            &format!(
+                "its path '{path}' is none Hull joins: a namespace is joined by a path {form}"
+            ),
+        );
+    };
+    let pid = if process == "self" {
+        own.pid
+    } else {
+        // A number as /proc writes it: digits alone, none leading with 0.
+        let digits = process.bytes().all(|byte| byte.is_ascii_digit()) && !process.starts_with('0');
+        match process.parse::<u64>() {
+            Ok(pid) if digits => pid,
+            _ => {
+                return unsupported(
+                    field,
+                    &format!(
+                        "its path '{path}' names '{process}' for a process, and a path is {form}"
+                    ),
+                );
+            }
+        }
+    };
+    if link != name {
+        let why = if NAMESPACES.iter().any(|other| link_name(other) == link) || link == "time" {
+            format!("it is the process's '{link}' namespace, and the type is '{kind}'")
+        } else {
+            format!("'{link}' is no namespace's name, and the type '{kind}' is '{name}'")
+        };
+        return invalid(field, &format!("has the path '{path}', which does not match: {why}"));
+    }
+    if !JOINABLE.contains(&kind) {
+        return unsupported(
+            field,
+            &format!(
+                "it joins an existing '{kind}' namespace by its path, and the kernel gives that \
+                 namespace as a file that only a Linux program's setns can join, not to a \
+                 container Hull makes; leave the path out, or the type, to have one of its own \
+                 or its maker's"
+            ),
+        );
+    }
+    Ok(pid)
+}
+
+/// The namespaces the file asks for, and how it has the network.
+fn namespaces(linux: &Linux, own: Ids) -> Result<(Namespaces, Membership), ConfigError> {
+    let mut have = Namespaces {
+        pid: Membership::Maker,
+        ipc: Membership::Maker,
+        uts: Membership::Maker,
+        mount: Membership::Maker,
+        cgroup: Membership::Maker,
+        user: Membership::Maker,
+    };
+    let mut network = Membership::Maker;
     let mut seen: Vec<&str> = Vec::new();
     for (at, namespace) in linux.namespaces.iter().enumerate() {
         let field = format!("linux.namespaces[{at}]");
@@ -575,27 +770,131 @@ fn namespaces(linux: &Linux) -> Result<(Namespaces, Network), ConfigError> {
             return invalid(&field, &format!("repeats the type '{kind}'"));
         }
         seen.push(kind);
-        if namespace.path.is_some() {
-            return unsupported(
-                &field,
-                &format!(
-                    "it joins an existing '{kind}' namespace by its path, and Hull makes \
-                     namespaces of its own only; leave the path out"
-                ),
+        let membership = match &namespace.path {
+            // An empty path is none, as runc reads it.
+            None => Membership::New,
+            Some(path) if path.is_empty() => Membership::New,
+            Some(path) => Membership::Of(namespace_pid(&field, kind, path, own)?),
+        };
+        match kind {
+            "pid" => have.pid = membership,
+            "ipc" => have.ipc = membership,
+            "uts" => have.uts = membership,
+            "mount" => have.mount = membership,
+            "cgroup" => have.cgroup = membership,
+            "user" => have.user = membership,
+            _ => network = membership,
+        }
+    }
+    Ok((have, network))
+}
+
+/// The container's network, from how the file has the `network`
+/// namespace and its annotations: the segment of a space of its own and
+/// the ports published.
+fn network(
+    membership: Membership,
+    annotations: &BTreeMap<String, String>,
+) -> Result<Network, ConfigError> {
+    let space = membership.is_new();
+    for key in [NETWORK_ANNOTATION, PORTS_ANNOTATION] {
+        if !space && annotations.get(key).is_some_and(|value| !value.is_empty()) {
+            return invalid(
+                &format!("annotations[\"{key}\"]"),
+                "is set, and the container has no 'network' namespace of its own to put on a \
+                 segment or to publish ports of",
             );
         }
     }
-    let has = |kind: &str| seen.contains(&kind);
-    let namespaces = Namespaces {
-        pid: has("pid"),
-        ipc: has("ipc"),
-        uts: has("uts"),
-        mount: has("mount"),
-        cgroup: has("cgroup"),
-        user: has("user"),
+    Ok(match membership {
+        Membership::Maker => Network::Host,
+        Membership::Of(pid) => Network::Join(pid),
+        Membership::New => Network::Space {
+            segment: segment(annotations.get(NETWORK_ANNOTATION))?,
+            publish: publish(annotations.get(PORTS_ANNOTATION))?,
+        },
+    })
+}
+
+/// The longest name of a segment, in bytes.
+const SEGMENT_NAME_MAX: usize = 15;
+
+/// The segment a name in the annotation says, [`DEFAULT_SEGMENT`] when
+/// there is none.
+///
+/// # Errors
+///
+/// A name the kernel does not take: 1 to 15 letters, digits, `.`, `-` and
+/// `_`.
+pub fn segment(name: Option<&String>) -> Result<String, ConfigError> {
+    let Some(name) = name.filter(|name| !name.is_empty()) else {
+        return Ok(DEFAULT_SEGMENT.into());
     };
-    let network = if has("network") { Network::None } else { Network::Host };
-    Ok((namespaces, network))
+    check_segment(name).map_err(|problem| {
+        ConfigError(format!("config.json: 'annotations[\"{NETWORK_ANNOTATION}\"]' {problem}."))
+    })?;
+    Ok(name.clone())
+}
+
+/// Whether `name` can name a segment.
+///
+/// # Errors
+///
+/// The problem, to follow the name's own words.
+pub fn check_segment(name: &str) -> Result<(), String> {
+    let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    if name.is_empty() || name.len() > SEGMENT_NAME_MAX || !name.chars().all(letters) {
+        return Err(format!(
+            "has '{name}', which is no name of a segment: it is 1 to {SEGMENT_NAME_MAX} letters, \
+             digits, '.', '-' and '_'"
+        ));
+    }
+    Ok(())
+}
+
+/// The ports the annotation lists, `HOST:CONTAINER/PROTO` each, the
+/// protocol `tcp` if left out.
+fn publish(list: Option<&String>) -> Result<Vec<Publish>, ConfigError> {
+    let field = format!("annotations[\"{PORTS_ANNOTATION}\"]");
+    let mut ports: Vec<Publish> = Vec::new();
+    for entry in list.map_or("", String::as_str).split(',').filter(|entry| !entry.is_empty()) {
+        let port = publication(entry).map_err(|problem| {
+            ConfigError(format!("config.json: '{field}' has '{entry}', which {problem}."))
+        })?;
+        if ports.iter().any(|other| other.host == port.host && other.protocol == port.protocol) {
+            return invalid(
+                &field,
+                &format!("publishes {} port {} twice", port.protocol.name(), port.host),
+            );
+        }
+        ports.push(port);
+    }
+    Ok(ports)
+}
+
+/// The port `HOST:CONTAINER/PROTO` says, as `hull network publish` takes
+/// it, with `/PROTO` left out for `tcp`.
+///
+/// # Errors
+///
+/// What is wrong with it, to follow `which`.
+pub fn publication(text: &str) -> Result<Publish, String> {
+    let (ports, protocol) = match text.split_once('/') {
+        None => (text, Protocol::Tcp),
+        Some((ports, "tcp")) => (ports, Protocol::Tcp),
+        Some((ports, "udp")) => (ports, Protocol::Udp),
+        Some(_) => return Err("has a protocol that is neither tcp nor udp".into()),
+    };
+    let Some((host, container)) = ports.split_once(':') else {
+        return Err("is not HOST:CONTAINER, with the protocol after a slash".into());
+    };
+    let port = |text: &str| {
+        text.parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| format!("has '{text}' for a port, which is a number from 1 to 65535"))
+    };
+    Ok(Publish { host: port(host)?, container: port(container)?, protocol, address: None })
 }
 
 /// The id a group outside the map shows as, Linux's overflow id: the
@@ -613,8 +912,27 @@ const OVERFLOW_ID: u32 = 65534;
 /// overflow group, which no file of the person's is in. A person's
 /// container thus runs as root, or as any user `config.json` names,
 /// without a user namespace, as runtime-tools' tests run it.
-fn id_maps(linux: &Linux, namespace: bool, user: &User, own: Ids) -> Result<IdMaps, ConfigError> {
-    if !namespace {
+fn id_maps(
+    linux: &Linux,
+    namespace: Membership,
+    user: &User,
+    own: Ids,
+) -> Result<IdMaps, ConfigError> {
+    if let Membership::Of(_) = namespace {
+        for (field, mappings) in
+            [("linux.uidMappings", &linux.uid_mappings), ("linux.gidMappings", &linux.gid_mappings)]
+        {
+            if !mappings.is_empty() {
+                return invalid(
+                    field,
+                    "is set, and the container joins an existing 'user' namespace, whose map is \
+                     its own",
+                );
+            }
+        }
+        return Ok(IdMaps { users: Vec::new(), groups: Vec::new(), namespace: true });
+    }
+    if namespace == Membership::Maker {
         for (field, mappings) in
             [("linux.uidMappings", &linux.uid_mappings), ("linux.gidMappings", &linux.gid_mappings)]
         {
@@ -632,12 +950,12 @@ fn id_maps(linux: &Linux, namespace: bool, user: &User, own: Ids) -> Result<IdMa
                 groups.push(IdRange { inside: gid, outside: OVERFLOW_ID, size: 1 });
             }
         }
-        return Ok(IdMaps { users, groups, namespace });
+        return Ok(IdMaps { users, groups, namespace: false });
     }
     Ok(IdMaps {
         users: ranges("linux.uidMappings", &linux.uid_mappings)?,
         groups: ranges("linux.gidMappings", &linux.gid_mappings)?,
-        namespace,
+        namespace: true,
     })
 }
 
@@ -674,52 +992,109 @@ fn ranges(field: &str, mappings: &[IdMapping]) -> Result<Vec<IdRange>, ConfigErr
 }
 
 /// A host name or domain name belongs to a 'uts' namespace of its own: the
-/// container's names are its own object, which the person's are not.
+/// container's names are its own object, which the person's are not, and a
+/// namespace joined by its path keeps the names it has.
 fn check_host_names(
     hostname: &Option<String>,
     domainname: &Option<String>,
-    uts: bool,
+    uts: Membership,
 ) -> Result<(), ConfigError> {
     for (field, name) in [("hostname", hostname), ("domainname", domainname)] {
-        if name.as_deref().is_some_and(|name| !name.is_empty()) && !uts {
-            return invalid(field, "is set, and the container has no 'uts' namespace to hold it");
+        if name.as_deref().is_none_or(str::is_empty) {
+            continue;
+        }
+        match uts {
+            Membership::New => {}
+            Membership::Maker => {
+                return invalid(
+                    field,
+                    "is set, and the container has no 'uts' namespace to hold it",
+                );
+            }
+            Membership::Of(_) => {
+                return invalid(
+                    field,
+                    "is set, and the container joins an existing 'uts' namespace, whose names \
+                     are not Hull's to change",
+                );
+            }
         }
     }
     Ok(())
 }
 
-/// The one kernel parameter Hull takes from `linux.sysctl`: the groups that
-/// may open ping sockets, which Podman sets for every container. Hull sets
-/// no parameter in the kernel, so the value is recorded in the plan and
-/// every other key is refused, all named.
-fn sysctl(linux: &Linux) -> Result<Option<String>, ConfigError> {
-    let refused: Vec<&str> =
-        linux.sysctl.keys().map(String::as_str).filter(|key| *key != PING_GROUP_RANGE).collect();
+/// The kernel parameters of `linux.sysctl`, which are those of the
+/// network ([`SYSCTLS`]): a network space holds them. On the person's own
+/// network Hull sets no parameter in the kernel, so `ping_group_range`,
+/// which Podman sets for every container, is recorded and the others are
+/// refused. Every other key is refused, all named.
+fn sysctl(linux: &Linux, network: &Network) -> Result<Vec<Setting>, ConfigError> {
+    let refused: Vec<&str> = linux
+        .sysctl
+        .keys()
+        .map(String::as_str)
+        .filter(|key| SYSCTLS.iter().all(|(known, _)| known != key))
+        .collect();
     if !refused.is_empty() {
+        let known: Vec<String> = SYSCTLS.iter().map(|(key, _)| format!("'{key}'")).collect();
         return unsupported(
             "linux.sysctl",
             &format!(
-                "Hull sets no kernel parameters for a container except '{PING_GROUP_RANGE}', \
-                 so remove {}",
+                "Hull sets the kernel parameters {} for a container, and no other, so remove {}",
+                known.join(", "),
                 refused.iter().map(|key| format!("'{key}'")).collect::<Vec<_>>().join(", ")
             ),
         );
     }
-    let Some(range) = linux.sysctl.get(PING_GROUP_RANGE) else {
-        return Ok(None);
-    };
-    let mut numbers = range.split_whitespace();
-    let well_formed = [numbers.next(), numbers.next()]
-        .iter()
-        .all(|number| number.is_some_and(|number| number.parse::<u32>().is_ok()))
-        && numbers.next().is_none();
-    if !well_formed {
-        return invalid(
-            "linux.sysctl",
-            &format!("has '{range}' for '{PING_GROUP_RANGE}', which needs two group numbers"),
-        );
+    let mut settings = Vec::new();
+    for (key, name) in SYSCTLS {
+        let Some(value) = linux.sysctl.get(key) else { continue };
+        if *network == Network::Host && key != PING_GROUP_RANGE {
+            return unsupported(
+                "linux.sysctl",
+                &format!(
+                    "'{key}' is a parameter of a network of the container's own, and the \
+                     container has no 'network' namespace, so it is on the person's network"
+                ),
+            );
+        }
+        let value = setting_value(key, value).ok_or_else(|| {
+            ConfigError(format!(
+                "config.json: 'linux.sysctl' has '{value}' for '{key}', which needs {}.",
+                setting_needs(name)
+            ))
+        })?;
+        settings.push(Setting { name, value });
     }
-    Ok(Some(range.clone()))
+    Ok(settings)
+}
+
+/// What the setting `name` takes, to follow "which needs".
+fn setting_needs(name: &str) -> &'static str {
+    match name {
+        "ip_forward" => "0 or 1",
+        "ip_unprivileged_port_start" => "one port, 0 to 65535",
+        "ip_local_port_range" => "two ports, 1 to 65535, the first not above the last",
+        _ => "two group numbers",
+    }
+}
+
+/// The value of `key` as the kernel's file shows it, or `None` if it is
+/// not one the setting takes.
+fn setting_value(key: &str, text: &str) -> Option<String> {
+    let numbers: Vec<u32> =
+        text.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    match (key, numbers.as_slice()) {
+        ("net.ipv4.ip_forward", [flag @ (0 | 1)]) => Some(flag.to_string()),
+        ("net.ipv4.ip_unprivileged_port_start", [port]) if *port <= 65535 => Some(port.to_string()),
+        ("net.ipv4.ip_local_port_range", [first, last])
+            if (1..=65535).contains(first) && first <= last && *last <= 65535 =>
+        {
+            Some(format!("{first} {last}"))
+        }
+        (PING_GROUP_RANGE, [first, last]) => Some(format!("{first} {last}")),
+        _ => None,
+    }
 }
 
 /// The refusals and notes of the `linux` section outside resources.
@@ -1334,7 +1709,7 @@ pub fn clean(path: &str) -> String {
 mod tests {
     use super::*;
 
-    const OWN: Ids = Ids { uid: 1000, gid: 1001 };
+    const OWN: Ids = Ids { uid: 1000, gid: 1001, pid: 4242 };
 
     /// A file Hull accepts, with `extra` as more members of the top.
     fn config(extra: &str) -> String {
@@ -1359,42 +1734,119 @@ mod tests {
         planned(text).expect_err("the file is refused").to_string()
     }
 
-    #[test]
-    fn the_ping_group_range_of_the_sysctl_is_taken_and_recorded() {
-        let plan =
-            planned(&with_linux(r#"{"sysctl": {"net.ipv4.ping_group_range": "0 2147483647"}}"#))
-                .unwrap();
-        assert_eq!(plan.ping_group_range.as_deref(), Some("0 2147483647"));
-        assert!(plan.notes.is_empty());
-        assert_eq!(planned(&config("")).unwrap().ping_group_range, None);
+    /// A file with a network of its own and `sysctl` as given.
+    fn with_sysctl(sysctl: &str) -> String {
+        with_linux(&format!(r#"{{"namespaces": [{{"type": "network"}}], "sysctl": {sysctl}}}"#))
+    }
+
+    fn setting(name: &'static str, value: &str) -> Setting {
+        Setting { name, value: value.into() }
     }
 
     #[test]
-    fn another_sysctl_key_is_refused_beside_the_ping_group_range() {
-        let message = refusal(&with_linux(
-            r#"{"sysctl": {"net.ipv4.ping_group_range": "0 1", "net.core.somaxconn": "9"}}"#,
+    fn the_ping_group_range_of_the_sysctl_is_taken_and_recorded() {
+        let on_the_persons_network =
+            planned(&with_linux(r#"{"sysctl": {"net.ipv4.ping_group_range": "0 2147483647"}}"#))
+                .unwrap();
+        // Recorded, as no space holds it.
+        assert_eq!(on_the_persons_network.network, Network::Host);
+        assert_eq!(on_the_persons_network.sysctl, [setting("ping_group_range", "0 2147483647")]);
+        assert!(on_the_persons_network.notes.is_empty());
+        let in_a_space =
+            planned(&with_sysctl(r#"{"net.ipv4.ping_group_range": "0  2147483647"}"#)).unwrap();
+        assert_eq!(in_a_space.sysctl, [setting("ping_group_range", "0 2147483647")]);
+        assert!(planned(&config("")).unwrap().sysctl.is_empty());
+    }
+
+    #[test]
+    fn each_network_sysctl_is_taken_for_a_container_with_a_network_of_its_own() {
+        let plan = planned(&with_sysctl(
+            r#"{"net.ipv4.ip_forward": "1",
+                "net.ipv4.ip_unprivileged_port_start": "1024",
+                "net.ipv4.ip_local_port_range": "32768 60999",
+                "net.ipv4.ping_group_range": "1000 1001"}"#,
+        ))
+        .unwrap();
+        // In the order of the table, whatever the file's.
+        assert_eq!(
+            plan.sysctl,
+            [
+                setting("ip_forward", "1"),
+                setting("ip_local_port_range", "32768 60999"),
+                setting("ip_unprivileged_port_start", "1024"),
+                setting("ping_group_range", "1000 1001"),
+            ]
+        );
+        // A network joined by its path takes them too, in that space.
+        let joined = with_linux(
+            r#"{"namespaces": [{"type": "network", "path": "/proc/77/ns/net"}],
+                "sysctl": {"net.ipv4.ip_forward": "0"}}"#,
+        );
+        assert_eq!(planned(&joined).unwrap().sysctl, [setting("ip_forward", "0")]);
+    }
+
+    #[test]
+    fn a_network_parameter_needs_a_network_of_the_containers_own() {
+        for key in [
+            "net.ipv4.ip_forward",
+            "net.ipv4.ip_unprivileged_port_start",
+            "net.ipv4.ip_local_port_range",
+        ] {
+            let value = if key.ends_with("range") { "1 2" } else { "1" };
+            let message = refusal(&with_linux(&format!(r#"{{"sysctl": {{"{key}": "{value}"}}}}"#)));
+            assert_eq!(
+                message,
+                format!(
+                    "config.json: 'linux.sysctl' is set, and Hull cannot honor it: '{key}' is a \
+                     parameter of a network of the container's own, and the container has no \
+                     'network' namespace, so it is on the person's network."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn another_sysctl_key_is_refused_beside_the_ones_hull_takes() {
+        let message = refusal(&with_sysctl(
+            r#"{"net.ipv4.ping_group_range": "0 1", "net.core.somaxconn": "9"}"#,
         ));
         assert_eq!(
             message,
-            "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets no kernel \
-             parameters for a container except 'net.ipv4.ping_group_range', so remove \
-             'net.core.somaxconn'."
+            "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets the kernel \
+             parameters 'net.ipv4.ip_forward', 'net.ipv4.ip_local_port_range', \
+             'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.ping_group_range' for a \
+             container, and no other, so remove 'net.core.somaxconn'."
         );
     }
 
     #[test]
-    fn a_ping_group_range_that_is_not_two_group_numbers_is_refused() {
-        for range in ["", "0", "0 1 2", "0 many", "-1 5"] {
-            let message = refusal(&with_linux(&format!(
-                r#"{{"sysctl": {{"net.ipv4.ping_group_range": "{range}"}}}}"#
-            )));
-            assert_eq!(
-                message,
-                format!(
-                    "config.json: 'linux.sysctl' has '{range}' for 'net.ipv4.ping_group_range', \
-                     which needs two group numbers."
-                ),
-                "{range}"
+    fn a_sysctl_value_the_setting_does_not_take_is_refused_with_what_it_takes() {
+        for (key, value, needs) in [
+            ("net.ipv4.ping_group_range", "", "two group numbers"),
+            ("net.ipv4.ping_group_range", "0", "two group numbers"),
+            ("net.ipv4.ping_group_range", "0 1 2", "two group numbers"),
+            ("net.ipv4.ping_group_range", "0 many", "two group numbers"),
+            ("net.ipv4.ping_group_range", "-1 5", "two group numbers"),
+            ("net.ipv4.ip_forward", "2", "0 or 1"),
+            ("net.ipv4.ip_forward", "on", "0 or 1"),
+            ("net.ipv4.ip_forward", "", "0 or 1"),
+            ("net.ipv4.ip_unprivileged_port_start", "65536", "one port, 0 to 65535"),
+            ("net.ipv4.ip_unprivileged_port_start", "1 2", "one port, 0 to 65535"),
+            ("net.ipv4.ip_local_port_range", "9 5", "two ports, 1 to 65535, the first not above"),
+            ("net.ipv4.ip_local_port_range", "0 5", "two ports, 1 to 65535, the first not above"),
+            (
+                "net.ipv4.ip_local_port_range",
+                "1 65536",
+                "two ports, 1 to 65535, the first not above",
+            ),
+            ("net.ipv4.ip_local_port_range", "1024", "two ports, 1 to 65535, the first not above"),
+        ] {
+            let message = refusal(&with_sysctl(&format!(r#"{{"{key}": "{value}"}}"#)));
+            assert!(
+                message.starts_with(&format!(
+                    "config.json: 'linux.sysctl' has '{value}' for '{key}', which needs {needs}"
+                )),
+                "{key} {value}: {message}"
             );
         }
     }
@@ -1577,18 +2029,25 @@ mod tests {
                 message: "config.json: 'linux.timeOffsets' is set, and Hull cannot honor it: it belongs to a 'time' namespace, and the kernel has one clock for every container.",
             },
             Refusal {
-                what: "namespace path",
+                what: "namespace path that is not of a process",
                 text: with_linux(
-                    r#"{"namespaces": [{"type": "network", "path": "/proc/1/ns/net"}]}"#,
+                    r#"{"namespaces": [{"type": "network", "path": "/var/run/netns/blue"}]}"#,
                 ),
-                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it joins an existing 'network' namespace by its path, and Hull makes namespaces of its own only; leave the path out.",
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: its path '/var/run/netns/blue' is none Hull joins: a namespace is joined by a path of the form /proc/PID/ns/NAME or /proc/self/ns/NAME.",
+            },
+            Refusal {
+                what: "mount namespace path",
+                text: with_linux(
+                    r#"{"namespaces": [{"type": "mount", "path": "/proc/1/ns/mnt"}]}"#,
+                ),
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it joins an existing 'mount' namespace by its path, and the kernel gives that namespace as a file that only a Linux program's setns can join, not to a container Hull makes; leave the path out, or the type, to have one of its own or its maker's.",
             },
             Refusal {
                 what: "sysctl",
                 text: with_linux(
                     r#"{"sysctl": {"net.ipv4.ip_forward": "1", "kernel.msgmax": "8192"}}"#,
                 ),
-                message: "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets no kernel parameters for a container except 'net.ipv4.ping_group_range', so remove 'kernel.msgmax', 'net.ipv4.ip_forward'.",
+                message: "config.json: 'linux.sysctl' is set, and Hull cannot honor it: Hull sets the kernel parameters 'net.ipv4.ip_forward', 'net.ipv4.ip_local_port_range', 'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.ping_group_range' for a container, and no other, so remove 'kernel.msgmax'.",
             },
             Refusal {
                 what: "network devices",
@@ -1768,14 +2227,296 @@ mod tests {
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
     }
 
+    fn space(segment: &str) -> Network {
+        Network::Space { segment: segment.into(), publish: Vec::new() }
+    }
+
     #[test]
     fn namespaces_decide_the_network() {
-        let none = with_linux(r#"{"namespaces": [{"type": "network"}, {"type": "pid"}]}"#);
-        let plan = planned(&none).unwrap();
-        assert_eq!(plan.network, Network::None);
-        assert!(plan.namespaces.pid && !plan.namespaces.ipc);
+        let own = with_linux(r#"{"namespaces": [{"type": "network"}, {"type": "pid"}]}"#);
+        let plan = planned(&own).unwrap();
+        assert_eq!(plan.network, space("default"));
+        assert_eq!(plan.namespaces.pid, Membership::New);
+        assert_eq!(plan.namespaces.ipc, Membership::Maker);
         let host = with_linux(r#"{"namespaces": [{"type": "pid"}]}"#);
         assert_eq!(planned(&host).unwrap().network, Network::Host);
+        // An empty path is none, as runc reads it.
+        let empty = with_linux(r#"{"namespaces": [{"type": "network", "path": ""}]}"#);
+        assert_eq!(planned(&empty).unwrap().network, space("default"));
+    }
+
+    #[test]
+    fn a_type_left_out_is_the_makers_and_one_named_is_new() {
+        let plan = planned(&config("")).unwrap();
+        let namespaces = plan.namespaces;
+        for membership in [
+            namespaces.pid,
+            namespaces.ipc,
+            namespaces.uts,
+            namespaces.mount,
+            namespaces.cgroup,
+            namespaces.user,
+        ] {
+            assert_eq!(membership, Membership::Maker);
+        }
+        let all = NAMESPACES.map(|kind| format!(r#"{{"type": "{kind}"}}"#)).join(",");
+        let plan = planned(&with_linux(&format!(
+            r#"{{"namespaces": [{all}], "uidMappings": [{{"containerID": 0, "hostID": 1, "size": 1}}],
+                "gidMappings": [{{"containerID": 0, "hostID": 1, "size": 1}}]}}"#
+        )))
+        .unwrap();
+        let namespaces = plan.namespaces;
+        for membership in [
+            namespaces.pid,
+            namespaces.ipc,
+            namespaces.uts,
+            namespaces.mount,
+            namespaces.cgroup,
+            namespaces.user,
+        ] {
+            assert_eq!(membership, Membership::New);
+        }
+        assert_eq!(plan.network, space("default"));
+    }
+
+    /// A file that names one namespace by `path`.
+    fn with_path(kind: &str, path: &str) -> String {
+        with_linux(&format!(r#"{{"namespaces": [{{"type": "{kind}", "path": "{path}"}}]}}"#))
+    }
+
+    #[test]
+    fn a_path_names_the_process_whose_namespace_the_container_joins() {
+        for (kind, name) in [("pid", "pid"), ("user", "user"), ("uts", "uts")] {
+            let plan = planned(&with_path(kind, &format!("/proc/77/ns/{name}"))).unwrap();
+            let namespaces = plan.namespaces;
+            let member = match kind {
+                "pid" => namespaces.pid,
+                "user" => namespaces.user,
+                _ => namespaces.uts,
+            };
+            assert_eq!(member, Membership::Of(77), "{kind}");
+            assert_eq!(plan.network, Network::Host);
+        }
+        let net = planned(&with_path("network", "/proc/77/ns/net")).unwrap();
+        assert_eq!(net.network, Network::Join(77));
+        // `self` is the process that plans.
+        let own = planned(&with_path("network", "/proc/self/ns/net")).unwrap();
+        assert_eq!(own.network, Network::Join(4242));
+        let own = planned(&with_path("pid", "/proc/self/ns/pid")).unwrap();
+        assert_eq!(own.namespaces.pid, Membership::Of(4242));
+    }
+
+    #[test]
+    fn a_path_whose_name_is_another_types_is_refused_for_every_type() {
+        // runtime-tools' linux_ns_path_type: the link of another type.
+        for (kind, wrong) in [
+            ("cgroup", "ipc"),
+            ("ipc", "mnt"),
+            ("mount", "net"),
+            ("network", "pid"),
+            ("pid", "user"),
+            ("user", "uts"),
+            ("uts", "cgroup"),
+        ] {
+            let message = refusal(&with_path(kind, &format!("/proc/self/ns/{wrong}")));
+            assert!(
+                message.starts_with(&format!(
+                    "config.json: 'linux.namespaces[0]' has the path '/proc/self/ns/{wrong}', \
+                     which does not match: it is the process's '{wrong}' namespace, and the \
+                     type is '{kind}'"
+                )),
+                "{kind}: {message}"
+            );
+        }
+        // The type's own link in the wrong spelling is no link either.
+        let message = refusal(&with_path("network", "/proc/self/ns/network"));
+        assert!(
+            message.contains("'network' is no namespace's name, and the type 'network' is 'net'")
+        );
+        let message = refusal(&with_path("mount", "/proc/self/ns/mount"));
+        assert!(message.contains("the type 'mount' is 'mnt'"), "{message}");
+        let message = refusal(&with_path("uts", "/proc/self/ns/time"));
+        assert!(message.contains("it is the process's 'time' namespace"), "{message}");
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_processs_namespace_link_is_refused() {
+        for path in [
+            "/var/run/netns/blue",
+            "ns/net",
+            "/proc/ns/net",
+            "/proc/77/net",
+            "/proc/77/ns/net/x",
+            "/proc/77/ns/",
+            "/proc//ns/net",
+            "/proc/thread-self/ns/net",
+            "/proc/abc/ns/net",
+            "/proc/077/ns/net",
+            "/proc/+7/ns/net",
+            "/proc/0/ns/net",
+            "/proc/99999999999999999999999/ns/net",
+            "/proc/77/ns/net/",
+        ] {
+            let message = refusal(&with_path("network", path));
+            assert!(
+                message.starts_with("config.json: 'linux.namespaces[0]' "),
+                "{path}: {message}"
+            );
+            assert!(message.contains(path), "{path}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_namespace_only_a_setns_can_join_is_refused_with_its_reason() {
+        for (kind, name) in [("cgroup", "cgroup"), ("ipc", "ipc"), ("mount", "mnt")] {
+            let message = refusal(&with_path(kind, &format!("/proc/77/ns/{name}")));
+            assert_eq!(
+                message,
+                format!(
+                    "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: it \
+                     joins an existing '{kind}' namespace by its path, and the kernel gives that \
+                     namespace as a file that only a Linux program's setns can join, not to a \
+                     container Hull makes; leave the path out, or the type, to have one of its \
+                     own or its maker's."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_namespace_joined_has_a_map_of_its_own_and_takes_no_ranges() {
+        let joined = planned(&with_path("user", "/proc/77/ns/user")).unwrap();
+        assert_eq!(joined.namespaces.user, Membership::Of(77));
+        assert!(joined.id_maps.namespace);
+        assert!(joined.id_maps.users.is_empty() && joined.id_maps.groups.is_empty());
+        for field in ["uidMappings", "gidMappings"] {
+            let linux = format!(
+                r#"{{"namespaces": [{{"type": "user", "path": "/proc/77/ns/user"}}],
+                    "{field}": [{{"containerID": 0, "hostID": 1, "size": 1}}]}}"#
+            );
+            let message = refusal(&with_linux(&linux));
+            assert_eq!(
+                message,
+                format!(
+                    "config.json: 'linux.{field}' is set, and the container joins an existing \
+                     'user' namespace, whose map is its own."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_uts_namespace_joined_keeps_its_names() {
+        let linux = r#"{"namespaces": [{"type": "uts", "path": "/proc/77/ns/uts"}]}"#;
+        let named = |field: &str| {
+            format!(
+                r#"{{"ociVersion": "1.3.0", "process": {{"cwd": "/", "args": ["sh"]}},
+                "root": {{"path": "rootfs"}}, "{field}": "box", "linux": {linux}}}"#
+            )
+        };
+        for field in ["hostname", "domainname"] {
+            assert_eq!(
+                refusal(&named(field)),
+                format!(
+                    "config.json: '{field}' is set, and the container joins an existing 'uts' \
+                     namespace, whose names are not Hull's to change."
+                )
+            );
+        }
+        assert!(planned(&with_linux(linux)).is_ok());
+    }
+
+    /// A file with a network of its own and `annotations` as given.
+    fn with_annotations(annotations: &str) -> String {
+        config(&format!(
+            r#", "linux": {{"namespaces": [{{"type": "network"}}]}}, "annotations": {annotations}"#
+        ))
+    }
+
+    fn port(host: u16, container: u16, protocol: Protocol) -> Publish {
+        Publish { host, container, protocol, address: None }
+    }
+
+    #[test]
+    fn the_annotations_name_the_segment_and_the_ports_of_a_network_of_its_own() {
+        let plan = planned(&with_annotations(
+            r#"{"org.dukovo.hull.network": "lab",
+                "org.dukovo.hull.ports": "8080:80/tcp,5353:53/udp,9000:9000"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            plan.network,
+            Network::Space {
+                segment: "lab".into(),
+                publish: vec![
+                    port(8080, 80, Protocol::Tcp),
+                    port(5353, 53, Protocol::Udp),
+                    port(9000, 9000, Protocol::Tcp),
+                ],
+            }
+        );
+        // They stay the annotations of the file, which `state` shows.
+        assert_eq!(plan.annotations["org.dukovo.hull.network"], "lab");
+        let plain = planned(&with_annotations(r#"{"org.dukovo.hull.network": ""}"#)).unwrap();
+        assert_eq!(plain.network, space("default"));
+        let none = planned(&with_annotations(r#"{"org.dukovo.hull.ports": ""}"#)).unwrap();
+        assert_eq!(none.network, space("default"));
+    }
+
+    #[test]
+    fn a_segment_or_port_the_kernel_would_refuse_is_refused_by_the_annotation() {
+        for (key, value, says) in [
+            ("network", "sixteen-letters-x", "no name of a segment"),
+            ("network", "a b", "no name of a segment"),
+            ("network", "a/b", "no name of a segment"),
+            ("ports", "8080", "is not HOST:CONTAINER"),
+            ("ports", "8080:80/sctp", "has a protocol that is neither tcp nor udp"),
+            ("ports", "0:80", "has '0' for a port"),
+            ("ports", "8080:65536", "has '65536' for a port"),
+            ("ports", "web:80", "has 'web' for a port"),
+            ("ports", "8080:80,8080:81", "publishes tcp port 8080 twice"),
+            ("ports", "8080:80/tcp,8080:80/tcp", "publishes tcp port 8080 twice"),
+        ] {
+            let message =
+                refusal(&with_annotations(&format!(r#"{{"org.dukovo.hull.{key}": "{value}"}}"#)));
+            assert!(
+                message.starts_with(&format!(
+                    "config.json: 'annotations[\"org.dukovo.hull.{key}\"]' "
+                )),
+                "{key} {value}: {message}"
+            );
+            assert!(message.contains(says), "{key} {value}: {message}");
+        }
+        // The same port of the other protocol is another port.
+        assert!(
+            planned(&with_annotations(r#"{"org.dukovo.hull.ports": "53:53/tcp,53:53/udp"}"#))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_annotations_need_a_network_of_the_containers_own() {
+        for linux in [
+            r#"{"namespaces": [{"type": "pid"}]}"#,
+            r#"{"namespaces": [{"type": "network", "path": "/proc/77/ns/net"}]}"#,
+        ] {
+            for key in ["network", "ports"] {
+                let text = config(&format!(
+                    r#", "linux": {linux}, "annotations": {{"org.dukovo.hull.{key}": "x:1"}}"#
+                ));
+                assert_eq!(
+                    refusal(&text),
+                    format!(
+                        "config.json: 'annotations[\"org.dukovo.hull.{key}\"]' is set, and the \
+                         container has no 'network' namespace of its own to put on a segment or \
+                         to publish ports of."
+                    )
+                );
+            }
+        }
+        // Another annotation is only kept.
+        let other = config(r#", "annotations": {"org.example.key": "x"}"#);
+        assert_eq!(planned(&other).unwrap().network, Network::Host);
     }
 
     #[test]
@@ -1810,7 +2551,7 @@ mod tests {
                 "gidMappings": [{"containerID": 0, "hostID": 1001, "size": 1}]}"#,
         );
         let plan = planned(&text).unwrap();
-        assert!(plan.id_maps.namespace && plan.namespaces.user);
+        assert!(plan.id_maps.namespace && plan.namespaces.user.is_new());
         assert_eq!(
             plan.id_maps.users,
             [

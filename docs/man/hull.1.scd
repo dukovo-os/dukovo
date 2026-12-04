@@ -107,6 +107,23 @@ left out gives it your _/devices/shm_.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
+*network create* [*--subnet* _cidr_] [*--subnet6* _prefix_] _name_
+	Makes a network, whose prefixes are kept in _networks/name.json_
+	beneath *--root*. A container's network space joins it when the
+	_org.dukovo.hull.network_ annotation names it.
+
+*network remove* _name_, *network list*, *network inspect* _name_
+	Remove a network that no container is on, list the networks, and
+	show one with the containers on it.
+
+*network connect* [*--ip* _address_] _name_ _id_, *network disconnect* _name_ _id_
+	Put a running container's network space on a network, and take it
+	off.
+
+*network publish* _id_ _host_:_container_[/_proto_], *network unpublish* _id_ _host_[/_proto_]
+	Publish a machine port to a port of the container's network space,
+	and stop.
+
 *pause*, *resume*, *checkpoint*, *restore* and *ps* fail with "Hull
 cannot pause or checkpoint a container yet".
 

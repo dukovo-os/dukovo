@@ -7,11 +7,12 @@
 use std::collections::BTreeSet;
 
 use radix_abi::capability::Rights;
-use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind};
+use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
 use radix_abi::startup;
 
 use super::layout::{Attach, Layout, Source};
 use super::*;
+use crate::hull::network::{Definition, Join, Place};
 use crate::hull::plan::{Ids, from_json};
 
 /// A system that records what it is asked.
@@ -23,6 +24,8 @@ struct Fake {
     failing: Option<&'static str>,
     /// The paths `open_program` finds.
     programs: BTreeSet<String>,
+    /// The place a space has on its segment, which `place` says.
+    place: Option<Place>,
 }
 
 impl Fake {
@@ -99,11 +102,59 @@ impl System for Fake {
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed> {
         self.make(format!("make_host_name {name:?} {domain:?}"))
     }
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
+        self.make(format!("namespace_of {pid} {kind:?}"))
+    }
+    fn make_network_space(&mut self) -> Result<u32, Failed> {
+        self.make("make_network_space")
+    }
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
+        self.make(format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6))
+    }
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed> {
+        self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
+    }
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
+        self.call(format!("leave_segment {space}"))
+    }
+    fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed> {
+        self.call(format!("set_setting {space} {name} {value}"))
+    }
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
+        let address = port.address.map_or(String::new(), |address| format!(" on {address}"));
+        self.call(format!(
+            "publish {space} {} {} {}{address}",
+            port.protocol.name(),
+            port.host,
+            port.container
+        ))
+    }
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
+        self.call(format!("unpublish {space} {} {host}", protocol.name()))
+    }
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
+        self.call(format!("place {space}"))?;
+        Ok(self.place.clone())
+    }
+    fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make(format!("make_view_shared {of}"))
+    }
+    fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed> {
+        self.call(format!("share_cgroup_namespace {domain} {with}"))
+    }
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed> {
         let words = if rights == GIVEN {
             "given"
         } else if rights == READ_ONLY {
             "read"
+        } else if rights == SPACE_GIVEN {
+            "space"
         } else {
             "other"
         };
@@ -214,7 +265,7 @@ impl System for Fake {
     }
 }
 
-const OWN: Ids = Ids { uid: 1000, gid: 1000 };
+const OWN: Ids = Ids { uid: 1000, gid: 1000, pid: 4242 };
 
 /// The `linux` of a container with every namespace, mapped to the person.
 const ALL: &str = r#"{"namespaces": [{"type": "pid"}, {"type": "mount"}, {"type": "ipc"},
@@ -306,6 +357,15 @@ const ID: &str = "0123456789abcdef0123456789abcdef";
 /// Builds `plan`, failing at `failing`: what came of it, and the fake's
 /// record.
 fn assembled(plan: &Plan, failing: Option<&'static str>) -> (Result<Built, String>, Fake) {
+    assembled_on(plan, failing, &Prefixes::default())
+}
+
+/// [`assembled`], on a segment with `prefixes`.
+fn assembled_on(
+    plan: &Plan,
+    failing: Option<&'static str>,
+    prefixes: &Prefixes,
+) -> (Result<Built, String>, Fake) {
     let mut fake = Fake::new();
     fake.failing = failing;
     let layout = layout();
@@ -320,6 +380,7 @@ fn assembled(plan: &Plan, failing: Option<&'static str>) -> (Result<Built, Strin
         machine_name: "machine",
         root: "/system/state/hull/1000",
         mounts_file: "/system/state/hull/1000/x/mounts",
+        prefixes,
         held: &held,
     };
     let result = build(&mut fake, &input);
@@ -334,8 +395,15 @@ fn linuxd_of(fake: &Fake) -> u32 {
 }
 
 /// The keeper's slots, as process 1 and an exec's process are put in them.
-const JOINED: Joined =
-    Joined { domain: 89, view: 90, numbers: 91, users: 92, host: Some(93), endpoint: 94 };
+const JOINED: Joined = Joined {
+    domain: 89,
+    view: 90,
+    numbers: 91,
+    users: 92,
+    host: Some(93),
+    network: Some(95),
+    endpoint: 94,
+};
 
 /// Process 1's descriptors, as `create` sends them to the keeper.
 const FIRST_FDS: [(u32, u32); 4] = [(64, 0), (65, 1), (66, 2), (67, 3)];
@@ -349,18 +417,16 @@ fn first_of(
 ) -> (Result<Made, String>, Fake) {
     let mut fake = Fake::new();
     fake.failing = failing;
-    let made = make_process(&mut fake, &JOINED, &plan.process, filter, &FIRST_FDS, plan.network);
+    let made = make_process(&mut fake, &JOINED, &plan.process, filter, &FIRST_FDS);
     (made, fake)
 }
 
 #[test]
-fn a_container_without_a_pid_or_mount_namespace_is_refused_before_any_call() {
-    for name in ["pid", "mount"] {
-        let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without(name), ""), None);
-        let refused = result.unwrap_err();
-        assert!(refused.contains(&format!("has no {name} namespace")), "{refused}");
-        assert!(fake.calls.is_empty());
-    }
+fn a_container_without_a_pid_namespace_is_refused_before_any_call() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("pid"), ""), None);
+    let refused = result.unwrap_err();
+    assert!(refused.contains("has no pid namespace"), "{refused}");
+    assert!(fake.calls.is_empty());
 }
 
 #[test]
@@ -506,10 +572,13 @@ fn process_1_is_given_the_view_and_descriptors_and_is_held_unstarted() {
     assert!(!fake.has(&format!("close {first}")));
     assert!(fake.has(&format!("share {first} 67 {} ", startup::SLOT_FD_BASE + 3)));
     assert!(fake.has(&format!("share {first} 90 {} ", startup::SLOT_ROOT)));
-    // A network namespace with no path is no network.
+    // A container with a network space holds no network of the machine's.
     assert!(!fake.has(&format!("give_network {first}")));
-    let (_, fake) = first_of(&plan_of(ROOT_SHELL, &without("network"), ""), None, None);
+    let mut fake = Fake::new();
+    let joined = Joined { network: None, ..JOINED };
+    make_process(&mut fake, &joined, &plan().process, None, &FIRST_FDS).unwrap();
     assert!(fake.has("give_network"));
+    assert!(!fake.has("narrow"));
 }
 
 #[test]
@@ -627,7 +696,7 @@ fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
         let mut fake = Fake::new();
         fake.programs.insert("/bin/sh".into());
         let joined = Joined { host: None, ..JOINED };
-        exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[], Network::None).unwrap();
+        exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[]).unwrap();
         let child = fake.made("create_process_in");
         assert!(fake.has(&format!("exec_filter {child} 16 {flags}")), "{:#?}", fake.calls);
     }
@@ -678,21 +747,18 @@ fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() 
     let mut fake = Fake::new();
     fake.programs.insert("/bin/sh".into());
     let plan = plan();
-    let (local, machine) = exec_process(
-        &mut fake,
-        &JOINED,
-        &plan.process,
-        Some(&[0; 16]),
-        &[(64, 0), (65, 1)],
-        Network::None,
-    )
-    .unwrap();
+    let (local, machine) =
+        exec_process(&mut fake, &JOINED, &plan.process, Some(&[0; 16]), &[(64, 0), (65, 1)])
+            .unwrap();
     let child = fake.made("create_process_in 89");
     assert_eq!((local, machine), (u64::from(child) - 990, u64::from(child) + 5000));
-    let joins = [91, 92, 93].map(|what| fake.at(&format!("join {child} {what}")));
+    // The space goes in narrowed, with no control over it.
+    let space = fake.made("narrow 95 space");
+    let joins = [91, 92, 93, space].map(|what| fake.at(&format!("join {child} {what}")));
     assert!(joins.is_sorted());
     let filter = fake.at("exec_filter");
-    assert!(joins[2] < filter && filter < fake.at("set_credentials"));
+    assert!(joins[3] < filter && filter < fake.at("set_credentials"));
+    assert!(fake.at(&format!("join {child} {space}")) < fake.at(&format!("close {space}")));
     assert!(fake.has(&format!("share {child} 90 {} ", startup::SLOT_ROOT)));
     assert!(fake.has(&format!("share {child} 65 {} ", startup::SLOT_FD_BASE + 1)));
     let endpoint = format!("share {child} 94 {} {}", startup::SLOT_LINUX, PROGRAM_ENDPOINT.bits());
@@ -705,8 +771,8 @@ fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() 
     assert!(fake.at("exec ") < fake.at(&format!("close {child}")));
     let mut without_host = Fake::new();
     without_host.programs.insert("/bin/sh".into());
-    let joined = Joined { host: None, ..JOINED };
-    exec_process(&mut without_host, &joined, &plan.process, None, &[], Network::Host).unwrap();
+    let joined = Joined { host: None, network: None, ..JOINED };
+    exec_process(&mut without_host, &joined, &plan.process, None, &[]).unwrap();
     assert_eq!(without_host.all("join").len(), 2);
     assert!(without_host.has("give_network"));
 }
@@ -718,13 +784,241 @@ fn an_exec_that_fails_leaves_no_process_behind() {
         let mut fake = Fake::new();
         fake.programs.insert("/bin/sh".into());
         fake.failing = Some(failing);
-        assert!(exec_process(&mut fake, &JOINED, &plan.process, None, &[], Network::None).is_err());
+        assert!(exec_process(&mut fake, &JOINED, &plan.process, None, &[]).is_err());
         let child = fake.made("create_process_in");
         assert_eq!(fake.calls.last().unwrap(), &format!("close {child}"), "{failing}");
     }
     let mut missing = Fake::new();
-    let refused = exec_process(&mut missing, &JOINED, &plan.process, None, &[], Network::None);
+    let refused = exec_process(&mut missing, &JOINED, &plan.process, None, &[]);
     assert_eq!(refused.unwrap_err(), not_found("sh"));
     assert!(!missing.has("exec "));
     assert!(missing.has(&format!("close {}", missing.made("create_process_in"))));
+}
+
+/// `plan()`'s file with `annotations` and `sysctl` added to its `linux`.
+fn networked(annotations: &str, sysctl: &str) -> Plan {
+    let linux = ALL.replace(r#""namespaces""#, &format!(r#""sysctl": {sysctl}, "namespaces""#));
+    plan_of(ROOT_SHELL, &linux, &format!(r#", "annotations": {annotations}"#))
+}
+
+#[test]
+fn a_network_space_is_made_put_on_its_segment_set_and_published_before_the_keeper() {
+    let plan = networked(
+        r#"{"org.dukovo.hull.network": "lab",
+            "org.dukovo.hull.ports": "8080:80/tcp,5353:53/udp"}"#,
+        r#"{"net.ipv4.ip_forward": "1", "net.ipv4.ping_group_range": "0 2147483647"}"#,
+    );
+    let prefixes = Prefixes { v4: vec![10, 89, 0, 0, 24], v6: Vec::new() };
+    let (result, fake) = assembled_on(&plan, None, &prefixes);
+    result.unwrap();
+    let space = fake.made("make_network_space");
+    let segment = fake.made("open_segment lab");
+    assert!(fake.has("open_segment lab [10, 89, 0, 0, 24] []"));
+    // The place is the next free host of each address, and the segment's
+    // capability goes once the space has it.
+    let joined = fake.at(&format!("join_segment {space} {segment} [] []"));
+    assert!(
+        fake.at("make_network_space") < fake.at("open_segment") && fake.at("open_segment") < joined
+    );
+    assert!(joined < fake.at(&format!("close {segment}")));
+    // Each parameter, in the order of the table, then each port.
+    let steps = [
+        format!("set_setting {space} ip_forward 1"),
+        format!("set_setting {space} ping_group_range 0 2147483647"),
+        format!("publish {space} tcp 8080 80"),
+        format!("publish {space} udp 5353 53"),
+    ];
+    let at: Vec<usize> = steps.iter().map(|step| fake.at(step)).collect();
+    assert!(joined < at[0] && at.is_sorted(), "{:#?}", fake.calls);
+    // The keeper holds it, with every right, and the person's network too,
+    // to open segments through.
+    let keeper = fake.made("create_process ->");
+    let given = format!("share {keeper} {space} {KEEPER_SPACE} {}", Rights::ALL.bits());
+    assert!(fake.has(&given), "{:#?}", fake.calls);
+    assert!(fake.has(&format!("give_network {keeper}")));
+    // The domain and linuxd have none.
+    assert!(!fake.has(&format!("share {} {space}", linuxd_of(&fake))));
+}
+
+#[test]
+fn a_network_space_on_the_default_segment_asks_for_no_prefix() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    assert!(fake.has("open_segment default [] []"));
+    assert!(!fake.has("set_setting"));
+    assert!(!fake.has("publish"));
+}
+
+#[test]
+fn a_network_joined_by_its_path_is_the_space_of_that_process_and_takes_its_settings() {
+    let linux =
+        ALL.replace(r#"{"type": "network"}"#, r#"{"type": "network", "path": "/proc/77/ns/net"}"#);
+    let linux =
+        linux.replace(r#""namespaces""#, r#""sysctl": {"net.ipv4.ip_forward": "0"}, "namespaces""#);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+    result.unwrap();
+    let space = fake.made("namespace_of 77 Network");
+    assert!(fake.has(&format!("set_setting {space} ip_forward 0")));
+    // It is no space of this container's making, on no segment of its
+    // choosing, with nothing to publish.
+    for call in ["make_network_space", "open_segment", "join_segment", "publish"] {
+        assert!(!fake.has(call), "{call}");
+    }
+    let keeper = fake.made("create_process ->");
+    assert!(fake.has(&format!("share {keeper} {space} {KEEPER_SPACE} ")));
+}
+
+#[test]
+fn a_container_with_no_network_namespace_is_on_the_persons_network() {
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("network"), ""), None);
+    result.unwrap();
+    for call in ["make_network_space", "namespace_of", "open_segment", "set_setting", "publish"] {
+        assert!(!fake.has(call), "{call}");
+    }
+    let keeper = fake.made("create_process ->");
+    assert!(fake.has(&format!("give_network {keeper}")));
+    assert!(!fake.has(&format!("{KEEPER_SPACE} ")), "{:#?}", fake.calls);
+    // Its ping range is recorded and no space holds it.
+    let linux = without("network").replace(
+        r#""namespaces""#,
+        r#""sysctl": {"net.ipv4.ping_group_range": "0 9"}, "namespaces""#,
+    );
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+    result.unwrap();
+    assert!(!fake.has("set_setting"));
+}
+
+#[test]
+fn a_failure_in_the_network_steps_stops_the_domain() {
+    let plan = networked(r#"{"org.dukovo.hull.ports": "8080:80"}"#, "{}");
+    for failing in ["make_network_space", "open_segment", "join_segment", "publish"] {
+        let (result, fake) = assembled(&plan, Some(failing));
+        assert_eq!(result.unwrap_err(), format!("{failing}: refused"));
+        assert_eq!(fake.calls.last().unwrap(), "stop 1000", "{failing}");
+        assert!(!fake.has("create_process ->"), "{failing}");
+    }
+}
+
+#[test]
+fn a_namespace_joined_by_its_path_is_that_processs_and_not_made() {
+    let kinds = |kind: &str| format!(r#"{{"type": "{kind}", "path": "/proc/77/ns/{kind}"}}"#);
+    let linux = ALL
+        .replace(r#"{"type": "pid"}"#, &kinds("pid"))
+        .replace(r#"{"type": "uts"}"#, &kinds("uts"))
+        .replace(r#"{"type": "user"}"#, &kinds("user"))
+        .replace(r#""uidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}],"#, "")
+        .replace(r#""gidMappings": [{"containerID": 0, "hostID": 1000, "size": 1}]"#, r#""x": 1"#);
+    let linux = linux.replace(r#", "x": 1"#, "");
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+    result.unwrap();
+    let numbers = fake.made("namespace_of 77 Numbers");
+    let users = fake.made("namespace_of 77 Users");
+    let host = fake.made("namespace_of 77 Host");
+    for call in ["make_number_space", "make_user_map", "make_host_name"] {
+        assert!(!fake.has(call), "{call}");
+    }
+    // linuxd and the keeper are given the joined ones, as they would be
+    // given their own.
+    let linuxd = linuxd_of(&fake);
+    for (object, slot) in
+        [(numbers, startup::SLOT_NUMBERS), (users, startup::SLOT_USERS), (host, startup::SLOT_HOST)]
+    {
+        assert!(fake.has(&format!("share {linuxd} {object} {slot} ")), "{slot}");
+    }
+    assert!(fake.has(&format!("map_owners {} {users}", fake.made("narrow 7 given"))));
+}
+
+#[test]
+fn a_container_with_no_mount_namespace_has_its_makers_view() {
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    assert!(!fake.has("make_view_shared"));
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &without("mount"), ""), None);
+    result.unwrap();
+    let mapped = fake.made("map_owners");
+    let view = fake.made(&format!("make_view_shared {mapped}"));
+    // The place attached under it are the same; linuxd's own view is its
+    // own.
+    assert!(fake.has(&format!("attach_under {view} . ")));
+    assert!(
+        fake.has(&format!(
+            "make_view {}",
+            fake.made(&format!("narrow {} given", startup::SLOT_ROOT))
+        ))
+    );
+}
+
+#[test]
+fn a_container_with_no_cgroup_namespace_shares_its_makers_after_its_limits() {
+    let linux = ALL.replace(
+        r#""namespaces""#,
+        r#""resources": {"pids": {"limit": 32}, "blockIO": {"weight": 500}}, "namespaces""#,
+    );
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
+    result.unwrap();
+    let share = format!("share_cgroup_namespace 1000 {}", startup::SLOT_DOMAIN);
+    assert!(fake.at("set_io") < fake.at(&share), "{:#?}", fake.calls);
+    assert!(fake.at(&share) < fake.at("make_number_space"));
+    // With one of its own, nothing is shared.
+    let own = ALL.replace(r#"{"type": "pid"}"#, r#"{"type": "pid"}, {"type": "cgroup"}"#);
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, &own, ""), None);
+    result.unwrap();
+    assert!(!fake.has("share_cgroup_namespace"));
+}
+
+#[test]
+fn the_container_view_and_linuxds_view_each_have_places_attached() {
+    // The lock flag is set by the kernel system's attach calls, which have
+    // no host test: the recording is of what the assembly asks of them.
+    let (result, fake) = assembled(&plan(), None);
+    result.unwrap();
+    assert!(fake.all("attach ").len() >= 2);
+    let views = [fake.made_nth("make_view", 0), fake.made_nth("make_view", 1)];
+    for view in views {
+        assert!(!fake.all(&format!("attach {view} ")).is_empty(), "{view}");
+    }
+}
+
+#[test]
+fn connect_puts_a_space_that_is_on_no_segment_on_the_one_named() {
+    let mut fake = Fake::new();
+    let network = Definition::new("lab", Some("10.89.0.0/24"), None).unwrap();
+    let join = Join { network, ip: Some("10.89.0.7".parse().unwrap()) };
+    connect(&mut fake, 90, &join).unwrap();
+    assert!(fake.has("place 90"));
+    let segment = fake.made("open_segment lab [10, 89, 0, 0, 24] []");
+    let joined = fake.at(&format!("join_segment 90 {segment} [10, 89, 0, 7] []"));
+    assert!(joined < fake.at(&format!("close {segment}")));
+    // An IPv6 address goes in the other slot, and none asks for the next
+    // free host of each.
+    let mut fake = Fake::new();
+    let network = Definition::default_network();
+    connect(
+        &mut fake,
+        90,
+        &Join { network: network.clone(), ip: Some("fd00:88::9".parse().unwrap()) },
+    )
+    .unwrap();
+    let v6 = "fd00:88::9".parse::<std::net::Ipv6Addr>().unwrap().octets();
+    assert!(fake.has(&format!("join_segment 90 1000 [] {v6:?}")));
+    let mut fake = Fake::new();
+    connect(&mut fake, 90, &Join { network, ip: None }).unwrap();
+    assert!(fake.has("join_segment 90 1000 [] []"));
+}
+
+#[test]
+fn connect_to_a_space_already_on_a_segment_says_which_and_changes_nothing() {
+    let mut fake = Fake::new();
+    fake.place = Some(Place { segment: "default".into(), ipv4: None, ipv6: None });
+    let join = Join { network: Definition::default_network(), ip: None };
+    let refused = connect(&mut fake, 90, &join).unwrap_err();
+    assert_eq!(refused, "the container is on the network default already: disconnect it first");
+    assert!(!fake.has("open_segment") && !fake.has("join_segment"));
+}
+
+#[test]
+fn disconnect_takes_the_space_off_its_segment() {
+    let mut fake = Fake::new();
+    disconnect(&mut fake, 90).unwrap();
+    assert_eq!(fake.calls, ["leave_segment 90"]);
 }

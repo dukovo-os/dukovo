@@ -10,9 +10,9 @@
 //! `list` print ([`state`]), the features structure ([`features`]), the
 //! default `config.json` ([`spec`]), the hooks ([`hooks`]), the view's
 //! layout and the kernel calls `create` makes, against a fake system
-//! ([`assemble`]), and the keeper's protocol ([`keeper`]). [`commands`]
-//! carries out each command, and [`exec`] waits for a process `exec`
-//! starts.
+//! ([`assemble`]), the keeper's protocol ([`keeper`]), and the networks a
+//! container's space joins ([`network`]). [`commands`] carries out each
+//! command, and [`exec`] waits for a process `exec` starts.
 //!
 //! `create` makes process 1 and leaves it unrun, held by the keeper, a
 //! process that holds the container's objects for its life; `start` asks
@@ -41,6 +41,7 @@ mod hooks;
 mod image;
 mod keeper;
 pub mod monitor;
+mod network;
 mod plan;
 pub mod seccomp;
 mod spec;
