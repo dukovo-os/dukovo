@@ -38,8 +38,9 @@ pub fn payload(
         name: variable,
         vendor: IMAGE_SECURITY_DATABASE,
         attributes: KEY_VARIABLE | APPEND_WRITE,
-        time: Time::from_unix(seconds)
-            .ok_or_else(|| format!("{seconds} seconds is not a time a variable's write can have"))?,
+        time: Time::from_unix(seconds).ok_or_else(|| {
+            format!("{seconds} seconds is not a time a variable's write can have")
+        })?,
         data: &list,
     };
     auth2::signed(&write, signer).map_err(|err| err.to_string())
