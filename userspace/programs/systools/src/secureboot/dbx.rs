@@ -15,6 +15,7 @@
 //! dbx holds and the mode; a list whose signature the firmware does not
 //! take fails with "the firmware refused the write of dbx".
 
+use authenticode::cert::Certificate;
 use authenticode::esl::{CERT_SHA256, CERT_X509};
 use authenticode::{pe, pkcs7};
 
@@ -65,8 +66,10 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// What in `entries` names `program`: its Authenticode hash, or a
-/// certificate that signed it, as people read it. Empty when none does.
+/// What in `entries` names `program`: its Authenticode hash, a
+/// certificate its signature carries, or the certificate its signer was
+/// issued by, which the firmware finds in dbx as it finds a trusted one in
+/// db; as people read it. Empty when none does.
 ///
 /// # Errors
 ///
@@ -94,7 +97,42 @@ fn names(entries: &[Signature], program: &Program) -> Result<Vec<String>, String
             }
         }
     }
+    // A certificate the signature does not carry revokes it too when it
+    // issued the signer's: the firmware checks dbx's certificates as it
+    // checks db's.
+    let revoked: Vec<Certificate<'_>> = entries
+        .iter()
+        .filter(|entry| entry.kind == CERT_X509)
+        .filter_map(|entry| Certificate::parse(&entry.data).ok())
+        .collect();
+    if found.is_empty()
+        && let Ok(verified) = pe::verify(image, &revoked)
+    {
+        let name = verified.anchor.unwrap_or_else(|| String::from("a certificate with no name"));
+        found.push(format!("it is signed under {name}, which the list revokes"));
+    }
     Ok(found)
+}
+
+/// Refuses a list that holds an entry of a kind the check of [`names`]
+/// does not cover, such as a SHA-1 hash or the hash of a certificate:
+/// whether it names a program here is not known.
+fn checkable(payload: &Payload) -> Result<(), String> {
+    let other = payload
+        .entries
+        .iter()
+        .filter(|entry| entry.kind != CERT_SHA256 && entry.kind != CERT_X509)
+        .count();
+    if other == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} holds {} of a kind secureboot does not check against this machine's programs (it \
+         checks SHA-256 hashes and certificates), so whether it would stop one is not known. \
+         Nothing was changed.",
+        payload.name,
+        counted(other, "entry", "entries")
+    ))
 }
 
 /// Checks `payload` against each of `programs` and against dbx as `store`
@@ -113,6 +151,7 @@ pub fn plan<'a>(
     if !store.mode().map_err(vars::describe)?.supported {
         return Err(String::from("this firmware has no Secure Boot, so it has no dbx to update"));
     }
+    checkable(payload)?;
     let mut stopped = Vec::new();
     for program in programs {
         let why = names(&payload.entries, program)?;

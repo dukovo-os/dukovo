@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use authenticode::{esl, pe};
+use authenticode::{esl, pe, pkcs7};
 
 use super::*;
 use crate::secureboot::fixtures::{self, Carry, certificate_lists, hash_list};
@@ -158,4 +158,46 @@ fn the_list_to_apply_is_the_file_named_or_the_newest_carried() {
     assert_eq!((chosen.name.as_str(), chosen.entries.len()), ("mine.auth", 1));
     let missing = list_to_apply(&[dir.join("none").into_os_string()], &places);
     assert!(missing.is_err());
+}
+
+#[test]
+fn a_list_that_revokes_the_issuer_a_signature_leaves_out_is_refused() {
+    // The startup image's signature carries its signer alone, not the CA
+    // that issued it, as a signature may.
+    let mut disk = Disk::new("vda1");
+    let image = fixtures::program(5);
+    let hash = pe::image_hash(&image).unwrap();
+    let signature = pkcs7::authenticode(&hash, &fixtures::signing_key(), &[]).unwrap();
+    disk.write("EFI/Dukovo/a/startup.efi", &pe::add_signature(&image, &signature).unwrap())
+        .unwrap();
+    let programs = on_partition(&disk).unwrap();
+    let lists = certificate_lists(&[fixtures::CA]);
+    let list = Payload::parse("dbx-ca.auth", fixtures::payload(Key::Dbx, &lists), None).unwrap();
+    let refusal = plan(&Fake::user_mode(&[]), &list, &programs).unwrap_err();
+    assert!(
+        refusal.contains(
+            "vda1: EFI/Dukovo/a/startup.efi: it is signed under Dukovo Secure Boot test CA, \
+             which the list revokes"
+        ),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_list_with_entries_the_check_does_not_cover_is_refused() {
+    let programs = on_partition(&partition()).unwrap();
+    // EFI_CERT_X509_SHA256: the hash of a certificate and a time.
+    let kind = esl::Guid::from_fields(
+        0x3bd2_a492,
+        0x96c0,
+        0x4079,
+        [0xb4, 0x20, 0xfc, 0xf9, 0x8e, 0xf1, 0x03, 0xed],
+    );
+    let mut lists =
+        esl::write(kind, &[esl::Entry { owner: fixtures::OWNER, data: &[1; 48] }]).unwrap();
+    lists.extend(hash_list(&[9]));
+    let list = Payload::parse("dbx-x.auth", fixtures::payload(Key::Dbx, &lists), None).unwrap();
+    let refusal = plan(&Fake::user_mode(&[]), &list, &programs).unwrap_err();
+    assert!(refusal.contains("holds 1 entry of a kind secureboot does not check"), "{refusal}");
+    assert!(refusal.contains("Nothing was changed"), "{refusal}");
 }
