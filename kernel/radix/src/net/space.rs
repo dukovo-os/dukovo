@@ -855,9 +855,15 @@ impl Drop for NetworkSpace {
 ///
 /// # Errors
 ///
-/// missing_rights unless the space's authority receives on `host` with the
-/// inbound right; occupied if the machine's port is taken or published
-/// already; no_room for too many; no_memory.
+/// missing_rights unless the space's authority receives on `host`;
+/// occupied if the machine's port is taken or published already; no_room
+/// for too many; no_memory.
+///
+/// The inbound right is not needed: the machine reaches a published port
+/// at once, and other machines as the firewall's rules allow, as for any
+/// socket a person's session binds. Only a space whose authority has the
+/// inbound right gets the firewall's inbound rule for it
+/// ([`InetSocket::publish`]).
 pub fn publish(
     space: &SpaceRef,
     protocol: Protocol,
@@ -868,9 +874,6 @@ pub fn publish(
     let authority = space.authority;
     if !authority.rights.contains(Rights::RECEIVE) || !authority.receives_on(host) {
         return Err(Kernel::MissingRights.status(u32::from(Rights::RECEIVE.bits())));
-    }
-    if !authority.rights.contains(Rights::INBOUND) {
-        return Err(Kernel::MissingRights.status(u32::from(Rights::INBOUND.bits())));
     }
     let versions = match address {
         None => Versions::Both,

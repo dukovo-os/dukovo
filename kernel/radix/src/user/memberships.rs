@@ -20,8 +20,10 @@
 //!
 //! radix-process(2)'s `join` ([`join`], ADR 0634) puts a process its
 //! caller made, before it runs, in a number space, a user map, which is
-//! part of its credentials (`super::credentials`), or a host name, which
-//! it holds in its SLOT_HOST (`super::host`).
+//! part of its credentials (`super::credentials`), a host name, which
+//! it holds in its SLOT_HOST (`super::host`), a network space, or, by the
+//! file `namespace_of` gives, an IPC or cgroup namespace, which its
+//! record holds (ADR 0639).
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +40,7 @@ use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
 use super::objects::{self, Object};
 use super::posix::Directory;
+use super::process::ProcessObject;
 use super::users::UserMapRef;
 use super::{Result, UserRef, cap_error, error};
 use crate::caps;
@@ -326,11 +329,18 @@ pub fn next_id() -> u64 {
 /// - A network space, with the read right, is the child's: its sockets are
 ///   made in it, its SLOT_NETWORK holds a capability to it with the rights
 ///   `what` has, and its other network slots are emptied (ADR 0638).
+/// - A namespace file of an IPC or a cgroup namespace, which
+///   `namespace_of` gives and which is held with the read right, puts the
+///   child in that namespace, owned by the map the file guards, as a
+///   `setns` of the Linux table does (ADR 0639): holding the file is the
+///   permission, as `namespace_of` gives it only to the process's own
+///   user.
 ///
 /// # Errors
 ///
 /// invalid_argument if the child has run, or for a space or map it may
-/// not join; wrong_kind for anything else in `what`.
+/// not join; wrong_kind for anything else in `what`, a namespace file of
+/// another kind included.
 #[inline(never)]
 pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let a = JoinArgs::decode(args)?;
@@ -383,6 +393,7 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
             caps::derive(from, to, Derivation::COPY).map_err(cap_error)?;
             child.set_network(Some(space));
         }
+        ObjectKind::File => join_file(user, &child, a.what)?,
         _ => return Err(error(Kernel::WrongKind)),
     }
     info!(
@@ -392,6 +403,49 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
         kind.name()
     );
     answer(label, 0, [0; 8])
+}
+
+/// The part of [`join`] for the file in the caller's slot `what`: a
+/// namespace file of an IPC or cgroup namespace puts `child`, which has
+/// not run, in it, in its record as `setns` stages it
+/// ([`super::linux::namespaces`]'s `add_join`), the owner being the map the
+/// file guards. Out of line, so that `join`'s frame does not hold it
+/// (ADR 0058).
+///
+/// # Errors
+///
+/// invalid_argument if the child has run; wrong_kind for a file that is no
+/// namespace file, or one of another kind than IPC and cgroup.
+#[inline(never)]
+fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
+    let (_, object) = objects::lookup(user.cspace, what, ObjectKind::File, Rights::READ)?;
+    let Object::File(file) = object else { return Err(error(Kernel::WrongKind)) };
+    let Some(file) = namespace_file::namespace_file_of(&file.at.node) else {
+        return Err(error(Kernel::WrongKind));
+    };
+    let space = file.object().clone();
+    if !matches!(space, Space::Ipc(_) | Space::Cgroup(..)) {
+        return Err(error(Kernel::WrongKind));
+    }
+    let owner = Owner::of(file.guard().cloned());
+    if !child.not_started() {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    child.change_memberships(|now| {
+        let mut record = now.clone();
+        match &space {
+            Space::Ipc(ipc) => {
+                record.ipc = Some(ipc.clone());
+                record.owners.ipc = owner.clone();
+            }
+            Space::Cgroup(domain, id) => {
+                record.cgroup = Some((domain.clone(), *id));
+                record.owners.cgroup = owner.clone();
+            }
+            _ => {}
+        }
+        Ok(record)
+    })
 }
 
 /// radix-process(2)'s `namespace_of`: puts in the caller's slot `to` a

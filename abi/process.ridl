@@ -972,8 +972,9 @@ interface process = 0x000a version 16 {
                 wrong_kind, no_memory];
     /// Puts the process in slot `child`, which the caller made and which
     /// has not run (invalid_argument once it has), in the number space,
-    /// user map, host name or network space in slot `what`. A number space
-    /// (radix-number-space(2)), with the write right, must be the caller's
+    /// user map, host name, network space, or IPC or cgroup namespace in
+    /// slot `what`. A number space (radix-number-space(2)), with the
+    /// write right, must be the caller's
     /// own or below it, and the child is given its numbers there; a user
     /// map (radix-user-map(2)), with the write right, must be of the
     /// caller's user, and the child becomes the map's root with every
@@ -989,11 +990,17 @@ interface process = 0x000a version 16 {
     /// capability to it with the rights it has in `what`, its other network
     /// slots emptied, so that it holds no network capability of the
     /// machine's (since version 16, ADR 0638), and a segment's
-    /// capability is wrong_kind. Fails with invalid_argument for a
-    /// space or map the child may not join, or one it is in already, and
-    /// with wrong_kind for anything else in `what`. Needs the control
-    /// right on the caller's own process and on `child`. (Since version
-    /// 15, ADR 0634.)
+    /// capability is wrong_kind; a namespace file of kind `ipc` or
+    /// `cgroup`, as `namespace_of` gives, held with the read right, puts
+    /// the child in that IPC or cgroup namespace, owned by the user map
+    /// the file guards, as a Linux program's `setns` does (since version
+    /// 16, ADR 0639): holding the file is the permission, as
+    /// `namespace_of` gives it only to the process's own user, and a file of
+    /// any other kind, a mount namespace's included, is wrong_kind. Fails
+    /// with invalid_argument for a space or map the child may not join, or
+    /// one it is in already, and with wrong_kind for anything else in
+    /// `what`. Needs the control right on the caller's own process and on
+    /// `child`. (Since version 15, ADR 0634.)
     method join = 70 (child: slot, what: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied,
                 invalid_argument, no_memory];

@@ -30,7 +30,10 @@
 //!
 //! `publish` has the machine's interfaces take what comes to a port of the
 //! machine and give it to a port of a socket of the space, which sees the
-//! real client's address.
+//! real client's address. It needs the receive right for the port and no
+//! more: the machine reaches the port at once, and other machines as the
+//! firewall's rules allow, unless the authority the space was made with
+//! has the inbound right too (ADR 0334).
 //!
 //! A program finds its space in its SLOT_NETWORK (radix-startup(2)); a
 //! process `join`s one (radix-process(2)) before it runs, and `fork`
@@ -192,8 +195,11 @@ interface network_space = 0x003a version 1 {
     /// programs on this one, send to `host_port` on any of the machine's
     /// interfaces, `lo` too, and sees the real client's address. A publish
     /// made before the socket listens takes effect when it does. Needs the
-    /// receive right for `host_port` with the inbound right in the
-    /// authority the space was made with (missing_rights); fails with
+    /// receive right for `host_port` in the authority the space was made
+    /// with (missing_rights), and without that authority's inbound right
+    /// other machines reach the port only as a firewall rule allows
+    /// (`firewall allow`), and the machine itself always, as for any
+    /// socket of a person's; fails with
     /// occupied if the machine's port is taken, or this space published it
     /// already, no_room if the space has published 64 ports or 8 for this
     /// `container_port`, and invalid_argument for a port that is 0 or above

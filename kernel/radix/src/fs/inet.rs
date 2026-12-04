@@ -3310,7 +3310,9 @@ impl InetSocket {
     /// listening stream socket makes pools on the machine's interfaces, at
     /// the host port, and a datagram socket bound to the container's port
     /// makes parts there, which the machine's firewall lets what comes
-    /// from other machines reach. One that is not listening yet does when
+    /// from other machines reach only when the space's authority has the
+    /// inbound right (the machine itself reaches them always). One that is
+    /// not listening yet does when
     /// it listens. Serving what it serves already changes nothing.
     pub fn publish(&self, entry: &Entry) {
         let mut state = self.locked();
@@ -3341,13 +3343,20 @@ impl InetSocket {
             return;
         }
         let owner = state.owner;
+        // Other machines reach the port only where the firewall's rules
+        // allow, unless the space was made with the inbound right, as for
+        // a socket `bind` makes through the same capability.
+        let inbound = state
+            .space
+            .as_ref()
+            .is_some_and(|space| space.authority().rights.contains(Rights::INBOUND));
         let listening = firewall::listen(Listener {
             protocol: entry.protocol,
             port: entry.host,
             versions,
             device: 0,
             owner,
-            inbound: true,
+            inbound,
         });
         // Room was reserved above.
         let _ = state.served.push_within_capacity(Served { id: entry.id, listening });
