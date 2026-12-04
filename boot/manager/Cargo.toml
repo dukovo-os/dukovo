@@ -34,9 +34,11 @@ radix-look = { path = "../../kernel/lib/look" }
 slots = { path = "../../userspace/programs/slots" }
 startup-image = { path = "../startup-image" }
 
-# The tests write masks and letters' files as `ob` does.
+# The tests write masks and letters' files as `ob` does, and make startup
+# images from the tiny stub.
 [dev-dependencies]
 radix-look = { path = "../../kernel/lib/look", features = ["make"] }
+startup-image = { path = "../startup-image", features = ["test-stub"] }
 
 # The program's firmware calls; the library builds and tests on the host
 # without them.

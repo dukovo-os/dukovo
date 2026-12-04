@@ -146,11 +146,17 @@ pub enum Fixed {
     /// The note when a choice of `reboot --into` cannot be cleared, so it
     /// is not taken.
     OnceNotCleared,
+    /// The could-not-start line for a startup image whose stub's SBAT
+    /// generation is below the machine's level.
+    StubRevoked,
+    /// The could-not-start line for a startup image whose `.sbat` cannot be
+    /// read while Secure Boot is on.
+    StubSbatUnreadable,
 }
 
 impl Fixed {
     /// Every sentence, for the screen's letters (`all`).
-    pub const ALL: [Fixed; 26] = [
+    pub const ALL: [Fixed; 28] = [
         Fixed::SerialHeading,
         Fixed::Troubleshooting,
         Fixed::FullMessages,
@@ -177,6 +183,8 @@ impl Fixed {
         Fixed::NoOtherDisk,
         Fixed::NoReason,
         Fixed::OnceNotCleared,
+        Fixed::StubRevoked,
+        Fixed::StubSbatUnreadable,
     ];
 
     /// The words.
@@ -220,6 +228,11 @@ impl Fixed {
             Fixed::NoReason => "The firmware gave no reason.",
             Fixed::OnceNotCleared => {
                 "The start chosen by reboot --into is not taken: it could not be cleared."
+            }
+            Fixed::StubRevoked => "revoked: this version's startup image has a known flaw",
+            Fixed::StubSbatUnreadable => {
+                "refused: this startup image's .sbat section cannot be read, which Secure Boot \
+                 needs"
             }
         }
     }
@@ -562,7 +575,9 @@ mod tests {
                 | Fixed::SettingsMissing
                 | Fixed::NoOtherDisk
                 | Fixed::NoReason
-                | Fixed::OnceNotCleared => Fixed::ALL.contains(&fixed),
+                | Fixed::OnceNotCleared
+                | Fixed::StubRevoked
+                | Fixed::StubSbatUnreadable => Fixed::ALL.contains(&fixed),
             }
         }
         let sentences = all();

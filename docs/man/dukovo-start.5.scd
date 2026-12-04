@@ -93,9 +93,17 @@ _.modules_
 		*kernel* is _radix_, with the modules the test needs.
 
 _.sbat_
-	Two lines: the header *sbat,1,SBAT Version,...*, and the stub's own
-	entry, *dukovo-stub,1,Dukovo,dukovo-stub,*_version_*,https://dukovo.org*.
-	A revocation list names the stub by it when Secure Boot checks it.
+	Two lines of shim's SBAT format, comma-separated with six fields: the
+	header *sbat,1,SBAT Version,...*, and the stub's own entry,
+	*dukovo-stub,*_generation_*,Dukovo,dukovo-stub,*_version_*,https://dukovo.org*.
+	The generation is a number that a release raises when a flaw in the
+	stub means that no image made before it should start again. The boot
+	manager reads it before it starts the image, and refuses an image
+	whose generation is below the machine's level (see *VARIABLES*), as a
+	start that did not happen, with the reason *revoked: this version's
+	startup image has a known flaw*; the usual fall-back follows. An image
+	with no readable _.sbat_ or no *dukovo-stub* line is refused while
+	Secure Boot is on, and started otherwise.
 
 # THE START REQUEST
 
@@ -293,6 +301,19 @@ neither outlives the boot. *startup*(8) reads them.
 
 *StartLoaderUSec*
 	The rest of the boot manager's own time before the start.
+
+The boot manager also keeps one persistent variable under the same GUID,
+which only boot services can read and write, so that no program that runs
+afterward can lower it:
+
+*SbatLevel*
+	The lowest generation of a startup image's _.sbat_ *dukovo-stub* line
+	that the machine starts, 4 bytes, a little-endian number. The boot
+	manager starts an image only at or above the higher of this variable
+	and the generation it was built with, and raises the variable to its
+	own generation, before it starts anything, when that is higher. A
+	boot manager that is older than another that ran on the machine thus
+	refuses what the newer one refused.
 
 # SEE ALSO
 

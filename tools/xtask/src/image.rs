@@ -1420,8 +1420,12 @@ pub fn stage_release(
 /// archive of `programs` has in its `system` directory, with each file's
 /// mode and time, and in [`SLOT_STARTUP`] the kernel at `kernel` and the
 /// startup archive, which an installed system starts from (ADR 0307),
-/// and the memory test (ADR 0488). The same tree is a root's `@system.a`
-/// and the stick's release.
+/// and the memory test (ADR 0488). The boot programs of
+/// `system_release::secure_boot::SIGNED_BOOT_FILES` are signed with the
+/// test key: the boot archive's boot manager and the memory test come
+/// signed, and the startup images are signed as they are made
+/// ([`crate::secure_boot`]). The same tree is a root's `@system.a` and the
+/// stick's release.
 pub fn stage_system(
     ctx: &Ctx,
     kernel: &Path,
@@ -1470,6 +1474,7 @@ pub fn stage_system(
     add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))?;
     // After the slot's other files: the images name the kernel and the
     // archive by hash, and Rescue's archive by the files of the whole tree.
+    // They are signed as they are made.
     restage_startup(ctx, system, VERSION, "")
 }
 

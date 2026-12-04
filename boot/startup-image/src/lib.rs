@@ -10,7 +10,9 @@
 //! `.flags`, `.modules` and `.sbat`. The stub reads them from its own memory
 //! ([`pe`], [`about`], [`modules`]), reads the boot manager's [`request`], plans
 //! the kernel's load ([`elf`], [`memory`]) and builds the Multiboot2 boot
-//! information the kernel parses ([`mb2`], [`framebuffer`], [`cmdline`]).
+//! information the kernel parses ([`mb2`], [`framebuffer`], [`cmdline`]). The
+//! boot manager reads `.sbat` ([`sbat`]) before it starts an image, to
+//! refuse a stub whose flaw a release has revoked.
 //! Files are named by SHA-256 and checked as they are read ([`hash`]).
 //!
 //! Nothing here calls the firmware, so every part is tested on the host
@@ -35,3 +37,4 @@ pub mod memory;
 pub mod modules;
 pub mod pe;
 pub mod request;
+pub mod sbat;
