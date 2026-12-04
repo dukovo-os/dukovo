@@ -89,6 +89,25 @@ fn another_loader_at_the_fallback_path_and_windows_are_left_alone_and_named() {
 }
 
 #[test]
+fn a_program_no_signature_covers_is_named_the_rest_are_signed_and_sign_fails() {
+    let mut partition = dukovo_partition("vda1");
+    partition.write("EFI/Dukovo/a/startup.efi", b"not a program").unwrap();
+    let mut partitions = boxed(vec![partition]);
+    let db = owner_key(Role::Db);
+    assert_eq!(unsigned(&partitions, db.certificate()).unwrap().len(), 3);
+    let mut said = Vec::new();
+    let why = sign_all(&mut partitions, &mut said).unwrap_err();
+    assert!(why.starts_with("vda1: EFI/Dukovo/a/startup.efi cannot be signed"), "{why}");
+    let named = said.iter().find(|line| line.contains("startup.efi")).unwrap();
+    assert!(named.contains("cannot be signed: not a program a signature covers"), "{named}");
+    let trusted = [Certificate::parse(db.certificate()).unwrap()];
+    for path in ["EFI/Dukovo/boot.efi", "EFI/BOOT/BOOTX64.EFI"] {
+        assert!(pe::verify(&files_of(partitions[0].as_ref(), path), &trusted).is_ok(), "{path}");
+    }
+    assert_eq!(unsigned(&partitions, db.certificate()).unwrap(), ["vda1: EFI/Dukovo/a/startup.efi"]);
+}
+
+#[test]
 fn a_fallback_path_with_no_boot_manager_beside_it_is_left_alone() {
     let mut partition = dukovo_partition("vda1");
     partition.remove_file("EFI/Dukovo/boot.efi").unwrap();

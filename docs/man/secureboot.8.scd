@@ -216,8 +216,13 @@ mode, *enroll own*.
 	_EFI/BOOT/BOOTX64.EFI_ is signed only when it is Dukovo's boot manager,
 	the same file as _EFI/Dukovo/boot.efi_ without its signatures; another
 	loader there (GRUB, Windows, one the owner put) is left alone and named.
-	One line is said for each file: signed, already signed, or left alone
-	and why. A failure stops at that file and says which files were signed
+	One line is said for each file: signed, already signed, left alone and
+	why, or that it cannot be signed. A boot program whose headers do not
+	read is damaged and cannot be signed: the others are still signed, and
+	*sign* then fails naming it, since a machine whose db holds only the
+	owner's certificate would not start it. Repair startup, on the install
+	stick's menu, writes the boot manager and the slots' startup files
+	again. A failure stops at that file and says which files were signed
 	before it; running *sign* again completes the rest.
 
 *enroll own* [*--keep-microsoft*] [*--keep-dukovo*]

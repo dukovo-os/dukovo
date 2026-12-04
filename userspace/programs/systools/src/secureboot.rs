@@ -305,7 +305,8 @@ fn options(args: &mut Args, allowed: &[&str]) -> Result<Options, Fail> {
             "no-microsoft" => found.microsoft = chose(found.microsoft, false)?,
             "keep-microsoft" => found.keep_microsoft = true,
             "keep-dukovo" => found.keep_dukovo = true,
-            _ => found.passphrase_file = Some(PathBuf::from(args.value()?)),
+            "passphrase-file" => found.passphrase_file = Some(PathBuf::from(args.value()?)),
+            _ => return Err(args.unknown(&arg)),
         }
     }
     Ok(found)

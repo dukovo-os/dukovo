@@ -15,7 +15,10 @@
 //! one renamed), checks that what it reads back verifies against the
 //! owner's db certificate, and says what it did to each file. A stop
 //! names the files signed before it, and running `sign` again completes
-//! the rest, since it skips what is signed.
+//! the rest, since it skips what is signed. A boot program that no
+//! signature can cover (its PE headers or certificate table do not read)
+//! is said and passed over, and `sign` then fails once the others are
+//! signed: a machine that checks only the owner's db would not start it.
 //!
 //! Other work that must end up signed (a held boot manager, a held Rescue)
 //! is an [`Item`] beside these and goes through [`write`] too.
@@ -42,6 +45,9 @@ pub(crate) enum State {
     Unsigned,
     /// It is not the owner's to sign here, and why.
     Left(String),
+    /// It is a boot program of the system that no signature covers, and
+    /// why: the firmware would refuse it.
+    Damaged(String),
 }
 
 /// A program found on a partition.
@@ -66,6 +72,8 @@ pub(crate) enum Work {
     Write(Vec<u8>),
     /// It stays as it is, for the reason.
     Left(String),
+    /// It cannot be signed, for the reason ([`State::Damaged`]).
+    Damaged(String),
 }
 
 /// One file of a partition and what is done to it.
@@ -105,7 +113,7 @@ pub(crate) fn survey(partitions: &[Box<dyn Partition>], db: &[u8]) -> Result<Vec
                 match pe::verify(&image, &trusted) {
                     Ok(_) => State::Signed,
                     Err(authenticode::Error::NotVerified(_)) => State::Unsigned,
-                    Err(err) => State::Left(format!("not a program a signature covers: {err}")),
+                    Err(err) => State::Damaged(format!("not a program a signature covers: {err}")),
                 }
             };
             found.push(Found { partition: index, path, image, state });
@@ -139,7 +147,8 @@ fn is_dukovo_manager(loader: &[u8], manager: Option<&[u8]>) -> bool {
     matches!((pe::strip(loader), pe::strip(manager)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The places of the programs that `db` (DER) does not vouch for yet.
+/// The places of the programs that `db` (DER) does not vouch for yet,
+/// damaged ones among them.
 ///
 /// # Errors
 ///
@@ -150,7 +159,7 @@ pub(crate) fn unsigned(
 ) -> Result<Vec<String>, String> {
     Ok(survey(partitions, db)?
         .into_iter()
-        .filter(|program| program.state == State::Unsigned)
+        .filter(|program| matches!(program.state, State::Unsigned | State::Damaged(_)))
         .map(|program| place(partitions, program.partition, &program.path))
         .collect())
 }
@@ -171,6 +180,7 @@ pub(crate) fn plan(
         let work = match program.state {
             State::Signed => Work::Signed,
             State::Left(why) => Work::Left(why),
+            State::Damaged(why) => Work::Damaged(why),
             State::Unsigned => Work::Write(signed(&program.image, key).map_err(|why| {
                 format!("{}: {why}", place(partitions, program.partition, &program.path))
             })?),
@@ -197,14 +207,15 @@ fn temp_name(path: &str) -> String {
 }
 
 /// Makes each item's change on its partition, in order, and says one line
-/// of `say` for each file: signed, already signed, or left alone and why.
-/// A file written is read back and checked against `db`, the owner's db
-/// certificate in DER.
+/// of `say` for each file: signed, already signed, left alone and why, or
+/// that it cannot be signed and why. A file written is read back and
+/// checked against `db`, the owner's db certificate in DER.
 ///
 /// # Errors
 ///
 /// The reason, naming the files signed before the one that failed and
-/// that running `sign` again completes it.
+/// that running `sign` again completes it; or, once every other file is
+/// done, the files that cannot be signed.
 pub(crate) fn write(
     partitions: &mut [Box<dyn Partition>],
     items: &[Item],
@@ -212,11 +223,16 @@ pub(crate) fn write(
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let mut done: Vec<String> = Vec::new();
+    let mut damaged: Vec<String> = Vec::new();
     for item in items {
         let at = place(partitions, item.partition, &item.path);
         match &item.work {
             Work::Signed => say(&format!("{at}: already signed")),
             Work::Left(why) => say(&format!("{at}: left alone: {why}")),
+            Work::Damaged(why) => {
+                say(&format!("{at}: cannot be signed: {why}"));
+                damaged.push(at);
+            }
             Work::Write(bytes) => {
                 if let Err(why) = write_one(partitions[item.partition].as_mut(), item, bytes, db) {
                     return Err(stopped(&why, &done));
@@ -226,7 +242,16 @@ pub(crate) fn write(
             }
         }
     }
-    Ok(())
+    if damaged.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} cannot be signed: the file is damaged, and a machine whose db holds only your \
+         certificate would not start it. Repair startup, on the install stick's menu, writes \
+         the boot manager and the slots' startup files again, and the next update writes \
+         Rescue's; then run `secureboot sign` again",
+        damaged.join(", ")
+    ))
 }
 
 fn write_one(

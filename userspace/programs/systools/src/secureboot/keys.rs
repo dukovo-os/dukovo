@@ -181,7 +181,9 @@ fn open(sealed: &[u8], passphrase: &Passphrase) -> Result<Vec<u8>, Unlock> {
 }
 
 /// Writes `bytes` as the file `path` with `mode` from its first byte,
-/// beside it first and renamed over it, so that it is whole or not there.
+/// beside it first and renamed over it, so that it is whole or not there,
+/// and syncs its folder so that the new name lasts: a power cut after the
+/// keys are enrolled must not lose the key that signs for them.
 fn write_whole(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".partial");
@@ -191,7 +193,19 @@ fn write_whole(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&partial)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    std::fs::rename(&partial, path)
+    std::fs::rename(&partial, path)?;
+    match path.parent().map(|folder| std::fs::File::open(folder).and_then(|f| f.sync_all())) {
+        // A filesystem with no folders to sync has the name already.
+        Some(Err(err))
+            if !matches!(
+                err.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Err(err)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Makes the three keys and writes their files in `state`, which is made
