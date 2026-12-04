@@ -80,7 +80,8 @@ pub(super) fn socket(netlinks: &Netlinks, process: &mut dyn Process, args: &[u64
     }
     // The socket keeps the network space it is made in. A program whose
     // space cannot be had does not get the machine's network in its place.
-    let origin = Origin { space: process.network_space()?, process: process.who().process };
+    let space = process.network_space()?.map(|space| netlinks.shared(space));
+    let origin = Origin { space, process: process.who().process };
     // The file is opened with the table free: opening it reaches linuxd's
     // filesystem, which asks the table whether the socket exists.
     let id = netlinks.table().create(kind, origin);

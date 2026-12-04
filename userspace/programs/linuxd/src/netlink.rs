@@ -33,7 +33,9 @@
 //! `lo` up or down (RTM_NEWLINK with IFF_UP), through the space; any
 //! other request to change it, and every one from a program without the
 //! right, is an error as Linux's is (EOPNOTSUPP and EPERM). A program in
-//! no space has the machine's network, which no request changes.
+//! no space has the machine's network, which no request changes. The
+//! sockets of one space made with one right share a descriptor of
+//! linuxd's, which has few: a program's many sockets hold one or two.
 //!
 //! When a program reads the interfaces wrongly, run `ip -j addr` and
 //! `ip route` from a Linux sandbox and compare them with
@@ -55,13 +57,13 @@ pub mod wire;
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::call::{Answer, Process};
 
 use self::machine::{Hardware, Machine};
 use self::socket::{Caller, NlAddress, Table};
-use self::space::SpaceMachine;
+use self::space::{Space, SpaceMachine, Spaces};
 
 /// The kernel's folder of network interfaces, and of their counts and
 /// routes, and its folder of processes, whose `net` shows the network of
@@ -130,6 +132,9 @@ pub struct Netlinks {
     /// its routes from.
     processes: PathBuf,
     table: Mutex<Table>,
+    /// The network spaces the sockets keep, which they share
+    /// ([`Spaces`]).
+    spaces: Mutex<Spaces>,
 }
 
 impl Netlinks {
@@ -147,6 +152,7 @@ impl Netlinks {
             machine,
             processes: PathBuf::from(PROCESSES),
             table: Mutex::new(Table::default()),
+            spaces: Mutex::new(Spaces::default()),
         }
     }
 
@@ -163,6 +169,21 @@ impl Netlinks {
     /// unusable.
     fn table(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The spaces the sockets keep, whose operations never leave them half
+    /// changed either.
+    fn spaces(&self) -> MutexGuard<'_, Spaces> {
+        self.spaces.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The space a socket made through `space`, which holds a descriptor
+    /// of linuxd's of its own, keeps: the one another socket keeps
+    /// already, if one with the same right does, and then `space`'s
+    /// descriptor is closed.
+    fn shared(&self, space: Arc<dyn Space>) -> Arc<dyn Space> {
+        let found = self.spaces().find(&space);
+        found.unwrap_or(space)
     }
 
     /// socket(AF_NETLINK, type, protocol) for `process`.

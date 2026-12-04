@@ -82,8 +82,9 @@ pub trait Process {
 
     /// The network space the caller's sockets are made in (ADR 0638), with
     /// the control right only if the caller has CAP_NET_ADMIN in it; none
-    /// for a caller in the machine's. EMFILE if linuxd has no descriptor
-    /// to hold it in.
+    /// for a caller in the machine's. Each call holds a descriptor of its
+    /// own, which `Netlinks` closes at once for a space it holds already.
+    /// EMFILE if linuxd has no descriptor to hold it in.
     fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32>;
 }
 

@@ -10,7 +10,9 @@
 //! socket is made (radix-linux-call(2)'s `network_space`), and the socket
 //! keeps it, as a Linux socket keeps its network namespace, with the
 //! control right only if the program had CAP_NET_ADMIN then, as netlink
-//! asks of the process that opened the socket.
+//! asks of the process that opened the socket. Sockets of one space made
+//! with the same right share one capability and so one descriptor of
+//! linuxd's ([`Spaces`]), as a program that opens many has the one.
 //!
 //! [`Space`] is what linuxd asks of the capability (radix-network-space(2)):
 //! [`KernelSpace`] calls the kernel, and the host's tests give one that
@@ -27,6 +29,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 use radix_abi::capability::{self, Rights};
 use radix_abi::errors::{File, Kernel};
@@ -71,6 +74,9 @@ pub trait Space: Send + Sync {
 
     /// Whether the space may be changed through this capability.
     fn control(&self) -> bool;
+
+    /// The space's id, which its capabilities in every descriptor share.
+    fn id(&self) -> u64;
 }
 
 /// How many links a space lists: `lo` and `eth0`, with room for more.
@@ -85,6 +91,7 @@ const SETTING_MAX: usize = 64;
 pub struct KernelSpace {
     fd: OwnedFd,
     control: bool,
+    id: u64,
 }
 
 impl KernelSpace {
@@ -94,10 +101,13 @@ impl KernelSpace {
     /// # Errors
     ///
     /// The errno of the kernel's answer when it cannot say what the
-    /// capability holds.
+    /// capability holds, or the space's id.
     pub fn new(fd: OwnedFd) -> Result<KernelSpace, i32> {
-        let held = capability::info(&SYS, slot_of(fd.as_raw_fd())).map_err(errno_of)?;
-        Ok(KernelSpace { fd, control: held.rights.contains(Rights::CONTROL) })
+        let slot = slot_of(fd.as_raw_fd());
+        let held = capability::info(&SYS, slot).map_err(errno_of)?;
+        let mut place = [0u8; network_space::SpaceInfo::SIZE];
+        let info = network_space::info(&SYS, slot, &mut place).map_err(errno_of_space)?;
+        Ok(KernelSpace { fd, control: held.rights.contains(Rights::CONTROL), id: info.id })
     }
 
     fn slot(&self) -> u32 {
@@ -154,6 +164,53 @@ impl Space for KernelSpace {
 
     fn control(&self) -> bool {
         self.control
+    }
+
+    fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+/// The spaces linuxd holds a capability to, which the sockets share: a
+/// socket takes the space of its caller into a descriptor and asks its id,
+/// and one held already with the same id and right is used instead, and
+/// the new descriptor closes. So the many sockets of a program in one space
+/// hold one or two of linuxd's descriptors, with and without the control
+/// right, and not one each, of the few linuxd has.
+#[derive(Default)]
+pub struct Spaces {
+    held: Vec<Held>,
+}
+
+/// A space held, for as long as a socket keeps it.
+struct Held {
+    id: u64,
+    control: bool,
+    space: Weak<dyn Space>,
+}
+
+impl Spaces {
+    /// The space held already that is `space`'s, with the same right, if
+    /// a socket still keeps it; otherwise none, and `space` is the one held
+    /// from now on. Spaces no socket keeps any more are forgotten.
+    pub fn find(&mut self, space: &Arc<dyn Space>) -> Option<Arc<dyn Space>> {
+        self.held.retain(|held| held.space.strong_count() > 0);
+        let (id, control) = (space.id(), space.control());
+        let found = self
+            .held
+            .iter()
+            .find(|held| held.id == id && held.control == control)
+            .and_then(|held| held.space.upgrade());
+        if found.is_none() {
+            self.held.push(Held { id, control, space: Arc::downgrade(space) });
+        }
+        found
+    }
+
+    /// How many spaces are held.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.held.len()
     }
 }
 
@@ -254,6 +311,8 @@ impl Machine for SpaceMachine<'_> {
 pub struct FakeSpace {
     /// Whether it may be changed.
     pub control: bool,
+    /// Its id: one of its own for each, unless a test gives it one.
+    pub id: u64,
     /// What it keeps, which its calls change.
     pub state: std::sync::Mutex<FakeState>,
 }
@@ -303,8 +362,10 @@ impl FakeSpace {
             ("ip_unprivileged_port_start", "0\n"),
             ("ip_local_port_range", "49152\t65535\n"),
         ];
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         FakeSpace {
             control,
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state: std::sync::Mutex::new(FakeState {
                 links: vec![lo, eth0],
                 calls: Vec::new(),
@@ -314,6 +375,13 @@ impl FakeSpace {
                     .collect(),
             }),
         }
+    }
+
+    /// The same space with the id `id`, as another capability to it has.
+    #[must_use]
+    pub fn with_id(mut self, id: u64) -> FakeSpace {
+        self.id = id;
+        self
     }
 
     /// The calls that changed it so far.
@@ -393,6 +461,10 @@ impl Space for FakeSpace {
 
     fn control(&self) -> bool {
         self.control
+    }
+
+    fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -596,6 +668,9 @@ mod tests {
             }
             fn control(&self) -> bool {
                 false
+            }
+            fn id(&self) -> u64 {
+                0
             }
         }
         let machine = SpaceMachine::new(&Gone, "/nowhere");

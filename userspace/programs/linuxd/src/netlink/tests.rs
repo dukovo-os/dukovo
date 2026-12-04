@@ -1260,6 +1260,70 @@ fn a_socket_keeps_the_space_it_was_made_in() {
 }
 
 #[test]
+fn the_sockets_of_one_space_share_it_and_a_socket_of_another_right_does_not() {
+    // Each socket takes its space into a descriptor of its own first, as
+    // the kernel gives it; those of one space with one right are one.
+    let kept = Arc::new(FakeSpace::new(true).with_id(7));
+    let same = Arc::new(FakeSpace::new(true).with_id(7));
+    let without = Arc::new(FakeSpace::new(false).with_id(7));
+    let other = Arc::new(FakeSpace::new(true).with_id(8));
+    let folder = processes_with_routes("shared");
+    let mut session = Session::in_space(&kept, &folder);
+    session.route_socket();
+    session.enter(&same);
+    let second = session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 1);
+    // `same` was dropped for `kept`: the test's handle and the program's
+    // are all that hold it, and `kept` is held by both sockets.
+    assert_eq!(Arc::strong_count(&same), 2);
+    assert_eq!(Arc::strong_count(&kept), 3);
+    session.send(second, &glibc_request(RTM_GETLINK, 1)).unwrap();
+    assert_eq!(names(&session.list(second, 4096)), ["lo", "eth0"]);
+    // The same space with no right to change it is another capability, and
+    // so is another space.
+    session.enter(&without);
+    session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 2);
+    assert_eq!(Arc::strong_count(&without), 3);
+    session.enter(&other);
+    session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 3);
+    assert_eq!(Arc::strong_count(&other), 3);
+    // A socket in the machine's network holds none.
+    session.program.memory.space = Ok(None);
+    session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 3);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_space_no_socket_keeps_is_forgotten_when_the_next_is_looked_for() {
+    let space = Arc::new(FakeSpace::new(true).with_id(7));
+    let folder = processes_with_routes("forgotten");
+    let mut session = Session::in_space(&space, &folder);
+    session.route_socket();
+    // Only the socket keeps it now.
+    drop(space);
+    session.program.memory.space = Ok(None);
+    assert_eq!(session.netlinks.spaces().count(), 1);
+    let ids = session.netlinks.ids();
+    session.netlinks.release(ids[0]);
+    // It is gone with its socket, and the entry with it at the next look.
+    assert_eq!(session.netlinks.spaces().count(), 1);
+    let other = Arc::new(FakeSpace::new(true).with_id(8));
+    session.enter(&other);
+    session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 1);
+    // The space comes again as a new one, which is held again.
+    let again = Arc::new(FakeSpace::new(true).with_id(7));
+    session.enter(&again);
+    session.route_socket();
+    assert_eq!(session.netlinks.spaces().count(), 2);
+    assert_eq!(Arc::strong_count(&again), 3);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_socket_whose_space_cannot_be_had_is_not_made_and_the_machines_is_not_shown() {
     let mut session = Session::new(Fixed::qemu());
     session.program.memory.space = Err(libc::EMFILE);
