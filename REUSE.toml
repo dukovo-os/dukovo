@@ -12,6 +12,7 @@ version = 1
 [[annotations]]
 path = [
     "Cargo.lock",
+    "boot/Cargo.lock",
     "kernel/Cargo.lock",
     "userspace/Cargo.lock",
     "userspace/programs/Cargo.lock",
