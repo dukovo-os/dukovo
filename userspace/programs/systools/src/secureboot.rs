@@ -488,7 +488,9 @@ fn keys_create(args: &mut Args) -> Result<i32, Fail> {
 /// meanwhile; a held boot manager is signed, then written; and last the
 /// held update is offered, once everything it starts through is signed.
 /// A failure stops there and keeps the notes of what did not finish, so
-/// that running `sign` again completes it.
+/// that running `sign` again completes it; except Rescue's, which may need
+/// the update server and is said ([`rescue_said`]): the Rescue there, which
+/// the owner signed, still starts, and nothing else waits for it.
 fn sign(args: &mut Args) -> Result<i32, Fail> {
     let options = options(args, &["passphrase-file"])?;
     no_operands(args, &options)?;
@@ -497,8 +499,8 @@ fn sign(args: &mut Args) -> Result<i32, Fail> {
     let key = keys::unlock(Path::new(own::STATE), keys::Role::Db, &passphrase)
         .map_err(|why| util::fail(why.to_string()))?;
     let root = place::root()?;
-    if keep_rescue::write_held(&root)? {
-        println!("Rescue of this release, which waited for your signature, is written.");
+    if let Some(said) = rescue_said(keep_rescue::write_held(&root)) {
+        println!("{said}");
     }
     {
         let _lock = place::lock()?;
@@ -514,6 +516,25 @@ fn sign(args: &mut Args) -> Result<i32, Fail> {
         );
     }
     Ok(0)
+}
+
+/// What `sign` says of the Rescue that waited, from its write: written, or
+/// not, and why. A Rescue that cannot be written (its signed metadata is
+/// on the update server, which may not answer) leaves the note, so that
+/// the next `sign` writes it, as the next start does for a machine that
+/// does not wait for the owner.
+fn rescue_said(written: Result<bool, Fail>) -> Option<String> {
+    match written {
+        Ok(false) => None,
+        Ok(true) => Some(String::from(
+            "Rescue of this release, which waited for your signature, is written.",
+        )),
+        Err(why) => Some(format!(
+            "Rescue of this release, which waits for your signature, is not written ({}): the \
+             Rescue there stays, and the next `secureboot sign` writes it.",
+            why.message
+        )),
+    }
 }
 
 #[cfg(test)]
