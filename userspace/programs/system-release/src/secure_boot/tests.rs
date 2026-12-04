@@ -323,7 +323,7 @@ fn a_yubikey_that_signs_with_another_key_writes_nothing() {
     let ca = certificate_file(&keys.join("ca.pem")).unwrap();
     let before = std::fs::read(local.join("startup/dukovo.efi")).unwrap();
     let error = sign_tree(&local, &ci, &signer, &ca).unwrap_err();
-    assert!(error.contains("system/boot/dukovo/boot.efi"), "{error}");
+    assert!(error.contains("boot/dukovo/boot.efi"), "{error}");
     assert!(error.contains("does not verify"), "{error}");
     assert_eq!(std::fs::read(local.join("startup/dukovo.efi")).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -361,7 +361,7 @@ fn a_medium_takes_only_programs_the_ca_vouches_for() {
     let (production, _, _) = ceremony_folder(&dir);
     let production = certificate_file(&production.join("ca.pem")).unwrap();
     let error = check_listed(&local, &release, &production).unwrap_err();
-    assert!(error.contains("system/boot/dukovo/boot.efi is not signed by the Secure Boot CA"));
+    assert!(error.contains("boot/dukovo/boot.efi is not signed by the Secure Boot CA"));
     // A program with no signature at all.
     std::fs::write(
         local.join("startup/live.efi"),

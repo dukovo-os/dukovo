@@ -12,23 +12,26 @@
 //! CI passed, a full run of the update test matrix and a reproducible
 //! run green. It downloads the two builds of that run, builds the release
 //! a third time here, and refuses unless all three are the same. Then
-//! system-release fetches what updates.dukovo.org serves into
-//! `out/release-sign/VERSION`, shows what it is about to sign, asks for
-//! the version to be typed, and signs the release and the channel's move
-//! on the YubiKey with a PIN and a touch. The repository is deployed with
-//! `./ob release deploy`, as any other.
+//! the boot programs of the tree are signed for Secure Boot on the
+//! YubiKey ([`crate::release_secure_boot`]; one touch) and the tree is
+//! listed again. system-release fetches what updates.dukovo.org serves
+//! into `out/release-sign/VERSION`, shows what it is about to sign, asks
+//! for the version to be typed, and signs the release and the channel's
+//! move on the YubiKey with a PIN and a touch. The repository is deployed
+//! with `./ob release deploy`, as any other.
 //!
 //! When it stops, the message says which gate or build it was: a gate's
 //! run is on GitHub's Actions page for the commit, and a build that
 //! differs from CI's is read with `diff` of the two `files.txt`, which
-//! are left in `out/release-sign/ci-COMMIT/`.
+//! are left in `out/release-sign/ci-COMMIT/`, with the first build's tree,
+//! which the boot programs are signed from.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::catalog_pr::{GITHUB, gh_ready};
 use crate::process::{self, step};
-use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, URL};
+use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, SIGNED_LIST, URL};
 use crate::{Context, Ctx, Error, Result, VERSION, bail};
 
 /// Sigstore's public Rekor log. `$DUKOVO_REKOR` names another, such as
@@ -42,6 +45,10 @@ const MATRIX_FULL: &str = "Update matrix, full";
 /// The artifacts of the reproducible workflow's two builds, which hold
 /// [`BUILD_FILES`] each.
 const CI_BUILDS: [&str; 2] = ["reproducible-first", "reproducible-second"];
+
+/// The artifact of the first build's tree, packed as `tree.tar.zst` with
+/// the folder [`BUILD_TREE`] in it.
+const CI_FIRST_TREE: &str = "reproducible-first-tree";
 
 /// What `sign` is asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -88,6 +95,7 @@ pub fn sign(ctx: &Ctx, args: &[&str]) -> Result<()> {
         );
     }
     release::production_root(ctx)?;
+    crate::release_secure_boot::require_keys(ctx)?;
     let repo = sign_dir(ctx).join(request.version);
     if repo.exists() {
         bail!(
@@ -108,8 +116,16 @@ pub fn sign(ctx: &Ctx, args: &[&str]) -> Result<()> {
     step("Building the release a third time, on this machine");
     let built = ctx.out.join("release-build");
     let digest = release::build_release(ctx, &built)?;
-    same_builds(&built, &ci)?;
+    same_builds(&built, &ci.builds)?;
     step(&format!("The three builds agree: the release list's SHA-256 is {digest}"));
+    let ci_tree = unpack_tree(ctx, &ci.tree)?;
+    crate::release_secure_boot::sign_boot_programs(
+        ctx,
+        request.serial,
+        &ci_tree,
+        &ctx.out.join(BUILD_TREE),
+        &built.join(SIGNED_LIST),
+    )?;
     if let Err(err) = offer(ctx, &request, &repo) {
         // Nothing of it is deployed, and signing again starts from what
         // the server serves.
@@ -191,10 +207,19 @@ fn matrix_passed(ctx: &Ctx, commit: &str, branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// What was downloaded of CI's builds of a commit.
+struct CiBuilds {
+    /// The folders of the two builds' [`BUILD_FILES`].
+    builds: [PathBuf; 2],
+    /// The folder of the first build's tree, packed.
+    tree: PathBuf,
+}
+
 /// The folders CI's two builds of `commit` were downloaded into, from the
 /// newest run of the reproducible workflow that passed on it: they were
-/// the same, or it would not have passed.
-fn ci_builds(ctx: &Ctx, commit: &str, branch: &str) -> Result<[PathBuf; 2]> {
+/// the same, or it would not have passed. The first build's tree comes
+/// with them, which the boot programs are signed from.
+fn ci_builds(ctx: &Ctx, commit: &str, branch: &str) -> Result<CiBuilds> {
     let path = format!(
         "repos/{GITHUB}/actions/workflows/reproducible.yml/runs?head_sha={commit}&status=success"
     );
@@ -220,7 +245,20 @@ fn ci_builds(ctx: &Ctx, commit: &str, branch: &str) -> Result<[PathBuf; 2]> {
         process::output(ctx, cmd.arg(&folder)).map_err(|err| err.hint(rerun.clone()))?;
         Ok(folder)
     };
-    Ok([download(CI_BUILDS[0])?, download(CI_BUILDS[1])?])
+    Ok(CiBuilds {
+        builds: [download(CI_BUILDS[0])?, download(CI_BUILDS[1])?],
+        tree: download(CI_FIRST_TREE)?,
+    })
+}
+
+/// Unpacks the tree that [`CiBuilds::tree`] holds, and gives the folder
+/// it is in.
+fn unpack_tree(ctx: &Ctx, packed: &Path) -> Result<PathBuf> {
+    step("Unpacking CI's tree");
+    let mut tar = Command::new("tar");
+    tar.args(["-I", "zstd -d", "-C"]).arg(packed).arg("-xf").arg(packed.join("tree.tar.zst"));
+    process::output(ctx, &mut tar)?;
+    Ok(packed.join(BUILD_TREE))
 }
 
 /// Refuses unless the build in `built` is the same as each of CI's in
@@ -282,7 +320,7 @@ fn offer(ctx: &Ctx, request: &Request, repo: &Path) -> Result<()> {
         .arg(ctx.root.join(crate::security::DIR))
         .arg("--record")
         .arg(entry_paths(ctx, request.version).0)
-        .arg(ctx.out.join("release-build").join(BUILD_FILES[1]))
+        .arg(ctx.out.join("release-build").join(SIGNED_LIST))
         .arg(request.channel);
     // The terminal, for the version to be typed and the YubiKey's PIN.
     process::run(ctx, &mut offer)

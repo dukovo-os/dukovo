@@ -54,6 +54,7 @@ mod qemu;
 mod redteam;
 mod release;
 mod release_images;
+mod release_secure_boot;
 mod release_sign;
 mod repro;
 mod riscv;
@@ -858,6 +859,8 @@ resolve)."
        ./ob release record <version>
        ./ob release images <version> [--serial <number>]
        ./ob release key yubikey [--serial <number>]
+       ./ob release key secure-boot
+       ./ob release verify-build <version>
        ./ob release root [--repo <repository>]
        ./ob release server setup [--dukovo]
        ./ob release channel <repository> (<channel> <version>

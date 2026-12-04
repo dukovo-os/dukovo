@@ -37,7 +37,7 @@ use authenticode::esl::Guid;
 /// signs them with the test key, `ob release sign` with Dukovo's, and
 /// `secureboot sign` adds an owner's; each reads this list.
 pub const SIGNED_BOOT_FILES: [&str; 4] =
-    ["system/boot/dukovo/boot.efi", "startup/dukovo.efi", "startup/live.efi", "startup/memtest"];
+    ["boot/dukovo/boot.efi", "startup/dukovo.efi", "startup/live.efi", "startup/memtest"];
 
 /// The PIV slot of the Secure Boot CA's key: its certificate signs the
 /// signing keys' certificates and Dukovo's updates of db and dbx.
