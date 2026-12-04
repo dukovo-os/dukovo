@@ -389,13 +389,14 @@ fn arrow_glyph(arrow: char, px: f32, stem: f32, x_height: f32) -> Result<GlyphDr
 /// that was not seen through, with its second choice chosen, as `width` by
 /// `height` pixels of 0x00RRGGBB: what the boot test expects on the
 /// machine's screen, drawn from the same sheets with the program's own
-/// code.
+/// code. The test image has one slot and no Rescue, so neither the version
+/// before nor Rescue is offered.
 ///
 /// # Errors
 ///
 /// When the sheets are not a sheet file or hold no face for the screen.
 pub fn start_trouble(sheets: &[u8], width: usize, height: usize) -> Result<Vec<u32>> {
-    let plan = installed(false, false, Some(Slot::A), false);
+    let plan = installed(false, false, Some(Slot::A), false, false);
     let mut menu = Menu::open(&plan).0;
     menu.key(Key::Down);
     let sheet = Sheet::parse(sheets).map_err(|why| Error::new(format!("the letters: {why:?}")))?;
@@ -428,8 +429,15 @@ pub fn png(width: usize, height: usize, pixels: &[u32]) -> Result<Vec<u8>> {
 
 /// The plan of an installed system as the image's test makes it: slot A
 /// is the default and slot B the previous version (when `previous`; a fresh
-/// image has none), `boot` is the slot a start was not seen through.
-fn installed(shift_held: bool, windows: bool, boot: Option<Slot>, previous: bool) -> Plan {
+/// image has none), `boot` is the slot a start was not seen through, and
+/// Rescue is there when `rescue`.
+fn installed(
+    shift_held: bool,
+    windows: bool,
+    boot: Option<Slot>,
+    previous: bool,
+    rescue: bool,
+) -> Plan {
     let state = |generation| State {
         generation,
         default: Slot::A,
@@ -485,7 +493,7 @@ fn installed(shift_held: bool, windows: bool, boot: Option<Slot>, previous: bool
                 SlotFiles::Unreadable(String::from("not installed"))
             },
         ],
-        rescue: Some(RescueFiles {
+        rescue: rescue.then(|| RescueFiles {
             old: false,
             image: image(ImageKind::Live, "1.2.1", None, "live"),
             memtest: true,
@@ -639,8 +647,8 @@ mod tests {
         };
         let notices = [String::from(words::Fixed::SettingsMissing.text())];
         for (width, height) in [(1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
-            let menu_plan = installed(true, true, None, true);
-            let trouble_plan = installed(false, false, Some(Slot::A), false);
+            let menu_plan = installed(true, true, None, true, true);
+            let trouble_plan = installed(false, false, Some(Slot::A), false, true);
             let mut screens: Vec<(&str, Menu<'_>, bool)> = vec![
                 ("menu", Menu::open(&menu_plan).0, false),
                 ("trouble", Menu::open(&trouble_plan).0, false),
