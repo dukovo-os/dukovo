@@ -109,11 +109,6 @@ pub struct DirectBoot {
     pub cmdline: String,
 }
 
-/// In a case's `qemu`, the marker that makes OVMF's variable store
-/// read-only (`boot-manager-no-variables`): QEMU is not given the marker
-/// itself.
-pub const READ_ONLY_VARIABLES: &str = "<read-only variables>";
-
 /// What OVMF's Secure Boot build needs of the machine. It keeps the
 /// variables in SMM, so the machine needs System Management Mode, and its
 /// flash must refuse a write that does not come from SMM. S3 is off because
@@ -228,7 +223,7 @@ impl Machine {
             self.extra
                 .iter()
                 .enumerate()
-                .filter(|(i, a)| !skip.contains(i) && *a != READ_ONLY_VARIABLES)
+                .filter(|(i, _)| !skip.contains(i))
                 .map(|(_, a)| a.clone()),
         );
         args
@@ -241,15 +236,8 @@ impl Machine {
         {
             args.push("-drive".into());
             args.push(format!("if=pflash,format=raw,readonly=on,file={}", option_value(code)));
-            // A read-only variable store: the firmware boots, and every
-            // write of a variable is refused.
-            let read_only = if self.extra.iter().any(|arg| arg == READ_ONLY_VARIABLES) {
-                ",readonly=on"
-            } else {
-                ""
-            };
             args.push("-drive".into());
-            args.push(format!("if=pflash,format=raw{read_only},file={}", option_value(vars)));
+            args.push(format!("if=pflash,format=raw,file={}", option_value(vars)));
         }
         let image = option_value(&self.image);
         let drive = match &self.write_log {
@@ -572,18 +560,11 @@ mod tests {
     fn secure_boot_firmware_keeps_the_iommu_and_the_extra_arguments() {
         let mut m = machine(Firmware::UefiSecure, Media::Disk);
         m.kvm = true;
-        m.extra = vec![
-            "-device".into(),
-            "intel-iommu,intremap=on".into(),
-            READ_ONLY_VARIABLES.into(),
-            "-s".into(),
-        ];
+        m.extra = vec!["-device".into(), "intel-iommu,intremap=on".into(), "-s".into()];
         let args = m.args().join(" ");
         assert!(args.contains("-device intel-iommu,intremap=on"));
         assert!(args.contains("-machine kernel-irqchip=split"));
         assert!(args.contains("-machine smm=on"));
-        assert!(args.contains("readonly=on,file=vars.fd"));
-        assert!(!args.contains(READ_ONLY_VARIABLES));
         assert!(args.ends_with("-display none -s"));
     }
 

@@ -94,9 +94,13 @@ that has no startup image has nothing to start.
 - A machine that moved has the boot manager at both paths and one entry,
   "Dukovo", first in the firmware's order. Another operating system's
   entries are left as they are.
-- The boot tests `boot-manager-move`, `boot-manager-move-refused` and
-  `boot-manager-no-variables` start each of these paths on QEMU. What only
-  hardware confirms is a firmware that refuses `BootNext`.
+- The boot tests `boot-manager-move` and `boot-manager-move-refused`
+  start the move and its give-up on QEMU, and the host tests of
+  `keep_boot` take every step with variables that refuse writes. QEMU has
+  no firmware that refuses them: OVMF keeps the writes to a read-only
+  variable store in memory, where they last until the machine is turned
+  off. What only hardware or a cloud confirms is a firmware that refuses
+  `BootNext` or every variable write.
 
 ## Alternatives considered
 
