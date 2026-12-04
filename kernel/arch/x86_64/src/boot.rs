@@ -206,7 +206,7 @@ boot_gdt_ptr:
     .word boot_gdt_end - boot_gdt - 1
     .long boot_gdt
 
-    /* ---- Boot data, below 1 MiB + kernel size ---- */
+    /* ---- Boot data, in the identity-mapped boot part at 16 MiB ---- */
     .section .boot.bss, "aw", @nobits
     .balign 4096
 boot_pml4:

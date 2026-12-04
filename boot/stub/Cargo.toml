@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "boot-stub"
+description = "The program of Dukovo's startup image (ADR 0960): reads the kernel and its modules from beside the image, checks them and starts the kernel as Multiboot2 does"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+efiapi = { path = "../efiapi" }
+startup-image = { path = "../startup-image" }
+
+[lints]
+workspace = true

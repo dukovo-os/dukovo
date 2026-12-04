@@ -116,3 +116,23 @@ fn request_refuses_to_write_a_second_line_into_a_value() {
     let request = Request { manager: Some("1\n2".into()), ..Request::default() };
     assert_eq!(encode(&request), Err(RequestError::Unwritable("manager".into())));
 }
+
+#[test]
+fn load_options_that_are_not_a_request_are_a_start_by_hand() {
+    let mut shell = utf16("fs0:\\EFI\\Dukovo\\a\\startup.efi");
+    shell.extend_from_slice(&[0, 0]);
+    for options in [Vec::new(), vec![0, 0], shell, vec![1, 2, 3], vec![0x00, 0xd8]] {
+        assert_eq!(from_load_options(&options), Ok(None), "{options:?}");
+    }
+    let request = from_load_options(&utf16("dukovo-start=1\nbefore=a")).unwrap().unwrap();
+    assert_eq!(request.before, "a");
+    assert_eq!(from_load_options(&utf16("dukovo-start=1")), Ok(Some(Request::default())));
+    assert_eq!(
+        from_load_options(&utf16("dukovo-start=2\nbefore=a")),
+        Err(RequestError::UnknownFormat)
+    );
+    assert_eq!(
+        from_load_options(&utf16("dukovo-start=1\nno equals")),
+        Err(RequestError::BadLine(2))
+    );
+}

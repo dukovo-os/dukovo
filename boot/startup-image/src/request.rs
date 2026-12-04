@@ -199,5 +199,27 @@ pub fn decode(bytes: &[u8]) -> Result<Request, RequestError> {
     Ok(request)
 }
 
+/// Reads a start's load options (design 3.3): the boot manager's request,
+/// or none for a start by hand. No options, a firmware shell's command line
+/// and a boot entry's own data are not a request (no first line
+/// `dukovo-start=`, or not text at all), and the image then starts with its
+/// own flags.
+///
+/// # Errors
+///
+/// [`RequestError::UnknownFormat`] or [`RequestError::BadLine`]: a request
+/// in a format this stub does not know, or a damaged one, which a stub
+/// refuses rather than start with words it cannot read.
+pub fn from_load_options(bytes: &[u8]) -> Result<Option<Request>, RequestError> {
+    match decode(bytes) {
+        Ok(_) if bytes.iter().all(|&byte| byte == 0) => Ok(None),
+        Ok(request) => Ok(Some(request)),
+        Err(RequestError::OddLength | RequestError::NotUtf16 | RequestError::MissingFirstLine) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests;

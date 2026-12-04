@@ -10,6 +10,7 @@
 //! `ConOut`'s path for the nodes that name a serial port: an ACPI node for
 //! `PNP0501` with its UID ([`Node::acpi`]), or a PCI node ([`Node::pci`]).
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::slice;
 
@@ -194,6 +195,28 @@ impl DevicePath {
     /// The nodes of the path.
     pub fn nodes(&self) -> Nodes<'_> {
         Nodes { rest: &self.bytes }
+    }
+
+    /// The `\`-separated path the file nodes of this path name, one after
+    /// another; empty when the path has none. The stub finds the folder of
+    /// its own image here.
+    pub fn file_path(&self) -> String {
+        let mut path = String::new();
+        for node in self.nodes().filter(|node| {
+            node.kind == TYPE_MEDIA && node.subtype == device_path::Media::SUBTYPE_FILE_PATH
+        }) {
+            let units = node
+                .data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .take_while(|&unit| unit != 0);
+            path.extend(
+                char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+            );
+        }
+        path
     }
 
     /// The path of the file `path`, to [`join`](DevicePath::join) to the

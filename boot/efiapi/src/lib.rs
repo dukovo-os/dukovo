@@ -94,6 +94,11 @@ pub mod entry_support {
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
+        /// The image's entry point, which only the firmware calls.
+        // Clippy takes the system table pointer for one a caller could get
+        // wrong; the firmware is the only caller, and `start` says what it
+        // relies on.
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
         #[unsafe(no_mangle)]
         pub extern "efiapi" fn efi_main(
             image: $crate::entry_support::RawHandle,

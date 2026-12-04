@@ -20,6 +20,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot-stub"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "efiapi",
+ "startup-image",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

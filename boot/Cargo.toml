@@ -9,7 +9,7 @@
 
 [workspace]
 resolver = "3"
-members = ["efiapi", "fatmap", "manager", "startup-image"]
+members = ["efiapi", "fatmap", "manager", "startup-image", "stub"]
 
 [workspace.package]
 version = "1.0.0-alpha.1"
