@@ -597,8 +597,8 @@ mod running {
     /// The file of a namespace the container joined by path, which `create`
     /// gave the keeper as descriptor `n`: none for a namespace that the
     /// container does not join.
-    fn held_file(n: u32, membership: Option<Membership>) -> Result<Option<OwnedFd>, Fail> {
-        if !matches!(membership, Some(Membership::Of(_))) {
+    fn held_file(n: u32, membership: Membership) -> Result<Option<OwnedFd>, Fail> {
+        if !matches!(membership, Membership::Of(_)) {
             return Ok(None);
         }
         sysapi::fd::handed_down(n.cast_signed())
@@ -681,9 +681,11 @@ mod running {
             oom_score_adj: oom_score_adj(dir),
         };
         let view = fds.remove(2);
-        let namespaces = plan_in(dir).ok().map(|plan| plan.namespaces);
-        let ipc = held_file(KEEPER_IPC, namespaces.map(|have| have.ipc))?;
-        let cgroup = held_file(KEEPER_CGROUP, namespaces.map(|have| have.cgroup))?;
+        // Which files `create` gave it: a container whose plan cannot be
+        // read is not started without the namespaces it joins.
+        let namespaces = plan_in(dir).map_err(fail)?.namespaces;
+        let ipc = held_file(KEEPER_IPC, namespaces.ipc)?;
+        let cgroup = held_file(KEEPER_CGROUP, namespaces.cgroup)?;
         let kernel = Kernel::new();
         let path = socket(dir);
         let listener =

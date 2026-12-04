@@ -1175,7 +1175,6 @@ fn set_up(
     if let Some(host) = joined.host {
         sys.join(child, host)?;
     }
-    // After the numbers: that join makes the process's record whole.
     for file in [joined.ipc, joined.cgroup].into_iter().flatten() {
         sys.join(child, file)?;
     }
