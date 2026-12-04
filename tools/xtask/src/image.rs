@@ -1305,12 +1305,7 @@ pub fn make_root(
         step("Turning on cloud-setup and sshd (a cloud image)");
         stage_cloud(&subvolume(SUBVOLUMES[1]))?;
         if let Some(folder) = extras.secure_boot {
-            let written = secure_boot_cloud::write(
-                &system,
-                folder,
-                &file_name(Kind::Cloud),
-                image_time(ctx),
-            )?;
+            let written = secure_boot_cloud::write(&system, folder, &file_name(Kind::Cloud))?;
             secure_boot_cloud::report(&written, folder);
         }
     }

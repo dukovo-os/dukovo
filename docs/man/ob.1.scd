@@ -249,9 +249,11 @@ _target/userspace/_).
 		dbx apply), _db-dukovo.der_ (the signature database),
 		_dbx.bin_ (Microsoft's revocation list as signature lists, for the
 		forbidden database) and _gcloud.txt_ (the *gcloud compute images
-		create* command that names them). For AWS: _uefi-data.bin_ (all four
-		variables in the Base64 blob that the *--uefi-data* option of *aws
-		ec2 register-image* takes) and _aws.txt_ (that command). Nothing is
+		create* command that names them). For AWS: _pk.esl_, _kek.esl_ and
+		_db.esl_ (the same keys as signature lists) and _aws.txt_ (the
+		*uefivars.py* command of AWS's python-uefivars that makes the blob
+		the *--uefi-data* option of *aws ec2 register-image* takes, from
+		those files and _dbx.bin_, and that command). Nothing is
 		uploaded. A system that carries no certificate of Dukovo's (a
 		release before its key ceremony) gets no folder, and *ob* says so.
 

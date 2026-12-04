@@ -301,8 +301,8 @@ no folder.
 | `db-dukovo.der` | Dukovo's certificate, in the signature database that boot programs are checked against |
 | `dbx.bin` | Microsoft's revocation list, as signature lists |
 | `gcloud.txt` | the command for Google Cloud |
-| `uefi-data.bin` | all four variables in the blob AWS takes, as Base64 text |
-| `aws.txt` | the command for AWS |
+| `pk.esl`, `kek.esl`, `db.esl` | the same keys as the signature lists the variables hold, for AWS's tool |
+| `aws.txt` | the commands for AWS |
 
 On Google Cloud, which replaces its default keys with these, pack the
 raw disk as Google Cloud takes it, copy it to a bucket, and run the
@@ -316,8 +316,11 @@ $ tar --format=oldgnu -Sczf dukovo-1.0.0-alpha.1-x86_64-cloud.tar.gz disk.raw
 $ gcloud storage cp dukovo-1.0.0-alpha.1-x86_64-cloud.tar.gz gs://my-bucket/
 ```
 
-On AWS, register the AMI from the snapshot as above, with the
-`aws ec2 register-image` line of `aws.txt` run from `out/`, with your
+AWS takes all four variables in one blob, which its own tool makes:
+`uefivars.py` of [python-uefivars](https://github.com/awslabs/python-uefivars).
+Run the `uefivars.py` line of `aws.txt` from `out/`; it writes
+`secure-boot/uefi-data.bin`. Then register the AMI from the snapshot as
+above, with the `aws ec2 register-image` line of `aws.txt` and your
 snapshot's ID: it adds `--boot-mode uefi` and `--uefi-data` with the
 blob.
 

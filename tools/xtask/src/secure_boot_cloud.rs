@@ -9,8 +9,11 @@
 //! Microsoft's two KEK certificates, so that Microsoft's signed updates of
 //! db and dbx still apply. The revocation list is Microsoft's. Google Cloud
 //! takes each key as a file (`pk.der`, `kek-*.der`, `db-dukovo.der`,
-//! `dbx.bin`) named in `gcloud.txt`'s command; AWS takes all four
-//! variables in one blob, `uefi-data.bin`, named in `aws.txt`'s.
+//! `dbx.bin`) named in `gcloud.txt`'s command. AWS takes all four
+//! variables in one blob that its own tool, `uefivars.py` of
+//! python-uefivars, makes from signature lists (`pk.esl`, `kek.esl`,
+//! `db.esl` and `dbx.bin`); `aws.txt` gives that step and the command that
+//! registers the image with the blob.
 //!
 //! Everything is read from the system tree the image was made from, never
 //! from the repository, so the folder holds what the image starts: Dukovo's
@@ -18,13 +21,9 @@
 //! files with their `manifest.json` ([`crate::secure_boot_objects`]). A tree
 //! with no certificate (a release before the key ceremony) gets no folder.
 //!
-//! AWS publishes the blob's envelope only through the user guide's pages on
-//! `python-uefivars`: the file is Base64 text of a binary envelope with
-//! the magic `AMZNUEFI`, a CRC-32C, a version and a zlib stream of the
-//! variables. How a variable is laid out in that stream is not published
-//! beyond the tool's own output; [`aws_blob`] says which layout it writes.
-//! The tests read the blob back with a reader of their own and, when
-//! `uefivars` is installed, with the tool.
+//! The blob itself is left to AWS's tool: AWS documents how to make it
+//! with `uefivars.py`, not how it is laid out, and a blob written here
+//! could not be checked against what AWS reads.
 //!
 //! When a cloud refuses an image's keys, read the folder's files with
 //! `openssl x509 -inform der -in FILE -noout -subject` and compare them with
@@ -32,7 +31,6 @@
 
 use std::path::Path;
 
-use authenticode::auth2::{self, Time};
 use authenticode::cert::Certificate;
 use authenticode::esl::{self, CERT_X509, Entry, Guid};
 use system_release::secure_boot::OWNER;
@@ -88,16 +86,15 @@ struct Keys {
 }
 
 /// Writes the folder `folder` for the cloud image named `image`
-/// (`dukovo-VERSION-x86_64-cloud.img`) from the system tree `system`.
-/// `time` is the day the variables are dated, seconds since 1970; a build
-/// with `SOURCE_DATE_EPOCH` set makes the same files each time.
+/// (`dukovo-VERSION-x86_64-cloud.img`) from the system tree `system`. The
+/// files hold no date, so the same tree makes the same files.
 ///
 /// # Errors
 ///
 /// When a file the tree must carry is missing or is not what it should be
 /// (Microsoft's KEK of a year, the revocation list, a certificate), or the
 /// folder cannot be written.
-pub fn write(system: &Path, folder: &Path, image: &str, time: u64) -> Result<Folder> {
+pub fn write(system: &Path, folder: &Path, image: &str) -> Result<Folder> {
     if folder.exists() {
         std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
@@ -106,8 +103,7 @@ pub fn write(system: &Path, folder: &Path, image: &str, time: u64) -> Result<Fol
         return Ok(Folder::NoCertificate);
     }
     let keys = read_keys(system, &ca_path)?;
-    let time = Time::from_unix(i64::try_from(time).unwrap_or(0))
-        .ok_or_else(|| Error::new("the image's date is outside the years an EFI_TIME holds"))?;
+    let [pk, kek, db] = signature_lists_of(&keys)?;
     std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
     let put = |name: &str, bytes: &[u8]| {
         let path = folder.join(name);
@@ -121,7 +117,9 @@ pub fn write(system: &Path, folder: &Path, image: &str, time: u64) -> Result<Fol
     put("db-dukovo.der", &keys.ca)?;
     put("dbx.bin", &keys.dbx)?;
     put("gcloud.txt", gcloud_command(image).as_bytes())?;
-    put("uefi-data.bin", &aws_blob(&keys, time)?)?;
+    put("pk.esl", &pk)?;
+    put("kek.esl", &kek)?;
+    put("db.esl", &db)?;
     put("aws.txt", aws_command(image).as_bytes())?;
     Ok(Folder::Written)
 }
@@ -226,50 +224,32 @@ fn gcloud_command(image: &str) -> String {
     )
 }
 
-/// `aws.txt`: the command that registers the image from its snapshot,
-/// run from the folder the image and `secure-boot/` are in.
+/// `aws.txt`: the step that makes AWS's blob of the variables, and the
+/// command that registers the image from its snapshot with it, both run
+/// from the folder the image and `secure-boot/` are in.
 fn aws_command(image: &str) -> String {
     let name = image.trim_end_matches(".img");
     format!(
-        "# Import {image} as a snapshot first, as the handbook's AWS section shows.\n\
+        "# AWS takes the variables in one blob, which uefivars.py of AWS's\n\
+         # python-uefivars (https://github.com/awslabs/python-uefivars) makes:\n\
+         uefivars.py -i none -o aws -O {BLOB} -P secure-boot/pk.esl -K secure-boot/kek.esl \
+         --db secure-boot/db.esl --dbx secure-boot/dbx.bin\n\
+         # Import {image} as a snapshot, as the handbook's AWS section shows, and\n\
+         # register it with the blob and the snapshot's ID:\n\
          aws ec2 register-image --name {name} --architecture x86_64 --virtualization-type hvm \
          --ena-support --root-device-name /dev/xvda \
          --block-device-mappings 'DeviceName=/dev/xvda,Ebs={{SnapshotId=snap-...}}' \
-         --boot-mode uefi --uefi-data \"$(cat secure-boot/uefi-data.bin)\"\n"
+         --boot-mode uefi --uefi-data \"$(cat {BLOB})\"\n"
     )
 }
 
-/// A variable of the blob.
-struct Variable<'a> {
-    name: &'static str,
-    vendor: Guid,
-    contents: &'a [u8],
-}
+/// Where `aws.txt` has `uefivars.py` write the blob.
+const BLOB: &str = "secure-boot/uefi-data.bin";
 
-/// The four variables of a cloud machine, in the order the firmware
-/// lists them.
-fn variables<'a>(pk: &'a [u8], kek: &'a [u8], db: &'a [u8], dbx: &'a [u8]) -> [Variable<'a>; 4] {
-    [
-        Variable { name: "PK", vendor: auth2::GLOBAL_VARIABLE, contents: pk },
-        Variable { name: "KEK", vendor: auth2::GLOBAL_VARIABLE, contents: kek },
-        Variable { name: "db", vendor: auth2::IMAGE_SECURITY_DATABASE, contents: db },
-        Variable { name: "dbx", vendor: auth2::IMAGE_SECURITY_DATABASE, contents: dbx },
-    ]
-}
-
-/// The bytes of `uefi-data.bin`: the Base64 text of the blob's envelope.
-///
-/// The envelope is AWS's, as the user guide's tool writes it: the magic
-/// `AMZNUEFI`, the CRC-32C of what follows it (version and stream), a
-/// version of 0, and a zlib stream. The stream holds the number of
-/// variables (u64) and each variable as: its name's length (u64) and
-/// UTF-8 bytes, its vendor GUID (16 bytes), its attributes (u32), its
-/// contents' length (u64) and bytes, and for a variable written with
-/// time-based authentication, the `EFI_TIME` of the write and the SHA-256
-/// of its signer's certificate, which is zeros for a write that is not
-/// signed. All integers are little-endian. The stream is stored, not
-/// compressed: a zlib reader takes it all the same.
-fn aws_blob(keys: &Keys, time: Time) -> Result<Vec<u8>> {
+/// `pk.esl`, `kek.esl` and `db.esl`: the keys as the signature lists the
+/// variables hold, each certificate with its owner's GUID, which is what
+/// AWS's `uefivars.py` takes for PK, KEK and db.
+fn signature_lists_of(keys: &Keys) -> Result<[Vec<u8>; 3]> {
     let owned = |der: &[u8], owner| {
         esl::write(CERT_X509, &[Entry { owner, data: der }])
             .map_err(|why| Error::new(format!("making a signature list: {why}")))
@@ -280,97 +260,7 @@ fn aws_blob(keys: &Keys, time: Time) -> Result<Vec<u8>> {
         kek.extend(owned(der, MICROSOFT_OWNER)?);
     }
     let db = owned(&keys.ca, OWNER)?;
-    let all = variables(&pk, &kek, &db, &keys.dbx);
-    let mut stream = (all.len() as u64).to_le_bytes().to_vec();
-    for variable in &all {
-        stream.extend((variable.name.len() as u64).to_le_bytes());
-        stream.extend(variable.name.as_bytes());
-        stream.extend(variable.vendor.0);
-        stream.extend(auth2::KEY_VARIABLE.to_le_bytes());
-        stream.extend((variable.contents.len() as u64).to_le_bytes());
-        stream.extend(variable.contents);
-        stream.extend(efi_time(time));
-        stream.extend([0; 32]);
-    }
-    let mut checked = 0u32.to_le_bytes().to_vec();
-    checked.extend(zlib_stored(&stream));
-    let mut blob = b"AMZNUEFI".to_vec();
-    blob.extend(crc32c(&checked).to_le_bytes());
-    blob.extend(checked);
-    Ok(base64(&blob).into_bytes())
-}
-
-/// The `EFI_TIME` of `time`: nanoseconds, time zone and daylight saving
-/// zero, as the specification asks of these writes.
-fn efi_time(time: Time) -> [u8; TIME_SIZE] {
-    let mut bytes = [0; TIME_SIZE];
-    bytes[..2].copy_from_slice(&time.year.to_le_bytes());
-    bytes[2..7].copy_from_slice(&[time.month, time.day, time.hour, time.minute, time.second]);
-    bytes
-}
-
-/// `data` as a zlib stream of stored blocks (RFC 1950 and 1951).
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    // The block length field holds 16 bits.
-    const BLOCK: usize = 0xffff;
-    let mut out = vec![0x78, 0x01];
-    let mut blocks = data.chunks(BLOCK).peekable();
-    if blocks.peek().is_none() {
-        out.extend([1, 0, 0, 0xff, 0xff]);
-    }
-    while let Some(block) = blocks.next() {
-        let length = u16::try_from(block.len()).expect("a block is at most 0xffff bytes");
-        out.push(u8::from(blocks.peek().is_none()));
-        out.extend(length.to_le_bytes());
-        out.extend((!length).to_le_bytes());
-        out.extend(block);
-    }
-    out.extend(adler32(data).to_be_bytes());
-    out
-}
-
-/// The Adler-32 checksum that ends a zlib stream.
-fn adler32(data: &[u8]) -> u32 {
-    let (mut low, mut high) = (1u32, 0u32);
-    for byte in data {
-        low = (low + u32::from(*byte)) % 65_521;
-        high = (high + low) % 65_521;
-    }
-    high << 16 | low
-}
-
-/// CRC-32C (Castagnoli), bit by bit: the blob is a few kilobytes.
-fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 { crc >> 1 ^ 0x82f6_3b78 } else { crc >> 1 };
-        }
-    }
-    !crc
-}
-
-/// Base64's alphabet (RFC 4648).
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// `data` as Base64 text with padding.
-fn base64(data: &[u8]) -> String {
-    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
-    for group in data.chunks(3) {
-        let word = group
-            .iter()
-            .enumerate()
-            .fold(0u32, |word, (at, byte)| word | u32::from(*byte) << (16 - 8 * at));
-        for at in 0..4 {
-            if at <= group.len() {
-                text.push(char::from(ALPHABET[(word >> (18 - 6 * at) & 63) as usize]));
-            } else {
-                text.push('=');
-            }
-        }
-    }
-    text
+    Ok([pk, kek, db])
 }
 
 /// Says in `ob`'s output what `write` made.
@@ -389,11 +279,10 @@ pub fn report(folder: &Folder, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticode::auth2::{KEY_VARIABLE, Write};
+    use authenticode::auth2::{self, KEY_VARIABLE, Time, Write};
     use authenticode::esl::CERT_SHA256;
 
     const IMAGE: &str = "dukovo-1.0.0-alpha.1-x86_64-cloud.img";
-    const TIME: u64 = 1_790_000_000;
 
     fn test_key(name: &str) -> Vec<u8> {
         let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-keys/secure-boot");
@@ -447,80 +336,8 @@ mod tests {
     fn written(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = tree(name, true);
         let folder = root.join("secure-boot");
-        assert_eq!(write(&root.join("system"), &folder, IMAGE, TIME).unwrap(), Folder::Written);
+        assert_eq!(write(&root.join("system"), &folder, IMAGE).unwrap(), Folder::Written);
         (root, folder)
-    }
-
-    fn base64_decode(text: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut word = 0u32;
-        let mut count = 0;
-        for c in text.bytes().filter(|c| *c != b'=') {
-            let value = ALPHABET.iter().position(|a| *a == c).expect("Base64 text");
-            word = word << 6 | u32::try_from(value).unwrap();
-            count += 1;
-            if count == 4 {
-                out.extend(&word.to_be_bytes()[1..]);
-                (word, count) = (0, 0);
-            }
-        }
-        match count {
-            2 => out.push((word >> 4) as u8),
-            3 => out.extend(&((word >> 2) as u16).to_be_bytes()),
-            _ => {}
-        }
-        out
-    }
-
-    fn inflate_stored(stream: &[u8]) -> Vec<u8> {
-        let (mut out, mut at) = (Vec::new(), 2);
-        loop {
-            let last = stream[at] & 1 == 1;
-            assert_eq!(stream[at] & 6, 0, "a stored block");
-            let length = usize::from(u16::from_le_bytes([stream[at + 1], stream[at + 2]]));
-            let complement = u16::from_le_bytes([stream[at + 3], stream[at + 4]]);
-            assert_eq!(complement, !u16::try_from(length).unwrap());
-            out.extend(&stream[at + 5..at + 5 + length]);
-            at += 5 + length;
-            if last {
-                break;
-            }
-        }
-        assert_eq!(stream[at..], adler32(&out).to_be_bytes());
-        out
-    }
-
-    /// The blob's variables as (name, vendor, attributes, contents, time,
-    /// digest), read back from a file's text.
-    type Read = (String, Guid, u32, Vec<u8>, Vec<u8>, Vec<u8>);
-
-    fn read_blob(text: &[u8]) -> Vec<Read> {
-        let blob = base64_decode(std::str::from_utf8(text).unwrap());
-        assert_eq!(&blob[..8], b"AMZNUEFI");
-        assert_eq!(u32::from_le_bytes(blob[8..12].try_into().unwrap()), crc32c(&blob[12..]));
-        assert_eq!(blob[12..16], [0; 4]);
-        let stream = inflate_stored(&blob[16..]);
-        let mut at = 0;
-        let mut take = |length: usize| {
-            at += length;
-            &stream[at - length..at]
-        };
-        let number = |bytes: &[u8]| usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap()));
-        let count = number(take(8)).unwrap();
-        let mut variables = Vec::new();
-        for _ in 0..count {
-            let name_length = number(take(8)).unwrap();
-            let name = String::from_utf8(take(name_length).to_vec()).unwrap();
-            let vendor = Guid(take(16).try_into().unwrap());
-            let attributes = u32::from_le_bytes(take(4).try_into().unwrap());
-            let contents_length = number(take(8)).unwrap();
-            let contents = take(contents_length).to_vec();
-            let time = take(16).to_vec();
-            let digest = take(32).to_vec();
-            variables.push((name, vendor, attributes, contents, time, digest));
-        }
-        assert_eq!(at, stream.len());
-        variables
     }
 
     #[test]
@@ -544,13 +361,15 @@ mod tests {
             [
                 "aws.txt",
                 "db-dukovo.der",
+                "db.esl",
                 "dbx.bin",
                 "gcloud.txt",
                 "kek-dukovo.der",
                 "kek-microsoft-2011.der",
                 "kek-microsoft-2023.der",
+                "kek.esl",
                 "pk.der",
-                "uefi-data.bin",
+                "pk.esl",
             ]
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -577,10 +396,20 @@ mod tests {
         }
         assert_eq!(named, 6);
         let aws = std::fs::read_to_string(folder.join("aws.txt")).unwrap();
+        let make = aws.lines().find(|line| line.starts_with("uefivars.py ")).unwrap();
+        let words: Vec<&str> = make.split(' ').collect();
+        let after = |flag: &str| words[words.iter().position(|word| *word == flag).unwrap() + 1];
+        for flag in ["-P", "-K", "--db", "--dbx"] {
+            assert!(
+                root.join(after(flag)).exists(),
+                "{flag} names {} and it is not written",
+                after(flag)
+            );
+        }
+        assert_eq!((after("-i"), after("-o"), after("-O")), ("none", "aws", BLOB));
         let line = aws.lines().find(|line| line.starts_with("aws ")).unwrap();
         assert!(line.contains("--boot-mode uefi"), "{line}");
-        assert!(line.contains("--uefi-data \"$(cat secure-boot/uefi-data.bin)\""), "{line}");
-        assert!(root.join("secure-boot/uefi-data.bin").exists());
+        assert!(line.contains(&format!("--uefi-data \"$(cat {BLOB})\"")), "{line}");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -597,59 +426,28 @@ mod tests {
     }
 
     #[test]
-    fn the_aws_blob_reads_back_with_all_four_variables() {
-        let (root, folder) = written("blob");
-        let variables = read_blob(&std::fs::read(folder.join("uefi-data.bin")).unwrap());
-        let names: Vec<_> = variables.iter().map(|variable| variable.0.as_str()).collect();
-        assert_eq!(names, ["PK", "KEK", "db", "dbx"]);
+    fn the_signature_lists_for_aws_hold_each_certificate_with_its_owner() {
+        let (root, folder) = written("lists");
         let ca = test_key("ca.der");
-        let certificates = |at: usize| -> Vec<(Guid, Vec<u8>)> {
-            esl::parse(&variables[at].3)
+        let certificates = |name: &str| -> Vec<(Guid, Vec<u8>)> {
+            let bytes = std::fs::read(folder.join(name)).unwrap();
+            esl::parse(&bytes)
                 .unwrap()
                 .iter()
+                .inspect(|list| assert_eq!(list.kind, CERT_X509))
                 .flat_map(|list| list.entries.iter().map(|e| (e.owner, e.data.to_vec())))
                 .collect()
         };
-        assert_eq!(certificates(0), [(OWNER, ca.clone())]);
+        assert_eq!(certificates("pk.esl"), [(OWNER, ca.clone())]);
         assert_eq!(
-            certificates(1),
+            certificates("kek.esl"),
             [
                 (OWNER, ca.clone()),
                 (MICROSOFT_OWNER, test_key("signing.der")),
                 (MICROSOFT_OWNER, ca.clone())
             ]
         );
-        assert_eq!(certificates(2), [(OWNER, ca)]);
-        assert_eq!(variables[3].3, revocation_list().1);
-        for variable in &variables {
-            assert_eq!(variable.2, KEY_VARIABLE);
-            assert_eq!(variable.4[..7], [0xea, 0x07, 9, 21, 14, 13, 20]);
-            assert_eq!(variable.5, [0; 32]);
-        }
-        assert_eq!(variables[0].1, auth2::GLOBAL_VARIABLE);
-        assert_eq!(variables[2].1, auth2::IMAGE_SECURITY_DATABASE);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_blob_is_what_uefivars_reads_when_it_is_installed() {
-        let (root, folder) = written("oracle");
-        let output = std::process::Command::new("uefivars")
-            .args(["-o", "json", "-i", "aws", "-I"])
-            .arg(folder.join("uefi-data.bin"))
-            .output();
-        let Ok(output) = output else {
-            eprintln!(
-                "uefivars is not installed: the blob is checked with this file's reader only"
-            );
-            std::fs::remove_dir_all(root).unwrap();
-            return;
-        };
-        let json = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "uefivars refused the blob: {json}");
-        for name in ["PK", "KEK", "db", "dbx"] {
-            assert!(json.contains(&format!("\"{name}\"")), "uefivars found no {name}: {json}");
-        }
+        assert_eq!(certificates("db.esl"), [(OWNER, ca)]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -659,7 +457,7 @@ mod tests {
         let folder = root.join("secure-boot");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("pk.der"), b"left by an earlier image").unwrap();
-        let made = write(&root.join("system"), &folder, IMAGE, TIME).unwrap();
+        let made = write(&root.join("system"), &folder, IMAGE).unwrap();
         assert_eq!(made, Folder::NoCertificate);
         assert!(!folder.exists());
         std::fs::remove_dir_all(root).unwrap();
@@ -671,9 +469,8 @@ mod tests {
         let manifest = root.join("system/boot/secure-boot/microsoft/manifest.json");
         let text = std::fs::read_to_string(&manifest).unwrap().replace("kek-2k-ca-2023", "x-2024");
         std::fs::write(&manifest, text).unwrap();
-        let why = write(&root.join("system"), &root.join("secure-boot"), IMAGE, TIME)
-            .unwrap_err()
-            .to_string();
+        let why =
+            write(&root.join("system"), &root.join("secure-boot"), IMAGE).unwrap_err().to_string();
         assert!(why.contains("KEK certificate of 2023"), "{why}");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -683,9 +480,8 @@ mod tests {
         let root = tree("bad-dbx", true);
         let list = root.join("system/boot/secure-boot/microsoft/dbx-x64.auth");
         std::fs::write(&list, b"short").unwrap();
-        let why = write(&root.join("system"), &root.join("secure-boot"), IMAGE, TIME)
-            .unwrap_err()
-            .to_string();
+        let why =
+            write(&root.join("system"), &root.join("secure-boot"), IMAGE).unwrap_err().to_string();
         assert!(why.contains("dbx-x64.auth"), "{why}");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -696,19 +492,5 @@ mod tests {
         assert_eq!(year_of("kek-2k-ca-2023.der"), Some("2023"));
         assert_eq!(year_of("kek-2k-ca.der"), None);
         assert_eq!(year_of("kek-2011"), None);
-    }
-
-    #[test]
-    fn the_checksums_and_text_encoding_match_their_published_test_values() {
-        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
-        assert_eq!(adler32(b"Wikipedia"), 0x11e6_0398);
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        let long: Vec<u8> = (0..70_000u32).map(|n| (n % 251) as u8).collect();
-        assert_eq!(inflate_stored(&zlib_stored(&long)), long);
-        assert_eq!(inflate_stored(&zlib_stored(b"")), b"");
     }
 }
