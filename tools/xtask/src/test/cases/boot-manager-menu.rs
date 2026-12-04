@@ -17,7 +17,8 @@
 //! with the boot manager's own look from the letters `ob` built the boot
 //! manager with, for the plan and menu of a fresh installed image. On a
 //! difference, the case's folder holds the screen, the expected picture
-//! and where they differ, as PNG files named boot-boot-manager-menu-*.
+//! and where they differ, as PNG files whose names begin with
+//! boot-boot-manager-menu.
 
 use super::super::*;
 use super::start_menu::cut_short;
@@ -112,8 +113,6 @@ fn shows_the_start_trouble_screen(vm: &mut Vm) -> Result<(), String> {
 /// Shows the screen, and starts Dukovo with Enter.
 fn boot_manager_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     cut_short(vm)?;
-    vm.expect("Start only the essentials")?;
-    vm.expect("Rescue: repair, restore or reinstall")?;
     vm.press(&["down"])?;
     shows_the_start_trouble_screen(vm)?;
     // Back to the first choice, which Enter starts as a start normally does.

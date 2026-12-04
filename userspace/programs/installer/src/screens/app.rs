@@ -1290,13 +1290,13 @@ impl App {
             ),
             Look::Plain,
         ));
-        let grub = match answers.disk.layout {
-            Layout::Beside => "review-grub-beside",
-            Layout::Mirror => "review-grub-mirror",
-            _ if bios_boot => "review-grub",
-            _ => "review-grub-uefi",
+        let boot = match answers.disk.layout {
+            Layout::Beside => "review-boot-beside",
+            Layout::Mirror => "review-boot-mirror",
+            _ if bios_boot => "review-boot",
+            _ => "review-boot-uefi",
         };
-        rows.push(Row::Text(format!("{:10}{}", "", messages::text(grub)), Look::Plain));
+        rows.push(Row::Text(format!("{:10}{}", "", messages::text(boot)), Look::Plain));
         let mut settings = vec![answers.hostname().to_string()];
         for (card, network) in &answers.network {
             settings.push(match network {

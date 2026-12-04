@@ -15,8 +15,9 @@
 //!
 //! If the menu shows on the serial port and not on the screen, or the
 //! reverse, look at `ConOut` first: a firmware that mirrors the console to
-//! its serial port shows the text console's lines there, and the port is
-//! then left to it (`serial.rs`). If the graphical menu has no words, the
+//! its serial port shows the text console's lines there, and the text menu
+//! leaves the port to it, while the graphical menu draws on it itself
+//! (`serial.rs`). If the graphical menu has no words, the
 //! letters in the program are empty or lack a face the look asks for
 //! (`look::FACES`): check `target/boot-assets/letters.bin` and `ob`'s
 //! check of `boot.efi`.
@@ -237,6 +238,10 @@ impl<'fw> GraphicsScreen<'fw> {
             Some((filled(0, pixels)?, filled(0, pixels)?, filled(Pixel::default(), width * BAND)?))
         });
         let Some((back, next, band)) = buffers else { return Err(ports) };
+        // Nothing of the graphical menu reaches `ConOut`, so the ports it
+        // writes to are drawn on here.
+        let mut ports = ports;
+        ports.draw_on_mirrored();
         Ok(GraphicsScreen {
             gop,
             sheet,

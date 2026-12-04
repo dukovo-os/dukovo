@@ -20,7 +20,7 @@ pub const CASE: Case = Case {
     image: TestImage::Installed,
     cpu_model: None,
     qemu: &[],
-    script: super::memory_test::memory_test,
+    script: super::memory_test::memory_test_bios,
     disks: &[],
     second: None,
 };

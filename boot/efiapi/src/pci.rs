@@ -19,7 +19,7 @@ use core::ptr::NonNull;
 
 use r_efi::protocols::pci_io::{self, WIDTH_UINT8};
 
-use crate::firmware::{check, locate_handles, open_protocol};
+use crate::firmware::{Handle, check, locate_handles, open_protocol};
 use crate::protocols::pci_root_bridge_io::{self, WIDTH_UINT8 as ROOT_BRIDGE_UINT8};
 use crate::{Firmware, Result};
 
@@ -77,6 +77,32 @@ pub fn devices(firmware: &Firmware) -> Result<Vec<Device<'_>>> {
                 .map(|protocol| Device { protocol, firmware: PhantomData })
         })
         .collect()
+}
+
+/// The base class of a mass storage controller (PCI Code and ID
+/// Assignment, 1.2): SATA, NVMe, SAS and the rest.
+const MASS_STORAGE: u8 = 0x01;
+
+/// The offset of the base class in a device's configuration space.
+const BASE_CLASS: u32 = 0x0B;
+
+/// The handle of every PCI mass storage controller: the controllers the
+/// machine's disks hang from.
+///
+/// # Errors
+///
+/// The firmware's status.
+pub(crate) fn storage_controllers(firmware: &Firmware) -> Result<Vec<Handle>> {
+    let handles = locate_handles(firmware, &pci_io::PROTOCOL_GUID)?;
+    Ok(handles
+        .into_iter()
+        .filter(|&handle| {
+            open_protocol(firmware, handle, &pci_io::PROTOCOL_GUID)
+                .map(|protocol| Device { protocol, firmware: PhantomData })
+                .and_then(|device| device.config_read(BASE_CLASS))
+                .is_ok_and(|class| class == MASS_STORAGE)
+        })
+        .collect())
 }
 
 impl RootBridge<'_> {
@@ -143,6 +169,23 @@ impl Device<'_> {
         };
         check(status)?;
         Ok(Location { segment, bus, device, function })
+    }
+
+    /// Reads the byte at `offset` of the device's configuration space.
+    fn config_read(&self, offset: u32) -> Result<u8> {
+        let mut value = 0u8;
+        // SAFETY: Pci.Read writes one byte into `value`.
+        let status = unsafe {
+            (self.protocol.as_ref().pci.read)(
+                self.protocol.as_ptr(),
+                WIDTH_UINT8,
+                offset,
+                1,
+                (&raw mut value).cast(),
+            )
+        };
+        check(status)?;
+        Ok(value)
     }
 
     /// Reads the byte at `offset` of the I/O space of BAR `bar`.

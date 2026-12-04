@@ -60,10 +60,13 @@ Intel AMT's Serial-over-LAN port, which Intel boards that have it put at
 PCI address 00:16.3, and at the firmware's speed on the port the firmware
 sends its console to, if its ACPI table SPCR names one, as plain text on
 each (ADR 0481). *Boot from first disk* starts the machine's own system as
-if the stick were not there: under UEFI, the first active entry of the
-firmware's boot order that is not on the stick's disk and starts, and
-failing that the _EFI/BOOT/BOOTX64.EFI_ of the first EFI system partition
-on another disk that holds no _boot/live.efi_ as a stick does; under a
+if the stick were not there: under UEFI, the first active boot entry of
+the firmware's boot order that starts a file on a partition of another
+disk and starts (the firmware's own menu and shell, kept in its flash,
+and the network are passed over, and an entry whose path starts at its
+partition is found on the disk that holds it), and failing that the
+_EFI/BOOT/BOOTX64.EFI_ of the first EFI system partition on another disk
+that holds no _boot/live.efi_ as a stick does; under a
 BIOS, the first sector of the disk after the stick. A BIOS's GRUB shows
 the menu of _image/grub/live.cfg.in_, with the same entries, and plays a
 short rising tune on the PC speaker before it shows, so that a person who
