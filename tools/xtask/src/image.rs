@@ -43,7 +43,7 @@ use crate::{
 };
 
 mod uefi;
-pub use uefi::restage_startup;
+pub use uefi::{restage_startup, restage_startup_of_stub};
 
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
