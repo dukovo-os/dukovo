@@ -428,6 +428,19 @@ pub fn could_not_start(title: &str) -> String {
     format!("{title} could not start")
 }
 
+/// The could-not-start line for an image the firmware refused under Secure
+/// Boot: its signature is not one `db` trusts, or the file was changed
+/// after it was signed. `status` is the firmware's own word for it, which
+/// differs between firmwares (`Access Denied` from OVMF, `Security
+/// Violation` from others), kept for a report.
+#[must_use]
+pub fn refused_by_secure_boot(path: &str, status: &str) -> String {
+    format!(
+        "Secure Boot refused {path}: its signature is not one this computer trusts, or the \
+         file was changed ({status})"
+    )
+}
+
 /// The could-not-start screen's first choice.
 #[must_use]
 pub fn start_now(title: &str) -> String {
@@ -485,6 +498,7 @@ pub fn all() -> Vec<String> {
         tests_title(name),
         edit_subtitle(name),
         could_not_start(name),
+        refused_by_secure_boot("\\EFI\\Dukovo\\b\\startup.efi", "Security Violation"),
         start_now(name),
         next_starts_in(name, true, 10),
         next_starts_in(name, false, 10),
@@ -596,6 +610,10 @@ mod tests {
         ));
         assert!(has("\u{2191} \u{2193} choose \u{b7} Enter start \u{b7} starts normally in 10 s"));
         assert!(has("Dukovo Server 1.2.1 could not start"));
+        assert!(has(
+            "Secure Boot refused \\EFI\\Dukovo\\b\\startup.efi: its signature is not one this \
+             computer trusts, or the file was changed (Security Violation)"
+        ));
         assert!(has("Go back to the previous version (Dukovo Server 1.2.1, Dec 20)"));
         assert!(has("Install Dukovo 1.2.1 with speech"));
         assert!(has("Dukovo Server 1.2.1 (firmware update, last try)"));

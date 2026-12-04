@@ -24,11 +24,11 @@ use core::iter;
 use boot_manager::first_disk::{self, Node, Reach};
 use boot_manager::plan::Launch;
 use boot_manager::sbat;
-use boot_manager::words::Fixed;
+use boot_manager::words::{self, Fixed};
 use efiapi::devpath::DevicePath;
 use efiapi::file::{self, Volume};
 use efiapi::image::{self, Exit};
-use efiapi::{Firmware, Handle, reset, vars};
+use efiapi::{Firmware, Handle, Status, reset, vars};
 use startup_image::request;
 
 /// Windows Boot Manager's file, on the partition that has it.
@@ -107,6 +107,9 @@ impl<'fw> Starter<'fw> {
             .and_then(|full| self.load(&full, options));
         match loaded {
             Ok(exit) => reason(&exit),
+            Err(status) if self.secure_boot && policy_refused(status) => {
+                words::refused_by_secure_boot(path, &format!("{status}"))
+            }
             Err(status) => format!("{path}: {status}"),
         }
     }
@@ -170,6 +173,14 @@ impl<'fw> Starter<'fw> {
         }
         String::from(Fixed::NoOtherDisk.text())
     }
+}
+
+/// Whether `status` from LoadImage is the platform's policy refusing the
+/// image, which under Secure Boot is its signature: a firmware that defers
+/// a refused image says `EFI_SECURITY_VIOLATION`, one that denies it, as
+/// OVMF does for a disk, `EFI_ACCESS_DENIED` (UEFI 2.10, 7.4.1).
+fn policy_refused(status: Status) -> bool {
+    status == Status::SECURITY_VIOLATION || status == Status::ACCESS_DENIED
 }
 
 /// Why a start came back: what the image said, else the firmware's status.

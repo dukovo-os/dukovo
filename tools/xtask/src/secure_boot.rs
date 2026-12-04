@@ -16,8 +16,8 @@
 //! it), so two builds of one commit stay identical. `ob release sign`
 //! strips these signatures and adds the release key's.
 //!
-//! When a start under Secure Boot is refused with `Security Violation`,
-//! check the file with `sbverify --cert tools/test-keys/secure-boot/ca.pem`.
+//! When the boot manager says Secure Boot refused a start, check the file
+//! with `sbverify --cert tools/test-keys/secure-boot/ca.pem`.
 
 use std::path::{Path, PathBuf};
 
