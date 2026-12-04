@@ -33,6 +33,7 @@ use std::process::Command;
 use crate::account::{self, Account};
 use crate::config::{self, Profile};
 use crate::process::{self, step};
+use crate::secure_boot_cloud;
 use disk::blockfile::BlockFile;
 
 use crate::boot::{self, Boot};
@@ -43,7 +44,7 @@ use crate::{
 };
 
 mod uefi;
-pub use uefi::restage_startup;
+pub use uefi::{restage_startup, restage_startup_of_stub};
 
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
@@ -313,10 +314,12 @@ pub fn build_release(
     let menu = match kind {
         Kind::Installed | Kind::Lab | Kind::Cloud => {
             let staging = ctx.out.join("root-staging");
+            let secure_boot = (kind == Kind::Cloud).then(|| ctx.out.join("secure-boot"));
             let extras = Extras {
                 account: overrides.account.as_ref(),
                 lab: overrides.lab.as_ref(),
                 cloud: kind == Kind::Cloud,
+                secure_boot: secure_boot.as_deref(),
                 rescue: Some(&rescue),
             };
             Menu::Installed(make_root(ctx, &kernel, &programs, &staging, &root, extras)?)
@@ -1246,6 +1249,10 @@ pub struct Extras<'a> {
     /// cloud-setup(8) and sshd turned on, as a cloud image has them (ADR
     /// 0328).
     pub cloud: bool,
+    /// The folder to write a cloud image's Secure Boot files in, from the
+    /// system as it is staged ([`secure_boot_cloud`]); used with
+    /// [`Extras::cloud`].
+    pub secure_boot: Option<&'a Path>,
     /// A folder to put Rescue of the slot's release in, as it goes on the
     /// EFI system partition (ADR 0460): the slot signed with this
     /// machine's release keys, its repository in `repo`, and Rescue in
@@ -1297,6 +1304,10 @@ pub fn make_root(
     if extras.cloud {
         step("Turning on cloud-setup and sshd (a cloud image)");
         stage_cloud(&subvolume(SUBVOLUMES[1]))?;
+        if let Some(folder) = extras.secure_boot {
+            let written = secure_boot_cloud::write(&system, folder, &file_name(Kind::Cloud))?;
+            secure_boot_cloud::report(&written, folder);
+        }
     }
     let kind = match (extras.lab, extras.cloud) {
         (Some(_), _) => Kind::Lab,
@@ -1420,8 +1431,12 @@ pub fn stage_release(
 /// archive of `programs` has in its `system` directory, with each file's
 /// mode and time, and in [`SLOT_STARTUP`] the kernel at `kernel` and the
 /// startup archive, which an installed system starts from (ADR 0307),
-/// and the memory test (ADR 0488). The same tree is a root's `@system.a`
-/// and the stick's release.
+/// and the memory test (ADR 0488). The boot programs of
+/// `system_release::secure_boot::SIGNED_BOOT_FILES` are signed with the
+/// test key: the boot archive's boot manager and the memory test come
+/// signed, and the startup images are signed as they are made
+/// ([`crate::secure_boot`]). The same tree is a root's `@system.a` and the
+/// stick's release.
 pub fn stage_system(
     ctx: &Ctx,
     kernel: &Path,
@@ -1470,6 +1485,7 @@ pub fn stage_system(
     add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))?;
     // After the slot's other files: the images name the kernel and the
     // archive by hash, and Rescue's archive by the files of the whole tree.
+    // They are signed as they are made.
     restage_startup(ctx, system, VERSION, "")
 }
 
@@ -1734,6 +1750,23 @@ mod tests {
     use super::*;
 
     const TEMPLATE: &str = include_str!("../../../image/grub/grub.cfg.in");
+
+    #[test]
+    fn the_signed_list_names_each_boot_program_where_the_slot_has_it() {
+        // The release list names files from the slot's top, and the slot
+        // holds what the boot archive has under `system/` without it.
+        let manager = userspace::BOOT_MANAGER_PATH.strip_prefix("system/").unwrap();
+        let mut staged = [
+            manager.to_string(),
+            format!("{SLOT_STARTUP}/{}", uefi::SLOT_IMAGE),
+            format!("{SLOT_STARTUP}/{}", uefi::LIVE_IMAGE),
+            format!("{SLOT_STARTUP}/{SLOT_MEMTEST}"),
+        ];
+        let mut listed = system_release::secure_boot::SIGNED_BOOT_FILES.map(String::from);
+        staged.sort();
+        listed.sort();
+        assert_eq!(staged, listed);
+    }
 
     /// Whether a line of `cfg` appends GRUB's plain `serial` terminal,
     /// which follows the last port configured, so that a port with a

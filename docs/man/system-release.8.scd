@@ -34,7 +34,7 @@ system-release - check, sign, offer, publish, pack, keep Rescue of and make keys
 
 *system-release fetch* *--root* _file_ [*--roots* _metadata_] *--out* _dir_ _url_
 
-*system-release medium* *--root* _file_ *--tree* _dir_ *--out* _dir_ _url_ _list_
+*system-release medium* *--root* _file_ *--tree* _dir_ *--secure-boot-ca* _file_ *--out* _dir_ _url_ _list_
 
 *system-release sums* *--root* _file_ *--yubikey-helper* _file_ [*--serial* _number_] *--version* _version_ *--out* _dir_ [*--record* _file_] [*--yes*] _image_...
 
@@ -69,6 +69,14 @@ system-release - check, sign, offer, publish, pack, keep Rescue of and make keys
 *system-release pack* *--repo* _dir_ [*--root* _file_] *--version* _version_ *--out* _file_
 
 *system-release served* [*--json*] [*--root* _file_] _url_
+
+*system-release secure-boot sign* *--tree* _dir_ *--list* _file_ *--yubikey-helper* _file_ [*--serial* _number_] *--keys* _dir_
+
+*system-release secure-boot check-keys* [*--yubikey-helper* _file_] *--dir* _dir_
+
+*system-release secure-boot update* *--var* *db*|*dbx* *--add-cert* _file_ *--out* _file_ *--yubikey-helper* _file_ [*--serial* _number_] *--keys* _dir_
+
+*system-release secure-boot fetch*|*verify-build* *--root* _file_ *--tree* _dir_ *--list* _file_ *--secure-boot-ca* _file_ _url_
 
 # DESCRIPTION
 
@@ -228,7 +236,9 @@ newest timestamp, snapshot and targets as served, the list, the
 signatures *troubleshoot*(8) matches, the file _version_ naming the
 release, and the files from the tree *--tree*, each checked against the
 list. It refuses unless the server offers the release with that list
-byte for byte, and reads the folder back as *check* does. *sums*
+byte for byte, and reads the folder back as *check* does. It also
+refuses a boot program of the release that does not verify against the
+Secure Boot CA, the certificate in *--secure-boot-ca*. *sums*
 writes _SHA256SUMS_ of each _image_ into *--out*, as *sha256sum* writes
 it, shows it and the YubiKey that will sign, and once the version is
 typed, or with *--yes*, signs it whole with the YubiKey's key in slot
@@ -320,6 +330,70 @@ system-release: the stable channel offers Dukovo 0.15.1
 system-release: the beta channel offers Dukovo 0.15.1
 ```
 
+# SECURE BOOT
+
+Dukovo's boot programs are signed for UEFI Secure Boot with RSA keys
+that two YubiKeys hold (ADRs 0965 and 0966). Slot 93 of each holds the Secure Boot
+CA, which was made on one computer, put into both, and thrown away, and
+slot 94 the YubiKey's own signing key, made on it. The CA's certificate
+signs each signing key's certificate, and signs Dukovo's updates of the
+firmware's db and dbx. _releases/keys/secure-boot/_ in the source tree
+holds the certificates: _ca.pem_ and _ca.der_, and _yubikey-SERIAL.pem_.
+The boot programs are the paths that *SIGNED_BOOT_FILES* in the source
+names, from the top of the slot: _boot/dukovo/boot.efi_,
+_startup/dukovo.efi_, _startup/live.efi_ and _startup/memtest_.
+
+*secure-boot sign* replaces the test signature that *ob* puts on each
+boot program of the tree *--tree* with a signature made in slot 94 of the
+YubiKey, with the certificate _yubikey-SERIAL.pem_ of *--keys*. For
+each program it stops unless the file is the one *--list*, the list the
+builds agreed on, names, takes off the test signature, signs it, and
+checks the signature against _ca.pem_. Rescue's archive holds the boot
+manager, so its new signature changes the archive's SHA-256: _live.efi_
+is signed last, naming the archive with the signed boot manager in it,
+and nothing else of it changes. Nothing in the tree changes until every
+program is signed and checked, so a touch that times out leaves the tree
+as it was; each file is then written beside the original and moved over
+it. The YubiKey asks for its PIN once, and for a touch, which it keeps
+for fifteen seconds. *ob release sign* runs it.
+
+*secure-boot check-keys* checks the certificates in *--dir*. The CA's, in
+_ca.pem_, must be named *Dukovo Secure Boot CA 2026*, signed by its own
+key with RSA and SHA-256, a CA whose key usage allows signing
+certificates, with a 2048-bit RSA key and a subject key identifier, and
+_ca.der_ must be the same certificate. Each _yubikey-SERIAL.pem_ must be
+named *Dukovo Secure Boot signing (YubiKey SERIAL)*, signed by the CA with
+RSA and SHA-256, not a CA, with the digital-signature key usage and not
+the certificate-signing one, allowing code signing, with a 2048-bit RSA
+key, a subject key identifier and an authority key identifier that is the
+CA's. With *--yubikey-helper*, each slot 94's public key must be the
+certificate's. It does not read the certificates' validity dates, their
+path length or whether an extension is marked critical. It prints every
+problem it found, one a line, or the YubiKeys whose certificates it
+checked and the CA certificate's SHA-256, which the runbook records
+(_releases/README.md_).
+
+*secure-boot update* writes to *--out* the authenticated write that
+appends the certificate in *--add-cert*, PEM or DER, to the firmware's
+*db* or *dbx*, signed in slot 93 of the YubiKey by the CA, whose PIN and
+touch it asks for. The write is dated now, and a firmware takes an append
+whatever the variable's last time was. A machine that enrolled Dukovo's
+certificate holds the CA in its *KEK*, so it takes the write: with *dbx*
+and the certificate of a signing key that was lost, the write revokes
+that key (the handbook's chapter *Keys and incidents*). A release carries such a
+write under _/system/boot/secure-boot/updates/_, and *secureboot
+update-dbx* applies it (*secureboot*(8)).
+
+*secure-boot fetch* and *verify-build* read the release the update
+server at _url_ serves, from the first root in *--root*, and compare it
+with the release the list *--list* names, which was made of the tree
+*--tree*, an unsigned build of the same commit. The two must differ only
+in the signatures of the boot programs, which each must carry, verified
+against the CA in *--secure-boot-ca*, and the program must be the tree's
+once both have no signature. *fetch* then writes the served programs
+into the tree; *verify-build* changes nothing. *ob release verify-build*
+runs the second, and *ob release images* the first.
+
 # CANARIES
 
 The canaries are the project's own machines that take each release
@@ -397,8 +471,9 @@ or with *--json* prints *{"url": ..., "published": false}*, and succeeds.
 
 *--root* _file_
 	Check against the root in _file_ instead of the system's; for
-	*fetch* and *medium*, the first root to read the server from; for
-	*sums*, the root that names the release key that signs.
+	*fetch*, *medium*, *secure-boot fetch* and *secure-boot verify-build*,
+	the first root to read the server from; for *sums*, the root that names
+	the release key that signs.
 
 *--version* _version_
 	The release to check, when the repository holds several; the
@@ -447,13 +522,32 @@ or with *--json* prints *{"url": ..., "published": false}*, and succeeds.
 	*offer* and *medium*, the tree the release list was made of.
 
 *--keys* _dir_
-	The keys *keys* made.
+	The keys *keys* made; for *secure-boot sign* and *update*, the
+	folder of the Secure Boot certificates.
+
+*--dir* _dir_
+	For *secure-boot check-keys*, the folder of the certificates.
+
+*--var* *db*|*dbx*, *--add-cert* _file_
+	For *secure-boot update*, the variable and the certificate to
+	append to it.
+
+*--list* _file_
+	For *secure-boot sign*, *fetch* and *verify-build*, the release list
+	of the build in *--tree*.
+
+*--secure-boot-ca* _file_
+	The Secure Boot CA's certificate, which the boot programs of
+	*medium*, *secure-boot fetch* and *verify-build* must verify
+	against.
 
 *--yubikey-helper* _file_
 	Sign on a YubiKey, through the helper _file_, tools/yubikey-piv.py
 	in the source tree, which asks for the PIN and the touch: with its
 	key in slot 95 for *offer*, *channel*, *advisories*, *pull* and
-	*sums*, which the newest root must name for targets.
+	*sums*, which the newest root must name for targets; in slot 94 for
+	*secure-boot sign* and in slot 93 for *secure-boot update*; and, for
+	*secure-boot check-keys*, to read slot 94's public key.
 
 *--serial* _number_
 	The YubiKey to use, by the serial number on its label, when more
@@ -494,7 +588,7 @@ or with *--json* prints *{"url": ..., "published": false}*, and succeeds.
 	*list*, the file that takes the list, in place of the standard
 	output; for *rescue*, the EFI system partition's mount point; for
 	*pack*, the update file; for *online-key*, the public half of the
-	key.
+	key; for *secure-boot update*, the file that takes the write.
 
 *--commit* _commit_, *--toolchain* _toolchain_
 	The git commit and the Rust toolchain the release was built from,

@@ -68,6 +68,9 @@ memory = "128M"
 #   first in BootOrder (ADR 0963). The release's boot manager, which it
 #   copies to the EFI system partitions, is in /system/boot/dukovo, which
 #   is not among what every service reads.
+# - The Secure Boot state, which says whether the machine runs under its
+#   owner's own keys, and then a boot program signed by Dukovo alone is
+#   held for the owner's signature instead of being written (ADR 0967).
 [permissions]
 files.root-subvolumes = ["@system.a", "@system.b", "@system.new", "@firmware"]
 files.efi-system = "read-write"
@@ -93,6 +96,7 @@ files.read = [
     "/system/state/bundled/services",
     "/system/state/troubleshoot",
     "/system/boot/dukovo",
+    "/system/state/secureboot",
     "/processes",
 ]
 admin.hardware = true

@@ -18,10 +18,10 @@ use alloc::vec::Vec;
 use efiapi::gop::{self, Gop};
 use efiapi::handoff::{self, Handoff};
 use efiapi::memory::{Kept, MemoryType, PAGE_SIZE, Placement, allocate_pages};
-use efiapi::{Firmware, acpi};
+use efiapi::{Firmware, acpi, vars};
 use startup_image::cmdline;
 use startup_image::framebuffer::{self, Framebuffer};
-use startup_image::mb2::{self, EfiMap, Module, Parts};
+use startup_image::mb2::{self, EfiMap, Module, Parts, SecureBoot};
 
 use crate::load::Loaded;
 use crate::map;
@@ -44,6 +44,7 @@ pub struct Information {
     rsdp_v1: Option<[u8; RSDP_V1_SIZE]>,
     rsdp_v2: Option<Vec<u8>>,
     system_table: u64,
+    secure_boot: SecureBoot,
 }
 
 impl Information {
@@ -67,6 +68,7 @@ impl Information {
             rsdp_v2: self.rsdp_v2.as_deref(),
             system_table: self.system_table,
             efi_map,
+            secure_boot: self.secure_boot,
         }
     }
 }
@@ -127,7 +129,8 @@ pub fn prepare(firmware: &Firmware, own: &Own, loaded: Loaded<'_>) -> Result<Pre
     })
 }
 
-/// The kernel's command line, loader name, modules, screen and ACPI.
+/// The kernel's command line, loader name, modules, screen, ACPI and what
+/// the firmware says of Secure Boot.
 fn information(firmware: &Firmware, own: &Own, loaded: &Loaded<'_>) -> Information {
     let version = own.about.version.as_deref();
     let command_line = cmdline::kernel_line(&own.request, &own.flags, version);
@@ -151,6 +154,24 @@ fn information(firmware: &Firmware, own: &Own, loaded: &Loaded<'_>) -> Informati
         rsdp_v1,
         rsdp_v2,
         system_table: acpi::system_table_address(firmware),
+        secure_boot: secure_boot(firmware),
+    }
+}
+
+/// What the firmware's variables say of Secure Boot, for the kernel's
+/// lockdown (ADR 0968). A `SecureBoot` the stub cannot read counts as on,
+/// so that a firmware fault cannot leave the kernel open; the modes are for
+/// the log, and one that cannot be read is left unset.
+fn secure_boot(firmware: &Firmware) -> SecureBoot {
+    let Ok(on) = vars::secure_boot(firmware) else {
+        say(firmware, "Cannot read SecureBoot; the kernel locks down as if Secure Boot is on.");
+        return SecureBoot { read_failed: true, ..SecureBoot::default() };
+    };
+    SecureBoot {
+        on,
+        setup_mode: vars::setup_mode(firmware).unwrap_or(false),
+        deployed_mode: vars::deployed_mode(firmware).unwrap_or(false),
+        read_failed: false,
     }
 }
 

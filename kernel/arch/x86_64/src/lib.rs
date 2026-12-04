@@ -839,6 +839,23 @@ impl PageTable for Arch {
     fn describe(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
         let (places, moved) = kaslr::statistics();
         let (map_places, window_places) = memory::layout_places();
+        if let Some(state) = entry::SECURE_BOOT.get() {
+            let on = if state.read_failed {
+                "not read by the startup stub"
+            } else if state.on {
+                "on"
+            } else {
+                "off"
+            };
+            let mode = if state.setup_mode {
+                ", setup mode"
+            } else if state.deployed_mode {
+                ", deployed mode"
+            } else {
+                ""
+            };
+            line(format_args!("Secure Boot: {on}{mode}"));
+        }
         line(format_args!("Random: {}", random::Summary));
         match kaslr::status() {
             kaslr::Status::On => line(format_args!(

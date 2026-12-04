@@ -13,6 +13,8 @@
 //! turns the menu into lines of ASCII for the serial ports and the text
 //! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
 //! names the serial ports the menu runs on and reads ACPI's SPCR table.
+//! [`sbat`] decides whether a startup image's stub has been revoked, and
+//! what the machine's revocation level is.
 //! [`first_disk`] says which of the firmware's boot options the stick's
 //! *Boot from first disk* may start.
 //!
@@ -30,6 +32,7 @@ pub mod look;
 pub mod menu;
 pub mod plan;
 pub mod ports;
+pub mod sbat;
 pub mod sheet;
 pub mod text;
 pub mod tune;

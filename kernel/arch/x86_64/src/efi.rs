@@ -39,6 +39,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use radix_acpi::Memory;
 use radix_bootinfo::{EfiMemoryDescriptor, EfiMemoryMap, efi_memory_type};
+use radix_hal::lockdown::{self, Lockdown, Reason};
 use radix_hal::{MemoryKind, VariableError, VariableSpace};
 use radix_sync::{Once, SpinLock};
 
@@ -80,6 +81,24 @@ mod offset {
     pub const SET_VARIABLE: usize = 88;
     pub const QUERY_VARIABLE_INFO: usize = 128;
 }
+
+/// `EFI_GLOBAL_VARIABLE`, 8be4df61-93ca-11d2-aa0d-00e098032b8c, as it lies
+/// in memory: the vendor of `SecureBoot`.
+const GLOBAL_VARIABLE: [u8; 16] = [
+    0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c,
+];
+
+/// `SecureBoot` in UCS-2, with its NUL.
+const SECURE_BOOT: [u16; 11] = {
+    let ascii = b"SecureBoot\0";
+    let mut name = [0; 11];
+    let mut at = 0;
+    while at < name.len() {
+        name[at] = ascii[at] as u16;
+        at += 1;
+    }
+    name
+};
 
 /// The bit of a UEFI status that makes it an error rather than a warning.
 const ERROR: u64 = 1 << 63;
@@ -229,10 +248,42 @@ pub fn init(system_table: Option<u64>, map: Option<EfiMemoryMap<'static>>) {
                 bytes >> 10
             );
             let _ = RUNTIME.set(runtime);
+            check_secure_boot();
         }
         Err(why) => {
             radix_klog::warn!("EFI: {why}, so the firmware's variables are out of reach");
         }
+    }
+}
+
+/// Holds the firmware's own `SecureBoot` against what the boot loader said
+/// (ADR 0968), and takes the stronger: a firmware that says on locks the
+/// kernel down where GRUB, which gives no word of it, did not. Every flag
+/// read before now was read without lockdown then, which the warning says.
+/// A stub that found Secure Boot on where the firmware now says off keeps
+/// the kernel locked down: the stub's read came from code the firmware
+/// checked.
+fn check_secure_boot() {
+    let mut value = [0u8; 1];
+    let firmware_on = match variable(&GLOBAL_VARIABLE, &SECURE_BOOT, &mut value) {
+        Ok((_, length)) => length == 1 && value[0] == 1,
+        Err(VariableError::NotFound) => false,
+        // The boot loader's word stands.
+        Err(_) => return,
+    };
+    let stub_on = crate::entry::SECURE_BOOT.get().is_some_and(|state| state.on);
+    if firmware_on && lockdown::lockdown() == Lockdown::Off {
+        lockdown::raise(Reason::Firmware);
+        radix_klog::warn!(
+            "Lockdown: on (integrity): {}, though the boot loader did not say so; the flags \
+             read before this line were taken without it",
+            Reason::Firmware
+        );
+    } else if !firmware_on && stub_on {
+        radix_klog::warn!(
+            "EFI: the firmware says Secure Boot is off, though the startup stub found it on; \
+             lockdown stays on"
+        );
     }
 }
 

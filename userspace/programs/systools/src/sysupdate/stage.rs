@@ -16,21 +16,32 @@
 //! the spare as the update to try. Until that last write the running
 //! slot is the one that starts, whatever happens; a slot left half built
 //! is removed at the next start, by the health check.
+//!
+//! Where the firmware starts only programs the owner's own Secure Boot
+//! key signed, the last write waits ([`finish`]): the spare's folder on
+//! the EFI system partitions is Dukovo's signature alone, which the
+//! firmware would refuse. The stage writes a note ([`super::held`]) and
+//! says so, and `secureboot sign` calls [`offer_held`] once it has added
+//! the owner's signature to the folder.
 
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use slots::Slot;
 use slots::restore;
 use slots::version::Version;
 use system_release::archive::Archive;
 use system_release::list::{Entry, Kind, Release, sha256_file};
 use system_release::store::Store;
 
+use super::esp_slot::{self, Disk, Listed, Partition, Prepared};
+use super::held::{self, Update};
 use super::online::{self, Plan};
 use super::place::{self, BUILDING, Root};
 use super::space;
-use super::{esp_slot, keep_rescue};
+use super::{firmware, keep_rescue};
+use crate::secureboot::own;
 use crate::subvolume;
 use crate::util::{Fail, fail};
 
@@ -154,9 +165,7 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
     let from = root.about(root.running).map_or_default(|about| about.version);
     snapshot_for_fallback(root, &from, &release.version)?;
 
-    let (copies, _) = place::state(root)?;
-    place::write(&copies, next)?;
-    super::firmware::collect(root);
+    let held = finish(root, next)?;
     // Rescue is written from it once it proves itself (ADR 0543).
     let source = match (asked.repo, &store) {
         (Some(_), Files::Archive(archive)) => keep_rescue::Source::File(archive),
@@ -164,6 +173,10 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
         (None, _) => keep_rescue::Source::Server,
     };
     keep_rescue::keep(&source, &release);
+    if let Some(held) = held {
+        say_held(&held);
+        return Ok(());
+    }
     say(&format!(
         "staged Dukovo {} in slot {}: it starts at the next restart, with {} tries to prove \
          itself, and Dukovo {} starts again if it does not",
@@ -172,6 +185,144 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
         slots::state::TRIES,
         root.about(root.running).map_or_else(|| "of the running slot".into(), |a| a.version)
     ));
+    Ok(())
+}
+
+/// The last write of a stage, where the spare is built, sealed and written
+/// on the EFI system partitions: the slot state names it as the update to
+/// try ([`offer`]), and `None` is given back. Where only the owner's
+/// signature starts a program, the state is left as it is and the spare is
+/// noted instead, as what is returned: it is offered by [`offer_held`]
+/// once `secureboot sign` has signed its folder.
+///
+/// # Errors
+///
+/// If the slot state or the note cannot be written, or the spare does not
+/// say its version, which the note names it by.
+pub(crate) fn finish(root: &Root, next: slots::State) -> Result<Option<Update>, Fail> {
+    finish_with(Path::new(held::FOLDER), own::holds_for_signature(), Update::of_spare(root), || {
+        offer(root, next)
+    })
+}
+
+/// As [`finish`], with the folder of the notes, whether the owner's
+/// signature is awaited, what the spare holds, and the write that offers
+/// the spare.
+fn finish_with(
+    folder: &Path,
+    awaiting_signature: bool,
+    spare: Option<Update>,
+    offer: impl FnOnce() -> Result<(), Fail>,
+) -> Result<Option<Update>, Fail> {
+    if !awaiting_signature {
+        offer()?;
+        return Ok(None);
+    }
+    let spare = spare.ok_or_else(|| {
+        fail("the spare slot does not say its version (startup/slot.env): it cannot be held".into())
+    })?;
+    held::hold_update(folder, &spare)
+        .map_err(|err| crate::util::failed(&folder.join(held::UPDATE).display(), err))?;
+    Ok(Some(spare))
+}
+
+/// Writes the slot state `next`, which names the spare as the update to
+/// try, and removes the firmware sets no slot names.
+fn offer(root: &Root, next: slots::State) -> Result<(), Fail> {
+    let (copies, _) = place::state(root)?;
+    place::write(&copies, next)?;
+    firmware::collect(root);
+    Ok(())
+}
+
+/// Says that `held` is built and waits for the owner's signature, and
+/// tells whoever is signed in.
+pub(crate) fn say_held(held: &Update) {
+    say(&format!(
+        "staged {}, held until it is signed for Secure Boot: run `secureboot sign`",
+        held.describe()
+    ));
+    let ready = "The update is ready: sign it for Secure Boot with `secureboot sign`";
+    if let Err(why) = crate::notifyd::send("sysupdate", ready, "", crate::notifyd::Urgency::Normal)
+    {
+        say(&format!("cannot tell the consoles: {}", why.message));
+    }
+}
+
+/// Offers the update held for the owner's signature, if one is: the slot
+/// state names the spare as the update to try, as the stage that built it
+/// would have, and the note is removed. For `secureboot sign`, last, once
+/// every boot program on every EFI system partition has the owner's
+/// signature.
+///
+/// The note is checked first: the spare must still hold the version or
+/// firmware set it names, and its folder must be on each partition. A note
+/// that no longer matches is removed and said, and nothing is offered.
+/// Takes the stage's lock, which the caller does not hold.
+///
+/// Gives what was offered, as `Dukovo 1.2.1 in slot B`, or `None` when
+/// nothing was held or the note did not match.
+///
+/// # Errors
+///
+/// If the lock is taken, the slot state refuses (an update is being tried,
+/// or this is not the default slot) or cannot be written, or a partition
+/// cannot be read. The note stays then, and `sign` can be run again.
+pub(crate) fn offer_held(root: &Root) -> Result<Option<String>, Fail> {
+    let _lock = place::lock()?;
+    let folder = Path::new(held::FOLDER);
+    let Some(note) = held::update(folder) else { return Ok(None) };
+    let spare = root.running.other();
+    let files = esp_slot::prepare(&root.path(""), &root.slot(spare), &Listed::Held);
+    let names = place::partitions(root)?;
+    let partitions: Vec<Disk> = names.iter().map(|name| Disk::of(name)).collect();
+    let partitions: Vec<&dyn Partition> = partitions.iter().map(|p| p as &dyn Partition).collect();
+    let checked = files.map_err(|why| why.message).and_then(|files| {
+        still_holds(&note, spare, Update::of_spare(root).as_ref(), &files, &partitions)
+    });
+    if let Err(why) = checked {
+        held::clear(folder, held::UPDATE)
+            .map_err(|err| crate::util::failed(&folder.join(held::UPDATE).display(), err))?;
+        say(&format!(
+            "the update held for the owner's signature is not offered, and is forgotten: {why}; \
+             stage it again"
+        ));
+        return Ok(None);
+    }
+    let (_, state) = place::state(root)?;
+    let next = state.stage(root.running).map_err(|why| fail(why.to_string()))?;
+    offer(root, next)?;
+    held::clear(folder, held::UPDATE)
+        .map_err(|err| crate::util::failed(&folder.join(held::UPDATE).display(), err))?;
+    Ok(Some(note.describe()))
+}
+
+/// Why `note` no longer matches, if it does not: the spare slot `spare`,
+/// which holds `held_now`, is not what the note names, or its folder, as
+/// `files` say it is, is not on each of `partitions`, as the release's or
+/// with signatures added.
+fn still_holds(
+    note: &Update,
+    spare: Slot,
+    held_now: Option<&Update>,
+    files: &[Prepared],
+    partitions: &[&dyn Partition],
+) -> Result<(), String> {
+    let letter = spare.letter().to_ascii_uppercase();
+    if note.slot != spare {
+        return Err(format!(
+            "the note names slot {}, and the spare is slot {letter}",
+            note.slot.letter()
+        ));
+    }
+    match held_now {
+        Some(now) if now == note => {}
+        Some(now) => return Err(format!("slot {letter} holds {} now", now.describe())),
+        None => return Err(format!("slot {letter} holds nothing now")),
+    }
+    for partition in partitions {
+        esp_slot::holds(*partition, spare, files)?;
+    }
     Ok(())
 }
 
@@ -187,6 +338,9 @@ pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
 pub(crate) fn seal(root: &Root, copies: &[place::Copies], state: slots::State) -> Result<(), Fail> {
     let spare = root.running.other();
     let building = root.path(BUILDING);
+    // What an earlier stage held is replaced, and the note names it.
+    held::clear(Path::new(held::FOLDER), held::UPDATE)
+        .map_err(|err| crate::util::failed(&held::UPDATE, err))?;
     let named = copies
         .iter()
         .flat_map(|esp| [esp.first, esp.second])
@@ -665,5 +819,76 @@ mod tests {
         paths.sort_unstable();
         assert_eq!(paths, ["added", "edited", "grown"]);
         assert_eq!(found.bytes, 4 + 4 + 3);
+    }
+
+    fn spare(version: &str) -> Update {
+        Update { slot: Slot::B, version: version.into(), firmware: None }
+    }
+
+    #[test]
+    fn a_stage_that_awaits_no_signature_offers_the_slot_and_writes_no_note() {
+        let folder = crate::secureboot::own::testing::scratch("stage-offered");
+        let offered = std::cell::Cell::new(false);
+        let held = finish_with(&folder, false, Some(spare("1.2.1")), || {
+            offered.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(held, None);
+        assert!(offered.get());
+        assert_eq!(held::update(&folder), None);
+    }
+
+    #[test]
+    fn a_stage_that_awaits_the_owner_s_signature_writes_the_note_and_offers_nothing() {
+        let folder = crate::secureboot::own::testing::scratch("stage-held");
+        let held = finish_with(&folder, true, Some(spare("1.2.1")), || {
+            panic!("the slot state must not change")
+        })
+        .unwrap();
+        assert_eq!(held, Some(spare("1.2.1")));
+        assert_eq!(held::update(&folder), Some(spare("1.2.1")));
+        // A newer stage replaces the note whole.
+        finish_with(&folder, true, Some(spare("1.2.2")), || Ok(())).unwrap();
+        assert_eq!(held::update(&folder), Some(spare("1.2.2")));
+        // A spare that does not say what it is cannot be held.
+        assert!(finish_with(&folder, true, None, || Ok(())).is_err());
+    }
+
+    fn files() -> Vec<Prepared> {
+        vec![Prepared { name: "startup.efi", bytes: crate::secureboot::own::testing::program(3) }]
+    }
+
+    #[test]
+    fn a_note_is_kept_while_the_spare_and_its_folder_are_what_it_names() {
+        let mut part = esp_slot::fake::Fake::new("vda1");
+        let prepared = files();
+        esp_slot::put_on(&mut part, Slot::B, &prepared).unwrap();
+        let note = spare("1.2.1");
+        let at: [&dyn Partition; 1] = [&part];
+        assert!(still_holds(&note, Slot::B, Some(&note), &prepared, &at).is_ok());
+    }
+
+    #[test]
+    fn a_note_that_no_longer_matches_is_refused() {
+        let mut part = esp_slot::fake::Fake::new("vda1");
+        let prepared = files();
+        esp_slot::put_on(&mut part, Slot::B, &prepared).unwrap();
+        let note = spare("1.2.1");
+        let at: [&dyn Partition; 1] = [&part];
+        let refused = |note: &Update, spare: Slot, now: Option<&Update>, at: &[&dyn Partition]| {
+            still_holds(note, spare, now, &prepared, at).unwrap_err()
+        };
+        assert!(refused(&note, Slot::B, Some(&spare("1.2.2")), &at).contains("holds Dukovo 1.2.2"));
+        assert!(refused(&note, Slot::B, None, &at).contains("holds nothing"));
+        assert!(refused(&note, Slot::A, Some(&note), &at).contains("names slot b"));
+        let named = Update { firmware: Some("2026.1".into()), ..spare("1.2.1") };
+        assert!(refused(&named, Slot::B, Some(&note), &at).contains("holds Dukovo 1.2.1"));
+        let empty = esp_slot::fake::Fake::new("vdb1");
+        assert!(refused(&note, Slot::B, Some(&note), &[&part, &empty]).contains("not there"));
+        let mut other = esp_slot::fake::Fake::new("vdc1");
+        let changed = [Prepared { name: "startup.efi", bytes: b"other".to_vec() }];
+        esp_slot::put_on(&mut other, Slot::B, &changed).unwrap();
+        assert!(refused(&note, Slot::B, Some(&note), &[&other]).contains("not the file"));
     }
 }

@@ -19,6 +19,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+authenticode = { path = "../authenticode" }
 fatmap = { path = "../../../boot/fatmap" }
 libfuzzer-sys = "0.4.13"
 ring = "0.17.14"
@@ -101,6 +102,13 @@ bench = false
 [[bin]]
 name = "startup-image"
 path = "fuzz_targets/startup-image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "authenticode-parse"
+path = "fuzz_targets/authenticode-parse.rs"
 test = false
 doc = false
 bench = false

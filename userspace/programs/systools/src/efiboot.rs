@@ -151,7 +151,7 @@ pub(crate) fn get_of(low: u64, high: u64, name: &str) -> Result<Option<Vec<u8>>,
 
 /// `text` as UCS-2, little-endian, without a NUL: as the kernel takes
 /// names. Characters past UCS-2 become U+FFFD.
-fn ucs2(text: &str) -> Vec<u8> {
+pub(crate) fn ucs2(text: &str) -> Vec<u8> {
     text.chars()
         .map(|c| u16::try_from(u32::from(c)).unwrap_or(0xfffd))
         .flat_map(u16::to_le_bytes)

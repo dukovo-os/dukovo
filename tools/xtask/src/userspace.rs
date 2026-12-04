@@ -323,6 +323,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/rtrace", "systools"),
     ("system/commands/script", "systools"),
     ("system/commands/scrub", "systools"),
+    ("system/commands/secureboot", "systools"),
     ("system/commands/sensors", "systools"),
     ("system/commands/sendmail", "systools"),
     ("system/commands/serial", "systools"),
@@ -572,6 +573,7 @@ pub const HOST_TESTED: &[&str] = &[
     "accounts",
     "aids",
     "audio",
+    "authenticode",
     "catalog-repo",
     "consoled",
     "desktop-reader",
@@ -844,6 +846,13 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // partitions (ADR 0960), and which each release proves before it
     // replaces the one there.
     files.push((BOOT_MANAGER_PATH.to_string(), crate::boot::build(ctx)?.manager));
+    // Microsoft's certificates and signed updates, which secureboot(8)
+    // writes to a machine's firmware (ADR 0967).
+    files.extend(crate::secure_boot_objects::carried(ctx)?);
+    // Dukovo's certificate authority, which `secureboot enroll dukovo`
+    // enrolls: the project's once the key ceremony made it, the test
+    // authority for every build that signs with the test key.
+    files.extend(crate::secure_boot::carried_ca(ctx));
     // GRUB's images, which rgrub-setup(8) puts on disks (ADR 0306).
     let grub = crate::grub::build(ctx)?;
     let images = grub.disk_images(ctx, &ctx.out.join("sysroot").join(crate::grub::SYSTEM_DIR))?;

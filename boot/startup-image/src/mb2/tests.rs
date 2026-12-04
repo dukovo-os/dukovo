@@ -3,6 +3,9 @@
 
 use radix_bootinfo::{BootInfo, EfiMemoryDescriptor, Firmware, MemoryRegion, framebuffer_type};
 
+/// The Dukovo tag's number, as a list of tag types gives it.
+const DUKOVO: u32 = radix_bootinfo::tag_type::DUKOVO;
+
 use super::*;
 use crate::framebuffer::{Field, Rgb};
 use crate::memory;
@@ -77,6 +80,7 @@ fn bare(map: &[u8]) -> Parts<'_> {
         rsdp_v2: None,
         system_table: 0x7fe0_0000,
         efi_map: efi_map(map),
+        secure_boot: SecureBoot::default(),
     }
 }
 
@@ -142,6 +146,7 @@ fn mb2_read_back_by_the_kernel() {
         rsdp_v2: Some(&rsdp_v2),
         system_table: 0x7fe0_1000,
         efi_map: efi_map(&map),
+        secure_boot: SecureBoot { on: true, deployed_mode: true, ..SecureBoot::default() },
     };
     let needed = size(&parts, map.len());
     let mut out = vec![0xaa; needed + 64];
@@ -155,7 +160,7 @@ fn mb2_read_back_by_the_kernel() {
 
     let info = BootInfo::parse(&out[..length]).unwrap();
     let kinds: Vec<u32> = info.tags().map(|tag| tag.typ).collect();
-    assert_eq!(kinds, [1, 2, 3, 3, 3, 6, 8, 12, 14, 15, 17]);
+    assert_eq!(kinds, [1, 2, 3, 3, 3, 6, 8, 12, 14, 15, 17, DUKOVO]);
     assert_eq!(walk(&out[..length]).len(), kinds.len() + 1);
     assert_eq!(info.command_line(), Some("loader=dukovo image=1.2.0 live -- quiet"));
     assert_eq!(info.boot_loader_name(), Some("Dukovo boot manager 1.2.0"));
@@ -209,6 +214,34 @@ fn mb2_read_back_by_the_kernel() {
     assert!(!descriptors[0].is_runtime());
     assert_eq!(info.tag(17).unwrap().data.len(), 8 + map.len());
     assert_eq!(&info.tag(17).unwrap().data[8..], &map[..]);
+
+    let secure_boot = info.secure_boot().unwrap();
+    assert!(secure_boot.on && secure_boot.deployed_mode);
+    assert!(!secure_boot.setup_mode && !secure_boot.read_failed);
+    assert_eq!(info.tag(DUKOVO).unwrap().data, [0b101, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn mb2_the_dukovo_tag_carries_each_bit_the_kernel_reads() {
+    let map = map();
+    let each = [
+        SecureBoot { on: true, ..SecureBoot::default() },
+        SecureBoot { setup_mode: true, ..SecureBoot::default() },
+        SecureBoot { deployed_mode: true, ..SecureBoot::default() },
+        SecureBoot { read_failed: true, ..SecureBoot::default() },
+        SecureBoot::default(),
+    ];
+    for secure_boot in each {
+        let out = written(&Parts { secure_boot, ..bare(&map) });
+        let read = BootInfo::parse(&out).unwrap().secure_boot().unwrap();
+        let read = SecureBoot {
+            on: read.on,
+            setup_mode: read.setup_mode,
+            deployed_mode: read.deployed_mode,
+            read_failed: read.read_failed,
+        };
+        assert_eq!(read, secure_boot);
+    }
 }
 
 #[test]
@@ -221,7 +254,7 @@ fn mb2_leaves_out_what_the_machine_does_not_have() {
     };
     let out = written(&parts);
     let info = BootInfo::parse(&out).unwrap();
-    assert_eq!(info.tags().map(|tag| tag.typ).collect::<Vec<_>>(), [1, 2, 6, 12, 17]);
+    assert_eq!(info.tags().map(|tag| tag.typ).collect::<Vec<_>>(), [1, 2, 6, 12, 17, DUKOVO]);
     assert_eq!(info.modules().count(), 0);
     assert_eq!(info.framebuffer(), None);
     assert_eq!(info.acpi_rsdp(), None);
@@ -231,7 +264,7 @@ fn mb2_leaves_out_what_the_machine_does_not_have() {
     let out = written(&only_old);
     let info = BootInfo::parse(&out).unwrap();
     assert_eq!(info.acpi_rsdp(), Some(&[7u8; 20][..]));
-    assert_eq!(info.tags().map(|tag| tag.typ).collect::<Vec<_>>(), [1, 2, 6, 12, 14, 17]);
+    assert_eq!(info.tags().map(|tag| tag.typ).collect::<Vec<_>>(), [1, 2, 6, 12, 14, 17, DUKOVO]);
 }
 
 #[test]
@@ -247,7 +280,7 @@ fn mb2_tags_are_padded_whatever_their_lengths() {
         let tags = walk(&out);
         assert_eq!(
             tags.iter().map(|&(kind, ..)| kind).collect::<Vec<_>>(),
-            [1, 2, 3, 6, 12, 17, 0]
+            [1, 2, 3, 6, 12, 17, DUKOVO, 0]
         );
         let info = BootInfo::parse(&out).unwrap();
         assert_eq!(info.command_line(), Some(text.as_str()));

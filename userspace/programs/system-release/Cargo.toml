@@ -11,6 +11,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Secure Boot's signatures on the boot programs (ADR 0966), signed on a
+# YubiKey and checked against Dukovo's certificate.
+authenticode = { path = "../authenticode" }
+# The PEM text of certificates and keys, which the YubiKey helper prints and
+# releases/keys/secure-boot/ holds.
+base64 = "0.22.1"
 # The canaries' receiver reads each request's head with httparse
 # (ADR 0533), as hyper does.
 httparse = "1.10.1"

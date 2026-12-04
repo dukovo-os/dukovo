@@ -131,8 +131,9 @@ Linux does: some firmware has failed to start with its store full.
 	Say whether the firmware has Secure Boot on, in one line and nothing
 	else: *SecureBoot: enabled*, *SecureBoot: disabled*, or *SecureBoot:
 	absent* where the firmware has no such variable. The install stick's
-	Repair startup (*dukovo-install*(8)) reads it, as Dukovo's startup files
-	are not signed for Secure Boot before 1.0.
+	Repair startup (*dukovo-install*(8)) reads it, to say whether the
+	startup files it writes start with Secure Boot on: a release's are
+	signed from 1.2 on (*secureboot*(8)).
 
 *-V*, *--version*; *-h*, *--help*
 	Say the version, or how to use it.

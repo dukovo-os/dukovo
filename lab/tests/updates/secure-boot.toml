@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+about = "A machine whose firmware is in setup mode enrolls Dukovo's certificate with Microsoft's, as the secure-boot boot test does, and starts again with Secure Boot on: secureboot status says user mode with Dukovo's certificate in db, the kernel is in lockdown and the start proves itself (design 1.2 step 1b)"
+time = "15m"
+fresh = true
+
+# A QEMU machine with secure_boot = true starts with an empty variable
+# store, which is the firmware's setup mode; any other machine skips.
+[[step]]
+run = "secureboot status --json"
+expect = '"setup_mode":true'
+or_skip = "needs a machine whose firmware is in setup mode: a QEMU machine with secure_boot = true"
+[[step]]
+run = "secureboot status"
+expect = ["Secure Boot: off, setup mode", "Keys: setup mode", "Lockdown: off"]
+# A restart before the first start is seen through shows the boot manager's
+# start-trouble screen at the next one.
+[[step]]
+serial = "is seen through"
+# A start proves itself after 10 seconds here, not two minutes.
+[[step]]
+run = '''sh -c 'printf "stable = 10\n" > /system/settings/sysupdate/health.toml' '''
+root = true
+# Without a Microsoft certificate in db, a signed shim would not start on
+# a real machine, so --yes takes the offer to add Microsoft's too.
+[[step]]
+run = "secureboot enroll dukovo --yes"
+root = true
+expect = "Restart, and turn Secure Boot on"
+[[step]]
+run = "sh -c '(sleep 2; reboot) > /dev/null 2>&1 &'"
+root = true
+[[step]]
+serial = "asked to restart the machine"
+# The kernel's word comes before Spark starts the slot.
+[[step]]
+serial = "Lockdown: on (integrity)"
+[[step]]
+serial = "spark: started slot a, @system.a"
+[[step]]
+serial = "is seen through"
+[[step]]
+wait = "ready"
+[[step]]
+run = "secureboot status"
+expect = ["Secure Boot: on, user mode", "Keys: Dukovo's certificate in db", "Lockdown: on (integrity)"]
+[[step]]
+run = "cat /kernel/security/lockdown"
+expect = "none [integrity]"

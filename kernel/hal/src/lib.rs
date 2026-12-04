@@ -33,6 +33,7 @@ pub mod clock;
 pub mod cmdline;
 pub mod hyperv;
 pub mod idle;
+pub mod lockdown;
 pub mod user;
 pub mod vmware;
 

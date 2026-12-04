@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 use boot_manager::plan::{
     Image, Inputs, Kind, RescueFiles, SavedEntry, Settings, SlotFiles, SlotImage, TrialRead,
 };
+use boot_manager::sbat;
 use efiapi::{Firmware, Handle, file, file::Volume, vars};
 use slots::envblock;
 use slots::once::{self, Once};
@@ -128,7 +129,9 @@ pub fn read(firmware: &Firmware, disk: &mut Disk<'_>, shift_held: bool) -> Found
         image: None,
         windows: windows(firmware, disk),
         firmware_settings: vars::os_indications_supported(firmware).is_ok_and(|bits| bits & 1 != 0),
-        secure_boot: vars::secure_boot(firmware).unwrap_or(false),
+        // One that cannot be read counts as on, as the stub and the kernel
+        // take it (ADR 0968): the editor stays shut.
+        secure_boot: vars::secure_boot(firmware).unwrap_or(true),
         shift_held,
         problems,
     };
@@ -138,6 +141,32 @@ pub fn read(firmware: &Firmware, disk: &mut Disk<'_>, shift_held: bool) -> Found
         Kind::Tests => found.image = image(disk, "boot/tests.efi", &mut found.problems),
     }
     found
+}
+
+/// The machine's SBAT level (design 6): the higher of the manager's own
+/// minimum and `SbatLevel`, which is raised to the minimum when it is
+/// lower. The write happens before anything starts, so that an older
+/// manager started later refuses what this one does. A variable that
+/// cannot be read or written is noted, and the manager's minimum stands.
+pub fn sbat_level(firmware: &Firmware, problems: &mut Vec<String>) -> u32 {
+    let stored = match vars::get_variable(firmware, sbat::LEVEL_VARIABLE, &vars::DUKOVO) {
+        Ok(variable) => variable,
+        Err(status) => {
+            problems.push(format!("{} cannot be read: {status}", sbat::LEVEL_VARIABLE));
+            None
+        }
+    };
+    let held = stored.as_ref().map(|variable| variable.data.as_slice());
+    let minimum = sbat::MIN_STUB_GENERATION;
+    if let Some(level) = sbat::raised(minimum, held) {
+        let attributes = vars::NON_VOLATILE | vars::BOOT_SERVICE_ACCESS;
+        let written =
+            vars::set_variable(firmware, sbat::LEVEL_VARIABLE, &vars::DUKOVO, attributes, &level);
+        if let Err(status) = written {
+            problems.push(format!("{} cannot be raised: {status}", sbat::LEVEL_VARIABLE));
+        }
+    }
+    sbat::level(minimum, held)
 }
 
 /// What a partition with no readable `start.env` starts: by the files that

@@ -17,7 +17,7 @@ use startup_image::modules::{self, FileRef, Modules};
 use startup_image::pe::{self, Layout};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, VERSION};
+use crate::{Context, Ctx, Error, Result, VERSION, secure_boot};
 
 /// The target the boot programs build for.
 pub const TARGET: &str = "x86_64-unknown-uefi";
@@ -38,6 +38,12 @@ pub const SYSTEM_NAME: &str = "Dukovo Server";
 /// format defines.
 const SBAT_HEADER: &str =
     "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n";
+
+/// The generation of the `dukovo-stub` line of a startup image's `.sbat`
+/// (ADR 0969). A release raises it when a flaw in the stub must not be
+/// started again: the boot manager built from the same value refuses a
+/// startup image below it, and remembers it in the firmware's `SbatLevel`.
+pub const STUB_SBAT_GENERATION: u32 = 1;
 
 /// `DllCharacteristics`: the image may be loaded at any address.
 const DYNAMIC_BASE: u16 = 0x0040;
@@ -104,8 +110,9 @@ pub fn host_lints(ctx: &Ctx) -> Vec<std::process::Command> {
 
 /// The boot programs, built and checked.
 pub struct Boot {
-    /// `boot-manager.efi`, which goes on every UEFI image and in each
-    /// release as `system/boot/dukovo/boot.efi`.
+    /// `boot-manager.efi`, signed with the test key (a copy made beside
+    /// cargo's output), which goes on every UEFI image and in each release
+    /// as `system/boot/dukovo/boot.efi`.
     pub manager: PathBuf,
     /// `boot-stub.efi`, which every startup image is made from.
     pub stub: PathBuf,
@@ -125,6 +132,8 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     let mut cmd = cargo(ctx, "build");
     // The menu's letters, which the manager's build script includes.
     cmd.env("DUKOVO_BOOT_ASSETS", &letters);
+    // The lowest generation of the stub's `.sbat` line the manager starts.
+    cmd.env("DUKOVO_STUB_SBAT_GENERATION", STUB_SBAT_GENERATION.to_string());
     cmd.args(["-p", "boot-manager", "-p", "boot-stub", "--target", TARGET, "--release"]);
     // The checkout's, the crates' and Rust's paths, which panic messages
     // hold, written as names that are the same on every machine (ADR 0535).
@@ -137,11 +146,17 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
         .arg(format!("target.{TARGET}.rustflags={}", crate::repro::toml_array(&flags)));
     process::run(ctx, &mut cmd)?;
     let dir = ctx.target.join("boot").join(TARGET).join("release");
-    let boot = Boot { manager: dir.join("boot-manager.efi"), stub: dir.join("boot-stub.efi") };
+    let built = dir.join("boot-manager.efi");
+    let stub = dir.join("boot-stub.efi");
     let sheet = std::fs::read(&letters).context(|| format!("reading {}", letters.display()))?;
-    check_program(&boot.manager, Some(&sheet))?;
-    check_program(&boot.stub, None)?;
-    Ok(boot)
+    check_program(&built, Some(&sheet))?;
+    check_program(&stub, None)?;
+    // A copy beside cargo's output, which stays unsigned: cargo leaves
+    // it alone when nothing changed, and signing it in place would add a
+    // second signature at the next build.
+    let manager = ctx.target.join("boot").join("signed").join("boot.efi");
+    secure_boot::sign_copy(&secure_boot::test_key(ctx)?, &built, &manager)?;
+    Ok(Boot { manager, stub })
 }
 
 /// Draws the boot menu's letters into `target/boot-assets/letters.bin`, and
@@ -247,6 +262,25 @@ pub fn startup_image(
     kernel: Part<'_>,
     modules: &[(&str, Part<'_>)],
 ) -> Result<Vec<u8>> {
+    startup_image_of_stub(boot, kind, release, flags, kernel, modules, STUB_SBAT_GENERATION)
+}
+
+/// [`startup_image`] whose `.sbat` gives the stub the generation
+/// `stub_generation`: the Secure Boot boot tests make an image of a stub
+/// that a release has revoked, which the boot manager refuses.
+///
+/// # Errors
+///
+/// As [`startup_image`].
+pub fn startup_image_of_stub(
+    boot: &Boot,
+    kind: Kind,
+    release: Release<'_>,
+    flags: &str,
+    kernel: Part<'_>,
+    modules: &[(&str, Part<'_>)],
+    stub_generation: u32,
+) -> Result<Vec<u8>> {
     let reference = |part: Part<'_>| -> Result<FileRef> {
         let sha256 = match part.from {
             Source::Hash(sha256) => sha256,
@@ -278,8 +312,10 @@ pub fn startup_image(
     };
     let about = about::write(&about).map_err(|why| Error::new(format!(".about: {why}")))?;
     let listed = modules::write(&listed).map_err(|why| Error::new(format!(".modules: {why}")))?;
-    let sbat =
-        format!("{SBAT_HEADER}dukovo-stub,1,Dukovo,dukovo-stub,{VERSION},https://dukovo.org\n");
+    let sbat = format!(
+        "{SBAT_HEADER}dukovo-stub,{stub_generation},Dukovo,dukovo-stub,{VERSION},\
+         https://dukovo.org\n"
+    );
     let stub = std::fs::read(&boot.stub).context(|| format!("reading {}", boot.stub.display()))?;
     pe::with_sections(
         &stub,
@@ -429,7 +465,32 @@ mod tests {
         let sbat = std::str::from_utf8(sections.get(".sbat").unwrap().data).unwrap();
         assert_eq!(sbat.lines().count(), 2);
         assert!(sbat.starts_with("sbat,1,SBAT Version,"));
-        assert!(sbat.contains(&format!("dukovo-stub,1,Dukovo,dukovo-stub,{VERSION},")));
+        assert!(sbat.contains(&format!(
+            "dukovo-stub,{STUB_SBAT_GENERATION},Dukovo,dukovo-stub,{VERSION},"
+        )));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_startup_image_of_a_revoked_stub_says_generation_0_and_changes_nothing_else() {
+        let dir = scratch("revoked");
+        let stub = dir.join("stub.efi");
+        std::fs::write(&stub, program(NX_COMPAT | DYNAMIC_BASE, 0x6000_0020)).unwrap();
+        let kernel = dir.join("radix");
+        std::fs::write(&kernel, b"kernel").unwrap();
+        let boot = Boot { manager: dir.join("manager.efi"), stub };
+        let release = Release { version: "1.2.0", date: "2026-12-04" };
+        let part = || Part { name: "radix", from: Source::File(&kernel) };
+        let current = startup_image(&boot, Kind::Slot, release, "", part(), &[]).unwrap();
+        let revoked =
+            startup_image_of_stub(&boot, Kind::Slot, release, "", part(), &[], 0).unwrap();
+        let sbat = |image: &[u8]| {
+            let sections = pe::sections(image, Layout::File).unwrap();
+            String::from_utf8(sections.get(".sbat").unwrap().data.to_vec()).unwrap()
+        };
+        assert!(sbat(&revoked).contains(&format!("dukovo-stub,0,Dukovo,dukovo-stub,{VERSION},")));
+        let current_line = format!("dukovo-stub,{STUB_SBAT_GENERATION},");
+        assert_eq!(sbat(&current).replace(&current_line, "dukovo-stub,0,"), sbat(&revoked));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -369,3 +369,53 @@ fn pe_reads_the_dll_characteristics() {
     assert_eq!(dll_characteristics(&file), Ok(0x0140));
     assert_eq!(dll_characteristics(b"not an image"), Err(PeError::NotPe));
 }
+
+#[test]
+fn pe_file_layout_names_what_a_signature_covers() {
+    let mut file = stub(0x200);
+    let optional = 0x44 + 20;
+    // The sections' table order is the reverse of their order in the file.
+    let table = 0x40 + 4 + 20 + 240;
+    put32(&mut file, table + 20, 0x400);
+    put32(&mut file, table + 40 + 20, 0x200);
+    let layout = file_layout(&file).unwrap();
+    assert_eq!(
+        layout,
+        FileLayout {
+            checksum: optional + 64,
+            certificate_entry: Some(optional + 112 + 4 * 8),
+            certificate_table: (0, 0),
+            size_of_headers: 0x200,
+            sections: vec![(0x200, 0x200), (0x400, 0x200)],
+        }
+    );
+    put32(&mut file, optional + 112 + 4 * 8, 0x600);
+    put32(&mut file, optional + 112 + 4 * 8 + 4, 0x18);
+    assert_eq!(file_layout(&file).unwrap().certificate_table, (0x600, 0x18));
+    // Four data directories: the certificate table has no entry.
+    put32(&mut file, optional + 108, 4);
+    assert_eq!(file_layout(&file).unwrap().certificate_entry, None);
+}
+
+#[test]
+fn pe_file_layout_refuses_sections_outside_the_body() {
+    let table = 0x40 + 4 + 20 + 240;
+    let mut file = stub(0x200);
+    put32(&mut file, table + 40 + 16, 0x400);
+    assert_eq!(
+        file_layout(&file).unwrap_err(),
+        PeError::Damaged("a section's data lies outside the file's body")
+    );
+    let mut file = stub(0x200);
+    put32(&mut file, table + 20, 0x100);
+    assert_eq!(
+        file_layout(&file).unwrap_err(),
+        PeError::Damaged("a section's data lies outside the file's body")
+    );
+    let mut file = stub(0x200);
+    put32(&mut file, 0x44 + 20 + 60, 0x100);
+    assert_eq!(
+        file_layout(&file).unwrap_err(),
+        PeError::Damaged("SizeOfHeaders does not cover the section table")
+    );
+}

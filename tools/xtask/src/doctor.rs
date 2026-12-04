@@ -826,6 +826,30 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
     // Linux's restic, and leaves that part out without it; CI's boot jobs
     // install it.
     note_programs("restic", &["restic"], "the restic-backup boot test's last steps", "restic");
+    // The authenticode crate's tests compare its signatures with what these
+    // read and write; off CI they leave the comparison out without them.
+    let secure_boot = ["sbverify", "osslsigncode", "sign-efi-sig-list", "cert-to-efi-sig-list"];
+    note_programs(
+        "Secure Boot tools",
+        &secure_boot,
+        "the authenticode tests' comparisons",
+        "sbsigntool, osslsigncode and efitools",
+    );
+    // The YubiKey helper's tests of Secure Boot's keys make and read real
+    // certificates with it; off CI they leave those out without it.
+    let cryptography = Command::new("python3")
+        .args(["-I", "-c", "import cryptography"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if cryptography {
+        println!("  ok       {:<15} cryptography", "Python");
+    } else {
+        println!(
+            "  note     {:<15} cryptography not installed; only the YubiKey helper's tests of \
+             Secure Boot's keys need it (package python3-cryptography)",
+            "Python"
+        );
+    }
     match crate::lab::tool_found() {
         Some(path) => println!("  ok       {:<15} {}", "dukovo-lab", path.display()),
         None => println!(

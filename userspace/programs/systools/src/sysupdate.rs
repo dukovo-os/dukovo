@@ -31,6 +31,7 @@ mod documents;
 pub(crate) mod esp_slot;
 pub(crate) mod firmware;
 pub mod health;
+pub(crate) mod held;
 pub(crate) mod keep_boot;
 pub(crate) mod keep_rescue;
 pub(crate) mod later;
@@ -43,7 +44,7 @@ pub(crate) mod stage;
 pub(crate) mod starts;
 pub(crate) mod verify;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use slots::Slot;
 use slots::restore;
@@ -173,6 +174,7 @@ fn read_facts(root: &place::Root) -> Result<documents::Facts, Fail> {
             }
         }),
         rescue: keep_rescue::held(),
+        waiting: held::Waiting::read(Path::new(held::FOLDER)),
         partitions: copies
             .iter()
             .map(|copy| documents::Partition {
@@ -252,6 +254,27 @@ fn say_status(facts: &documents::Facts) {
         Some(version) => println!("Rescue: Dukovo {version}"),
         None => println!("Rescue: not written since the install"),
     }
+    say_waiting(&facts.waiting);
+}
+
+/// What waits for the owner's signature, one line each, and how to sign.
+fn say_waiting(waiting: &held::Waiting) {
+    if waiting.is_empty() {
+        return;
+    }
+    if let Some(update) = &waiting.update {
+        println!(
+            "Held for the owner's signature: an update, {}, not offered yet",
+            update.describe()
+        );
+    }
+    if let Some(version) = &waiting.boot_manager {
+        println!("Held for the owner's signature: the boot manager of Dukovo {version}");
+    }
+    if let Some(version) = &waiting.rescue {
+        println!("Held for the owner's signature: Rescue of Dukovo {version}");
+    }
+    println!("Run `secureboot sign` to sign what is held and finish it");
 }
 
 /// `sysupdate check` and `download`: what the update server offers this
@@ -376,6 +399,20 @@ pub(crate) fn unstage() -> Result<i32, Fail> {
     let root = place::root()?;
     let _lock = place::lock()?;
     let (copies, state) = place::state(&root)?;
+    let folder = Path::new(held::FOLDER);
+    // An update held for the owner's signature is not offered yet, so the
+    // slot state names no update; the note is what there is to remove.
+    if let Some(waiting) = held::update(folder) {
+        held::clear(folder, held::UPDATE).map_err(|err| util::failed(&folder.display(), err))?;
+        println!(
+            "sysupdate: {} will not be offered; {} goes on starting",
+            waiting.describe(),
+            place::named(&root, root.running)
+        );
+        if state.trying.is_none() {
+            return Ok(0);
+        }
+    }
     let update = state.trying;
     let next = state.unstage(root.running).map_err(|why| fail(why.to_string()))?;
     place::write(&copies, next)?;

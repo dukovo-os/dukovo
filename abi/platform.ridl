@@ -77,6 +77,15 @@ const GLOBAL_VARIABLE_LOW: u64 = 0x11d2_93ca_8be4_df61;
 /// See GLOBAL_VARIABLE_LOW.
 const GLOBAL_VARIABLE_HIGH: u64 = 0x8c2b_0398_e000_0daa;
 
+/// The UEFI image security database's vendor,
+/// d719b2cb-3d3a-4596-a3bc-dad00e67656f, whose variables `db` and `dbx`
+/// hold the keys and hashes Secure Boot allows and refuses, in two halves
+/// as GLOBAL_VARIABLE_LOW and GLOBAL_VARIABLE_HIGH are. (Since release
+/// 1.2, ADR 0968.)
+const IMAGE_SECURITY_DATABASE_LOW: u64 = 0x4596_3d3a_d719_b2cb;
+/// See IMAGE_SECURITY_DATABASE_LOW.
+const IMAGE_SECURITY_DATABASE_HIGH: u64 = 0x6f65_670e_d0da_bca3;
+
 /// The longest UEFI variable `efi_variable` reads and `set_efi_variable`
 /// writes, in bytes: a firmware's whole store is seldom larger.
 const EFI_VARIABLE_MAX: u32 = 262144;
@@ -198,7 +207,14 @@ interface platform = 0x0010 version 3 {
     /// kernel writes only what the boot manager reads from the global
     /// vendor (ADR 0313): `Boot####`, `BootOrder`, `BootNext`, `Timeout`,
     /// `Driver####`, `DriverOrder`, `SysPrep####`, `SysPrepOrder` and
-    /// `OsIndications`; any other fails with not_permitted. A write that
+    /// `OsIndications`; and Secure Boot's keys, `PK` and `KEK` of the global
+    /// vendor and `db` and `dbx` of IMAGE_SECURITY_DATABASE (since release
+    /// 1.2, ADR 0968), only as signed writes, which the firmware checks:
+    /// with the attributes non_volatile, boot_service_access,
+    /// runtime_access and time_based_authenticated_write_access, and
+    /// append_write or not, and data that is never empty, or it fails with
+    /// invalid_argument. Any other variable fails with not_permitted. A
+    /// write that
     /// would leave the firmware less than 5 KiB of room fails with
     /// no_space, as Linux refuses it: some firmware no longer starts with
     /// its store full. Fails with read_only where the firmware will not
