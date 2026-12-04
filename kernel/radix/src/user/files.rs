@@ -38,7 +38,7 @@ use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};
 use radix_abi::{UserBuffer, file, terminal};
-use radix_cap::{CapError, ObjectKind, Rights, SlotRef};
+use radix_cap::{CapError, ObjectKind, Rights, SlotRef, SpaceId};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
@@ -758,6 +758,36 @@ pub fn directory_method(
     directory_call(user, found, label, args, Paths::Caller)
 }
 
+/// radix-directory(2)'s `rename`, for [`directory_call`]. Out of line: the
+/// two names it acts for are not in that frame (ADR 0058).
+#[inline(never)]
+fn rename(
+    me: &Caller,
+    cspace: SpaceId,
+    found: &Found,
+    args: &[u64; 8],
+    paths: Paths<'_>,
+) -> Result<()> {
+    let a = directory::RenameArgs::decode(args)?;
+    let dir = directory_of(found, Rights::WRITE)?;
+    let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
+    let (mut from, mut to) = (Path::Empty, Path::Empty);
+    let (from, to) = (from.take(a.from, paths)?, to.take(a.to, paths)?);
+    let (who, to_who) = (who(me, found.cap.rights(), dir)?, who(me, to_cap.rights(), &to_dir)?);
+    let (from, to) = (from.as_str()?, to.as_str()?);
+    let moving = if notify::watched() {
+        let sides = ((&who, &dir.at, from), (&to_who, &to_dir.at, to));
+        notices::before_rename(vfs()?, sides.0, sides.1)
+    } else {
+        None
+    };
+    vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to).map_err(fs::status)?;
+    if let Some(moving) = moving {
+        notices::renamed(moving);
+    }
+    Ok(())
+}
+
 /// The directory interface, with the paths where `paths` says: the
 /// caller's own, or the Linux table's (ADR 0611), for the methods in
 /// [`GIVEN_PATHS`]. Out of line: the interface's one copy, for both.
@@ -925,24 +955,7 @@ pub(super) fn directory_call(
             answer(label, 0, [0; 8])
         }
         directory::RENAME => {
-            let a = directory::RenameArgs::decode(args)?;
-            let dir = directory_of(found, Rights::WRITE)?;
-            let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
-            let (mut from, mut to) = (Path::Empty, Path::Empty);
-            let (from, to) = (from.take(a.from, paths)?, to.take(a.to, paths)?);
-            let (who, to_who) =
-                (who(&me, found.cap.rights(), dir)?, who(&me, to_cap.rights(), &to_dir)?);
-            let (from, to) = (from.as_str()?, to.as_str()?);
-            let moving = if notify::watched() {
-                let sides = ((&who, &dir.at, from), (&to_who, &to_dir.at, to));
-                notices::before_rename(vfs()?, sides.0, sides.1)
-            } else {
-                None
-            };
-            vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to).map_err(fs::status)?;
-            if let Some(moving) = moving {
-                notices::renamed(moving);
-            }
+            rename(&me, cspace, found, args, paths)?;
             answer(label, 0, [0; 8])
         }
         directory::LIST => {
@@ -965,7 +978,7 @@ pub(super) fn directory_call(
             let follow = !a.flags.contains(PathFlags::NO_FOLLOW);
             vfs()?
                 .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-                    put_status(dir.name.map.as_ref(), mount, node, a.buffer)
+                    put_status(&me, dir.name.map.as_ref(), mount, node, a.buffer)
                 })
                 .map_err(fs::status)??;
             answer(label, 0, [0; 8])
@@ -2752,7 +2765,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             // A view's folder shows the directory under it (ADR 0640).
             let below = file.at.under();
             let at = below.as_ref().unwrap_or(&file.at);
-            put_status(file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
+            put_status(&me, file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
             answer(label, 0, [0; 8])
         }
         file::SET_TIMES => {
@@ -4452,8 +4465,12 @@ fn refused_as_not_permitted(err: radix_vfs::Error) -> radix_abi::Status {
 }
 
 /// Writes what `node`, on `mount`, is to the caller's `buffer` as a
-/// FileStatus, as a capability with the user map `map` shows it.
+/// FileStatus, as a capability with the user map `map` shows it to the
+/// caller `me`. Out of line: the status and what the caller is inside the
+/// map are not in the frame of `directory_call` (ADR 0058).
+#[inline(never)]
 fn put_status(
+    me: &Caller,
     map: Option<&UserMapRef>,
     mount: &Mount,
     node: &NodeRef,
@@ -4463,7 +4480,7 @@ fn put_status(
     if len < directory::FileStatus::SIZE {
         return Err(error(Kernel::InvalidArgument));
     }
-    let bytes = status_bytes(map, mount, node);
+    let bytes = status_bytes(me, map, mount, node);
     UserOut { address, len }.put(0, &bytes).map_err(fs::status)
 }
 
@@ -4485,21 +4502,22 @@ pub(super) fn status_given(
     let map = dir.name.map.as_ref();
     vfs()?
         .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-            status_bytes(map, mount, node)
+            status_bytes(&me, map, mount, node)
         })
         .map_err(fs::status)
 }
 
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
-/// the user map `map` shows it ([`shown`]).
+/// the user map `map` shows it to the caller `me` ([`shown`]).
 fn status_bytes(
+    me: &Caller,
     map: Option<&UserMapRef>,
     mount: &Mount,
     node: &NodeRef,
 ) -> [u8; directory::FileStatus::SIZE] {
     use directory::FileStatus as S;
     let (mut stat, mount) = (node.stat(), mount.id);
-    let access = shown(map, node, &mut stat);
+    let access = shown(me, map, node, &mut stat);
     let mut bytes = [0u8; S::SIZE];
     for (at, value) in [
         (S::OFFSET_SIZE, stat.size),
@@ -4526,17 +4544,25 @@ fn status_bytes(
     bytes
 }
 
-/// What `node`, whose status is `stat`, shows through a capability with
-/// the user map `map` (ADR 0632): the owner, group and mode of its
-/// record, and the kind and device numbers it names, which go in `stat`;
-/// or with no record, its real owner and group as the map shows them and
-/// its real mode. Without a map, what it is. The node is never changed:
-/// only what is copied out.
-fn shown(map: Option<&UserMapRef>, node: &NodeRef, stat: &mut radix_vfs::Stat) -> Access {
-    let real = node.access();
-    let Some(map) = map else { return real };
-    let Some(record) = node.owner_record() else { return map.map.shown(real) };
-    if let Some(kind) = record.kind {
+/// What `node`, whose status is `stat`, shows the caller `me` through a
+/// capability with the user map `map` (ADR 0632): the owner, group and mode
+/// of its record, and the kind and device numbers it names, which go in
+/// `stat`; or with no record, its real owner and group as the map shows
+/// them and its real mode. A caller in a map made below `map` sees the
+/// owner and group by its own map's ids, 65534 for one it has none for
+/// ([`radix_vfs::owners::InsideWho::seen`]). Without a map, what it is.
+/// The node is never changed: only what is copied out.
+#[inline(never)]
+fn shown(
+    me: &Caller,
+    map: Option<&UserMapRef>,
+    node: &NodeRef,
+    stat: &mut radix_vfs::Stat,
+) -> Access {
+    let Some(map) = map else { return node.access() };
+    if let Some(record) = node.owner_record()
+        && let Some(kind) = record.kind
+    {
         stat.kind = kind;
         stat.device = match kind {
             Kind::BlockDevice | Kind::CharDevice => {
@@ -4545,7 +4571,7 @@ fn shown(map: Option<&UserMapRef>, node: &NodeRef, stat: &mut radix_vfs::Stat) -
             _ => 0,
         };
     }
-    record.access()
+    me.inside(map).seen(&**node)
 }
 
 /// Writes what Btrfs keeps of a subvolume to `out`, as a SubvolumeInfo

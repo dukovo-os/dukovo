@@ -25,8 +25,11 @@
 //! user and group, as Linux has a caller outside a user namespace use an
 //! idmapped mount: the person's own, or for anyone else an id the map
 //! gives none, which matches no owner and no group, with no capabilities
-//! inside ([`InsideWho::outside`]). One in another map acts as such an id
-//! with none.
+//! inside ([`InsideWho::outside`]). One in a map made below the
+//! capability's acts as the ids its own map's ranges and the capability's
+//! make of its own ([`InsideWho::nested`]), as Linux's ids are the
+//! machine's whichever namespace shows them. One in any other map acts as
+//! such an id with none.
 
 use core::cell::OnceCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -165,6 +168,19 @@ impl UserMap {
         lines.map_or_else(|| which.of(self), |lines| &lines[..])
     }
 
+    /// Whether it lies below `above`: `above` is one of the maps its
+    /// parents lead to, at most [`LEVEL_MAX`] of them.
+    pub fn lies_below(&self, above: &UserMapRef) -> bool {
+        let mut up = self.parent.as_ref();
+        while let Some(parent) = up {
+            if KArc::ptr_eq(parent, above) {
+                return true;
+            }
+            up = parent.parent.as_ref();
+        }
+        false
+    }
+
     /// Whether `setgroups` may be called inside it, as Linux's
     /// `userns_may_setgroups` has it: once its groups are set, and unless
     /// `deny` was written to `/proc/<n>/setgroups`.
@@ -206,8 +222,11 @@ impl Caller {
     /// through: its file-system user and group, other groups and
     /// effective capabilities if it is in that map; the inside ids the
     /// map gives its real user and group, with no capabilities, if it is
-    /// in none; and an id the map gives none (`UNMAPPED`), with none, if
-    /// it is in another, or is no process's.
+    /// in none; the ids its own map's ranges and `map`'s make of its,
+    /// with capabilities that count only over the files its map has ids
+    /// for, if it is in a map made below `map` ([`InsideWho::nested`]); and
+    /// an id the map gives none (`UNMAPPED`), with none, if it is in any
+    /// other, or is no process's.
     pub fn inside<'a>(&'a self, map: &'a UserMapRef) -> InsideWho<'a> {
         let held = self.held.get_or_init(|| Some(sched::running()?.user()?.process.credentials()));
         let (user, group, groups, capabilities) = match held.as_deref() {
@@ -220,9 +239,22 @@ impl Caller {
                 let held = &inside.credentials;
                 (held.fs_user, held.fs_group, held.groups(), held.effective)
             }
+            Some(credentials::Credentials { inside: Some(inside), .. })
+                if inside.map.lies_below(map) =>
+            {
+                let held = &inside.credentials;
+                return InsideWho::nested(
+                    &map.map,
+                    &inside.map.map,
+                    held.fs_user,
+                    held.fs_group,
+                    held.groups(),
+                    held.effective,
+                );
+            }
             _ => (UNMAPPED, UNMAPPED, &[][..], 0),
         };
-        InsideWho { map: &map.map, user, group, groups, capabilities }
+        InsideWho { map: &map.map, user, group, groups, capabilities, within: None }
     }
 }
 

@@ -3825,6 +3825,9 @@ static int read_map_line(const char *path, unsigned long line[3]) {
 static void unshare_nested_body(void) {
 	uid_t uid = geteuid();
 	gid_t gid = getegid();
+	// Before the first namespace: a container's map is not the whole of the
+	// ids, and a namespace of the program's own is not either.
+	int shows_ids = !on_dukovo || in_container();
 	char path[PATH_MAX], other[96];
 	unsigned long line[3];
 	in_scratch(path, sizeof(path), "nested-file");
@@ -3864,11 +3867,13 @@ static void unshare_nested_body(void) {
 	unsigned int owner = LINUX_OVERFLOW_ID;
 	CHECK(ioctl(user, LINUX_NS_GET_OWNER_UID, &owner) == 0 && owner == 0);
 	close(user);
-	// The program's own file is root's here. (Dukovo shows a file's owner
-	// as a map gives it through a directory capability that was given the
-	// map, not for a namespace the program made.)
+	// The program's own file is root's here, whoever it is outside. (Dukovo
+	// shows a file's owner as a map gives it through a directory capability
+	// that was given a map, as a container's files are: for a namespace
+	// made below that map, and not for one made where the files are not
+	// shown through one.)
 	struct stat st;
-	if(!on_dukovo)
+	if(shows_ids)
 		CHECK(stat(path, &st) == 0 && st.st_uid == 0);
 	// Writing the first one's setgroups needs privilege over it, which this
 	// namespace's program does not have, though it has over its own.
@@ -4086,6 +4091,53 @@ static void setns_owner(void) {
 	in_child(setns_owner_body);
 }
 
+// A file a program made, in a user namespace below the one it made first:
+// it opens for its owner, who is inside id 0 there whoever the owner is
+// outside; stat shows that id; chown takes it, or any other id the map
+// holds, and is EINVAL for an id it does not, as 5 is here (ADR 0639).
+// Where files are shown through a capability that was given a map (a
+// container's), this is what a namespace made below that map has; made
+// where they are not, Dukovo leaves the ids of the files as they are, and
+// the file opens for the program that is its owner.
+static void nested_owner_body(void) {
+	uid_t uid = geteuid();
+	gid_t gid = getegid();
+	int shows_ids = !on_dukovo || in_container();
+	char path[PATH_MAX];
+	in_scratch(path, sizeof(path), "owned-file");
+	make_file(path, 1, 'o', 0600);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(uid, gid) == 0);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(map_to_root(0, 0) == 0);
+	CHECK(getuid() == 0 && getgid() == 0);
+	int fd = open(path, O_RDWR);
+	CHECK(fd >= 0);
+	if(fd >= 0) {
+		if(shows_ids) {
+			struct stat st;
+			CHECK(fstat(fd, &st) == 0 && st.st_uid == 0 && st.st_gid == 0);
+			CHECK(fchown(fd, 0, 0) == 0);
+			CHECK_ERROR(fchown(fd, 5, 5), EINVAL);
+			CHECK_ERROR(fchown(fd, 5, (gid_t)-1), EINVAL);
+			CHECK_ERROR(fchown(fd, (uid_t)-1, 5), EINVAL);
+			CHECK(fstat(fd, &st) == 0 && st.st_uid == 0 && st.st_gid == 0);
+		}
+		close(fd);
+	}
+	unlink(path);
+}
+
+static void nested_owner(void) {
+	if(no_files) {
+		skip("no directory of files");
+		return;
+	}
+	if(!namespaces_allowed())
+		return;
+	in_child(nested_owner_body);
+}
+
 struct test_case {
 	const char *name;
 	void (*run)(void);
@@ -4149,6 +4201,7 @@ static const struct test_case CASES[] = {
 	{"chroot_dot", chroot_dot},
 	{"bind_through_link", bind_through_link},
 	{"setns_owner", setns_owner},
+	{"nested_owner", nested_owner},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };

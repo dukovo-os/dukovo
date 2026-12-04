@@ -3557,7 +3557,7 @@ mod owner_records {
     }
 
     fn inside(map: &IdMap, user: u32, capabilities: u64) -> InsideWho<'_> {
-        InsideWho { map, user, group: user, groups: &[], capabilities }
+        InsideWho { map, user, group: user, groups: &[], capabilities, within: None }
     }
 
     /// The person acting through a capability with a map, as `inside`.
@@ -3871,7 +3871,7 @@ mod owner_records {
         let person = InsideWho::outside(&map, PERSON, PERSON);
         assert_eq!(
             person,
-            InsideWho { map: &map, user: 0, group: 0, groups: &[], capabilities: 0 }
+            InsideWho { map: &map, user: 0, group: 0, groups: &[], capabilities: 0, within: None }
         );
         let stranger = InsideWho::outside(&map, 1234, 1234);
         assert_eq!((stranger.user, stranger.group), (UNMAPPED, UNMAPPED));
@@ -3905,6 +3905,337 @@ mod owner_records {
         vfs.open(&outside, &root, "box/new", makes(Access { mode: 0o666, ..real })).unwrap();
         let new = vfs.resolve(&K, &root, "box/new").unwrap();
         assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+    }
+
+    /// A map made below `map()`'s by writing `lines` (inside id, outside
+    /// id, count), whose outside ids are `map()`'s inside ids, with its
+    /// ranges composed into machine ids as the Linux table composes them:
+    /// the one of `map()`'s ranges that holds a line gives its machine ids.
+    /// `0 1000 1` written is `0 100999 1` held.
+    fn below(lines: &[(u32, u32, u32)]) -> IdMap {
+        let composed: std::vec::Vec<_> = lines
+            .iter()
+            .map(|&(inside, outside, count)| {
+                let machine = if outside == 0 {
+                    assert_eq!(count, 1);
+                    PERSON
+                } else {
+                    assert!(outside + count <= 65537);
+                    100_000 + (outside - 1)
+                };
+                (inside, machine, count)
+            })
+            .collect();
+        IdMap::new(ranges(&composed), ranges(&composed), PERSON, PERSON).unwrap()
+    }
+
+    fn nested<'a>(map: &'a IdMap, within: &'a IdMap, user: u32, caps: u64) -> InsideWho<'a> {
+        InsideWho::nested(map, within, user, user, &[], caps)
+    }
+
+    #[test]
+    fn a_nested_caller_is_who_its_ids_stand_for_in_the_map_above() {
+        let map = map();
+        // Written `0 1000 1`: its root is the map's 1000.
+        let n = below(&[(0, 1000, 1)]);
+        let root = nested(&map, &n, 0, ALL);
+        assert_eq!((root.user, root.group), (1000, 1000));
+        assert_eq!(root.within, Some(&n));
+        // A file of container 1000 is its owner's, and one of the
+        // container's root is no one it stands for.
+        let mine = Access { owner: 1000, group: 1000, mode: 0o600 };
+        assert!(root.owns(mine));
+        assert!(root.may(mine, Kind::File, want::READ | want::WRITE));
+        let roots = Access { owner: 0, group: 0, mode: 0o600 };
+        assert!(!root.owns(roots));
+        assert!(!root.may(roots, Kind::File, want::READ));
+        // An id its own map gives none is no one's, whatever the owner. Its
+        // capabilities, which it has in its own map, are still over the
+        // files that map has ids for, as Linux's are for a process whose
+        // user the map written does not hold.
+        let stranger = nested(&map, &n, 5, 0);
+        assert_eq!((stranger.user, stranger.group), (UNMAPPED, UNMAPPED));
+        assert!(!stranger.owns(mine) && !stranger.owns(roots));
+        assert!(!stranger.may(mine, Kind::File, want::READ));
+        let capable = nested(&map, &n, 5, ALL);
+        assert!(capable.owns(mine) && !capable.owns(roots));
+        // An id its map has, for a machine id the map above has none for,
+        // is no id of the map above.
+        let away = IdMap::new(ranges(&[(0, 7, 1)]), ranges(&[(0, 7, 1)]), PERSON, PERSON).unwrap();
+        let lost = nested(&map, &away, 0, ALL);
+        assert_eq!((lost.user, lost.group), (UNMAPPED, UNMAPPED));
+        // A caller of its own map's ids 0 and 1 stands for the map's 1000
+        // and 1001, and its other groups the same.
+        let two = below(&[(0, 1000, 1), (5, 1001, 1)]);
+        let grouped = InsideWho::nested(&map, &two, 0, 0, &[5, 9], 0);
+        assert!(grouped.in_group(1000) && grouped.in_group(1001));
+        assert!(!grouped.in_group(1002) && !grouped.in_group(0) && !grouped.in_group(9));
+        assert!(!grouped.in_group(UNMAPPED));
+        let (theirs, group_file) = (Access { owner: 33, group: 1001, mode: 0o060 }, Kind::File);
+        assert!(grouped.may(theirs, group_file, want::READ | want::WRITE));
+        assert!(!nested(&map, &two, 0, 0).may(theirs, group_file, want::READ));
+        // The ids of a caller in the map itself are as they were.
+        let own = InsideWho {
+            map: &map,
+            user: 1000,
+            group: 1000,
+            groups: &[],
+            capabilities: 0,
+            within: None,
+        };
+        assert!(own.owns(mine) && own.in_group(1000) && !own.in_group(1001));
+    }
+
+    #[test]
+    fn an_id_two_ranges_stand_for_is_taken_for_neither() {
+        // Linux never lets a map give an outside id twice; a map made
+        // whole may, and no id is then taken for another.
+        let twice = [(0, 1000, 1), (5, 1000, 1)];
+        let odd = IdMap::new(ranges(&twice), ranges(&twice), PERSON, PERSON).unwrap();
+        assert_eq!((odd.outside_user(0), odd.outside_user(5)), (None, None));
+        assert_eq!((odd.lift_user(1000), odd.lift_group(1000)), (None, None));
+        let n = below_map(&odd, &[(0, 5, 1)]);
+        let who = nested(&odd, &n, 0, ALL);
+        assert_eq!((who.user, who.group), (UNMAPPED, UNMAPPED));
+        let file = Access { owner: 0, group: 0, mode: 0o000 };
+        assert!(!who.may(file, Kind::File, want::READ));
+        // A map of ranges apart, as Linux has them, has each way.
+        let map = map();
+        assert_eq!((map.outside_user(0), map.outside_user(1)), (Some(PERSON), Some(100_000)));
+        assert_eq!((map.lift_user(100_999), map.lift_group(100_999)), (Some(1000), Some(1000)));
+        assert_eq!((map.outside_user(65537), map.lift_user(100_000 + 65536)), (None, None));
+        assert_eq!(map.lift_user(5), None);
+    }
+
+    /// A map below `above`, which holds `0 1000 1` as machine id 1000, whose
+    /// lines (inside, outside as `above`'s inside id, count) are composed
+    /// through `above`'s ranges.
+    fn below_map(above: &IdMap, lines: &[(u32, u32, u32)]) -> IdMap {
+        let composed: std::vec::Vec<_> = lines
+            .iter()
+            .map(|&(inside, outside, count)| {
+                let range = above.users().iter().find(|r| r.inside <= outside).unwrap();
+                (inside, range.outside + (outside - range.inside), count)
+            })
+            .collect();
+        IdMap::new(ranges(&composed), ranges(&composed), PERSON, PERSON).unwrap()
+    }
+
+    #[test]
+    fn a_nested_callers_capabilities_count_only_over_files_its_map_has_ids_for() {
+        let map = map();
+        let n = below(&[(0, 1000, 2)]);
+        let root = nested(&map, &n, 0, ALL);
+        let (r, w, x) = (want::READ, want::WRITE, want::EXECUTE);
+        let file = |owner, group, mode| Access { owner, group, mode };
+        // Owner and group both ids its map has: CAP_DAC_OVERRIDE and
+        // CAP_DAC_READ_SEARCH pass.
+        assert!(root.may(file(1001, 1001, 0o000), Kind::File, r | w));
+        assert!(root.may(file(1001, 1000, 0o000), Kind::Directory, r | x | w));
+        // The container's root, or a group, that its map gives no id for:
+        // they do not.
+        assert!(!root.may(file(0, 0, 0o000), Kind::File, r));
+        assert!(!root.may(file(1001, 0, 0o000), Kind::File, r));
+        assert!(!root.may(file(0, 1001, 0o000), Kind::File, w));
+        assert!(!root.may(file(0, 0, 0o000), Kind::Directory, r | x));
+        assert!(!root.may(file(UNMAPPED, 1000, 0o000), Kind::File, r));
+        // The bits still decide what the others may.
+        assert!(root.may(file(0, 0, 0o004), Kind::File, r));
+        // CAP_FOWNER, CAP_CHOWN and CAP_FSETID likewise.
+        let owner_is = |access| root.owns(access);
+        assert!(owner_is(file(1001, 1001, 0o600)) && !owner_is(file(0, 0, 0o600)));
+        let to = |owner| AccessChange { owner: Some(owner), ..AccessChange::default() };
+        let (kept, taken) = (file(1001, 1001, 0o644), file(0, 0, 0o644));
+        assert_eq!(root.may_change(kept, to(1000)).map(|c| c.owner), Ok(Some(1000)));
+        assert_eq!(root.may_change(taken, to(1000)), Err(Error::NotPermitted));
+        let chmod = AccessChange { mode: Some(0o2755), ..AccessChange::default() };
+        assert_eq!(root.may_change(file(1001, 1001, 0o644), chmod).unwrap().mode, Some(0o2755));
+        assert_eq!(root.may_change(file(1001, 0, 0o644), chmod), Err(Error::NotPermitted));
+        // A caller that has none counts none, whatever its map has.
+        assert!(!nested(&map, &n, 0, 0).may(file(1001, 1001, 0o000), Kind::File, r));
+        // A caller in the map itself is as it was: the map's ids are the
+        // ones its capabilities count over.
+        let own = InsideWho {
+            map: &map,
+            user: 0,
+            group: 0,
+            groups: &[],
+            capabilities: ALL,
+            within: None,
+        };
+        assert!(
+            own.may(file(0, 0, 0o000), Kind::File, r) && !own.may(file(70000, 0, 0), Kind::File, r)
+        );
+    }
+
+    #[test]
+    fn stat_shows_a_nested_caller_the_ids_its_own_map_has() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", person).unwrap();
+        let map = map();
+        let n = below(&[(0, 1000, 1), (7, 65534, 1)]);
+        let seen = nested(&map, &n, 0, 0);
+        let file = |name: &str, record: Option<&str>| {
+            vfs.open(
+                &K,
+                &root,
+                &std::format!("box/{name}"),
+                makes(Access { mode: 0o600, ..person }),
+            )
+            .unwrap();
+            let at = vfs.resolve(&K, &root, &std::format!("box/{name}")).unwrap();
+            if let Some(record) = record {
+                at.node.set_attribute(RECORD, record.as_bytes(), Setting::Either).unwrap();
+            }
+            at
+        };
+        // The container's 1000 shows as its root, and its root, which its
+        // map has no id for, as 65534.
+        let mine = file("mine", Some("1000:1000:0600:file"));
+        let roots = file("roots", Some("0:0:0600:file"));
+        assert_eq!(seen.seen(&*mine.node), Access { owner: 0, group: 0, mode: 0o600 });
+        assert_eq!(seen.seen(&*roots.node), Access { owner: 65534, group: 65534, mode: 0o600 });
+        // The container's 65534 is a real id, which its map has as 7; what
+        // the container gives no id shows as 65534, and is not that.
+        let nobody = file("nobody", Some("65534:65534:0600:file"));
+        assert_eq!(seen.seen(&*nobody.node).owner, 7);
+        let others = Access { owner: 1234, group: 1234, mode: 0o640 };
+        vfs.open(&K, &root, "box/others", makes(others)).unwrap();
+        let others = vfs.resolve(&K, &root, "box/others").unwrap();
+        assert_eq!(seen.seen(&*others.node).owner, 65534);
+        // A record of ids the container has none of shows 65534.
+        let odd = file("odd", Some("4000:4000:0600:file"));
+        assert_eq!(seen.seen(&*odd.node).owner, 65534);
+        // With no record, the person's own file shows as the container's
+        // root and then as the nested root's, which its map has only if
+        // it has the container's root.
+        let plain = file("plain", None);
+        assert_eq!(nested(&map, &below(&[(3, 0, 1)]), 3, 0).seen(&*plain.node).owner, 3);
+        assert_eq!(seen.seen(&*plain.node).owner, 65534);
+        // A caller in the map itself, or in none, is shown what the map
+        // shows.
+        let own = InsideWho::outside(&map, PERSON, PERSON);
+        assert_eq!(own.seen(&*plain.node), own.shown(&*plain.node));
+        assert_eq!(own.seen(&*roots.node), Access { owner: 0, group: 0, mode: 0o600 });
+    }
+
+    #[test]
+    fn a_nested_caller_names_the_ids_it_gives_chown_in_its_own_map() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", person).unwrap();
+        vfs.open(&K, &root, "box/file", makes(Access { mode: 0o600, ..person })).unwrap();
+        let file = vfs.resolve(&K, &root, "box/file").unwrap();
+        let map = map();
+        // Its ids 0 and 1 are the container's 1000 and 1001.
+        let n = below(&[(0, 1000, 2)]);
+        let who = mapped(nested(&map, &n, 0, ALL));
+        let gate = who.inside.unwrap();
+        let record =
+            || String::from_utf8_lossy(&file.node.get_attribute(RECORD).unwrap()).into_owned();
+        let chown = |owner, group| AccessChange::chown(Kind::File, owner, group);
+        file.node.set_attribute(RECORD, b"1000:1000:0600:file", Setting::Either).unwrap();
+        // To its 1, the container's 1001; then to its 0, the container's 1000.
+        set_access(&who, &gate, &*file.node, chown(Some(1), Some(1))).unwrap();
+        assert_eq!(record(), "1001:1001:0600:file");
+        set_access(&who, &gate, &*file.node, chown(Some(0), None)).unwrap();
+        assert_eq!(record(), "1000:1001:0600:file");
+        // To an id its map has none for: EINVAL, and nothing is written.
+        for (owner, group) in [(Some(5), None), (None, Some(5)), (Some(2), Some(0))] {
+            let refused = set_access(&who, &gate, &*file.node, chown(owner, group));
+            assert_eq!(refused, Err(Error::InvalidArgument), "{owner:?} {group:?}");
+        }
+        assert_eq!(record(), "1000:1001:0600:file");
+        // An id of its own map that the map above has no machine id's for:
+        // the same.
+        let away = IdMap::new(ranges(&[(0, 7, 1)]), ranges(&[(0, 7, 1)]), PERSON, PERSON).unwrap();
+        let lost = mapped(nested(&map, &away, 0, ALL));
+        let refused = set_access(&lost, &lost.inside.unwrap(), &*file.node, chown(Some(0), None));
+        assert_eq!(refused, Err(Error::InvalidArgument));
+        // A caller that is not nested names the map's ids, as it did.
+        let own = mapped(inside(&map, 1000, 0));
+        set_access(&own, &own.inside.unwrap(), &*file.node, chown(Some(1000), Some(1001))).unwrap();
+        assert_eq!(record(), "1000:1001:0600:file");
+        // What it may change is what it owns: a file of the container's
+        // root, which its map has no id for, is not its to change.
+        file.node.set_attribute(RECORD, b"0:0:0600:file", Setting::Either).unwrap();
+        let theirs = set_access(&who, &gate, &*file.node, chown(Some(1), None));
+        assert_eq!(theirs, Err(Error::NotPermitted));
+        let chmod = AccessChange { mode: Some(0o644), ..AccessChange::default() };
+        assert_eq!(set_access(&who, &gate, &*file.node, chmod), Err(Error::NotPermitted));
+        assert_eq!(record(), "0:0:0600:file");
+    }
+
+    #[test]
+    fn a_nested_root_reaches_and_makes_the_files_of_the_map_above_by_its_ids() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        let record = |name: &str, text: &str| {
+            let at = vfs.resolve(&K, &root, name).unwrap();
+            at.node.set_attribute(RECORD, text.as_bytes(), Setting::Either).unwrap();
+            at
+        };
+        vfs.make_directory(&K, &root, "work", person).unwrap();
+        record("work", "1000:1000:0755:dir");
+        vfs.make_directory(&K, &root, "tmp", person).unwrap();
+        record("tmp", "0:0:1777:dir");
+        for name in ["mine", "roots", "second"] {
+            vfs.open(
+                &K,
+                &root,
+                &std::format!("work/{name}"),
+                makes(Access { mode: 0o600, ..person }),
+            )
+            .unwrap();
+        }
+        record("work/mine", "1000:1000:0600:file");
+        record("work/roots", "0:0:0600:file");
+        record("work/second", "1001:1001:0000:file");
+        let map = map();
+        let n = below(&[(0, 1000, 1)]);
+        let n2 = below(&[(0, 1000, 2)]);
+        let nested_root = mapped(nested(&map, &n, 0, ALL));
+        // Its own files open, and the container's root's do not, though it
+        // has every capability.
+        let rw = opens(want::READ | want::WRITE);
+        assert!(vfs.open(&nested_root, &root, "work/mine", rw).is_ok());
+        assert_eq!(vfs.open(&nested_root, &root, "work/roots", rw).err(), Some(Error::Denied));
+        assert_eq!(vfs.open(&nested_root, &root, "work/second", rw).err(), Some(Error::Denied));
+        // The container's root, as itself, passes.
+        let container_root = mapped(inside(&map, 0, ALL));
+        assert!(vfs.open(&container_root, &root, "work/roots", rw).is_ok());
+        // What it makes has the container's ids for its own.
+        let made = makes(Access { mode: 0o666, ..person });
+        vfs.open(&nested_root, &root, "work/new", made).unwrap();
+        let new = vfs.resolve(&K, &root, "work/new").unwrap();
+        assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"1000:1000:0644:file");
+        // A sticky directory: it removes what is its own, and not what its
+        // map has no id for, with every capability.
+        let nested_root_inside = nested_root.inside.unwrap();
+        for (name, text) in [("a", "1000:1000:0600:file"), ("b", "0:0:0600:file")] {
+            let path = std::format!("tmp/{name}");
+            vfs.open(&K, &root, &path, makes(Access { mode: 0o600, ..person })).unwrap();
+            record(&path, text);
+        }
+        assert_eq!(vfs.remove(&nested_root, &root, "tmp/b"), Err(Error::NotPermitted));
+        vfs.remove(&nested_root, &root, "tmp/a").unwrap();
+        // And with its map holding the owner too, CAP_FOWNER passes.
+        vfs.open(&K, &root, "tmp/c", makes(Access { mode: 0o600, ..person })).unwrap();
+        record("tmp/c", "1001:1001:0600:file");
+        assert_eq!(vfs.remove(&nested_root, &root, "tmp/c"), Err(Error::NotPermitted));
+        let second_root = mapped(nested(&map, &n2, 0, ALL));
+        vfs.remove(&second_root, &root, "tmp/c").unwrap();
+        // The same for linking and the times: a file whose owner its map
+        // has is the caller's to give names and times, as an owner's.
+        let second = vfs.resolve(&K, &root, "work/second").unwrap();
+        assert_eq!(nested_root_inside.may_link(&*second.node), Err(Error::NotPermitted));
+        assert_eq!(second_root.inside.unwrap().may_link(&*second.node), Ok(()));
+        assert_eq!(nested_root_inside.may_set_times(&*second.node, true), Err(Error::NotPermitted));
+        assert_eq!(second_root.inside.unwrap().may_set_times(&*second.node, true), Ok(()));
     }
 }
 

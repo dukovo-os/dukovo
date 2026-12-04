@@ -1381,10 +1381,20 @@ interface directory = 0x000b version 18 {
     /// in no map acts as the inside ids the map gives its real user and
     /// group (the maker's own, OVERFLOW_ID for any other), with no
     /// capabilities inside, as Linux has a caller outside a user namespace
-    /// use an idmapped mount. A change of owner, group or mode through it
+    /// use an idmapped mount. A process in a map made below this one (by
+    /// `user_map_pending` in a process in it) acts for the ids that its
+    /// own map's ranges and this one's make of its own, as Linux compares
+    /// kernel ids: it owns what its ids stand for, sees each file's owner
+    /// and group as its own map numbers them (OVERFLOW_ID for one it has
+    /// no id for), names the ids a change of owner or group gives by them
+    /// (invalid_argument for one it has none for), and its capabilities
+    /// count only over a file whose owner and group it has ids for; it is
+    /// never given a set-user-ID or set-group-ID program's ids. A change
+    /// of owner, group or mode through it
     /// writes the record and never the real owner, and a file or directory
     /// it makes gets a record (radix-files(7)). Needs the write right on
-    /// the map. (Since version 16, ADR 0632.)
+    /// the map. (Since version 16, ADR 0632; for a process in a map made
+    /// below it, ADR 0639.)
     method map_owners = 60 (map: slot, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory];
     /// Puts the directory the capability in slot `what` holds under the
