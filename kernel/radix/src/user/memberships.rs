@@ -219,16 +219,6 @@ pub struct Memberships {
 }
 
 impl Memberships {
-    /// The memberships of a process in number space `space`, and in the
-    /// machine's spaces of every other kind.
-    ///
-    /// # Errors
-    ///
-    /// no_memory.
-    pub fn of_numbers(space: &NumbersRef) -> Result<MembershipsRef> {
-        Memberships { numbers: Some(space.clone()), ..Memberships::none() }.record()
-    }
-
     /// The memberships of a process in no space of any kind but the
     /// machine's.
     pub const fn none() -> Memberships {

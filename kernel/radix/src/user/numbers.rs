@@ -45,7 +45,6 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::numbers::{self as rules, LEVEL_MAX, Numbers};
 use radix_sync::SpinLock;
 
-use super::memberships::Memberships;
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
 use super::process::ProcessObject;
@@ -394,7 +393,7 @@ pub fn join(maker: &ProcessObject, process: &ProcessObject, space: &NumbersRef) 
     if maker.in_space() && !within(Some(space), &maker.numbers().ok_or(error(Kernel::Gone))?) {
         return Err(error(Kernel::InvalidArgument));
     }
-    process.join_memberships(&Memberships::of_numbers(space)?)
+    process.join_numbers(space)
 }
 
 /// Writes `pairs` into the user's buffer at `address`, `len` bytes long,

@@ -80,7 +80,7 @@ use radix_sync::{Mutex, SpinLock};
 use super::account::{Account, AccountRef, Charge};
 use super::credentials::{Credentials, CredentialsRef};
 use super::ipc::{self, Endpoint};
-use super::memberships::{Memberships, MembershipsRef, MountSpace};
+use super::memberships::{Memberships, MembershipsRef, MountSpace, Owner};
 use super::memory::{SpaceObject, SpaceRef};
 use super::methods::{Answer, answer};
 use super::names::Identity;
@@ -665,6 +665,37 @@ impl ProcessObject {
     /// invalid_argument if a thread of it has started; no_memory as
     /// `NumberSpace::give` fails.
     pub fn join_memberships(&self, memberships: &MembershipsRef) -> Result<()> {
+        self.join_with(|_| Ok(memberships.clone()))
+    }
+
+    /// Puts it in number space `space` before it has run, as
+    /// [`Self::join_memberships`] does, and keeps the rest of its
+    /// memberships: radix-process(2)'s `join` of a number space changes
+    /// that one alone, whichever kinds it was put in first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::join_memberships`].
+    pub fn join_numbers(&self, space: &NumbersRef) -> Result<()> {
+        self.join_with(|old| {
+            let mut record = old.map_or_else(Memberships::none, Clone::clone);
+            record.numbers = Some(space.clone());
+            // Its children are numbered in its own space, as a process
+            // made in that space is.
+            record.children = None;
+            record.owners.numbers = Owner::Initial;
+            record.owners.children = Owner::Initial;
+            record.record()
+        })
+    }
+
+    /// The part of [`Self::join_memberships`] and [`Self::join_numbers`]
+    /// they share: `make` gives the new record from the one it has now,
+    /// which stays its own only if no other call changed it meanwhile.
+    fn join_with(
+        &self,
+        make: impl FnOnce(Option<&Memberships>) -> Result<MembershipsRef>,
+    ) -> Result<()> {
         let unstarted = |state: &State| {
             state.phase == ProcessState::Created && !self.numbered.load(Ordering::Relaxed)
         };
@@ -675,6 +706,8 @@ impl ProcessObject {
             }
             state.memberships.clone()
         };
+        let made = make(old.as_deref())?;
+        let memberships = &made;
         let old_numbers = old.as_ref().and_then(|old| old.numbers.as_deref());
         // A space it is in already is not joined again (radix-process(2)).
         if let (Some(now), Some(new)) = (old_numbers, memberships.numbers.as_deref())
