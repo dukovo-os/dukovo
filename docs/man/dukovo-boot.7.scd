@@ -642,6 +642,7 @@ them to *init*, and the kernel does not read them.
 *init*=_path_
 	Start the program at _path_ in the boot archive as the first
 	program, instead of _/system/commands/spark_. See *spark*(8).
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *--* _arguments_...
 	Pass _arguments_ to the first program, after its path; at most 32
@@ -657,6 +658,7 @@ them to *init*, and the kernel does not read them.
 	Start the kernel debugger on the debug console (the serial ports that
 	carry the log, and the Debug Capability with *dbc*) at the end of boot, at every
 	breakpoint, and after a panic. See *radix-debug*(7).
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *dbc*
 	Put the console on the Debug Capability of the first USB controller
@@ -688,6 +690,7 @@ them to *init*, and the kernel does not read them.
 	Keep the kernel, the direct map and the mapping window at fixed
 	addresses instead of random ones (see *KASLR*). For debugging; *ob
 	run --gdb* adds it.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *norandmaps*
 	Put every program's stack, its image (if it is position-independent)
@@ -695,6 +698,7 @@ them to *init*, and the kernel does not read them.
 	the start of each one's window, instead of random ones: Linux's flag
 	of the same name. For measuring; *ob bench --instructions* adds it,
 	so that a fork builds the same page tables every run.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *nopcid*
 	Do not tag TLB entries with process-context identifiers (PCIDs), even
@@ -801,6 +805,7 @@ them to *init*, and the kernel does not read them.
 *iommu*=off
 	Leave the IOMMU's DMA remapping off, so that every device reaches
 	all memory, as before Phase 11d. See *IOMMU*.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *ip*=_address_/_prefix_
 	Give the first network card this IPv4 address, such as
@@ -868,6 +873,7 @@ them to *init*, and the kernel does not read them.
 	*net* or *bench*.
 	See *radix-debug*(7). *ob test* uses these. The first program does
 	not start after a self-test, unless *init-after-selftest* is given.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *init-after-selftest*
 	Start the first program after the self-test of *selftest*, as after a
@@ -875,16 +881,19 @@ them to *init*, and the kernel does not read them.
 	after the test's programs. The boot entry of the disk check
 	(*ob image --disk-check*) runs *selftest=bench* this way before its
 	program.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *fuzz-seed*=_number_
 	Give the programs of *selftest=fuzz* the seeds from _number_ on, to
 	repeat a run whose log named that first seed. Random by default.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *qemu-exit*
 	When boot finishes, or when the kernel panics, leave QEMU through its
 	*isa-debug-exit* device at I/O port 0xF4. QEMU then exits with status
 	33 on success and 35 after a panic. *ob test* boots its test images
 	with this flag. On real hardware the flag has no effect.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *console-sign-in*=*off*
 	Read by *consoled*(8), not the kernel: each console runs root's
@@ -1039,6 +1048,7 @@ them to *init*, and the kernel does not read them.
 	Read by *spark*(8), not the kernel: Spark stops responding at every
 	start, as an update that hangs does, so that the hardware watchdog
 	restarts the machine. For the *update-hang* boot test.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *startup-trouble*
 	Read by *login*(1) and *authd*(8), not the kernel: the sign-in at
@@ -1072,6 +1082,46 @@ them to *init*, and the kernel does not read them.
 	slot with the CPU microcode of the firmware set that slot _slot_
 	names (ADR 0501). The start's record keeps it among the boot options,
 	for *changes*(1).
+
+# LOCKDOWN
+
+When the firmware's Secure Boot is on, the kernel locks itself down, as
+Linux does at its *integrity* level: nothing, root included, may change
+the running kernel (ADR 0968). The startup stub reads the firmware's
+*SecureBoot*, *SetupMode* and *DeployedMode* before boot services end
+and hands the kernel what it found in a boot information tag of
+Dukovo's own, from code the firmware checked and in memory no disk
+reaches, so no file or flag can change it. A stub that cannot read
+*SecureBoot* says so, and the kernel locks down as if it were on. Once
+the firmware's runtime services work the kernel reads *SecureBoot*
+itself, and locks down if the firmware says on where the boot loader
+said nothing: GRUB gives no such tag. Nothing lifts lockdown until the
+machine restarts.
+
+Under lockdown the command line's flags that would weaken the kernel
+are ignored: those marked *Refused under Secure Boot* above, and the
+values marked refused. A stronger value of the same flag is taken, such
+as *mitigations=auto,nosmt* or *tsx=off*. The log names each flag
+ignored (*Lockdown: ignored the flag kdb: it weakens the kernel under
+Secure Boot*), and _/kernel/cmdline_ leaves them out, so that the
+programs that read their flags there do not take them either. The boot
+manager's editor is shut under Secure Boot, so the flags are those of
+the entry. *spark*(8) gives device cards only to the system's own
+drivers: a service whose file names cards, run by no account from a
+program under _/system_; any other is not started, and the audit log
+says so.
+
+*dbc*, *trace*, crash dumps and crash records stay as they are: the
+Debug Capability is a console, and only *kdb* reads the kernel's memory
+through it; trace points record what the kernel chose to record; a
+crash dump writes the kernel's state to disk and changes nothing in
+it.
+
+The kernel's log says *Lockdown: on (integrity): Secure Boot is on*,
+and its description says *Secure Boot: on*, with *setup mode* or
+*deployed mode* where the firmware is in one.
+_/kernel/security/lockdown_ reads *none [integrity]* under lockdown and
+*[none] integrity* otherwise, as Linux's file does (*radix-sysfs*(5)).
 
 # MICROCODE
 
@@ -1135,6 +1185,7 @@ it.
 	*auto,nosmt* is *auto*, and turns the second hardware threads off on
 	CPUs where a flaw reaches from one thread to the other and nothing
 	else closes it.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nosmt*
 	Keep every core's second hardware thread off, whatever the CPU has.
@@ -1147,14 +1198,17 @@ it.
 	*mitigations=off*; *off* never does. Each entry to the kernel and exit
 	from it then switches page tables, which costs most on CPUs without
 	PCIDs (see *nopcid*).
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nopti*
 	The same as *pti=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *nospectre_v1*
 	Leave out the fence after the interrupt entry's *swapgs* choice. The
 	fence in copies from programs and the bounds of the indices they
 	name stay, as they cost almost nothing.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *spectre_v2*=_mode_
 	How programs are kept from steering the kernel's indirect branches.
@@ -1168,9 +1222,11 @@ it.
 	branches are plain. *on* picks as *auto* does and also turns on
 	*spectre_v2_user*'s *on*. *ibrs* sets IBRS on every entry to the
 	kernel and clears it on every exit.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nospectre_v2*
 	The same as *spectre_v2=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *spectre_v2_user*=_mode_
 	How programs are kept from steering each other's indirect branches.
@@ -1179,14 +1235,17 @@ it.
 	yet ask for IBPB for themselves, as Linux's *prctl* lets them. *off*
 	uses neither. *on* uses STIBP and IBPB between every two programs,
 	and so costs more.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *spec_store_bypass_disable*=_mode_
 	Whether loads wait for the address of every older store (SSBD).
 	*auto* and *off* leave it off, as Linux's default does; *on* sets
 	it in the kernel and in every program.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *nospec_store_bypass_disable*
 	The same as *spec_store_bypass_disable=off*.
+	Refused under Secure Boot (see *LOCKDOWN*).
 
 *retbleed*=_mode_
 	How returns are kept from being predicted from the branch target
@@ -1199,6 +1258,7 @@ it.
 	even with *mitigations=off*, and changes nothing on Intel. *off* uses
 	none. *ibpb* makes an AMD CPU flush its branch predictions on every
 	entry to the kernel, and returns stay plain.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *spec_rstack_overflow*=_mode_
 	How the return stack overflow of AMD's Zen 1 to 4 is closed. *auto*
@@ -1210,6 +1270,7 @@ it.
 	even with *mitigations=off*. *off* uses none. *ibpb* flushes on every
 	entry to the kernel, if the microcode's flush covers return
 	predictions.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *indirect_target_selection*=_mode_
 	On the Intel CPUs with indirect target selection, which predicts an
@@ -1219,41 +1280,50 @@ it.
 	ends in the upper half, or sends it through a thunk that does where
 	it cannot be moved. It needs *spectre_v2* to be on. *off* leaves them
 	where the compiler put them.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsx*=_mode_
 	Whether Intel's transactional memory is on. *auto* and *off* turn it
 	off on CPUs that can, which closes TSX asynchronous abort without
 	clearing buffers; *on* leaves it on.
+	*on* is refused under Secure Boot (see *LOCKDOWN*).
 
 *mds*=_mode_
 	Whether the CPU's buffers are cleared with *verw* before returning to
 	a program, against microarchitectural data sampling. *auto* clears
 	where the CPU has the flaw; *off* leaves the flaw alone. One clearing
 	serves every flaw below that asks for it.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsx_async_abort*=_mode_
 	As *mds*, for TSX asynchronous abort. Nothing is cleared when TSX is
 	off.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *mmio_stale_data*=_mode_
 	As *mds*, for stale data left by reads of device memory.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *reg_file_data_sampling*=_mode_
 	As *mds*, for register file data sampling, on CPUs whose microcode
 	clears the register file.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *tsa*=_mode_
 	As *mds*, for AMD's transient scheduler attacks.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *srbds*=_mode_
 	Whether the microcode's control against special register buffer data
 	sampling, a flaw of the random number instructions, is set. *auto*
 	sets it where the CPU has the flaw; *off* does not.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 *gather_data_sampling*=_mode_
 	Whether the microcode's control against gather data sampling, a flaw
 	of vector gathers, is set. *auto* sets it where the CPU has the flaw;
 	*off* does not.
+	*off* is refused under Secure Boot (see *LOCKDOWN*).
 
 # MACHINE CHECKS
 

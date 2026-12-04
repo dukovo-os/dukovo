@@ -7,7 +7,10 @@
 //! The layout follows Linux's where both have a thing, so that ported
 //! tools find it where they look (lspci reads `/sys/bus/pci/devices`):
 //!
-//! - `/kernel/version`, `/kernel/cmdline`, `/kernel/cpus`;
+//! - `/kernel/version`, `/kernel/cmdline` (without the flags lockdown
+//!   refused, ADR 0968), `/kernel/cpus`;
+//! - `/kernel/security/lockdown`: whether the kernel is locked down under
+//!   Secure Boot, as Linux's file says it (ADR 0968);
 //! - `/kernel/device_changes`: how many times the devices the kernel
 //!   shows, or what is mounted, have changed, which a service polls to
 //!   wait for the next change (Radix's own, ADR 0821,
@@ -155,6 +158,8 @@
 use core::fmt::{self, Write};
 
 use radix_block::DeviceRef;
+use radix_hal::cmdline::CommandLine;
+use radix_hal::lockdown::{self, Lockdown};
 use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
 use radix_sync::Once;
@@ -192,6 +197,8 @@ pub fn make() -> Result<FsRef> {
     root.add("version", Generated::from_fn(next_id(), version)?)?;
     root.add("cmdline", Generated::from_fn(next_id(), cmdline)?)?;
     root.add("cpus", Generated::from_fn(next_id(), cpus)?)?;
+    let security = root.add_dir("security", next_id())?;
+    security.add("lockdown", Generated::from_fn(next_id(), lockdown_levels)?)?;
     let device_changes: NodeRef = mem::arc(super::device_changes::DeviceChanges(next_id()))?;
     root.add("device_changes", device_changes)?;
     let boot = root.add_dir("boot", next_id())?;
@@ -354,8 +361,31 @@ fn version(text: &mut Text) -> fmt::Result {
     writeln!(text, "{}", crate::BANNER)
 }
 
+/// The command line without the flags lockdown refused (ADR 0968), so that
+/// the programs that read their flags here (Spark's `test-hang`) do not
+/// take them either; the log has it whole.
 fn cmdline(text: &mut Text) -> fmt::Result {
-    writeln!(text, "{}", COMMAND_LINE.get().copied().unwrap_or(""))
+    let line = CommandLine::new(COMMAND_LINE.get().copied().unwrap_or(""));
+    if lockdown::lockdown() == Lockdown::Off {
+        return writeln!(text, "{}", line.as_str());
+    }
+    for (index, word) in line.taken().enumerate() {
+        if index > 0 {
+            text.write_char(' ')?;
+        }
+        text.write_str(word)?;
+    }
+    text.write_char('\n')
+}
+
+/// `/kernel/security/lockdown`: the levels, with the kernel's in brackets,
+/// as Linux's file has them (`[none] integrity confidentiality`), but for
+/// confidentiality, which Radix does not have.
+fn lockdown_levels(text: &mut Text) -> fmt::Result {
+    match lockdown::lockdown() {
+        Lockdown::Off => writeln!(text, "[none] integrity"),
+        Lockdown::Integrity => writeln!(text, "none [integrity]"),
+    }
 }
 
 /// `/kernel/boot/times` (ADR 0474): how long the firmware took to start

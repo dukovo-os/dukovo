@@ -128,7 +128,9 @@ pub fn read(firmware: &Firmware, disk: &mut Disk<'_>, shift_held: bool) -> Found
         image: None,
         windows: windows(firmware, disk),
         firmware_settings: vars::os_indications_supported(firmware).is_ok_and(|bits| bits & 1 != 0),
-        secure_boot: vars::secure_boot(firmware).unwrap_or(false),
+        // One that cannot be read counts as on, as the stub and the kernel
+        // take it (ADR 0968): the editor stays shut.
+        secure_boot: vars::secure_boot(firmware).unwrap_or(true),
         shift_held,
         problems,
     };

@@ -41,6 +41,23 @@ pub mod tag_type {
     pub const ACPI_NEW_RSDP: u32 = 15;
     /// EFI memory map.
     pub const EFI_MEMORY_MAP: u32 = 17;
+    /// Dukovo's own, from its startup stub: what the stub found of Secure
+    /// Boot ([`super::SecureBoot`], ADR 0968). Its number, `DUK` and a
+    /// zero byte, is far from any Multiboot2 gives; GRUB writes none.
+    pub const DUKOVO: u32 = 0x4b55_4400;
+}
+
+/// The bits of the [`tag_type::DUKOVO`] tag's flags word.
+pub mod secure_boot {
+    /// The firmware's `SecureBoot` variable is 1: it checks what it starts.
+    pub const ON: u32 = 1 << 0;
+    /// `SetupMode` is 1: no platform key is enrolled.
+    pub const SETUP_MODE: u32 = 1 << 1;
+    /// `DeployedMode` is 1: the keys cannot be cleared from the firmware's
+    /// own menus.
+    pub const DEPLOYED_MODE: u32 = 1 << 2;
+    /// The stub could not read `SecureBoot`, which the kernel takes as on.
+    pub const READ_FAILED: u32 = 1 << 3;
 }
 
 /// Memory map entry type for RAM the kernel may use.
@@ -212,6 +229,18 @@ impl<'a> BootInfo<'a> {
         Some(EfiMemoryMap { descriptors: data.get(8..)?, size })
     }
 
+    /// What Dukovo's startup stub found of Secure Boot, from its own tag;
+    /// `None` from any other boot loader, or a tag shorter than its flags.
+    pub fn secure_boot(&self) -> Option<SecureBoot> {
+        let flags = read_u32(self.tag(tag_type::DUKOVO)?.data, 0)?;
+        Some(SecureBoot {
+            on: flags & secure_boot::ON != 0,
+            setup_mode: flags & secure_boot::SETUP_MODE != 0,
+            deployed_mode: flags & secure_boot::DEPLOYED_MODE != 0,
+            read_failed: flags & secure_boot::READ_FAILED != 0,
+        })
+    }
+
     /// The modules the boot loader loaded.
     pub fn modules(&self) -> impl Iterator<Item = Module<'a>> + 'a {
         self.tags().filter(|tag| tag.typ == tag_type::MODULE).filter_map(|tag| {
@@ -261,6 +290,21 @@ impl FramebufferInfo {
         let len = u64::from(self.pitch) * u64::from(self.height);
         self.address..self.address.saturating_add(len)
     }
+}
+
+/// What Dukovo's startup stub read of the firmware's Secure Boot
+/// variables before boot services ended, from code the firmware checked
+/// and in memory no disk reaches: the kernel locks down by it (ADR 0968).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecureBoot {
+    /// The firmware checks what it starts.
+    pub on: bool,
+    /// No platform key is enrolled, so anyone may enroll keys.
+    pub setup_mode: bool,
+    /// The keys cannot be cleared from the firmware's own menus.
+    pub deployed_mode: bool,
+    /// The stub could not read whether Secure Boot is on.
+    pub read_failed: bool,
 }
 
 /// A module loaded by the boot loader.
@@ -519,6 +563,31 @@ mod tests {
         assert_eq!(info.efi64_system_table(), None);
         let bytes = build(&[(tag_type::EFI64_SYSTEM_TABLE, 0x7f9e_e018u64.to_le_bytes().to_vec())]);
         assert_eq!(BootInfo::parse(&bytes).unwrap().efi64_system_table(), Some(0x7f9e_e018));
+    }
+
+    #[test]
+    fn the_stubs_tag_says_what_it_found_of_secure_boot() {
+        let tag = |flags: u32| {
+            let mut payload = flags.to_le_bytes().to_vec();
+            payload.extend_from_slice(&[0; 4]);
+            build(&[(tag_type::COMMAND_LINE, c_string("")), (tag_type::DUKOVO, payload)])
+        };
+        let bytes = tag(secure_boot::ON | secure_boot::DEPLOYED_MODE);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        let on = SecureBoot { on: true, deployed_mode: true, ..SecureBoot::default() };
+        assert_eq!(found, Some(on));
+        let bytes = tag(secure_boot::SETUP_MODE);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        assert_eq!(found, Some(SecureBoot { setup_mode: true, ..SecureBoot::default() }));
+        let bytes = tag(secure_boot::READ_FAILED);
+        let found = BootInfo::parse(&bytes).unwrap().secure_boot();
+        assert_eq!(found, Some(SecureBoot { read_failed: true, ..SecureBoot::default() }));
+        // GRUB's information has no such tag, and a tag too short for its
+        // flags says nothing.
+        let grub = build(&[(tag_type::BOOT_LOADER_NAME, c_string("GRUB 2.12"))]);
+        assert_eq!(BootInfo::parse(&grub).unwrap().secure_boot(), None);
+        let short = build(&[(tag_type::DUKOVO, vec![1, 0])]);
+        assert_eq!(BootInfo::parse(&short).unwrap().secure_boot(), None);
     }
 
     #[test]

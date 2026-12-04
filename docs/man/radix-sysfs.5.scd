@@ -36,6 +36,16 @@ _/kernel/version_
 
 _/kernel/cmdline_
 	The kernel command line the boot loader gave (*dukovo-boot*(7)).
+	Under lockdown the flags it refused are left out, so that the
+	programs that read their flags here do not take them either; the
+	kernel log has the line whole.
+
+_/kernel/security/lockdown_
+	Whether the kernel is locked down under Secure Boot (*LOCKDOWN* in
+	*dukovo-boot*(7)): the levels, with the kernel's in brackets, as
+	Linux's file has them. *none [integrity]* under lockdown, *[none]
+	integrity* otherwise. Radix has no *confidentiality* level, so
+	Linux's third word is not there. *spark*(8) reads it.
 
 _/kernel/device_changes_
 	How many times the devices the kernel shows have changed since it

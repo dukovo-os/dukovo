@@ -6,7 +6,8 @@
 //!
 //! The boot manager keeps two volatile variables under [`DUKOVO`], its own
 //! time and the menu's wait, for `startup(8)` (design 3.6.9); reads
-//! `SecureBoot` and `OsIndicationsSupported`; and sets `OsIndications` for
+//! `SecureBoot`, `SetupMode`, `DeployedMode` and `OsIndicationsSupported`;
+//! and sets `OsIndications` for
 //! "Firmware settings". The helpers below read the boot options the move
 //! from GRUB needs to find ([`boot_option`]).
 
@@ -299,7 +300,34 @@ pub fn os_indications_supported(firmware: &Firmware) -> Result<u64> {
 ///
 /// As [`get_variable`].
 pub fn secure_boot(firmware: &Firmware) -> Result<bool> {
-    let variable = get_variable(firmware, "SecureBoot", &GLOBAL_VARIABLE)?;
+    read_flag(firmware, "SecureBoot")
+}
+
+/// Whether the firmware is in setup mode, from `SetupMode`: no platform key
+/// is enrolled, so its key variables take writes with no signature. No
+/// variable is user mode.
+///
+/// # Errors
+///
+/// As [`get_variable`].
+pub fn setup_mode(firmware: &Firmware) -> Result<bool> {
+    read_flag(firmware, "SetupMode")
+}
+
+/// Whether the firmware is in deployed mode, from `DeployedMode` (UEFI
+/// 2.5): its own menus cannot clear the platform key. No variable, as on
+/// older firmware, is not.
+///
+/// # Errors
+///
+/// As [`get_variable`].
+pub fn deployed_mode(firmware: &Firmware) -> Result<bool> {
+    read_flag(firmware, "DeployedMode")
+}
+
+/// A global variable of one byte that is 1 for yes; no variable is no.
+fn read_flag(firmware: &Firmware, name: &str) -> Result<bool> {
+    let variable = get_variable(firmware, name, &GLOBAL_VARIABLE)?;
     Ok(variable.is_some_and(|variable| variable.data.first() == Some(&1)))
 }
 

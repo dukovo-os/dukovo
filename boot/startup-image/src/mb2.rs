@@ -5,11 +5,12 @@
 //!
 //! The stub builds what GRUB 2.12 passes on `x86_64-efi`, tag by tag, so that
 //! the kernel's parser (`radix_bootinfo`, `kernel/lib/bootinfo`) sees no
-//! difference. The tags are written in this order, each at an 8-byte
-//! boundary: 1 command line, 2 boot loader name, 3 one for each module,
-//! 6 memory map, 8 framebuffer (if the firmware has one), 12 EFI 64-bit system
-//! table, 14 and 15 the ACPI RSDPs (as many as the firmware has), 17 EFI memory
-//! map, and 0 to end.
+//! difference, and adds one tag of Dukovo's own. The tags are written in this
+//! order, each at an 8-byte boundary: 1 command line, 2 boot loader name, 3
+//! one for each module, 6 memory map, 8 framebuffer (if the firmware has one),
+//! 12 EFI 64-bit system table, 14 and 15 the ACPI RSDPs (as many as the
+//! firmware has), 17 EFI memory map, `0x4b55_4400` what the stub found of
+//! Secure Boot ([`SecureBoot`], ADR 0968), and 0 to end.
 //!
 //! Boot services end before the memory map is final, and nothing may be
 //! allocated after, so the stub allocates the buffer from [`size`], with room
@@ -66,6 +67,15 @@ const TAG_EFI64_SYSTEM_TABLE: u32 = 12;
 const TAG_ACPI_OLD_RSDP: u32 = 14;
 const TAG_ACPI_NEW_RSDP: u32 = 15;
 const TAG_EFI_MEMORY_MAP: u32 = 17;
+/// Dukovo's own: `DUK` and a zero byte, far from Multiboot2's numbers.
+const TAG_DUKOVO: u32 = 0x4b55_4400;
+
+/// The bits of the Dukovo tag's flags word, as `radix_bootinfo::secure_boot`
+/// reads them.
+const SECURE_BOOT_ON: u32 = 1 << 0;
+const SECURE_BOOT_SETUP_MODE: u32 = 1 << 1;
+const SECURE_BOOT_DEPLOYED_MODE: u32 = 1 << 2;
+const SECURE_BOOT_READ_FAILED: u32 = 1 << 3;
 
 /// The framebuffer tag's type for direct RGB color.
 const FRAMEBUFFER_RGB: u8 = 1;
@@ -80,6 +90,8 @@ const TAG_HEADER_SIZE: usize = 8;
 const MEMORY_ENTRY_SIZE: usize = 24;
 /// Bytes of the framebuffer tag for an RGB screen, before padding.
 const FRAMEBUFFER_TAG_SIZE: usize = 38;
+/// Bytes of the Dukovo tag: its header, the flags and a reserved word.
+const DUKOVO_TAG_SIZE: usize = TAG_HEADER_SIZE + 8;
 /// Bytes of an ACPI 1.0 RSDP.
 const RSDP_V1_SIZE: usize = 20;
 /// Bytes of an `EFI_MEMORY_DESCRIPTOR` through its last field (UEFI 2.10,
@@ -109,6 +121,33 @@ pub struct EfiMap<'a> {
     pub bytes: &'a [u8],
 }
 
+/// What the stub read of the firmware's Secure Boot variables before boot
+/// services ended. The kernel locks down by it (ADR 0968): it comes from code
+/// the firmware checked, in memory no disk reaches, so no file or flag can
+/// make it say off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecureBoot {
+    /// `SecureBoot` is 1: the firmware checks what it starts.
+    pub on: bool,
+    /// `SetupMode` is 1: no platform key is enrolled.
+    pub setup_mode: bool,
+    /// `DeployedMode` is 1.
+    pub deployed_mode: bool,
+    /// `SecureBoot` could not be read, which the kernel takes as on.
+    pub read_failed: bool,
+}
+
+impl SecureBoot {
+    /// The tag's flags word.
+    fn flags(self) -> u32 {
+        let bit = |set: bool, bit: u32| if set { bit } else { 0 };
+        bit(self.on, SECURE_BOOT_ON)
+            | bit(self.setup_mode, SECURE_BOOT_SETUP_MODE)
+            | bit(self.deployed_mode, SECURE_BOOT_DEPLOYED_MODE)
+            | bit(self.read_failed, SECURE_BOOT_READ_FAILED)
+    }
+}
+
 /// Everything the boot information holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Parts<'a> {
@@ -128,6 +167,8 @@ pub struct Parts<'a> {
     pub system_table: u64,
     /// The memory map, from which tags 6 and 17 are made.
     pub efi_map: EfiMap<'a>,
+    /// What the stub found of Secure Boot, for the Dukovo tag.
+    pub secure_boot: SecureBoot,
 }
 
 /// Why the boot information could not be written.
@@ -227,6 +268,7 @@ pub fn size(parts: &Parts<'_>, map_bytes: usize) -> usize {
         add(TAG_HEADER_SIZE.saturating_add(rsdp.len()));
     }
     add(TAG_HEADER_SIZE.saturating_add(8).saturating_add(map_bytes));
+    add(DUKOVO_TAG_SIZE);
     add(TAG_HEADER_SIZE);
     total
 }
@@ -283,6 +325,10 @@ pub fn write(out: &mut [u8], parts: &Parts<'_>) -> Result<usize, Mb2Error> {
         w.u32(map.descriptor_size);
         w.u32(map.version);
         w.bytes(map.bytes);
+    });
+    writer.tag(TAG_DUKOVO, DUKOVO_TAG_SIZE, |w| {
+        w.u32(parts.secure_boot.flags());
+        w.u32(0);
     });
     writer.tag(TAG_END, TAG_HEADER_SIZE, |_| {});
     let length = writer.at;
