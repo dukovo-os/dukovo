@@ -53,14 +53,15 @@ pub fn find_ovmf() -> Option<(PathBuf, PathBuf)> {
         .find(|(code, vars)| code.is_file() && vars.is_file())
 }
 
-/// Finds the code and the empty variable store of OVMF's Secure Boot build.
-/// `OB_OVMF_SECURE_CODE` names the code, and `OB_OVMF_VARS` the store (the
-/// same variable that names the store of [`find_ovmf`]); what either leaves
-/// out comes from [`OVMF_SECURE_PATHS`].
+/// Finds the code and the empty variable store of OVMF's Secure Boot build:
+/// `OB_OVMF_SECURE_CODE` and `OB_OVMF_SECURE_VARS` together, or else a pair
+/// of [`OVMF_SECURE_PATHS`]. The two are taken as a pair, never one from
+/// each place: a store of another build's size is a firmware that does not
+/// start.
 pub fn find_ovmf_secure() -> Option<(PathBuf, PathBuf)> {
     secure_ovmf(
         std::env::var_os("OB_OVMF_SECURE_CODE"),
-        std::env::var_os("OB_OVMF_VARS"),
+        std::env::var_os("OB_OVMF_SECURE_VARS"),
         Path::is_file,
     )
 }
@@ -72,13 +73,13 @@ fn secure_ovmf(
     vars: Option<std::ffi::OsString>,
     is_file: impl Fn(&Path) -> bool,
 ) -> Option<(PathBuf, PathBuf)> {
-    let listed = OVMF_SECURE_PATHS
+    if let (Some(code), Some(vars)) = (code, vars) {
+        return Some((code.into(), vars.into()));
+    }
+    OVMF_SECURE_PATHS
         .iter()
         .map(|&(code, vars)| (PathBuf::from(code), PathBuf::from(vars)))
-        .find(|(code, vars)| is_file(code) && is_file(vars));
-    let code = code.map(PathBuf::from).or_else(|| listed.as_ref().map(|(code, _)| code.clone()))?;
-    let vars = vars.map(PathBuf::from).or_else(|| listed.map(|(_, vars)| vars))?;
-    Some((code, vars))
+        .find(|(code, vars)| is_file(code) && is_file(vars))
 }
 
 /// `path` as the value of a QEMU option such as `-drive file=`, where a
@@ -299,7 +300,8 @@ pub fn prepare_ovmf(ctx: &Ctx, firmware: Firmware, name: &str) -> Result<(PathBu
         find_ovmf_secure().ok_or_else(|| {
             Error::new("OVMF's Secure Boot build is not installed").hint(
                 "install the ovmf package (OVMF_CODE_4M.secboot.fd), or name the code with \
-                 OB_OVMF_SECURE_CODE and the empty variable store with OB_OVMF_VARS",
+                 OB_OVMF_SECURE_CODE and its build's empty variable store with \
+                 OB_OVMF_SECURE_VARS",
             )
         })?
     } else {
@@ -612,26 +614,24 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_names_the_secure_code_and_the_store() {
+    fn the_environment_names_the_secure_code_and_the_store_together() {
         let none = secure_files(&[]);
         assert_eq!(secure_ovmf(Some("/a/code.fd".into()), None, &none), None);
         assert_eq!(
             secure_ovmf(Some("/a/code.fd".into()), Some("/a/vars.fd".into()), &none),
             Some(("/a/code.fd".into(), "/a/vars.fd".into()))
         );
-        // Either one alone leaves the other to the installed build.
+        // One alone is not mixed with the installed build's other file.
         let installed = secure_files(&[
             "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
             "/usr/share/OVMF/OVMF_VARS_4M.fd",
         ]);
-        assert_eq!(
-            secure_ovmf(Some("/a/code.fd".into()), None, &installed),
-            Some(("/a/code.fd".into(), "/usr/share/OVMF/OVMF_VARS_4M.fd".into()))
-        );
-        assert_eq!(
-            secure_ovmf(None, Some("/a/vars.fd".into()), &installed),
-            Some(("/usr/share/OVMF/OVMF_CODE_4M.secboot.fd".into(), "/a/vars.fd".into()))
-        );
+        let pair = Some((
+            "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd".into(),
+            "/usr/share/OVMF/OVMF_VARS_4M.fd".into(),
+        ));
+        assert_eq!(secure_ovmf(Some("/a/code.fd".into()), None, &installed), pair);
+        assert_eq!(secure_ovmf(None, Some("/a/vars.fd".into()), &installed), pair);
     }
 
     #[test]

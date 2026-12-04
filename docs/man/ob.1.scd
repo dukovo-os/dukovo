@@ -3095,6 +3095,11 @@ reason, which names the feature Radix lacks.
 	Paths to OVMF's code and variable-store images, when they are installed
 	somewhere *ob* does not look.
 
+*OB_OVMF_SECURE_CODE*, *OB_OVMF_SECURE_VARS*
+	The same for OVMF's Secure Boot build and its empty variable store,
+	which the Secure Boot boot tests start in setup mode. Both are given,
+	or neither.
+
 *OB_TARGET_DIR*
 	Directory for Cargo output instead of _target/_.
 
