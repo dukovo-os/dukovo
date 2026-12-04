@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The first serial port, COM1, is the terminal /devices/ttyS0 at 115200 baud, the speed GRUB and the kernel log run: stty reads its speed and sets another, and serial-console, the console a computer with no screen uses, stays stopped when the kernel has no console= flag and the firmware names no console port. Needs a machine with COM1 that is not its console"
+about = "The first serial port, COM1, is the terminal /devices/ttyS0 at 115200 baud, the speed the boot manager and the kernel log run: stty reads its speed and sets another, and serial-console, the console a computer with no screen uses, stays stopped when the kernel has no console= flag and the firmware names no console port. Needs a machine with COM1 that is not its console"
 time = "2m"
 
 # A machine with no first serial port (the M75q has none) has no
