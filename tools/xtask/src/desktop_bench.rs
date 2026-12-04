@@ -244,7 +244,7 @@ fn radix_numbers(ctx: &Ctx, dir: &Path, base: &[u8], kvm: bool) -> Result<Vec<Me
     let image = dir.join("desktop-bench.img");
     let bytes = test::with_cmdline(base, RADIX_CMDLINE).map_err(crate::Error::new)?;
     std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
-    let ovmf = qemu::prepare_ovmf(ctx, name)?;
+    let ovmf = qemu::prepare_ovmf(ctx, Firmware::Uefi, name)?;
     let machine = machine(dir, name, kvm, image.clone(), Some(ovmf), None);
     let mut vm = pin::start(ctx, &machine, dir, name, bench::TIMEOUT)?;
     let outcome = Cpus::of(&machine)

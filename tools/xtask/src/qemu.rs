@@ -24,6 +24,19 @@ const OVMF_PATHS: &[(&str, &str)] = &[
     ("/usr/share/edk2-ovmf/x64/OVMF_CODE.fd", "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd"),
 ];
 
+/// Locations distributions install OVMF's Secure Boot build to, as (code,
+/// variables) pairs. The variable store is the empty one, with no platform
+/// key: the firmware starts in setup mode and `secureboot enroll` ends it.
+const OVMF_SECURE_PATHS: &[(&str, &str)] = &[
+    // Debian and Ubuntu (4 MiB build, then the older 2 MiB build)
+    ("/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+    ("/usr/share/OVMF/OVMF_CODE.secboot.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+    // Fedora
+    ("/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
+    // Arch Linux
+    ("/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+];
+
 /// TCP port of QEMU's GDB stub for `ob run --gdb`.
 pub const GDB_PORT: u16 = 1234;
 
@@ -38,6 +51,34 @@ pub fn find_ovmf() -> Option<(PathBuf, PathBuf)> {
         .iter()
         .map(|&(code, vars)| (PathBuf::from(code), PathBuf::from(vars)))
         .find(|(code, vars)| code.is_file() && vars.is_file())
+}
+
+/// Finds the code and the empty variable store of OVMF's Secure Boot build.
+/// `OB_OVMF_SECURE_CODE` names the code, and `OB_OVMF_VARS` the store (the
+/// same variable that names the store of [`find_ovmf`]); what either leaves
+/// out comes from [`OVMF_SECURE_PATHS`].
+pub fn find_ovmf_secure() -> Option<(PathBuf, PathBuf)> {
+    secure_ovmf(
+        std::env::var_os("OB_OVMF_SECURE_CODE"),
+        std::env::var_os("OB_OVMF_VARS"),
+        Path::is_file,
+    )
+}
+
+/// [`find_ovmf_secure`] with the environment's two variables and the test
+/// for a file given.
+fn secure_ovmf(
+    code: Option<std::ffi::OsString>,
+    vars: Option<std::ffi::OsString>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, PathBuf)> {
+    let listed = OVMF_SECURE_PATHS
+        .iter()
+        .map(|&(code, vars)| (PathBuf::from(code), PathBuf::from(vars)))
+        .find(|(code, vars)| is_file(code) && is_file(vars));
+    let code = code.map(PathBuf::from).or_else(|| listed.as_ref().map(|(code, _)| code.clone()))?;
+    let vars = vars.map(PathBuf::from).or_else(|| listed.map(|(_, vars)| vars))?;
+    Some((code, vars))
 }
 
 /// `path` as the value of a QEMU option such as `-drive file=`, where a
@@ -71,6 +112,19 @@ pub struct DirectBoot {
 /// read-only (`boot-manager-no-variables`): QEMU is not given the marker
 /// itself.
 pub const READ_ONLY_VARIABLES: &str = "<read-only variables>";
+
+/// What OVMF's Secure Boot build needs of the machine. It keeps the
+/// variables in SMM, so the machine needs System Management Mode, and its
+/// flash must refuse a write that does not come from SMM. S3 is off because
+/// that build does not support resuming from it.
+const SECURE_BOOT_OPTIONS: [&str; 6] = [
+    "-machine",
+    "smm=on",
+    "-global",
+    "driver=cfi.pflash01,property=secure,value=on",
+    "-global",
+    "ICH9-LPC.disable_s3=1",
+];
 
 /// One virtual machine.
 pub struct Machine {
@@ -117,6 +171,9 @@ impl Machine {
     /// QEMU's arguments for this machine.
     pub fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = vec!["-M".into(), "q35".into()];
+        if self.firmware == Firmware::UefiSecure {
+            args.extend(SECURE_BOOT_OPTIONS.iter().map(ToString::to_string));
+        }
         // An IOMMU translates only the devices made after it.
         let iommu = self.extra.windows(2).position(|pair| {
             pair[0] == "-device"
@@ -178,7 +235,9 @@ impl Machine {
 
     /// The firmware and the boot image.
     fn image_args(&self, args: &mut Vec<String>) {
-        if let (Firmware::Uefi, Some((code, vars))) = (self.firmware, &self.ovmf) {
+        if let (Firmware::Uefi | Firmware::UefiSecure, Some((code, vars))) =
+            (self.firmware, &self.ovmf)
+        {
             args.push("-drive".into());
             args.push(format!("if=pflash,format=raw,readonly=on,file={}", option_value(code)));
             // A read-only variable store: the firmware boots, and every
@@ -231,11 +290,24 @@ impl Machine {
 }
 
 /// Copies OVMF for a machine named `name`; each run starts with fresh NVRAM.
-pub fn prepare_ovmf(ctx: &Ctx, name: &str) -> Result<(PathBuf, PathBuf)> {
-    let (code, vars) = find_ovmf().ok_or_else(|| {
-        Error::new("OVMF (UEFI firmware for QEMU) is not installed")
-            .hint("run `./ob doctor`, or use --bios to boot through SeaBIOS")
-    })?;
+/// For [`Firmware::UefiSecure`] the code is the Secure Boot build, and the
+/// copy of the empty store is the machine's setup mode: it keeps what
+/// `secureboot enroll` writes for as long as the copy lives, so a case that
+/// starts more machines with one copy starts them with Secure Boot on.
+pub fn prepare_ovmf(ctx: &Ctx, firmware: Firmware, name: &str) -> Result<(PathBuf, PathBuf)> {
+    let (code, vars) = if firmware == Firmware::UefiSecure {
+        find_ovmf_secure().ok_or_else(|| {
+            Error::new("OVMF's Secure Boot build is not installed").hint(
+                "install the ovmf package (OVMF_CODE_4M.secboot.fd), or name the code with \
+                 OB_OVMF_SECURE_CODE and the empty variable store with OB_OVMF_VARS",
+            )
+        })?
+    } else {
+        find_ovmf().ok_or_else(|| {
+            Error::new("OVMF (UEFI firmware for QEMU) is not installed")
+                .hint("run `./ob doctor`, or use --bios to boot through SeaBIOS")
+        })?
+    };
     let copy = ctx.out.join("qemu").join(format!("{name}-vars.fd"));
     process::copy(&vars, &copy)?;
     Ok((code, copy))
@@ -359,7 +431,7 @@ pub fn run_command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         firmware,
         media,
         ovmf: match firmware {
-            Firmware::Uefi => Some(prepare_ovmf(ctx, "run")?),
+            Firmware::Uefi | Firmware::UefiSecure => Some(prepare_ovmf(ctx, firmware, "run")?),
             Firmware::Bios => None,
         },
         image: image_path,
@@ -466,6 +538,100 @@ mod tests {
         assert!(args.contains("-serial mon:stdio"));
         assert!(args.contains("-accel tcg -cpu max"));
         assert!(args.ends_with("-display none -s"));
+    }
+
+    #[test]
+    fn secure_boot_firmware_gets_smm_and_a_flash_that_refuses_writes_from_outside_it() {
+        let mut m = machine(Firmware::UefiSecure, Media::Disk);
+        m.ovmf = Some(("secboot.fd".into(), "vars.fd".into()));
+        let args = m.args();
+        assert_eq!(&args[..2], ["-M", "q35"]);
+        let joined = args.join(" ");
+        assert!(joined.contains("-machine smm=on"));
+        assert!(joined.contains("-global driver=cfi.pflash01,property=secure,value=on"));
+        assert!(joined.contains("-global ICH9-LPC.disable_s3=1"));
+        assert!(joined.contains("if=pflash,format=raw,readonly=on,file=secboot.fd"));
+        assert!(joined.contains("-drive if=pflash,format=raw,file=vars.fd"));
+        // One flash drive for the code and one for the variables.
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("if=pflash")).count(), 2);
+    }
+
+    #[test]
+    fn firmware_that_does_not_check_signatures_has_no_smm() {
+        for firmware in [Firmware::Uefi, Firmware::Bios] {
+            let joined = machine(firmware, Media::Disk).args().join(" ");
+            assert!(!joined.contains("smm=on"));
+            assert!(!joined.contains("cfi.pflash01"));
+            assert!(!joined.contains("disable_s3"));
+        }
+    }
+
+    #[test]
+    fn secure_boot_firmware_keeps_the_iommu_and_the_extra_arguments() {
+        let mut m = machine(Firmware::UefiSecure, Media::Disk);
+        m.kvm = true;
+        m.extra = vec![
+            "-device".into(),
+            "intel-iommu,intremap=on".into(),
+            READ_ONLY_VARIABLES.into(),
+            "-s".into(),
+        ];
+        let args = m.args().join(" ");
+        assert!(args.contains("-device intel-iommu,intremap=on"));
+        assert!(args.contains("-machine kernel-irqchip=split"));
+        assert!(args.contains("-machine smm=on"));
+        assert!(args.contains("readonly=on,file=vars.fd"));
+        assert!(!args.contains(READ_ONLY_VARIABLES));
+        assert!(args.ends_with("-display none -s"));
+    }
+
+    fn secure_files(present: &'static [&'static str]) -> impl Fn(&Path) -> bool {
+        move |path| present.iter().any(|file| Path::new(file) == path)
+    }
+
+    #[test]
+    fn the_secure_code_is_found_with_the_empty_store_of_its_build() {
+        let found = secure_ovmf(
+            None,
+            None,
+            secure_files(&[
+                "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
+                "/usr/share/OVMF/OVMF_VARS_4M.fd",
+            ]),
+        );
+        assert_eq!(
+            found,
+            Some((
+                "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd".into(),
+                "/usr/share/OVMF/OVMF_VARS_4M.fd".into()
+            ))
+        );
+        // A build whose store is missing is not taken.
+        let code_only = secure_files(&["/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"]);
+        assert_eq!(secure_ovmf(None, None, code_only), None);
+    }
+
+    #[test]
+    fn the_environment_names_the_secure_code_and_the_store() {
+        let none = secure_files(&[]);
+        assert_eq!(secure_ovmf(Some("/a/code.fd".into()), None, &none), None);
+        assert_eq!(
+            secure_ovmf(Some("/a/code.fd".into()), Some("/a/vars.fd".into()), &none),
+            Some(("/a/code.fd".into(), "/a/vars.fd".into()))
+        );
+        // Either one alone leaves the other to the installed build.
+        let installed = secure_files(&[
+            "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
+            "/usr/share/OVMF/OVMF_VARS_4M.fd",
+        ]);
+        assert_eq!(
+            secure_ovmf(Some("/a/code.fd".into()), None, &installed),
+            Some(("/a/code.fd".into(), "/usr/share/OVMF/OVMF_VARS_4M.fd".into()))
+        );
+        assert_eq!(
+            secure_ovmf(None, Some("/a/vars.fd".into()), &installed),
+            Some(("/usr/share/OVMF/OVMF_CODE_4M.secboot.fd".into(), "/a/vars.fd".into()))
+        );
     }
 
     #[test]

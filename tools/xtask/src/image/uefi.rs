@@ -224,6 +224,9 @@ pub(super) fn write_installed_start(
         Part { name: SLOT_KERNEL, from: Source::File(&kernel) },
         &[(BOOTFS_WORD, Part { name: SLOT_ARCHIVE, from: Source::File(&archive) })],
     )?;
+    // The firmware checks it as it checks the boot manager, under Secure
+    // Boot.
+    let image = secure_boot::sign_image(&secure_boot::test_key(ctx)?, &image)?;
     put(&folder.join("startup.efi"), &image)?;
     let manager =
         std::fs::read(&boot.manager).context(|| format!("reading {}", boot.manager.display()))?;
@@ -257,6 +260,23 @@ pub(super) fn write_installed_start(
 /// When a file the images name is not there, or the release list cannot be
 /// made of the tree.
 pub fn restage_startup(ctx: &Ctx, system: &Path, version: &str, flags: &str) -> Result<()> {
+    restage_startup_of_stub(ctx, system, version, flags, boot::STUB_SBAT_GENERATION)
+}
+
+/// [`restage_startup`] with a slot startup image whose stub has the SBAT
+/// generation `stub_generation`. One below [`boot::STUB_SBAT_GENERATION`] is
+/// a stub that this build's boot manager has revoked.
+///
+/// # Errors
+///
+/// As [`restage_startup`].
+pub fn restage_startup_of_stub(
+    ctx: &Ctx,
+    system: &Path,
+    version: &str,
+    flags: &str,
+    stub_generation: u32,
+) -> Result<()> {
     let boot = boot::build(ctx)?;
     let dir = system.join(super::SLOT_STARTUP);
     let (kernel, archive) = (dir.join(SLOT_KERNEL), dir.join(SLOT_ARCHIVE));
@@ -264,13 +284,14 @@ pub fn restage_startup(ctx: &Ctx, system: &Path, version: &str, flags: &str) -> 
     let date = boot::date_of(time);
     let release = Release { version, date: &date };
     let kernel = Part { name: SLOT_KERNEL, from: Source::File(&kernel) };
-    let slot = boot::startup_image(
+    let slot = boot::startup_image_of_stub(
         &boot,
         Kind::Slot,
         release,
         flags,
         kernel,
         &[(BOOTFS_WORD, Part { name: SLOT_ARCHIVE, from: Source::File(&archive) })],
+        stub_generation,
     )?;
     let rescue = rescue_archive_hash(ctx, system, version)?;
     let live = boot::startup_image(
