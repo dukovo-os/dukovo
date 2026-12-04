@@ -33,6 +33,7 @@ use std::process::Command;
 use crate::account::{self, Account};
 use crate::config::{self, Profile};
 use crate::process::{self, step};
+use crate::secure_boot_cloud;
 use disk::blockfile::BlockFile;
 
 use crate::boot::{self, Boot};
@@ -313,10 +314,12 @@ pub fn build_release(
     let menu = match kind {
         Kind::Installed | Kind::Lab | Kind::Cloud => {
             let staging = ctx.out.join("root-staging");
+            let secure_boot = (kind == Kind::Cloud).then(|| ctx.out.join("secure-boot"));
             let extras = Extras {
                 account: overrides.account.as_ref(),
                 lab: overrides.lab.as_ref(),
                 cloud: kind == Kind::Cloud,
+                secure_boot: secure_boot.as_deref(),
                 rescue: Some(&rescue),
             };
             Menu::Installed(make_root(ctx, &kernel, &programs, &staging, &root, extras)?)
@@ -1246,6 +1249,10 @@ pub struct Extras<'a> {
     /// cloud-setup(8) and sshd turned on, as a cloud image has them (ADR
     /// 0328).
     pub cloud: bool,
+    /// The folder to write a cloud image's Secure Boot files in, from the
+    /// system as it is staged ([`secure_boot_cloud`]); used with
+    /// [`Extras::cloud`].
+    pub secure_boot: Option<&'a Path>,
     /// A folder to put Rescue of the slot's release in, as it goes on the
     /// EFI system partition (ADR 0460): the slot signed with this
     /// machine's release keys, its repository in `repo`, and Rescue in
@@ -1297,6 +1304,10 @@ pub fn make_root(
     if extras.cloud {
         step("Turning on cloud-setup and sshd (a cloud image)");
         stage_cloud(&subvolume(SUBVOLUMES[1]))?;
+        if let Some(folder) = extras.secure_boot {
+            let written = secure_boot_cloud::write(&system, folder, &file_name(Kind::Cloud))?;
+            secure_boot_cloud::report(&written, folder);
+        }
     }
     let kind = match (extras.lab, extras.cloud) {
         (Some(_), _) => Kind::Lab,
