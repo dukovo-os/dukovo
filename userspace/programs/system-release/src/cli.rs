@@ -14,7 +14,9 @@ use crate::ceremony;
 use crate::list::{About, Release};
 use crate::repo::{self, Keys};
 use crate::rollout::Plans;
-use crate::{updates, verdict};
+use crate::secure_boot::signer::{YubiKeySigner, certificate_file};
+use crate::secure_boot::{keys as secure_keys, served, sign, update as secure_update};
+use crate::{updates, verdict, yubikey};
 
 /// Where a Dukovo system keeps the root of the releases it trusts.
 pub const TRUSTED_ROOT: &str = "/system/resources/updates/root.json";
@@ -33,7 +35,7 @@ usage: system-release keys [--rotate ROLE | --online KEY] DIR
                            [--updates-from VERSION] [--out FILE]
        system-release add --repo DIR --keys DIR RELEASE
        system-release fetch --root FILE [--roots METADATA] --out DIR URL
-       system-release medium --root FILE --tree DIR --out DIR URL LIST
+       system-release medium --root FILE --tree DIR --secure-boot-ca FILE --out DIR URL LIST
        system-release sums --root FILE --yubikey-helper FILE [--serial NUMBER]
                            --version VERSION --out DIR [--record FILE] [--yes] IMAGE...
        system-release offer --repo DIR SIGNER --tree DIR [--advisories SOURCE]
@@ -63,6 +65,13 @@ usage: system-release keys [--rotate ROLE | --online KEY] DIR
        system-release check [--root FILE] [--version VERSION] REPOSITORY|FILE
        system-release served [--json] [--root FILE] URL
        system-release rescue --out ESP [--root FILE] [--version VERSION] REPOSITORY
+       system-release secure-boot sign --tree DIR --yubikey-helper FILE [--serial NUMBER]
+                                       --keys DIR --unsigned-from DIR
+       system-release secure-boot check-keys [--yubikey-helper FILE] --dir DIR
+       system-release secure-boot update --var db|dbx --add-cert FILE --out FILE
+                                         --yubikey-helper FILE [--serial NUMBER] --keys DIR
+       system-release secure-boot fetch|verify-build --root FILE --tree DIR --list FILE
+                                         --secure-boot-ca FILE URL
 SIGNER is --keys DIR, or --yubikey-helper FILE [--serial NUMBER] to sign on a
 YubiKey, with the release key the repository's newest root names.";
 
@@ -115,6 +124,7 @@ pub fn run(args: &[String]) -> i32 {
         "check" => check(&options),
         "served" => served(&options),
         "rescue" => rescue(&options),
+        "secure-boot" => secure_boot(&options),
         "--help" | "-h" | "help" => {
             println!("{USAGE}");
             return 0;
@@ -164,6 +174,22 @@ struct Options {
     socket: Option<PathBuf>,
     yubikey_helper: Option<PathBuf>,
     serial: Option<u64>,
+    /// For `secure-boot`: the folder of the Secure Boot keys' certificates
+    /// to check.
+    dir: Option<PathBuf>,
+    /// For `secure-boot sign`: CI's tree, whose boot programs the tree's
+    /// must be.
+    unsigned_from: Option<PathBuf>,
+    /// For `secure-boot update`: the variable, `db` or `dbx`.
+    var: Option<String>,
+    /// For `secure-boot update`: the certificate to add to the variable.
+    add_cert: Option<PathBuf>,
+    /// For `medium` and `secure-boot fetch`: the Secure Boot CA's
+    /// certificate, which the boot programs must verify against.
+    secure_boot_ca: Option<PathBuf>,
+    /// For `secure-boot fetch`: the release list this checkout's build
+    /// wrote.
+    list: Option<PathBuf>,
     /// For `offer` and `sums`: where to write the Rekor entry of the
     /// signature.
     record: Option<PathBuf>,
@@ -209,6 +235,12 @@ impl Options {
                 "--reports" => options.reports = Some(value()?.into()),
                 "--socket" => options.socket = Some(value()?.into()),
                 "--yubikey-helper" => options.yubikey_helper = Some(value()?.into()),
+                "--dir" => options.dir = Some(value()?.into()),
+                "--unsigned-from" => options.unsigned_from = Some(value()?.into()),
+                "--var" => options.var = Some(value()?),
+                "--add-cert" => options.add_cert = Some(value()?.into()),
+                "--secure-boot-ca" => options.secure_boot_ca = Some(value()?.into()),
+                "--list" => options.list = Some(value()?.into()),
                 "--record" => options.record = Some(value()?.into()),
                 "--yes" => options.yes = true,
                 "--serial" => {
@@ -611,11 +643,13 @@ fn fetch(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// `medium --root FILE --tree DIR --out DIR URL LIST`: the release whose
-/// list `./ob release build` wrote in `LIST`, as the update server at
-/// `URL` serves it, read from the first root `FILE`, laid out in the new
-/// folder `DIR` for an install stick or ISO, with its files from the tree
-/// `--tree` (ADR 0779).
+/// `medium --root FILE --tree DIR --secure-boot-ca FILE --out DIR URL
+/// LIST`: the release whose list `./ob release build` wrote in `LIST`, as
+/// the update server at `URL` serves it, read from the first root `FILE`,
+/// laid out in the new folder `DIR` for an install stick or ISO, with its
+/// files from the tree `--tree` (ADR 0779). Each boot program it lists
+/// must be signed by the Secure Boot CA's certificate, `--secure-boot-ca`
+/// (ADR 0966).
 fn medium(options: &Options) -> Result<(), String> {
     let [url, list] = options.operands.as_slice() else {
         return Err("medium takes the update server's address and the release list".into());
@@ -625,6 +659,8 @@ fn medium(options: &Options) -> Result<(), String> {
     let out = needed(&options.out, "--out")?;
     let root = std::fs::read(root_path).map_err(|err| format!("{}: {err}", root_path.display()))?;
     let list = std::fs::read(list).map_err(|err| format!("{list}: {err}"))?;
+    let ca = certificate_file(needed(&options.secure_boot_ca, "--secure-boot-ca")?)?;
+    sign::check_listed(tree, &Release::parse(&list)?, &ca)?;
     let url = if url.ends_with('/') { url.clone() } else { format!("{url}/") };
     let base = tuf::Url::parse(&url).map_err(|err| format!("{url}: {err}"))?;
     let medium = crate::medium::write(&base, &root, &list, tree, out)?;
@@ -1377,6 +1413,112 @@ fn rescue(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `secure-boot sign|check-keys|update|fetch|verify-build`: Secure Boot's
+/// signatures and keys (ADRs 0965 and 0966).
+fn secure_boot(options: &Options) -> Result<(), String> {
+    let words: Vec<&str> = options.operands.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["sign"] => secure_boot_sign(options),
+        ["check-keys"] => secure_boot_check_keys(options),
+        ["update"] => secure_boot_update(options),
+        ["fetch", url] => secure_boot_served(options, url, true),
+        ["verify-build", url] => secure_boot_served(options, url, false),
+        _ => {
+            Err("secure-boot takes sign, check-keys, update, fetch URL or verify-build URL".into())
+        }
+    }
+}
+
+/// `secure-boot sign --tree DIR --yubikey-helper FILE [--serial NUMBER]
+/// --keys DIR --unsigned-from DIR`: the boot programs of the tree, signed
+/// on the YubiKey's slot 94 in place, once they are CI's build.
+fn secure_boot_sign(options: &Options) -> Result<(), String> {
+    let tree = needed(&options.tree, "--tree")?;
+    let helper = needed(&options.yubikey_helper, "--yubikey-helper")?;
+    let keys = needed(&options.keys, "--keys")?;
+    let unsigned_from = needed(&options.unsigned_from, "--unsigned-from")?;
+    let serial = yubikey::one(helper, options.serial)?;
+    let signer = YubiKeySigner::signing(helper, serial, keys)?;
+    let ca = certificate_file(&keys.join("ca.pem"))?;
+    let signed = sign::sign_tree(tree, unsigned_from, &signer, &ca)?;
+    for program in &signed {
+        println!(
+            "system-release: signed {} as {}, which the Secure Boot CA vouches for",
+            program.path, program.signer
+        );
+    }
+    Ok(())
+}
+
+/// `secure-boot check-keys [--yubikey-helper FILE] --dir DIR`: the
+/// certificates the key ceremony made.
+fn secure_boot_check_keys(options: &Options) -> Result<(), String> {
+    let dir = needed(&options.dir, "--dir")?;
+    let checked = secure_keys::check(dir, options.yubikey_helper.as_deref())?;
+    let serials: Vec<String> = checked.yubikeys.iter().map(u64::to_string).collect();
+    println!(
+        "system-release: the Secure Boot keys in {} check: signing keys of YubiKeys {}",
+        dir.display(),
+        serials.join(", ")
+    );
+    println!("system-release: the CA certificate's SHA-256 is {}", checked.ca_sha256);
+    Ok(())
+}
+
+/// `secure-boot update --var db|dbx --add-cert FILE --out FILE
+/// --yubikey-helper FILE [--serial NUMBER] --keys DIR`: the write that
+/// appends a certificate to db or dbx, signed on the YubiKey's slot 93 by
+/// the Secure Boot CA.
+fn secure_boot_update(options: &Options) -> Result<(), String> {
+    let var = needed(&options.var, "--var")?;
+    let certificate = certificate_file(needed(&options.add_cert, "--add-cert")?)?;
+    let out = needed(&options.out, "--out")?;
+    let helper = needed(&options.yubikey_helper, "--yubikey-helper")?;
+    let keys = needed(&options.keys, "--keys")?;
+    let serial = yubikey::one(helper, options.serial)?;
+    let signer = YubiKeySigner::authority(helper, serial, keys)?;
+    let now = options.now.unwrap_or_else(tuf::time::now);
+    let payload = secure_update::payload(var, &certificate, now, &signer)?;
+    std::fs::write(out, &payload).map_err(|err| format!("{}: {err}", out.display()))?;
+    println!(
+        "system-release: {} bytes to append to {var}, signed by the Secure Boot CA on YubiKey \
+         {serial}, in {}",
+        payload.len(),
+        out.display()
+    );
+    Ok(())
+}
+
+/// `secure-boot fetch|verify-build --root FILE --tree DIR --list FILE
+/// --secure-boot-ca FILE URL`: the boot programs of the release the list
+/// names, as the server at `URL` serves them, checked against the tree
+/// this checkout built; `fetch` puts them in the tree.
+fn secure_boot_served(options: &Options, url: &str, write: bool) -> Result<(), String> {
+    let root_path = needed(&options.root, "--root")?;
+    let tree = needed(&options.tree, "--tree")?;
+    let list_path = needed(&options.list, "--list")?;
+    let ca = certificate_file(needed(&options.secure_boot_ca, "--secure-boot-ca")?)?;
+    let root = std::fs::read(root_path).map_err(|err| format!("{}: {err}", root_path.display()))?;
+    let list = std::fs::read(list_path).map_err(|err| format!("{}: {err}", list_path.display()))?;
+    let local = Release::parse(&list)?;
+    let url = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
+    let base = tuf::Url::parse(&url).map_err(|err| format!("{url}: {err}"))?;
+    let programs = served::read(&base, &root, tree, &local, &ca)?;
+    if write {
+        for (path, bytes) in &programs {
+            sign::replace(&tree.join(path), bytes)?;
+        }
+    }
+    println!(
+        "system-release: Dukovo {}'s release as {url} serves it is this checkout's build but for \
+         the signatures of {}{}",
+        local.version,
+        count(programs.len(), "boot program"),
+        if write { ", which are now in the tree" } else { "" }
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1708,8 +1850,12 @@ mod tests {
         let out = ["--built", "1793923200", "--out", &path("system.json")];
         assert_eq!(run(&[list, strings(&about), strings(&out)].concat()), 0);
         let server = format!("file://{}/", path("server"));
+        let ca =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tools/test-keys/secure-boot/ca.pem");
         let medium = ["medium", "--root", &root, "--tree", &path("slot"), "--out", &path("medium")];
-        let medium = strings(&[&medium[..], &[&server, &path("system.json")]].concat());
+        let medium = strings(
+            &[&medium[..], &["--secure-boot-ca", ca, &server, &path("system.json")]].concat(),
+        );
         // Nothing is served yet.
         assert_eq!(run(&medium), 1);
         assert_eq!(run(&strings(&["fetch", "--root", &root, "--out", &path("work"), &server])), 0);
