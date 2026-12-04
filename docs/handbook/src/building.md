@@ -119,12 +119,12 @@ LLVM's packages at <https://apt.llvm.org>, or build in the container.
 
 This builds the kernel and the boot image, then starts QEMU with four CPUs.
 The guest's serial port is your terminal, and the QEMU window shows the
-screen: you see GRUB's menu, then the kernel's log, which reports what it
+screen: you see the boot menu, then the kernel's log, which reports what it
 found and ends like this:
 
 ```text
 [    0.000000] Radix 1.0.0-alpha.1 (Dukovo Server 1.0.0-alpha.1)
-[    0.000000] Boot loader: GRUB 2.12
+[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.1
 [    0.000000] Firmware: UEFI
 [    0.000000] Command line:
 [    0.000000] Memory: 1017 MiB usable in 7 regions; memory map:
@@ -309,7 +309,7 @@ CI uses it.
 ## Configuration
 
 `dukovo.toml` at the top of the repository holds the choices a builder
-makes: the build profile, the GRUB menu timeout, kernel flags, microcode
+makes: the build profile, the boot menu's timeout, kernel flags, microcode
 to add to the image, and the virtual machine `./ob run` starts. Each key
 is described in `dukovo.toml(5)`. Command-line options override the file
 for one command.

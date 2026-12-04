@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0426. Quiet boot
 
-- Status: Accepted
+- Status: Accepted; the startup screen is the mark above a ring on the navy glow since [0964](0964-the-boot-menu-s-look-keys-and-start-trouble-screen.md)
 - Date: 2026-11-10
 
 ## Context

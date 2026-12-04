@@ -478,8 +478,10 @@ each leave the computer starting as it did:
    and clouds), the boot manager takes _EFI/BOOT/BOOTX64.EFI_ from GRUB
    at once, after step 1.
 
-*boot-setup status* says where the move is; the lines of *log sysupdate*
-say what each step did.
+A computer that updates from release 1.1 holds a startup image in only
+the slot the update made, so it keeps GRUB until its next update has
+proved itself and both slots have one. *boot-setup status* says where the
+move is; the lines of *log sysupdate* say what each step did.
 
 # JSON
 

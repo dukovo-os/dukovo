@@ -90,7 +90,8 @@ and that the start with only the essentials, on the start menu's
 Troubleshooting, is the one to try; when none did, they stopped in the
 kernel or mounting the root, and the start with all of the kernel's
 messages shows where. When no menu shows at all, *Repair startup* on the
-install stick puts GRUB and the menu back (*dukovo-install*(8)).
+install stick puts the boot manager, or GRUB under a BIOS, and the menu back
+(*dukovo-install*(8)).
 
 # SSH
 
@@ -324,9 +325,12 @@ _/system/state/sshd/rescue/_
 	The five files *sshd*(8) reads of the installed system, copied from
 	the root as SSH comes up, mode 0600, in Rescue's memory.
 
-_boot/grub/rescue.cfg_, _boot/grub/rescue.env_ on each EFI system partition
-	Rescue's menu entry, and the count of starts in a row that were not
-	seen through, *rescue_starts*.
+_boot/grub/rescue.env_ on each EFI system partition
+	The count of starts in a row that were not seen through,
+	*rescue_starts*. Under UEFI the boot manager has Rescue's entry
+	itself and starts Rescue's startup image,
+	_boot/rescue/startup/live.efi_ (*dukovo-start*(5)); under a BIOS
+	GRUB's _boot/grub/rescue.cfg_ is its entry.
 
 # SEE ALSO
 

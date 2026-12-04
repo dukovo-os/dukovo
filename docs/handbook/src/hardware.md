@@ -319,10 +319,11 @@ checks of every phase so far:
    - the frame allocator's zones: one node, a `DMA32` zone below 4 GiB and
      a `Normal` zone above, about 7.8 GB free in all.
 3. If the firmware offers legacy boot, repeat in BIOS mode.
-4. Panic test: boot again with the `selftest=page-fault` flag. At the GRUB
-   menu, press an arrow key to stop the countdown, press **e**, add
-   ` selftest=page-fault` to the end of the `multiboot2` line, and press
-   **Ctrl-X**. (Or build a second image with
+4. Panic test: boot again with the `selftest=page-fault` flag. At the
+   boot menu, press an arrow key to stop the countdown, press **E**, add
+   ` selftest=page-fault` to the end of the line, and press **Enter**.
+   Under legacy BIOS, GRUB's menu takes **e**, the flag at the end of the
+   `multiboot2` line, and **Ctrl-X**. (Or build a second image with
    `./ob image --cmdline selftest=page-fault`.) The screen must show the
    panic report with a backtrace naming `radix::selftest::fault`.
 5. Press a key to restart, press **F12** again and boot the stick, since
@@ -492,11 +493,11 @@ BMCs' settings do, says so in an ACPI table, SPCR. With no `console=` the
 kernel takes that port as a console at the firmware's speed, so the
 sign-in is there with no setting, and `serial` names the port. A
 `console=` of any kind, or `spcr=off`, keeps the firmware's port from
-being a console. GRUB's boot menu shows on a computer's serial ports as
+being a console. The boot menu shows on a computer's serial ports as
 the settings say: on the install stick on COM1 to COM4, AMT's port and
 the firmware's port; on an installed system on the ports `serial console`
-names, at their speeds, which GRUB runs only on a PCI card's first port
-and only at 8 data bits and no parity. A change takes effect at the next
+names, at their speeds, which the menu runs only on a PCI card's first
+port and only at 8 data bits and no parity, as GRUB does. A change takes effect at the next
 start ([ADR 0481](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/0481-the-boot-menu-follows-the-serial-console-and-the-stick-installs-on-any-port.md)).
 serial(8) has the details.
 

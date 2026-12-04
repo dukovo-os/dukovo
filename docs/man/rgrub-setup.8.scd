@@ -5,7 +5,7 @@ rgrub-setup(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-rgrub-setup - put GRUB on a disk, for a BIOS or for UEFI
+rgrub-setup - put GRUB on a disk, for a BIOS or, by hand, for UEFI
 
 # SYNOPSIS
 
@@ -21,6 +21,13 @@ from the images of it the system carries in _/system/boot/grub_, which
 (ADR 0306). _disk_ and _partition_ are names in _/devices_, such as
 _vda_, or files.
 
+GRUB is what starts a BIOS machine. Under UEFI Dukovo's own boot manager
+starts the system (ADR 0960), and *boot-setup*(8) puts it on the disk, so
+the installer and Repair startup run rgrub-setup only for the BIOS, and
+only where the disk has a BIOS boot partition. *--efi* is for a person
+who wants GRUB under UEFI: a computer whose firmware will not start the
+boot manager, where the move from GRUB gave up (*sysupdate*(8)).
+
 For a BIOS, it puts GRUB's _boot.img_ in the boot code of the first
 sector of _disk_, keeping the protective MBR's table and disk signature,
 and GRUB's _core.img_ in its GPT's BIOS boot partition (type
@@ -32,7 +39,9 @@ its EFI system partition.
 With *--efi*, it puts UEFI's GRUB in the FAT of the EFI system
 partition _partition_, as _EFI/BOOT/BOOTX64.EFI_, the file firmware
 starts a disk by when it has no boot entry of its own for it, in place
-of the one there. The system leaves EFI system partitions unmounted
+of the one there, which is the boot manager's where it has been put. The
+boot manager stays at _EFI/Dukovo/boot.efi_, for the firmware's entry
+"Dukovo". The system leaves EFI system partitions unmounted
 (*volumed*(8)): rgrub-setup writes the FAT with the kernel's own FAT
 code, and refuses a partition in use. That GRUB finds its files in
 _/boot/grub_ of the partition it was started from.
@@ -79,4 +88,4 @@ Installed GRUB for UEFI on /devices/vda2: EFI/BOOT/BOOTX64.EFI (1172 KiB)
 
 # SEE ALSO
 
-*rdisk*(8), *mkfs-fat*(8), *dukovo-boot*(7), *volumed*(8)
+*boot-setup*(8), *rdisk*(8), *mkfs-fat*(8), *dukovo-boot*(7), *volumed*(8)

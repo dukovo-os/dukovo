@@ -170,7 +170,18 @@ Init: /system/commands/spark is process 1
   the slot the kernel's command line names, *slot=a* or *slot=b*, as an
   installed system's boot menu gives it, _@system.a_ or _@system.b_, and
   slot A without one (*sysupdate*(8), ADR 0451); Spark says which:
-  *spark: started slot a, @system.a*. With *fallback=*_slot_, the update
+  *spark: started slot a, @system.a*. When the kernel's command line names
+  the startup image the system started from, *image=*_version_, as the
+  boot manager's stub gives it (*dukovo-boot*(7)), and the slot's
+  _startup/slot.env_ names another version, the startup files on the EFI
+  system partition are not the slot's, as after a partition changed by
+  hand, and Spark stops the start before any service runs: *spark: slot*
+  _X_ *holds Dukovo* _a_*, but started from the startup image of Dukovo*
+  _b_*; the startup files on the EFI system partition do not match the
+  slot*. It restarts the machine 30 seconds later, and the start counts
+  as not seen through, so that three of them bring Rescue (ADR 0460).
+  A start with no *image=*, as GRUB's, or a slot that names no version,
+  is not judged. With *fallback=*_slot_, the update
   in _slot_ never proved itself, and before anything reads the settings
   Spark puts back those from before it (ADR 0454): it keeps the failed
   attempt's as _@snapshots/update/settings-failed_ and makes _@settings_

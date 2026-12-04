@@ -747,6 +747,45 @@ The first step of the release gives AI clients the web console's actions through
 - XWayland, and GTK and Qt inside third-party bundles (never in /system); these come after 1.0 with release 1.15.
 - Several screens on real graphics cards, variable refresh, deep colour and HDR on screen, and gamepads. The display layer and windowd are built for them, and they need the GPU drivers of release 1.10, the display work of release 1.11 and the gaming release, 1.26.
 
+## Platform security (release 1.2)
+
+Release 1.2 makes a Dukovo machine trustworthy from power-on to the running system: it starts with Secure Boot on, records what started in the TPM, keeps its disks encrypted, keeps keys out of plain files, and makes code that was changed on disk or hijacked in memory fail to run. Every TPM use is opt-in with a path that needs no TPM, and every choice stays the owner's. ADRs 0960 to 0999 are its block of decisions.
+
+### Sub-releases
+
+- **1.2.0 Signed and measured boot:** Dukovo's own boot manager and signed startup images; Secure Boot with Dukovo's key enrolled by the owner or with the owner's own keys; kernel lockdown under Secure Boot; the TPM 2.0 driver and measured boot with the event log.
+- **1.2.1 Encryption and keys:** LUKS2 volumes (Dukovo's root and Linux drives); an encrypted root that unlocks by passphrase, recovery key, TPM, network key server or security key; the system key store and the SSH agent; smart cards and security keys for sign-in, elevate and unlock.
+- **1.2.2 Runtime hardening:** CET (kernel indirect-branch tracking, user shadow stacks, user indirect-branch tracking); verified files for sealed bundles and every `/system` file; remote attestation; wider audit logging.
+
+### Steps
+
+| Step | What | Status |
+| --- | --- | --- |
+| 1a | The boot manager, a Rust UEFI program in the design's look; the startup image and its stub, which name the kernel and modules by SHA-256; the startup files on the EFI system partition, a folder per slot; the move from GRUB through `BootNext`; `reboot --into` (ADRs 0960 to 0964) | Done |
+| 1c | Speech in the boot menu | Not started |
+| 1b | Secure Boot: keys, the signer, lockdown and `secureboot` | Not started |
+| 2 | The TPM driver, `tpmd` and measured boot; tag 1.2.0 | Not started |
+| 3 | LUKS2 and LUKS1 volumes | Not started |
+| 4a | An encrypted root: installer, early unlock, TPM sealing, recovery key | Not started |
+| 4b | Encrypting an installed system in place | Not started |
+| 5 | The network key server and client | Not started |
+| 6 | The system key store and the SSH agent | Not started |
+| 7 | Smart cards and security keys; tag 1.2.1 | Not started |
+| 8 | CET | Not started |
+| 9 | Verified files | Not started |
+| 10 | Remote attestation and wider audit logging; tag 1.2.2 | Not started |
+
+### Step 1a: the boot manager
+
+Under UEFI, Dukovo's boot manager replaces GRUB. It draws the start menu itself, in the same pixels as the kernel's startup screen, starts each slot from a startup image on the EFI system partition, and tells a person what went wrong after a start that did not finish. An installed 1.x system moves to it by itself after one start is seen through, with the old loader kept for the start that proves it. BIOS machines keep GRUB.
+
+### Out of scope for 1.2
+
+Each has a row in [deferred.md](deferred.md):
+
+- A Microsoft-signed shim, which would let PCs and clouds that trust only Microsoft's keys start Dukovo with Secure Boot on without enrolling a key. It waits until Dukovo's use justifies the certificate; the boot manager stays ready for it.
+- Supervisor (kernel) shadow stacks, hibernation's signed and encrypted image, smart cards inside remote desktop sessions, the Password manager app, attestation of many machines from one console, a card maker's own PKCS#11 module for cards that are not PIV, and graphical unlock and sign-in, which belong to later releases or wait on a need.
+
 ## Documentation and man pages
 
 Every shipped command, service, file format, system call and library interface gets a man page, and `./ob docs --check` fails the build when one is missing.
@@ -1028,7 +1067,7 @@ After 1.0.0, the OS follows one strict line of minor releases, 1.1 to 1.31, and 
 | Version | Theme | Main work | Spec |
 | --- | --- | --- | --- |
 | 1.1 | windowd compositor | The windowd compositor as specified in its own section, moved out of 1.0 on 2026-10-23: the web console's MCP server first, then the display layer, inputd, windows on any number of screens and virtual desktops, title bars with the region extension and the person's settings, snapping, the groundwork for games and for colour, windows that survive a restart of windowd, grants, terminal.dkv, the system fonts, and the Glass and Basic looks with the accessibility protocol, the magnifier and the colour filters. windowd joins the default image from this release on, and the server image stays console-only | 7.4, 7.14, 7.16 |
-| 1.2 | Platform security | Secure Boot with user-enrolled keys (sbctl or MOK) and a Microsoft-signed shim with our own Rust UEFI loader, measured boot with TPM 2.0, remote attestation, root-filesystem encryption unlocked by passphrase or TPM (a TPM is never required; every TPM use is opt-in with a no-TPM path), unlocking LUKS2 drives from Linux, CET shadow stacks (the Framework's Zen 5 CPU has them) and Intel indirect-branch tracking (needs an 11th gen or newer Intel test machine; the Dell's 8th gen CPU lacks CET), wider audit logging | 8 |
+| 1.2 | Platform security | Secure Boot with user-enrolled keys (sbctl or MOK) and our own Rust UEFI boot manager (a Microsoft-signed shim is deferred), measured boot with TPM 2.0, remote attestation, root-filesystem encryption unlocked by passphrase or TPM (a TPM is never required; every TPM use is opt-in with a no-TPM path), unlocking LUKS2 drives from Linux, CET shadow stacks (the Framework's Zen 5 CPU has them) and Intel indirect-branch tracking (needs an 11th gen or newer Intel test machine; the Dell's 8th gen CPU lacks CET), wider audit logging | 8 |
 | 1.3 | Laptop and session | The laptop and the shared machine on top of windowd: the Dell's I2C-HID touchpad and the common PS/2 and I2C touchpads, the graphical sign-in, the lock screen and fast user switching, lid, backlight and battery display, VirtualBox as a guest, and laptop sleep, power profiles and the battery gate | 7.4, 7.10 |
 | 1.4 | DukUI foundation | The Dukovo UI kit, DukUI (the crate is dukui, and user-facing docs say Dukovo UI), built on Iced (MIT), draws the Starglass design language and is the only toolkit in /system: the shell, settings and every app we ship use it, always with windowd's title bar, and Wasm apps reach it through WIT. windowd draws every app's title bar; a DukUI app that wants part of the bar declares its region through windowd's title-bar region extension from release 1.1, so windowd can restyle it per personality, and the person's setting and per-app choices decide whether the region is honoured. GTK and Qt never enter /system: they exist only as private libraries inside third-party bundles, and the SDK's patched builds of both, with the title-bar patch and theme hooks, come in release 1.15. Catalog bundles must honor the title-bar toggle. The UI kit renders through wgpu on Vulkan, with a software fallback until GPU drivers exist. Accessibility: AccessKit (MIT/Apache) in the UI kit, a magnifier, color filters for color blindness and an adjustable screen tint, a pointer locator that shows where the pointer is when Ctrl is pressed, high contrast, keyboard-only navigation, and the 1.0 screen reader extended to every UI kit app through AccessKit. Translations through Fluent (Apache/MIT), right-to-left text through cosmic-text. One command registry makes every menu item, button and setting a command, and the action broker offers each app's declared actions to the MCP clients the user grants, so every app can be driven by AI from its first release. | 7.4, 7.14 |
 | 1.5 | SDK preview | The first Dukovo SDK, so developers build DukUI apps from here on: the `dukovo` command (new, run, test, pack and publish) on Linux, macOS, Windows and Dukovo hosts with its own test VM, manifests generated from the code, permission advice, hot reload, UI tests, dev builds that run in place, the setup-dukovo GitHub Action, `dukovo trace` and `dukovo check`, SDL3 for games, developer.dukovo.org and the upstream Rust target. The full SDK follows in release 1.17 | 13, 14 |

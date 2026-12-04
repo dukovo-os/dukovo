@@ -179,12 +179,14 @@ _target/userspace/_).
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
 	contains.
 
-	Both boot with GRUB 2.12, which *ob* builds from the GNU project's
-	tarball the first time, checked against its pinned SHA-256, into
+	Both start Dukovo's boot manager under UEFI, which *ob* builds from
+	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds
+	from the GNU project's tarball the first time, checked against its pinned SHA-256, into
 	_.cache/grub_, with GCC, flex, gawk and Bison (some two minutes).
 	The disk image is a GPT that Dukovo's own code makes: a BIOS boot
 	partition holding GRUB's _core.img_, the EFI system partition,
-	FAT32, which the kernel's FAT crate fills, and DUKOVO_LIVE, the
+	FAT32, which the kernel's FAT crate fills with the boot manager, the
+	startup image and GRUB's files, and DUKOVO_LIVE, the
 	third: Btrfs made and filled by the kernel's Btrfs crate, as
 	*mkfs-btrfs*(8) makes one, whose read-only subvolume _release_ holds
 	the release, signed with this machine's keys, which *ob* makes in
@@ -218,12 +220,12 @@ _target/userspace/_).
 	*--installed*
 		Make the disk of an installed system,
 		_out/dukovo-VERSION-x86_64-installed.img_, instead: the same three
-		partitions, but GRUB finds the root by its Btrfs UUID and starts
-		the kernel and the startup archive, Spark alone, from its system
-		slot, _@system.a/startup_, and the system runs from the disk, not
-		from memory (ADR 0307). Its EFI system partition holds only GRUB,
-		its menu and the microcode, if any. See *Installed systems* in
-		*dukovo-boot*(7).
+		partitions, but the boot manager starts the kernel and the startup
+		archive, Spark alone, from slot A's folder on the EFI system
+		partition, _EFI/Dukovo/a_ (ADR 0962), and GRUB under a BIOS from
+		the system slot, _@system.a/startup_, which it finds by the
+		root's Btrfs UUID; the system runs from the disk, not from memory
+		(ADR 0307). See *Installed systems* in *dukovo-boot*(7).
 
 	*--cloud*
 		Make a cloud machine's disk,
@@ -3104,7 +3106,7 @@ _rust-toolchain.toml_
 	The pinned Rust toolchain.
 
 _image/grub/grub.cfg.in_
-	Template for the GRUB menu in every image.
+	Template for the GRUB menu in every image, which a BIOS shows.
 
 _kernel/targets/x86_64-radix-kernel.json_
 	The kernel's Rust target specification.
