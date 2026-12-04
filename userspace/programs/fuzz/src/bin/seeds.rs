@@ -6,6 +6,10 @@
 //! in this folder. The corpus is kept in git, and `ob test fuzz` copies
 //! it into the cache the targets grow it in.
 //!
+//! The seeds of `authenticode-parse` are signed with the test keys of
+//! `tools/test-keys/secure-boot/`; RSA PKCS #1 v1.5 signatures are the
+//! same each time, so a run writes the bytes the last one did.
+//!
 //! The FAT volume of `fatmap-locate` is made the way fatmap's tests make
 //! one, with `mkfs.fat` and `mcopy` (dosfstools and mtools), and its
 //! directory entries are given a fixed date, so that a run writes the
@@ -16,6 +20,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
+use authenticode::key::KeyFile;
+use authenticode::{pe as signed_pe, pkcs7};
 use serde_json::json;
 use slots::state::{Slot, State};
 use slots::trial::Trial;
@@ -26,6 +33,11 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp};
+
+/// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
+/// test builds with.
+const TEST_KEYS: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tools/test-keys/secure-boot");
 
 /// The example advisory the tests of system-release read.
 const ADVISORY: &str = include_str!("../../../system-release/tests/fixtures/DKSA-2026-0001.json");
@@ -181,6 +193,40 @@ fn startup_image() -> Vec<u8> {
     pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
 
+/// A file of the test keys.
+fn test_key(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(TEST_KEYS).join(name)).expect("the test key is read")
+}
+
+/// The startup image signed with the test signing key, as `ob` signs a
+/// test build.
+fn signed_startup_image() -> Vec<u8> {
+    let key = KeyFile::new(&test_key("signing-key.pk8"), test_key("signing.der"))
+        .expect("the test key matches its certificate");
+    let image = startup_image();
+    let hash = signed_pe::image_hash(&image).expect("the image hashes");
+    let signature = pkcs7::authenticode(&hash, &key, &[]).expect("the image is signed");
+    signed_pe::add_signature(&image, &signature).expect("the signature is added")
+}
+
+/// A db with the test CA in it and a dbx with two hashes, as their
+/// variables hold them.
+fn key_variables() -> (Vec<u8>, Vec<u8>) {
+    let owner = Guid::from_fields(
+        0x96c9_6c7b,
+        0xf041,
+        0x4575,
+        [0x9b, 0x13, 0x5a, 0xb2, 0xe0, 0xf5, 0x28, 0xae],
+    );
+    let ca = test_key("ca.der");
+    let db = esl::write(CERT_X509, &[ListEntry { owner, data: &ca }]).expect("db is written");
+    let hashes = [[0x11; 32], [0x22; 32]];
+    let entries: Vec<ListEntry<'_>> =
+        hashes.iter().map(|hash| ListEntry { owner, data: hash }).collect();
+    let dbx = esl::write(CERT_SHA256, &entries).expect("dbx is written");
+    (db, dbx)
+}
+
 fn main() {
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
@@ -237,4 +283,10 @@ fn main() {
         machine_flags: "",
     });
     put("startup-image", "request", &request::encode(&start).expect("the request is written"));
+
+    put("authenticode-parse", "signed-image", &signed_startup_image());
+    put("authenticode-parse", "certificate", &test_key("ca.der"));
+    let (db, dbx) = key_variables();
+    put("authenticode-parse", "db", &db);
+    put("authenticode-parse", "dbx", &dbx);
 }

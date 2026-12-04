@@ -826,6 +826,15 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
     // Linux's restic, and leaves that part out without it; CI's boot jobs
     // install it.
     note_programs("restic", &["restic"], "the restic-backup boot test's last steps", "restic");
+    // The authenticode crate's tests compare its signatures with what these
+    // read and write; off CI they leave the comparison out without them.
+    let secure_boot = ["sbverify", "osslsigncode", "sign-efi-sig-list", "cert-to-efi-sig-list"];
+    note_programs(
+        "Secure Boot tools",
+        &secure_boot,
+        "the authenticode tests' comparisons",
+        "sbsigntool, osslsigncode and efitools",
+    );
     match crate::lab::tool_found() {
         Some(path) => println!("  ok       {:<15} {}", "dukovo-lab", path.display()),
         None => println!(

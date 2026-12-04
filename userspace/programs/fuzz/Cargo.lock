@@ -9,6 +9,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "authenticode"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "ring",
+ "startup-image",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -373,6 +381,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "update-fuzz"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "authenticode",
  "fatmap",
  "libfuzzer-sys",
  "ring",

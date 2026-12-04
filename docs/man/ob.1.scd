@@ -524,12 +524,15 @@ _target/userspace/_).
 	chose. *--point* needs *--log*, and leaves out *--points* and *--part*.
 
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
-	verifiers (ADR 0536) and of the boot manager's readers (ADR 0960), in
+	verifiers (ADR 0536), of the boot manager's readers (ADR 0960) and of
+	Secure Boot's signatures (ADR 0966), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
-	sectors, searched for the three files of the slot state) and
-	*startup-image* (a startup image's sections and the start request).
+	sectors, searched for the three files of the slot state),
+	*startup-image* (a startup image's sections and the start request) and
+	*authenticode-parse* (a signed PE file's hash and signatures, a
+	certificate, and the signature lists of Secure Boot's key variables).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

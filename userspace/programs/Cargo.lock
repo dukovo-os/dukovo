@@ -361,6 +361,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "authenticode"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "ring",
+ "startup-image",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
