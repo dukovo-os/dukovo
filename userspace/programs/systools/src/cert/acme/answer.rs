@@ -462,7 +462,7 @@ fn launch(listeners: &[RawFd], input: RawFd) -> Result<u64, String> {
     let at = PROGRAM.trim_start_matches('/').as_bytes();
     directory::open(&SYS, base, at, OpenFlags::NO_FOLLOW, READ_ONLY, program, 0)
         .map_err(failed("opening its program"))?;
-    directory::attach(&SYS, view, at, program).map_err(failed("attaching its program"))?;
+    directory::attach(&SYS, view, at, program, false).map_err(failed("attaching its program"))?;
     // Without control: nothing more is attached to it.
     capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("narrowing its view"))?;
     process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, child)

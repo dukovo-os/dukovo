@@ -29,13 +29,14 @@ use core::ops::Range;
 
 use radix_abi::capability::SlotFlags;
 use radix_abi::directory::{
-    self, AttributeFlags, FileKind, FilesystemKind, LinkFlags, MountFlags, OpenFlags, PathFlags,
+    self, AttachOverFlags, AttributeFlags, FileKind, FilesystemKind, LinkFlags, MakeViewFlags,
+    MountFlags, OpenFlags, PathFlags,
 };
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::file::{DescriptionFlags, LockKind, LockOwner, SocketFlags, Whence};
 use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
-use radix_abi::startup::SLOT_FD_BASE;
+use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};
 use radix_abi::{UserBuffer, file, terminal};
 use radix_cap::{CapError, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -44,6 +45,7 @@ use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
+use radix_vfs::view::AttachFlags;
 use radix_vfs::writes::Writer;
 use radix_vfs::{
     Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, SliceMut, Who, want,
@@ -1447,6 +1449,10 @@ pub(super) fn directory_call(
         | directory::ATTACH_LINK
         | directory::ATTACH_NAMES
         | directory::ATTACH_UNDER => view_method(user, found, label, args),
+        directory::COPY_VIEW
+        | directory::DETACH
+        | directory::ATTACH_OVER
+        | directory::MAKE_VIEW_AS => view_stack_method(user, found, label, args),
         file::LOCK | file::LOCK_HOLDER => {
             lock_method(user, found, ObjectKind::Directory, label, args)
         }
@@ -2136,21 +2142,9 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
     match label {
         directory::MAKE_VIEW => {
             let a = directory::MakeViewArgs::decode(args)?;
-            let dir = directory_of(found, Rights::NONE)?;
             // Its id is a Linux program's mount namespace's (ADR 0634).
             let id = super::memberships::next_id();
-            let at =
-                vfs()?.make_view(&who(&me, found.cap.rights(), dir)?, id).map_err(fs::status)?;
-            let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
-            let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
-            install_file(
-                user,
-                SlotRef::new(cspace, a.to),
-                ObjectKind::Directory,
-                rights,
-                object,
-                false,
-            )?;
+            make_view(user, found, a.to, id)?;
             answer(label, 0, [0; 8])
         }
         directory::ATTACH => {
@@ -2169,7 +2163,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
             answer(label, 0, [0; 8])
@@ -2200,7 +2194,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                     &names[..count],
                 )
                 .map_err(view_status)?;
@@ -2219,7 +2213,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
             answer(label, 0, [0; 8])
@@ -2232,6 +2226,107 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
             vfs()?
                 .attach_link(&dir.at, path.as_str()?, target.as_target()?)
                 .map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
+/// Makes a view of `found`'s name with id `id`, owned by the caller's
+/// user map, and puts its root in slot `to` with the rights `make_view`
+/// gives (ADR 0215).
+fn make_view(user: &UserRef, found: &Found, to: u32, id: u64) -> Result<()> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::NONE)?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    let at = vfs()?.make_view(&who, id, caller_map(user)).map_err(fs::status)?;
+    let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
+    let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+    install_file(user, SlotRef::new(user.cspace, to), ObjectKind::Directory, rights, object, false)
+}
+
+/// The id of the user map the caller's process is in: 0 for the machine's,
+/// which a process in none is in (ADR 0639).
+fn caller_map(user: &UserRef) -> u64 {
+    user.process.credentials().inside.as_ref().map_or(0, |inside| inside.map.id)
+}
+
+/// The id of the mount namespace the caller's own root shows: its view's,
+/// or the machine's if its root is no view's (ADR 0634).
+fn caller_mount_namespace(user: &UserRef) -> u64 {
+    let root = objects::directory(user.cspace, SLOT_ROOT, Rights::NONE).ok();
+    root.and_then(|(_, root)| root.at.mount.view_id())
+        .unwrap_or(radix_linux::magic::Namespace::Mnt.machine_id())
+}
+
+/// The methods that copy, narrow and make views as Phase 18's namespaces
+/// need them (ADR 0639), out of [`directory_method`] and [`view_method`]
+/// so as not to grow their frames.
+#[inline(never)]
+fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let me = Caller::new();
+    let cspace = user.cspace;
+    match label {
+        directory::COPY_VIEW => {
+            let a = directory::CopyViewArgs::decode(args)?;
+            let dir = directory_of(found, Rights::READ)?;
+            let owner = dir
+                .at
+                .mount
+                .view_owner()
+                .ok_or_else(|| view_status(radix_vfs::Error::NotSupported))?;
+            // What a map does not own is copied locked, as Linux locks the
+            // mounts of a mount namespace copied into a new user namespace.
+            let caller = caller_map(user);
+            let id = super::memberships::next_id();
+            let at = vfs()?.copy_view(&dir.at, caller != owner, id, caller).map_err(view_status)?;
+            let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
+            let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+            let to = SlotRef::new(cspace, a.to);
+            install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::DETACH => {
+            let a = directory::DetachArgs::decode(args)?;
+            let dir = directory_of(found, Rights::CONTROL)?;
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            vfs()?.detach(&dir.at, path.as_str()?, a.lazy).map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::ATTACH_OVER => {
+            let a = directory::AttachOverArgs::decode(args)?;
+            let dir = directory_of(found, Rights::CONTROL)?;
+            let (what_cap, what) = match objects::find_object(cspace, a.what) {
+                Some(Object::File(_)) => objects::file(cspace, a.what, Rights::READ)?,
+                _ => objects::directory(cspace, a.what, Rights::READ)?,
+            };
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            let flags = AttachFlags {
+                read_only: a.flags.contains(AttachOverFlags::READ_ONLY)
+                    || !what_cap.rights().contains(Rights::WRITE),
+                locked: a.flags.contains(AttachOverFlags::LOCKED),
+            };
+            vfs()?
+                .attach_over(
+                    &dir.at,
+                    path.as_str()?,
+                    &what.at,
+                    &who(&me, what_cap.rights(), &what)?,
+                    flags,
+                )
+                .map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::MAKE_VIEW_AS => {
+            let a = directory::MakeViewAsArgs::decode(args)?;
+            let id = if a.flags.contains(MakeViewFlags::SHARED_NAMESPACE) {
+                caller_mount_namespace(user)
+            } else {
+                super::memberships::next_id()
+            };
+            make_view(user, found, a.to, id)?;
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),

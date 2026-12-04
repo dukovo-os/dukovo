@@ -69,6 +69,15 @@
 //! nothing is mounted beneath a view (not_supported), and a capability
 //! `open` makes beneath one never has the control right.
 //!
+//! A place may be attached over what a view's name already holds
+//! (`attach_over`, Phase 18, ADR 0639), as a mount lies over a mount on
+//! Linux: a name keeps a stack of what is attached to it, a path onto it
+//! leads to the top, and `detach` takes the top away. An attachment may be
+//! locked, which no `detach` undoes, as Linux's MNT_LOCKED mounts are
+//! (not_permitted); `copy_view` copies a view with all it has attached,
+//! each locked when the copy is made by a caller in another user map than
+//! the view's owner.
+//!
 //! System V IPC (Phase 16, ADR 0490). A memory filesystem (`shm`, which
 //! Spark mounts on `/devices/shm`) holds memory files that programs map
 //! shared, and System V's shared memory segments and semaphore sets: the
@@ -288,6 +297,22 @@ flags AttachFlags: u32 {
     execute = 1;
     /// At `address`, replacing whatever is mapped there: SHM_REMAP.
     replace = 2;
+}
+
+/// How `attach_over` attaches a place (ADR 0639).
+flags AttachOverFlags: u32 {
+    /// Read-only, though the capability has the write right.
+    read_only = 0;
+    /// Locked: `detach` fails with not_permitted for it, and a copy of the
+    /// view keeps it locked.
+    locked = 1;
+}
+
+/// How `make_view_as` makes a view (ADR 0639).
+flags MakeViewFlags: u32 {
+    /// The view shows the mount namespace of the caller's own root, as a
+    /// container made with no mount namespace of its own does.
+    shared_namespace = 0;
 }
 
 /// What `semaphore_control` reads or sets of one semaphore, as semctl(2)'s
@@ -577,7 +602,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 17 {
+interface directory = 0x000b version 18 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -979,8 +1004,10 @@ interface directory = 0x000b version 17 {
     /// exists if `path` is taken, in_use if it goes through what is
     /// attached already, bad_name if it has a `..`, and not_supported for
     /// a capability to a view's own directory or to anything but a
-    /// directory, a file or a device node of the tree.
-    method attach = 34 (path: in bytes, what: slot) -> ()
+    /// directory, a file or a device node of the tree. With `locked`, no
+    /// `detach` takes it away (not_permitted), and a copy of the view
+    /// keeps it locked. (`locked` since Phase 18, ADR 0639.)
+    method attach = 34 (path: in bytes, what: slot, locked: bool) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, exists, not_directory, no_space, name_too_long, bad_name,
                 in_use, not_permitted, not_supported];
@@ -1253,8 +1280,9 @@ interface directory = 0x000b version 17 {
     /// never a snapshot's source or a comparison's parent
     /// (not_permitted). Fails with not_directory if `what` holds no
     /// directory, invalid_argument for no names or more than 16, and
-    /// bad_name for one that is not a plain name; otherwise as `attach`.
-    method attach_names = 54 (path: in bytes, what: slot, names: in bytes) -> ()
+    /// bad_name for one that is not a plain name; otherwise as `attach`,
+    /// `locked` included. (`locked` since Phase 18, ADR 0639.)
+    method attach_names = 54 (path: in bytes, what: slot, names: in bytes, locked: bool) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, exists, not_directory, no_space, name_too_long, bad_name,
                 in_use, not_permitted, not_supported];
@@ -1381,9 +1409,73 @@ interface directory = 0x000b version 17 {
     /// exists if `path` is taken or the directory has one under it
     /// already, in_use if it goes through what is attached, bad_name if
     /// it has a `..`, not_directory if `what` is not a directory, and
-    /// not_supported for a view's own. (Since version 17, ADR 0640.)
-    method attach_under = 61 (path: in bytes, what: slot) -> ()
+    /// not_supported for a view's own. With `locked`, no `detach` takes
+    /// the directory away from under the folder (not_permitted). (Since
+    /// version 17, ADR 0640; `locked` since Phase 18, ADR 0639.)
+    method attach_under = 61 (path: in bytes, what: slot, locked: bool) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, exists, not_directory, no_space, name_too_long, bad_name,
                 in_use, not_permitted, not_supported];
+    /// Puts in slot `to` a capability to a copy of this view: the same
+    /// directories, links, directories under its folders and attachments,
+    /// each name's stack of them in its order, acting for the same name.
+    /// Neither view changes the other after. The copy has a mount
+    /// namespace id of its own and belongs to the caller's user map
+    /// (radix-user-map(2)); when that is not the map the view belongs to,
+    /// every attachment of the copy is locked, as Linux locks the mounts
+    /// of a mount namespace copied into a new user namespace (MNT_LOCKED),
+    /// and otherwise each keeps its lock. The capability has the rights
+    /// `make_view` gives, and this one's bypass right if it has it. Needs
+    /// the read right on a view's directory (not_supported on any other).
+    /// Fails with in_use if the view changed too often while it was
+    /// copied, which a call made again succeeds after. (Since Phase 18,
+    /// ADR 0639.)
+    method copy_view = 62 (to: slot) -> ()
+        raises [no_such_slot, empty_slot, missing_rights, occupied, no_memory, no_space,
+                in_use, not_supported];
+    /// Takes away the top of what is attached at `path` in this view,
+    /// which shows what lay beneath it again: the next attachment of that
+    /// name, or the view's own entry, and the names of the view that it
+    /// hid. The folders it made on the way go with the last of what they
+    /// held. Fails with not_permitted if it is locked, in_use if
+    /// attachments were made on top of it beneath `path` and `lazy` is
+    /// not set, and invalid_argument if nothing of the view's is attached
+    /// at `path`. With `lazy`, the attachments on top of it beneath `path`
+    /// go too, unless one of them is locked, which fails with
+    /// not_permitted and takes nothing away. Needs the control right on a
+    /// view's directory (not_supported on any other). (Since Phase 18, ADR
+    /// 0639.)
+    method detach = 63 (path: in bytes, lazy: bool) -> ()
+        raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
+                bad_address, name_too_long, bad_name, in_use, not_permitted, not_supported];
+    /// Attaches the directory, file or device node the capability in slot
+    /// `what` holds at `path` in this view on top of what is there, as a
+    /// mount lies over a mount, making the view's directories on the way.
+    /// What is at `path` already, a directory of the view or an
+    /// attachment, is hidden until this one is detached; a directory is
+    /// not attached over a file, nor a file over a directory
+    /// (not_directory), and nothing over a link (exists). A path that goes
+    /// through an attached place turns it into a directory of the view
+    /// with the place under it, as `attach_under` does, so that a place
+    /// may be attached anywhere; that fails with in_use if anything else
+    /// is attached on that place, or the view has names beneath it, with
+    /// not_directory if the place is a file, and with not_supported if it
+    /// is another view's root. The rules for `what` are `attach`'s: the
+    /// control right on a view's directory, the read right on `what`,
+    /// which acts for the view's name (not_permitted), and may be another
+    /// view's root, which acts for the same name, but never this view's
+    /// own directories (invalid_argument). Read-only if asked or unless
+    /// `what` has the write right. (Since Phase 18, ADR 0639.)
+    method attach_over = 64 (path: in bytes, what: slot, flags: AttachOverFlags) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                no_memory, bad_address, exists, not_directory, no_space, name_too_long, bad_name,
+                in_use, not_permitted, not_supported];
+    /// Makes an empty view as `make_view` does. With `shared_namespace`,
+    /// the view has the mount namespace id of the caller's own root
+    /// directory (the machine's if that is no view), as one made by a
+    /// program that stays in its maker's mount namespace has; without, it
+    /// has an id of its own. Either way it belongs to the caller's user
+    /// map. (Since Phase 18, ADR 0639.)
+    method make_view_as = 65 (to: slot, flags: MakeViewFlags) -> ()
+        raises [no_such_slot, empty_slot, occupied, no_memory];
 }

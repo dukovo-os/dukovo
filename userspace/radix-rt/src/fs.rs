@@ -582,7 +582,7 @@ impl Dir {
     /// Attaches the directory or file the capability in `what` holds at
     /// `path` in this view: read-only unless it has the write right.
     pub fn attach(&self, path: &str, what: u32) -> Result<()> {
-        Ok(directory::attach(&SYS, self.held.slot, path.as_bytes(), what)?)
+        Ok(directory::attach(&SYS, self.held.slot, path.as_bytes(), what, false)?)
     }
 
     /// Attaches the directory the capability in `what` holds at `path` in
@@ -596,7 +596,7 @@ impl Dir {
             list.extend_from_slice(name.as_bytes());
             list.push(0);
         }
-        Ok(directory::attach_names(&SYS, self.held.slot, path.as_bytes(), what, &list)?)
+        Ok(directory::attach_names(&SYS, self.held.slot, path.as_bytes(), what, &list, false)?)
     }
 
     /// Makes a symbolic link at `path` in this view, to `target`.

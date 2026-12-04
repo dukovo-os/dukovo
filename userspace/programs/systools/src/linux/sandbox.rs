@@ -526,9 +526,9 @@ mod radix {
                     list.extend_from_slice(name.as_bytes());
                     list.push(0);
                 }
-                directory::attach_names(&SYS, s.view, at.as_bytes(), s.scratch, &list)
+                directory::attach_names(&SYS, s.view, at.as_bytes(), s.scratch, &list, false)
             }
-            _ => directory::attach(&SYS, s.view, at.as_bytes(), s.scratch),
+            _ => directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false),
         };
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed(format!("attaching {}", attach.at)))

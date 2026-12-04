@@ -177,6 +177,12 @@ impl Mount {
         self.view.as_ref().map(crate::view::View::id)
     }
 
+    /// The id of the user map that owns the view it is, if it is a view's
+    /// ([`crate::view`]): 0 for the machine's.
+    pub fn view_owner(&self) -> Option<u64> {
+        self.view.as_ref().map(crate::view::View::owner)
+    }
+
     /// Where it is in the tree, from the root: `""` for the root mount.
     pub fn path(&self) -> &str {
         core::str::from_utf8(&self.path).unwrap_or("?")
@@ -262,7 +268,7 @@ impl Location {
     }
 
     /// Whether it is a view's root.
-    fn is_view_root(&self) -> bool {
+    pub(crate) fn is_view_root(&self) -> bool {
         self.in_view() && address(&self.node) == address(&self.mount.root)
     }
 

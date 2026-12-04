@@ -19,6 +19,7 @@ use crate::mount::{Location, MountRef, OpenFlags, Vfs};
 use crate::path::{self, Component};
 use crate::synthetic::{FixedDir, Full, Generated, Link, Null, Random, SyntheticFs, Zero};
 use crate::tmpfs::Tmpfs;
+use crate::view::AttachFlags;
 use crate::{
     APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, Node, NodeRef,
     Result, Slice, SliceMut, Who, mem, want,
@@ -31,6 +32,10 @@ const FILE: Access = Access::default_for(Kind::File);
 const LINK: Access = Access::default_for(Kind::Symlink);
 /// The kernel's own calls, past the second gate.
 const K: Who = Who::KERNEL;
+/// How places are attached to a view: as they are, read-only, locked.
+const RW: AttachFlags = AttachFlags { read_only: false, locked: false };
+const RO: AttachFlags = AttachFlags { read_only: true, locked: false };
+const LOCKED: AttachFlags = AttachFlags { read_only: false, locked: true };
 
 fn tmpfs(max: u64) -> FsRef {
     Tmpfs::new(max, u64::MAX, 0o755).unwrap()
@@ -2906,7 +2911,7 @@ fn a_view_is_made_of_attached_places() {
     write(&vfs, &root, "motd", b"hello").unwrap();
     let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
 
-    let view = vfs.make_view(&ALICE, 7).unwrap();
+    let view = vfs.make_view(&ALICE, 7, 0).unwrap();
     assert!(view.in_view() && !place("home/alice").in_view());
     // Its mount knows it by the id it was made with; the tree's knows none.
     assert_eq!(view.mount.view_id(), Some(7));
@@ -2914,10 +2919,10 @@ fn a_view_is_made_of_attached_places() {
     // Its root is `/` to a program whose root it is, and its other
     // directories are no mount's root.
     assert_eq!(view.mount_path(), Some(&b""[..]));
-    vfs.attach(&view, "system/libraries", &place("system/libraries"), &ALICE, true).unwrap();
-    vfs.attach(&view, "home/alice", &place("home/alice"), &ALICE, false).unwrap();
-    vfs.attach(&view, "tmp", &place("tmp/session-1"), &ALICE, false).unwrap();
-    vfs.attach(&view, "etc/motd", &place("motd"), &ALICE, true).unwrap();
+    vfs.attach(&view, "system/libraries", &place("system/libraries"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "home/alice", &place("home/alice"), &ALICE, RW).unwrap();
+    vfs.attach(&view, "tmp", &place("tmp/session-1"), &ALICE, RW).unwrap();
+    vfs.attach(&view, "etc/motd", &place("motd"), &ALICE, RO).unwrap();
     vfs.attach_link(&view, "lib", "system/libraries").unwrap();
     vfs.attach_link(&view, "home/alice/../../escape", "/home").unwrap_err();
     vfs.attach_link(&view, "here", "/tmp").unwrap();
@@ -3002,44 +3007,44 @@ fn a_view_takes_only_its_own_names_places() {
     write(&vfs, &root, "f", b"f").unwrap();
     vfs.make_link(&K, &root, "l", "a", LINK).unwrap();
     let a = vfs.open(&K, &root, "a", OpenFlags::default()).unwrap();
-    let view = vfs.make_view(&ALICE, 1).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
     // Another name's place, or one reached with the bypass by a view
     // without it, would let the view reach it as another name.
-    assert_eq!(vfs.attach(&view, "a", &a, &BOB, false), Err(Error::NotPermitted));
+    assert_eq!(vfs.attach(&view, "a", &a, &BOB, RW), Err(Error::NotPermitted));
     let alice_bypass = Who { bypass: true, ..ALICE };
-    vfs.attach(&view, "a", &a, &alice_bypass, false).unwrap();
-    let bypassing = vfs.make_view(&alice_bypass, 2).unwrap();
-    assert_eq!(vfs.attach(&bypassing, "a", &a, &ALICE, false), Err(Error::NotPermitted));
-    vfs.attach(&bypassing, "a", &a, &alice_bypass, false).unwrap();
+    vfs.attach(&view, "a", &a, &alice_bypass, RW).unwrap();
+    let bypassing = vfs.make_view(&alice_bypass, 2, 0).unwrap();
+    assert_eq!(vfs.attach(&bypassing, "a", &a, &ALICE, RW), Err(Error::NotPermitted));
+    vfs.attach(&bypassing, "a", &a, &alice_bypass, RW).unwrap();
     // A name is taken once; a path goes through no place attached.
-    assert_eq!(vfs.attach(&view, "a", &a, &ALICE, false), Err(Error::Exists));
-    assert_eq!(vfs.attach(&view, "a/b", &a, &ALICE, false), Err(Error::InUse));
-    assert_eq!(vfs.attach(&view, "x/../y", &a, &ALICE, false), Err(Error::BadName));
-    assert_eq!(vfs.attach(&view, "", &a, &ALICE, false), Err(Error::BadName));
+    assert_eq!(vfs.attach(&view, "a", &a, &ALICE, RW), Err(Error::Exists));
+    assert_eq!(vfs.attach(&view, "a/b", &a, &ALICE, RW), Err(Error::InUse));
+    assert_eq!(vfs.attach(&view, "x/../y", &a, &ALICE, RW), Err(Error::BadName));
+    assert_eq!(vfs.attach(&view, "", &a, &ALICE, RW), Err(Error::BadName));
     // A view's own, a link and what is not a view are refused.
-    assert_eq!(vfs.attach(&view, "v", &bypassing, &ALICE, false), Err(Error::NotSupported));
+    assert_eq!(vfs.attach(&view, "v", &bypassing, &ALICE, RW), Err(Error::NotSupported));
     let link = vfs.resolve_link(&K, &root, "l").unwrap();
-    assert_eq!(vfs.attach(&view, "l", &link, &ALICE, false), Err(Error::NotSupported));
-    assert_eq!(vfs.attach(&a, "x", &a, &ALICE, false), Err(Error::NotSupported));
+    assert_eq!(vfs.attach(&view, "l", &link, &ALICE, RW), Err(Error::NotSupported));
+    assert_eq!(vfs.attach(&a, "x", &a, &ALICE, RW), Err(Error::NotSupported));
     assert_eq!(vfs.attach_link(&a, "x", "y"), Err(Error::NotSupported));
     // A file is attached at a file of the view's.
     let f = vfs.open(&K, &root, "f", OpenFlags::default()).unwrap();
-    vfs.attach(&view, "d/f", &f, &ALICE, false).unwrap();
+    vfs.attach(&view, "d/f", &f, &ALICE, RW).unwrap();
     assert_eq!(vfs.stat(&ALICE, &view, "d/f").unwrap().kind, Kind::File);
-    assert_eq!(vfs.attach(&view, "d/f/g", &a, &ALICE, false), Err(Error::InUse));
+    assert_eq!(vfs.attach(&view, "d/f/g", &a, &ALICE, RW), Err(Error::InUse));
     // A device node is attached at a node of its kind, and a walk reaches
     // the device; a pipe's or a socket's name is refused.
     let null = crate::device_number(1, 3);
     let device = Access::default_for(Kind::CharDevice);
     vfs.make_node(&K, &root, "null", Kind::CharDevice, null, device).unwrap();
     let node = vfs.open(&K, &root, "null", OpenFlags::default()).unwrap();
-    vfs.attach(&view, "devices/null", &node, &ALICE, false).unwrap();
+    vfs.attach(&view, "devices/null", &node, &ALICE, RW).unwrap();
     let stat = vfs.stat(&ALICE, &view, "devices/null").unwrap();
     assert_eq!((stat.kind, stat.device), (Kind::CharDevice, null));
     for (name, kind) in [("fifo", Kind::Pipe), ("socket", Kind::Socket)] {
         vfs.make_node(&K, &root, name, kind, 0, Access::default_for(kind)).unwrap();
         let node = vfs.resolve(&K, &root, name).unwrap();
-        assert_eq!(vfs.attach(&view, name, &node, &ALICE, false), Err(Error::NotSupported));
+        assert_eq!(vfs.attach(&view, name, &node, &ALICE, RW), Err(Error::NotSupported));
     }
     // The second gate looks at attached places as anywhere else.
     vfs.make_directory(&K, &root, "a/closed", owned(&BOB, 0o700)).unwrap();
@@ -3066,11 +3071,11 @@ fn a_view_s_folder_lies_over_a_directory() {
     let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
     let rootfs = place("rootfs");
 
-    let view = vfs.make_view(&ALICE, 1).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
     assert!(view.under().is_none());
-    vfs.attach_under(&view, ".", &rootfs, &ALICE, false).unwrap();
-    vfs.attach(&view, "etc/hosts", &place("hosts"), &ALICE, true).unwrap();
-    vfs.attach(&view, "proc", &place("proc"), &ALICE, false).unwrap();
+    vfs.attach_under(&view, ".", &rootfs, &ALICE, RW).unwrap();
+    vfs.attach(&view, "etc/hosts", &place("hosts"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "proc", &place("proc"), &ALICE, RW).unwrap();
     vfs.attach_link(&view, "lib", "usr").unwrap();
     assert!(view.under().is_some_and(|under| under.same(&rootfs)));
 
@@ -3143,16 +3148,16 @@ fn a_view_s_folder_lies_over_a_directory() {
     );
     // A folder has one directory under it; what goes under is a directory
     // of the tree.
-    assert_eq!(vfs.attach_under(&view, ".", &rootfs, &ALICE, false), Err(Error::Exists));
-    assert_eq!(vfs.attach_under(&view, "etc", &rootfs, &ALICE, false), Err(Error::Exists));
-    assert_eq!(vfs.attach_under(&view, "proc/x", &rootfs, &ALICE, false), Err(Error::InUse));
+    assert_eq!(vfs.attach_under(&view, ".", &rootfs, &ALICE, RW), Err(Error::Exists));
+    assert_eq!(vfs.attach_under(&view, "etc", &rootfs, &ALICE, RW), Err(Error::Exists));
+    assert_eq!(vfs.attach_under(&view, "proc/x", &rootfs, &ALICE, RW), Err(Error::InUse));
     let file = place("hosts");
-    assert_eq!(vfs.attach_under(&view, "f", &file, &ALICE, false), Err(Error::NotDirectory));
-    assert_eq!(vfs.attach_under(&view, "v", &etc, &ALICE, false), Err(Error::NotSupported));
-    assert_eq!(vfs.attach_under(&view, "b", &rootfs, &BOB, false), Err(Error::NotPermitted));
-    assert_eq!(vfs.attach_under(&rootfs, ".", &rootfs, &ALICE, false), Err(Error::NotSupported));
+    assert_eq!(vfs.attach_under(&view, "f", &file, &ALICE, RW), Err(Error::NotDirectory));
+    assert_eq!(vfs.attach_under(&view, "v", &etc, &ALICE, RW), Err(Error::NotSupported));
+    assert_eq!(vfs.attach_under(&view, "b", &rootfs, &BOB, RW), Err(Error::NotPermitted));
+    assert_eq!(vfs.attach_under(&rootfs, ".", &rootfs, &ALICE, RW), Err(Error::NotSupported));
     // A folder of its own with a directory under it, read-only.
-    vfs.attach_under(&view, "srv/data", &place("rootfs/usr"), &ALICE, true).unwrap();
+    vfs.attach_under(&view, "srv/data", &place("rootfs/usr"), &ALICE, RO).unwrap();
     assert_eq!(read("srv/data/sh"), b"sh");
     assert_eq!(write(&vfs, &view, "srv/data/x", b"x"), Err(Error::ReadOnly));
     assert_eq!(vfs.stat(&K, &view, "srv/data").unwrap().id, id(&root, "rootfs/usr"));
@@ -3172,9 +3177,9 @@ fn a_directory_under_a_view_s_folder_read_only_stays_so() {
     write(&vfs, &root, "rootfs/etc/passwd", b"root").unwrap();
     write(&vfs, &root, "hostname", b"box").unwrap();
     let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
-    let view = vfs.make_view(&ALICE, 1).unwrap();
-    vfs.attach_under(&view, ".", &place("rootfs"), &ALICE, true).unwrap();
-    vfs.attach(&view, "etc/hostname", &place("hostname"), &ALICE, false).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach_under(&view, ".", &place("rootfs"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "etc/hostname", &place("hostname"), &ALICE, RW).unwrap();
     assert_eq!(vfs.stat(&ALICE, &view, "etc/passwd").unwrap().size, 4);
     assert_eq!(write(&vfs, &view, "new", b"x"), Err(Error::ReadOnly));
     assert_eq!(write(&vfs, &view, "etc/new", b"x"), Err(Error::ReadOnly));
@@ -3427,10 +3432,10 @@ fn a_view_attaches_a_directory_with_only_some_names() {
     write(&vfs, &root, "top/@users/diary", b"mine").unwrap();
     write(&vfs, &root, "top/@system/kernel", b"k").unwrap();
     let top = vfs.open(&ALICE, &root, "top", OpenFlags::default()).unwrap();
-    let view = vfs.make_view(&ALICE, 1).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
 
     // What a name is checked as, and a file is no directory.
-    let attach = |path, names: &[&str]| vfs.attach_names(&view, path, &top, &ALICE, false, names);
+    let attach = |path, names: &[&str]| vfs.attach_names(&view, path, &top, &ALICE, RW, names);
     assert_eq!(attach("v1", &[]), Err(Error::InvalidArgument));
     assert_eq!(
         attach("v2", &["@system"; crate::named::NAMES_MAX + 1]),
@@ -3440,7 +3445,7 @@ fn a_view_attaches_a_directory_with_only_some_names() {
     assert_eq!(attach("v4", &[".."]), Err(Error::BadName));
     let file = vfs.open(&ALICE, &root, "top/@system/kernel", OpenFlags::default()).unwrap();
     assert_eq!(
-        vfs.attach_names(&view, "v5", &file, &ALICE, false, &["kernel"]),
+        vfs.attach_names(&view, "v5", &file, &ALICE, RW, &["kernel"]),
         Err(Error::NotDirectory)
     );
     attach("volumes/root", &["@system", "@snapshots"]).unwrap();
@@ -3864,5 +3869,662 @@ mod owner_records {
         vfs.open(&outside, &root, "box/new", makes(Access { mode: 0o666, ..real })).unwrap();
         let new = vfs.resolve(&K, &root, "box/new").unwrap();
         assert_eq!(&new.node.get_attribute(RECORD).unwrap()[..], b"0:0:0644:file");
+    }
+}
+
+/// A view's attachments stack, lock and copy as mounts do (ADR 0639), and
+/// no sequence of binds shows what a locked attachment hides: each of the
+/// three counterexamples TLC found in `Narrowing.tla` is a test here.
+mod view_stack {
+    use std::string::String;
+    use std::vec::Vec;
+
+    use super::{ALICE, BOB, K, LOCKED, RO, RW, names, owned, read_all, vfs, write};
+    use crate::mount::{Location, OpenFlags, Vfs};
+    use crate::{Error, Kind};
+
+    /// A tree with a root filesystem `rootfs` that has `u/l/secret`,
+    /// `p/l/secret`, `bin/sh` and `etc/hosts`, an empty directory `mask`,
+    /// a directory `scratch` with a file `note`, a `newroot` for
+    /// `pivot_root`, and a file `hosts`.
+    fn world() -> Vfs {
+        let vfs = vfs();
+        let root = vfs.root();
+        let dirs = [
+            "rootfs",
+            "rootfs/bin",
+            "rootfs/etc",
+            "rootfs/u",
+            "rootfs/u/l",
+            "rootfs/p",
+            "rootfs/p/l",
+            "mask",
+            "scratch",
+            "newroot",
+            "newroot/bin",
+            "newroot/old",
+        ];
+        for dir in dirs {
+            vfs.make_directory(&K, &root, dir, owned(&ALICE, 0o755)).unwrap();
+        }
+        write(&vfs, &root, "rootfs/bin/sh", b"sh").unwrap();
+        write(&vfs, &root, "rootfs/etc/hosts", b"theirs").unwrap();
+        write(&vfs, &root, "rootfs/u/l/secret", b"secret").unwrap();
+        write(&vfs, &root, "rootfs/p/l/secret", b"secret").unwrap();
+        write(&vfs, &root, "scratch/note", b"note").unwrap();
+        write(&vfs, &root, "newroot/bin/ash", b"ash").unwrap();
+        write(&vfs, &root, "hosts", b"mine").unwrap();
+        write(&vfs, &root, "two", b"two").unwrap();
+        vfs
+    }
+
+    /// The place at `path` of the tree.
+    fn place(vfs: &Vfs, path: &str) -> Location {
+        vfs.open(&ALICE, &vfs.root(), path, OpenFlags::default()).unwrap()
+    }
+
+    /// What `path` beneath `at`, a view's directory, leads to.
+    fn place_in(vfs: &Vfs, at: &Location, path: &str) -> Location {
+        vfs.open(&ALICE, at, path, OpenFlags::default()).unwrap()
+    }
+
+    /// A view of alice's whose root has `rootfs` under it, as a container's
+    /// has.
+    fn container(vfs: &Vfs) -> Location {
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach_under(&view, ".", &place(vfs, "rootfs"), &ALICE, RW).unwrap();
+        view
+    }
+
+    /// The container with the empty directory `mask` attached locked over
+    /// `u/l`, as Hull masks a place.
+    fn masked(vfs: &Vfs) -> Location {
+        let view = container(vfs);
+        vfs.attach(&view, "u/l", &place(vfs, "mask"), &ALICE, LOCKED).unwrap();
+        view
+    }
+
+    fn read(vfs: &Vfs, at: &Location, path: &str) -> Result<Vec<u8>, Error> {
+        Ok(read_all(&vfs.open(&ALICE, at, path, OpenFlags::default())?.node))
+    }
+
+    /// Whether the file at `path` beneath `at` may be written.
+    fn writable(vfs: &Vfs, at: &Location, path: &str) -> Result<(), Error> {
+        vfs.open(&ALICE, at, path, OpenFlags::default())?.writable()
+    }
+
+    fn listed(vfs: &Vfs, at: &Location) -> Vec<String> {
+        let mut found: Vec<String> = names(vfs, at).into_iter().map(|(name, _)| name).collect();
+        found.sort();
+        found
+    }
+
+    fn id(vfs: &Vfs, at: &Location, path: &str) -> u64 {
+        vfs.stat(&K, at, path).unwrap().id
+    }
+
+    /// TLC, counterexample 1 (`mount -t tmpfs none /u; mount --bind / /`):
+    /// a folder attached over `u` hides the locked mask at `u/l`, and a
+    /// plain bind of the root, which would show the mask's place at once,
+    /// is refused.
+    #[test]
+    fn a_plain_bind_of_the_root_is_refused_when_a_later_attachment_hides_a_locked_one() {
+        let vfs = world();
+        let view = masked(&vfs);
+        vfs.attach_over(&view, "u", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        // The mask is hidden: `u` shows what was attached over it.
+        assert_eq!(read(&vfs, &view, "u/note").unwrap(), b"note");
+        assert_eq!(vfs.stat(&K, &view, "u/l").err(), Some(Error::NotFound));
+        let before = listed(&vfs, &view);
+
+        let bound = vfs.bind_over(&view, "mnt", &view, &ALICE, RW);
+        assert_eq!(bound, Err(Error::InvalidArgument));
+        // Nothing was made by the refusal.
+        assert_eq!(listed(&vfs, &view), before);
+        assert_eq!(vfs.stat(&K, &view, "mnt").err(), Some(Error::NotFound));
+    }
+
+    /// TLC, counterexample 2 (`mount --rbind / /mnt; umount /mnt/u`): the
+    /// copy keeps the mask the folder over it hid, so detaching the copy of
+    /// the folder shows the mask and not what it masks.
+    #[test]
+    fn an_rbind_of_the_root_keeps_the_mask_a_detach_of_the_copied_folder_shows() {
+        let vfs = world();
+        let view = masked(&vfs);
+        vfs.attach_over(&view, "u", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.rbind_over(&view, "mnt", &view, &ALICE, RW).unwrap();
+        // The copy shows what the original does, the folder over the mask
+        // and the rest of the root filesystem.
+        assert_eq!(read(&vfs, &view, "mnt/u/note").unwrap(), b"note");
+        assert_eq!(read(&vfs, &view, "mnt/bin/sh").unwrap(), b"sh");
+
+        vfs.detach(&view, "mnt/u", false).unwrap();
+        // The mask shows, empty, where the real `u/l` has a secret.
+        assert_eq!(vfs.stat(&K, &view, "mnt/u/l/secret").err(), Some(Error::NotFound));
+        assert!(listed(&vfs, &place_in(&vfs, &view, "mnt/u/l")).is_empty());
+        assert_eq!(id(&vfs, &view, "mnt/u/l"), id(&vfs, &vfs.root(), "mask"));
+        // The copy of the mask is locked as the mask is: it cannot be taken
+        // away to show the secret.
+        assert_eq!(vfs.detach(&view, "mnt/u/l", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&view, "mnt/u/l", true), Err(Error::NotPermitted));
+        assert_eq!(vfs.stat(&K, &view, "mnt/u/l/secret").err(), Some(Error::NotFound));
+        // The original is as it was: the folder over the mask.
+        assert_eq!(read(&vfs, &view, "u/note").unwrap(), b"note");
+    }
+
+    /// TLC, counterexample 3 (`mount --bind /u /` with a locked mount at
+    /// `/u/l`): the path need not be an attachment's own for a locked one
+    /// beneath it to refuse a plain bind.
+    #[test]
+    fn a_plain_bind_of_a_path_that_is_no_attachments_own_is_refused_with_a_locked_one_beneath() {
+        let vfs = world();
+        let view = masked(&vfs);
+        let u = place_in(&vfs, &view, "u");
+        assert!(u.in_view());
+        assert_eq!(vfs.bind_over(&view, "copy", &u, &ALICE, RW), Err(Error::InvalidArgument));
+        assert_eq!(vfs.stat(&K, &view, "copy").err(), Some(Error::NotFound));
+        // A path with nothing locked beneath it binds.
+        let etc = place_in(&vfs, &view, "etc");
+        vfs.bind_over(&view, "etc2", &etc, &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &view, "etc2/hosts").unwrap(), b"theirs");
+        // An rbind of the same path is never refused, and brings the mask
+        // along with its lock.
+        vfs.rbind_over(&view, "again", &u, &ALICE, RW).unwrap();
+        assert_eq!(id(&vfs, &view, "again/l"), id(&vfs, &vfs.root(), "mask"));
+        assert_eq!(vfs.detach(&view, "again/l", false), Err(Error::NotPermitted));
+    }
+
+    #[test]
+    fn a_plain_bind_attaches_the_place_and_an_rbind_the_attachments_beneath_it() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach(&view, "etc/hosts", &place(&vfs, "hosts"), &ALICE, RO).unwrap();
+        assert_eq!(read(&vfs, &view, "etc/hosts").unwrap(), b"mine");
+        vfs.bind_over(&view, "plain", &view, &ALICE, RW).unwrap();
+        vfs.rbind_over(&view, "deep", &view, &ALICE, RW).unwrap();
+        // The plain bind shows the root filesystem as it is; the rbind, the
+        // file attached over its `etc/hosts` too, and read-only as it was.
+        assert_eq!(read(&vfs, &view, "plain/etc/hosts").unwrap(), b"theirs");
+        assert_eq!(read(&vfs, &view, "deep/etc/hosts").unwrap(), b"mine");
+        assert_eq!(writable(&vfs, &view, "deep/etc/hosts"), Err(Error::ReadOnly));
+        assert_eq!(writable(&vfs, &view, "plain/etc/hosts"), Ok(()));
+    }
+
+    #[test]
+    fn a_bind_takes_the_place_a_capability_holds_and_its_flags_apply_to_the_new_attachment() {
+        let vfs = world();
+        let view = container(&vfs);
+        let scratch = place(&vfs, "scratch");
+        vfs.bind_over(&view, "s", &scratch, &ALICE, RO).unwrap();
+        assert_eq!(read(&vfs, &view, "s/note").unwrap(), b"note");
+        assert_eq!(write(&vfs, &view, "s/new", b"x"), Err(Error::ReadOnly));
+        // Only a name the view acts for may bind.
+        assert_eq!(vfs.bind_over(&view, "b", &scratch, &BOB, RW), Err(Error::NotPermitted));
+        // A folder with no directory under it has no place to bind.
+        vfs.attach_link(&view, "d/link", "x").unwrap();
+        let folder = place_in(&vfs, &view, "d");
+        assert!(folder.in_view());
+        assert_eq!(vfs.bind_over(&view, "c", &folder, &ALICE, RW), Err(Error::NotSupported));
+        // Nor does a call on what is no view's.
+        assert_eq!(vfs.bind_over(&scratch, "c", &scratch, &ALICE, RW), Err(Error::NotSupported));
+    }
+
+    #[test]
+    fn an_rbind_that_fails_part_way_makes_nothing() {
+        let vfs = world();
+        let view = container(&vfs);
+        let hosts = place(&vfs, "hosts");
+        // A view holds 512 nodes. Three hundred of its own, and the copy
+        // needs as many again.
+        for n in 0..300 {
+            vfs.attach(&view, &std::format!("f{n}"), &hosts, &ALICE, RW).unwrap();
+        }
+        let before = listed(&vfs, &view);
+        assert_eq!(vfs.rbind_over(&view, "copy", &view, &ALICE, RW), Err(Error::NoSpace));
+        assert_eq!(listed(&vfs, &view), before);
+        assert_eq!(vfs.stat(&K, &view, "copy").err(), Some(Error::NotFound));
+        assert_eq!(read(&vfs, &view, "f299").unwrap(), b"mine");
+        // And the view still takes what fits.
+        vfs.bind_over(&view, "copy", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &view, "copy/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn a_locked_attachment_is_not_detached_lazily_or_not() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach(&view, "d", &place(&vfs, "scratch"), &ALICE, LOCKED).unwrap();
+        assert_eq!(vfs.detach(&view, "d", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&view, "d", true), Err(Error::NotPermitted));
+        assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
+
+        // Over an unlocked attachment, a locked one on top blocks a lazy
+        // detach of what is beneath, and nothing is taken.
+        vfs.attach(&view, "e", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "e/inner", &place(&vfs, "mask"), &ALICE, LOCKED).unwrap();
+        assert_eq!(vfs.detach(&view, "e", true), Err(Error::NotPermitted));
+        assert_eq!(read(&vfs, &view, "e/note").unwrap(), b"note");
+        assert!(listed(&vfs, &place_in(&vfs, &view, "e/inner")).is_empty());
+
+        // A call that attaches over a locked one is allowed, as it is for a
+        // mount, and the locked one stays beneath.
+        vfs.attach_over(&view, "d", &place(&vfs, "mask"), &ALICE, RW).unwrap();
+        vfs.detach(&view, "d", false).unwrap();
+        assert_eq!(vfs.detach(&view, "d", false), Err(Error::NotPermitted));
+        assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn a_detach_with_attachments_on_top_beneath_the_path_is_in_use_and_lazy_takes_them() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach(&view, "d", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        // Through the attached place: `d` becomes a folder with `scratch`
+        // under it, and the mask lies on top of `d/x`.
+        vfs.attach_over(&view, "d/x", &place(&vfs, "mask"), &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
+        assert!(listed(&vfs, &place_in(&vfs, &view, "d")).contains(&String::from("x")));
+
+        assert_eq!(vfs.detach(&view, "d", false), Err(Error::InUse));
+        assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
+        vfs.detach(&view, "d", true).unwrap();
+        // Both are gone, and the names they made with them.
+        assert_eq!(vfs.stat(&K, &view, "d").err(), Some(Error::NotFound));
+        assert!(listed(&vfs, &view).is_empty());
+        // Nothing is attached there now.
+        assert_eq!(vfs.detach(&view, "d", false), Err(Error::InvalidArgument));
+        assert_eq!(vfs.detach(&view, "d/x", false), Err(Error::InvalidArgument));
+        // And what is no view's has nothing to detach.
+        assert_eq!(vfs.detach(&place(&vfs, "scratch"), "x", false), Err(Error::NotSupported));
+    }
+
+    #[test]
+    fn a_walk_crosses_onto_the_top_of_a_stack_and_onto_the_one_below_after_a_detach() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach(&view, "etc/f", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "etc/f", &place(&vfs, "two"), &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &view, "etc/f").unwrap(), b"two");
+        vfs.detach(&view, "etc/f", false).unwrap();
+        assert_eq!(read(&vfs, &view, "etc/f").unwrap(), b"mine");
+        vfs.detach(&view, "etc/f", false).unwrap();
+        assert_eq!(vfs.stat(&K, &view, "etc/f").err(), Some(Error::NotFound));
+        // The folder the attachments were in goes with the last of them.
+        assert!(listed(&vfs, &view).is_empty());
+
+        // A directory stacks over a directory as well, and each keeps its
+        // own flags.
+        vfs.attach(&view, "d", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "d", &place(&vfs, "mask"), &ALICE, RO).unwrap();
+        assert!(listed(&vfs, &place_in(&vfs, &view, "d")).is_empty());
+        assert_eq!(write(&vfs, &view, "d/new", b"x"), Err(Error::ReadOnly));
+        vfs.detach(&view, "d", false).unwrap();
+        write(&vfs, &view, "d/new", b"x").unwrap();
+        assert_eq!(read(&vfs, &view, "d/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn a_file_is_not_attached_over_a_directory_nor_a_directory_over_a_file_nor_anything_over_a_link()
+     {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach(&view, "d", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach(&view, "f", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        vfs.attach_link(&view, "l", "d").unwrap();
+        let (dir, file) = (place(&vfs, "mask"), place(&vfs, "hosts"));
+        assert_eq!(vfs.attach_over(&view, "d", &file, &ALICE, RW), Err(Error::NotDirectory));
+        assert_eq!(vfs.attach_over(&view, "f", &dir, &ALICE, RW), Err(Error::NotDirectory));
+        assert_eq!(vfs.attach_over(&view, "l", &dir, &ALICE, RW), Err(Error::Exists));
+        // A name beyond a file is no folder either.
+        assert_eq!(vfs.attach_over(&view, "f/x", &dir, &ALICE, RW), Err(Error::NotDirectory));
+        assert_eq!(vfs.attach_over(&view, "x/../y", &dir, &ALICE, RW), Err(Error::BadName));
+        assert_eq!(vfs.attach_over(&view, "", &dir, &ALICE, RW), Err(Error::BadName));
+        // Whose name it is matters as for attach.
+        assert_eq!(vfs.attach_over(&view, "b", &dir, &BOB, RW), Err(Error::NotPermitted));
+        assert_eq!(vfs.attach_over(&dir, "b", &dir, &ALICE, RW), Err(Error::NotSupported));
+        // None of it changed what was there.
+        assert_eq!(listed(&vfs, &view), ["d", "f", "l"]);
+        assert_eq!(read(&vfs, &view, "l/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn view_folders_an_attachment_hides_show_again_when_it_is_detached() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        vfs.attach(&view, "x/y", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        vfs.attach_link(&view, "x/ln", "y").unwrap();
+        assert_eq!(read(&vfs, &view, "x/y").unwrap(), b"mine");
+        assert_eq!(read(&vfs, &view, "x/ln").unwrap(), b"mine");
+
+        vfs.attach_over(&view, "x", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        // The folder shows what lies over it, and not the names it has.
+        assert_eq!(read(&vfs, &view, "x/note").unwrap(), b"note");
+        assert_eq!(vfs.stat(&K, &view, "x/y").err(), Some(Error::NotFound));
+        assert_eq!(vfs.stat(&K, &view, "x/ln").err(), Some(Error::NotFound));
+
+        vfs.detach(&view, "x", false).unwrap();
+        assert_eq!(read(&vfs, &view, "x/y").unwrap(), b"mine");
+        assert_eq!(read(&vfs, &view, "x/ln").unwrap(), b"mine");
+        assert_eq!(vfs.stat(&K, &view, "x/note").err(), Some(Error::NotFound));
+        assert_eq!(listed(&vfs, &place_in(&vfs, &view, "x")), ["ln", "y"]);
+    }
+
+    #[test]
+    fn attach_over_through_an_attached_place_makes_the_folders_on_the_way_and_keeps_its_names() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        let rootfs = place(&vfs, "rootfs");
+        vfs.attach(&view, "srv", &rootfs, &ALICE, RW).unwrap();
+        // A walk crosses onto the place, so a path through it has to turn
+        // the attachment into a folder first.
+        assert!(!place_in(&vfs, &view, "srv").in_view());
+        vfs.attach_over(&view, "srv/etc/hosts", &place(&vfs, "hosts"), &ALICE, RO).unwrap();
+        let srv = place_in(&vfs, &view, "srv");
+        assert!(srv.in_view());
+        assert_eq!(srv.under().map(|under| under.same(&rootfs)), Some(true));
+        // The new attachment, beside what the place has.
+        assert_eq!(read(&vfs, &view, "srv/etc/hosts").unwrap(), b"mine");
+        assert_eq!(writable(&vfs, &view, "srv/etc/hosts"), Err(Error::ReadOnly));
+        assert_eq!(read(&vfs, &view, "srv/bin/sh").unwrap(), b"sh");
+        assert_eq!(read(&vfs, &view, "srv/u/l/secret").unwrap(), b"secret");
+        assert_eq!(listed(&vfs, &srv), ["bin", "etc", "p", "u"]);
+        // The folder made on the way shows the real `etc`'s status.
+        let etc = place_in(&vfs, &view, "srv/etc");
+        assert!(etc.in_view());
+        assert_eq!(id(&vfs, &view, "srv/etc"), id(&vfs, &vfs.root(), "rootfs/etc"));
+        assert_eq!(listed(&vfs, &etc), ["hosts"]);
+        // New names are still made in the real directory, which keeps its
+        // own `hosts`.
+        write(&vfs, &view, "srv/etc/new", b"n").unwrap();
+        assert_eq!(read(&vfs, &vfs.root(), "rootfs/etc/new").unwrap(), b"n");
+        assert_eq!(read(&vfs, &vfs.root(), "rootfs/etc/hosts").unwrap(), b"theirs");
+
+        // Taking the new attachment away leaves the place as it was.
+        vfs.detach(&view, "srv/etc/hosts", false).unwrap();
+        assert_eq!(read(&vfs, &view, "srv/etc/hosts").unwrap(), b"theirs");
+        // And the place itself can still be detached.
+        vfs.detach(&view, "srv", false).unwrap();
+        assert_eq!(vfs.stat(&K, &view, "srv").err(), Some(Error::NotFound));
+    }
+
+    #[test]
+    fn a_path_through_a_stacked_attachment_or_over_a_name_with_names_beneath_is_in_use() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        let mask = place(&vfs, "mask");
+        vfs.attach(&view, "a", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "a", &mask, &ALICE, RW).unwrap();
+        assert_eq!(vfs.attach_over(&view, "a/b", &mask, &ALICE, RW), Err(Error::InUse));
+        assert_eq!(vfs.attach(&view, "a/b", &mask, &ALICE, RW), Err(Error::InUse));
+        // A name with view names beneath it cannot become a folder with a
+        // place under it, as those names were hidden by the attachment.
+        vfs.attach(&view, "c/d", &mask, &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "c", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        assert_eq!(vfs.attach_over(&view, "c/e", &mask, &ALICE, RW), Err(Error::InUse));
+        assert_eq!(read(&vfs, &view, "c/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn attach_names_and_attach_under_lock_as_attach_does() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        let scratch = place(&vfs, "scratch");
+        vfs.attach_names(&view, "n", &scratch, &ALICE, LOCKED, &["note"]).unwrap();
+        vfs.attach_under(&view, "u", &scratch, &ALICE, LOCKED).unwrap();
+        vfs.attach_under(&view, "v", &scratch, &ALICE, RW).unwrap();
+        assert_eq!(vfs.detach(&view, "n", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&view, "u", false), Err(Error::NotPermitted));
+        vfs.detach(&view, "v", false).unwrap();
+        assert_eq!(vfs.stat(&K, &view, "v").err(), Some(Error::NotFound));
+        assert_eq!(read(&vfs, &view, "n/note").unwrap(), b"note");
+        assert_eq!(read(&vfs, &view, "u/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn a_view_cannot_attach_its_own_root_and_may_attach_another_views() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach(&view, "x/y", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        let other = vfs.make_view(&ALICE, 2, 0).unwrap();
+        vfs.attach(&other, "scratch", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        assert_eq!(vfs.attach_over(&view, "me", &view, &ALICE, RW), Err(Error::InvalidArgument));
+        assert_eq!(vfs.stat(&K, &view, "me").err(), Some(Error::NotFound));
+        // Nor one of its folders, and nothing of another's but its root.
+        let folder = place_in(&vfs, &view, "x");
+        assert!(folder.in_view());
+        assert_eq!(vfs.attach_over(&view, "e", &folder, &ALICE, RW), Err(Error::InvalidArgument));
+        let inner = place_in(&vfs, &other, "scratch");
+        assert!(!inner.in_view());
+        // Another view's root: its names show where it is attached.
+        vfs.attach_over(&view, "old", &other, &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &view, "old/scratch/note").unwrap(), b"note");
+        // A view that acts for another name is not taken.
+        let bobs = vfs.make_view(&BOB, 3, 0).unwrap();
+        assert_eq!(vfs.attach_over(&view, "b", &bobs, &ALICE, RW), Err(Error::NotPermitted));
+        // A path through it has no names of the view's to put beside.
+        assert_eq!(vfs.attach_over(&view, "old/x", &inner, &ALICE, RW), Err(Error::NotSupported));
+        // And the one attached can be taken away.
+        vfs.detach(&view, "old", false).unwrap();
+        assert_eq!(vfs.stat(&K, &view, "old").err(), Some(Error::NotFound));
+    }
+
+    #[test]
+    fn a_copy_with_lock_all_locks_everything_and_without_it_keeps_each_lock_as_it_was() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 4).unwrap();
+        vfs.attach(&view, "open", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach(&view, "shut", &place(&vfs, "scratch"), &ALICE, LOCKED).unwrap();
+        vfs.attach_under(&view, "folder", &place(&vfs, "rootfs"), &ALICE, RW).unwrap();
+        vfs.attach_link(&view, "ln", "open").unwrap();
+
+        let same = vfs.copy_view(&view, false, 2, 4).unwrap();
+        assert!(same.in_view());
+        assert_eq!(same.mount.view_id(), Some(2));
+        assert_eq!(same.mount.view_owner(), Some(4));
+        assert_eq!(listed(&vfs, &same), ["folder", "ln", "open", "shut"]);
+        assert_eq!(vfs.detach(&same, "shut", false), Err(Error::NotPermitted));
+        vfs.detach(&same, "folder", false).unwrap();
+        vfs.detach(&same, "open", false).unwrap();
+        assert_eq!(listed(&vfs, &same), ["ln", "shut"]);
+
+        let locked = vfs.copy_view(&view, true, 3, 9).unwrap();
+        assert_eq!(locked.mount.view_id(), Some(3));
+        assert_eq!(locked.mount.view_owner(), Some(9));
+        for path in ["open", "shut", "folder"] {
+            assert_eq!(vfs.detach(&locked, path, false), Err(Error::NotPermitted), "{path}");
+            assert_eq!(vfs.detach(&locked, path, true), Err(Error::NotPermitted), "{path}");
+        }
+        // The copy shows what the view does.
+        assert_eq!(read(&vfs, &locked, "open/note").unwrap(), b"note");
+        assert_eq!(read(&vfs, &locked, "ln/note").unwrap(), b"note");
+        assert_eq!(read(&vfs, &locked, "folder/bin/sh").unwrap(), b"sh");
+        // The view had neither done to it: it keeps its ids and its locks.
+        assert_eq!(view.mount.view_id(), Some(1));
+        assert_eq!(view.mount.view_owner(), Some(4));
+        assert_eq!(vfs.detach(&view, "shut", false), Err(Error::NotPermitted));
+        vfs.detach(&view, "open", false).unwrap();
+        // What is no view is not copied.
+        let copied = vfs.copy_view(&place(&vfs, "scratch"), false, 2, 0);
+        assert_eq!(copied.err(), Some(Error::NotSupported));
+    }
+
+    #[test]
+    fn a_copy_is_independent_of_the_original_and_keeps_each_stack_in_order() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach(&view, "etc/f", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "etc/f", &place(&vfs, "two"), &ALICE, RW).unwrap();
+        vfs.attach(&view, "u/l", &place(&vfs, "mask"), &ALICE, RW).unwrap();
+        let copy = vfs.copy_view(&view, false, 2, 0).unwrap();
+        assert_eq!(read(&vfs, &copy, "etc/f").unwrap(), b"two");
+        assert_eq!(read(&vfs, &copy, "bin/sh").unwrap(), b"sh");
+        assert_eq!(vfs.stat(&K, &copy, "u/l/secret").err(), Some(Error::NotFound));
+
+        // Changes in the copy are not the original's, and the other way.
+        vfs.detach(&copy, "etc/f", false).unwrap();
+        assert_eq!(read(&vfs, &copy, "etc/f").unwrap(), b"mine");
+        assert_eq!(read(&vfs, &view, "etc/f").unwrap(), b"two");
+        vfs.detach(&copy, "u/l", false).unwrap();
+        assert_eq!(read(&vfs, &copy, "u/l/secret").unwrap(), b"secret");
+        assert_eq!(vfs.stat(&K, &view, "u/l/secret").err(), Some(Error::NotFound));
+        vfs.attach(&view, "later", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach(&copy, "other", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        assert_eq!(vfs.stat(&K, &copy, "later").err(), Some(Error::NotFound));
+        assert_eq!(vfs.stat(&K, &view, "other").err(), Some(Error::NotFound));
+        // The order goes on from the original's: a later attachment over a
+        // copied one is on top of it.
+        vfs.attach_over(&copy, "etc/f", &place(&vfs, "two"), &ALICE, RW).unwrap();
+        assert_eq!(read(&vfs, &copy, "etc/f").unwrap(), b"two");
+        vfs.detach(&copy, "etc/f", false).unwrap();
+        assert_eq!(read(&vfs, &copy, "etc/f").unwrap(), b"mine");
+        // A copy of a copy has what the copy has.
+        let again = vfs.copy_view(&copy, true, 5, 6).unwrap();
+        assert_eq!(read(&vfs, &again, "etc/f").unwrap(), b"mine");
+        assert_eq!(vfs.detach(&again, "etc/f", false), Err(Error::NotPermitted));
+    }
+
+    #[test]
+    fn a_copied_view_keeps_the_hidden_attachments_and_the_folders_they_lie_in() {
+        let vfs = world();
+        let view = masked(&vfs);
+        vfs.attach_over(&view, "u", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        let copy = vfs.copy_view(&view, false, 2, 0).unwrap();
+        assert_eq!(read(&vfs, &copy, "u/note").unwrap(), b"note");
+        vfs.detach(&copy, "u", false).unwrap();
+        // The mask the folder hid is still there, locked.
+        assert_eq!(id(&vfs, &copy, "u/l"), id(&vfs, &vfs.root(), "mask"));
+        assert_eq!(vfs.detach(&copy, "u/l", false), Err(Error::NotPermitted));
+        assert_eq!(read(&vfs, &copy, "bin/sh").unwrap(), b"sh");
+    }
+
+    #[test]
+    fn pivot_root_makes_a_view_of_the_new_root_with_the_old_one_beneath_it() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach_under(&view, "newroot", &place(&vfs, "newroot"), &ALICE, RW).unwrap();
+        vfs.attach(&view, "newroot/data", &place(&vfs, "scratch"), &ALICE, LOCKED).unwrap();
+        vfs.attach(&view, "newroot/etc/hosts", &place(&vfs, "hosts"), &ALICE, RO).unwrap();
+        let new = place_in(&vfs, &view, "newroot");
+        assert!(new.in_view());
+
+        let pivoted = vfs.pivot_root(&view, &new, "old", false, 7, 3).unwrap();
+        assert!(pivoted.in_view());
+        assert_eq!(pivoted.mount.view_id(), Some(7));
+        assert_eq!(pivoted.mount.view_owner(), Some(3));
+        // The new root: its filesystem, with what was attached beneath it.
+        assert_eq!(read(&vfs, &pivoted, "bin/ash").unwrap(), b"ash");
+        assert_eq!(read(&vfs, &pivoted, "data/note").unwrap(), b"note");
+        assert_eq!(read(&vfs, &pivoted, "etc/hosts").unwrap(), b"mine");
+        assert_eq!(writable(&vfs, &pivoted, "etc/hosts"), Err(Error::ReadOnly));
+        // The old root, where it was put: all it showed.
+        assert_eq!(read(&vfs, &pivoted, "old/bin/sh").unwrap(), b"sh");
+        assert_eq!(read(&vfs, &pivoted, "old/newroot/bin/ash").unwrap(), b"ash");
+        // The attachments keep their locks, and the old root may be taken
+        // away, as umount of it is after a pivot_root.
+        assert_eq!(vfs.detach(&pivoted, "data", false), Err(Error::NotPermitted));
+        vfs.detach(&pivoted, "etc/hosts", false).unwrap();
+        vfs.detach(&pivoted, "old", false).unwrap();
+        // What shows at `old` now is the new root's own directory of that
+        // name, empty.
+        assert_eq!(vfs.stat(&K, &pivoted, "old/bin").err(), Some(Error::NotFound));
+        assert_eq!(id(&vfs, &pivoted, "old"), id(&vfs, &vfs.root(), "newroot/old"));
+        // The view it was made from is as it was.
+        assert_eq!(read(&vfs, &view, "newroot/etc/hosts").unwrap(), b"mine");
+        assert_eq!(read(&vfs, &view, "bin/sh").unwrap(), b"sh");
+
+        // For a user map of another owner, all that is copied is locked.
+        let nested = vfs.pivot_root(&view, &new, "old", true, 8, 3).unwrap();
+        assert_eq!(vfs.detach(&nested, "etc/hosts", false), Err(Error::NotPermitted));
+        assert_eq!(vfs.detach(&nested, "data", true), Err(Error::NotPermitted));
+        assert_eq!(read(&vfs, &nested, "old/bin/sh").unwrap(), b"sh");
+        vfs.detach(&nested, "old", false).unwrap();
+    }
+
+    #[test]
+    fn pivot_root_of_a_place_makes_it_the_root_and_refuses_what_has_no_root_to_leave() {
+        let vfs = world();
+        let view = container(&vfs);
+        let new = place(&vfs, "newroot");
+        let pivoted = vfs.pivot_root(&view, &new, "old", false, 2, 0).unwrap();
+        assert_eq!(read(&vfs, &pivoted, "bin/ash").unwrap(), b"ash");
+        assert_eq!(read(&vfs, &pivoted, "old/bin/sh").unwrap(), b"sh");
+        assert_eq!(vfs.stat(&ALICE, &pivoted, "old/..").unwrap().kind, Kind::Directory);
+        // The root of a view leaves, and not a place of the tree.
+        let refused = vfs.pivot_root(&new, &new, "old", false, 3, 0);
+        assert_eq!(refused.err(), Some(Error::NotSupported));
+        vfs.attach(&view, "x/y", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        let folder = place_in(&vfs, &view, "x");
+        let refused = vfs.pivot_root(&folder, &new, "old", false, 3, 0);
+        assert_eq!(refused.err(), Some(Error::NotSupported));
+        // A view folder with no directory under it is no new root.
+        let refused = vfs.pivot_root(&view, &folder, "old", false, 3, 0);
+        assert_eq!(refused.err(), Some(Error::NotSupported));
+        // A view's own root is: the copy is another view, with the first one
+        // where the old root goes.
+        let second = vfs.pivot_root(&view, &view, "old", false, 3, 0).unwrap();
+        assert_eq!(read(&vfs, &second, "bin/sh").unwrap(), b"sh");
+        assert_eq!(read(&vfs, &second, "old/x/y").unwrap(), b"mine");
+    }
+
+    /// A copy made while the view's attachments change is one the view had
+    /// at some moment: whole, never part of a change, and the view goes on.
+    ///
+    /// The changes only stack and take away an attachment on a place that
+    /// stays: the host has no grace periods (`rcu::defer` frees at once
+    /// without the kernel's hooks), so no directory of a tmpfs may be
+    /// changed while another thread reads it, as a copy does.
+    #[test]
+    fn a_copy_made_while_the_view_changes_is_a_view_it_had() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+        let (scratch, mask) = (place(&vfs, "scratch"), place(&vfs, "mask"));
+        vfs.attach(&view, "keep/inner", &scratch, &ALICE, RW).unwrap();
+        /// Sets the flag when the changes end, or fail.
+        struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (mut whole, mut busy) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ends = Ends(&done);
+                for _ in 0..3000 {
+                    vfs.attach_over(&view, "keep/inner", &mask, &ALICE, RW).unwrap();
+                    vfs.detach(&view, "keep/inner", false).unwrap();
+                }
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                match vfs.copy_view(&view, true, 2, 1) {
+                    Ok(copy) => {
+                        // Either of the moments: the scratch place alone, or
+                        // the mask over it, and both locked.
+                        let shown = listed(&vfs, &place_in(&vfs, &copy, "keep/inner"));
+                        assert!(shown.is_empty() || shown == ["note"], "{shown:?}");
+                        assert_eq!(listed(&vfs, &copy), ["keep"]);
+                        assert_eq!(
+                            vfs.detach(&copy, "keep/inner", false),
+                            Err(Error::NotPermitted)
+                        );
+                        whole += 1;
+                    }
+                    Err(Error::InUse) => busy += 1,
+                    Err(err) => panic!("{err:?}"),
+                }
+            }
+        });
+        assert!(whole > 0, "{busy} tries gave no copy");
+        assert_eq!(read(&vfs, &view, "keep/inner/note").unwrap(), b"note");
+    }
+
+    #[test]
+    fn a_view_keeps_the_id_and_owner_it_was_made_with() {
+        let vfs = world();
+        let view = vfs.make_view(&ALICE, 12, 34).unwrap();
+        assert_eq!(view.mount.view_id(), Some(12));
+        assert_eq!(view.mount.view_owner(), Some(34));
+        assert_eq!(vfs.root().mount.view_owner(), None);
     }
 }

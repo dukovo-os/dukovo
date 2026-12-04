@@ -236,13 +236,13 @@ impl System for Kernel {
     }
 
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
-        directory::attach(&SYS, view, at.as_bytes(), what)
+        directory::attach(&SYS, view, at.as_bytes(), what, false)
             .map_err(failed(&format!("attaching /{at}")))
     }
 
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         let shown = if at == "." { "" } else { at };
-        directory::attach_under(&SYS, view, at.as_bytes(), what)
+        directory::attach_under(&SYS, view, at.as_bytes(), what, false)
             .map_err(failed(&format!("putting a folder under /{shown}")))
     }
 
@@ -255,7 +255,7 @@ impl System for Kernel {
     ) -> Result<(), Failed> {
         let list: Vec<u8> =
             names.iter().flat_map(|name| name.as_bytes().iter().copied().chain([0])).collect();
-        directory::attach_names(&SYS, view, at.as_bytes(), what, &list)
+        directory::attach_names(&SYS, view, at.as_bytes(), what, &list, false)
             .map_err(failed(&format!("attaching /{at}")))
     }
 

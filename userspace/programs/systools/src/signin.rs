@@ -96,7 +96,7 @@ fn build_view(root: u32, stamped: u32, view: u32, scratch: u32, tmp: &str) -> Re
     let attach = |path: &str, at: &str, flags: OpenFlags| -> Result<(), String> {
         directory::open(&SYS, stamped, path.as_bytes(), flags, GIVEN, scratch, 0)
             .map_err(failed(format!("opening /{path}")))?;
-        let attached = directory::attach(&SYS, view, at.as_bytes(), scratch);
+        let attached = directory::attach(&SYS, view, at.as_bytes(), scratch, false);
         let _ = capability::delete(&SYS, scratch);
         attached.map_err(failed(format!("attaching /{at}")))
     };
@@ -153,7 +153,7 @@ fn build_share_view(
             continue;
         }
         let at = format!(".nfs-{key:016x}");
-        let attached = directory::attach(&SYS, view, at.as_bytes(), scratch);
+        let attached = directory::attach(&SYS, view, at.as_bytes(), scratch, false);
         let _ = capability::delete(&SYS, scratch);
         attached.map_err(failed(format!("attaching {folder}")))?;
     }
