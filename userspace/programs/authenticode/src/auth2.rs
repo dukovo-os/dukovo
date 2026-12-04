@@ -85,6 +85,34 @@ pub struct Time {
 }
 
 impl Time {
+    /// The time `seconds` after 1970-01-01 00:00:00 UTC; `None` outside
+    /// the years 1900 to 9999 that an `EFI_TIME` holds.
+    #[must_use]
+    pub fn from_unix(seconds: i64) -> Option<Time> {
+        let (days, second_of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+        // The day's date in the proleptic Gregorian calendar, counted in
+        // 400-year eras that start on 1 March, so that the leap day is the
+        // last day of its year.
+        let from_era_start = days.checked_add(719_468)?;
+        let era = from_era_start.div_euclid(146_097);
+        let day_of_era = from_era_start.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_from_march = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+        let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+        let year = era * 400 + year_of_era + i64::from(month <= 2);
+        Some(Time {
+            year: u16::try_from(year).ok().filter(|year| (1900..=9999).contains(year))?,
+            month: u8::try_from(month).ok()?,
+            day: u8::try_from(day).ok()?,
+            hour: u8::try_from(second_of_day / 3_600).ok()?,
+            minute: u8::try_from(second_of_day / 60 % 60).ok()?,
+            second: u8::try_from(second_of_day % 60).ok()?,
+        })
+    }
+
     /// The `EFI_TIME` of the time: nanoseconds, time zone and daylight
     /// saving zero, as the specification asks of these writes.
     fn bytes(self) -> [u8; 16] {

@@ -13,6 +13,8 @@
 use crate::der::{self, Reader};
 use crate::{Error, key, oid};
 
+pub mod make;
+
 /// An RSA public key: its modulus and public exponent, each a big-endian
 /// number with no leading zero byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

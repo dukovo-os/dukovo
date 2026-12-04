@@ -192,3 +192,51 @@ fn a_write_of_pk_is_signed_by_the_owners_own_key() {
     assert_eq!(payload[payload.len() - pk.len()..], pk[..]);
     assert!(payload.len() > 40 + CA.len(), "the signer's certificate is carried");
 }
+
+#[test]
+fn a_unix_time_is_the_utc_date_and_time_of_an_efi_time() {
+    let time = |seconds| {
+        Time::from_unix(seconds).map(|t| (t.year, t.month, t.day, t.hour, t.minute, t.second))
+    };
+    assert_eq!(time(0), Some((1970, 1, 1, 0, 0, 0)));
+    assert_eq!(time(-1), Some((1969, 12, 31, 23, 59, 59)));
+    assert_eq!(time(951_782_400), Some((2000, 2, 29, 0, 0, 0)));
+    assert_eq!(time(1_796_376_605), Some((2026, 12, 4, 9, 30, 5)));
+    assert_eq!(time(4_107_542_400), Some((2100, 3, 1, 0, 0, 0)));
+    // The first and last seconds an EFI_TIME holds, and one past each.
+    assert_eq!(time(-2_208_988_800), Some((1900, 1, 1, 0, 0, 0)));
+    assert_eq!(time(-2_208_988_801), None);
+    assert_eq!(time(253_402_300_799), Some((9999, 12, 31, 23, 59, 59)));
+    assert_eq!(time(253_402_300_800), None);
+    assert_eq!(time(i64::MIN), None);
+    assert_eq!(time(i64::MAX), None);
+}
+
+#[test]
+fn each_day_from_1900_to_2400_follows_the_one_before() {
+    let leap = |year: u16| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    let length = |year: u16, month: u8| match month {
+        2 if leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let mut expected = (1900, 1, 1);
+    let mut seconds = -2_208_988_800 + 43_200;
+    while expected.0 <= 2400 {
+        let time = Time::from_unix(seconds).unwrap();
+        assert_eq!((time.year, time.month, time.day), expected, "{seconds}");
+        assert_eq!((time.hour, time.minute, time.second), (12, 0, 0));
+        let (year, month, day) = expected;
+        expected = if day < length(year, month) {
+            (year, month, day + 1)
+        } else if month < 12 {
+            (year, month + 1, 1)
+        } else {
+            (year + 1, 1, 1)
+        };
+        seconds += 86_400;
+    }
+}

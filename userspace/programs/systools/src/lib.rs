@@ -230,6 +230,7 @@ mod rgrub;
 mod rtrace;
 mod script;
 mod scrub;
+mod secureboot;
 mod selftest;
 mod sendmail;
 mod sensors;
@@ -441,6 +442,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("rtrace", rtrace::main),
     ("script", script::main),
     ("scrub", scrub::main),
+    ("secureboot", secureboot::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
     ("serial", serial::main),
