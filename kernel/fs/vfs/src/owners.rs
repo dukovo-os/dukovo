@@ -22,7 +22,10 @@
 //! owns what its ids stand for, its capabilities count only over files it
 //! has ids for, it sees owners and groups by its own ids
 //! ([`InsideWho::seen`]), and names the ids it asks `chown` for by them
-//! ([`InsideWho::lowered`]).
+//! ([`InsideWho::lowered`]). A caller in a map it made below the machine's,
+//! through a capability that carries no map, sees the real ids by its own
+//! ([`lift_real`]) and names them by its own ([`lower_real`]), and the real
+//! gate decides what it may do.
 //!
 //! A change of owner, group or mode through such a capability
 //! ([`set_access`]) writes the record and never the real owner, and sets
@@ -836,6 +839,40 @@ impl<'a> InsideWho<'a> {
         }
         record
     }
+}
+
+/// What a node with real access `real` shows a caller in `map`, a map the
+/// caller made below the machine's whose ranges are machine ids, through a
+/// capability that carries no map: its real owner and group are machine
+/// ids, and the map shows each as its own id, [`OVERFLOW_ID`] for one it
+/// has none for, as Linux's `from_kuid_munged` has it for a process in its
+/// own user namespace. The mode is as it is, and the checks of the call are
+/// the real gate's alone.
+pub fn lift_real(map: &IdMap, real: Access) -> Access {
+    Access {
+        owner: map.lift_user(real.owner).unwrap_or(OVERFLOW_ID),
+        group: map.lift_group(real.group).unwrap_or(OVERFLOW_ID),
+        mode: real.mode,
+    }
+}
+
+/// `change`, whose owner and group are ids of `map` (a map the caller made
+/// below the machine's, [`lift_real`]), as real ids: what the real gate
+/// then checks, and a node then keeps, through a capability that carries no
+/// map.
+///
+/// # Errors
+///
+/// [`Error::InvalidArgument`] for an id the map holds none for, as Linux's
+/// chown(2) has `make_kuid` refuse an id it cannot map.
+pub fn lower_real(map: &IdMap, change: AccessChange) -> Result<AccessChange> {
+    let user = |id: u32| map.outside_user(id).ok_or(Error::InvalidArgument);
+    let group = |id: u32| map.outside_group(id).ok_or(Error::InvalidArgument);
+    Ok(AccessChange {
+        owner: change.owner.map(user).transpose()?,
+        group: change.group.map(group).transpose()?,
+        ..change
+    })
 }
 
 /// The real mode a node of `kind` gets when made, or given mode `mode`,

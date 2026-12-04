@@ -168,6 +168,19 @@ impl UserMap {
         lines.map_or_else(|| which.of(self), |lines| &lines[..])
     }
 
+    /// Whether its ranges are machine ids that files show as the real ones
+    /// they are: it and every map above it was made pending, the topmost
+    /// below the machine's, so that its lines were written in machine ids.
+    /// A map made whole (a container's), or below one, has outside ids that
+    /// stand for no machine id.
+    pub fn of_machine(&self) -> bool {
+        let mut at = self;
+        while let Some(parent) = &at.parent {
+            at = parent;
+        }
+        at.pending
+    }
+
     /// Whether it lies below `above`: `above` is one of the maps its
     /// parents lead to, at most [`LEVEL_MAX`] of them.
     pub fn lies_below(&self, above: &UserMapRef) -> bool {
@@ -218,6 +231,23 @@ impl Caller {
         Caller { held: OnceCell::new() }
     }
 
+    /// Its credentials, as they were when they were first asked for; none
+    /// if it is no process's.
+    fn credentials(&self) -> &Option<CredentialsRef> {
+        self.held.get_or_init(|| Some(sched::running()?.user()?.process.credentials()))
+    }
+
+    /// The map it is in, if it made it below the machine's, so that its
+    /// ranges are machine ids ([`UserMap::of_machine`]): what a capability
+    /// that carries no map shows it the real ids by, and takes them by
+    /// (`radix_vfs::owners::lift_real`). None in no map, and in a
+    /// container's or below one, whose maps the capabilities that carry
+    /// none already show in the container's terms.
+    pub fn machine_map(&self) -> Option<&IdMap> {
+        let inside = self.credentials().as_deref()?.inside.as_ref()?;
+        inside.map.of_machine().then_some(&inside.map.map)
+    }
+
     /// Who it is inside `map`, the map of the capability a call comes
     /// through: its file-system user and group, other groups and
     /// effective capabilities if it is in that map; the inside ids the
@@ -228,7 +258,7 @@ impl Caller {
     /// an id the map gives none (`UNMAPPED`), with none, if it is in any
     /// other, or is no process's.
     pub fn inside<'a>(&'a self, map: &'a UserMapRef) -> InsideWho<'a> {
-        let held = self.held.get_or_init(|| Some(sched::running()?.user()?.process.credentials()));
+        let held = self.credentials();
         let (user, group, groups, capabilities) = match held.as_deref() {
             Some(credentials::Credentials { identity, inside: None }) => {
                 return InsideWho::outside(&map.map, identity.user, identity.group);

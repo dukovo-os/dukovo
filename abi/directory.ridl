@@ -651,7 +651,10 @@ interface directory = 0x000b version 18 {
                 corrupt, denied];
     /// Writes what the file at `path` (`.` for this directory) is into
     /// `buffer`, as a FileStatus; a buffer smaller than one fails with
-    /// invalid_argument. Needs the read right.
+    /// invalid_argument. Needs the read right. A process in a user map it
+    /// made below the machine's (`user_map_pending`) is shown the real owner
+    /// and group by that map's ids, OVERFLOW_ID for one it holds none for,
+    /// through a capability that carries no map. (Since Phase 18, ADR 0639.)
     method stat = 6 (path: in bytes, flags: PathFlags, buffer: out bytes) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, not_directory, name_too_long, bad_name, outside, io,
@@ -968,7 +971,11 @@ interface directory = 0x000b version 18 {
     /// group of the name's, or the bypass right; the mode, the owner or
     /// the bypass right, and without that right a file whose group is
     /// not one of the name's loses its set-group-ID bit, as on Linux. Each
-    /// fails with not_permitted otherwise.
+    /// fails with not_permitted otherwise. A process in a user map it made
+    /// below the machine's names the owner and group by that map's ids,
+    /// which are made real before these checks, through a capability that
+    /// carries no map: invalid_argument for one it holds none for. (Since
+    /// Phase 18, ADR 0639.)
     method set_access = 31 (path: in bytes, flags: PathFlags, owner: u32, group: u32, mode: u32)
         -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,

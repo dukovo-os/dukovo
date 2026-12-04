@@ -1003,7 +1003,7 @@ pub(super) fn directory_call(
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
-            set_access(&who, &at, a.owner, a.group, a.mode)?;
+            set_access(&me, &who, &at, a.owner, a.group, a.mode)?;
             if notify::watched() {
                 notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
             }
@@ -2780,7 +2780,14 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::SET_ACCESS => {
             let a = file::SetAccessArgs::decode(args)?;
             let file = file_of(found, Rights::WRITE)?;
-            set_access(&who(&me, found.cap.rights(), file)?, &file.at, a.owner, a.group, a.mode)?;
+            set_access(
+                &me,
+                &who(&me, found.cap.rights(), file)?,
+                &file.at,
+                a.owner,
+                a.group,
+                a.mode,
+            )?;
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
@@ -4550,7 +4557,9 @@ fn status_bytes(
 /// `stat`; or with no record, its real owner and group as the map shows
 /// them and its real mode. A caller in a map made below `map` sees the
 /// owner and group by its own map's ids, 65534 for one it has none for
-/// ([`radix_vfs::owners::InsideWho::seen`]). Without a map, what it is.
+/// ([`radix_vfs::owners::InsideWho::seen`]). Without a map, the real owner
+/// and group, which a caller in a map it made below the machine's sees by
+/// its own ids ([`radix_vfs::owners::lift_real`]).
 /// The node is never changed: only what is copied out.
 #[inline(never)]
 fn shown(
@@ -4559,7 +4568,12 @@ fn shown(
     node: &NodeRef,
     stat: &mut radix_vfs::Stat,
 ) -> Access {
-    let Some(map) = map else { return node.access() };
+    let Some(map) = map else {
+        // No map on the capability: the real ids, as the caller's own map
+        // numbers them if it made one below the machine's.
+        let real = node.access();
+        return me.machine_map().map_or(real, |own| radix_vfs::owners::lift_real(own, real));
+    };
     if let Some(record) = node.owner_record()
         && let Some(kind) = record.kind
     {
@@ -4730,8 +4744,20 @@ fn making<'a>(user: &UserThread, who: Who<'a>) -> Who<'a> {
 /// Linux does; a new mode is set after that. `who` may make only what
 /// [`Who::may_change`] lets it. A filesystem that keeps no owners or modes
 /// refuses with not_permitted, as Linux's FAT does. A view's folder's
-/// are the directory's under it (ADR 0640).
-fn set_access(who: &Who, at: &Location, owner: u32, group: u32, mode: u32) -> Result<()> {
+/// are the directory's under it (ADR 0640). Through a capability with no
+/// map, a caller in a map it made below the machine's gives the ids of that
+/// map, which are made real before the gate sees them
+/// ([`radix_vfs::owners::lower_real`]): invalid_argument for one it holds
+/// none for.
+#[inline(never)]
+fn set_access(
+    me: &Caller,
+    who: &Who,
+    at: &Location,
+    owner: u32,
+    group: u32,
+    mode: u32,
+) -> Result<()> {
     let below = at.under();
     let at = below.as_ref().unwrap_or(at);
     let keep = |value: u32| (value != directory::KEEP).then_some(value);
@@ -4755,6 +4781,12 @@ fn set_access(who: &Who, at: &Location, owner: u32, group: u32, mode: u32) -> Re
         return radix_vfs::owners::set_access(who, inside, &**node, change)
             .map_err(refused_as_not_permitted);
     }
+    // Through a capability with no map, a caller in a map it made below the
+    // machine's names real ids by its own, and the real gate decides.
+    let change = match me.machine_map() {
+        Some(own) => radix_vfs::owners::lower_real(own, change).map_err(fs::status)?,
+        None => change,
+    };
     let change = who.may_change(node.access(), change).map_err(fs::status)?;
     node.set_access(&change).map_err(refused_as_not_permitted)?;
     // The access list's entries for the owner, the mask and the others

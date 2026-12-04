@@ -3532,7 +3532,7 @@ mod owner_records {
     use crate::mount::Location;
     use crate::owners::{
         IdMap, IdRange, InsideWho, OVERFLOW_ID, OwnerRecord, RANGES_MAX, RECORD, RECORD_MAX,
-        UNMAPPED, forced_mode, set_access,
+        UNMAPPED, forced_mode, lift_real, lower_real, set_access,
     };
     use crate::{Access, AccessChange, Error, Kind, Setting, Who, attributes, mem, want};
 
@@ -4236,6 +4236,91 @@ mod owner_records {
         assert_eq!(second_root.inside.unwrap().may_link(&*second.node), Ok(()));
         assert_eq!(nested_root_inside.may_set_times(&*second.node, true), Err(Error::NotPermitted));
         assert_eq!(second_root.inside.unwrap().may_set_times(&*second.node, true), Ok(()));
+    }
+
+    #[test]
+    fn a_self_made_map_shows_the_real_ids_it_holds_and_65534_for_the_rest() {
+        // Its lines were written in machine ids: the person, 1000, is its 0,
+        // and 1001 its 5.
+        let own = IdMap::new(
+            ranges(&[(0, 1000, 1), (5, 1001, 1)]),
+            ranges(&[(0, 1000, 1)]),
+            PERSON,
+            PERSON,
+        )
+        .unwrap();
+        let real = |owner, group, mode| Access { owner, group, mode };
+        assert_eq!(lift_real(&own, real(1000, 1000, 0o640)), real(0, 0, 0o640));
+        assert_eq!(lift_real(&own, real(1001, 1000, 0o2755)), real(5, 0, 0o2755));
+        // The ids it holds none for: root's, a group it has no line for, and
+        // another person's.
+        assert_eq!(lift_real(&own, real(0, 0, 0o600)), real(65534, 65534, 0o600));
+        assert_eq!(lift_real(&own, real(1000, 1001, 0o600)), real(0, 65534, 0o600));
+        assert_eq!(lift_real(&own, real(1234, 1000, 0o600)), real(65534, 0, 0o600));
+        // The overflow id is the person's own where the map has one, and no
+        // id of the map's is taken for it.
+        let odd = IdMap::new(ranges(&[(7, 65534, 1)]), ranges(&[(7, 65534, 1)]), 0, 0).unwrap();
+        assert_eq!(lift_real(&odd, real(65534, 65534, 0o600)), real(7, 7, 0o600));
+        // An id two of its ranges stand for is shown as neither.
+        let twice = [(0, 1000, 1), (5, 1000, 1)];
+        let twice = IdMap::new(ranges(&twice), ranges(&twice), PERSON, PERSON).unwrap();
+        assert_eq!(lift_real(&twice, real(1000, 1000, 0o600)), real(65534, 65534, 0o600));
+        // A map that holds nothing yet shows every id as 65534.
+        let pending = IdMap::pending(PERSON, PERSON);
+        assert_eq!(lift_real(&pending, real(1000, 1000, 0o600)), real(65534, 65534, 0o600));
+    }
+
+    #[test]
+    fn a_self_made_maps_chown_names_ids_of_its_own_that_are_made_real() {
+        let own = IdMap::new(
+            ranges(&[(0, 1000, 1), (5, 1001, 1)]),
+            ranges(&[(0, 1000, 1), (6, 1002, 1)]),
+            PERSON,
+            PERSON,
+        )
+        .unwrap();
+        let chown = |owner, group| AccessChange::chown(Kind::File, owner, group);
+        // 0 is the person's 1000; what is kept stays kept.
+        let lowered = lower_real(&own, chown(Some(0), None)).unwrap();
+        assert_eq!((lowered.owner, lowered.group), (Some(1000), None));
+        let lowered = lower_real(&own, chown(Some(5), Some(6))).unwrap();
+        assert_eq!((lowered.owner, lowered.group), (Some(1001), Some(1002)));
+        // The set-ID bits and a mode are the change's, as they were.
+        let change = AccessChange { mode: Some(0o644), ..chown(Some(0), Some(0)) };
+        let lowered = lower_real(&own, change).unwrap();
+        assert_eq!(lowered, AccessChange { owner: Some(1000), group: Some(1000), ..change });
+        // An id it holds none for is EINVAL, whichever of the two it is, and
+        // so is one that only the other kind of id has.
+        for (owner, group) in
+            [(Some(1), None), (None, Some(5)), (Some(0), Some(5)), (Some(6), None)]
+        {
+            assert_eq!(
+                lower_real(&own, chown(owner, group)),
+                Err(Error::InvalidArgument),
+                "{owner:?} {group:?}"
+            );
+        }
+        // Changing no id, a chmod, passes untouched.
+        let chmod = AccessChange { mode: Some(0o600), ..AccessChange::default() };
+        assert_eq!(lower_real(&own, chmod), Ok(chmod));
+        // The real gate then decides, as it does for a name: the person may
+        // name themself, and not another, as Linux's unprivileged chown.
+        let person = Who {
+            user: PERSON,
+            group: PERSON,
+            groups: &[],
+            bypass: false,
+            file_mask: 0o022,
+            absolute_links_leave: false,
+            inside: None,
+        };
+        let theirs = Access { owner: PERSON, group: PERSON, mode: 0o644 };
+        let kept = lower_real(&own, chown(Some(0), Some(0))).unwrap();
+        assert_eq!(person.may_change(theirs, kept).map(|c| c.owner), Ok(Some(PERSON)));
+        let given = lower_real(&own, chown(Some(5), None)).unwrap();
+        assert_eq!(person.may_change(theirs, given), Err(Error::NotPermitted));
+        let someone = Access { owner: 0, group: 0, mode: 0o644 };
+        assert_eq!(person.may_change(someone, kept), Err(Error::NotPermitted));
     }
 }
 
