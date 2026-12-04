@@ -213,5 +213,55 @@ pub fn write(modules: &Modules) -> Result<String, ModulesError> {
     Ok(text)
 }
 
+/// Why [`with_hash`] could not name a module anew.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameError {
+    /// The image is not an unsigned PE file with a `.modules` section.
+    Pe(crate::pe::PeError),
+    /// Its `.modules` breaks a rule of the format.
+    Modules(ModulesError),
+    /// Its `.modules` has no module of the word.
+    NoModule,
+}
+
+impl fmt::Display for RenameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RenameError::Pe(error) => error.fmt(f),
+            RenameError::Modules(error) => error.fmt(f),
+            RenameError::NoModule => f.write_str(".modules names no module of that word"),
+        }
+    }
+}
+
+impl core::error::Error for RenameError {}
+
+/// `image`, an unsigned startup image, naming the file of its module
+/// `word` by `sha256`: `.modules` is written again with only that hash
+/// changed, which keeps its length, so nothing else in the image moves.
+/// `ob release sign` names Rescue's archive so (ADR 0966): the archive
+/// holds the boot manager, whose signature changes its hash.
+///
+/// # Errors
+///
+/// [`RenameError`] when the image is signed, has no `.modules` or no
+/// module of `word`, or its `.modules` breaks a rule of the format.
+pub fn with_hash(image: &[u8], word: &str, sha256: &[u8; 32]) -> Result<Vec<u8>, RenameError> {
+    use crate::pe::{self, Layout};
+    let sections = pe::sections(image, Layout::File).map_err(RenameError::Pe)?;
+    let section = sections
+        .get(".modules")
+        .ok_or(RenameError::Pe(pe::PeError::Damaged("the image has no .modules section")))?;
+    let mut modules = parse(section.data).map_err(RenameError::Modules)?;
+    let module = modules
+        .modules
+        .iter_mut()
+        .find(|module| module.word == word)
+        .ok_or(RenameError::NoModule)?;
+    module.file.sha256 = *sha256;
+    let text = write(&modules).map_err(RenameError::Modules)?;
+    pe::with_section_bytes(image, ".modules", text.as_bytes()).map_err(RenameError::Pe)
+}
+
 #[cfg(test)]
 mod tests;

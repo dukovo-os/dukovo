@@ -125,6 +125,9 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
         ["images", rest @ ..] => crate::release_images::images(ctx, rest),
         ["key", "yubikey"] => release_key(ctx, None),
         ["key", "yubikey", "--serial", serial] => release_key(ctx, Some(serial)),
+        ["key", "secure-boot"] => crate::release_secure_boot::key(ctx, false),
+        ["key", "secure-boot", "--replace"] => crate::release_secure_boot::key(ctx, true),
+        ["verify-build", version] => crate::release_secure_boot::verify_build(ctx, version),
         ["root"] => root(ctx, None),
         ["root", "--repo", repo] => root(ctx, Some(Path::new(repo))),
         ["server", "setup"] => crate::catalog::server_setup(ctx, false),
@@ -151,7 +154,8 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
             "usage: ./ob release build [--out <dir>] \
              | sign <version> [--channel <channel>] [--serial <number>] | record <version> \
              | images <version> [--serial <number>] \
-             | key yubikey [--serial <number>] | root [--repo <repository>] \
+             | verify-build <version> | key (yubikey [--serial <number>] | secure-boot [--replace]) \
+             | root [--repo <repository>] \
              | server setup [--dukovo] | channel <repository> (<channel> \
              <version> | --firmware <version>|none <channel>) | advisories <repository> \
              | deploy <repository> | send [--copy-only] <repository> \
@@ -543,6 +547,12 @@ fn build_root(ctx: &Ctx) -> PathBuf {
 /// folder: the tree's file list, the release list and its SHA-256.
 pub const BUILD_FILES: [&str; 3] = ["files.txt", "system.json", "system.json.sha256"];
 
+/// The release list of the tree once its boot programs carry the project's
+/// Secure Boot signatures, which `./ob release sign` and `images` write
+/// beside [`BUILD_FILES`]'s `system.json`, the list of the build every
+/// machine agrees on.
+pub(crate) const SIGNED_LIST: &str = "system-signed.json";
+
 /// Where `./ob release build` stages the tree, below `out/`, and leaves
 /// it: a file that differs between two builds is read from there.
 pub(crate) const BUILD_TREE: &str = "release-build-tree";
@@ -610,22 +620,29 @@ fn build_in(
     process::create_dir(out)?;
     let [files, list, sum] = BUILD_FILES.map(|name| out.join(name));
     std::fs::write(&files, file_list(tree)?).context(|| format!("writing {}", files.display()))?;
-    let mut cmd = Command::new(tool(ctx)?);
-    cmd.arg("list")
-        .arg("--tree")
-        .arg(tree)
-        .arg("--out")
-        .arg(&list)
-        .args(["--version", VERSION, "--updates-from", UPDATES_FROM])
-        .args(["--commit", &commit(ctx)])
-        .args(["--toolchain", &toolchain(ctx)?])
-        .args(["--built", &image::image_time(ctx).to_string()]);
-    process::run(ctx, &mut cmd)?;
+    list_tree(ctx, tree, &list)?;
     let bytes = std::fs::read(&list).context(|| format!("reading {}", list.display()))?;
     let digest = hex(&Sha256::digest(&bytes));
     std::fs::write(&sum, format!("{digest}  system.json\n"))
         .context(|| format!("writing {}", sum.display()))?;
     Ok(digest)
+}
+
+/// system-release's `list` of the tree `tree`, as this commit's release,
+/// into `list`: the build's, and again once the boot programs are signed,
+/// when the list must name the files as they are.
+pub(crate) fn list_tree(ctx: &Ctx, tree: &Path, list: &Path) -> Result<()> {
+    let mut cmd = Command::new(tool(ctx)?);
+    cmd.arg("list")
+        .arg("--tree")
+        .arg(tree)
+        .arg("--out")
+        .arg(list)
+        .args(["--version", VERSION, "--updates-from", UPDATES_FROM])
+        .args(["--commit", &commit(ctx)])
+        .args(["--toolchain", &toolchain(ctx)?])
+        .args(["--built", &image::image_time(ctx).to_string()]);
+    process::run(ctx, &mut cmd)
 }
 
 /// What a tree holds, as lines of text that two builds of one commit

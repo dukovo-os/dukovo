@@ -607,6 +607,45 @@ fn append_sections(
     Ok(initialized)
 }
 
+/// `image`, an unsigned PE file, with the bytes of its section `name` in
+/// the file replaced by `bytes`, which must be as many: nothing else moves,
+/// and the checksum is made again as [`with_sections`] makes it. A startup
+/// image's `.modules` is rewritten so when Rescue's archive is named anew
+/// ([`crate::modules::with_hash`]).
+///
+/// # Errors
+///
+/// [`PeError::Signed`] when `image` has a certificate table, which the
+/// change would break; [`PeError::Damaged`] when it has no such section or
+/// the section's bytes in the file are not as many as `bytes`; and as
+/// [`file_layout`].
+pub fn with_section_bytes(image: &[u8], name: &str, bytes: &[u8]) -> Result<Vec<u8>, PeError> {
+    let layout = file_layout(image)?;
+    if layout.certificate_table != (0, 0) {
+        return Err(PeError::Signed);
+    }
+    let headers = read_headers(image)?;
+    let section = read_section_headers(image, &headers)
+        .into_iter()
+        .find(|section| section.name() == name.as_bytes())
+        .ok_or(PeError::Damaged("the image has no section of that name"))?;
+    // The section's bytes as `sections` gives them for the file: those
+    // the loader copies, the rest of the raw data being padding.
+    let start = section.raw_pointer as usize;
+    let size = section.memory_size().min(section.raw_size) as usize;
+    if size != bytes.len() {
+        return Err(PeError::Damaged("the new bytes are not as many as the section's"));
+    }
+    let mut out = image.to_vec();
+    out.get_mut(start..start + size)
+        .ok_or(PeError::Damaged("a section's data lies outside the image"))?
+        .copy_from_slice(bytes);
+    put_u32(&mut out, layout.checksum, 0);
+    let sum = checksum(&out)?;
+    put_u32(&mut out, layout.checksum, sum);
+    Ok(out)
+}
+
 /// The PE checksum of `image`, whose checksum field is 0: the 16-bit
 /// one's-complement sum of its words plus its length, as `CheckSumMappedFile`
 /// of Windows' `imagehlp` computes it. A last odd byte counts as a word with
