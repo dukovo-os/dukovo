@@ -53,6 +53,10 @@ Caps Lock and press H for the reader's keys ([The screen
 reader](screen-reader.md)). A computer with no PC speaker plays no tune;
 press S a few seconds after starting from the stick.
 
+On a computer that starts with UEFI, press Ctrl+Alt+S at the menu
+instead: the menu itself speaks, and what you start follows with speech
+on ([From power-on](screen-reader.md#from-power-on)).
+
 The first page's *Accessibility* fields take effect at once and are
 kept on the installed system: *Screen reader* turns speech on or off,
 *Text size* makes the text larger (Ctrl+Alt+Plus and Ctrl+Alt+Minus do
