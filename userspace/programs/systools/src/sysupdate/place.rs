@@ -36,7 +36,7 @@ const VOLUMES: &str = "/volumes";
 
 /// The type of an EFI system partition, as `/kernel/block/<name>/parttype`
 /// gives it: in a GPT, and in an MBR.
-const EFI_SYSTEM: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
+pub(crate) const EFI_SYSTEM: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
 
 /// The subvolume a stage builds the spare slot in, until it is sealed.
 pub const BUILDING: &str = "@system.new";
