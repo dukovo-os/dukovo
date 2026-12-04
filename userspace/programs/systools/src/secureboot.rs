@@ -12,31 +12,45 @@
 //! from the EFI system partitions by [`programs`], so that a revocation
 //! list is applied only when it names none of them.
 //!
+//! `enroll` ([`enrolling`]) puts the firmware's keys in place, in setup
+//! mode: Dukovo's certificate, another authority's, or the owner's own
+//! keys, which `keys create` ([`keys`]) makes and `sign` ([`sign`]) signs
+//! the boot programs with. The commands here only read the system and the
+//! command line; what each asks and checks is in those modules, which the
+//! tests reach with the firmware and the disks in memory.
+//!
 //! Only root changes anything; anyone may run `status`. When a command
 //! refuses, its message says why and that nothing was changed; `secureboot
 //! status` then shows what the firmware holds.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use authenticode::auth2::Time;
 
 use crate::args::{Arg, Args};
 use crate::prompt;
-use crate::sysupdate::esp_slot::Disk;
+use crate::sysupdate::esp_slot::{Disk, Partition};
 use crate::util::{self, Fail};
 
 mod carried;
 mod dbx;
 pub(crate) mod enroll;
+mod enrolling;
 #[cfg(test)]
 mod fixtures;
 pub(crate) mod keygen;
+pub(crate) mod keys;
 mod microsoft;
 pub(crate) mod own;
+#[cfg(test)]
+mod owner_fixtures;
+pub(crate) mod passphrase;
 mod payload;
 mod programs;
+pub(crate) mod sign;
 mod status;
 pub(crate) mod vars;
-// `enroll` prints its help, which the enrollment core adds.
-#[allow(dead_code)]
 pub mod words;
 
 use carried::Carried;
@@ -46,7 +60,15 @@ use vars::{Firmware, Key};
 const USAGE: &str = "usage: secureboot status [--json]\n       \
                      secureboot add-microsoft-2023 [--yes]\n       \
                      secureboot update-dbx [--yes] [FILE]\n       \
-                     secureboot enroll | keys | sign";
+                     secureboot enroll dukovo [--microsoft | --no-microsoft] [--yes]\n       \
+                     secureboot enroll file CERT [--microsoft | --no-microsoft] [--yes]\n       \
+                     secureboot enroll own [--keep-microsoft] [--keep-dukovo] [--yes] \
+                     [--passphrase-file FILE]\n       \
+                     secureboot keys create [--passphrase-file FILE]\n       \
+                     secureboot sign [--passphrase-file FILE]";
+
+/// The actions, as the usage errors name them.
+const ACTIONS: &str = "status, add-microsoft-2023, update-dbx, enroll, keys or sign";
 
 /// The files `secureboot` reads, which tests put in a folder of their own.
 pub struct Places {
@@ -80,19 +102,20 @@ impl Places {
 /// secureboot(8).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let Some(action) = args.subcommand() else {
-        return Err(util::usage(format!("say status, add-microsoft-2023 or update-dbx\n{USAGE}")));
+        return Err(util::usage(format!("say {ACTIONS}\n{USAGE}")));
     };
     match action.to_str().unwrap_or_default() {
         "status" => status(args),
         "add-microsoft-2023" => add_microsoft(args),
         "update-dbx" => update_dbx(args),
+        "enroll" => enroll(args),
+        "keys" => keys(args),
+        "sign" => sign(args),
         "--help" | "-h" => {
             println!("{USAGE}");
             Ok(0)
         }
-        other => Err(util::usage(format!(
-            "no action {other}: say status, add-microsoft-2023 or update-dbx"
-        ))),
+        other => Err(util::usage(format!("no action {other}: say {ACTIONS}"))),
     }
 }
 
@@ -193,11 +216,14 @@ fn list_to_apply(operands: &[std::ffi::OsString], places: &Places) -> Result<Pay
         return Payload::parse(&name, bytes, None).map_err(util::fail);
     }
     let carried = carried_of(places)?;
-    let lists = carried.updates_of(Key::Dbx).map_err(util::fail)?;
-    lists
-        .into_iter()
-        .max_by(|a, b| a.date.cmp(&b.date))
+    newest_list(&carried)
+        .map_err(util::fail)?
         .ok_or_else(|| util::fail(String::from("this system carries no revocation list")))
+}
+
+/// The newest revocation list Microsoft's updates carry, if there is one.
+fn newest_list(carried: &Carried) -> Result<Option<Payload>, String> {
+    Ok(carried.updates_of(Key::Dbx)?.into_iter().max_by(|a, b| a.date.cmp(&b.date)))
 }
 
 /// Every program the firmware starts from this machine's EFI system
@@ -239,3 +265,211 @@ fn update_dbx(args: &mut Args) -> Result<i32, Fail> {
     println!("dbx now holds everything in {}.", payload.name);
     Ok(0)
 }
+
+/// What the command line of the commands that change keys said.
+#[derive(Default)]
+struct Options {
+    yes: bool,
+    /// `--microsoft` is `Some(true)` and `--no-microsoft` `Some(false)`.
+    microsoft: Option<bool>,
+    keep_microsoft: bool,
+    keep_dukovo: bool,
+    passphrase_file: Option<PathBuf>,
+    operands: Vec<OsString>,
+}
+
+/// The options of one command, of the long ones named in `allowed`.
+fn options(args: &mut Args, allowed: &[&str]) -> Result<Options, Fail> {
+    let mut found = Options::default();
+    while let Some(arg) = args.next()? {
+        let Arg::Long(name) = &arg else {
+            match arg {
+                Arg::Operand(operand) => found.operands.push(operand),
+                other => return Err(args.unknown(&other)),
+            }
+            continue;
+        };
+        if !allowed.contains(&name.as_str()) {
+            return Err(args.unknown(&arg));
+        }
+        let chose = |was: Option<bool>, now| {
+            if was.is_some_and(|was| was != now) {
+                Err(util::usage(String::from("--microsoft and --no-microsoft say opposite things")))
+            } else {
+                Ok(Some(now))
+            }
+        };
+        match name.as_str() {
+            "yes" => found.yes = true,
+            "microsoft" => found.microsoft = chose(found.microsoft, true)?,
+            "no-microsoft" => found.microsoft = chose(found.microsoft, false)?,
+            "keep-microsoft" => found.keep_microsoft = true,
+            "keep-dukovo" => found.keep_dukovo = true,
+            _ => found.passphrase_file = Some(PathBuf::from(args.value()?)),
+        }
+    }
+    Ok(found)
+}
+
+/// Fails for an operand a command does not take.
+fn no_operands(args: &Args, options: &Options) -> Result<(), Fail> {
+    match options.operands.first() {
+        Some(extra) => Err(args.unknown(&Arg::Operand(extra.clone()))),
+        None => Ok(()),
+    }
+}
+
+/// The terminal, as `enrolling` talks to it.
+struct Terminal;
+
+impl enrolling::Talk for Terminal {
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+
+    fn agree(&mut self, question: &str, default_yes: bool) -> bool {
+        if default_yes { prompt::confirm_yes(question) } else { prompt::confirm(question) }
+    }
+}
+
+/// The system clock as the firmware stamps a write.
+fn now() -> Result<Time, Fail> {
+    let seconds = i64::try_from(util::now_ns() / 1_000_000_000).ok();
+    seconds.and_then(Time::from_unix).ok_or_else(|| {
+        util::fail(String::from("the system clock is outside what a firmware holds"))
+    })
+}
+
+/// The passphrase of the owner's keys: in the file the command was given,
+/// which only root may own and use, or asked at the terminal, twice when
+/// keys are about to be made.
+fn passphrase(file: Option<&Path>, twice: bool) -> Result<passphrase::Passphrase, Fail> {
+    match file {
+        Some(path) => passphrase::Passphrase::from_file(path, 0),
+        None => passphrase::Passphrase::ask(twice),
+    }
+    .map_err(util::fail)
+}
+
+/// Every EFI system partition of this machine.
+fn disks() -> Result<Vec<Box<dyn Partition>>, Fail> {
+    let names = programs::all_partitions().map_err(util::fail)?;
+    Ok(names.iter().map(|name| Box::new(Disk::of(name)) as Box<dyn Partition>).collect())
+}
+
+/// `secureboot enroll`.
+fn enroll(args: &mut Args) -> Result<i32, Fail> {
+    let way = args.subcommand().unwrap_or_default();
+    match way.to_str().unwrap_or_default() {
+        "dukovo" => {
+            let options = options(args, &["yes", "microsoft", "no-microsoft"])?;
+            no_operands(args, &options)?;
+            enroll_authority(&options, None)
+        }
+        "file" => {
+            let options = options(args, &["yes", "microsoft", "no-microsoft"])?;
+            let [file] = options.operands.as_slice() else {
+                return Err(util::usage(String::from(
+                    "say which certificate: secureboot enroll file CERT",
+                )));
+            };
+            let file = PathBuf::from(file);
+            enroll_authority(&options, Some(&file))
+        }
+        "own" => enroll_own(args),
+        _ => Err(util::usage(format!("say dukovo, file or own\n{USAGE}"))),
+    }
+}
+
+/// `enroll dukovo` and `enroll file`: Dukovo's certificate authority, or
+/// the certificate in `file`.
+fn enroll_authority(options: &Options, file: Option<&Path>) -> Result<i32, Fail> {
+    require_root("enroll Secure Boot keys")?;
+    let places = Places::system();
+    let authority = match file {
+        None => enrolling::dukovo_ca(&places.dukovo_ca)?,
+        Some(path) => std::fs::read(path)
+            .map_err(|err| util::failed(&path.display(), err))
+            .and_then(|bytes| {
+                enrolling::certificate_in(&bytes)
+                    .map_err(|why| util::fail(format!("{}: {why}", path.display())))
+            })?,
+    };
+    let carried = Carried::read(&places.carried).map_err(util::fail)?;
+    let programs =
+        disks().map_err(|why| why.message).and_then(|disks| enrolling::programs_of(&disks));
+    let choices = enrolling::Choices {
+        yes: options.yes,
+        microsoft: match options.microsoft {
+            None => enrolling::Microsoft::Ask,
+            Some(true) => enrolling::Microsoft::Add,
+            Some(false) => enrolling::Microsoft::Skip,
+        },
+    };
+    let inputs = enrolling::Inputs { carried: carried.as_ref(), programs: &programs, now: now()? };
+    enrolling::enroll_authority(&mut Terminal, &mut Firmware, &authority, choices, &inputs)
+}
+
+/// `secureboot enroll own`.
+fn enroll_own(args: &mut Args) -> Result<i32, Fail> {
+    let options = options(args, &["yes", "keep-microsoft", "keep-dukovo", "passphrase-file"])?;
+    no_operands(args, &options)?;
+    require_root("enroll Secure Boot keys")?;
+    let places = Places::system();
+    let dukovo =
+        options.keep_dukovo.then(|| enrolling::dukovo_ca(&places.dukovo_ca)).transpose()?;
+    let passphrase = passphrase(options.passphrase_file.as_deref(), false)?;
+    let partitions = disks()?;
+    let carried = Carried::read(&places.carried).map_err(util::fail)?;
+    let programs = enrolling::programs_of(&partitions);
+    let choices =
+        enrolling::OwnChoices { yes: options.yes, keep_microsoft: options.keep_microsoft, dukovo };
+    let inputs = enrolling::Inputs { carried: carried.as_ref(), programs: &programs, now: now()? };
+    let owner = enrolling::Owner { state: Path::new(own::STATE), passphrase: &passphrase };
+    enrolling::enroll_own(&mut Terminal, &mut Firmware, &owner, &partitions, &choices, &inputs)
+}
+
+/// `secureboot keys`.
+fn keys(args: &mut Args) -> Result<i32, Fail> {
+    match args.subcommand().unwrap_or_default().to_str().unwrap_or_default() {
+        "create" => keys_create(args),
+        _ => Err(util::usage(format!("say create: secureboot keys create\n{USAGE}"))),
+    }
+}
+
+/// `secureboot keys create`.
+fn keys_create(args: &mut Args) -> Result<i32, Fail> {
+    let options = options(args, &["passphrase-file"])?;
+    no_operands(args, &options)?;
+    require_root("make Secure Boot keys")?;
+    let state = Path::new(own::STATE);
+    keys::refuse_if_held(state).map_err(util::fail)?;
+    let passphrase = passphrase(options.passphrase_file.as_deref(), true)?;
+    let files =
+        keys::create(state, &util::hostname(), now()?, &passphrase, None).map_err(util::fail)?;
+    println!("Your Secure Boot keys are made:");
+    for file in files {
+        println!("  {}", file.display());
+    }
+    println!(
+        "The private keys are encrypted with your passphrase, which `secureboot sign` and \
+         `secureboot enroll own` ask for."
+    );
+    Ok(0)
+}
+
+/// `secureboot sign`.
+fn sign(args: &mut Args) -> Result<i32, Fail> {
+    let options = options(args, &["passphrase-file"])?;
+    no_operands(args, &options)?;
+    require_root("sign boot programs")?;
+    let passphrase = passphrase(options.passphrase_file.as_deref(), false)?;
+    let key = keys::unlock(Path::new(own::STATE), keys::Role::Db, &passphrase)
+        .map_err(|why| util::fail(why.to_string()))?;
+    let mut partitions = disks()?;
+    sign::run(&mut partitions, &key, &mut |line| println!("{line}")).map_err(util::fail)?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests;

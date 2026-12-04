@@ -114,25 +114,42 @@ fn names(entries: &[Signature], program: &Program) -> Result<Vec<String>, String
     Ok(found)
 }
 
-/// Refuses a list that holds an entry of a kind the check of [`names`]
-/// does not cover, such as a SHA-1 hash or the hash of a certificate:
-/// whether it names a program here is not known.
-fn checkable(payload: &Payload) -> Result<(), String> {
+/// Why a list holds an entry of a kind the check of [`stopped`] does not
+/// cover, such as a SHA-1 hash or the hash of a certificate, so that
+/// whether it names a program here is not known; `None` when it holds
+/// none.
+pub fn unchecked(payload: &Payload) -> Option<String> {
     let other = payload
         .entries
         .iter()
         .filter(|entry| entry.kind != CERT_SHA256 && entry.kind != CERT_X509)
         .count();
-    if other == 0 {
-        return Ok(());
+    (other > 0).then(|| {
+        format!(
+            "{} holds {} of a kind secureboot does not check against this machine's programs \
+             (it checks SHA-256 hashes and certificates), so whether it would stop one is not \
+             known.",
+            payload.name,
+            counted(other, "entry", "entries")
+        )
+    })
+}
+
+/// The programs of `programs` that `payload` would stop the firmware from
+/// starting, one line each with the reason.
+///
+/// # Errors
+///
+/// The reason, when a program cannot be checked.
+pub fn stopped(payload: &Payload, programs: &[Program]) -> Result<Vec<String>, String> {
+    let mut stopped = Vec::new();
+    for program in programs {
+        let why = names(&payload.entries, program)?;
+        if !why.is_empty() {
+            stopped.push(format!("  {}: {}", program.place, why.join("; ")));
+        }
     }
-    Err(format!(
-        "{} holds {} of a kind secureboot does not check against this machine's programs (it \
-         checks SHA-256 hashes and certificates), so whether it would stop one is not known. \
-         Nothing was changed.",
-        payload.name,
-        counted(other, "entry", "entries")
-    ))
+    Ok(stopped)
 }
 
 /// Checks `payload` against each of `programs` and against dbx as `store`
@@ -151,20 +168,16 @@ pub fn plan<'a>(
     if !store.mode().map_err(vars::describe)?.supported {
         return Err(String::from("this firmware has no Secure Boot, so it has no dbx to update"));
     }
-    checkable(payload)?;
-    let mut stopped = Vec::new();
-    for program in programs {
-        let why = names(&payload.entries, program)?;
-        if !why.is_empty() {
-            stopped.push(format!("  {}: {}", program.place, why.join("; ")));
-        }
+    if let Some(why) = unchecked(payload) {
+        return Err(format!("{why} Nothing was changed."));
     }
-    if !stopped.is_empty() {
+    let stops = stopped(payload, programs)?;
+    if !stops.is_empty() {
         return Err(format!(
             "{} would stop the firmware from starting:\n{}\nNothing was changed. Replace what it \
              names first.",
             payload.name,
-            stopped.join("\n")
+            stops.join("\n")
         ));
     }
     let held = store.read(Key::Dbx).map_err(vars::describe)?;

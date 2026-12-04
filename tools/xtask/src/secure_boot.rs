@@ -19,7 +19,7 @@
 //! When a start under Secure Boot is refused with `Security Violation`,
 //! check the file with `sbverify --cert tools/test-keys/secure-boot/ca.pem`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use authenticode::key::KeyFile;
 use authenticode::{pe, pkcs7};
@@ -41,6 +41,32 @@ pub fn test_key(ctx: &Ctx) -> Result<KeyFile> {
     };
     KeyFile::new(&read("signing-key.pk8")?, read("signing.der")?)
         .map_err(|why| Error::new(format!("the Secure Boot test key: {why}")))
+}
+
+/// Where a release carries Dukovo's certificate authority, which
+/// `secureboot enroll dukovo` writes to a machine's firmware.
+const CA_PATH: &str = "system/boot/secure-boot/dukovo-ca.der";
+
+/// The project's authority, in the repository, once the key ceremony made it.
+const PRODUCTION_CA: &str = "releases/keys/secure-boot/ca.der";
+
+/// The authority `root`'s tree carries: the project's when the build
+/// trusts the production root (`production`) and the ceremony made the
+/// file, none when it did not yet, and the test authority for every other
+/// build, which is signed with the test key.
+fn dukovo_ca(root: &Path, production: bool) -> Option<PathBuf> {
+    if !production {
+        return Some(root.join(TEST_KEYS).join("ca.der"));
+    }
+    Some(root.join(PRODUCTION_CA)).filter(|path| path.is_file())
+}
+
+/// The file the system tree carries at `system/boot/secure-boot/dukovo-ca.der`,
+/// if there is one for this build.
+#[must_use]
+pub fn carried_ca(ctx: &Ctx) -> Option<(String, PathBuf)> {
+    let production = crate::release::trusts_production_root(ctx);
+    dukovo_ca(&ctx.root, production).map(|path| (CA_PATH.to_string(), path))
 }
 
 /// The PE file `image`, signed with `key`.
@@ -93,6 +119,25 @@ mod tests {
 
     fn program() -> Vec<u8> {
         with_sections(&test_stub(), &[(".sbat", b"sbat,1,SBAT Version,sbat,1,u\n")]).unwrap()
+    }
+
+    #[test]
+    fn a_build_that_trusts_the_production_root_carries_the_projects_authority_when_it_exists() {
+        let root = std::env::temp_dir().join(format!("ob-secure-boot-ca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("releases/keys/secure-boot")).unwrap();
+        assert_eq!(dukovo_ca(&root, true), None, "the ceremony has not made it");
+        std::fs::write(root.join(PRODUCTION_CA), b"ca").unwrap();
+        assert_eq!(dukovo_ca(&root, true), Some(root.join(PRODUCTION_CA)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn any_other_build_carries_the_test_authority() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let found = dukovo_ca(&root, false).unwrap();
+        assert!(found.ends_with("tools/test-keys/secure-boot/ca.der"));
+        assert_eq!(std::fs::read(found).unwrap(), ca());
     }
 
     #[test]

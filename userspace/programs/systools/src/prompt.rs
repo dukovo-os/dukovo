@@ -117,18 +117,41 @@ pub fn ask_on(from: impl AsFd, out: impl AsFd, prompt: &str, shown: bool) -> io:
     }
 }
 
-/// Asks `question` until it is answered yes or no; no unless it is.
-pub fn confirm(question: &str) -> bool {
+/// What a line answers a yes-or-no question: `default` for an empty
+/// line, `None` for text that is neither yes nor no.
+fn yes_or_no(line: &[u8], default: bool) -> Option<bool> {
+    match line.trim_ascii() {
+        b"y" | b"Y" | b"yes" | b"Yes" | b"YES" => Some(true),
+        b"n" | b"N" | b"no" | b"No" | b"NO" => Some(false),
+        b"" => Some(default),
+        _ => None,
+    }
+}
+
+/// Asks `question` until it is answered yes or no; an empty answer is
+/// `default`, and an input that ends or a signal that stops it is no.
+fn ask_yes_or_no(question: &str, hint: &str, default: bool) -> bool {
     loop {
-        match ask(&format!("{question} [y/N] "), true) {
-            Ok(Answer::Line(line)) => match line.trim_ascii() {
-                b"y" | b"Y" | b"yes" | b"Yes" | b"YES" => return true,
-                b"" | b"n" | b"N" | b"no" | b"No" | b"NO" => return false,
-                _ => {}
-            },
+        match ask(&format!("{question} {hint} "), true) {
+            Ok(Answer::Line(line)) => {
+                if let Some(answer) = yes_or_no(&line, default) {
+                    return answer;
+                }
+            }
             _ => return false,
         }
     }
+}
+
+/// Asks `question` until it is answered yes or no; no unless it is.
+pub fn confirm(question: &str) -> bool {
+    ask_yes_or_no(question, "[y/N]", false)
+}
+
+/// Asks `question` until it is answered yes or no; an empty answer is
+/// yes, and an input that ends is no.
+pub fn confirm_yes(question: &str) -> bool {
+    ask_yes_or_no(question, "[Y/n]", true)
 }
 
 /// What a question for one key got.
@@ -225,6 +248,17 @@ pub fn key(prompt: &str) -> io::Result<Pressed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_answer_is_the_default_and_other_text_is_asked_again() {
+        for default in [false, true] {
+            assert_eq!(yes_or_no(b"", default), Some(default));
+            assert_eq!(yes_or_no(b"  ", default), Some(default));
+            assert_eq!(yes_or_no(b"Yes", default), Some(true));
+            assert_eq!(yes_or_no(b" n ", default), Some(false));
+            assert_eq!(yes_or_no(b"maybe", default), None);
+        }
+    }
 
     #[test]
     fn a_scripts_line_is_its_first_letter_and_a_blank_one_is_enter() {

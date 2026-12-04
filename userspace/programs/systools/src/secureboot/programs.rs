@@ -21,15 +21,15 @@ use crate::sysupdate::place::EFI_SYSTEM;
 
 /// The largest program read: bigger than any this system or Windows
 /// puts on a partition.
-const MOST: usize = 64 << 20;
+pub(crate) const MOST: usize = 64 << 20;
 
 /// The Windows Boot Manager, where Windows keeps it.
-const WINDOWS: &str = "EFI/Microsoft/Boot/bootmgfw.efi";
+pub(crate) const WINDOWS: &str = "EFI/Microsoft/Boot/bootmgfw.efi";
 
 /// Where each program the firmware starts is on a partition. The fallback
 /// path is Dukovo's boot manager or what another system put there, and is
 /// checked either way, since the firmware starts either.
-fn paths() -> Vec<String> {
+pub(crate) fn paths() -> Vec<String> {
     let mut paths = vec![MANAGER.to_string(), FALLBACK.to_string()];
     for slot in ["a", "b"] {
         paths.push(format!("{ROOT}/{slot}/startup.efi"));
