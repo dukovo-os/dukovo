@@ -11,11 +11,12 @@
 //! ([`speech_file`]) written first, and with `--entry` a firmware entry
 //! for it. `slots` writes each slot's folder
 //! ([`crate::sysupdate::esp_slot`]). `settings` writes `start.env`, the
-//! machine's start settings (dukovo-start(5)), `--speech` among them, and makes the block
-//! `reboot --into` writes its choice in. `status` says what started this
-//! system and what each partition holds, as the web console reads it
-//! with `--json`, speech in the boot menu among it. The partitions are written unmounted, through the
-//! kernel's FAT crate, as rgrub-setup(8) writes GRUB's.
+//! machine's start settings (dukovo-start(5)) with whether the boot menu
+//! speaks, and makes the block `reboot --into` writes its choice in.
+//! `status` says what started this system, what each partition holds and
+//! whether the boot menu speaks, as the web console reads it with
+//! `--json`. The partitions are written unmounted, through the kernel's
+//! FAT crate, as rgrub-setup(8) writes GRUB's.
 //!
 //! When a start does not go as the status says, `boot-setup status`
 //! first, then the move's state in `/system/state/boot/move` and the log
