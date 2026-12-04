@@ -12,6 +12,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot-manager"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "slots",
+ "startup-image",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -93,6 +101,10 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "slots"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "startup-image"

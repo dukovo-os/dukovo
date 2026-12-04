@@ -21,7 +21,8 @@
 //! beside the slot state and never in it ([`trial`]). A
 //! whole machine restored from its backups is put in place at a start
 //! the same way ([`machine`]). The serial console's settings, which the
-//! menu reads beside the slot state, are in [`serial`] (ADR 0481).
+//! menu reads beside the slot state, are in [`serial`] (ADR 0481), and one
+//! start's choice for `reboot --into` in [`once`].
 //!
 //! The crate is without the standard library, so that Spark uses it as
 //! sysupdate(8) does. When an update will not stage or a start falls
@@ -37,6 +38,7 @@ pub mod cmdline;
 pub mod envblock;
 pub mod firmware;
 pub mod machine;
+pub mod once;
 pub mod rescue;
 pub mod restore;
 pub mod serial;

@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "boot-manager"
+description = "Dukovo's boot manager (ADR 0960): the start menu on UEFI machines, which reads and writes the slot state as GRUB does and starts each system's startup image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The library holds every decision, with no firmware calls, so that it is
+# tested on the host (`ob test unit`); the program in `src/main.rs` makes
+# the firmware calls through `efiapi`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+slots = { path = "../../userspace/programs/slots" }
+startup-image = { path = "../startup-image" }
+
+[lints]
+workspace = true
