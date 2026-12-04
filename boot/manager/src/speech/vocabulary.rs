@@ -107,6 +107,7 @@ pub const VOCABULARY: &[&str] = &[
     "The start chosen by reboot --into is not taken: it could not be cleared.",
     "revoked: this version's startup image has a known flaw",
     "refused: this startup image's .sbat section cannot be read, which Secure Boot needs",
+    "refused by Secure Boot: its signature is not one this computer trusts, or the file was changed",
     // What `words::not_here` says of each start that is not here.
     "There is no previous version to start, so the menu shows.",
     "Rescue is not on this computer, so the menu shows.",
