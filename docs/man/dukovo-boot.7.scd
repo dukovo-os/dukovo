@@ -67,7 +67,9 @@ on another disk that holds no _boot/live.efi_ as a stick does; under a
 BIOS, the first sector of the disk after the stick. A BIOS's GRUB shows
 the menu of _image/grub/live.cfg.in_, with the same entries, and plays a
 short rising tune on the PC speaker before it shows, so that a person who
-cannot see the screen knows to press *S*.
+cannot see the screen knows to press *S*. The boot manager plays the tune
+too, and Ctrl+Alt+S turns on the speech of its menu (*Speech in the boot
+menu*, below).
 
 The boot tests' live image starts *Try Dukovo* when nobody chooses, and
 the cases that test the installer add *install* themselves.
@@ -249,6 +251,99 @@ Windows, the previous version or Rescue. The boot manager takes the choice
 from _boot/grub/once_, and the firmware takes its settings from its own
 variable. A computer GRUB starts refuses Windows, the previous version and
 Rescue, and restarts into the firmware's settings as any computer does.
+
+## Speech in the boot menu
+
+The boot manager speaks (ADR 0971). Ctrl+Alt+S on the computer's keyboard
+turns speech on in any screen of the menu, the install stick's included,
+and turns it off again. It says what the screen shows, in the screen
+reader's voice (*readerd*(8)), recorded from eSpeak NG and played through
+the computer's Intel HD Audio controller, so that a person who cannot see
+the screen hears the menu from power-on, before any system runs. What it
+says is the screen's own sentences, in words where the screen uses
+symbols: the hint "↑ ↓ choose · Enter start · E edit" is said "Up and down
+choose. Enter starts. E edits." A new thing to say cuts off what is being
+said, except the words before a start.
+
+[[ *When*
+:[ *What is said*
+|  Speech is turned on
+:  "Speech on.", on an installed system "Speech stays on at each start.",
+   and then the screen, as below.
+|  A screen appears
+:  Its name ("Boot menu", "Startup trouble", "Install stick" or
+   "Troubleshooting"), what it says above its list (the start-trouble
+   screen's "Dukovo did not finish starting last time", or a notice), the
+   chosen entry and its place in the list ("Start normally, 1 of 5"), the
+   keys, and the countdown ("Starts normally in 10 seconds"). The
+   could-not-start screen says what could not start, the reason, and what
+   starts next and when.
+|  Up or Down
+:  The entry now chosen and its place.
+|  Right, Left or Esc into or out of Troubleshooting
+:  The list's name and its chosen entry.
+|  The countdown reaches 5 seconds
+:  "5 seconds", if no key was pressed.
+|  Enter, or the countdown ends
+:  "Starting" and the entry, said to its end, but for no more than 4
+   seconds, before the start.
+|  E
+:  "Edit line", then each character typed, deleted or moved onto, by
+   name.
+|  Speech is turned off
+:  "Speech off."
+
+With speech on, the menu always shows, also where *boot.timeout* is 0 or
+the quiet start would hide it, and its countdown is at least 10 seconds
+and starts when the first announcement has ended, so that a person who
+cannot see the screen hears what starts and has time to choose. A voice
+that never ends holds the countdown for 60 seconds at most. A key stops
+the countdown, as it does with speech off. An entry that was edited with E
+starts with the words as edited.
+
+On an installed system Ctrl+Alt+S keeps its choice: it writes
+*start_speech=on*, or removes it, in _boot/grub/start.env_
+(*dukovo-start*(5)), so that speech is on at each start of the machine,
+and the menu speaks without a key. *boot-setup settings --speech on* or
+*off* (*boot-setup*(8)) does the same from the system, and the installer
+turns it on for a system that was installed with speech. On an install
+stick or DVD nothing is kept: speech lasts for that start, and the
+entries that start the live system, *Install Dukovo*, *Repair startup*,
+*Try Dukovo* and the serial console's, add the kernel word *speech*, as
+*Install Dukovo with speech* does, so that the installer and the live
+system's screen reader go on speaking.
+
+The boot manager opens the sound card when speech is first turned on or,
+with *start_speech=on*, when the menu first shows, and never before: a
+machine whose speech is off never touches it. It takes the first HD Audio
+controller that has an analog output and that no firmware driver has open.
+Before it starts anything (a system, Windows, the firmware's settings or
+a restart) it stops the stream, holds the controller in reset, frees its
+memory and puts the device's settings back, so that the kernel finds the
+controller as the firmware left it. The recordings are the file
+_speech-HASH.dat_ in _EFI/Dukovo_ on the partition the boot manager
+started from, where HASH is the first 16 hexadecimal digits of the file's
+SHA-256. The boot manager has been built with the hash, and checks the
+whole file against it before it reads it.
+
+A computer with no HD Audio controller that plays, one whose controller a
+firmware driver has open, and one whose partition has no speech file of
+this boot manager cannot speak. Ctrl+Alt+S then plays two low tones on the
+PC speaker, falling, and shows the line *Speech cannot play:* and the
+reason below the menu, and the start goes on as before. A controller that
+stops answering while speech is on stops speech for that start, with the
+line *Speech stopped: the sound card did not answer.*
+
+The serial ports tell the same. When speech plays, the line *speech:
+playing through* and the codec's vendor and device in hexadecimal, such as
+*10ec:0269*, comes below the menu; when it cannot, the line *Speech cannot
+play:* comes, with one of these reasons: *no HD Audio controller*, *a
+firmware driver drives the HD Audio controller*, the sound driver's own
+reason, *this boot manager was built without its recordings*, or that
+_EFI/Dukovo/speech-HASH.dat_ is not there, cannot be read, or is not the
+file this boot manager was built with. The last means that whatever wrote
+the boot manager did not write the file beside it, as *boot-setup put*
+does. Speech is English, as the menu's words are (ADR 0964).
 
 ## Sequence
 

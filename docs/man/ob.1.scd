@@ -1779,12 +1779,7 @@ _target/userspace/_).
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
 	skips when the folder is not named, as with *--image*.
 
-	*dukovo-lab* is found on *PATH*, or at *OB_ESPEAK_HOST*
-	The folder of a host build of eSpeak NG, holding _src/espeak-ng_ and
-	_espeak-ng-data_, for *boot speech*, where the port's own work folder
-	under _target/_ has none.
-
-*OB_LAB*. The handbook's Lab
+	*dukovo-lab* is found on *PATH*, or at *OB_LAB*. The handbook's Lab
 	tests chapter shows how to write a test, and its Coverage section
 	how an entry is written.
 
@@ -3120,6 +3115,11 @@ reason, which names the feature Radix lacks.
 
 *OB_CONTAINER_ENGINE*
 	Program to use for *--container*, such as *podman* or *docker*.
+
+*OB_ESPEAK_HOST*
+	The folder of a host build of eSpeak NG, holding _src/espeak-ng_ and
+	_espeak-ng-data_, for *boot speech*, where the port's own work folder
+	under _target/_ has none.
 
 *OB_LAB*
 	The *dukovo-lab* program *lab* runs, when it is not the first on

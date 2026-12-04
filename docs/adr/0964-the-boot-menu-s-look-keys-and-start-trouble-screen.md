@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0964. The boot menu's look, keys and start-trouble screen
 
-- Status: Accepted
+- Status: Accepted; speech is the third form of each sentence, after the screen's and the serial port's, since [0971](0971-the-boot-menu-speaks-through-the-boot-manager-s-own-hd-audio-output-with-recordings-kept-in-the-tree.md)
 - Date: 2026-12-04
 
 ## Context

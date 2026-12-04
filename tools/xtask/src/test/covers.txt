@@ -235,7 +235,7 @@ boot-manager-fallback boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-fallback userspace/programs/systools/src/sysupdate/esp_slot.rs
 boot-manager-memory boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-menu boot/manager/ boot/stub/ boot/startup-image/
-boot-manager-menu tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs
+boot-manager-menu tools/xtask/src/boot.rs tools/xtask/src/image/uefi.rs boot/efiapi/
 boot-manager-move boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-move userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
 boot-manager-move userspace/programs/systools/src/rgrub.rs
@@ -244,6 +244,17 @@ boot-manager-move-refused userspace/programs/systools/src/boot_setup.rs userspac
 boot-manager-no-variables boot/manager/ boot/stub/ boot/startup-image/
 boot-manager-no-variables userspace/programs/systools/src/boot_setup.rs userspace/programs/systools/src/sysupdate/keep_boot.rs
 boot-manager-serial-amt boot/manager/ boot/stub/ boot/startup-image/
+boot-manager-speech boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech tools/xtask/src/image/uefi.rs
+boot-manager-speech-kept boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech-kept kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech-kept tools/xtask/src/image/uefi.rs userspace/programs/systools/src/boot_setup.rs
+boot-manager-speech-stick boot/manager/ boot/stub/ boot/startup-image/ boot/efiapi/ boot/speech/
+boot-manager-speech-stick kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtask/src/speech.rs
+boot-manager-speech-stick tools/xtask/src/image/uefi.rs userspace/programs/installer/
+boot-manager-speech-stick userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
+boot-manager-speech-stick ports/espeak-ng/
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
 braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs

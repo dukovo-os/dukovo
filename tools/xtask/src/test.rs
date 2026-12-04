@@ -243,6 +243,11 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
 /// for the POSIX benchmarks' command line with `norandmaps` in front.
 pub(crate) const CMDLINE_SLOT: usize = 192;
 
+/// How long the menu of a [`TestImage::LiveMenu`] stick waits for a key,
+/// in seconds: more than a case on a machine without KVM needs to reach
+/// the first key, and a person's key then holds it still.
+pub const STICK_MENU_SECONDS: u32 = 30;
+
 /// Which test image a case boots.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TestImage {
@@ -260,6 +265,11 @@ pub enum TestImage {
     /// labelled DUKOVO_LIVE, holding the release in its `release`
     /// directory (ADR 0433).
     Live,
+    /// The install stick whose menu waits [`STICK_MENU_SECONDS`] for a
+    /// person, as a stick made for people does, where [`TestImage::Live`]
+    /// starts its default entry at once: for a case that presses keys at
+    /// the stick's menu (design 1.2 step 1c).
+    LiveMenu,
     /// A cloud machine's disk (ADR 0328): an installed system's, whose
     /// root turns cloud-setup and sshd on, with [`CLOUD_ROOM`] of free
     /// space after the root, as a cloud's disk is larger than its image.
@@ -269,6 +279,15 @@ pub enum TestImage {
     /// its partitions is attached as a copy-on-write overlay that the
     /// guest writes to and the fixture never is.
     Fixture,
+}
+
+impl TestImage {
+    /// Whether the image is an install stick or DVD's: the kinds that
+    /// hold the live system's menu and, as a disk, the DUKOVO_LIVE
+    /// partition.
+    fn is_stick(self) -> bool {
+        matches!(self, TestImage::Live | TestImage::LiveMenu)
+    }
 }
 
 /// The free space after a cloud image's root on its test disk, which
@@ -4016,6 +4035,7 @@ pub fn build_test_image(
         TestImage::Plain => "dukovo-test",
         TestImage::Microcode => "dukovo-test-microcode",
         TestImage::Live => "dukovo-test-live",
+        TestImage::LiveMenu => "dukovo-test-live-menu",
         TestImage::Installed | TestImage::Cloud => {
             return Err(Error::new("an installed system's test image needs its root's UUID"));
         }
@@ -4028,7 +4048,7 @@ pub fn build_test_image(
     // does (ADR 0433).
     let staging = dir.join(format!("{name}-release"));
     let release = match (kind, iso) {
-        (TestImage::Live, true) => {
+        (TestImage::Live | TestImage::LiveMenu, true) => {
             Some(image::stage_release(ctx, &built.kernel, &built.programs, None, &staging)?)
         }
         _ => None,
@@ -4039,7 +4059,7 @@ pub fn build_test_image(
         &ImageSpec {
             kind: name,
             kernel: &built.kernel,
-            timeout: 0,
+            timeout: if kind == TestImage::LiveMenu { STICK_MENU_SECONDS } else { 0 },
             cmdline: &cmdline_slot(),
             microcode: (kind == TestImage::Microcode).then(test_microcode),
             programs: Some(&built.programs),
@@ -4048,7 +4068,7 @@ pub fn build_test_image(
             live: None,
             release,
             rescue: None,
-            menu: if kind == TestImage::Live { Menu::Live(LiveStart::Try) } else { Menu::Tests },
+            menu: if kind.is_stick() { Menu::Live(LiveStart::Try) } else { Menu::Tests },
             staging: dir.join(format!("{name}-root")),
             output: output.clone(),
             iso,
@@ -4311,7 +4331,7 @@ fn test_roots(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<T
 /// signed release of the test build, if a case of `cases` boots the stick
 /// from a disk.
 fn test_live(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case]) -> Result<Option<PathBuf>> {
-    if !cases.iter().any(|case| case.image == TestImage::Live && !case.media.is_cd()) {
+    if !cases.iter().any(|case| case.image.is_stick() && !case.media.is_cd()) {
         return Ok(None);
     }
     let path = dir.join("live.btrfs");
@@ -4895,7 +4915,7 @@ fn append_own(
                 })
                 .map_err(|err| format!("growing {}: {err}", image.display()))?;
         }
-        TestImage::Live if !case.media.is_cd() => {
+        TestImage::Live | TestImage::LiveMenu if !case.media.is_cd() => {
             let live = live.ok_or("the DUKOVO_LIVE filesystem was not made")?;
             image::append_live(image, live).map_err(|err| err.to_string())?;
         }

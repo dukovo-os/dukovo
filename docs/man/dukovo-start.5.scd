@@ -216,6 +216,18 @@ _EFI/Dukovo/a/_, _EFI/Dukovo/b/_
 _boot/grub/start.env_
 	The machine's start settings, below.
 
+_EFI/Dukovo/speech-HASH.dat_
+	The boot menu's recorded voice, a file the boot manager reads as data
+	when speech is turned on (*dukovo-boot*(7)). HASH is the first 16
+	hexadecimal digits of the file's SHA-256, which the boot manager was
+	built with: it reads only the file of that name, and only if the whole
+	file has that hash, so a boot manager finds its own file beside an
+	older or newer boot manager's. Whatever writes the boot manager writes
+	this file first, and afterwards removes speech files that no boot
+	manager on the partition names (*boot-setup*(8), *sysupdate*(8)). An
+	install stick, a DVD and a boot test's image hold it in the same
+	folder.
+
 _boot/grub/state1_, _boot/grub/state2_
 	The slot state, two checked copies (*sysupdate*(8)).
 
@@ -276,6 +288,16 @@ back*.
 *start_default*
 	On a stick: *install* (the default) or *try*, the entry that starts
 	when nobody chooses.
+
+*start_speech*
+	*on* for a menu that speaks from the start, with no key pressed, and
+	always shows, whatever the timeout (*dukovo-boot*(7), *Speech in the
+	boot menu*). Absent, or any other value, is off. Ctrl+Alt+S in the
+	menu of an installed system writes or removes it in place, and
+	*boot-setup settings --speech on* or *off* does the same from the
+	system (*boot-setup*(8)), which keeps what the block holds when it is
+	not given *--speech*. A stick's block may hold it, and its menu then
+	speaks, but the menu never writes it there.
 
 *start_extra1_title* to *start_extra4_title*, *start_extra1_flags* to *start_extra4_flags*
 	On a test image: up to four more entries of the menu, each a title
