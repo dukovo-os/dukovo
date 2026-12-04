@@ -37,9 +37,6 @@ pub const CASE: Case = Case {
 /// The test disk's EFI system partition, its second.
 const ESP: &str = "sda2";
 
-/// The start-trouble screen's More choices, by its number.
-const MORE_CHOICES: &str = "5";
-
 /// Troubleshooting's place in the menu of a system with one slot and no
 /// Windows, counted from 0: after the slot's entry and the start for
 /// trouble with it (dukovo-boot(7)).
@@ -49,7 +46,9 @@ const TROUBLESHOOTING: usize = 2;
 /// memory test from it.
 pub fn memory_test(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     cut_short(vm)?;
-    vm.press(&[MORE_CHOICES])?;
+    // More choices is the start-trouble screen's last choice.
+    vm.press(&["end"])?;
+    vm.press(&["ret"])?;
     vm.expect("Troubleshooting")?;
     vm.press(&["home"])?;
     for _ in 0..TROUBLESHOOTING {

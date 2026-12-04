@@ -239,6 +239,8 @@ pub struct Place {
     pub first: u64,
     /// What kind its table says it is.
     pub kind: partition::Kind,
+    /// What tells it apart from every other, as Linux's PARTUUID.
+    pub unique: partition::Unique,
 }
 
 /// What a disk says it is, as its controller identifies it: text padded
@@ -660,7 +662,8 @@ fn partition_entry(name: &Name, device: &DeviceRef, part: &partition::Partition)
         if part.truncated { ", cut to the disk's end (its table has it reach past)" } else { "" }
     );
     let device: DeviceRef = slice;
-    let place = Place { number: part.number, first: part.first, kind: part.kind };
+    let place =
+        Place { number: part.number, first: part.first, kind: part.kind, unique: part.unique };
     Some(Entry { name: part_name, device, place: Some(place), ident: None })
 }
 
