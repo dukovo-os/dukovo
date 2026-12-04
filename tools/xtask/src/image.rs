@@ -39,7 +39,8 @@ use crate::boot::{self, Boot};
 use crate::grub::{self, Grub};
 use crate::identity::Ids;
 use crate::{
-    Context, Ctx, Error, Result, VERSION, kernel, lab, licenses, release, rootfs, userspace,
+    Context, Ctx, Error, Result, VERSION, kernel, lab, licenses, release, rootfs, secure_boot,
+    userspace,
 };
 
 mod uefi;
@@ -1226,6 +1227,10 @@ pub const SLOT_MENU: &str = "menu.cfg";
 /// start menu's Troubleshooting starts (ADR 0488).
 pub const SLOT_MEMTEST: &str = "memtest";
 
+/// The boot manager's path in a staged slot: [`userspace::BOOT_MANAGER_PATH`],
+/// which names it as the boot archive has it, under `system/`.
+const MANAGER_FILE: &str = "boot/dukovo/boot.efi";
+
 /// Where the install stick and the ISO keep the memory test, beside the
 /// live system's kernel.
 const LIVE_MEMTEST: &str = "boot/memtest";
@@ -1420,8 +1425,10 @@ pub fn stage_release(
 /// archive of `programs` has in its `system` directory, with each file's
 /// mode and time, and in [`SLOT_STARTUP`] the kernel at `kernel` and the
 /// startup archive, which an installed system starts from (ADR 0307),
-/// and the memory test (ADR 0488). The same tree is a root's `@system.a`
-/// and the stick's release.
+/// and the memory test (ADR 0488). The boot programs of
+/// `system_release::secure_boot::SIGNED_BOOT_FILES` are signed with the
+/// test key ([`secure_boot`]). The same tree is a root's `@system.a` and
+/// the stick's release.
 pub fn stage_system(
     ctx: &Ctx,
     kernel: &Path,
@@ -1467,9 +1474,15 @@ pub fn stage_system(
             })
             .context(|| format!("writing {}", path.display()))?;
     }
+    // Before the images are made: Rescue's boot archive holds the boot
+    // manager, and `startup/live.efi` names the hash of that archive.
+    let key = secure_boot::test_key(ctx)?;
+    secure_boot::sign_file(&key, &system.join(MANAGER_FILE))?;
     add_startup(ctx, kernel, &programs.startup, &system.join(SLOT_STARTUP), image_time(ctx))?;
+    secure_boot::sign_file(&key, &system.join(SLOT_STARTUP).join(SLOT_MEMTEST))?;
     // After the slot's other files: the images name the kernel and the
     // archive by hash, and Rescue's archive by the files of the whole tree.
+    // They are signed as they are made.
     restage_startup(ctx, system, VERSION, "")
 }
 
@@ -1734,6 +1747,24 @@ mod tests {
     use super::*;
 
     const TEMPLATE: &str = include_str!("../../../image/grub/grub.cfg.in");
+
+    #[test]
+    fn a_staged_slot_signs_each_boot_program_of_the_release_list() {
+        // The list names the boot manager as the boot archive has it, under
+        // `system/`, which the staged slot leaves out; the startup files
+        // are named from the slot's top.
+        assert_eq!(format!("system/{MANAGER_FILE}"), userspace::BOOT_MANAGER_PATH);
+        let mut staged = [
+            userspace::BOOT_MANAGER_PATH.to_string(),
+            format!("{SLOT_STARTUP}/{}", uefi::SLOT_IMAGE),
+            format!("{SLOT_STARTUP}/{}", uefi::LIVE_IMAGE),
+            format!("{SLOT_STARTUP}/{SLOT_MEMTEST}"),
+        ];
+        let mut listed = system_release::secure_boot::SIGNED_BOOT_FILES.map(String::from);
+        staged.sort();
+        listed.sort();
+        assert_eq!(staged, listed);
+    }
 
     /// Whether a line of `cfg` appends GRUB's plain `serial` terminal,
     /// which follows the last port configured, so that a port with a

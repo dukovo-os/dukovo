@@ -39,6 +39,12 @@ pub const SYSTEM_NAME: &str = "Dukovo Server";
 const SBAT_HEADER: &str =
     "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n";
 
+/// The generation of the `dukovo-stub` line of a startup image's `.sbat`
+/// (ADR 0969). A release raises it when a flaw in the stub must not be
+/// started again: the boot manager built from the same value refuses a
+/// startup image below it, and remembers it in the firmware's `SbatLevel`.
+pub const STUB_SBAT_GENERATION: u32 = 1;
+
 /// `DllCharacteristics`: the image may be loaded at any address.
 const DYNAMIC_BASE: u16 = 0x0040;
 
@@ -125,6 +131,8 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     let mut cmd = cargo(ctx, "build");
     // The menu's letters, which the manager's build script includes.
     cmd.env("DUKOVO_BOOT_ASSETS", &letters);
+    // The lowest generation of the stub's `.sbat` line the manager starts.
+    cmd.env("DUKOVO_STUB_SBAT_GENERATION", STUB_SBAT_GENERATION.to_string());
     cmd.args(["-p", "boot-manager", "-p", "boot-stub", "--target", TARGET, "--release"]);
     // The checkout's, the crates' and Rust's paths, which panic messages
     // hold, written as names that are the same on every machine (ADR 0535).
@@ -275,8 +283,10 @@ pub fn startup_image(
     };
     let about = about::write(&about).map_err(|why| Error::new(format!(".about: {why}")))?;
     let listed = modules::write(&listed).map_err(|why| Error::new(format!(".modules: {why}")))?;
-    let sbat =
-        format!("{SBAT_HEADER}dukovo-stub,1,Dukovo,dukovo-stub,{VERSION},https://dukovo.org\n");
+    let sbat = format!(
+        "{SBAT_HEADER}dukovo-stub,{STUB_SBAT_GENERATION},Dukovo,dukovo-stub,{VERSION},\
+         https://dukovo.org\n"
+    );
     let stub = std::fs::read(&boot.stub).context(|| format!("reading {}", boot.stub.display()))?;
     pe::with_sections(
         &stub,
@@ -426,7 +436,9 @@ mod tests {
         let sbat = std::str::from_utf8(sections.get(".sbat").unwrap().data).unwrap();
         assert_eq!(sbat.lines().count(), 2);
         assert!(sbat.starts_with("sbat,1,SBAT Version,"));
-        assert!(sbat.contains(&format!("dukovo-stub,1,Dukovo,dukovo-stub,{VERSION},")));
+        assert!(sbat.contains(&format!(
+            "dukovo-stub,{STUB_SBAT_GENERATION},Dukovo,dukovo-stub,{VERSION},"
+        )));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
