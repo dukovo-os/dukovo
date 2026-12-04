@@ -238,7 +238,10 @@ mode, *enroll own*.
 	signs the boot manager that waited and writes it, and last offers the
 	update that waited, which the next start tries. Each says a line. A
 	failure stops there; what did not finish still waits, and running
-	*sign* again finishes it.
+	*sign* again finishes it. A Rescue that cannot be written, as when its
+	signed metadata must come from the update server and the server does
+	not answer, is said and stops nothing: the Rescue there, which the
+	owner signed, stays and starts, and it still waits for the next *sign*.
 
 *enroll own* [*--keep-microsoft*] [*--keep-dukovo*]
 	Asks the passphrase once and opens the PK and KEK keys. It refuses
