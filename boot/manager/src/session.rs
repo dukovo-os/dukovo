@@ -304,7 +304,7 @@ impl<'fw> Session<'fw> {
             }
         }
         match effect {
-            Effect::Start(chosen) => picked(context, chosen, failed),
+            Effect::Start(chosen) => picked(context, chosen, failed, self.speech.on),
             _ => None,
         }
     }
@@ -602,14 +602,21 @@ impl<'fw> Session<'fw> {
     }
 }
 
-/// The start `chosen` names, or none for a choice the plan refuses.
-fn picked(context: &Context<'_>, chosen: Chosen<'_>, failed: Option<&Failed>) -> Option<Picked> {
+/// The start `chosen` names, or none for a choice the plan refuses. With
+/// speech on, an entry's start carries it on ([`Plan::start_spoken`]); the
+/// words a person edited are started as they are.
+fn picked(
+    context: &Context<'_>,
+    chosen: Chosen<'_>,
+    failed: Option<&Failed>,
+    speaking: bool,
+) -> Option<Picked> {
     let plan = context.plan;
     match chosen {
         Chosen::Entry(entry) => {
             let Item::Start(action) = &entry.item else { return None };
             Some(Picked {
-                start: plan.start(action),
+                start: if speaking { plan.start_spoken(action) } else { plan.start(action) },
                 attempt: attempt_of(action),
                 title: entry.title.clone(),
             })
