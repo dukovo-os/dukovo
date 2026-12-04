@@ -21,9 +21,10 @@
 //!
 //! The third start follows an update staged into slot B, whose startup image
 //! has one byte changed on the EFI system partition, which no signature
-//! covers any more: the firmware refuses it with *Security Violation*, the
-//! boot manager's could-not-start screen says so on the serial port, and
-//! slot A starts by itself. (The design changes slot A's image and starts
+//! covers any more: the firmware refuses it (OVMF says *Access Denied*,
+//! other firmware *Security Violation*), the boot manager's could-not-start
+//! screen says *Secure Boot refused* it on the serial port, and slot A
+//! starts by itself. (The design changes slot A's image and starts
 //! slot B; the staged slot is the one the next start tries, so it is the
 //! one to damage.)
 
@@ -33,7 +34,7 @@ use super::update_stage::{UPDATE_DISKS, power_off, restart, run, stage, started}
 /// The test.
 pub const CASE: Case = Case {
     name: "secure-boot",
-    about: "Secure Boot under OVMF's Secure Boot build, from setup mode: secureboot enroll dukovo ends setup mode, the next start has Secure Boot on with Dukovo's certificate in db and the kernel in lockdown, which ignores the machine's iommu=off and kdb, and a staged update whose startup image has a byte changed is refused by the firmware (Security Violation) and slot A starts by itself (design 1.2 step 1b)",
+    about: "Secure Boot under OVMF's Secure Boot build, from setup mode: secureboot enroll dukovo ends setup mode, the next start has Secure Boot on with Dukovo's certificate in db and the kernel in lockdown, which ignores the machine's iommu=off and kdb, and a staged update whose startup image has a byte changed is refused by the firmware, which the could-not-start screen says, and slot A starts by itself (design 1.2 step 1b)",
     firmware: Firmware::UefiSecure,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -173,7 +174,8 @@ fn secure_boot(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     seen_through(vm, 'A', VERSION)?;
     restart(vm)?;
     vm.expect("could not start")?;
-    vm.expect("Security Violation")?;
+    vm.expect("Secure Boot refused")?;
+    vm.expect("startup.efi")?;
     started(vm, 'a')?;
     power_off(vm)
 }

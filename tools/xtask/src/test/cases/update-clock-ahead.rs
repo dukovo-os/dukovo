@@ -45,9 +45,10 @@ pub const CASE: Case = Case {
 ///
 /// timed is told to ask no server, and said so in its log, before
 /// anything else is done: a clock that a time server had set would test
-/// nothing. A server may have answered timed before it was told, so
-/// while it is stopped the clock is set `ahead` again, as QEMU started
-/// it.
+/// nothing. A server may have answered timed before it was told, even
+/// while it stops, so while it is stopped the clock is set `ahead` again,
+/// as QEMU started it, and the time of that sync is forgotten: timed sets
+/// a clock behind the time it last synced forward to that when it starts.
 pub(crate) fn start_with_a_wrong_clock(
     vm: &mut Vm,
     server: &Server,
@@ -60,9 +61,9 @@ pub(crate) fn start_with_a_wrong_clock(
         vm,
         &format!(
             "printf 'servers =\\nfallback =\\n' > /system/settings/timed && service timed stop \
-             > /dev/null && TZ=UTC timedatectl set-time '{clock}' && service timed start > \
-             /dev/null; until log timed | grep -q 'NTS servers none'; do sleep 1; done; echo \
-             \"told: $((6 * 7))\""
+             > /dev/null && rm -f /system/state/timed/last && TZ=UTC timedatectl set-time \
+             '{clock}' && service timed start > /dev/null; until log timed | grep -q 'NTS \
+             servers none'; do sleep 1; done; echo \"told: $((6 * 7))\""
         ),
         &["told: 42"],
     )?;

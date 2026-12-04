@@ -139,14 +139,19 @@ pub fn common_name(host: &str, role: Role, made: Time) -> String {
     if host.is_empty() { tail } else { format!("{host} {tail}") }
 }
 
+/// The base-2 logarithm of scrypt's cost for a key file: 2^18 blocks of
+/// 1 KiB, 256 MiB of memory and about half a second on a current CPU.
+/// age's own choice is timed on the machine and aims at a second, which
+/// on a fast CPU asks 1 GiB or more of memory and stops the system on a
+/// small machine; a fixed cost also opens on any machine that made it.
+pub const WORK_FACTOR: u8 = 18;
+
 /// Encrypts `bytes` under `passphrase` with age's scrypt recipient.
 /// `work_factor` is the base-2 logarithm of its cost, which tests lower;
-/// `None` takes age's, which aims at a second on this machine.
+/// `None` takes [`WORK_FACTOR`].
 fn seal(bytes: &[u8], passphrase: &Passphrase, work_factor: Option<u8>) -> Result<Vec<u8>, String> {
     let mut recipient = age::scrypt::Recipient::new(passphrase.secret());
-    if let Some(log_n) = work_factor {
-        recipient.set_work_factor(log_n);
-    }
+    recipient.set_work_factor(work_factor.unwrap_or(WORK_FACTOR));
     let encryptor = Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .map_err(|err| format!("encrypting a key: {err}"))?;
     let mut sealed = Vec::new();
@@ -161,7 +166,10 @@ fn seal(bytes: &[u8], passphrase: &Passphrase, work_factor: Option<u8>) -> Resul
 fn open(sealed: &[u8], passphrase: &Passphrase) -> Result<Vec<u8>, Unlock> {
     let failed = |err: age::DecryptError| Unlock::Failed(format!("the key file: {err}"));
     let decryptor = Decryptor::new_buffered(sealed).map_err(failed)?;
-    let identity = age::scrypt::Identity::new(passphrase.secret());
+    let mut identity = age::scrypt::Identity::new(passphrase.secret());
+    // age's limit is timed on this machine; a slow one would refuse a file
+    // that [`seal`] made at the fixed cost.
+    identity.set_max_work_factor(WORK_FACTOR);
     let mut reader = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
         Ok(reader) => reader,
         Err(
