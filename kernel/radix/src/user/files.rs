@@ -1526,6 +1526,34 @@ pub(super) fn ipc_given<T>(
     Err(none)
 }
 
+/// [`ipc_given`], for the System V objects `ipc` holds, a place of the
+/// process's own that `unshare` or `setns` gave it: who the call acts for
+/// is the directory `found` designates, with the rights `needs`.
+pub(super) fn ipc_given_to<T>(
+    found: &Found,
+    needs: Rights,
+    ipc: &crate::fs::shm::ipc::IpcRef,
+    f: impl FnOnce(&crate::fs::shm::ipc::IpcRef, &radix_posix::ipc::Caller<'_>) -> Result<T>,
+) -> Result<T> {
+    let me = Caller::new();
+    let dir = directory_of(found, needs)?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    f(ipc, &ipc_caller(&who))
+}
+
+/// The System V objects of the memory filesystem the first of `paths`
+/// leads to beneath `root`, a directory file, for the id a namespace link
+/// shows: found as the name `root` acts for walks, and none if no path
+/// leads to one.
+pub(crate) fn ipc_under(root: &FileObject, paths: &[&[u8]]) -> Option<crate::fs::shm::ipc::IpcRef> {
+    let who = root.name.who(false)?;
+    let vfs = vfs().ok()?;
+    paths.iter().find_map(|path| {
+        let at = vfs.resolve(&who, &root.at, core::str::from_utf8(path).ok()?).ok()?;
+        crate::fs::shm::ipc_of(&at.node)
+    })
+}
+
 /// `shmat`'s second half: maps the segment `attachment` holds in `space`
 /// with `access`, at `address` (over what is mapped there if `replace`),
 /// or where there is room for 0, and returns where. For

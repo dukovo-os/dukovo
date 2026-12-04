@@ -13,6 +13,12 @@
 //! processes see the maker's user alone. So a container can never reach
 //! what its maker cannot.
 //!
+//! A map made by radix-process(2)'s `user_map_pending`, as a Linux
+//! program's `unshare(CLONE_NEWUSER)` makes one, starts with no ranges
+//! and sits below its maker's own map: its ids are set once, by
+//! `set_ranges` or by a write to `/proc/<n>/uid_map` and `gid_map` as Linux
+//! has it, and show as OVERFLOW_ID until then.
+//!
 //! A process in a map has Linux's credentials inside it: real,
 //! effective, saved and file-system ids, other groups, and capability
 //! sets (radix-process(2)'s `set_credentials`). A directory capability
@@ -31,8 +37,8 @@ const RANGES_MAX: u32 = 340;
 const OVERFLOW_ID: u32 = 65534;
 
 /// A user map. `info` needs the read right; giving the map to a directory
-/// (`map_owners`) or a process needs the write right.
-interface user_map = 0x0038 version 1 {
+/// (`map_owners`) or a process, and `set_ranges`, need the write right.
+interface user_map = 0x0038 version 2 {
     kind = user_map;
     /// The map's ranges of users in `users` and of groups in `groups`,
     /// each a triple of u32s (inside, outside, count) in the order of
@@ -44,4 +50,20 @@ interface user_map = 0x0038 version 1 {
     method info = 1 (users: out bytes, groups: out bytes)
         -> (user_ranges: u32, group_ranges: u32, owner: u32, id: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Sets the ranges of a map that `user_map_pending` made, once each:
+    /// `users` and `groups` are triples of u32s (inside, outside, count) as
+    /// `info` gives them, the outside ids being ids of the map's parent
+    /// (the machine's real ids if it has none), a buffer of no bytes
+    /// leaving that kind unset for a later call. A buffer is checked as
+    /// radix-process(2)'s `make_user_map` checks its own, and every
+    /// outside range must lie within the parent's inside ids. Fails with
+    /// invalid_argument for a buffer of ranges Linux refuses in a
+    /// `uid_map`, or for no range at all in either buffer, with
+    /// not_permitted for an outside range that is not the parent's or for
+    /// a kind that has its ranges already, and with wrong_kind for a map
+    /// that was made whole. Needs the write right. (Since version 2, ADR
+    /// 0639.)
+    method set_ranges = 2 (users: in bytes, groups: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
+                not_permitted, no_memory, bad_address];
 }

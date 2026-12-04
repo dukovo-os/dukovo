@@ -50,7 +50,7 @@ mod kernel_files;
 mod magic;
 mod memory;
 mod names;
-mod namespaces;
+pub(crate) mod namespaces;
 mod notify;
 mod paths;
 mod poll;

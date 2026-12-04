@@ -411,6 +411,18 @@ enum NamespaceKind: u32 {
     /// A network space (radix-network-space(2)), as a network namespace.
     /// (Since version 16, ADR 0638.)
     network = 3;
+    /// A memory filesystem for System V IPC (radix-directory(2)'s
+    /// `ipc_*`), as an IPC namespace. The result is a namespace file, as
+    /// opening `/proc/<n>/ns/ipc` gives. (Since version 16, ADR 0639.)
+    ipc = 4;
+    /// A view's mount namespace (radix-directory(2)'s `make_view`), as a
+    /// mount namespace. The result is a namespace file. (Since version 16,
+    /// ADR 0639.)
+    mount = 5;
+    /// A resource domain's cgroup namespace (radix-resource-domain(2)),
+    /// as a cgroup namespace. The result is a namespace file. (Since
+    /// version 16, ADR 0639.)
+    cgroup = 6;
 }
 
 /// A process.
@@ -1047,16 +1059,20 @@ interface process = 0x000a version 16 {
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
                 bad_address];
     /// Puts in slot `to` a capability, with the read and write rights (a
-    /// network space's, all its own), to
-    /// the number space, user map, host name or network space (`kind`)
-    /// process `pid`, as the caller numbers it, is in, as a container
-    /// runtime joins a running container. Fails with no_such_process if
-    /// no process has that number, with invalid_argument if it is in none
-    /// of that kind (the machine's), and with not_permitted unless the
-    /// caller's user is the process's real user, as Linux asks to open
+    /// network space's, all its own), to the number space, user map, host
+    /// name or network space (`kind`) process `pid`, as the caller numbers
+    /// it, is in, as a container runtime joins a running container. For
+    /// the kinds `ipc`, `mount` and `cgroup`, which no capability stands
+    /// for, `to` holds a read-only file that is the process's namespace of
+    /// that kind, as opening `/proc/<pid>/ns/<name>` gives, which a Linux
+    /// program joins with `setns`. Fails with no_such_process if no process
+    /// has that number, with invalid_argument if it is in none of that
+    /// kind (the machine's), and with not_permitted unless the caller's
+    /// user is the process's real user, as Linux asks to open
     /// `/proc/<pid>/ns`. Needs the control right on the caller's own
     /// process. (Since version 15, ADR 0634; the network space since
-    /// version 16, ADR 0638.)
+    /// version 16, ADR 0638; `ipc`, `mount` and `cgroup` since version
+    /// 16, ADR 0639.)
     method namespace_of = 75 (pid: u64, kind: NamespaceKind, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_such_process,
                 not_permitted, no_memory];
@@ -1080,4 +1096,14 @@ interface process = 0x000a version 16 {
     /// right on the caller's own process. (Since version 15, ADR 0636.)
     method adopt_orphans = 77 (adopt: bool) -> (was: bool)
         raises [no_such_slot, missing_rights, invalid_argument];
+    /// Makes a user map of the caller's own user below the one the caller
+    /// is in (the machine's, if it is in none), with no ranges, as a Linux
+    /// program's `unshare(CLONE_NEWUSER)` makes one, and puts a capability
+    /// with every right to it in slot `to`. Its ranges are set once, by
+    /// radix-user-map(2)'s `set_ranges`; until they are, every id inside
+    /// it shows as OVERFLOW_ID. Fails with invalid_argument if the caller's
+    /// map is 32 deep already. Needs the control right on the caller's own
+    /// process. (Since version 16, ADR 0639.)
+    method user_map_pending = 78 (to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
 }

@@ -36,7 +36,7 @@
 
 use core::fmt::{self, Write};
 
-use radix_sync::SpinLock;
+use radix_sync::{Once, SpinLock};
 
 use crate::mem::KVec;
 use crate::{Access, AccessChange, Error, Kind, Node, Result, Setting, Who, mode, want};
@@ -232,12 +232,59 @@ impl IdRange {
     }
 }
 
+/// The ranges of one kind of id of a map: the ones it was made with, or,
+/// for a map made pending ([`IdMap::pending`]), those set once after.
+struct Ranges(Once<KVec<IdRange>>);
+
+impl Ranges {
+    /// Ranges not set yet.
+    const fn pending() -> Ranges {
+        Ranges(Once::new())
+    }
+
+    /// Ranges already set to `ranges`.
+    fn set_to(ranges: KVec<IdRange>) -> Ranges {
+        let made = Ranges::pending();
+        // A cell nobody has seen yet takes its value.
+        let _ = made.0.set(ranges);
+        made
+    }
+
+    /// The ranges, none until they are set.
+    fn get(&self) -> &[IdRange] {
+        self.0.get().map_or(&[][..], |ranges| &ranges[..])
+    }
+
+    /// Sets them, once, sorted and checked as [`IdMap::new`] says.
+    fn set(&self, mut ranges: KVec<IdRange>) -> Result<()> {
+        if ranges.is_empty() {
+            return Err(Error::InvalidArgument);
+        }
+        sort_ranges(&mut ranges)?;
+        self.0.set(ranges).map(drop).map_err(|_| Error::NotPermitted)
+    }
+}
+
+impl fmt::Debug for Ranges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.get()).finish()
+    }
+}
+
+impl PartialEq for Ranges {
+    fn eq(&self, other: &Ranges) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for Ranges {}
+
 /// The ranges of a user map (radix-user-map(2)): the user and group ids a
 /// container shows, all of which stand for the one real user who made it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IdMap {
-    users: KVec<IdRange>,
-    groups: KVec<IdRange>,
+    users: Ranges,
+    groups: Ranges,
     /// The real user who made it, whom every inside id is.
     pub owner: u32,
     /// That user's real group.
@@ -263,27 +310,61 @@ impl IdMap {
         }
         sort_ranges(&mut users)?;
         sort_ranges(&mut groups)?;
-        Ok(IdMap { users, groups, owner, owner_group })
+        Ok(IdMap {
+            users: Ranges::set_to(users),
+            groups: Ranges::set_to(groups),
+            owner,
+            owner_group,
+        })
     }
 
-    /// Its ranges of users, by their inside ids.
+    /// A map of no ranges yet, made by real user `owner` of group
+    /// `owner_group`, as a Linux program's `unshare(CLONE_NEWUSER)` makes
+    /// one: it holds no id, and every id shows as [`OVERFLOW_ID`], until
+    /// [`IdMap::set_users`] and [`IdMap::set_groups`] have set its ranges,
+    /// each once.
+    pub const fn pending(owner: u32, owner_group: u32) -> IdMap {
+        IdMap { users: Ranges::pending(), groups: Ranges::pending(), owner, owner_group }
+    }
+
+    /// Sets the ranges of users, which a pending map has none of.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for no range, or ranges [`IdMap::new`]
+    /// refuses; [`Error::NotPermitted`] if they are set already.
+    pub fn set_users(&self, users: KVec<IdRange>) -> Result<()> {
+        self.users.set(users)
+    }
+
+    /// Sets the ranges of groups, as [`IdMap::set_users`] sets the users'.
+    ///
+    /// # Errors
+    ///
+    /// As [`IdMap::set_users`].
+    pub fn set_groups(&self, groups: KVec<IdRange>) -> Result<()> {
+        self.groups.set(groups)
+    }
+
+    /// Its ranges of users, by their inside ids; none while a pending map
+    /// has none.
     pub fn users(&self) -> &[IdRange] {
-        &self.users
+        self.users.get()
     }
 
     /// Its ranges of groups, by their inside ids.
     pub fn groups(&self) -> &[IdRange] {
-        &self.groups
+        self.groups.get()
     }
 
     /// Whether `id` is one of its inside users.
     pub fn has_user(&self, id: u32) -> bool {
-        self.users.iter().any(|range| range.holds(id))
+        self.users().iter().any(|range| range.holds(id))
     }
 
     /// Whether `id` is one of its inside groups.
     pub fn has_group(&self, id: u32) -> bool {
-        self.groups.iter().any(|range| range.holds(id))
+        self.groups().iter().any(|range| range.holds(id))
     }
 
     /// The inside id of real user `real`: for the map's maker, the inside
@@ -293,7 +374,7 @@ impl IdMap {
         if real != self.owner {
             return None;
         }
-        self.users.iter().find_map(|range| range.inside_of(real))
+        self.users().iter().find_map(|range| range.inside_of(real))
     }
 
     /// The inside group of real group `real`, as [`IdMap::user_of`] for
@@ -302,7 +383,7 @@ impl IdMap {
         if real != self.owner_group {
             return None;
         }
-        self.groups.iter().find_map(|range| range.inside_of(real))
+        self.groups().iter().find_map(|range| range.inside_of(real))
     }
 
     /// The inside id a file owned by real user `real` shows: its

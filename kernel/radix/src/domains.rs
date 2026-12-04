@@ -52,7 +52,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_block::share::Rate;
 use radix_cap::ObjectId;
@@ -260,8 +260,12 @@ pub struct Domain {
     id: u32,
     /// The id a Linux program in it sees as its cgroup namespace's (ADR
     /// 0634), from the count of the spaces' ids; 0 for the root, whose
-    /// programs see Linux's fixed id of the machine's.
-    namespace: u64,
+    /// programs see Linux's fixed id of the machine's. It is another's
+    /// once [`Domain::share_namespace`] has made the domain show it.
+    namespace: AtomicU64,
+    /// Whether the domain shows another's namespace
+    /// ([`Domain::share_namespace`]): the domains made below it do too.
+    shares: AtomicBool,
     name: Name,
     parent: Option<DomainRef>,
     depth: u8,
@@ -354,7 +358,29 @@ impl Domain {
     /// The id a Linux program in it sees as its cgroup namespace's (ADR
     /// 0634); none for the root.
     pub fn namespace_id(&self) -> Option<u64> {
-        (self.namespace != 0).then_some(self.namespace)
+        let id = self.namespace.load(Ordering::Acquire);
+        (id != 0).then_some(id)
+    }
+
+    /// Makes it show the cgroup namespace `with` shows, as a container that
+    /// has none of its own shows its maker's, and the domains made below it
+    /// afterwards too (radix-resource-domain(2)'s `share_namespace`).
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidArgument`] unless `with` is its parent or one
+    /// of the parent's ancestors.
+    pub fn share_namespace(&self, with: &DomainRef) -> Result<(), DomainError> {
+        let mut above = self.parent.as_ref();
+        while let Some(domain) = above {
+            if core::ptr::eq(&**domain, &**with) {
+                self.namespace.store(with.namespace.load(Ordering::Acquire), Ordering::Release);
+                self.shares.store(true, Ordering::Release);
+                return Ok(());
+            }
+            above = domain.parent.as_ref();
+        }
+        Err(DomainError::InvalidArgument)
     }
 
     /// Its name.
@@ -768,7 +794,16 @@ fn new_domain(
 ) -> Domain {
     Domain {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        namespace: if parent.is_some() { crate::user::memberships::next_id() } else { 0 },
+        namespace: AtomicU64::new(match &parent {
+            None => 0,
+            Some(above) if above.shares.load(Ordering::Acquire) => {
+                above.namespace.load(Ordering::Acquire)
+            }
+            Some(_) => crate::user::memberships::next_id(),
+        }),
+        shares: AtomicBool::new(
+            parent.as_ref().is_some_and(|above| above.shares.load(Ordering::Acquire)),
+        ),
         name,
         parent,
         depth,

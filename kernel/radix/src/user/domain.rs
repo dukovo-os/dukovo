@@ -13,7 +13,8 @@ use radix_abi::errors::Kernel;
 use radix_abi::resource_domain::{
     self as abi, CreateArgs, CreateProcessArgs, InfoArgs, InfoResults, IoArgs, IoResults, NAME_MAX,
     NO_LIMIT, NO_THREAD_LIMIT, OomClass as AbiClass, ProcessesArgs, SetIoArgs, SetLimitArgs,
-    SetThreadsArgs, SetWeightArgs, StopArgs, StopResults, UsageArgs, UsageResults,
+    SetThreadsArgs, SetWeightArgs, ShareNamespaceArgs, StopArgs, StopResults, UsageArgs,
+    UsageResults,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -98,6 +99,13 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
                 made.class().name(),
                 made.weight()
             );
+            answer(label, 0, [0; 8])
+        }
+        abi::SHARE_NAMESPACE => {
+            let a = ShareNamespaceArgs::decode(args)?;
+            let domain = domain(user, slot, Rights::CONTROL)?;
+            let with = self::domain(user, a.with, Rights::READ)?;
+            domain.share_namespace(&with).map_err(|_| error(Kernel::InvalidArgument))?;
             answer(label, 0, [0; 8])
         }
         abi::SET_WEIGHT => {

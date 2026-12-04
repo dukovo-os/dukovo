@@ -32,7 +32,7 @@ flags GiveFlags: u32 {
 }
 
 /// One forwarded Linux call, and the process that made it.
-interface linux_call = 0x0035 version 2 {
+interface linux_call = 0x0035 version 3 {
     kind = linux_call;
     /// The calling process's and thread's numbers, the user and group it
     /// acts for, the call's number, and the process's and thread's machine
@@ -82,4 +82,14 @@ interface linux_call = 0x0035 version 2 {
     method take = 6 (descriptor: u32, to: slot) -> (kind: ObjectKind)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, occupied, gone];
+    /// Puts in slot `to` of the caller of this method a capability to the
+    /// network space the calling process's sockets are made in, with the
+    /// read right, and the control right too when the process has
+    /// CAP_NET_ADMIN in its user map, as a Linux program's netlink calls
+    /// need it to change the space. Fails with invalid_argument if the
+    /// process is in none (the machine's), and with occupied if `to`
+    /// holds something. Needs the control right. (Since version 3, ADR
+    /// 0638.)
+    method network_space = 7 (to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory, gone];
 }

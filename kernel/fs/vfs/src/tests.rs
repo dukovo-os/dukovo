@@ -3648,6 +3648,29 @@ mod owner_records {
     }
 
     #[test]
+    fn a_pending_map_holds_nothing_until_its_ranges_are_set_once() {
+        let map = IdMap::pending(PERSON, PERSON);
+        assert!(map.users().is_empty() && map.groups().is_empty());
+        assert!(!map.has_user(0) && !map.has_group(0));
+        assert_eq!((map.user_inside(PERSON), map.group_inside(PERSON)), (OVERFLOW_ID, OVERFLOW_ID));
+        // Ranges Linux refuses are refused, and set nothing.
+        assert_eq!(map.set_users(ranges(&[])), Err(Error::InvalidArgument));
+        assert_eq!(map.set_users(ranges(&[(0, 1000, 0)])), Err(Error::InvalidArgument));
+        assert_eq!(map.set_users(ranges(&[(0, 1000, 2), (1, 5, 1)])), Err(Error::InvalidArgument));
+        assert!(map.users().is_empty());
+        // Users and groups are set apart, each once.
+        assert_eq!(map.set_users(ranges(&[(5, 1000, 1), (0, 100_000, 5)])), Ok(()));
+        assert!(map.has_user(4) && map.has_user(5) && !map.has_group(0));
+        assert_eq!(map.users()[0].inside, 0);
+        assert_eq!(map.set_users(ranges(&[(0, 1000, 1)])), Err(Error::NotPermitted));
+        assert_eq!(map.set_groups(ranges(&[(0, 1000, 1)])), Ok(()));
+        assert_eq!(map.set_groups(ranges(&[(0, 1000, 1)])), Err(Error::NotPermitted));
+        assert_eq!((map.user_inside(PERSON), map.group_inside(PERSON)), (5, 0));
+        assert_eq!(map.user_of(100_001), None);
+        assert_eq!(map.user_of(PERSON), Some(5));
+    }
+
+    #[test]
     fn the_mapped_gate_checks_as_generic_permission() {
         let map = map();
         let file = |owner, group, mode| Access { owner, group, mode };

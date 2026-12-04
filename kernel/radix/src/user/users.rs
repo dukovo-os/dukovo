@@ -29,15 +29,21 @@
 //! with none.
 
 use core::cell::OnceCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_abi::UserBuffer;
 use radix_abi::errors::Kernel;
-use radix_abi::process::{MakeUserMapArgs, ProcessState, SetCredentialsArgs};
-use radix_abi::user_map::{self as abi, InfoArgs, InfoResults};
+use radix_abi::process::{MakeUserMapArgs, ProcessState, SetCredentialsArgs, UserMapPendingArgs};
+use radix_abi::user_map::{self as abi, InfoArgs, InfoResults, SetRangesArgs};
 use radix_cap::{Capability, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
-use radix_linux::credentials::{BLOCK_SIZE, Credentials, FILE_CAPS, FileCaps, Held};
+use radix_linux::credentials::{
+    BLOCK_SIZE, CAP_SETGID, CAP_SETUID, CAP_SYS_ADMIN, Credentials, FILE_CAPS, FileCaps, Held,
+};
+use radix_linux::errno::{EINVAL, ENOMEM, ENOSPC, EPERM};
+use radix_linux::idmap::{self, Extent, Writer};
+use radix_sync::SpinLock;
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::mode;
 use radix_vfs::owners::{IdMap, IdRange, InsideWho, RANGES_MAX, UNMAPPED};
@@ -55,6 +61,10 @@ use crate::sched;
 /// inside id, its outside id and its count, as u32s.
 const RANGE_BYTES: usize = 12;
 
+/// How deep user maps lie, as Linux counts a user namespace's level: the
+/// machine's is 0, and no map is made below one of a level above this.
+const LEVEL_MAX: u32 = 32;
+
 /// A user map.
 #[derive(Debug)]
 pub struct UserMap {
@@ -63,6 +73,25 @@ pub struct UserMap {
     /// Its number, which radix-user-map(2)'s `info` gives so that linuxd
     /// can tell maps apart.
     pub id: u64,
+    /// The map a pending map was made in: the one its maker was in, `None`
+    /// for the machine's, whose real ids its outside ids are. `None` for a
+    /// map made whole too, which `make_user_map` makes below the machine's.
+    pub parent: Option<UserMapRef>,
+    /// How many maps lie above it: 1 for a map made whole or made pending
+    /// in the machine's, and its parent's plus 1 for one made below
+    /// another.
+    pub level: u32,
+    /// Whether it was made pending (`user_map_pending`): its ranges are
+    /// set once, after, by `set_ranges`.
+    pub pending: bool,
+    /// The effective user, and group, that made it, as its parent's ids
+    /// number them (the real ones for a parent that is the machine's): its
+    /// owner is whoever has that effective user in the parent, as Linux's
+    /// `ns->owner` has every capability over it from there.
+    pub maker: (u32, u32),
+    /// Whether `/proc/<n>/setgroups` has been given up by writing `deny`:
+    /// the map's `setgroups` is refused for good.
+    setgroups_denied: AtomicBool,
 }
 
 /// A map, shared by its capabilities, the directory capabilities it is on
@@ -80,11 +109,31 @@ impl Held for UserMap {
 }
 
 impl UserMap {
-    /// Whether `setgroups` may be called inside it: once its groups are
-    /// set, as Linux has it. `/proc/self/setgroups`, which may deny it
-    /// after, is linuxd's.
-    pub fn groups_set(&self) -> bool {
-        !self.map.groups().is_empty()
+    /// A map made whole by `make_user_map`, below the machine's, by real
+    /// user and group `owner`.
+    fn whole(map: IdMap, id: u64) -> UserMap {
+        let maker = (map.owner, map.owner_group);
+        UserMap {
+            map,
+            id,
+            parent: None,
+            level: 1,
+            pending: false,
+            maker,
+            setgroups_denied: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether `setgroups` may be called inside it, as Linux's
+    /// `userns_may_setgroups` has it: once its groups are set, and unless
+    /// `deny` was written to `/proc/<n>/setgroups`.
+    pub fn may_setgroups(&self) -> bool {
+        !self.map.groups().is_empty() && !self.setgroups_denied()
+    }
+
+    /// Whether `setgroups` has been given up.
+    pub fn setgroups_denied(&self) -> bool {
+        self.setgroups_denied.load(Ordering::Acquire)
     }
 }
 
@@ -181,8 +230,9 @@ pub fn exec_credentials(
 }
 
 /// Copies the caller's `buffer` of ranges into kernel memory, as
-/// `make_user_map` takes them: whole triples, at most RANGES_MAX.
-fn read_ranges(buffer: UserBuffer) -> Result<KVec<IdRange>> {
+/// `make_user_map` takes them: whole triples, at most RANGES_MAX, each
+/// made into a `T` by `make` from its inside id, outside id and count.
+fn read_triples<T>(buffer: UserBuffer, make: fn(u32, u32, u32) -> T) -> Result<KVec<T>> {
     let len = buffer.len as usize;
     if !len.is_multiple_of(RANGE_BYTES) || len / RANGE_BYTES > RANGES_MAX {
         return Err(error(Kernel::InvalidArgument));
@@ -208,10 +258,15 @@ fn read_ranges(buffer: UserBuffer) -> Result<KVec<IdRange>> {
                 triple[4 * n + 3],
             ])
         };
-        let range = IdRange { inside: word(0), outside: word(1), count: word(2) };
-        mem::push(&mut ranges, range).map_err(|_| error(Kernel::NoMemory))?;
+        mem::push(&mut ranges, make(word(0), word(1), word(2)))
+            .map_err(|_| error(Kernel::NoMemory))?;
     }
     Ok(ranges)
+}
+
+/// [`read_triples`] for `make_user_map`'s ranges.
+fn read_ranges(buffer: UserBuffer) -> Result<KVec<IdRange>> {
+    read_triples(buffer, |inside, outside, count| IdRange { inside, outside, count })
 }
 
 /// radix-process(2)'s `make_user_map`: a map of the caller's own user
@@ -227,7 +282,7 @@ pub fn make_user_map(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answ
     let map = IdMap::new(users, groups, name.user, name.group)
         .map_err(|_| error(Kernel::InvalidArgument))?;
     let id = super::memberships::next_id();
-    let made = mem::arc(UserMap { map, id }).map_err(|_| error(Kernel::NoMemory))?;
+    let made = mem::arc(UserMap::whole(map, id)).map_err(|_| error(Kernel::NoMemory))?;
     super::process::install(to, ObjectKind::UserMap, Object::UserMap(made))?;
     info!("Users: process {} made user map {id} for user {}", user.process.number(), name.user);
     answer(label, 0, [0; 8])
@@ -297,9 +352,302 @@ pub fn join(process: &ProcessObject, map: &UserMapRef) -> Result<()> {
     if joined { Ok(()) } else { Err(error(Kernel::InvalidArgument)) }
 }
 
+/// Which list of ranges of a map a write sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The users: `uid_map`.
+    Users,
+    /// The groups: `gid_map`.
+    Groups,
+}
+
+impl Which {
+    /// The ranges of `map` of this kind.
+    fn of(self, map: &UserMap) -> &[IdRange] {
+        match self {
+            Which::Users => map.map.users(),
+            Which::Groups => map.map.groups(),
+        }
+    }
+
+    /// The capability a write of this kind needs in the map's parent to
+    /// map more than its writer's own id.
+    fn setid(self) -> u32 {
+        match self {
+            Which::Users => CAP_SETUID,
+            Which::Groups => CAP_SETGID,
+        }
+    }
+}
+
+/// Whether a process with `credentials` has capability `cap` in the user
+/// map `target` (the machine's for `None`), by Linux's `cap_capable`: it
+/// holds it in the map it is in; or the map it is in is `target` or an
+/// ancestor of it, and holds it there; or it is the owner of a map on the
+/// path just below its own, by the effective user that made the map. A
+/// process in no map has no capability anywhere.
+pub fn capable(
+    credentials: &credentials::Credentials,
+    target: Option<&UserMapRef>,
+    cap: u32,
+) -> bool {
+    let mine = credentials.inside.as_ref();
+    let level = mine.map_or(0, |inside| inside.map.level);
+    let user = mine.map_or(credentials.identity.user, |inside| inside.credentials.effective_user);
+    let same = |a: Option<&UserMapRef>, b: Option<&UserMapRef>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => KArc::ptr_eq(a, b),
+        _ => false,
+    };
+    let own = mine.map(|inside| &inside.map);
+    let mut at = target;
+    loop {
+        if same(at, own) {
+            return mine.is_some_and(|inside| inside.credentials.capable(cap));
+        }
+        // Past the map it is in, going up: nothing more is its.
+        let Some(map) = at.filter(|map| map.level > level) else { return false };
+        if same(map.parent.as_ref(), own) && map.maker.0 == user {
+            return true;
+        }
+        at = map.parent.as_ref();
+    }
+}
+
+/// Makes the map a process's `unshare(CLONE_NEWUSER)` puts it in: no
+/// ranges yet, below the map the process is in, or the machine's, made by
+/// the person it acts for.
+///
+/// # Errors
+///
+/// ENOSPC for a process in a map 32 deep, ENOMEM.
+pub fn make_pending(process: &ProcessObject) -> core::result::Result<UserMapRef, i32> {
+    let credentials = process.credentials();
+    let who = &credentials.identity;
+    let (parent, level, maker) = match &credentials.inside {
+        Some(inside) => {
+            let held = &inside.credentials;
+            (
+                Some(inside.map.clone()),
+                inside.map.level,
+                (held.effective_user, held.effective_group),
+            )
+        }
+        None => (None, 0, (who.user, who.group)),
+    };
+    if level > LEVEL_MAX {
+        return Err(ENOSPC);
+    }
+    let map = UserMap {
+        map: IdMap::pending(who.user, who.group),
+        id: super::memberships::next_id(),
+        parent,
+        level: level + 1,
+        pending: true,
+        maker,
+        setgroups_denied: AtomicBool::new(false),
+    };
+    mem::arc(map).map_err(|_| ENOMEM)
+}
+
+/// radix-process(2)'s `user_map_pending`: [`make_pending`] for the caller,
+/// in its slot `to`.
+#[inline(never)]
+pub fn user_map_pending(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let a = UserMapPendingArgs::decode(args)?;
+    let made = make_pending(&user.process).map_err(|errno| match errno {
+        ENOMEM => error(Kernel::NoMemory),
+        _ => error(Kernel::InvalidArgument),
+    })?;
+    let id = made.id;
+    super::process::install(
+        SlotRef::new(user.cspace, a.to),
+        ObjectKind::UserMap,
+        Object::UserMap(made),
+    )?;
+    info!("Users: process {} made pending user map {id}", user.process.number());
+    answer(label, 0, [0; 8])
+}
+
+/// Puts `process`, which runs, in the pending map `map` with every
+/// capability in it, as Linux's `unshare(CLONE_NEWUSER)` does: its
+/// credentials record is replaced whole, and the name it acts for stays.
+///
+/// # Errors
+///
+/// ENOMEM.
+pub fn enter(process: &ProcessObject, map: &UserMapRef) -> core::result::Result<(), i32> {
+    loop {
+        let now = process.credentials();
+        let inside = Inside { map: map.clone(), credentials: Credentials::ROOT };
+        let new = credentials::Credentials::record(now.identity.clone(), Some(inside))
+            .map_err(|_| ENOMEM)?;
+        if process.replace_credentials(&now, new).is_ok() {
+            return Ok(());
+        }
+    }
+}
+
+/// Serializes the writes that set what a map has (`uid_map`, `gid_map`,
+/// `setgroups`), as Linux's `userns_state_mutex` does: each decides on what
+/// the others have set.
+static WRITES: SpinLock<()> = SpinLock::new(());
+
+/// The checks Linux makes of a write to the map file of `which` kind of
+/// the map `map` before it reads what is written (`map_write` and
+/// `proc_uid_map_write`): the writer, `process`, is in the map or in its
+/// parent; the map is one a program made, with no ranges of that kind yet;
+/// and the writer has CAP_SYS_ADMIN over it.
+///
+/// # Errors
+///
+/// EPERM.
+pub fn writable(
+    process: &ProcessObject,
+    map: &UserMapRef,
+    which: Which,
+) -> core::result::Result<(), i32> {
+    let credentials = process.credentials();
+    let own = credentials.inside.as_ref().map(|inside| &inside.map);
+    let is = |other: Option<&UserMapRef>| match (own, other) {
+        (None, None) => true,
+        (Some(a), Some(b)) => KArc::ptr_eq(a, b),
+        _ => false,
+    };
+    let near = is(Some(map)) || is(map.parent.as_ref());
+    if !map.pending
+        || !near
+        || !which.of(map).is_empty()
+        || !capable(&credentials, Some(map), CAP_SYS_ADMIN)
+    {
+        return Err(EPERM);
+    }
+    Ok(())
+}
+
+/// Sets the ranges `lines` of `which` kind of `map`, written by `process`
+/// ([`writable`] has said it may write): each outside range lies within
+/// the parent's inside ids (EPERM if not), and the writer is allowed these
+/// ids by Linux's `new_idmap_permitted` ([`idmap::permitted`]).
+///
+/// # Errors
+///
+/// EPERM; EINVAL for lines the map refuses, which [`idmap::parse`]
+/// never gives; ENOMEM.
+pub fn set_ranges(
+    process: &ProcessObject,
+    map: &UserMapRef,
+    which: Which,
+    lines: &[Extent],
+) -> core::result::Result<(), i32> {
+    let credentials = process.credentials();
+    let in_parent = |line: &Extent| match &map.parent {
+        None => true,
+        Some(parent) => {
+            which.of(parent).iter().any(|r| idmap::lies_within(line, r.inside, r.count))
+        }
+    };
+    if !lines.iter().all(in_parent) {
+        return Err(EPERM);
+    }
+    let mut ranges = mem::vec_with_capacity(lines.len()).map_err(|_| ENOMEM)?;
+    for line in lines {
+        let range = IdRange { inside: line.inside, outside: line.outside, count: line.count };
+        mem::push(&mut ranges, range).map_err(|_| ENOMEM)?;
+    }
+    let group = which == Which::Groups;
+    let _writing = WRITES.lock();
+    let writer = Writer {
+        privileged: capable(&credentials, map.parent.as_ref(), which.setid()),
+        maker: credentials.identity.user == map.map.owner,
+        maker_id: if group { map.maker.1 } else { map.maker.0 },
+        groups_denied: map.setgroups_denied(),
+    };
+    idmap::permitted(lines, group, &writer)?;
+    let set = match which {
+        Which::Users => map.map.set_users(ranges),
+        Which::Groups => map.map.set_groups(ranges),
+    };
+    set.map_err(|error| match error {
+        radix_vfs::Error::NotPermitted => EPERM,
+        radix_vfs::Error::NoMemory => ENOMEM,
+        _ => EINVAL,
+    })
+}
+
+/// Writes `allow` (true) or `deny` to the map's `setgroups`, as Linux's
+/// `proc_setgroups_write` does once the text is read: `allow` after `deny`
+/// is refused, and so is `deny` once the groups are set.
+///
+/// # Errors
+///
+/// EPERM.
+pub fn set_setgroups(map: &UserMap, allow: bool) -> core::result::Result<(), i32> {
+    let _writing = WRITES.lock();
+    if !map.pending {
+        return Err(EPERM);
+    }
+    if allow {
+        if map.setgroups_denied() {
+            return Err(EPERM);
+        }
+    } else if !map.map.groups().is_empty() {
+        return Err(EPERM);
+    } else {
+        map.setgroups_denied.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
+/// radix-user-map(2)'s `set_ranges`: sets the ranges of the pending map
+/// `cap` designates from the caller's buffers, by the rules of a write to
+/// its `uid_map` and `gid_map`, the caller being the writer.
+#[inline(never)]
+fn set_ranges_method(
+    user: &UserRef,
+    cap: &Capability,
+    label: u32,
+    args: &[u64; 8],
+) -> Result<Answer> {
+    cap.check(ObjectKind::UserMap, Rights::WRITE).map_err(cap_error)?;
+    let a = SetRangesArgs::decode(args)?;
+    let map = map_of(cap)?;
+    if !map.pending {
+        return Err(error(Kernel::WrongKind));
+    }
+    let lines =
+        |buffer| read_triples(buffer, |inside, outside, count| Extent { inside, outside, count });
+    let users = lines(a.users)?;
+    let groups = lines(a.groups)?;
+    if users.is_empty() && groups.is_empty() {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    for (which, lines) in [(Which::Users, &users), (Which::Groups, &groups)] {
+        if lines.is_empty() {
+            continue;
+        }
+        // Lines the text of a map file would not give are Linux's EINVAL.
+        if !idmap::valid(lines) {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        writable(&user.process, &map, which).map_err(refusal)?;
+        set_ranges(&user.process, &map, which, lines).map_err(refusal)?;
+    }
+    answer(label, 0, [0; 8])
+}
+
+/// The error of the call that an errno of a write to a map stands for.
+fn refusal(errno: i32) -> radix_abi::Status {
+    error(match errno {
+        EPERM => Kernel::NotPermitted,
+        ENOMEM => Kernel::NoMemory,
+        _ => Kernel::InvalidArgument,
+    })
+}
+
 /// A method of the user map capability `cap`.
 #[inline(never)]
-pub fn method(cap: &Capability, label: u32, args: &[u64; 8]) -> Result<Answer> {
+pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> Result<Answer> {
     match label {
         abi::INFO => {
             cap.check(ObjectKind::UserMap, Rights::READ).map_err(cap_error)?;
@@ -315,6 +663,7 @@ pub fn method(cap: &Capability, label: u32, args: &[u64; 8]) -> Result<Answer> {
             };
             answer(label, InfoResults::WORDS, results.encode())
         }
+        abi::SET_RANGES => set_ranges_method(user, cap, label, args),
         _ => Err(error(Kernel::NoSuchMethod)),
     }
 }

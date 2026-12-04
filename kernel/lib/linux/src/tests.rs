@@ -17,7 +17,7 @@ use radix_abi::process::PipeFlags;
 use radix_abi::signal::{self, ActionFlags, MaskHow, StackFlags};
 use radix_abi::terminal::{self, Termios, WindowSize};
 
-use crate::clone::{self, CloneArgs, Kind, classify};
+use crate::clone::{self, CloneArgs, Kind, Unshare, classify, classify_unshare};
 use crate::errno::*;
 use crate::flags::*;
 use crate::records::*;
@@ -1334,7 +1334,7 @@ fn clearing_the_handlers_is_accepted_without_sharing_them() {
 }
 
 #[test]
-fn every_namespace_flag_is_eperm() {
+fn a_process_may_ask_for_every_kind_of_namespace_but_time() {
     for namespace in [
         clone::CLONE_NEWNS,
         clone::CLONE_NEWCGROUP,
@@ -1343,21 +1343,30 @@ fn every_namespace_flag_is_eperm() {
         clone::CLONE_NEWUSER,
         clone::CLONE_NEWPID,
         clone::CLONE_NEWNET,
-        clone::CLONE_NEWTIME,
     ] {
-        assert_eq!(classify(&request(namespace)), Err(EPERM), "{namespace:#x}");
-        assert_eq!(classify(&request(namespace | clone::CLONE_VFORK)), Err(EPERM));
+        assert_eq!(
+            classify(&request(namespace)),
+            Ok(Kind::Process { vfork: false }),
+            "{namespace:#x}"
+        );
+        let vfork = Kind::Process { vfork: true };
+        assert_eq!(classify(&request(namespace | clone::CLONE_VFORK)), Ok(vfork));
+        assert_eq!(clone::NEW_FLAGS & namespace, namespace);
     }
+    // The time namespace has no clock of its own here.
+    assert_eq!(classify(&request(clone::CLONE_NEWTIME)), Err(EINVAL));
+    assert_eq!(clone::NEW_FLAGS & clone::CLONE_NEWTIME, 0);
 }
 
 #[test]
-fn linuxs_rules_come_before_the_namespace_refusal() {
+fn linuxs_rules_apply_to_the_namespace_flags() {
     assert_eq!(classify(&request(clone::CLONE_NEWNS | clone::CLONE_FS)), Err(EINVAL));
     assert_eq!(classify(&request(clone::CLONE_NEWUSER | clone::CLONE_FS)), Err(EINVAL));
     assert_eq!(classify(&request(THREAD | clone::CLONE_NEWPID)), Err(EINVAL));
     assert_eq!(classify(&request(THREAD | clone::CLONE_NEWUSER)), Err(EINVAL));
-    // A thread in a namespace of the other kinds is Dukovo's refusal.
-    assert_eq!(classify(&request(THREAD | clone::CLONE_NEWNET)), Err(EPERM));
+    // A thread in a namespace of the other kinds is Linux's own EINVAL too:
+    // the namespaces belong to the process, not to a thread.
+    assert_eq!(classify(&request(THREAD | clone::CLONE_NEWNET)), Err(EINVAL));
 }
 
 #[test]
@@ -1410,7 +1419,101 @@ fn an_exit_signal_must_be_a_signal() {
     assert_eq!(classify(&with(u64::MAX)), Err(EINVAL));
 }
 
+#[test]
+fn an_unshare_of_nothing_asks_for_nothing() {
+    let nothing = Unshare { namespaces: 0, single_thread: false };
+    assert_eq!(classify_unshare(0), Ok(nothing));
+    // Sharing nothing already, a process has nothing more to unshare of
+    // these three.
+    for flag in [clone::CLONE_FILES, clone::CLONE_FS, clone::CLONE_SYSVSEM] {
+        assert_eq!(classify_unshare(flag), Ok(nothing), "{flag:#x}");
+    }
+}
+
+#[test]
+fn an_unshare_names_each_kind_of_namespace_but_time() {
+    for namespace in [
+        clone::CLONE_NEWNS,
+        clone::CLONE_NEWCGROUP,
+        clone::CLONE_NEWUTS,
+        clone::CLONE_NEWIPC,
+        clone::CLONE_NEWUSER,
+        clone::CLONE_NEWPID,
+        clone::CLONE_NEWNET,
+    ] {
+        let asked = classify_unshare(namespace | clone::CLONE_FILES).unwrap();
+        assert_eq!(asked.namespaces, namespace, "{namespace:#x}");
+    }
+    let all = classify_unshare(clone::NEW_FLAGS).unwrap();
+    assert_eq!(all.namespaces, clone::NEW_FLAGS);
+}
+
+#[test]
+fn an_unshare_with_a_bit_it_does_not_take_is_invalid() {
+    assert_eq!(classify_unshare(1 << 40), Err(EINVAL));
+    assert_eq!(classify_unshare(0x7f), Err(EINVAL));
+    // Flags of `clone` that `unshare` has no use for.
+    for flag in [
+        clone::CLONE_VFORK,
+        clone::CLONE_PARENT,
+        clone::CLONE_PIDFD,
+        clone::CLONE_SETTLS,
+        clone::CLONE_PARENT_SETTID,
+        clone::CLONE_CHILD_CLEARTID,
+        clone::CLONE_CLEAR_SIGHAND,
+        clone::CLONE_INTO_CGROUP,
+    ] {
+        assert_eq!(classify_unshare(flag), Err(EINVAL), "{flag:#x}");
+        assert_eq!(classify_unshare(clone::CLONE_NEWNET | flag), Err(EINVAL), "{flag:#x}");
+    }
+}
+
+#[test]
+fn an_unshare_of_time_is_invalid_for_there_is_one_clock() {
+    assert_eq!(classify_unshare(clone::CLONE_NEWTIME), Err(EINVAL));
+    assert_eq!(classify_unshare(clone::CLONE_NEWTIME | clone::CLONE_NEWNET), Err(EINVAL));
+}
+
+#[test]
+fn an_unshare_needs_one_thread_for_what_changes_the_whole_process() {
+    for flag in [
+        clone::CLONE_THREAD,
+        clone::CLONE_SIGHAND,
+        clone::CLONE_VM,
+        clone::CLONE_NEWUSER,
+        clone::CLONE_NEWNS,
+    ] {
+        let asked = classify_unshare(flag).unwrap();
+        assert!(asked.single_thread, "{flag:#x}");
+    }
+    for flag in [
+        clone::CLONE_NEWCGROUP,
+        clone::CLONE_NEWUTS,
+        clone::CLONE_NEWIPC,
+        clone::CLONE_NEWPID,
+        clone::CLONE_NEWNET,
+        clone::CLONE_FILES,
+        clone::CLONE_FS,
+        clone::CLONE_SYSVSEM,
+    ] {
+        let asked = classify_unshare(flag).unwrap();
+        assert!(!asked.single_thread, "{flag:#x}");
+    }
+}
+
 proptest! {
+    #[test]
+    fn unsharing_never_panics_and_asks_only_for_namespaces(flags in any::<u64>()) {
+        match classify_unshare(flags) {
+            Ok(asked) => {
+                prop_assert_eq!(asked.namespaces & !clone::NEW_FLAGS, 0);
+                prop_assert_eq!(asked.namespaces, flags & clone::NEW_FLAGS);
+                prop_assert_eq!(flags & clone::CLONE_NEWTIME, 0);
+            }
+            Err(errno) => prop_assert_eq!(errno, EINVAL),
+        }
+    }
+
     #[test]
     fn classifying_never_panics_and_what_it_accepts_shares_what_it_says(
         flags in any::<u64>(),
@@ -1430,13 +1533,14 @@ proptest! {
                 prop_assert_eq!(flags & (CLONE_THREAD | CLONE_FS | CLONE_FILES | CLONE_SIGHAND), 0);
                 prop_assert!(flags & CLONE_VM == 0 || vfork);
             }
-            Err(errno) => prop_assert!(errno == EINVAL || errno == EPERM),
+            Err(errno) => prop_assert_eq!(errno, EINVAL),
         }
         if result.is_ok() {
-            let later = CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC
-                | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWTIME
-                | CLONE_PARENT | CLONE_INTO_CGROUP;
+            let later = CLONE_NEWTIME | CLONE_PARENT | CLONE_INTO_CGROUP;
             prop_assert_eq!(flags & later, 0);
+            if flags & CLONE_THREAD != 0 {
+                prop_assert_eq!(flags & NEW_FLAGS, 0);
+            }
             prop_assert!(flags & CLONE_PIDFD == 0 || flags & CLONE_THREAD == 0);
             prop_assert!(exit_signal <= 64);
         }

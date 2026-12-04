@@ -33,11 +33,18 @@ use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
 use radix_klog::info;
 use radix_mm::{Flags, HEAP, Kmalloc};
 
+use super::linux::namespaces::{self, Linked};
 use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
 use super::objects::{self, Object};
+use super::users::UserMapRef;
 use super::{Result, UserRef, cap_error, error};
 use crate::caps;
+use crate::domains::DomainRef;
+use crate::fs::namespace_file::{self, Space};
+use crate::fs::shm::ipc::IpcRef;
+use radix_linux::magic::Namespace;
+use radix_vfs::mount::Location;
 
 /// A process's memberships, shared. Its allocator is a reference, so that
 /// the process object holds it in 16 bytes.
@@ -46,10 +53,37 @@ pub type MembershipsRef = Arc<Memberships, &'static Kmalloc>;
 /// The heap records are made on.
 static RECORDS: Kmalloc = HEAP.with(Flags::MAY_SLEEP);
 
+/// The mount namespace a process is in, when it is not its root's: its
+/// root as the namespace has it, which a `chroot` leaves alone, and the user
+/// map that owns the namespace, for the privilege checks of `mount` and
+/// `setns` (ADR 0639).
+#[derive(Clone)]
+pub struct MountSpace {
+    /// The root of the namespace, which `/proc/self/ns/mnt` shows the id
+    /// of, and `setns` makes the process's root.
+    pub root: Location,
+    /// The map that owns it: the one its maker was in; `None` for one
+    /// whose maker was in none, or that no call of the Linux table made.
+    pub owner: Option<UserMapRef>,
+}
+
 /// The spaces a process is a member of, other than the machine's.
+#[derive(Clone)]
 pub struct Memberships {
     /// Its number space; `None` for the machine's.
     pub numbers: Option<NumbersRef>,
+    /// The number space its children are made in, once it has made one with
+    /// `unshare(CLONE_NEWPID)` (Linux's `pid_for_children`): the first of
+    /// them is process 1 in it. `None` for the same as its own.
+    pub children: Option<NumbersRef>,
+    /// The place of its System V objects, when it is not the one in its
+    /// root's `/dev/shm`.
+    pub ipc: Option<IpcRef>,
+    /// Its mount namespace, when it is not the one its root is in.
+    pub mount: Option<MountSpace>,
+    /// Its cgroup namespace: the domain it is rooted at and its id; `None`
+    /// for its domain's own.
+    pub cgroup: Option<(DomainRef, u64)>,
 }
 
 impl Memberships {
@@ -60,8 +94,31 @@ impl Memberships {
     ///
     /// no_memory.
     pub fn of_numbers(space: &NumbersRef) -> Result<MembershipsRef> {
-        Arc::try_new_in(Memberships { numbers: Some(space.clone()) }, &RECORDS)
-            .map_err(|_| error(Kernel::NoMemory))
+        Memberships { numbers: Some(space.clone()), ..Memberships::none() }.record()
+    }
+
+    /// The memberships of a process in no space of any kind but the
+    /// machine's.
+    pub const fn none() -> Memberships {
+        Memberships { numbers: None, children: None, ipc: None, mount: None, cgroup: None }
+    }
+
+    /// Whether it is in no space but the machine's: the process needs none.
+    pub fn is_none(&self) -> bool {
+        self.numbers.is_none()
+            && self.children.is_none()
+            && self.ipc.is_none()
+            && self.mount.is_none()
+            && self.cgroup.is_none()
+    }
+
+    /// Puts it on the heap, shared.
+    ///
+    /// # Errors
+    ///
+    /// no_memory.
+    pub fn record(self) -> Result<MembershipsRef> {
+        Arc::try_new_in(self, &RECORDS).map_err(|_| error(Kernel::NoMemory))
     }
 }
 
@@ -182,6 +239,28 @@ pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
     if process.user() != user.process.user() {
         return Err(error(Kernel::NotPermitted));
     }
+    // The kinds no capability stands for are files, as an open of the link
+    // gives, which a Linux program joins with `setns`.
+    let link = match a.kind {
+        NamespaceKind::Ipc => Some(Namespace::Ipc),
+        NamespaceKind::Mount => Some(Namespace::Mnt),
+        NamespaceKind::Cgroup => Some(Namespace::Cgroup),
+        _ => None,
+    };
+    if let Some(link) = link {
+        let Linked { id, space, guard } = namespaces::linked(&process, link);
+        if matches!(space, Space::Machine) {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        namespace_file::make(user, link, id, space, guard, a.to, false)?;
+        info!(
+            "Memberships: process {} took the {} of process {}",
+            user.process.number(),
+            link.name(),
+            process.number()
+        );
+        return answer(label, 0, [0; 8]);
+    }
     let (kind, mut object) = match a.kind {
         NamespaceKind::Numbers => {
             (ObjectKind::NumberSpace, process.numbers().map(Object::NumberSpace))
@@ -196,6 +275,10 @@ pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answe
         }
         NamespaceKind::Network => {
             (ObjectKind::NetworkSpace, process.network().map(Object::NetworkSpace))
+        }
+        // Made into files above.
+        NamespaceKind::Ipc | NamespaceKind::Mount | NamespaceKind::Cgroup => {
+            return Err(error(Kernel::InvalidArgument));
         }
     };
     if object.is_none() {

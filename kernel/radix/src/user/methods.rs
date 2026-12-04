@@ -195,7 +195,7 @@ pub fn call(
         (ObjectKind::LinuxCall, _) => super::linux::forward::method(user, slot, info.label, &args),
         (ObjectKind::Jit, _) => super::jit::method(user, cap, info.label, &args),
         (ObjectKind::NumberSpace, _) => super::numbers::method(user, slot, info.label, &args),
-        (ObjectKind::UserMap, _) => super::users::method(cap, info.label, &args),
+        (ObjectKind::UserMap, _) => super::users::method(user, cap, info.label, &args),
         (ObjectKind::HostName, _) => super::host::method(user, slot, info.label, &args),
         (ObjectKind::NetworkSpace, _) => {
             super::network_space::method(user, slot, info.label, &args)

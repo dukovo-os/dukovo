@@ -71,7 +71,7 @@ pub fn faccessat(user: &UserRef, dirfd: u64, address: u64, mode: u64, how: u64) 
         if reads && writes && want & directory::EXECUTE_OK == 0 { Ok(()) } else { fail(EACCES) }
     };
     // A namespace's file may be read, as its mode 0444 says.
-    let namespace = |_| {
+    let namespace = |_: &super::namespaces::Subject, _| {
         if want & (directory::WRITE_OK | directory::EXECUTE_OK) == 0 {
             Ok(())
         } else {

@@ -128,6 +128,15 @@ pub fn held(process: &ProcessObject) -> Option<HostNameRef> {
     }
 }
 
+/// The host name `process` holds in its SLOT_HOST with the rights of the
+/// capability that holds it.
+pub fn held_rights(process: &ProcessObject) -> Option<(HostNameRef, Rights)> {
+    match objects::lookup(process.cspace(), SLOT_HOST, ObjectKind::HostName, Rights::NONE) {
+        Ok((cap, Object::HostName(host))) => Some((host, cap.rights())),
+        _ => None,
+    }
+}
+
 /// The host name in `user`'s SLOT_HOST, if its capability has `needs`.
 pub fn held_with(user: &UserRef, needs: Rights) -> Option<HostNameRef> {
     match objects::lookup(user.cspace, SLOT_HOST, ObjectKind::HostName, needs) {

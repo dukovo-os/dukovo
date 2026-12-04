@@ -80,7 +80,7 @@ use radix_sync::{Mutex, SpinLock};
 use super::account::{Account, AccountRef, Charge};
 use super::credentials::{Credentials, CredentialsRef};
 use super::ipc::{self, Endpoint};
-use super::memberships::MembershipsRef;
+use super::memberships::{Memberships, MembershipsRef, MountSpace};
 use super::memory::{SpaceObject, SpaceRef};
 use super::methods::{Answer, answer};
 use super::names::Identity;
@@ -96,6 +96,7 @@ use super::{
 use crate::Arch;
 use crate::caps;
 use crate::domains::DomainRef;
+use crate::fs::shm::ipc::IpcRef;
 use crate::fs::trace::TraceRef;
 use crate::net::space::SpaceRef as NetworkRef;
 use crate::sched::{self, Name, Options, SpawnError, ThreadRef, wait};
@@ -541,6 +542,65 @@ impl ProcessObject {
             return None;
         }
         self.state.lock().memberships.as_ref()?.numbers.clone()
+    }
+
+    /// The number space its children are made in, when `unshare` made one
+    /// (Linux's `pid_for_children`): `None` for its own.
+    pub fn children_numbers(&self) -> Option<NumbersRef> {
+        self.state.lock().memberships.as_ref()?.children.clone()
+    }
+
+    /// The place of the System V objects its calls reach, when `unshare` or
+    /// `setns` gave it one of its own (ADR 0639): `None` for the memory
+    /// filesystem of its root's `/dev/shm`.
+    pub fn ipc(&self) -> Option<IpcRef> {
+        self.state.lock().memberships.as_ref()?.ipc.clone()
+    }
+
+    /// Its mount namespace, when it is not the one its root is in.
+    pub fn mount_space(&self) -> Option<MountSpace> {
+        self.state.lock().memberships.as_ref()?.mount.clone()
+    }
+
+    /// Its cgroup namespace, when it is not its domain's own: the domain it
+    /// is rooted at and its id.
+    pub fn cgroup_space(&self) -> Option<(DomainRef, u64)> {
+        self.state.lock().memberships.as_ref()?.cgroup.clone()
+    }
+
+    /// Puts in place of its memberships the record `change` makes of them,
+    /// whole, as a running process's `unshare` and `setns` change what it
+    /// is in but its number space, which `change` leaves as it finds it:
+    /// the new record is made with no lock held, and put in place only if
+    /// no other change came first, or `change` is called again with what
+    /// that left.
+    ///
+    /// # Errors
+    ///
+    /// What `change` fails with.
+    pub fn change_memberships(
+        &self,
+        change: impl Fn(&Memberships) -> Result<Memberships>,
+    ) -> Result<()> {
+        loop {
+            let now = self.memberships();
+            let new = match &now {
+                Some(now) => change(now)?,
+                None => change(&Memberships::none())?,
+            };
+            let new = if new.is_none() { None } else { Some(new.record()?) };
+            let mut state = self.state.lock();
+            let same = match (&state.memberships, &now) {
+                (Some(held), Some(read)) => Arc::ptr_eq(held, read),
+                (held, read) => held.is_none() && read.is_none(),
+            };
+            if same {
+                let replaced = core::mem::replace(&mut state.memberships, new);
+                drop(state);
+                drop(replaced);
+                return Ok(());
+            }
+        }
     }
 
     /// The network space it is in, `None` for the machine's (ADR 0638).
@@ -1715,6 +1775,9 @@ pub fn method(
             Ok(super::linux::exec_filter(user, label, args)?)
         }
         process::MAKE_USER_MAP => super::users::make_user_map(user, label, args),
+        process::USER_MAP_PENDING if ProcessRef::ptr_eq(target, &user.process) => {
+            super::users::user_map_pending(user, label, args)
+        }
         process::NAMESPACE_OF if ProcessRef::ptr_eq(target, &user.process) => {
             super::memberships::namespace_of(user, label, args)
         }
