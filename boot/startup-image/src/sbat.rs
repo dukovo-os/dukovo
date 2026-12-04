@@ -126,11 +126,12 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>, SbatError> {
     Ok(entries)
 }
 
-/// The generation of `component` in `entries`: the highest, if a line names
-/// it more than once, and none if no line does.
+/// The generation of `component` in `entries`: the lowest, if a line names
+/// it more than once, so that an image is revoked when any of its lines is
+/// below the level, as shim checks each line; none if no line names it.
 #[must_use]
 pub fn generation(entries: &[Entry], component: &str) -> Option<u32> {
-    entries.iter().filter(|entry| entry.component == component).map(|entry| entry.generation).max()
+    entries.iter().filter(|entry| entry.component == component).map(|entry| entry.generation).min()
 }
 
 #[cfg(test)]

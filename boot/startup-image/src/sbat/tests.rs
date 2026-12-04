@@ -44,9 +44,9 @@ fn the_padding_of_a_section_and_blank_lines_are_passed_over() {
 }
 
 #[test]
-fn the_highest_generation_of_a_repeated_component_counts() {
+fn the_lowest_generation_of_a_repeated_component_counts() {
     let entries = parse(&text("a,1,v,p,1,u\na,4,v,p,1,u\na,2,v,p,1,u\n")).unwrap();
-    assert_eq!(generation(&entries, "a"), Some(4));
+    assert_eq!(generation(&entries, "a"), Some(1));
 }
 
 #[test]

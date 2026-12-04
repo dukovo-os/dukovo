@@ -140,13 +140,9 @@ pub(super) fn start_files(
         Part { name: SLOT_KERNEL, from: Source::File(&kernel) },
         &parts,
     )?;
-    // The test image's own image starts under Secure Boot as the release's
-    // do; a stick's is the release's, signed with the release.
-    let image = if kind == Kind::Tests {
-        secure_boot::sign_image(&secure_boot::test_key(ctx)?, &image)?
-    } else {
-        image
-    };
+    // Every image starts under Secure Boot, a test build's stick and DVD
+    // included; the release's own are signed again with the release.
+    let image = secure_boot::sign_image(&secure_boot::test_key(ctx)?, &image)?;
     let timeout = spec.timeout.to_string();
     let cmdline = spec.cmdline.trim();
     let env = match spec.menu {

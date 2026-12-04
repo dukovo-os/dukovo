@@ -6,19 +6,18 @@
 //! Every build that is not the project's release signs the programs of
 //! `system_release::secure_boot::SIGNED_BOOT_FILES` with the test key in
 //! `tools/test-keys/secure-boot/`, so that a QEMU machine with the test
-//! authority enrolled starts any image `ob` makes. [`image::stage_system`]
-//! signs the boot manager and the memory test of the slot it stages,
-//! [`image::restage_startup`] the startup images it makes, and the test
-//! image's `boot/tests.efi` is signed where it is made. A signature by
-//! this key is the same each time (PKCS #1 v1.5 has no randomness in it),
-//! so two builds of one commit stay identical; `ob release sign` strips
-//! these signatures and adds the release key's.
+//! authority enrolled starts any image `ob` makes. The programs are signed
+//! at their source, as copies beside what cargo and the memory test's
+//! build wrote ([`sign_copy`]), so that every file made from them is signed
+//! and the originals stay as they were built: signing those in place would
+//! make the next build sign them again and stack a second signature. The
+//! startup images are signed as they are made, and the test key's
+//! signature is the same each time (PKCS #1 v1.5 has no randomness in
+//! it), so two builds of one commit stay identical. `ob release sign`
+//! strips these signatures and adds the release key's.
 //!
 //! When a start under Secure Boot is refused with `Security Violation`,
 //! check the file with `sbverify --cert tools/test-keys/secure-boot/ca.pem`.
-//!
-//! [`image::stage_system`]: crate::image::stage_system
-//! [`image::restage_startup`]: crate::image::restage_startup
 
 use std::path::Path;
 
@@ -57,25 +56,22 @@ pub fn sign_image(key: &KeyFile, image: &[u8]) -> Result<Vec<u8>> {
     pe::add_signature(image, &signature).map_err(refused)
 }
 
-/// Signs the file at `path` where it is, keeping its mode and its time,
-/// which a build's listing records.
+/// Writes a signed copy of the unsigned program `from` at `to`, with the
+/// folders above it. `from` is left as it is, so the copy can be made again
+/// from it.
 ///
 /// # Errors
 ///
-/// When the file cannot be read or written, or [`sign_image`] refuses it.
-pub fn sign_file(key: &KeyFile, path: &Path) -> Result<()> {
-    let shown = path.display();
-    let image = std::fs::read(path).context(|| format!("reading {shown}"))?;
-    let signed = sign_image(key, &image).map_err(|why| Error::new(format!("{shown}: {why}")))?;
-    let modified = std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .context(|| format!("reading the time of {shown}"))?;
-    std::fs::write(path, signed).context(|| format!("writing {shown}"))?;
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .and_then(|file| file.set_modified(modified))
-        .context(|| format!("dating {shown}"))
+/// When `from` cannot be read or the copy written, or [`sign_image`]
+/// refuses the program.
+pub fn sign_copy(key: &KeyFile, from: &Path, to: &Path) -> Result<()> {
+    let image = std::fs::read(from).context(|| format!("reading {}", from.display()))?;
+    let signed =
+        sign_image(key, &image).map_err(|why| Error::new(format!("{}: {why}", from.display())))?;
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
+    }
+    std::fs::write(to, signed).context(|| format!("writing {}", to.display()))
 }
 
 #[cfg(test)]
@@ -110,20 +106,17 @@ mod tests {
     }
 
     #[test]
-    fn signing_a_file_keeps_its_time_and_mode() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn a_signed_copy_has_one_signature_and_making_it_again_does_not_add_another() {
         let dir = std::env::temp_dir().join(format!("ob-secure-boot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("boot.efi");
-        std::fs::write(&path, program()).unwrap();
-        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        sign_file(&key(), &path).unwrap();
-        let metadata = std::fs::metadata(&path).unwrap();
-        assert_eq!(metadata.modified().unwrap(), time);
-        assert_eq!(metadata.permissions().mode() & 0o7777, 0o644);
-        assert_eq!(pe::signatures(&std::fs::read(&path).unwrap()).unwrap().len(), 1);
+        let (from, to) = (dir.join("boot-manager.efi"), dir.join("signed/boot.efi"));
+        std::fs::write(&from, program()).unwrap();
+        sign_copy(&key(), &from, &to).unwrap();
+        let first = std::fs::read(&to).unwrap();
+        assert_eq!(pe::signatures(&first).unwrap().len(), 1);
+        sign_copy(&key(), &from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), first);
+        assert_eq!(std::fs::read(&from).unwrap(), program());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -133,7 +126,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("memtest");
         std::fs::write(&path, b"not a program").unwrap();
-        let why = sign_file(&key(), &path).unwrap_err().to_string();
+        let why = sign_copy(&key(), &path, &dir.join("out")).unwrap_err().to_string();
         assert!(why.contains("memtest"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

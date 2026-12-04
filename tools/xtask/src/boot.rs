@@ -17,7 +17,7 @@ use startup_image::modules::{self, FileRef, Modules};
 use startup_image::pe::{self, Layout};
 
 use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, VERSION};
+use crate::{Context, Ctx, Error, Result, VERSION, secure_boot};
 
 /// The target the boot programs build for.
 pub const TARGET: &str = "x86_64-unknown-uefi";
@@ -110,8 +110,9 @@ pub fn host_lints(ctx: &Ctx) -> Vec<std::process::Command> {
 
 /// The boot programs, built and checked.
 pub struct Boot {
-    /// `boot-manager.efi`, which goes on every UEFI image and in each
-    /// release as `system/boot/dukovo/boot.efi`.
+    /// `boot-manager.efi`, signed with the test key (a copy made beside
+    /// cargo's output), which goes on every UEFI image and in each release
+    /// as `system/boot/dukovo/boot.efi`.
     pub manager: PathBuf,
     /// `boot-stub.efi`, which every startup image is made from.
     pub stub: PathBuf,
@@ -142,11 +143,17 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     ));
     process::run(ctx, &mut cmd)?;
     let dir = ctx.target.join("boot").join(TARGET).join("release");
-    let boot = Boot { manager: dir.join("boot-manager.efi"), stub: dir.join("boot-stub.efi") };
+    let built = dir.join("boot-manager.efi");
+    let stub = dir.join("boot-stub.efi");
     let sheet = std::fs::read(&letters).context(|| format!("reading {}", letters.display()))?;
-    check_program(&boot.manager, Some(&sheet))?;
-    check_program(&boot.stub, None)?;
-    Ok(boot)
+    check_program(&built, Some(&sheet))?;
+    check_program(&stub, None)?;
+    // A copy beside cargo's output, which stays unsigned: cargo leaves
+    // it alone when nothing changed, and signing it in place would add a
+    // second signature at the next build.
+    let manager = ctx.target.join("boot").join("signed").join("boot.efi");
+    secure_boot::sign_copy(&secure_boot::test_key(ctx)?, &built, &manager)?;
+    Ok(Boot { manager, stub })
 }
 
 /// Draws the boot menu's letters into `target/boot-assets/letters.bin`, and

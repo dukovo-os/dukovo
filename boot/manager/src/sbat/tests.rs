@@ -87,3 +87,9 @@ fn the_built_in_minimum_is_a_number_the_check_takes() {
     let image = image(Some(&stub_line(MIN_STUB_GENERATION)));
     assert_eq!(check(&image, MIN_STUB_GENERATION, true), Ok(()));
 }
+
+#[test]
+fn an_image_is_revoked_when_any_stub_line_is_below_the_level() {
+    let text = format!("{HEADER}dukovo-stub,3,D,p,1,u\ndukovo-stub,1,D,p,1,u\n");
+    assert_eq!(check(&image(Some(&text)), 2, false), Err(Refusal::Revoked));
+}
