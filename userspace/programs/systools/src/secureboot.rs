@@ -30,6 +30,7 @@ pub(crate) mod enroll;
 mod fixtures;
 pub(crate) mod keygen;
 mod microsoft;
+pub(crate) mod own;
 mod payload;
 mod programs;
 mod status;
