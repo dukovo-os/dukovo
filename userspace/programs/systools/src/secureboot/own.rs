@@ -14,6 +14,8 @@
 use std::io;
 use std::path::Path;
 
+use authenticode::pe;
+
 /// The folder of the owner's keys and the note, root's alone.
 pub const STATE: &str = "/system/state/secureboot";
 
@@ -66,6 +68,34 @@ pub fn holds_for_signature() -> bool {
     enrolled(Path::new(STATE)) == Some(Enrolled::Alone)
 }
 
+/// The most of a boot program read back from a partition: more than any
+/// program of this system or Windows, and room for the signatures added
+/// to it.
+pub(crate) const PROGRAM_MOST: usize = 64 << 20;
+
+/// Whether `held`, a boot program as a partition holds it, is the program
+/// `release` is: the same bytes, or the same program with signatures
+/// added to it. Both are PE files whose bytes without signatures are
+/// equal, and every signature of `release` is among `held`'s, which is how
+/// a file `secureboot sign` added the owner's signature to stays the
+/// release's, and is never written again for that signature alone.
+#[must_use]
+pub fn signed_alike(held: &[u8], release: &[u8]) -> bool {
+    if held == release {
+        return true;
+    }
+    let (Ok(held_bare), Ok(release_bare)) = (pe::strip(held), pe::strip(release)) else {
+        return false;
+    };
+    if held_bare != release_bare {
+        return false;
+    }
+    let (Ok(held_signatures), Ok(wanted)) = (pe::signatures(held), pe::signatures(release)) else {
+        return false;
+    };
+    wanted.iter().all(|signature| held_signatures.contains(signature))
+}
+
 /// Leaves the note in `state`, which exists, after an enrollment of the
 /// owner's keys.
 ///
@@ -76,8 +106,29 @@ pub fn note(state: &Path, enrolled: Enrolled) -> io::Result<()> {
     crate::util::replace_whole(&state.join(NOTE), enrolled.text(), 0o600)
 }
 
+/// What the tests of every writer that compares a boot program with the
+/// release's need, which `secureboot::fixtures` keeps from other modules.
+#[cfg(test)]
+pub(crate) mod testing {
+    use authenticode::auth2::Time;
+    use authenticode::{pe, pkcs7};
+
+    pub(crate) use crate::secureboot::fixtures::{program, scratch, signed};
+
+    /// `image` with a second signature, made by a key other than the test
+    /// key, as the owner's is.
+    pub(crate) fn signed_again(image: &[u8]) -> Vec<u8> {
+        let made = Time { year: 2026, month: 12, day: 4, hour: 0, minute: 0, second: 0 };
+        let owner = crate::secureboot::keygen::machine_key(made).unwrap();
+        let hash = pe::image_hash(image).unwrap();
+        let signature = pkcs7::authenticode(&hash, &owner, &[]).unwrap();
+        pe::add_signature(image, &signature).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::signed_again;
     use super::*;
     use crate::secureboot::fixtures;
 
@@ -99,5 +150,46 @@ mod tests {
         let unreadable = fixtures::scratch("own-unreadable-note");
         std::fs::create_dir(unreadable.join(NOTE)).unwrap();
         assert_eq!(enrolled(&unreadable), Some(Enrolled::Alone));
+    }
+
+    #[test]
+    fn a_program_the_owner_signed_beside_dukovos_signature_is_the_release() {
+        let release = fixtures::signed(&fixtures::program(1));
+        let owned = signed_again(&release);
+        assert_ne!(owned, release);
+        assert!(signed_alike(&owned, &release));
+        assert!(signed_alike(&release, &release));
+        let twice = signed_again(&owned);
+        assert!(signed_alike(&twice, &release));
+        assert!(signed_alike(&twice, &owned));
+    }
+
+    #[test]
+    fn a_program_that_lacks_a_signature_of_the_release_or_is_another_is_not() {
+        let release = fixtures::signed(&fixtures::program(1));
+        let owned = signed_again(&release);
+        // The release carries a signature that the held file does not.
+        assert!(!signed_alike(&release, &owned));
+        let bare = fixtures::program(1);
+        assert!(!signed_alike(&bare, &release));
+        // Another program, signed alike, differs without signatures.
+        let other = signed_again(&fixtures::signed(&fixtures::program(2)));
+        assert!(!signed_alike(&other, &release));
+    }
+
+    #[test]
+    fn what_is_no_program_is_the_release_only_when_the_bytes_are_equal() {
+        assert!(signed_alike(b"kernel", b"kernel"));
+        assert!(!signed_alike(b"kernel", b"kernex"));
+        assert!(!signed_alike(b"", fixtures::program(1).as_slice()));
+        let release = fixtures::signed(&fixtures::program(1));
+        assert!(!signed_alike(b"grub", &release));
+        assert!(!signed_alike(&release, b"grub"));
+    }
+
+    #[test]
+    fn an_unsigned_release_is_held_by_the_same_program_with_any_signatures() {
+        let release = fixtures::program(3);
+        assert!(signed_alike(&fixtures::signed(&release), &release));
     }
 }

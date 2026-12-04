@@ -318,6 +318,7 @@ fn start(app: &mut App, log: Log, source: Source) -> Running {
         let result = answers.and_then(|mut answers| {
             hash_passwords(&mut answers, passwords, &mut log)?;
             install::install(&answers, &source, &mut log)?;
+            install::secure_boot(&answers, &mut log);
             Ok(messages::with(
                 "installed-line",
                 &[

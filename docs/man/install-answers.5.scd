@@ -159,6 +159,16 @@ installer refuses it, as it refuses an ID the release lacks.
 	off; left out, the profile says. Dukovo Admin arrives in release
 	0.16, which turns it on if the saved answers say so.
 
+*secure_boot*
+	*true* turns Secure Boot on with Dukovo's certificate and
+	Microsoft's after the install and before the restart, as
+	*secureboot enroll dukovo --microsoft --yes* does (*secureboot*(8)),
+	which a firmware in setup mode takes; *false*, or left out, leaves
+	the firmware as it is. An install that cannot turn it on is not
+	failed by it: the system starts with Secure Boot off, and the log
+	and the last page say why. The screens save it only when it was
+	chosen.
+
 *serial_console*
 	*true* keeps a console on a serial port on the installed system:
 	the port the installer runs on, or the first one when it runs on a

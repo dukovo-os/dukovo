@@ -155,6 +155,12 @@ pub struct Machine {
     /// stick's "Install Dukovo with speech" entry starts it: the kernel
     /// flag `speech` (ADR 0324).
     pub speech: bool,
+    /// Whether the firmware has Secure Boot on ([`secure_boot`]).
+    pub secure_boot: bool,
+    /// Whether the firmware is in setup mode, holding no platform key, so
+    /// that `secureboot enroll dukovo` can turn Secure Boot on
+    /// ([`setup_mode`]).
+    pub setup_mode: bool,
 }
 
 impl Machine {
@@ -180,6 +186,8 @@ impl Machine {
             boot_entries: boot_entries(),
             serial_console: on_serial_console(),
             speech: with_speech(),
+            secure_boot: secure_boot(),
+            setup_mode: setup_mode(),
         }
     }
 }
@@ -348,6 +356,30 @@ pub fn secure_boot() -> bool {
 /// is on.
 fn secure_boot_is_on(said: &str) -> bool {
     said.trim() == "SecureBoot: enabled"
+}
+
+/// Whether the firmware is in setup mode, as `secureboot status --json`
+/// says: it holds no platform key, which is when Secure Boot's keys can be
+/// enrolled. Not when the computer started by a BIOS, or the firmware has
+/// no Secure Boot.
+#[must_use]
+pub fn setup_mode() -> bool {
+    std::process::Command::new("/system/commands/secureboot")
+        .args(["status", "--json"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && setup_mode_is_on(&String::from_utf8_lossy(&output.stdout))
+        })
+}
+
+/// Whether `said`, what `secureboot status --json` prints, says the
+/// firmware is in setup mode.
+fn setup_mode_is_on(said: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(said)
+        .ok()
+        .and_then(|status| status.get("setup_mode")?.as_bool())
+        .unwrap_or(false)
 }
 
 /// Where the kernel lists the PCI functions, each a folder with its
@@ -608,6 +640,16 @@ mod tests {
         assert_eq!(sata_mode_of(&[0x060000, 0x010802, 0x020000]), None);
         assert_eq!(sata_mode_of(&[]), None);
         assert_eq!((SataMode::Raid.name(), SataMode::Ide.name()), ("RAID", "IDE"));
+    }
+
+    #[test]
+    fn only_a_status_that_says_setup_mode_is_setup_mode() {
+        assert!(setup_mode_is_on(r#"{"format":1,"secure_boot":false,"setup_mode":true}"#));
+        assert!(!setup_mode_is_on(r#"{"format":1,"secure_boot":true,"setup_mode":false}"#));
+        assert!(!setup_mode_is_on(r#"{"format":1}"#));
+        assert!(!setup_mode_is_on(r#"{"setup_mode":"yes"}"#));
+        assert!(!setup_mode_is_on("secureboot: not a UEFI system"));
+        assert!(!setup_mode_is_on(""));
     }
 
     #[test]
