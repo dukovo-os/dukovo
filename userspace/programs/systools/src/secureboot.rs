@@ -31,6 +31,7 @@ use authenticode::auth2::Time;
 use crate::args::{Arg, Args};
 use crate::prompt;
 use crate::sysupdate::esp_slot::{Disk, Partition};
+use crate::sysupdate::{keep_boot, keep_rescue, place, stage};
 use crate::util::{self, Fail};
 
 mod carried;
@@ -459,7 +460,16 @@ fn keys_create(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// `secureboot sign`.
+/// `secureboot sign`: adds the owner's signature to every boot program of
+/// every EFI system partition, and finishes what waited for it
+/// ([`crate::sysupdate::held`]), in the one order that works: a held
+/// Rescue is written first, so that the signing covers it; the
+/// partitions are signed in place, the held update's slot among them,
+/// under the stage's lock, so that no stage or Rescue write changes them
+/// meanwhile; a held boot manager is signed, then written; and last the
+/// held update is offered, once everything it starts through is signed.
+/// A failure stops there and keeps the notes of what did not finish, so
+/// that running `sign` again completes it.
 fn sign(args: &mut Args) -> Result<i32, Fail> {
     let options = options(args, &["passphrase-file"])?;
     no_operands(args, &options)?;
@@ -467,8 +477,23 @@ fn sign(args: &mut Args) -> Result<i32, Fail> {
     let passphrase = passphrase(options.passphrase_file.as_deref(), false)?;
     let key = keys::unlock(Path::new(own::STATE), keys::Role::Db, &passphrase)
         .map_err(|why| util::fail(why.to_string()))?;
-    let mut partitions = disks()?;
-    sign::run(&mut partitions, &key, &mut |line| println!("{line}")).map_err(util::fail)?;
+    let root = place::root()?;
+    if keep_rescue::write_held(&root)? {
+        println!("Rescue of this release, which waited for your signature, is written.");
+    }
+    {
+        let _lock = place::lock()?;
+        let mut partitions = disks()?;
+        sign::run(&mut partitions, &key, &mut |line| println!("{line}")).map_err(util::fail)?;
+    }
+    if keep_boot::put_signed(&root, &|image| sign::signed(image, &key)).map_err(util::fail)? {
+        println!("The boot manager of this release, which waited for your signature, is written.");
+    }
+    if let Some(offered) = stage::offer_held(&root)? {
+        println!(
+            "{offered}, which waited for your signature, is offered: the next start tries it."
+        );
+    }
     Ok(0)
 }
 

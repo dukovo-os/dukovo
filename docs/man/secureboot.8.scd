@@ -225,6 +225,16 @@ mode, *enroll own*.
 	again. A failure stops at that file and says which files were signed
 	before it; running *sign* again completes the rest.
 
+	On a machine whose db holds the owner's certificate without Dukovo's,
+	an update, a newer boot manager and a newer Rescue wait for the
+	owner's signature (*sysupdate*(8) says which). *sign* finishes them in
+	this order: it writes the Rescue that waited, signs every boot program
+	as above while no update or Rescue write may change the partitions,
+	signs the boot manager that waited and writes it, and last offers the
+	update that waited, which the next start tries. Each says a line. A
+	failure stops there; what did not finish still waits, and running
+	*sign* again finishes it.
+
 *enroll own* [*--keep-microsoft*] [*--keep-dukovo*]
 	Asks the passphrase once and opens the PK and KEK keys. It refuses
 	unless every program *sign* signs verifies against the owner's db

@@ -104,7 +104,10 @@ fn a_program_no_signature_covers_is_named_the_rest_are_signed_and_sign_fails() {
     for path in ["EFI/Dukovo/boot.efi", "EFI/BOOT/BOOTX64.EFI"] {
         assert!(pe::verify(&files_of(partitions[0].as_ref(), path), &trusted).is_ok(), "{path}");
     }
-    assert_eq!(unsigned(&partitions, db.certificate()).unwrap(), ["vda1: EFI/Dukovo/a/startup.efi"]);
+    assert_eq!(
+        unsigned(&partitions, db.certificate()).unwrap(),
+        ["vda1: EFI/Dukovo/a/startup.efi"]
+    );
 }
 
 #[test]

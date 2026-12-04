@@ -136,7 +136,7 @@ fn secure_boot_own_keys(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     says_secure_boot_is_on(vm, "Keys: the owner's own keys")?;
     run(
         vm,
-        "echo \"dukovo: $(secureboot status | grep '^  db:' | grep -c 'Dukovo')\"",
+        "echo \"dukovo: $(secureboot status | grep '^  db:' | grep -c 'Dukovo Secure Boot')\"",
         &["dukovo: 0"],
     )?;
     put_passphrase(vm)?;

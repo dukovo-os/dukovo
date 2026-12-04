@@ -191,8 +191,10 @@ pub(crate) fn plan(
 }
 
 /// `image` with `key`'s signature added at the end of the certificate
-/// table, which keeps the signatures it has.
-fn signed(image: &[u8], key: &dyn Signer) -> Result<Vec<u8>, String> {
+/// table, which keeps the signatures it has: for [`run`], and for a held
+/// boot manager, which is signed before it is written
+/// ([`keep_boot::put_signed`]).
+pub(crate) fn signed(image: &[u8], key: &dyn Signer) -> Result<Vec<u8>, String> {
     let hash = pe::image_hash(image).map_err(|err| err.to_string())?;
     let signature = pkcs7::authenticode(&hash, key, &[]).map_err(|err| err.to_string())?;
     pe::add_signature(image, &signature).map_err(|err| err.to_string())
