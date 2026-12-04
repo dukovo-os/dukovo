@@ -522,6 +522,7 @@ mod tests {
             health: Last::parse("1799999000 passed 14 services up"),
             update,
             rescue: None,
+            waiting: crate::sysupdate::held::Waiting::default(),
             partitions: Vec::new(),
         }
     }

@@ -350,6 +350,64 @@ pub fn dll_characteristics(image: &[u8]) -> Result<u16, PeError> {
         .ok_or(PeError::Damaged("the image ends inside the optional header"))
 }
 
+/// Where the parts of a PE file lie that an Authenticode signature covers
+/// or leaves out, as Microsoft's "Windows Authenticode Portable Executable
+/// Signature Format" names them. The `authenticode` crate hashes and signs
+/// Dukovo's boot programs from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileLayout {
+    /// The offset of the optional header's 4-byte `CheckSum`.
+    pub checksum: usize,
+    /// The offset of the certificate table's 8-byte entry among the data
+    /// directories; `None` when the image has fewer than five.
+    pub certificate_entry: Option<usize>,
+    /// What that entry says: the certificate table's file offset and size,
+    /// (0, 0) when the image has none.
+    pub certificate_table: (u32, u32),
+    /// `SizeOfHeaders`: the headers' bytes, from the file's start.
+    pub size_of_headers: usize,
+    /// Each section's raw data, as its offset in the file and its size, in
+    /// ascending order of offset. Sections with no raw data are left out.
+    pub sections: Vec<(usize, usize)>,
+}
+
+/// Where the parts of the PE file `image` lie for its signature: its
+/// headers, the checksum and certificate table's entry in them, and its
+/// sections' raw data.
+///
+/// # Errors
+///
+/// [`PeError`] when `image` is not a PE32+ file, `SizeOfHeaders` does not
+/// cover the section table or lies past the file's end, or a section's raw
+/// data lies in the headers or past the file's end.
+pub fn file_layout(image: &[u8]) -> Result<FileLayout, PeError> {
+    let headers = read_headers(image)?;
+    let table_end = headers.table + headers.count * SECTION_HEADER_SIZE;
+    if headers.size_of_headers < table_end || headers.size_of_headers > image.len() {
+        return Err(PeError::Damaged("SizeOfHeaders does not cover the section table"));
+    }
+    let mut sections = Vec::with_capacity(headers.count);
+    for section in read_section_headers(image, &headers) {
+        if section.raw_size == 0 {
+            continue;
+        }
+        let (start, size) = (section.raw_pointer as usize, section.raw_size as usize);
+        if start < headers.size_of_headers || start + size > image.len() {
+            return Err(PeError::Damaged("a section's data lies outside the file's body"));
+        }
+        sections.push((start, size));
+    }
+    sections.sort_unstable();
+    let entry = headers.optional + OPTIONAL_FIXED_SIZE + CERTIFICATE_TABLE * DIRECTORY_SIZE;
+    Ok(FileLayout {
+        checksum: headers.optional + OPTIONAL_CHECKSUM,
+        certificate_entry: (CERTIFICATE_TABLE < headers.directories).then_some(entry),
+        certificate_table: directory(image, &headers, CERTIFICATE_TABLE).unwrap_or((0, 0)),
+        size_of_headers: headers.size_of_headers,
+        sections,
+    })
+}
+
 /// `stub` with the sections `added` (name and bytes) put after its own, as
 /// readable, initialized data that is never writable or executable.
 ///
@@ -547,6 +605,45 @@ fn append_sections(
     }
     put_u32(out, headers.optional + OPTIONAL_SIZE_OF_IMAGE, to_u32(next_address)?);
     Ok(initialized)
+}
+
+/// `image`, an unsigned PE file, with the bytes of its section `name` in
+/// the file replaced by `bytes`, which must be as many: nothing else moves,
+/// and the checksum is made again as [`with_sections`] makes it. A startup
+/// image's `.modules` is rewritten so when Rescue's archive is named anew
+/// ([`crate::modules::with_hash`]).
+///
+/// # Errors
+///
+/// [`PeError::Signed`] when `image` has a certificate table, which the
+/// change would break; [`PeError::Damaged`] when it has no such section or
+/// the section's bytes in the file are not as many as `bytes`; and as
+/// [`file_layout`].
+pub fn with_section_bytes(image: &[u8], name: &str, bytes: &[u8]) -> Result<Vec<u8>, PeError> {
+    let layout = file_layout(image)?;
+    if layout.certificate_table != (0, 0) {
+        return Err(PeError::Signed);
+    }
+    let headers = read_headers(image)?;
+    let section = read_section_headers(image, &headers)
+        .into_iter()
+        .find(|section| section.name() == name.as_bytes())
+        .ok_or(PeError::Damaged("the image has no section of that name"))?;
+    // The section's bytes as `sections` gives them for the file: those
+    // the loader copies, the rest of the raw data being padding.
+    let start = section.raw_pointer as usize;
+    let size = section.memory_size().min(section.raw_size) as usize;
+    if size != bytes.len() {
+        return Err(PeError::Damaged("the new bytes are not as many as the section's"));
+    }
+    let mut out = image.to_vec();
+    out.get_mut(start..start + size)
+        .ok_or(PeError::Damaged("a section's data lies outside the image"))?
+        .copy_from_slice(bytes);
+    put_u32(&mut out, layout.checksum, 0);
+    let sum = checksum(&out)?;
+    put_u32(&mut out, layout.checksum, sum);
+    Ok(out)
 }
 
 /// The PE checksum of `image`, whose checksum field is 0: the 16-bit

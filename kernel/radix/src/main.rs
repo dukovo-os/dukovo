@@ -237,6 +237,12 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     info!("Boot loader: {}", params.boot_loader);
     info!("Firmware: {}", params.firmware);
     info!("Command line: {}", params.command_line);
+    if let Some(reason) = radix_hal::lockdown::reason() {
+        info!("Lockdown: on (integrity): {reason}");
+    }
+    for flag in flags.refused() {
+        warn!("Lockdown: ignored the flag {flag}: it weakens the kernel under Secure Boot");
+    }
     for flag in flags.unknown() {
         warn!("Unknown kernel flag `{flag}` ignored; see dukovo-boot(7)");
     }

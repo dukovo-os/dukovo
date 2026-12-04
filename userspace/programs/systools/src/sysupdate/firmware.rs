@@ -257,9 +257,10 @@ fn build(
     super::esp_slot::put_held(root, spare)?;
     say("snapshotting the settings and the state, for a fallback");
     stage::snapshot_for_fallback(root, from, to)?;
-    let (copies, _) = place::state(root)?;
-    place::write(&copies, next)?;
-    collect(root);
+    if let Some(held) = stage::finish(root, next)? {
+        stage::say_held(&held);
+        return Ok(());
+    }
     say(&format!(
         "staged {to} in slot {}: it starts at the next restart, with {} tries to prove itself, \
          and slot {}, with {from}, starts again if it does not",

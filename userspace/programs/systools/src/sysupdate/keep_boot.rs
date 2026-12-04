@@ -17,6 +17,16 @@
 //!   ([`write_everything`], [`try_once`], [`keep_it`], [`give_up`],
 //!   [`without_variables`]), with its state in [`MOVE`].
 //!
+//! Where the firmware starts only programs the owner's own Secure Boot key
+//! signed ([`own::holds_for_signature`]), a boot manager that differs from
+//! the release's by more than signatures is not written: [`follow`] notes
+//! that a newer one waits ([`super::held`]), says so, and sends one
+//! notification for each release, and the move from GRUB does not begin.
+//! `secureboot sign` then calls [`put_signed`], which signs the release's
+//! boot manager and writes it as [`follow`] would have. A file that
+//! differs from the release's only by signatures added to it is the
+//! release's ([`own::signed_alike`]) and is never written again for them.
+//!
 //! The steps work on [`Partition`]s and [`Variables`], so the tests give
 //! them a partition in memory and variables in memory, with and without
 //! the ability to write them. When a machine will not move, `boot-setup
@@ -30,10 +40,12 @@ use radix_abi::Status;
 use slots::Slot;
 
 use super::esp_slot::{self, Disk, Listed, Partition, Prepared};
+use super::held;
 use super::place::{self, Root};
 use super::stage;
 use crate::boot_setup::{self, ENTRY_LABEL, ENTRY_LOADER, Settings};
 use crate::efiboot::{self, Firmware, Variables};
+use crate::secureboot::own;
 use crate::util::{self, Fail};
 
 /// Where the move's state is kept.
@@ -129,10 +141,11 @@ impl Move {
     }
 }
 
-/// Replaces the file `path` of `partition` with `bytes` where it differs:
-/// writes `temp` beside it, reads that back, removes `path` and renames
-/// `temp` to its name. A cut leaves `path` whole, or gone with `temp`
-/// whole, which the next call finishes.
+/// Replaces the file `path` of `partition` with `bytes` where it differs
+/// by more than signatures added to it ([`own::signed_alike`]): writes
+/// `temp` beside it, reads that back, removes `path` and renames `temp` to
+/// its name. A cut leaves `path` whole, or gone with `temp` whole, which
+/// the next call finishes.
 ///
 /// # Errors
 ///
@@ -145,8 +158,8 @@ pub fn replace(
 ) -> Result<(), String> {
     let name = partition.name().to_string();
     let failed = |at: &str, why: String| format!("{name}: {at}: {why}");
-    let held = partition.read(path, bytes.len() + 1).map_err(|why| failed(path, why))?;
-    if held.as_deref() == Some(bytes) {
+    let held = partition.read(path, own::PROGRAM_MOST).map_err(|why| failed(path, why))?;
+    if held.is_some_and(|held| own::signed_alike(&held, bytes)) {
         return Ok(());
     }
     boot_setup::write_checked(partition, temp, bytes)?;
@@ -287,6 +300,32 @@ pub(crate) fn without_variables(
     keep(partitions, manager, true)
 }
 
+/// What a health check says when the boot manager waits for the owner's
+/// signature.
+const WAITS: &str = "a newer boot manager waits: the firmware starts only programs the owner's key \
+                      signed, and `secureboot sign` signs it and writes it";
+
+/// What it says when the move from GRUB would begin.
+const MOVE_WAITS: &str = "the move from GRUB waits: the firmware starts only programs the owner's \
+                          key signed, and the boot manager it writes would be refused until \
+                          `secureboot sign` has signed it";
+
+/// Whether any partition holds a boot manager, at either path, that is not
+/// the release's `manager` or the same with signatures added.
+fn differs(partitions: &[Box<dyn Partition>], manager: &[u8]) -> Result<bool, String> {
+    for partition in partitions {
+        for path in [MANAGER, FALLBACK] {
+            let held = partition
+                .read(path, own::PROGRAM_MOST)
+                .map_err(|why| format!("{}: {path}: {why}", partition.name()))?;
+            if !held.is_some_and(|held| own::signed_alike(&held, manager)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// How the machine started and what the system can tell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Started {
@@ -315,12 +354,18 @@ pub(crate) struct Machine<'a> {
     pub manager: &'a [u8],
     /// The running release's version, which names the boot manager.
     pub version: &'a str,
+    /// Whether the firmware starts only programs the owner's own key
+    /// signed, so that a boot manager written now would be refused.
+    pub holding: bool,
 }
 
 /// What the state is after this start, and what was done.
 pub(crate) struct Outcome {
     pub state: Move,
     pub said: Vec<String>,
+    /// Whether a boot manager waits for the owner's signature, and was not
+    /// written.
+    pub waits: bool,
 }
 
 /// Does what this start calls for: keeps the boot manager current when it
@@ -338,8 +383,14 @@ pub(crate) fn step(
     let keep_state = |state: &Move, line: &str| Outcome {
         state: state.clone(),
         said: if line.is_empty() { Vec::new() } else { vec![line.to_string()] },
+        waits: false,
     };
     match (started.by_dukovo, state) {
+        (true, _) if machine.holding && differs(machine.partitions, machine.manager)? => {
+            let mut outcome = keep_state(state, WAITS);
+            outcome.waits = true;
+            Ok(outcome)
+        }
         (true, Move::Tried { version, entry: Some(number) }) => {
             keep_it(machine.partitions, machine.variables, *number, machine.manager)?;
             Ok(Outcome {
@@ -349,6 +400,7 @@ pub(crate) fn step(
                      and takes the fallback path from GRUB"
                         .to_string(),
                 ],
+                waits: false,
             })
         }
         (true, Move::Tried { version, entry: None }) => {
@@ -358,6 +410,7 @@ pub(crate) fn step(
                 said: vec![
                     "the boot manager started this system and holds the fallback path".into(),
                 ],
+                waits: false,
             })
         }
         (true, _) => {
@@ -373,10 +426,14 @@ pub(crate) fn step(
                     "the boot manager of Dukovo {version} did not start on this computer: the \
                      move from GRUB is given up, and GRUB stays until a newer boot manager comes"
                 )],
+                waits: false,
             })
         }
         (false, Move::GaveUp { version }) if version == machine.version => {
             Ok(keep_state(state, ""))
+        }
+        (false, _) if started.uefi && started.slots_ready && machine.holding => {
+            Ok(keep_state(state, MOVE_WAITS))
         }
         (false, _) if started.uefi && started.slots_ready => begin(machine),
         (false, _) => Ok(keep_state(state, "")),
@@ -400,7 +457,7 @@ fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
                 "the next start goes through the boot manager once (firmware entry {number:04X}, \
                  through BootNext); GRUB stays the default until it is seen through"
             ));
-            Ok(Outcome { state: Move::Tried { version, entry: Some(number) }, said })
+            Ok(Outcome { state: Move::Tried { version, entry: Some(number) }, said, waits: false })
         }
         Err(why) => {
             said.push(format!(
@@ -408,7 +465,7 @@ fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
                  fallback path from GRUB now"
             ));
             without_variables(machine.partitions, machine.manager)?;
-            Ok(Outcome { state: Move::Done { version }, said })
+            Ok(Outcome { state: Move::Done { version }, said, waits: false })
         }
     }
 }
@@ -486,10 +543,20 @@ fn follow_locked(root: &Root) -> Result<(), String> {
         entry_path: &entry_path,
         manager: &manager,
         version: &version,
+        holding: own::holds_for_signature(),
     };
     let outcome = step(&mut machine, &state, started)?;
     for line in &outcome.said {
         println!("sysupdate: {line}");
+    }
+    if started.by_dukovo {
+        match keep_note(Path::new(held::FOLDER), outcome.waits, &version) {
+            Ok(true) => tell_it_waits(),
+            Ok(false) => {}
+            Err(err) => {
+                println!("sysupdate: cannot keep the note of the boot manager that waits: {err}");
+            }
+        }
     }
     if outcome.state != state {
         outcome.state.write().map_err(|why| why.message)?;
@@ -504,6 +571,97 @@ fn follow_locked(root: &Root) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Keeps the note that a newer boot manager waits for the owner's
+/// signature as the last look found it: written when the release's
+/// `version` waits and the note does not name it yet, and removed when
+/// nothing waits. Gives whether this is the first look at that release's
+/// boot manager waiting, which is told once ([`follow`]).
+fn keep_note(folder: &Path, waits: bool, version: &str) -> std::io::Result<bool> {
+    if !waits {
+        held::clear(folder, held::BOOT_MANAGER)?;
+        return Ok(false);
+    }
+    if held::version(folder, held::BOOT_MANAGER).as_deref() == Some(version) {
+        return Ok(false);
+    }
+    held::hold_version(folder, held::BOOT_MANAGER, version)?;
+    Ok(true)
+}
+
+/// For `secureboot sign`: writes the boot manager that [`follow`] held for
+/// the owner's signature, if a note says one waits, once `sign` has added
+/// the owner's signature to the running release's: `sign` is given the
+/// release's boot manager and gives it back signed. It is signed before
+/// anything is written, so that a failure or a cut leaves each path as it
+/// was, and then written as [`follow`] writes it, at `EFI/Dukovo/boot.efi`
+/// and the firmware's fallback path of each partition, each replaced only
+/// once its new copy has read back. The note is removed once every
+/// partition holds it.
+///
+/// Takes the stage's lock, which the caller does not hold. Gives `false`
+/// when there was no note, and nothing was written.
+///
+/// # Errors
+///
+/// What failed: the lock, the release's boot manager, `sign`, or a
+/// partition, with the partition and the path. The note stays then.
+pub(crate) fn put_signed(root: &Root, sign: &Signer) -> Result<bool, String> {
+    let _lock = place::lock().map_err(|why| why.message)?;
+    let load = || {
+        let manager =
+            std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
+        let names = place::partitions(root).map_err(|why| why.message)?;
+        let partitions: Vec<Box<dyn Partition>> =
+            names.iter().map(|name| Box::new(Disk::of(name)) as Box<dyn Partition>).collect();
+        Ok((manager, partitions))
+    };
+    put_signed_with(Path::new(held::FOLDER), load, sign)
+}
+
+/// [`put_signed`] with the notes in `folder`, and `load` giving the
+/// release's boot manager and the partitions once a note says one waits.
+fn put_signed_with(
+    folder: &Path,
+    load: impl FnOnce() -> Result<Loaded, String>,
+    sign: &Signer<'_>,
+) -> Result<bool, String> {
+    if held::version(folder, held::BOOT_MANAGER).is_none() {
+        return Ok(false);
+    }
+    let (manager, mut partitions) = load()?;
+    put_signed_on(&mut partitions, &manager, sign)?;
+    held::clear(folder, held::BOOT_MANAGER)
+        .map_err(|err| format!("{}: {err}", folder.join(held::BOOT_MANAGER).display()))?;
+    Ok(true)
+}
+
+/// What adds the owner's signature to a boot program: its bytes, signed,
+/// or why not.
+pub(crate) type Signer<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, String> + 'a;
+
+/// The release's boot manager and the partitions to put it on.
+type Loaded = (Vec<u8>, Vec<Box<dyn Partition>>);
+
+/// Signs `manager` with `sign` and then writes it on `partitions` at both
+/// paths. It is signed first: a failed signing must leave what is there.
+fn put_signed_on(
+    partitions: &mut [Box<dyn Partition>],
+    manager: &[u8],
+    sign: &Signer<'_>,
+) -> Result<(), String> {
+    let signed = sign(manager)?;
+    keep(partitions, &signed, true)
+}
+
+/// Tells whoever is signed in that a newer boot manager waits.
+fn tell_it_waits() {
+    let ready = "A newer boot manager is ready: sign it for Secure Boot with `secureboot sign`";
+    if let Err(why) = crate::notifyd::send("sysupdate", ready, "", crate::notifyd::Urgency::Normal)
+    {
+        println!("sysupdate: cannot tell the consoles: {}", why.message);
+    }
 }
 
 /// The text of `grub.cfg` on the partition `name`.
@@ -552,6 +710,7 @@ fn entry_path_of(name: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use authenticode::pe;
     use std::collections::BTreeMap;
 
     use radix_abi::errors::File as FileError;
@@ -620,6 +779,18 @@ mod tests {
         state: &Move,
         by_dukovo: bool,
     ) -> Result<Outcome, String> {
+        go_holding(parts, variables, state, by_dukovo, false)
+    }
+
+    /// As [`go`], on a machine that holds for the owner's signature or
+    /// not.
+    fn go_holding(
+        parts: &mut Vec<Box<dyn Partition>>,
+        variables: &mut Vars,
+        state: &Move,
+        by_dukovo: bool,
+        holding: bool,
+    ) -> Result<Outcome, String> {
         let entry_path = || Ok(PATH.to_vec());
         let mut machine = Machine {
             partitions: parts,
@@ -628,6 +799,7 @@ mod tests {
             entry_path: &entry_path,
             manager: b"manager 1.2",
             version: "1.2.0",
+            holding,
         };
         let started = Started { by_dukovo, uefi: true, slots_ready: true, tried_this_start: false };
         step(&mut machine, state, started)
@@ -766,6 +938,7 @@ mod tests {
             entry_path: &entry_path,
             manager: b"manager 1.2",
             version: "1.2.0",
+            holding: false,
         };
         let same =
             Started { by_dukovo: false, uefi: true, slots_ready: true, tried_this_start: true };
@@ -803,6 +976,7 @@ mod tests {
                 entry_path: &entry_path,
                 manager: b"manager 1.2",
                 version: "1.2.0",
+                holding: false,
             };
             let outcome = step(&mut machine, &Move::None, started).unwrap();
             assert_eq!(outcome.state, Move::None);
@@ -871,5 +1045,184 @@ mod tests {
         let bare = settings_of("set dukovo_timeout=0\n", "uuid").unwrap();
         assert_eq!((bare.console.as_str(), bare.cmdline.as_str(), bare.timeout), ("", "", 0));
         assert!(settings_of("set timeout=1\n", "uuid").is_err());
+    }
+
+    /// A boot manager of release `seed`, signed by Dukovo.
+    fn release(seed: u8) -> Vec<u8> {
+        crate::secureboot::own::testing::signed(&crate::secureboot::own::testing::program(seed))
+    }
+
+    fn signed_by_the_owner(image: &[u8]) -> Vec<u8> {
+        own::testing::signed_again(image)
+    }
+
+    /// Two partitions that hold `old` at both paths.
+    fn holding_both(old: &[u8]) -> Vec<Box<dyn Partition>> {
+        let mut parts = two_partitions();
+        for part in &mut parts {
+            part.write(MANAGER, old).unwrap();
+            part.write(FALLBACK, old).unwrap();
+        }
+        parts
+    }
+
+    fn run(parts: &mut Vec<Box<dyn Partition>>, manager: &[u8], holding: bool) -> Outcome {
+        let mut variables = Vars::default();
+        let entry_path = || Ok(PATH.to_vec());
+        let mut machine = Machine {
+            partitions: parts,
+            variables: &mut variables,
+            everything: &everything,
+            entry_path: &entry_path,
+            manager,
+            version: "1.2.0",
+            holding,
+        };
+        let started =
+            Started { by_dukovo: true, uefi: true, slots_ready: true, tried_this_start: false };
+        let done = Move::Done { version: "1.1.0".into() };
+        step(&mut machine, &done, started).unwrap()
+    }
+
+    #[test]
+    fn a_boot_manager_the_owner_signed_is_the_release_and_is_not_written_again() {
+        let current = release(1);
+        let owned = signed_by_the_owner(&current);
+        let mut part = Fake::new("vda1");
+        part.files.insert(MANAGER.into(), owned.clone());
+        replace(&mut part, MANAGER, MANAGER_NEW, &current).unwrap();
+        assert_eq!(part.files[MANAGER], owned);
+        assert!(!part.files.contains_key(MANAGER_NEW));
+        // The release's own bytes, or another release's, are written over
+        // what is not it.
+        part.files.insert(MANAGER.into(), signed_by_the_owner(&release(0)));
+        replace(&mut part, MANAGER, MANAGER_NEW, &current).unwrap();
+        assert_eq!(part.files[MANAGER], current);
+    }
+
+    #[test]
+    fn without_the_owners_keys_the_boot_manager_is_written_as_it_always_was() {
+        let current = release(1);
+        let mut parts = holding_both(&release(0));
+        let outcome = run(&mut parts, &current, false);
+        assert!(!outcome.waits);
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, MANAGER), Some(current.clone()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(current.clone()));
+        }
+    }
+
+    #[test]
+    fn holding_for_the_owners_signature_writes_nothing_and_says_a_newer_one_waits() {
+        let current = release(1);
+        let old = signed_by_the_owner(&release(0));
+        let mut parts = holding_both(&old);
+        let outcome = run(&mut parts, &current, true);
+        assert!(outcome.waits);
+        assert_eq!(outcome.state, Move::Done { version: "1.1.0".into() });
+        assert!(outcome.said[0].contains("newer boot manager waits"), "{:?}", outcome.said);
+        assert!(outcome.said[0].contains("secureboot sign"));
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, MANAGER), Some(old.clone()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(old.clone()));
+            assert_eq!(file(&parts, at, MANAGER_NEW), None);
+        }
+        // One partition behind is enough to wait for.
+        let mut parts = holding_both(&signed_by_the_owner(&current));
+        parts[1].write(FALLBACK, &old).unwrap();
+        assert!(run(&mut parts, &current, true).waits);
+        assert_eq!(file(&parts, 1, FALLBACK), Some(old));
+    }
+
+    #[test]
+    fn a_boot_manager_the_owner_signed_leaves_nothing_to_wait_for() {
+        let current = release(1);
+        let owned = signed_by_the_owner(&current);
+        let mut parts = holding_both(&owned);
+        let outcome = run(&mut parts, &current, true);
+        assert!(!outcome.waits);
+        assert!(outcome.said.is_empty(), "{:?}", outcome.said);
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, MANAGER), Some(owned.clone()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(owned.clone()));
+        }
+    }
+
+    #[test]
+    fn the_move_from_grub_does_not_begin_while_holding_and_says_why() {
+        let (mut parts, mut variables) = (two_partitions(), Vars::default());
+        let outcome = go_holding(&mut parts, &mut variables, &Move::None, false, true).unwrap();
+        assert_eq!(outcome.state, Move::None);
+        assert!(outcome.said[0].contains("move from GRUB waits"), "{:?}", outcome.said);
+        assert_eq!(file(&parts, 0, MANAGER), None);
+        assert_eq!(file(&parts, 0, FALLBACK), Some(b"grub".to_vec()));
+        assert!(variables.set.is_empty());
+        // Where it began before, a start by GRUB is judged as it was.
+        let tried = Move::Tried { version: "1.2.0".into(), entry: Some(3) };
+        let outcome = go_holding(&mut parts, &mut variables, &tried, false, true).unwrap();
+        assert!(matches!(outcome.state, Move::GaveUp { .. }));
+    }
+
+    #[test]
+    fn the_note_of_a_boot_manager_that_waits_is_kept_and_told_once_for_each_release() {
+        let folder = crate::secureboot::own::testing::scratch("keep-boot-note");
+        assert!(keep_note(&folder, true, "1.2.0").unwrap(), "the first look tells");
+        assert_eq!(held::version(&folder, held::BOOT_MANAGER).as_deref(), Some("1.2.0"));
+        assert!(!keep_note(&folder, true, "1.2.0").unwrap(), "the same release is told once");
+        assert!(keep_note(&folder, true, "1.2.1").unwrap(), "a newer release is told again");
+        assert_eq!(held::version(&folder, held::BOOT_MANAGER).as_deref(), Some("1.2.1"));
+        assert!(!keep_note(&folder, false, "1.2.1").unwrap());
+        assert_eq!(held::version(&folder, held::BOOT_MANAGER), None);
+        assert!(!keep_note(&folder, false, "1.2.1").unwrap(), "no note is nothing to remove");
+    }
+
+    /// Adds the owner's signature, as `secureboot sign` does.
+    fn owner_signs(manager: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(signed_by_the_owner(manager))
+    }
+
+    #[test]
+    fn put_signed_signs_before_it_writes_and_writes_both_paths_of_every_partition() {
+        let current = release(1);
+        let old = signed_by_the_owner(&release(0));
+        let signs = std::cell::Cell::new(0);
+        let sign = |bytes: &[u8]| {
+            signs.set(signs.get() + 1);
+            Ok(signed_by_the_owner(bytes))
+        };
+        let mut parts = holding_both(&old);
+        put_signed_on(&mut parts, &current, &sign).unwrap();
+        assert_eq!(signs.get(), 1);
+        for at in 0..2 {
+            for path in [MANAGER, FALLBACK] {
+                let written = file(&parts, at, path).unwrap();
+                assert!(own::signed_alike(&written, &current), "{at} {path}");
+                assert_eq!(pe::signatures(&written).unwrap().len(), 2);
+            }
+        }
+        // A signing that fails leaves every partition as it was.
+        let mut parts = holding_both(&old);
+        let refuse = |_: &[u8]| Err("the passphrase was wrong".to_string());
+        let why = put_signed_on(&mut parts, &current, &refuse).unwrap_err();
+        assert!(why.contains("passphrase"));
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, MANAGER), Some(old.clone()));
+            assert_eq!(file(&parts, at, FALLBACK), Some(old.clone()));
+        }
+    }
+
+    #[test]
+    fn put_signed_does_nothing_without_a_note_and_ends_the_note_after_a_write() {
+        let folder = crate::secureboot::own::testing::scratch("keep-boot-put");
+        let load = || -> Result<Loaded, String> { panic!("nothing waits, so nothing is loaded") };
+        let never = |_: &[u8]| -> Result<Vec<u8>, String> { panic!("nothing waits") };
+        assert_eq!(put_signed_with(&folder, load, &never), Ok(false));
+        held::hold_version(&folder, held::BOOT_MANAGER, "1.2.0").unwrap();
+        let failing = || Err("no boot manager".to_string());
+        assert!(put_signed_with(&folder, failing, &owner_signs).is_err());
+        assert_eq!(held::version(&folder, held::BOOT_MANAGER).as_deref(), Some("1.2.0"));
+        let ready = || Ok((release(1), holding_both(&release(0))));
+        assert_eq!(put_signed_with(&folder, ready, &owner_signs), Ok(true));
+        assert_eq!(held::version(&folder, held::BOOT_MANAGER), None);
     }
 }

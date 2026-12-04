@@ -41,6 +41,11 @@ The four last are written by the build machine's `qemu-img` (the
 the image does not carry. The image starts under UEFI and under BIOS,
 as clouds use either.
 
+The image's boot programs are signed for Secure Boot, and the
+`secure-boot` folder `ob image --cloud` writes beside the image holds the
+keys that a cloud takes to start it with Secure Boot on; [Secure
+Boot](secure-boot.md) says what that is.
+
 Give the machine a disk as large as you like: at each boot, the root's
 partition and its Btrfs grow to the disk's end (see
 [Files](files.md) for the root's layout).
@@ -220,8 +225,9 @@ them, and the host never offers to upgrade them.
 ### Hyper-V
 
 Make a generation 2 machine, which starts by UEFI, on the `.vhdx`, and
-turn its Secure Boot off (Settings, Security), as Dukovo images are not
-signed for Secure Boot before 1.0:
+turn its Secure Boot off (Settings, Security): Hyper-V's Secure Boot
+templates trust Microsoft's certificates alone, and Dukovo's boot
+programs are signed with Dukovo's ([Secure Boot](secure-boot.md)):
 
 ```
 PS> New-VM -Name dukovo -Generation 2 -MemoryStartupBytes 4GB `
@@ -284,6 +290,49 @@ Hyper-V: Azure's network adapter at 7870:00:00.0 accelerates the synthetic netwo
 
 Only the first network interface of a machine with several is
 accelerated; the others use the synthetic card alone. See mana(4).
+
+## Secure Boot in the cloud
+
+`./ob image --cloud` also writes the keys a cloud needs to start the
+image with Secure Boot on, in `out/secure-boot/`. They are made from the
+system the image holds, so they always match it. A system of a release
+before its key ceremony carries no certificate of Dukovo's, and gets
+no folder.
+
+| File | What it is |
+| --- | --- |
+| `pk.der` | Dukovo's certificate, as the platform key: only Dukovo can change the machine's keys |
+| `kek-dukovo.der` | Dukovo's certificate, as a key exchange key |
+| `kek-microsoft-2011.der`, `kek-microsoft-2023.der` | Microsoft's key exchange keys, so that Microsoft's signed updates of db and dbx still apply |
+| `db-dukovo.der` | Dukovo's certificate, in the signature database that boot programs are checked against |
+| `dbx.bin` | Microsoft's revocation list, as signature lists |
+| `gcloud.txt` | the command for Google Cloud |
+| `pk.esl`, `kek.esl`, `db.esl` | the same keys as the signature lists the variables hold, for AWS's tool |
+| `aws.txt` | the commands for AWS |
+
+On Google Cloud, which replaces its default keys with these, pack the
+raw disk as Google Cloud takes it, copy it to a bucket, and run the
+`gcloud compute images create` line of `gcloud.txt` from `out/`, with
+your bucket's name for `BUCKET`:
+
+```
+$ cd out
+$ cp dukovo-1.0.0-alpha.1-x86_64-cloud.img disk.raw
+$ tar --format=oldgnu -Sczf dukovo-1.0.0-alpha.1-x86_64-cloud.tar.gz disk.raw
+$ gcloud storage cp dukovo-1.0.0-alpha.1-x86_64-cloud.tar.gz gs://my-bucket/
+```
+
+AWS takes all four variables in one blob, which its own tool makes:
+`uefivars.py` of [python-uefivars](https://github.com/awslabs/python-uefivars).
+Run the `uefivars.py` line of `aws.txt` from `out/`; it writes
+`secure-boot/uefi-data.bin`. Then register the AMI from the snapshot as
+above, with the `aws ec2 register-image` line of `aws.txt` and your
+snapshot's ID: it adds `--boot-mode uefi` and `--uefi-data` with the
+blob.
+
+An instance made from the image starts with Secure Boot on and Dukovo's
+certificate as the one that boot programs are checked against. Nothing
+else starts on it, which is what a cloud's Secure Boot is for.
 
 ## When something goes wrong
 

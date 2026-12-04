@@ -59,12 +59,14 @@ display-pattern = { path = "../../userspace/programs/display-pattern" }
 # The frame windowd draws around a window, so that the desktop's boot
 # tests compare the screen with it pixel for pixel (ADR 0719).
 window-frame = { path = "../../userspace/programs/window-frame" }
-# The slot state on an installed system's EFI system partition and what
-# a slot says of itself, written as dukovo-install(8) and sysupdate(8)
-# write them (ADRs 0451 and 0452).
+# The boot programs signed with the test key for Secure Boot (ADR 0966).
+authenticode = { path = "../../userspace/programs/authenticode" }
 # The boot menu's look and plan, so that the boot test draws the screen it
 # expects with the program's own code, and the menu's letters' file.
 boot-manager = { path = "../../boot/manager", features = ["make"] }
+# The slot state on an installed system's EFI system partition and what
+# a slot says of itself, written as dukovo-install(8) and sysupdate(8)
+# write them (ADRs 0451 and 0452).
 slots = { path = "../../userspace/programs/slots" }
 # The startup images' sections and the SHA-256 that names each file in
 # them (ADR 0961), and the assembler of Rescue's boot archive, whose hash
@@ -89,6 +91,10 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
+
+[dev-dependencies]
+# The tiny stub the tests sign.
+startup-image = { path = "../../boot/startup-image", features = ["test-stub"] }
 
 [lints]
 workspace = true

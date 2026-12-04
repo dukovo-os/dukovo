@@ -9,6 +9,7 @@
 use serde::Serialize;
 use slots::{Slot, State};
 
+use super::held;
 use super::online::Settings;
 use crate::json;
 
@@ -83,6 +84,8 @@ pub(crate) struct Facts {
     pub(crate) update: Option<Update>,
     /// The release Rescue holds.
     pub(crate) rescue: Option<String>,
+    /// What waits for the owner's signature ([`held`]).
+    pub(crate) waiting: held::Waiting,
     pub(crate) partitions: Vec<Partition>,
 }
 
@@ -139,7 +142,30 @@ pub(crate) struct Status {
     last_update: Option<LastUpdate>,
     /// The release Rescue holds; none before it is written.
     rescue: Option<String>,
+    /// What waits for the owner's signature, to be added by `secureboot
+    /// sign`; none when nothing waits.
+    held_for_signature: Option<HeldForSignature>,
     slot_state: Vec<StatePartition>,
+}
+
+/// What `secureboot sign` is to finish.
+#[derive(Serialize)]
+struct HeldForSignature {
+    /// A staged update not offered yet.
+    update: Option<HeldUpdate>,
+    /// The version of the boot manager written when it is signed.
+    boot_manager: Option<String>,
+    /// The version of Rescue written when it is signed.
+    rescue: Option<String>,
+}
+
+/// A spare slot built and not offered yet.
+#[derive(Serialize)]
+struct HeldUpdate {
+    slot: &'static str,
+    version: String,
+    /// The firmware set it names, when it names one.
+    firmware: Option<String>,
 }
 
 /// An update that has not proved itself.
@@ -239,6 +265,15 @@ impl Status {
                 settings_restored: update.restored,
             }),
             rescue: facts.rescue.clone(),
+            held_for_signature: (!facts.waiting.is_empty()).then(|| HeldForSignature {
+                update: facts.waiting.update.as_ref().map(|update| HeldUpdate {
+                    slot: update.slot.letter(),
+                    version: update.version.clone(),
+                    firmware: update.firmware.clone(),
+                }),
+                boot_manager: facts.waiting.boot_manager.clone(),
+                rescue: facts.waiting.rescue.clone(),
+            }),
             slot_state: facts
                 .partitions
                 .iter()
@@ -291,6 +326,7 @@ mod tests {
                 restored: false,
             }),
             rescue: Some("0.14.0".into()),
+            waiting: held::Waiting::default(),
             partitions: vec![
                 Partition { name: "vda1".into(), generation: Some(1) },
                 Partition { name: "vda2".into(), generation: None },
@@ -343,6 +379,7 @@ mod tests {
             health: None,
             update: None,
             rescue: None,
+            waiting: held::Waiting::default(),
             partitions: vec![Partition { name: "vda1".into(), generation: Some(0) }],
         };
         let line = json::line(&Status::of(&facts, &Settings::default(), None)).unwrap();
@@ -360,5 +397,29 @@ mod tests {
         assert_eq!(document["staged"]["slot"], "b");
         assert_eq!(document["next"], "a");
         assert_eq!(document["unfinished_start"], "b");
+    }
+
+    #[test]
+    fn what_waits_for_the_owner_s_signature_is_said_by_part() {
+        let mut facts = updating();
+        let document = |facts: &Facts| {
+            serde_json::to_value(Status::of(facts, &Settings::default(), None)).unwrap()
+        };
+        assert!(document(&facts)["held_for_signature"].is_null());
+        facts.waiting = held::Waiting {
+            update: Some(held::Update {
+                slot: Slot::B,
+                version: "0.16.0".into(),
+                firmware: Some("2026.3".into()),
+            }),
+            boot_manager: Some("0.15.0".into()),
+            rescue: None,
+        };
+        let said = &document(&facts)["held_for_signature"];
+        assert_eq!(said["update"]["slot"], "b");
+        assert_eq!(said["update"]["version"], "0.16.0");
+        assert_eq!(said["update"]["firmware"], "2026.3");
+        assert_eq!(said["boot_manager"], "0.15.0");
+        assert!(said["rescue"].is_null());
     }
 }

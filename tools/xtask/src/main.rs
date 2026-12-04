@@ -54,6 +54,7 @@ mod qemu;
 mod redteam;
 mod release;
 mod release_images;
+mod release_secure_boot;
 mod release_sign;
 mod repro;
 mod riscv;
@@ -61,6 +62,9 @@ mod rootfs;
 mod rustc_wrapper;
 mod scaling;
 mod screen;
+mod secure_boot;
+mod secure_boot_cloud;
+mod secure_boot_objects;
 mod security;
 mod shellbench;
 mod signoff;
@@ -858,6 +862,8 @@ resolve)."
        ./ob release record <version>
        ./ob release images <version> [--serial <number>]
        ./ob release key yubikey [--serial <number>]
+       ./ob release key secure-boot [--replace | pr]
+       ./ob release verify-build <version>
        ./ob release root [--repo <repository>]
        ./ob release server setup [--dukovo]
        ./ob release channel <repository> (<channel> <version>
@@ -910,6 +916,14 @@ signs it on a YubiKey (SHA256SUMS.yubikey-SERIAL.sig, which `openssl dgst
 -sha256 -verify releases/keys/yubikey-SERIAL.pem` checks), and sends the
 signature to the Rekor log, as `sign` does; `record` sends both. All of it is
 left in out/release-images/<version>.
+
+`key secure-boot` is the Secure Boot key ceremony (ADR 0965), with both
+release YubiKeys plugged in: the CA in slot 93 of both, each one's signing key
+in slot 94, certified by the other's CA, the certificates in
+releases/keys/secure-boot/, checked by system-release and proposed to main in a
+pull request with auto-merge on, whose address it prints last. `pr` proposes
+them again, when the ceremony could not. --replace writes over slots that
+hold keys.
 
 `key yubikey` and `root` are the key ceremony (ADRs 0457 and 0538), as
 releases/README.md says. `key yubikey` adds releases/keys/yubikey-SERIAL.json,

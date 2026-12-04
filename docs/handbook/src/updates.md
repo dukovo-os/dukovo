@@ -371,6 +371,10 @@ the version that runs. `sysupdate stage` with no folder or file stages
 what the channel offers; it also takes a repository folder, as `ob
 release` makes one, or an update file.
 
+On a computer that starts with Secure Boot on and holds your own keys
+without Dukovo's certificate, the stage does not offer the slot until you
+sign what it wrote with `secureboot sign` ([Secure Boot](secure-boot.md#updates-with-your-own-keys)).
+
 ## Trying and proving
 
 At the restart, the boot loader starts the update as a try, and counts
@@ -456,7 +460,7 @@ The arrow keys, Home and End choose an entry and Enter starts it; the
 number keys start the entry of that number; and **E** shows the words
 that start it, for this start only, and starts it with the changes you
 make, saving nothing (it says so when Secure Boot is on, which refuses the
-change). Its **Troubleshooting** menu, which the right arrow opens and
+change; [Secure Boot](secure-boot.md)). Its **Troubleshooting** menu, which the right arrow opens and
 Esc or the left arrow leaves, starts Dukovo once in another way, changing
 no setting:
 
@@ -592,10 +596,11 @@ If it finds no Dukovo, a setting of the computer's firmware may hide the
 disks: when the disk controller is set to RAID, or to IDE, only Windows
 sees them. Repair startup says so when it finds that, and the setting to
 change, usually called SATA Mode, SATA Operation or Storage
-Configuration, to AHCI. It also says when Secure Boot is on, which the
-firmware's settings turn off (Dukovo is not signed for Secure Boot
-before 1.0); the chapter on supported hardware lists the firmware
-settings of the computers Dukovo has been tried on.
+Configuration, to AHCI. It also says when Secure Boot is on, which a
+firmware that does not hold Dukovo's certificate answers by refusing the
+startup files, and which the firmware's settings turn off ([Secure
+Boot](secure-boot.md)); the chapter on supported hardware lists the
+firmware settings of the computers Dukovo has been tried on.
 
 ## Checking the system's files
 

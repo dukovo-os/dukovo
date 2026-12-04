@@ -1023,6 +1023,24 @@ screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ us
 screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs
 sd-card-change kernel/fs/fat/ userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
+secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
+secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs
+secure-boot userspace/programs/systools/src/secureboot.rs userspace/programs/systools/src/secureboot/
+secure-boot userspace/programs/systools/src/sysupdate/
+secure-boot-own-keys boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-own-keys kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
+secure-boot-own-keys userspace/programs/authenticode/ userspace/programs/systools/src/secureboot.rs
+secure-boot-own-keys userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-rescue boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-rescue userspace/programs/system-release/ userspace/programs/systools/src/secureboot.rs
+secure-boot-rescue userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-revoked-stub boot/manager/ boot/startup-image/ tools/xtask/src/boot.rs
+secure-boot-revoked-stub userspace/programs/systools/src/secureboot.rs
+secure-boot-revoked-stub userspace/programs/systools/src/secureboot/ userspace/programs/systools/src/sysupdate/
+secure-boot-stick boot/manager/ boot/startup-image/ tools/xtask/src/secure_boot.rs
+secure-boot-stick userspace/programs/installer/ userspace/programs/systools/src/secureboot.rs
+secure-boot-stick userspace/programs/systools/src/secureboot/
 secure-key kernel/lib/input/ kernel/radix/src/input/ kernel/lib/display/ kernel/radix/src/display/
 secure-key userspace/programs/consoled/ userspace/programs/display/ userspace/programs/display-test/ userspace/programs/input/
 send-receive kernel/fs/btrfs/ kernel/radix/src/user/files.rs ports/diffutils/ ports/uutils-coreutils/

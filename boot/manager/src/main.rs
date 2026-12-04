@@ -108,6 +108,7 @@ mod program {
         };
         let mut input = Input::new(Keyboard::open(firmware).ok());
         let mut found = read::read(firmware, &mut disk, input.shift_held());
+        let sbat_level = read::sbat_level(firmware, &mut found.problems);
 
         let console_path = console.device_path().ok().flatten();
         let wanted = ports::wanted(found.kind, found.serial.as_ref());
@@ -126,7 +127,7 @@ mod program {
         let mut session = Session {
             firmware,
             disk,
-            starter: Starter::new(firmware, device, found.windows),
+            starter: Starter::new(firmware, device, found.windows, sbat_level, found.secure_boot),
             screen,
             input,
             times: Times::new(began),

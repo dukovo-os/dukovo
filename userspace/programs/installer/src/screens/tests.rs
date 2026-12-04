@@ -82,11 +82,18 @@ fn machine() -> Machine {
         boot_entries: true,
         serial_console: false,
         speech: false,
+        secure_boot: false,
+        setup_mode: false,
     }
 }
 
 fn app() -> App {
-    let mut app = App::new(machine(), "0.14.0", 600 << 20);
+    app_with(machine())
+}
+
+/// The screens on `machine`, with the features a release offers.
+fn app_with(machine: Machine) -> App {
+    let mut app = App::new(machine, "0.14.0", 600 << 20);
     app.features = offered();
     app
 }
@@ -493,6 +500,80 @@ fn the_disk_page_warns_before_windows_is_erased() {
     let shown = screen(&app);
     assert!(!shown.contains("Erasing"), "{shown}");
     assert!(shown.contains("sda, vdb stay untouched"), "{shown}");
+}
+
+#[test]
+fn the_disk_page_says_whether_secure_boot_is_on_and_offers_it_only_in_setup_mode() {
+    let mut app = app_with(Machine { secure_boot: true, ..machine() });
+    app.page = Page::Disk;
+    let shown = screen(&app);
+    assert!(shown.contains("Secure Boot is on in the firmware."), "{shown}");
+    assert!(!app.focusable().contains(&Id::SecureBoot), "nothing to offer when it is on");
+
+    let mut app = app_with(Machine { secure_boot: false, setup_mode: false, ..machine() });
+    app.page = Page::Disk;
+    let shown = screen(&app);
+    assert!(!shown.contains("Secure Boot"), "nothing to say or offer:\n{shown}");
+    assert!(!app.focusable().contains(&Id::SecureBoot));
+
+    let mut bios = app_with(Machine { boot_entries: false, ..machine() });
+    bios.page = Page::Disk;
+    assert!(!screen(&bios).contains("Secure Boot"), "a BIOS has none to say");
+}
+
+#[test]
+fn in_setup_mode_the_offer_is_off_until_chosen_and_the_answers_carry_it() {
+    let mut app = app_with(Machine { setup_mode: true, ..machine() });
+    app.page = Page::Disk;
+    focus(&mut app, Id::SecureBoot);
+    let shown = screen(&app);
+    for needle in [
+        "[ ] Turn on Secure Boot with Dukovo's certificate",
+        "the firmware then starts only programs signed by Dukovo or Microsoft",
+        "secureboot changes it",
+    ] {
+        assert!(shown.contains(needle), "{needle}:\n{shown}");
+    }
+    assert!(!app.answers().unwrap().secure_boot, "off by default");
+    focus(&mut app, Id::SecureBoot);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(screen(&app).contains("[x] Turn on Secure Boot with Dukovo's certificate"));
+    let answers = app.answers().unwrap();
+    assert!(answers.secure_boot);
+    // A choice made while the firmware was in setup mode is not carried
+    // to a machine that is not.
+    app.machine.setup_mode = false;
+    assert!(!app.answers().unwrap().secure_boot);
+}
+
+#[test]
+fn the_review_and_the_last_page_say_what_happened_to_secure_boot() {
+    let mut app = app_with(Machine { setup_mode: true, ..machine() });
+    app.secure_boot = true;
+    to_review(&mut app);
+    let shown = screen_of(&app, 100, 60);
+    assert!(shown.contains("Secure Boot on with Dukovo's"), "{shown}");
+    type_text(&mut app, "vda");
+    press(&mut app, KeyCode::Enter);
+    app.told(Event::SecureBoot(Ok("Secure Boot is on, with Dukovo's certificate.".into())));
+    app.finished(Ok("Dukovo 0.14.0 is installed on vda.".into()));
+    let shown = screen(&app);
+    assert!(shown.contains("Secure Boot is on, with Dukovo's certificate."), "{shown}");
+    assert!(shown.contains("Remove the install stick, then restart."), "{shown}");
+    let spoken = speak::speech(None, &Heard::of(&app)).unwrap();
+    assert!(spoken.contains("Secure Boot is on, with Dukovo's certificate."), "{spoken}");
+}
+
+#[test]
+fn a_failure_to_turn_it_on_shows_on_the_last_page_and_the_install_still_succeeded() {
+    let mut app = app_with(Machine { setup_mode: true, ..machine() });
+    app.told(Event::SecureBoot(Err("Secure Boot was not turned on, so the system starts with it off. The command said: the firmware is not in setup mode".into())));
+    app.finished(Ok("Dukovo 0.14.0 is installed on vda.".into()));
+    assert_eq!(app.page, Page::Done);
+    let shown = screen(&app);
+    assert!(shown.contains("Secure Boot was not turned on"), "{shown}");
+    assert!(shown.contains("not in setup mode"), "{shown}");
+    assert!(shown.contains("< Restart >"), "{shown}");
 }
 
 /// Goes on from the Disk page, with `disk` and the layout `layout`

@@ -62,7 +62,18 @@ edge to edge and the keys' hints on a steel bar along the bottom (ADR
   which opens the rdisk screen. Every layout but Manual takes the
   swap's size. The stick and a disk too small cannot be chosen, a disk
   that holds Windows says so in red, and the layouts that cannot be
-  used say why: next to Windows, what to do in Windows first.
+  used say why: next to Windows, what to do in Windows first. A
+  computer started by UEFI is told whether the firmware has Secure Boot
+  on. When the firmware is in setup mode, which *secureboot status*
+  reads, the page also offers "Turn on Secure Boot with Dukovo's
+  certificate", off until it is chosen: the firmware then starts only
+  programs signed by Dukovo or Microsoft, and *secureboot*(8) changes
+  it later. Chosen, it is run after the install and before the restart
+  as *secureboot enroll dukovo --microsoft --yes*, and its outcome is
+  in the log and on the last page. A failure does not fail the install:
+  the system starts with Secure Boot off, and the last page says why.
+  With Secure Boot on already the page offers nothing, and the installed
+  system's files are the same signed ones.
 . *Software*: what the machine is for, a profile: Minimal, Server or
   Cloud and VM; the release's features as boxes to tick, each with the
   services it turns on, and those that install bundles dimmed, to add

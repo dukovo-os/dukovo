@@ -31,6 +31,7 @@ use crate::args::{Arg, Args};
 use crate::blockdev;
 use crate::efiboot::{self, Firmware, Variables};
 use crate::probe;
+use crate::secureboot::own;
 use crate::sysupdate::esp_slot::{self, Disk, Listed, Partition};
 use crate::sysupdate::keep_boot::{self, Move};
 use crate::sysupdate::place;
@@ -237,6 +238,7 @@ fn put(args: &mut Args) -> Result<i32, Fail> {
         keep_boot::FALLBACK,
         manager.len().div_ceil(1024)
     );
+    say_needs_signature();
     if entry != Entry::None {
         let (disk, number) = disk_and_number(target)?;
         let path = efiboot::partition_path(&OsString::from(disk), number, Some(ENTRY_LOADER))?;
@@ -301,7 +303,26 @@ fn slots(args: &mut Args) -> Result<i32, Fail> {
         )));
     }
     println!("Put the startup files of {} on {}", wrote.join(" and "), partition.name());
+    say_needs_signature();
     Ok(0)
+}
+
+/// What a hand-run command that writes boot programs says on a machine
+/// whose firmware starts only what the owner signed.
+const NEEDS_SIGNATURE: &str = "The owner's keys need `secureboot sign` before the next restart: what was written carries \
+     no signature of the owner's, and the firmware refuses it";
+
+/// The line [`NEEDS_SIGNATURE`] when the firmware awaits the owner's
+/// signature, `holding` being [`own::holds_for_signature`].
+fn signature_line(holding: bool) -> Option<&'static str> {
+    holding.then_some(NEEDS_SIGNATURE)
+}
+
+/// Says that `secureboot sign` is needed, when it is.
+fn say_needs_signature() {
+    if let Some(line) = signature_line(own::holds_for_signature()) {
+        println!("{line}");
+    }
 }
 
 /// `boot-setup settings`.
@@ -463,9 +484,11 @@ fn held(
     manager: &[u8],
     fallback: bool,
 ) -> Result<Held, String> {
-    match partition.read(path, manager.len() + 1)? {
+    // The owner's signature, added by `secureboot sign`, makes the file
+    // longer and no other; it is still the release's boot manager.
+    match partition.read(path, own::PROGRAM_MOST)? {
         None => Ok(Held::Missing),
-        Some(bytes) if bytes == manager => Ok(Held::Current),
+        Some(bytes) if own::signed_alike(&bytes, manager) => Ok(Held::Current),
         Some(_) if fallback => Ok(Held::Another),
         Some(_) => Ok(Held::Other),
     }
@@ -627,6 +650,29 @@ mod tests {
         partition.corrupts = Some("EFI/BOOT/BOOTX64.EFI".into());
         let why = put_manager(&mut partition, b"manager").unwrap_err();
         assert!(why.contains("EFI/BOOT/BOOTX64.EFI does not read back"), "{why}");
+    }
+
+    #[test]
+    fn the_status_calls_a_boot_manager_the_owner_signed_the_running_releases() {
+        let current =
+            crate::secureboot::own::testing::signed(&crate::secureboot::own::testing::program(2));
+        let owned = own::testing::signed_again(&current);
+        let mut partition = Fake::new("vda1");
+        partition.files.insert("EFI/Dukovo/boot.efi".into(), owned.clone());
+        partition.files.insert("EFI/BOOT/BOOTX64.EFI".into(), owned);
+        let status = partition_status(&partition, &current);
+        assert_eq!((status.manager, status.fallback), (Some(Held::Current), Some(Held::Current)));
+        let other =
+            crate::secureboot::own::testing::signed(&crate::secureboot::own::testing::program(3));
+        let status = partition_status(&partition, &other);
+        assert_eq!((status.manager, status.fallback), (Some(Held::Other), Some(Held::Another)));
+    }
+
+    #[test]
+    fn a_hand_run_write_says_the_owner_s_keys_need_a_signature_only_when_they_do() {
+        assert_eq!(signature_line(false), None);
+        let line = signature_line(true).unwrap();
+        assert!(line.contains("secureboot sign") && line.contains("before the next restart"));
     }
 
     #[test]

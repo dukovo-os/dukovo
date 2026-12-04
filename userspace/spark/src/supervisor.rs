@@ -72,7 +72,10 @@
 //! gives the service the card's capability in SLOT_DEVICE and the slots
 //! after it, and keeps no copy, so the card stops when the service ends
 //! and is free for the service's next start. A service whose file names
-//! cards of which the kernel left none is not started.
+//! cards of which the kernel left none is not started. Under the kernel's
+//! lockdown (ADR 0968) only the system's own drivers get cards: a service
+//! of an app's or another program is not started, and the audit log says
+//! so.
 
 /// Logs a security event of Spark's: the line with authpriv's `<86>` in
 /// front, which logd(8) keeps in the audit log too (ADR 0211).
@@ -486,14 +489,45 @@ fn pci_address(address: u32) -> String {
     )
 }
 
-/// Gives `child` the cards `spec` drives, in SLOT_DEVICE and the slots
-/// after it, with the read and control rights. Spark keeps no copy: a
-/// card is open only while its driver holds it. A card another holds is
-/// skipped; the kernel waits for one whose last driver is still letting
-/// go of it. Fails if `spec` names cards and none could be given.
-fn grant_devices(devices: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
+/// Why a service is given no card under lockdown (ADR 0968).
+const LOCKED_CARDS: &str = "Secure Boot is on: only the system's own drivers may drive a card";
+
+/// Whether a service may drive the cards its file names, running
+/// `program`, under the kernel's lockdown `locked` (ADR 0968): under it a
+/// card goes only to the system's own drivers, programs under /system run
+/// by a service of no account, since a driver reaches the card's memory and
+/// the card reaches the machine's.
+fn may_drive_cards(locked: bool, spec: &Spec, program: &str) -> bool {
+    !locked || (spec.account.is_none() && under_system(program))
+}
+
+/// Whether `path` names a file under /system, with no `.` or `..` that
+/// could lead out of it.
+fn under_system(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next() == Some("")
+        && parts.next() == Some("system")
+        && parts.all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Gives `child`, which runs `program`, the cards `spec` drives, in
+/// SLOT_DEVICE and the slots after it, with the read and control rights.
+/// Spark keeps no copy: a card is open only while its driver holds it. A
+/// card another holds is skipped; the kernel waits for one whose last
+/// driver is still letting go of it. Fails if `spec` names cards and none
+/// could be given, or lockdown keeps them from `program`.
+fn grant_devices(
+    devices: Option<u32>,
+    locked: bool,
+    spec: &Spec,
+    program: &str,
+    child: u32,
+) -> Result<(), String> {
     if spec.devices.is_empty() {
         return Ok(());
+    }
+    if !may_drive_cards(locked, spec, program) {
+        return Err(LOCKED_CARDS.into());
     }
     let devices = devices.ok_or("Spark has no device capability to give")?;
     let rights = Rights::READ.union(Rights::CONTROL);
@@ -903,6 +937,10 @@ pub struct Supervisor {
     clock: Option<u32>,
     /// The root device capability (ADR 0198), from the kernel.
     devices: Option<u32>,
+    /// Whether the kernel is locked down under Secure Boot (ADR 0968), as
+    /// `/kernel/security/lockdown` says: cards go only to the system's own
+    /// drivers.
+    locked: bool,
     /// The firewall capability (ADR 0334), from the kernel.
     firewall: Option<u32>,
     /// The kernel settings capability (ADR 0476), from the kernel.
@@ -999,8 +1037,12 @@ impl Supervisor {
                     && power::notify_restart(&SYS, power, slot).is_ok()
             })
         });
+        let locked = root
+            .read_file("kernel/security/lockdown")
+            .is_ok_and(|levels| levels.windows(11).any(|word| word == b"[integrity]"));
         Supervisor {
             root,
+            locked,
             services_domain: holds(domain, ObjectKind::ResourceDomain).then_some(domain),
             power,
             network: holds(network, ObjectKind::Network).then_some(network),
@@ -1402,10 +1444,20 @@ impl Supervisor {
         self.services[index].attempts += 1;
         self.services[index].last_line = None;
         let spec = &self.services[index].spec;
-        if !spec.devices.is_empty() && cards_for(self.devices, spec).is_empty() {
+        let refused = if spec.devices.is_empty() {
+            None
+        } else if !may_drive_cards(self.locked, spec, &spec.program) {
+            audit!("not starting {}: {LOCKED_CARDS}", spec.name);
+            Some(LOCKED_CARDS)
+        } else if cards_for(self.devices, spec).is_empty() {
             // Not an end: there is nothing for it to drive, as on a
             // machine where the kernel drives its cards itself.
-            let why = String::from("the kernel left it none of the cards it drives");
+            Some("the kernel left it none of the cards it drives")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            let why = String::from(why);
             say(&mut self.told, index, format!("not starting {}: {why}", spec.name));
             let service = &mut self.services[index];
             service.leave_off(why);
@@ -1662,7 +1714,7 @@ impl Supervisor {
             .and_then(|()| grant_firewall(self.firewall, spec, child))
             .and_then(|()| grant_settings(self.settings, spec, child))
             .and_then(|()| grant_domain(service.domain, spec, child))
-            .and_then(|()| grant_devices(self.devices, spec, child))
+            .and_then(|()| grant_devices(self.devices, self.locked, spec, program_path, child))
             .and_then(|()| limit_files(spec, child))
             .and_then(|()| {
                 let block = exec_block(program_path, &args, &environment);

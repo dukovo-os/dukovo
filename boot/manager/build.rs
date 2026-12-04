@@ -12,6 +12,11 @@
 //! named by `DUKOVO_BOOT_ASSETS`, is copied to `letters.bin` in the output
 //! directory, which the program includes. Without the variable (a plain
 //! `cargo clippy`) the file is empty and the program draws text only.
+//!
+//! The lowest generation of a startup image's stub that the manager starts
+//! is `ob`'s `STUB_SBAT_GENERATION`, named by `DUKOVO_STUB_SBAT_GENERATION`
+//! and written as `sbat_level.rs` in the output directory for `sbat`; a
+//! build without the variable starts every generation.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +37,26 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     letters();
+    stub_generation();
+}
+
+/// Writes the lowest stub generation the manager starts as a constant of
+/// the library.
+fn stub_generation() {
+    println!("cargo:rerun-if-env-changed=DUKOVO_STUB_SBAT_GENERATION");
+    let generation = match env::var("DUKOVO_STUB_SBAT_GENERATION") {
+        Ok(text) => text.parse::<u32>().unwrap_or_else(|why| {
+            panic!("DUKOVO_STUB_SBAT_GENERATION is {text:?}, not a generation: {why}")
+        }),
+        Err(_) => 0,
+    };
+    let out =
+        PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("sbat_level.rs");
+    let source = format!(
+        "/// The lowest generation of a startup image's stub the manager starts, from \
+         `ob`'s `STUB_SBAT_GENERATION`.\npub const MIN_STUB_GENERATION: u32 = {generation};\n"
+    );
+    fs::write(&out, source).unwrap_or_else(|why| panic!("{}: {why}", out.display()));
 }
 
 /// Puts the letters' file, or an empty one, where the program reads it.

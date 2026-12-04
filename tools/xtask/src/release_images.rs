@@ -12,7 +12,9 @@
 //! version. It builds the release, as `ob release build` does, and
 //! system-release lays out what the server serves for it, read from the
 //! first root, which must be the release built here, byte for byte: a
-//! fourth build of the release three builds agreed on. Then it builds the
+//! fourth build of the release three builds agreed on, but for the
+//! signatures of the boot programs, which it takes from the server and
+//! checks against the Secure Boot CA. Then it builds the
 //! stick and the ISO around that, writes their `SHA256SUMS`, shows them,
 //! asks for the version to be typed, and signs the checksums on a YubiKey
 //! with its PIN and a touch, and sends the signature to Sigstore's Rekor
@@ -28,7 +30,8 @@ use std::process::Command;
 use crate::config::Profile;
 use crate::image::{self, Kind, Overrides};
 use crate::process::{self, step};
-use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, URL};
+use crate::release::{self, BUILD_FILES, BUILD_TREE, REPO, SIGNED_LIST, URL};
+use crate::release_secure_boot;
 use crate::release_sign::{record_entry, unchanged};
 use crate::{Context, Ctx, Result, VERSION, bail};
 
@@ -103,6 +106,32 @@ pub fn images(ctx: &Ctx, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// system-release's `medium`: lays out in `medium` what the update server
+/// serves for the release `list` names, whose boot programs in `tree` are
+/// signed by the CA in `ca`.
+fn medium_command(
+    ctx: &Ctx,
+    tool: &Path,
+    tree: &Path,
+    list: &Path,
+    ca: &Path,
+    medium: &Path,
+) -> Command {
+    let mut cmd = Command::new(tool);
+    cmd.arg("medium")
+        .arg("--root")
+        .arg(ctx.root.join(REPO).join("metadata/1.root.json"))
+        .arg("--tree")
+        .arg(tree)
+        .arg("--secure-boot-ca")
+        .arg(ca)
+        .arg("--out")
+        .arg(medium)
+        .arg(URL)
+        .arg(list);
+    cmd
+}
+
 /// The heart of [`images`], working in `work` and writing into `out`.
 fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
     let built = work.join("build");
@@ -115,18 +144,18 @@ fn make(ctx: &Ctx, request: &Request, work: &Path, out: &Path) -> Result<()> {
         bail!("the images would not trust {REPO}/metadata/1.root.json");
     }
     let medium = work.join("release");
+    let tree = ctx.out.join(BUILD_TREE);
+    let ca = release_secure_boot::require_keys(ctx)?.join("ca.pem");
     step(&format!("Reading Dukovo {} as {URL} serves it", request.version));
-    let mut cmd = Command::new(release::tool(ctx)?);
-    cmd.arg("medium")
-        .arg("--root")
-        .arg(ctx.root.join(REPO).join("metadata/1.root.json"))
-        .arg("--tree")
-        .arg(ctx.out.join(BUILD_TREE))
-        .arg("--out")
-        .arg(&medium)
-        .arg(URL)
-        .arg(built.join(BUILD_FILES[1]));
-    process::run(ctx, &mut cmd)?;
+    // The build's boot programs carry the test signature; the release's
+    // carry the YubiKey's, which are the server's to give.
+    let tool = release::tool(ctx)?;
+    let list = built.join(BUILD_FILES[1]);
+    let mut fetch = release_secure_boot::served_command(ctx, &tool, "fetch", &tree, &list, &ca);
+    process::run(ctx, &mut fetch)?;
+    let signed = built.join(SIGNED_LIST);
+    release::list_tree(ctx, &tree, &signed)?;
+    process::run(ctx, &mut medium_command(ctx, &tool, &tree, &signed, &ca, &medium))?;
     process::create_dir(out)?;
     let overrides = Overrides { release: Some(medium.clone()), ..Overrides::default() };
     let mut made = Vec::new();
@@ -189,5 +218,41 @@ mod tests {
         }
         // Two, or one between a YubiKey's loss and its replacement.
         assert!((1..=2).contains(&checked), "{checked} YubiKeys' keys");
+    }
+
+    #[test]
+    fn the_medium_is_laid_out_from_the_production_root_and_refuses_what_the_ca_did_not_sign() {
+        let ctx = Ctx {
+            root: PathBuf::from("/src"),
+            out: PathBuf::from("/src/out"),
+            target: PathBuf::from("/src/target"),
+            config: crate::config::Config::default(),
+            verbose: false,
+        };
+        let cmd = medium_command(
+            &ctx,
+            Path::new("/bin/system-release"),
+            Path::new("/tree"),
+            Path::new("/build/system-signed.json"),
+            Path::new("/src/releases/keys/secure-boot/ca.pem"),
+            Path::new("/work/release"),
+        );
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            [
+                "medium",
+                "--root",
+                "/src/releases/metadata/1.root.json",
+                "--tree",
+                "/tree",
+                "--secure-boot-ca",
+                "/src/releases/keys/secure-boot/ca.pem",
+                "--out",
+                "/work/release",
+                URL,
+                "/build/system-signed.json",
+            ]
+        );
     }
 }

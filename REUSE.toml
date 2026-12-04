@@ -259,6 +259,18 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The Secure Boot test keys and certificates OpenSSL made
+# (tools/test-keys/secure-boot/make.sh), which `ob` signs test builds with
+# and the authenticode crate's tests read (ADR 0966).
+[[annotations]]
+path = [
+    "tools/test-keys/secure-boot/*.der",
+    "tools/test-keys/secure-boot/*.pem",
+    "tools/test-keys/secure-boot/*.pk8",
+]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The certificates and key OpenSSL made for netservices-test's servers
 # (testdata/make.sh), which it serves DNS over TLS, HTTPS and NTS with
 # (ADRs 0193 and 0194).

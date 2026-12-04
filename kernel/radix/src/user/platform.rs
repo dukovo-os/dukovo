@@ -14,9 +14,10 @@
 //! The firmware gets copies in the kernel's memory, never the caller's
 //! pages: it runs with page tables of its own, which map only the kernel's
 //! half. Of its variables the kernel writes only those the boot manager
-//! reads ([`writable`]), and never so many that the firmware's store
-//! fills: firmware has failed to start with it full, and deleting the
-//! wrong variables has stopped others starting at all.
+//! reads, and Secure Boot's keys as signed writes ([`writable`]), and
+//! never so many that the firmware's store fills: firmware has failed to
+//! start with it full, and deleting the wrong variables has stopped others
+//! starting at all.
 
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -48,6 +49,11 @@ const RGB_CHUNK: usize = 82;
 /// The UEFI global variable vendor's GUID, as it lies in memory.
 const GLOBAL_VARIABLE: [u8; 16] = vendor(abi::GLOBAL_VARIABLE_LOW, abi::GLOBAL_VARIABLE_HIGH);
 
+/// The UEFI image security database's GUID, as it lies in memory: the
+/// vendor of `db` and `dbx`.
+const IMAGE_SECURITY_DATABASE: [u8; 16] =
+    vendor(abi::IMAGE_SECURITY_DATABASE_LOW, abi::IMAGE_SECURITY_DATABASE_HIGH);
+
 /// The longest name the methods take, in UCS-2 characters, without its
 /// NUL.
 const NAME_MAX: usize = abi::EFI_NAME_MAX as usize / 2;
@@ -63,6 +69,34 @@ const WRITABLE: [&str; 6] =
 
 /// And those named by a word and four hexadecimal digits: `Boot0001`.
 const WRITABLE_NUMBERED: [&str; 3] = ["Boot", "Driver", "SysPrep"];
+
+/// Secure Boot's key variables (UEFI 2.10, section 32.3), by vendor and
+/// name, which the kernel writes only as signed writes (ADR 0968).
+const KEY_VARIABLES: [([u8; 16], &str); 4] = [
+    (GLOBAL_VARIABLE, "PK"),
+    (GLOBAL_VARIABLE, "KEK"),
+    (IMAGE_SECURITY_DATABASE, "db"),
+    (IMAGE_SECURITY_DATABASE, "dbx"),
+];
+
+/// The attributes of a write of a key variable, but for an append: kept
+/// across restarts, readable before and after boot services end, and
+/// checked against a signature with a time.
+const KEY_ATTRIBUTES: EfiAttributes = EfiAttributes::NON_VOLATILE
+    .union(EfiAttributes::BOOT_SERVICE_ACCESS)
+    .union(EfiAttributes::RUNTIME_ACCESS)
+    .union(EfiAttributes::TIME_BASED_AUTHENTICATED_WRITE_ACCESS);
+
+/// What the kernel lets a program write of the firmware's variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writable {
+    /// One the boot manager reads, written or deleted as asked.
+    Boot,
+    /// One of Secure Boot's keys, only as a signed write, which the
+    /// firmware checks against the keys it holds: the kernel decides
+    /// nothing about who may change them, and never deletes one.
+    Key,
+}
 
 /// Calls the method `label` on `cap`, a platform capability, for `user`:
 /// kept out of line, so that [`super::methods::call`]'s frame, under every
@@ -241,15 +275,23 @@ fn efi_variable(a: &EfiVariableArgs) -> Result<Answer> {
     answer(abi::EFI_VARIABLE, EfiVariableResults::WORDS, results.encode())
 }
 
-/// `set_efi_variable`: a boot manager's variable written or deleted, if
-/// the firmware keeps room enough.
+/// `set_efi_variable`: a boot manager's variable written or deleted, or a
+/// signed write of one of Secure Boot's keys, if the firmware keeps room
+/// enough.
 fn set_efi_variable(user: &UserRef, a: &SetEfiVariableArgs) -> Result<()> {
     let name = efi_name(a.name, false)?;
     let vendor = vendor(a.vendor_low, a.vendor_high);
     // The name is ASCII once it is one the kernel writes.
-    let Some(text) = writable(&vendor, &name[..name.len() - 1]) else {
+    let Some((text, writable)) = writable(&vendor, &name[..name.len() - 1]) else {
         return Err(error(Kernel::NotPermitted));
     };
+    let append = a.attributes.contains(EfiAttributes::APPEND_WRITE);
+    if writable == Writable::Key
+        && (a.data.len == 0
+            || a.attributes.bits() & !EfiAttributes::APPEND_WRITE.bits() != KEY_ATTRIBUTES.bits())
+    {
+        return Err(error(Kernel::InvalidArgument));
+    }
     if a.data.len > u64::from(abi::EFI_VARIABLE_MAX) {
         return Err(error(Kernel::InvalidArgument));
     }
@@ -281,10 +323,16 @@ fn set_efi_variable(user: &UserRef, a: &SetEfiVariableArgs) -> Result<()> {
         }
     }
     Arch::set_firmware_variable(&vendor, &name, attributes, &data).map_err(variable_failed)?;
+    let done = if data.is_empty() {
+        "deleted"
+    } else if append {
+        "added to"
+    } else {
+        "set"
+    };
     radix_klog::info!(
-        "EFI: {} {} {}{}",
+        "EFI: {} {done} {}{}",
         user.process.name().as_str(),
-        if data.is_empty() { "deleted" } else { "set" },
         text.as_str(),
         Bytes(data.len())
     );
@@ -414,13 +462,13 @@ fn copy_out(buffer: UserBuffer, bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// The name, in ASCII, if the kernel writes the variable `name` of
-/// `vendor` (without its NUL): one of the boot manager's, of the global
-/// vendor (ADR 0313). Others are the firmware's or its maker's, which
-/// the kernel leaves alone: deleting some has left machines unable to
-/// start.
-fn writable(vendor: &[u8; 16], name: &[u16]) -> Option<radix_klog::TextBuf<16>> {
-    if *vendor != GLOBAL_VARIABLE || name.len() > 16 {
+/// The name, in ASCII, and how the kernel writes it, if it writes the
+/// variable `name` of `vendor` (without its NUL): one of the boot
+/// manager's, of the global vendor (ADR 0313), or one of Secure Boot's
+/// keys (ADR 0968). Others are the firmware's or its maker's, which the
+/// kernel leaves alone: deleting some has left machines unable to start.
+fn writable(vendor: &[u8; 16], name: &[u16]) -> Option<(radix_klog::TextBuf<16>, Writable)> {
+    if name.len() > 16 {
         return None;
     }
     let mut text = radix_klog::TextBuf::<16>::new();
@@ -429,12 +477,17 @@ fn writable(vendor: &[u8; 16], name: &[u16]) -> Option<radix_klog::TextBuf<16>> 
         let _ = text.write_char(char::from(byte));
     }
     let ascii = text.as_str();
+    if KEY_VARIABLES.iter().any(|&(key_vendor, key)| key_vendor == *vendor && key == ascii) {
+        return Some((text, Writable::Key));
+    }
     let numbered = |word: &str| {
         ascii.strip_prefix(word).is_some_and(|digits| {
             digits.len() == 4 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
         })
     };
-    (WRITABLE.contains(&ascii) || WRITABLE_NUMBERED.iter().copied().any(numbered)).then_some(text)
+    let boot = *vendor == GLOBAL_VARIABLE
+        && (WRITABLE.contains(&ascii) || WRITABLE_NUMBERED.iter().copied().any(numbered));
+    boot.then_some((text, Writable::Boot))
 }
 
 /// The status for a call to the firmware's variable services that failed.

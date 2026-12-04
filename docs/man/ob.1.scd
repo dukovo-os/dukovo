@@ -240,6 +240,23 @@ _target/userspace/_).
 		(Hyper-V) and a fixed _.vhd_ (Azure). The root grows over the
 		cloud's larger disk at boot.
 
+		It also writes the folder _out/secure-boot/_, the keys a cloud
+		needs to start the image with Secure Boot on, made from the
+		system the image was made from. For Google Cloud: _pk.der_ (Dukovo's
+		certificate, as the platform key), _kek-dukovo.der_,
+		_kek-microsoft-2011.der_ and _kek-microsoft-2023.der_ (the key
+		exchange keys: Microsoft's two let its signed updates of db and
+		dbx apply), _db-dukovo.der_ (the signature database),
+		_dbx.bin_ (Microsoft's revocation list as signature lists, for the
+		forbidden database) and _gcloud.txt_ (the *gcloud compute images
+		create* command that names them). For AWS: _pk.esl_, _kek.esl_ and
+		_db.esl_ (the same keys as signature lists) and _aws.txt_ (the
+		*uefivars.py* command of AWS's python-uefivars that makes the blob
+		the *--uefi-data* option of *aws ec2 register-image* takes, from
+		those files and _dbx.bin_, and that command). Nothing is
+		uploaded. A system that carries no certificate of Dukovo's (a
+		release before its key ceremony) gets no folder, and *ob* says so.
+
 	*--lab*
 		Make the Dukovo Lab's test image,
 		_out/dukovo-VERSION-x86_64-lab.img_, instead: an installed
@@ -524,12 +541,15 @@ _target/userspace/_).
 	chose. *--point* needs *--log*, and leaves out *--points* and *--part*.
 
 	*fuzz* runs the cargo-fuzz targets of the update path's parsers and
-	verifiers (ADR 0536) and of the boot manager's readers (ADR 0960), in
+	verifiers (ADR 0536), of the boot manager's readers (ADR 0960) and of
+	Secure Boot's signatures (ADR 0966), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
-	sectors, searched for the three files of the slot state) and
-	*startup-image* (a startup image's sections and the start request).
+	sectors, searched for the three files of the slot state),
+	*startup-image* (a startup image's sections and the start request) and
+	*authenticode-parse* (a signed PE file's hash and signatures, a
+	certificate, and the signature lists of Secure Boot's key variables).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -2251,7 +2271,7 @@ _target/userspace/_).
 	are changed with *release canary* (ADR 0533), and *rollout canary*
 	is refused. *bundle*(1) says what a computer does with one.
 
-*release* *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] | *record* _version_ | *images* _version_ [*--serial* _n_] | *key* *yubikey* [*--serial* _n_] | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
+*release* *build* [*--out* _dir_] | *sign* _version_ [*--channel* _channel_] [*--serial* _n_] | *record* _version_ | *images* _version_ [*--serial* _n_] | *verify-build* _version_ | *key* (*yubikey* [*--serial* _n_] | *secure-boot* [*--replace*]) | *root* [*--repo* _repository_] | *server* *setup* [*--dukovo*] | *channel* _repository_ (_channel_ _version_ | *--firmware* _version_|*none* _channel_) | *advisories* _repository_ | *deploy* _repository_ | *send* [*--copy-only*] _repository_ | *check* [*--root* _file_] [_url_] | *rollout* (*pause* _version_ _reason_ | *resume* _version_) | *canaries* [*--json*] | *canary* (*add* _name_ _key_ | *remove* _name_ | _name_ *red*|*green* _reason_ | _name_ *auto*)
 	Build the system's release, and deploy the system's releases to the
 	update server and check what it serves (ADR 0467), over the same SSH
 	login as *catalog*.
@@ -2289,7 +2309,13 @@ _target/userspace/_).
 	matrix and a run of the reproducible workflow green on it. It
 	downloads that run's two builds into _out/release-sign/ci-COMMIT_,
 	runs *build*, and refuses unless all three have the same
-	_system.json.sha256_ and _files.txt_. Then *system-release*(8)
+	_system.json.sha256_ and _files.txt_. Then it signs the tree's boot
+	programs for Secure Boot, as *system-release*(8) *secure-boot sign*
+	does, on the YubiKey, or the one *--serial* names, with one PIN and
+	a touch or two: it stops unless each program is the file the three
+	builds' _system.json_ names, and checks each new signature against
+	_releases/keys/secure-boot/ca.pem_. The tree is listed again, as
+	_out/release-build/system-signed.json_, which *offer* signs.
 	*fetch* reads what the update server serves into
 	_out/release-sign/version_, and *offer* adds the release there and
 	points _channel_, *beta* by default, at it, with the security
@@ -2306,10 +2332,13 @@ _target/userspace/_).
 	*images* makes the project's install stick and ISO of _version_ once
 	it is signed and deployed (ADR 0779), as _releases/README.md_ walks
 	through. It refuses unless the checkout has nothing changed and
-	builds _version_. It runs *build*, and *system-release*(8) *medium*
-	reads the release as the update server serves it, from
-	_releases/metadata/1.root.json_, and refuses unless it is the one
-	just built, byte for byte. The stick and the ISO trust that root and
+	builds _version_. It runs *build*, and *system-release*(8)
+	*secure-boot fetch* puts the boot programs the server serves into the
+	tree, which must be the build's but for their signatures, signed by
+	the Secure Boot CA. *medium* reads the release as the update server
+	serves it, from _releases/metadata/1.root.json_, and refuses unless
+	it is the one just built, byte for byte, and each boot program
+	verifies against the CA. The stick and the ISO trust that root and
 	carry the release as served, so a system installed from one takes
 	its updates from the server. Then *system-release sums* writes their
 	_SHA256SUMS_, shows it, asks for the version to be typed, and signs
@@ -2319,6 +2348,25 @@ _target/userspace/_).
 	signature to the Rekor log as *sign* does; *record* sends the
 	release's and the images' entries the log has not answered. All of
 	it is left in _out/release-images/version_.
+
+	*verify-build* _version_ builds this checkout, which must be the
+	commit _version_ was signed from, and *system-release*(8)
+	*secure-boot verify-build* reads the release as the update server
+	serves it and refuses unless the two are the same in everything but
+	the signatures on the boot programs, which it checks against
+	_releases/keys/secure-boot/ca.pem_. It needs no YubiKey, and writes
+	_out/release-verify_ and the tree _out/release-build-tree_.
+
+	*key secure-boot* is the Secure Boot key ceremony (ADR 0966), which
+	_releases/README.md_ walks through, with both YubiKeys plugged in. It
+	refuses when _releases/keys/secure-boot/ca.pem_ is there. It prints
+	each step before it runs it: the Secure Boot CA, made and put into
+	slot 93 of both YubiKeys, into _ca.pem_ and _ca.der_; for each YubiKey
+	its signing key in slot 94, and its certificate, signed by the other
+	YubiKey's slot 93, into _yubikey-SERIAL.pem_; and *system-release*(8)
+	*secure-boot check-keys*, which prints the CA certificate's SHA-256.
+	With *--replace*, the slots are written over, for a lost CA (the
+	handbook's *Keys and incidents*). *openssl* makes _ca.der_.
 
 	*key yubikey* and *root* are the key ceremony (ADRs 0457 and 0538),
 	which _releases/README.md_ walks through. *key yubikey* adds
@@ -3063,6 +3111,11 @@ reason, which names the feature Radix lacks.
 *OB_OVMF_CODE*, *OB_OVMF_VARS*
 	Paths to OVMF's code and variable-store images, when they are installed
 	somewhere *ob* does not look.
+
+*OB_OVMF_SECURE_CODE*, *OB_OVMF_SECURE_VARS*
+	The same for OVMF's Secure Boot build and its empty variable store,
+	which the Secure Boot boot tests start in setup mode. Both are given,
+	or neither.
 
 *OB_TARGET_DIR*
 	Directory for Cargo output instead of _target/_.

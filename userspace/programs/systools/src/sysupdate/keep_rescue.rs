@@ -31,6 +31,19 @@
 //! what its client keeps of the server, fetching the release's signed
 //! list if it lacks it. Either is read back from the root this system
 //! trusts before it is used, as Rescue reads it.
+//!
+//! On a machine whose firmware starts only what the owner signed
+//! ([`own::holds_for_signature`]) the write waits: Rescue there carries
+//! the owner's signature, and a copy written now would carry Dukovo's
+//! alone. [`write_current`] leaves a note ([`held::RESCUE`]) and the Rescue
+//! there stays; `secureboot sign` calls [`write_held`], which writes it
+//! and signs what it wrote in place. Rescue's files are written and
+//! checked against the signed list before the signature goes on, so that
+//! the window between the two is inside one `sign`. Nothing reads
+//! Rescue's `startup/live.efi` back against the list after that: the
+//! check is inside [`rescue::write`], and [`held_on`] and [`write_on`]
+//! look at the record and the metadata, so the added signature is never
+//! mistaken for a change.
 
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -44,10 +57,12 @@ use system_release::list::{Entry, Release};
 use system_release::repo::{self, Published};
 use system_release::rescue::{self, Written};
 
+use super::held;
 use super::online::{self, Settings};
 use super::place::{self, Root};
 use super::request::{self, What};
 use super::stage::{self, TRUSTED_ROOT};
+use crate::secureboot::own;
 use crate::sys::{self, SYS};
 use crate::util::{self, Fail, fail};
 
@@ -103,6 +118,13 @@ pub fn held() -> Option<String> {
 pub fn ask_when_due(root: &Root) {
     let Ok(version) = stage::running_version(root) else { return };
     if !due(&version) {
+        return;
+    }
+    // A write that waits for the owner's signature is not asked for at
+    // every start: the note says it, once.
+    if own::holds_for_signature()
+        && held::version(Path::new(held::FOLDER), held::RESCUE).as_deref() == Some(&version)
+    {
         return;
     }
     match request::start(&What::Rescue) {
@@ -186,6 +208,49 @@ pub fn keep(source: &Source<'_>, release: &Release) {
 /// release's metadata cannot be had.
 pub fn write_current(root: &Root) -> Result<(), Fail> {
     let version = stage::running_version(root)?;
+    if own::holds_for_signature() {
+        return hold(Path::new(held::FOLDER), &version)
+            .map_err(|err| util::failed(&held::FOLDER, err));
+    }
+    write(root, &version)
+}
+
+/// Leaves the note in `folder` that Rescue of Dukovo `version` waits for
+/// the owner's signature, and says so. The Rescue on the partitions, which
+/// the owner signed, is left as it is.
+fn hold(folder: &Path, version: &str) -> std::io::Result<()> {
+    held::hold_version(folder, held::RESCUE, version)?;
+    stage::say(&format!(
+        "Rescue is not written from Dukovo {version} until it can be signed for Secure Boot: \
+         run `secureboot sign`; the Rescue there stays"
+    ));
+    Ok(())
+}
+
+/// For `secureboot sign`, before it signs Rescue: if a note says a Rescue
+/// waits, writes Rescue of the release that runs, as [`write_current`]
+/// does and even while holding, and removes the note. `false` when there
+/// was no note. The files written carry no signature of the owner's: `sign`
+/// adds it in place afterward, to every boot program of each partition.
+///
+/// # Errors
+///
+/// As [`write_current`]; the note stays, so that the next `sign` writes
+/// again.
+pub(crate) fn write_held(root: &Root) -> Result<bool, Fail> {
+    let folder = Path::new(held::FOLDER);
+    if held::version(folder, held::RESCUE).is_none() {
+        return Ok(false);
+    }
+    let version = stage::running_version(root)?;
+    write(root, &version)?;
+    held::clear(folder, held::RESCUE).map_err(|err| util::failed(&held::FOLDER, err))?;
+    Ok(true)
+}
+
+/// Writes Rescue of the release `version` that runs, on each partition.
+fn write(root: &Root, version: &str) -> Result<(), Fail> {
+    let version = version.to_string();
     let _lock = place::lock_for_rescue(LOCK_WAIT)?;
     if !crate::priority::idle_io() {
         stage::say(
@@ -488,5 +553,16 @@ mod tests {
         let none = Release { version: "0.16.0".into(), ..release };
         assert!(copy_lists(&from, &dir.join("none"), &none).unwrap_err().contains("no list"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rescue_that_waits_leaves_a_note_of_its_version_and_writes_nothing() {
+        let folder = crate::secureboot::own::testing::scratch("keep-rescue-hold");
+        assert_eq!(held::version(&folder, held::RESCUE), None);
+        hold(&folder, "1.2.0").unwrap();
+        assert_eq!(held::version(&folder, held::RESCUE).as_deref(), Some("1.2.0"));
+        hold(&folder, "1.2.1").unwrap();
+        assert_eq!(held::version(&folder, held::RESCUE).as_deref(), Some("1.2.1"));
+        assert!(!folder.join(format!("{}.partial", held::RESCUE)).exists());
     }
 }

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0961. A startup image is a stub that names its kernel and modules by SHA-256
 
-- Status: Accepted
+- Status: Accepted; the images are signed, and the boot manager refuses one whose `.sbat` generation is below the machine's level, since [0966](0966-boot-programs-are-signed-with-authenticode-in-dukovo-s-own-rust-after-the-three-builds-agree-and-a-signed-release-strips-back-to-ci-s-build.md) and [0969](0969-the-boot-manager-refuses-revoked-startup-images-by-sbat.md)
 - Date: 2026-12-04
 
 ## Context
@@ -51,7 +51,10 @@ past a few MiB is copied over memory the firmware owns.
     word the kernel finds the module by.
   - `.sbat` is two lines: the SBAT header and the stub's own entry, as
     shim's SBAT format has them, so that a revocation list can name a
-    version of the stub when Secure Boot comes.
+    version of the stub when Secure Boot comes. The entry's generation is
+    `STUB_SBAT_GENERATION` in `ob`, which a release raises when a flaw in
+    the stub must not be started again; the boot manager refuses an image
+    below the machine's level.
 - **The image holds no kernel and no archive.** It names them by hash and
   the stub reads them from beside it, so an image is about 100 KiB, the
   kernel and the startup archive stay one copy each, and every kind of

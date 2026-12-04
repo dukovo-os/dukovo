@@ -82,6 +82,12 @@ pub struct Answers {
     /// on a serial port or not, if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial_console: Option<bool>,
+    /// Whether the install turns Secure Boot on with Dukovo's certificate
+    /// once the system is installed, as `secureboot enroll dukovo
+    /// --microsoft` does: only a firmware in setup mode takes it, and an
+    /// install that cannot is not failed by it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secure_boot: bool,
     /// The screen reader, text size, sticky keys and slow keys of the
     /// installed system (ADR 0422): as they are when not given, but for
     /// the screen reader, which is on if the installer runs with it.
@@ -1003,6 +1009,17 @@ pub(crate) mod tests {
         let saved = String::from_utf8(on.to_saved()).unwrap();
         assert!(saved.contains("\"serial_console\": true"), "{saved}");
         assert_eq!(Answers::parse(saved.as_bytes()).unwrap().serial_console, Some(true));
+    }
+
+    #[test]
+    fn secure_boot_is_left_alone_unless_the_answers_turn_it_on() {
+        let answers = Answers::parse(EXAMPLE.as_bytes()).unwrap();
+        assert!(!answers.secure_boot);
+        assert!(!String::from_utf8(answers.to_saved()).unwrap().contains("secure_boot"));
+        let on = Answers { secure_boot: true, ..answers };
+        let saved = String::from_utf8(on.to_saved()).unwrap();
+        assert!(saved.contains("\"secure_boot\": true"), "{saved}");
+        assert!(Answers::parse(saved.as_bytes()).unwrap().secure_boot);
     }
 
     #[test]

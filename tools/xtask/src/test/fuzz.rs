@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `ob test fuzz`: runs the cargo-fuzz targets of the update path's
-//! parsers and verifiers (ADR 0536) and of the boot manager's readers of
-//! the EFI system partition and of a startup image (ADR 0960), which are
-//! in `userspace/programs/fuzz`.
+//! parsers and verifiers (ADR 0536), of the boot manager's readers of the
+//! EFI system partition and of a startup image (ADR 0960), and of the
+//! readers of Secure Boot's signatures and key variables (ADR 0966), which
+//! are in `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -24,7 +25,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 11] = [
+pub const TARGETS: [&str; 12] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -36,6 +37,7 @@ pub const TARGETS: [&str; 11] = [
     "slot-state",
     "fatmap-locate",
     "startup-image",
+    "authenticode-parse",
 ];
 
 /// The fuzz crate, relative to the root of the tree.
