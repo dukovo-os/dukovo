@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # The lab PC's side of the containers/compose test: it copies the folder
-# compose-demo, a Compose file and a Containerfile, into the lab account's
+# compose-demo, a Compose file and a Dockerfile, into the lab account's
 # home as `demo`.
 #
 #   copy-compose.sh MACHINE PORT

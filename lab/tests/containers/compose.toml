@@ -5,15 +5,15 @@
 # disk, with nginx and postgres pulled from Docker Hub in place of loaded
 # archives (ADR 0644). Docker Compose runs a web server with its database
 # under Podman: `podman compose up -d` starts Podman's API service on
-# demand, builds `tiny` from a Containerfile through Podman's build
+# demand, builds `tiny` from a Dockerfile through Podman's build
 # endpoint and makes the three containers on a network of the project's own.
 # The test waits for both health checks, asks `web` for `db` by name,
 # fetches nginx's page through the published port, lists and logs the
 # project, and takes it down with its volume. `docker compose` then does the
 # same under the other name. The lab PC copies the project, a Compose file
-# and a Containerfile, as for containers/run it copies images; the machine
+# and a Dockerfile, as for containers/run it copies images; the machine
 # needs the network for Docker Hub.
-about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub: podman compose up -d starts Podman's API service on demand, builds a third service from a Containerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose does the same (ADR 0644)"
+about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub: podman compose up -d starts Podman's API service on demand, builds a third service from a Dockerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose does the same (ADR 0644)"
 time = "60m"
 host_needs = ["scp", "ssh"]
 

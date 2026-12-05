@@ -8,17 +8,17 @@
 //! home.
 //!
 //! Its Compose file has `web`, nginx behind port 8081 that waits for `db`,
-//! which is postgres with a named volume and a health check, and for
-//! the image `tiny`, built from a Containerfile of busybox in the folder beside
-//! it. `podman compose up -d` starts the API service on demand, since Compose speaks to its
-//! socket, builds `tiny` through Podman's build endpoint, and makes the
-//! three containers on a network of the project's own. The case waits for
-//! both health checks to say healthy, which for postgres is the
-//! entrypoint's initialization, and asks `web` for `db` by name
-//! with `getent hosts db`, fetches nginx's page through the published port,
-//! lists and logs the project with `compose ps` and `logs`, and `compose
-//! down -v` leaves no container and no volume. Then `docker compose up -d`
-//! and `down` run once, as the same commands under another name.
+//! which is postgres with a named volume and a health check, and for the image
+//! `tiny`, built from a Dockerfile of busybox in the folder beside it, as
+//! Compose names it. `podman compose up -d` starts the API service on demand,
+//! since Compose speaks to its socket, builds `tiny` through Podman's build
+//! endpoint, and makes the three containers on a network of the project's own.
+//! The case waits for both health checks to say healthy, which for postgres is
+//! the entrypoint's initialization, and asks `web` for `db` by name with
+//! `getent hosts db`, fetches nginx's page through the published port, lists
+//! and logs the project with `compose ps` and `logs`, and `compose down -v`
+//! leaves no container and no volume. Then `docker compose up -d` and `down`
+//! run once, as the same commands under another name.
 //!
 //! The postgres steps wait up to 1500 seconds for the health check without
 //! KVM, and all the steps 4200: run the case with `--timeout 5400`. Each
@@ -35,7 +35,7 @@ const RUN_SECONDS: u64 = 4200;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-compose",
-    about: "Docker Compose runs a web server with its database under Podman (ADR 0644): podman compose up -d starts Podman's API service on demand, builds a third service from a Containerfile through Podman's build endpoint and makes nginx, which depends on postgres, and postgres with a named volume and a health check, on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs list and show the project, and compose down -v leaves no container and no volume; docker compose up -d and down then do the same under the other name",
+    about: "Docker Compose runs a web server with its database under Podman (ADR 0644): podman compose up -d starts Podman's API service on demand, builds a third service from a Dockerfile through Podman's build endpoint and makes nginx, which depends on postgres, and postgres with a named volume and a health check, on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs list and show the project, and compose down -v leaves no container and no volume; docker compose up -d and down then do the same under the other name",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -92,12 +92,13 @@ volumes:
     ))
 }
 
-/// The Containerfile of `tiny`: busybox, saying it is up and waiting.
+/// The Dockerfile of `tiny`: busybox, saying it is up and waiting. Compose
+/// looks for `Dockerfile` in a build's folder and knows no `Containerfile`.
 ///
 /// # Errors
 ///
 /// If the fixtures do not read.
-pub(super) fn tiny_containerfile() -> Result<String, String> {
+pub(super) fn tiny_dockerfile() -> Result<String, String> {
     let busybox = super::super::container_fixtures::fixtures()?["busybox"].reference();
     Ok(format!("FROM {busybox}\nCMD [\"sh\", \"-c\", \"echo tiny-up; sleep 3600\"]\n"))
 }
@@ -211,7 +212,7 @@ mod tests {
 
     #[test]
     fn tiny_builds_from_the_busybox_fixture_and_says_it_is_up() {
-        let text = tiny_containerfile().unwrap();
+        let text = tiny_dockerfile().unwrap();
         assert!(text.starts_with("FROM docker.io/library/busybox:1.38.0\n"));
         assert!(text.contains("echo tiny-up"));
         assert!(SCRIPT.contains("'tiny-up'"));

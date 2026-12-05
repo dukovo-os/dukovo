@@ -530,7 +530,7 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
     write(&build.join("Containerfile"), CONTAINERFILE)?;
     write(&build.join("greeting.txt"), GREETING)?;
     write(&compose.join("compose.yaml"), &super::containers_compose::compose_file()?)?;
-    write(&tiny.join("Containerfile"), &super::containers_compose::tiny_containerfile()?)?;
+    write(&tiny.join("Dockerfile"), &super::containers_compose::tiny_dockerfile()?)?;
     let cache = ctx.target.join("containers-podman").join("archives");
     let mut archives = Vec::new();
     for (name, fixture) in container_fixtures::fixtures()? {
