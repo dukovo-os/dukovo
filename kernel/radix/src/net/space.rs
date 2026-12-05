@@ -35,13 +35,15 @@
 //! `members`, which holds the segment's `name_server` too, and before its
 //! `lo`'s stack; and a space's `published`, which a socket's state lock is
 //! never taken under and a machine's stack lock may be (a socket's pools
-//! are made from a copy of the list, after it is let go). A join and a
-//! socket's way to the gateway's port 53 hold `place` and then `members`,
-//! the latter only to read or set the name server's id. No stack lock is
-//! taken under `SEGMENTS` or `members`, and nothing is allocated under
-//! either or under `place`: room is made first, with no lock held.
+//! are made from a copy of the list, after it is let go). A join holds
+//! `place` and then `members` to admit a member or to set the name
+//! server's id, and a socket's way to the gateway's port 53 holds both to
+//! read that id. A space's `hosted` is taken under none of these locks,
+//! nor are they taken under it: [`publish`] and [`leave`] reach its sockets
+//! with it let go. No stack lock is taken under `SEGMENTS` or `members`,
+//! and nothing is allocated under either or under `place`: room is made
+//! first, with no lock held.
 
-use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::array;
@@ -54,7 +56,7 @@ use radix_cap::Rights;
 use radix_klog::{TextBuf, info};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::ports::Tables;
-use radix_net::subnet::{self, Choice, MEMBERS_MAX, Prefixes, Route};
+use radix_net::subnet::{self, Choice, GatewayWay, MEMBERS_MAX, Prefixes, Route};
 use radix_net::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 use radix_sync::Mutex;
 use radix_vfs::next_id;
@@ -190,8 +192,9 @@ pub enum Role {
     /// free hosts of its prefixes.
     Member(Option<Ipv4Address>, Option<Ipv6Address>),
     /// Its name server (ADR 0643), at the gateway's addresses, which takes
-    /// what the members send to the gateway's port 53. It takes no host of
-    /// the prefixes and is not counted among the [`MEMBERS_MAX`] members.
+    /// what the members send to the gateway's port 53 and nothing else of
+    /// the gateway's. It is no member: it takes no member's host and is not
+    /// counted among the [`MEMBERS_MAX`].
     NameServer,
 }
 
@@ -207,6 +210,9 @@ pub struct Where {
     pub prefixes: Prefixes,
     /// The segment's name.
     pub name: TextBuf<16>,
+    /// Whether the space is the segment's name server, at the gateway's
+    /// addresses.
+    pub serves_names: bool,
 }
 
 impl Where {
@@ -256,7 +262,7 @@ pub struct NetworkSpace {
     /// made is not, as Linux's.
     up: AtomicBool,
     place: Mutex<Option<Place>>,
-    ports: Box<Tables, Kmalloc>,
+    ports: Arc<Tables, Kmalloc>,
     published: Mutex<Vec<Published, Kmalloc>>,
     /// Its sockets that listen or are bound to a UDP port, which
     /// [`publish`] gives its pools and parts to.
@@ -420,6 +426,8 @@ impl Segment {
 /// Why [`join`] failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinError {
+    /// The space would be the name server of a segment of another user's.
+    NotOwner,
     /// The space has a place already.
     Exists,
     /// An address asked for is taken, or is the gateway's; or the segment
@@ -437,6 +445,7 @@ impl JoinError {
     /// The status it is.
     pub fn status(self) -> Status {
         match self {
+            JoinError::NotOwner => error(Kernel::MissingRights),
             JoinError::Exists => File::Exists.status(0),
             JoinError::Occupied => error(Kernel::Occupied),
             JoinError::Invalid => error(Kernel::InvalidArgument),
@@ -464,6 +473,12 @@ const LO_ADDRESSES: usize = 8;
 ///
 /// See [`JoinError`].
 pub fn join(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), JoinError> {
+    // A name server answers every member's questions about names: only its
+    // owner's space may, not one of another person's who was given the
+    // segment's capability.
+    if role == Role::NameServer && space.owner != segment.owner {
+        return Err(JoinError::NotOwner);
+    }
     loop {
         // Room for a member is made first, with no lock held: nothing
         // allocates under `place`. A name server is no member and needs none.
@@ -547,19 +562,35 @@ impl Members {
     }
 }
 
-/// Takes `space` off its segment, if it is on one.
+/// Takes `space` off its segment, if it is on one, and has its sockets that
+/// listen or are bound to a port let go of the segment's stack, so that
+/// what is sent there to the addresses it had reaches whatever space takes
+/// them next, and a name server that comes after it gets port 53.
 pub fn leave(space: &NetworkSpace) {
     let taken = space.place.lock().take();
     if let Some(place) = taken {
-        place.depart(space);
+        let segment = place.depart(space);
+        space.leave_hosts(&segment.interface);
     }
 }
 
 impl Place {
-    /// Takes `space`'s addresses off its segment and its own `lo`: a name
-    /// server's going gives the gateway's port 53 back to the machine's
-    /// resolver.
-    fn depart(self, space: &NetworkSpace) {
+    /// A copy of it, as [`NetworkSpace::place`] gives it.
+    fn copy(&self) -> Where {
+        Where {
+            interface: self.segment.interface.clone(),
+            v4: self.v4,
+            v6: self.v6,
+            prefixes: self.segment.prefixes,
+            name: self.segment.name.clone(),
+            serves_names: self.serves_names,
+        }
+    }
+
+    /// Takes `space`'s addresses off its segment and its own `lo`, and gives
+    /// back the segment: a name server's going gives the gateway's port 53
+    /// back to the machine's resolver.
+    fn depart(self, space: &NetworkSpace) -> SegmentRef {
         let Place { segment, v4, v6, serves_names } = self;
         {
             let mut members = segment.members.lock();
@@ -578,6 +609,7 @@ impl Place {
                 segment.name()
             );
         }
+        segment
     }
 }
 
@@ -589,10 +621,11 @@ pub fn route(space: &NetworkSpace, to: IpAddress) -> Route {
 
 /// The stacks and the addresses on them where a socket of a space bound to
 /// `address` (any if none) and to the interface numbered `device` (0 for
-/// none), of `versions` of IP, is: its `lo`, up or down, as a Linux socket
-/// binds and listens on a `lo` that is down (nothing is sent through it
-/// until it is up), and its place on a segment, for any address at its own
-/// addresses there and for one of its own at that one.
+/// none), of `versions` of IP, with its port, is: its `lo`, up or down, as a
+/// Linux socket binds and listens on a `lo` that is down (nothing is sent
+/// through it until it is up), and its place on a segment, for any address
+/// at its own addresses there and for one of its own at that one, on any
+/// port, or on port 53 alone for a name server's (ADR 0643).
 pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, 3>>;
 
 impl NetworkSpace {
@@ -602,12 +635,12 @@ impl NetworkSpace {
     }
 
     /// What its sockets may use of the machine.
-    pub fn authority(&self) -> Authority {
-        self.authority
+    pub fn authority(&self) -> &Authority {
+        &self.authority
     }
 
-    /// Its tables of ports.
-    pub fn ports(&self) -> &Tables {
+    /// Its tables of ports, which a port taken in them keeps.
+    pub fn ports(&self) -> &Arc<Tables, Kmalloc> {
         &self.ports
     }
 
@@ -631,24 +664,20 @@ impl NetworkSpace {
         InterfaceRef::Space(self.loopback.clone())
     }
 
-    /// Whether the segment it is on has a name server (ADR 0643), which
-    /// takes what it sends to the gateway's port 53. Only the way to that
-    /// port asks: the answer takes its place's lock and its segment's
-    /// members' lock.
-    pub fn segment_serves_names(&self) -> bool {
+    /// A copy of its place on a segment, if it has one, and which way what
+    /// it sends to the gateway's `port` goes (ADR 0643), in one hold of its
+    /// place's lock: the segment's members' lock is taken under it, to ask
+    /// whether the segment has a name server, for port 53 alone.
+    pub fn gateway(&self, port: u16) -> Option<(Where, GatewayWay)> {
         let place = self.place.lock();
-        place.as_ref().is_some_and(|place| place.segment.members.lock().name_server.is_some())
+        let place = place.as_ref()?;
+        let way = subnet::gateway_way(port, || place.segment.members.lock().name_server.is_some());
+        Some((place.copy(), way))
     }
 
     /// A copy of its place on a segment, if it has one.
     pub fn place(&self) -> Option<Where> {
-        self.place.lock().as_ref().map(|place| Where {
-            interface: place.segment.interface.clone(),
-            v4: place.v4,
-            v6: place.v6,
-            prefixes: place.segment.prefixes,
-            name: place.segment.name.clone(),
-        })
+        self.place.lock().as_ref().map(Place::copy)
     }
 
     /// The address of `like`'s version a connection made through a
@@ -675,9 +704,15 @@ impl NetworkSpace {
         [Some(self.lo()), place].into_iter().flatten()
     }
 
-    /// The stacks a socket bound to `address` and `device` is on, as
+    /// The stacks a socket bound to `address`, `device` and `port` is on, as
     /// [`Stacks`] says, with the address its part there is bound to.
-    pub fn stacks(&self, address: Option<IpAddress>, device: u32, versions: Versions) -> Stacks {
+    pub fn stacks(
+        &self,
+        address: Option<IpAddress>,
+        device: u32,
+        versions: Versions,
+        port: u16,
+    ) -> Stacks {
         let mut found: [Option<(InterfaceRef, Option<IpAddress>)>; 3] = [None, None, None];
         let mut at = 0;
         let lo_has = |address: IpAddress| self.loopback.stack.lock().has_address(address);
@@ -685,7 +720,10 @@ impl NetworkSpace {
             found[at] = Some((self.lo(), address));
             at += 1;
         }
-        if let Some(place) = self.place().filter(|_| device == 0 || device == 2) {
+        let on_segment = |place: &Where| {
+            (device == 0 || device == 2) && subnet::on_segment(port, place.serves_names)
+        };
+        if let Some(place) = self.place().filter(on_segment) {
             let segment = InterfaceRef::Space(place.interface.clone());
             match address {
                 None => {
@@ -902,6 +940,25 @@ impl NetworkSpace {
         let _ = push(&self.hosted, socket);
     }
 
+    /// Has each socket noted by [`NetworkSpace::host`] let go of `segment`'s
+    /// stack, which the space has left: one at a time, with `hosted` let go
+    /// while the socket's own lock is taken, and with nothing to allocate,
+    /// as leaving cannot fail. The list is walked from its end, so that the
+    /// sockets that are gone, which [`NetworkSpace::host`] takes out of it
+    /// meanwhile, move none of those still to be reached past the walk; and
+    /// one noted after the walk began was noted after the place went, and
+    /// lets go of the segment itself (`InetSocket`'s `hosted`).
+    fn leave_hosts(&self, segment: &Interface) {
+        let mut at = self.hosted.lock().len();
+        while at > 0 {
+            at -= 1;
+            let socket = self.hosted.lock().get(at).and_then(Weak::upgrade);
+            if let Some(socket) = socket {
+                socket.leave_segment(segment);
+            }
+        }
+    }
+
     /// The sockets noted by [`NetworkSpace::host`] that still live.
     fn hosts(&self) -> Result<Vec<Arc<InetSocket, Kmalloc>, Kmalloc>, Status> {
         let hosted = self.hosted.lock();
@@ -931,6 +988,8 @@ impl NetworkSpace {
 
 impl Drop for NetworkSpace {
     fn drop(&mut self) {
+        // No socket of the space lives to let go of the segment's stack:
+        // each keeps the space.
         if let Some(place) = self.place.get_mut().take() {
             place.depart(self);
         }

@@ -85,6 +85,7 @@ use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_klog::warn;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::Stack;
+use radix_net::ports::Ranges;
 use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::{icmp, tcp, udp};
 use radix_net::smoltcp::time::Duration;
@@ -186,20 +187,20 @@ impl Kind {
 }
 
 /// What a network capability lets its holder do: its rights, and its
-/// range of ports, as (first, count).
+/// range of ports; or what a network space's sockets may use of the
+/// machine, which the capabilities in its maker's network slots allow
+/// together: their rights, and the range of each that has the receive
+/// right (ADR 0638).
 #[derive(Clone, Copy, Debug)]
 pub struct Authority {
     pub rights: Rights,
-    pub ports: (u64, u64),
+    pub ports: Ranges,
 }
 
 impl Authority {
     /// Whether it has the receive right for `port`.
     pub fn receives_on(&self, port: u16) -> bool {
-        let (first, count) = self.ports;
-        self.rights.contains(Rights::RECEIVE)
-            && u64::from(port) >= first
-            && u64::from(port) < first.saturating_add(count)
+        self.rights.contains(Rights::RECEIVE) && self.ports.has(port)
     }
 }
 
@@ -707,7 +708,7 @@ impl State {
     /// ping that goes out through it needs to be free there.
     fn tables(&self, protocol: Protocol) -> TablesRef {
         match &self.space {
-            Some(space) if protocol != Protocol::Ping => TablesRef::Space(space.clone()),
+            Some(space) if protocol != Protocol::Ping => TablesRef::Space(space.ports().clone()),
             _ => TablesRef::machine(),
         }
     }
@@ -717,8 +718,8 @@ impl State {
     fn datagram_parts(&mut self, address: Option<IpAddress>, port: u16) -> Result<(), Status> {
         self.parts.try_reserve_exact(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
         let version = self.version();
-        let stacks =
-            stacks_for(self.space.as_deref(), address, self.options.device, self.versions());
+        let (device, versions) = (self.options.device, self.versions());
+        let stacks = stacks_for(self.space.as_deref(), address, device, versions, port);
         for (interface, bound) in stacks {
             let target = core::ptr::from_ref::<Interface>(&interface);
             let groups = self.memberships.iter().filter(|m| core::ptr::eq(m.interface, target));
@@ -771,18 +772,24 @@ impl State {
             Route::Loopback => Err(unreachable),
             Route::Segment => {
                 let place = space.place().ok_or(unreachable)?;
+                // A name server's sockets are the gateway's on the segment
+                // at port 53 alone: one that is not bound is at none, and a
+                // ping, which goes to port 0, has an ident and no port.
+                let port = if to.1 == 0 { 0 } else { self.local.map_or(0, |(_, port)| port) };
+                if !subnet::on_segment(port, place.serves_names) {
+                    return Err(unreachable);
+                }
                 let interface = InterfaceRef::Space(place.interface.clone());
                 let from = Some(place.address_for(to.0));
                 Ok(Egress { interface, to, outside: false, gateway: None, from })
             }
             Route::Gateway => {
-                let place = space.place().ok_or(unreachable)?;
+                let (place, way) = space.gateway(to.1).ok_or(unreachable)?;
                 let from = Some(place.address_for(to.0));
                 // The name server holds the gateway's addresses on the
                 // segment: what goes to it is addressed as the program gave
                 // it, and its answers come from the gateway's address.
-                if subnet::gateway_way(to.1, || space.segment_serves_names()) == GatewayWay::Segment
-                {
+                if way == GatewayWay::Segment {
                     let interface = InterfaceRef::Space(place.interface);
                     return Ok(Egress { interface, to, outside: false, gateway: None, from });
                 }
@@ -1179,12 +1186,13 @@ fn keep<T: TryFrom<u64>>(value: u64, max: u64) -> Result<T, Status> {
 /// address, else those that have it, only `device` when it is bound to
 /// one; for a space's, its `lo` and its place on its segment, the latter
 /// for any address at its own addresses, never at another member's
-/// (ADR 0638).
+/// (ADR 0638), and for a name server's only at `port` 53 (ADR 0643).
 fn stacks_for(
     space: Option<&space::NetworkSpace>,
     address: Option<IpAddress>,
     device: u32,
     versions: Versions,
+    port: u16,
 ) -> impl Iterator<Item = (InterfaceRef, Option<IpAddress>)> {
     let machine = net::interfaces()
         .filter(move |interface| {
@@ -1193,7 +1201,8 @@ fn stacks_for(
                 && address.is_none_or(|address| interface.stack.lock().has_address(address))
         })
         .map(move |interface| (InterfaceRef::Machine(interface), address));
-    let own = space.into_iter().flat_map(move |space| space.stacks(address, device, versions));
+    let own =
+        space.into_iter().flat_map(move |space| space.stacks(address, device, versions, port));
     machine.chain(own)
 }
 
@@ -1325,7 +1334,7 @@ impl InetSocket {
 
     /// Binds it to `given` through `authority` (radix-file(2)'s
     /// `bind_address`), for `owner`.
-    pub fn bind(&self, given: Given, authority: Authority, owner: Owner) -> Result<(), Status> {
+    pub fn bind(&self, given: Given, authority: &Authority, owner: Owner) -> Result<(), Status> {
         {
             let mut state = self.locked();
             if state.local.is_some() || state.phase != Phase::Fresh {
@@ -1361,6 +1370,20 @@ impl InetSocket {
         if let Some(me) = self.me.get() {
             space.host(me.clone());
         }
+        // And before the space's place is looked at: a leave of its segment
+        // meanwhile finds it, or this finds that the place its parts and
+        // pools on the segment were made for has gone, and lets go of them,
+        // or both.
+        let place = space.place();
+        let lo = space.lo();
+        let left = |interface: &InterfaceRef, address: Option<IpAddress>| {
+            let kept = place.as_ref().is_some_and(|place| {
+                interface.is(&place.interface)
+                    && address.is_some_and(|at| subnet::own_on_segment(at, place.v4, place.v6))
+            });
+            matches!(interface, InterfaceRef::Space(_)) && !interface.is(&lo) && !kept
+        };
+        Self::release_on(&mut self.locked(), left);
         for entry in space.entries_for(self.kind.protocol(), port).into_iter().flatten() {
             self.publish(&entry);
         }
@@ -1373,11 +1396,13 @@ impl InetSocket {
         &self,
         state: &mut State,
         endpoint: Endpoint,
-        authority: Option<Authority>,
+        authority: Option<&Authority>,
     ) -> Result<(), Status> {
         let (address, port) = endpoint;
         if let Some(address) = address
-            && stacks_for(state.space.as_deref(), Some(address), 0, Versions::Both).next().is_none()
+            && stacks_for(state.space.as_deref(), Some(address), 0, Versions::Both, port)
+                .next()
+                .is_none()
         {
             return Err(status(Kernel::AddressNotAvailable));
         }
@@ -1528,8 +1553,8 @@ impl InetSocket {
         let mut pools = Vec::new_in(kmalloc());
         pools.try_reserve_exact(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
         let version = state.version();
-        let stacks =
-            stacks_for(state.space.as_deref(), address, state.options.device, state.versions());
+        let (device, versions) = (state.options.device, state.versions());
+        let stacks = stacks_for(state.space.as_deref(), address, device, versions, port);
         for (interface, bound) in stacks {
             let shape = Shape { address: bound, port, version, options: state.options };
             match ListenPool::start(&interface, shape, backlog, &state.wakers, None) {
@@ -3397,7 +3422,7 @@ impl InetSocket {
         let backlog = state.pools.first().map_or(1, |pool| pool.members.lock().backlog);
         state.pools.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
         let version = state.version();
-        for (interface, bound) in stacks_for(None, entry.address, 0, versions) {
+        for (interface, bound) in stacks_for(None, entry.address, 0, versions, entry.host) {
             let shape = Shape { address: bound, port: entry.host, version, options: state.options };
             let pool = ListenPool::start(&interface, shape, backlog, &state.wakers, Some(entry))?;
             // Room was reserved above.
@@ -3410,7 +3435,7 @@ impl InetSocket {
     fn publish_parts(state: &mut State, entry: &Entry, versions: Versions) -> Result<(), Status> {
         state.parts.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
         let version = state.version();
-        for (interface, bound) in stacks_for(None, entry.address, 0, versions) {
+        for (interface, bound) in stacks_for(None, entry.address, 0, versions, entry.host) {
             let none = iter::empty();
             let mut part = udp_part(
                 interface,
@@ -3428,6 +3453,31 @@ impl InetSocket {
             state.parts.rotate_right(1);
         }
         Ok(())
+    }
+
+    /// Lets go of its pools and parts on `segment`'s stack, a segment its
+    /// space has left (ADR 0638), so that they take nothing sent there to
+    /// the addresses the space had, which another space may take.
+    pub fn leave_segment(&self, segment: &Interface) {
+        Self::release_on(&mut self.locked(), |interface, _| interface.is(segment));
+    }
+
+    /// Takes its pools and parts away whose stack and address there `gone`
+    /// names.
+    fn release_on(state: &mut State, gone: impl Fn(&InterfaceRef, Option<IpAddress>) -> bool) {
+        let local = state.local.and_then(|(address, _)| address);
+        while let Some(at) =
+            state.pools.iter().position(|pool| gone(&pool.interface, pool.shape.address))
+        {
+            let pool = state.pools.swap_remove(at);
+            release_pool(&pool);
+        }
+        while let Some(at) =
+            state.parts.iter().position(|part| gone(&part.interface, part.bound.or(local)))
+        {
+            let part = state.parts.remove(at);
+            release_part(part, false, &mut None);
+        }
     }
 
     /// Takes what `id` made away: its pools and parts.

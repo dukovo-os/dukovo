@@ -43,6 +43,7 @@ use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
+use radix_net::ports::Ranges;
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::view::AttachFlags;
@@ -3442,7 +3443,7 @@ pub(super) fn bind_address_of(
     }
     let owner =
         Owner { program: user.process.posix.lock().program, process: user.process.number() };
-    socket.bind(address()?, authority, owner)
+    socket.bind(address()?, &authority, owner)
 }
 
 /// `connect_address`: connects the network socket `found` designates to
@@ -3791,12 +3792,12 @@ fn network(
         let object = objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, needs)?.1;
         // A segment's capability is no network's.
         let Object::NetworkSpace(space) = object else { return Err(error(Kernel::WrongKind)) };
-        let authority = inet::Authority { rights: cap.rights(), ports: (0, 65_536) };
+        let authority = inet::Authority { rights: cap.rights(), ports: Ranges::of(0, 65_536) };
         return Ok((authority, Some(space)));
     }
     cap.check(ObjectKind::Network, needs).map_err(cap_error)?;
-    let ports = cap.range().ok_or(error(Kernel::WrongKind))?;
-    Ok((inet::Authority { rights: cap.rights(), ports }, None))
+    let (first, count) = cap.range().ok_or(error(Kernel::WrongKind))?;
+    Ok((inet::Authority { rights: cap.rights(), ports: Ranges::of(first, count) }, None))
 }
 
 /// The address, radix-network(2)'s Address, the caller's `buffer` holds.

@@ -12,7 +12,7 @@ use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
 use crate::subnet::{
     Choice, GatewayWay, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6,
-    gateway_way, own_on_segment, route,
+    gateway_way, on_segment, own_on_segment, route,
 };
 use crate::tests::{tcp_memory, udp_memory};
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
@@ -291,6 +291,22 @@ fn any_other_port_of_the_gateway_is_carried_without_asking_for_a_name_server() {
     for port in [0, 80, 853, 5353, 8053] {
         let asked = || panic!("port {port} asked whether the segment has a name server");
         assert_eq!(gateway_way(port, asked), GatewayWay::Carried, "port {port}");
+    }
+}
+
+#[test]
+fn a_name_server_is_on_the_segment_at_port_53_alone() {
+    assert!(on_segment(53, true));
+    // A socket that is not bound has port 0.
+    for port in [0, 80, 853, 5353, 8053] {
+        assert!(!on_segment(port, true), "port {port}");
+    }
+}
+
+#[test]
+fn a_member_is_on_the_segment_at_every_port() {
+    for port in [0, 53, 80, 8053] {
+        assert!(on_segment(port, false), "port {port}");
     }
 }
 
