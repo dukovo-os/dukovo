@@ -50,23 +50,27 @@ override:
 
 # SETTINGS
 
-*service_version* = _1_ | _2_
+*service_version* = _1_ | _2_ | _3_
 	The version of this format the file was written for; every file has
 	it. A later Dukovo reads every earlier version. A file for a version
 	newer than this Dukovo knows is refused, with a message to update
 	Dukovo. Version 2, which Dukovo 1.0 and later read, adds *requires*,
 	*wants*, *after*, *give_up_after*, *[ready]*, *[health]* and *[stop]*; a
-	version 1 file with one of them is refused with that fix. A file
-	that uses none of them may stay version 1, which every Dukovo reads.
+	version 1 file with one of them is refused with that fix. Version 3
+	adds *[container]*; a file of an earlier version with it is refused
+	the same way. A file that uses none of them may stay version 1, which
+	every Dukovo reads.
 
 *description* = _"text"_
 	What it is, in a few words, for *service status*.
 
 *program* = _"path"_
-	The program's absolute path. Every file has it.
+	The program's absolute path. Every file has it but one that runs a
+	container, which leaves it out (see CONTAINERS).
 
 *arguments* = [_"word"_, ...]
-	Its arguments, after the program's name; none unless set.
+	Its arguments, after the program's name; none unless set, and none
+	in a file that runs a container.
 
 *environment*
 	A table of more of its environment, a variable a line, such as
@@ -271,6 +275,68 @@ override:
 	[stop]
 	signal = "SIGQUIT"
 	timeout = 30
+	```
+
+*container*
+	The container it runs, in a table *[container]* of its own, in place
+	of *program* and *arguments* (ADR 0646); version 3 (see CONTAINERS).
+	Its keys:
+
+	*container.image* = _"reference"_
+		The image, by its full reference: a registry, a path, and a tag,
+		a digest or both, such as *"docker.io/library/nginx:1.29.3"*
+		or *"ghcr.io/owner/app@sha256:"* and 64 hex digits. A digest
+		pins the image to one build. Every file with a *[container]*
+		has it. A short name such as *"nginx"* is refused: a short
+		name's resolution can ask a question, and Spark cannot answer
+		one.
+
+	*container.command* = [_"word"_, ...]
+		The command the container runs in place of the image's own,
+		with its arguments; the image's own unless set.
+
+	*container.publish* = [_"port"_, ...]
+		The ports published on the machine, in Podman's forms
+		_HOST_:_CONTAINER_ and _ADDRESS_:_HOST_:_CONTAINER_, each with
+		*/udp* after it for UDP (*/tcp* is the default and may be
+		written). _ADDRESS_ is an IPv4 address, or an IPv6 address in
+		brackets. A range of ports is refused, and so is a port left out
+		for Podman to choose: name each port. Each _HOST_ is one of *network.listen*'s ports, which is the
+		firewall's rule for a program that listens (*firewall*(8)).
+		None unless set.
+
+	*container.volumes* = [_"mount"_, ...]
+		The mounts, _SOURCE_:_DESTINATION_ and _SOURCE_:_DESTINATION_:*ro*,
+		which keeps the container from changing it. _DESTINATION_ is an
+		absolute path in the container. _SOURCE_ is an absolute path of
+		the machine, which a place of *files.read* holds and the volume
+		says *ro* for, or one of *files.read-write*, *files.mount* or
+		*files.shared* holds; or the name of a volume, letters, digits,
+		*\_*, *.* and *-*, starting with a letter or a digit, which Podman
+		keeps in the service's own storage. A relative path is refused.
+		Only *ro* is taken as an option. None unless set.
+
+	*container.environment*
+		A table of the container's environment, a variable a line, as
+		*environment* is for a program. The top *environment* is
+		Podman's. None unless set.
+
+	*container.network* = _"default"_ | _"none"_ | _"name"_
+		The network the container is on: *"default"* (the same as
+		leaving it out), *"none"* for no network, or a network made by
+		*podman network create*. Podman's network modes, such as
+		*"host"*, are refused. A container with *publish* has a
+		network.
+
+	*container.pull* = _"missing"_ | _"always"_ | _"never"_
+		When Podman pulls the image: when the machine has not got it
+		(*"missing"*, the default), at each start, or never.
+
+	```
+	[container]
+	image = "docker.io/library/nginx:1.29.3"
+	publish = ["8080:80"]
+	volumes = ["/shared/www:/usr/share/nginx/html:ro"]
 	```
 
 *account* = _"name"_
@@ -681,6 +747,69 @@ port 8080" of a service that waits.
 A program that listens for itself and cannot take an inherited
 descriptor is not helped: name no socket for it. *nginx*'s wrapper
 turns the descriptors into its *NGINX* variable (see the handbook's nginx chapter).
+
+# CONTAINERS
+
+A file with a *[container]* runs a container as a service (ADR 0646): the
+same file, the same permission names, the same *service* commands, started
+at boot. It needs *service_version = 3*, and leaves out *program* and
+*arguments*: *"a container service runs Podman: leave `program` out"*.
+
+*service check* and Spark refuse a file whose *container.image* is not a
+reference in full, whose *container.publish* port is not one of
+*network.listen*'s, or whose *container.volumes* source is in neither
+*files.read* nor *files.read-write*, each with the setting, the value and
+what to change. Pulling an image, and the container's own connections
+out, need *network.outbound = true*, which the check does not ask for.
+
+A container service runs the Podman bundle's *podman*, which is installed
+for everyone (*bundle install io.podman.podman --for-everyone*), in the
+foreground, with these arguments, which *service status* shows as its
+*Runs* line:
+
+```
+podman --root STATE/storage --runroot LIVE/storage
+  run --name service-NAME --replace --rm --pull=PULL --sdnotify=ignore
+  --log-driver=passthrough --stop-timeout=SECONDS
+  [-p PORT]... [-v MOUNT]... [-e VARIABLE=value]...
+  [--network NETWORK] IMAGE [COMMAND...]
+```
+
+_STATE_ is the service's folder of _/system/state/services_, where Podman
+keeps its images, containers and volumes, and _LIVE_ its live folder
+(_/system/live/_name_, or _/system/live/services/_account_ for a service
+with an *account*). The container is named *service-*_name_, so that
+*podman ps* shows which service it is. *--log-driver=passthrough* gives
+the container's output to the service's log. *service stop* sends
+*stop.signal* to Podman, which stops the container, and
+*--stop-timeout* is *stop.timeout*. *ready.when = "listening"* works as
+for any service: the published port is the machine's.
+
+The service's view holds what Podman needs beyond what every service has:
+the Podman bundle's folder, _/devices/fuse_, and its state and live
+folders. It needs no root: a container service may have an *account*.
+
+A website, served from _/shared/www_ in a container, on port 8080:
+
+```
+service_version = 3
+description = "Website"
+account = "web"
+
+[container]
+image = "docker.io/library/nginx:1.29.3"
+command = ["nginx", "-g", "daemon off;"]
+publish = ["8080:80"]
+volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+environment = { NGINX_PORT = "80" }
+network = "default"
+pull = "missing"
+
+[permissions]
+network.listen = [8080]
+files.read = ["/shared/www"]
+network.outbound = true
+```
 
 # HEALTH CHECKS
 
