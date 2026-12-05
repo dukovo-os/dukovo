@@ -407,7 +407,7 @@ impl Builder<'_, '_> {
             return;
         }
         let Some(hint) = menu.hint() else { return };
-        let normally = menu.screen() == Screen::StartTrouble;
+        let normally = menu.starts_normally();
         let said = words::with_countdown(
             hint.text(Form::Screen),
             menu.seconds_left(),
@@ -769,7 +769,7 @@ fn screen(builder: &mut Builder<'_, '_>, scene: &Scene<'_>) {
         Screen::StartTrouble => {
             builder.mark();
             builder.title(&words::did_not_finish(scene.starts));
-            builder.paragraph(Fixed::NothingChanged.text(), QUIET);
+            builder.paragraph(menu.trouble_line().text(), QUIET);
             builder.rows(menu);
             builder.hint(menu);
         }

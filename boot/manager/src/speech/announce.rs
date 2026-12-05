@@ -98,7 +98,7 @@ pub fn screen(scene: &Scene<'_>) -> Vec<Said> {
         Screen::StartTrouble => {
             add(&mut said, name(menu).unwrap_or_default());
             add(&mut said, &words::did_not_finish(scene.starts));
-            add(&mut said, Fixed::NothingChanged.text());
+            add(&mut said, menu.trouble_line().text());
             said.extend(chosen(menu));
         }
         Screen::CouldNotStart => {
@@ -126,7 +126,7 @@ pub fn screen(scene: &Scene<'_>) -> Vec<Said> {
         (None, None) => {}
     }
     if let Some(seconds) = menu.seconds_left() {
-        let normally = menu.screen() == Screen::StartTrouble;
+        let normally = menu.starts_normally();
         add(&mut said, &words::spoken_countdown(seconds, normally));
     }
     said

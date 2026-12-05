@@ -89,7 +89,7 @@ pub fn frame(scene: &Scene<'_>) -> Frame {
         }
         Screen::StartTrouble => {
             frame.say(&words::did_not_finish(scene.starts));
-            frame.say(Fixed::NothingChanged.text());
+            frame.say(menu.trouble_line().text());
             frame.blank();
             frame.rows(menu.rows(), menu.selected());
         }
@@ -155,7 +155,7 @@ impl Frame {
         let Some(hint) = menu.hint() else { return };
         self.blank();
         let said = menu.note().map_or_else(|| hint.text(Form::Serial), |note| note.text());
-        let normally = menu.screen() == Screen::StartTrouble;
+        let normally = menu.starts_normally();
         self.say(&words::with_countdown(said, menu.seconds_left(), normally, Form::Serial));
     }
 

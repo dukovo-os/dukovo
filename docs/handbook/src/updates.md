@@ -489,7 +489,10 @@ menu, says **Nothing has been changed. Pick what to try:** and offers
 **Start normally**, which starts by itself when you do nothing,
 **Go back to the previous version** when there is one, **Start only the
 essentials**, **Rescue: repair, restore or reinstall** and **More
-choices**, which shows the whole menu. If a start cannot begin at all, a
+choices**, which shows the whole menu. When an update has used up its
+tries, the screen says instead that Start normally goes back to the
+version, or for a firmware update the firmware, before it. If a start
+cannot begin at all, a
 file the update left is missing or damaged, say, the screen says
 **could not start**, tells why, and ten seconds later starts the other
 version if it is whole, or shows the menu with Rescue chosen. It never

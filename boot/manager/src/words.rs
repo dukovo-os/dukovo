@@ -170,6 +170,10 @@ pub enum Fixed {
     ShowTheMenu,
     /// The line under the start-trouble screen's title.
     NothingChanged,
+    /// The line in its place when the update being tried used up its tries.
+    UpdateSetAside,
+    /// The line in its place when a firmware update used up its tries.
+    FirmwareUpdateSetAside,
     /// The edit screen's heading.
     StartOptions,
     /// The install stick's heading, beside "Dukovo" on the screen.
@@ -206,7 +210,7 @@ pub enum Fixed {
 
 impl Fixed {
     /// Every sentence, for the screen's letters (`all`).
-    pub const ALL: [Fixed; 29] = [
+    pub const ALL: [Fixed; 31] = [
         Fixed::SerialHeading,
         Fixed::Troubleshooting,
         Fixed::FullMessages,
@@ -222,6 +226,8 @@ impl Fixed {
         Fixed::MoreChoices,
         Fixed::ShowTheMenu,
         Fixed::NothingChanged,
+        Fixed::UpdateSetAside,
+        Fixed::FirmwareUpdateSetAside,
         Fixed::StartOptions,
         Fixed::InstallStick,
         Fixed::NoReleaseFlags,
@@ -257,6 +263,14 @@ impl Fixed {
             Fixed::MoreChoices => "More choices",
             Fixed::ShowTheMenu => "Show the menu",
             Fixed::NothingChanged => "Nothing has been changed. Pick what to try:",
+            Fixed::UpdateSetAside => {
+                "The update did not finish starting, so Start normally goes back to the version \
+                 before it. Pick what to try:"
+            }
+            Fixed::FirmwareUpdateSetAside => {
+                "The firmware update did not finish starting, so Start normally goes back to the \
+                 firmware before it. Pick what to try:"
+            }
             Fixed::StartOptions => "Start options",
             Fixed::InstallStick => "Install stick",
             Fixed::NoReleaseFlags => "release flags: none",
@@ -714,6 +728,8 @@ mod tests {
                 | Fixed::MoreChoices
                 | Fixed::ShowTheMenu
                 | Fixed::NothingChanged
+                | Fixed::UpdateSetAside
+                | Fixed::FirmwareUpdateSetAside
                 | Fixed::StartOptions
                 | Fixed::InstallStick
                 | Fixed::NoReleaseFlags

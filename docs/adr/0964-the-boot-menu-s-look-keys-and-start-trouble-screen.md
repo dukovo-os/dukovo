@@ -103,9 +103,13 @@ message and waits for a key (ADR 0960).
   to try:" and the choices: start normally, which the countdown starts
   when nobody answers; go back to the previous version, when there is one;
   start only the essentials; Rescue: repair, restore or reinstall; and
-  more choices, which shows the whole menu. After three starts in a row
-  that did not finish, Rescue is chosen, with the sentence of
-  `rescue.cfg`.
+  more choices, which shows the whole menu. When the update being tried
+  has used up its tries, the line under the title says instead that the
+  update, or the firmware update, did not finish starting, so Start
+  normally goes back to the version or the firmware before it. After three
+  starts in a row that did not finish, Rescue is chosen, with the sentence
+  of `rescue.cfg`, and the countdown says "starts in", not "starts
+  normally in".
 - **Could not start** shows "<title> could not start", the stub's reason
   or the firmware's, and what starts next and when, with "Start <it> now"
   and "Show the menu". The next start follows after 10 seconds: a try of

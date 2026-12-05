@@ -94,6 +94,8 @@ pub const VOCABULARY: &[&str] = &[
     "More choices",
     "Show the menu",
     "Nothing has been changed. Pick what to try:",
+    "The update did not finish starting, so Start normally goes back to the version before it. Pick what to try:",
+    "The firmware update did not finish starting, so Start normally goes back to the firmware before it. Pick what to try:",
     "Start options",
     "Install stick",
     "release flags: none",

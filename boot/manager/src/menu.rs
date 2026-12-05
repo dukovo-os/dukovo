@@ -338,6 +338,21 @@ impl<'a> Menu<'a> {
         self.wait_ms.map(seconds_of)
     }
 
+    /// The line under the start-trouble screen's title.
+    #[must_use]
+    pub fn trouble_line(&self) -> Fixed {
+        self.plan.trouble.as_ref().map_or(Fixed::NothingChanged, |trouble| trouble.line)
+    }
+
+    /// Whether the countdown ends in the usual start: on the start-trouble
+    /// screen with its first choice, Start normally, chosen. With Rescue
+    /// chosen after three starts that did not finish, it does not.
+    #[must_use]
+    pub fn starts_normally(&self) -> bool {
+        self.screen == Screen::StartTrouble
+            && self.entries.get(self.selected).is_some_and(|entry| entry.id == "trouble-normal")
+    }
+
     /// The note that replaces the hints.
     #[must_use]
     pub fn note(&self) -> Option<Note> {

@@ -297,6 +297,32 @@ fn the_start_trouble_screen_has_the_choices_of_the_locked_design() {
     );
     assert_eq!(trouble.default, 0);
     assert_eq!(trouble.entries[4].item, Item::MoreChoices);
+    assert_eq!(trouble.line, Fixed::NothingChanged);
+}
+
+#[test]
+fn the_start_trouble_screen_says_an_update_out_of_tries_is_set_aside() {
+    let with_firmware = |version: &str, set: &str| {
+        let mut files = slot_files(version, "2027-01-10");
+        if let SlotFiles::Whole(whole) = &mut files {
+            whole.firmware = Some(String::from(set));
+        }
+        files
+    };
+    let line = |world: &World| world.plan().trouble.as_ref().unwrap().line;
+    // The last try of the update did not finish: Start normally goes back.
+    let spent = State { boot: Some(Slot::B), ..trying(0) };
+    let mut world = World::new().with_state(spent);
+    world.slots[1] = slot_files("1.2.2", "2027-01-10");
+    assert_eq!(line(&world), Fixed::UpdateSetAside);
+    world.slots[0] = with_firmware("1.2.1", "set-1");
+    world.slots[1] = with_firmware("1.2.1", "set-2");
+    assert_eq!(line(&world), Fixed::FirmwareUpdateSetAside);
+    // With a try left, Start normally tries it again: nothing is set aside.
+    let left = State { boot: Some(Slot::B), ..trying(1) };
+    let mut world = World::new().with_state(left);
+    world.slots[1] = slot_files("1.2.2", "2027-01-10");
+    assert_eq!(line(&world), Fixed::NothingChanged);
 }
 
 #[test]
