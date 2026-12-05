@@ -297,6 +297,11 @@ pub const FIOASYNC: u32 = 0x5452;
 /// `TCSBRK`: wait for the output to drain, or send a break.
 pub const TCSBRK: u32 = 0x5409;
 
+/// `fallocate`'s mode that takes room without making the file longer.
+/// Its other bits (holes, zeroed, collapsed, inserted and unshared ranges)
+/// Radix has none of.
+pub const FALLOC_FL_KEEP_SIZE: u64 = 0x01;
+
 /// `SIOCGIFNAME`: the name of the interface whose number a `struct ifreq`
 /// holds.
 pub const SIOCGIFNAME: u32 = 0x8910;

@@ -8,10 +8,10 @@
 // futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
-// descriptors, vectored reads and writes, sendfile, a descriptor's owner, getcpu,
-// the vDSO, a PID namespace's numbers, sequenced packet sockets, the
-// interface requests of ioctl, System V shared memory and semaphores, the
-// namespace links of /proc/self/ns,
+// descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
+// owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
+// sockets, the interface requests of ioctl, System V shared memory and
+// semaphores, the namespace links of /proc/self/ns,
 // user namespaces and their maps, unshare and setns of every kind, a child
 // that is process 1 of a new PID namespace, bind mounts in a mount
 // namespace of the program's own, and a container's credentials, host name
@@ -2256,6 +2256,63 @@ static void sendfile_case(void) {
 	close(fd);
 }
 
+// Whether the `count` bytes at `bytes` are all `value`.
+static int filled_with(const char *bytes, size_t count, char value) {
+	for(size_t i = 0; i < count; i++)
+		if(bytes[i] != value)
+			return 0;
+	return 1;
+}
+
+// fallocate with mode 0 makes a file at least as long as the range, whose
+// new bytes read as zeros, and never shorter; with FALLOC_FL_KEEP_SIZE it
+// leaves the length. Its errors come in Linux's order: a range that is not
+// one, a mode it has not, a descriptor not open for writing, a pipe, a
+// device and an end past the largest offset. Dukovo punches no holes.
+static void fallocate_case(void) {
+	char directory[512], path[PATH_MAX];
+	make_directory(directory, sizeof(directory), "allocated");
+	snprintf(path, sizeof(path), "%s/file", directory);
+	make_file(path, 100, 'f', 0644);
+	int fd = open(path, O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+	if(fd < 0)
+		return;
+	struct stat status;
+	CHECK(syscall(SYS_fallocate, fd, 0, 0L, 50L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 100);
+	CHECK(syscall(SYS_fallocate, fd, 0, 90L, 4000L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 4090);
+	char got[4000];
+	CHECK(pread(fd, got, 10, 90) == 10 && filled_with(got, 10, 'f'));
+	CHECK(pread(fd, got, 3990, 100) == 3990 && filled_with(got, 3990, 0));
+	CHECK(syscall(SYS_fallocate, fd, 0x01, 0L, 10000L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 4090);
+	if(on_dukovo)
+		CHECK_ERROR(syscall(SYS_fallocate, fd, 0x03, 0L, 10L), EOPNOTSUPP);
+
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, -1L, 10L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, 0L, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0x100, 0L, 10L), EOPNOTSUPP);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, INT64_MAX - 10, 100L), EFBIG);
+	int reading = open(path, O_RDONLY | O_CLOEXEC);
+	CHECK(reading >= 0);
+	CHECK_ERROR(syscall(SYS_fallocate, reading, 0, 0L, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, reading, 0, 0L, 10L), EBADF);
+	int ends[2];
+	CHECK(pipe2(ends, O_CLOEXEC) == 0);
+	CHECK_ERROR(syscall(SYS_fallocate, ends[1], 0, 0L, 10L), ESPIPE);
+	int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+	CHECK(null >= 0);
+	CHECK_ERROR(syscall(SYS_fallocate, null, 0, 0L, 10L), ENODEV);
+	CHECK_ERROR(syscall(SYS_fallocate, 9999, 0, -1L, 10L), EBADF);
+	close(null);
+	close(ends[0]);
+	close(ends[1]);
+	close(reading);
+	close(fd);
+}
+
 // getcpu names the CPU the thread runs on, which a thread pinned to one
 // finds again, and a NUMA node; either pointer may be null, and one that
 // cannot be written is EFAULT.
@@ -4383,6 +4440,7 @@ static const struct test_case CASES[] = {
 	{"owner", owner},
 	{"fionread_file", fionread_file},
 	{"sendfile", sendfile_case},
+	{"fallocate", fallocate_case},
 	{"getcpu", getcpu_case},
 	{"vdso", vdso_case},
 	{"vectored_flags", vectored_flags},

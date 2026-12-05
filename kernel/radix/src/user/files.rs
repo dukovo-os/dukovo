@@ -759,6 +759,38 @@ pub(super) fn send_file_of(
     }
 }
 
+/// Linux's `fallocate` of mode 0 or FALLOC_FL_KEEP_SIZE (radix-linux(7)):
+/// the file `found` designates, open for writing, becomes `end` bytes long
+/// if it is shorter and `keep_size` is false, as `set_size` makes it,
+/// under the caller's RLIMIT_FSIZE. No filesystem of Radix keeps room ahead
+/// of writes, so that is all it does. As Linux's checks come: a pipe is
+/// invalid_argument, anything else but a filesystem's regular file
+/// not_supported, and an end past the largest offset too_big.
+pub(super) fn allocate_of(user: &UserRef, found: &Found, end: u64, keep_size: bool) -> Result<()> {
+    let file = file_of(found, Rights::WRITE)?;
+    match target(file) {
+        Target::Pipe(_) => return Err(error(Kernel::InvalidArgument)),
+        Target::Node if file.at.node.stat().kind == radix_vfs::Kind::File => {}
+        _ => return Err(error(Kernel::NotSupported)),
+    }
+    if end > i64::MAX as u64 {
+        return Err(FileError::TooBig.status(0));
+    }
+    file.at.writable().map_err(fs::status)?;
+    // Like the C library's posix_fallocate, it looks at the size and then
+    // sets it: a write that makes the file longer in between is cut back
+    // to `end` (docs/deferred.md).
+    if keep_size || end <= file.at.node.stat().size {
+        return Ok(());
+    }
+    grows_within_file_size(user, &file.at.node, end)?;
+    file.at.node.set_size(end).map_err(fs::status)?;
+    if notify::watched() {
+        notify::of_file(file, IN_MODIFY);
+    }
+    Ok(())
+}
+
 /// `send_datagram`: sends `data` as one datagram from the Unix socket in
 /// the caller's slot `socket_slot` to the socket `path` names beneath the
 /// directory `found` designates, with the files `files` gives. The bytes

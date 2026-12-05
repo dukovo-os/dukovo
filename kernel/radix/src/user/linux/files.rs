@@ -21,7 +21,10 @@ use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
 use radix_abi::{Status, UserBuffer, file};
 use radix_cap::ObjectKind;
 use radix_hal::UserMode;
-use radix_linux::errno::{EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENOENT, ENOTDIR, ERANGE};
+use radix_linux::errno::{
+    EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, ERANGE,
+    ESPIPE,
+};
 use radix_linux::flags;
 use radix_linux::magic::Namespace;
 use radix_linux::records::{self, Stat, Time};
@@ -669,9 +672,8 @@ pub fn sendfile(user: &UserRef, out_fd: u64, in_fd: u64, offset: u64, count: u64
         u64::try_from(i64::from_le_bytes(bytes)).map_err(|_| Error::Errno(EINVAL))?
     };
     let count = count.min(MAX_RW_COUNT);
-    let sent = on_object(user, to, |found| {
-        crate::user::files::send_file_of(user, found, from, at, count)
-    });
+    let sent =
+        on_object(user, to, |found| crate::user::files::send_file_of(user, found, from, at, count));
     let (sent, after) = match sent {
         Err(Error::Native(status)) if is(status, Kernel::MissingRights) => return fail(EBADF),
         Err(Error::Native(status)) if is(status, Kernel::InvalidArgument) => return fail(EINVAL),
@@ -681,6 +683,40 @@ pub fn sendfile(user: &UserRef, out_fd: u64, in_fd: u64, offset: u64, count: u64
         copy_out(offset, &after.to_le_bytes())?;
     }
     Ok(sent)
+}
+
+/// `fallocate(fd, mode, offset, length)`: with mode 0 the file becomes at
+/// least `offset + length` bytes long, and with FALLOC_FL_KEEP_SIZE it
+/// stays as it is, through the native core
+/// ([`crate::user::files::allocate_of`]); Radix keeps no room ahead of
+/// writes. The other modes are EOPNOTSUPP, as from a filesystem without
+/// them. The errors come in Linux's order: EBADF for no descriptor, EINVAL
+/// for a range that is not one, EOPNOTSUPP, EBADF for a descriptor not open
+/// for writing, ESPIPE for a pipe, ENODEV for anything else but a file and
+/// EFBIG for an end past the largest offset.
+#[inline(never)]
+pub fn fallocate(user: &UserRef, fd: u64, mode: u64, offset: u64, length: u64) -> Result<u64> {
+    let slot = paths::slot_of(fd)?;
+    kind_of(user, slot)?;
+    if (offset as i64) < 0 || (length as i64) <= 0 {
+        return fail(EINVAL);
+    }
+    if mode & !flags::FALLOC_FL_KEEP_SIZE != 0 {
+        return fail(EOPNOTSUPP);
+    }
+    let keep_size = mode & flags::FALLOC_FL_KEEP_SIZE != 0;
+    // Both are below 2^63, so their sum is no more than u64 holds.
+    let end = offset + length;
+    let done =
+        on_object(user, slot, |found| crate::user::files::allocate_of(user, found, end, keep_size));
+    match done {
+        Err(Error::Native(status)) if is(status, Kernel::MissingRights) || other_kind(status) => {
+            fail(EBADF)
+        }
+        Err(Error::Native(status)) if is(status, Kernel::InvalidArgument) => fail(ESPIPE),
+        Err(Error::Native(status)) if is(status, Kernel::NotSupported) => fail(ENODEV),
+        done => done.map(|()| 0),
+    }
 }
 
 /// The most one read or write moves, as Linux's MAX_RW_COUNT: a page

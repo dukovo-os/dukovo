@@ -260,7 +260,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::FSYNC | nr::FDATASYNC => descriptors::fsync(me, user, a[0])?,
         nr::TRUNCATE => names::truncate(user, a[0], a[1])?,
         nr::FTRUNCATE => descriptors::ftruncate(me, user, a[0], a[1])?,
-        nr::FALLOCATE => descriptors::fallocate(me, user, a[0], a[1], a[2], a[3])?,
+        nr::FALLOCATE => files::fallocate(user, a[0], a[1], a[2], a[3])?,
         nr::RENAME => names::rename(user, paths::AT_FDCWD, a[0], paths::AT_FDCWD, a[1], 0)?,
         nr::RENAMEAT => names::rename(user, a[0], a[1], a[2], a[3], 0)?,
         nr::RENAMEAT2 => names::rename(user, a[0], a[1], a[2], a[3], a[4])?,

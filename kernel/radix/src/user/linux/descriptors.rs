@@ -24,9 +24,7 @@ use radix_abi::file::{self, DescriptionFlags, LockOwner, OwnerKind, Whence};
 use radix_abi::process;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
 use radix_linux::descriptors::{self, CloneRange, FILE_CLONE_RANGE_SIZE, OwnerEx, Rwf};
-use radix_linux::errno::{
-    EBADF, EBUSY, EINVAL, EIO, ENOLCK, ENOMEM, ENOTTY, ENXIO, EOPNOTSUPP, EPERM,
-};
+use radix_linux::errno::{EBADF, EBUSY, EINVAL, EIO, ENOLCK, ENOMEM, ENOTTY, ENXIO, EPERM};
 use radix_linux::flags::{self, Seek};
 use radix_linux::memfd;
 use radix_linux::records::{self, FLOCK_SIZE, Flock, IOVEC_SIZE, Iovec};
@@ -907,25 +905,6 @@ pub(super) fn resize(me: &ThreadRef, user: &UserRef, slot: u32, length: u64) -> 
         }
         done => done.map(drop),
     }
-}
-
-/// `fallocate`: EOPNOTSUPP for a descriptor that is open, which makes
-/// `posix_fallocate` of the C library write the space instead; EINVAL for
-/// a range that is not one, and EBADF for no descriptor, as Linux's order
-/// has them. No native filesystem keeps space for a file it does not hold.
-pub fn fallocate(
-    me: &ThreadRef,
-    user: &UserRef,
-    fd: u64,
-    _mode: u64,
-    offset: u64,
-    length: u64,
-) -> Result<u64> {
-    files::rights_of(me, user, paths::slot_of(fd)?)?;
-    if (offset as i64) < 0 || (length as i64) <= 0 {
-        return fail(EINVAL);
-    }
-    fail(EOPNOTSUPP)
 }
 
 /// `fchmod`: the native `set_access` of the file or directory in the

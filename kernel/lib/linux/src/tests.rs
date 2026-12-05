@@ -1789,6 +1789,7 @@ fn ioctl_requests_the_table_answers_itself_are_linuxs() {
     assert_eq!(FIOCLEX, 0x5451);
     assert_eq!(FIONCLEX, 0x5450);
     assert_eq!(FIOASYNC, 0x5452);
+    assert_eq!(FALLOC_FL_KEEP_SIZE, 0x01);
     assert_eq!(TCSBRK, 0x5409);
 }
 

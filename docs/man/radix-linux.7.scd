@@ -82,6 +82,14 @@ offset it is given or from the file's; a source that is no file (a pipe, a
 socket) and a destination that appends are EINVAL. *splice*, *tee*,
 *vmsplice* and *copy_file_range* are ENOSYS.
 
+*fallocate* with mode 0 makes a file at least as long as the range, and
+with *FALLOC_FL_KEEP_SIZE* leaves it as it is; no filesystem of Dukovo
+keeps room ahead of writes, so a later write into the range can still run
+out of space. Its other modes, holes and zeroed, collapsed, inserted and
+unshared ranges, are EOPNOTSUPP, as a filesystem without them answers, so
+musl's *posix_fallocate*, which has no fallback of its own, works as
+glibc's does.
+
 Some calls are refused for good, as Linux refuses a program without the
 privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
 *kexec_load* and the module calls are ENOSYS; *reboot*, *swapon*,

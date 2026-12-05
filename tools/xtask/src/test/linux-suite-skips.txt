@@ -291,9 +291,9 @@ pwritev202_64 reads or writes a pipe at an offset: "`pread`, `pwrite`, `preadv` 
 creat07 runs a program's file open to write: "a program's file can be opened to write while it runs"
 execve04 runs a program's file open to write: "a program's file can be opened to write while it runs"
 
-fallocate02 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
-fallocate03 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
-mremap06 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
+fallocate02 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
+fallocate03 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
+mremap06 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
 
 inotify02 renames the folder it works in: "a working folder renamed while a program is in it"
 
