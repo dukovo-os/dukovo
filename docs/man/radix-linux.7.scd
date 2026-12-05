@@ -76,6 +76,12 @@ sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, ide
 *seccomp* (below), and *getrandom*. A number it does not know is ENOSYS, as on
 a Linux too old for the call, unless the program has linuxd (below).
 
+*sendfile* copies a file to any descriptor through the kernel's memory, 64
+KiB at a time, as the program's own reads and writes would, from the
+offset it is given or from the file's; a source that is no file (a pipe, a
+socket) and a destination that appends are EINVAL. *splice*, *tee*,
+*vmsplice* and *copy_file_range* are ENOSYS.
+
 Some calls are refused for good, as Linux refuses a program without the
 privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
 *kexec_load* and the module calls are ENOSYS; *reboot*, *swapon*,

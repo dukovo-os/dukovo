@@ -73,8 +73,11 @@ of Podman's own is the nearest system to start from.
   annotation `org.dukovo.hull.network` set to `none`: Hull makes the
   container's network space with no place on a segment, and after `hull
   create` Podman runs its network helper on `/proc/PID/ns/net` (ADR
-  0643). Podman mounts nothing, since Hull builds each view, and makes no
-  control group of its own: `cgroup_manager = "cgroupfs"` is accepted and
+  0643). Podman mounts nothing, since Hull builds each view: its
+  `/dev/shm`, a bind of a tmpfs on Linux, is a `tmpfs` mount in the
+  specification, which Hull makes the IPC filesystem of the container's
+  IPC namespace, so that System V shared memory and semaphores work, as
+  PostgreSQL needs. Podman makes no control group of its own: `cgroup_manager = "cgroupfs"` is accepted and
   unused, Hull makes the container's resource domain, and `--memory`,
   `--pids-limit`, `--cpu-shares` and `--blkio-weight` reach it as
   `linux.resources` (ADR 0635). `--cpus`, the CPU quota and sets, the

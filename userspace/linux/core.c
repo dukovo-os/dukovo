@@ -8,7 +8,7 @@
 // futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
-// descriptors, vectored reads and writes, a descriptor's owner, getcpu,
+// descriptors, vectored reads and writes, sendfile, a descriptor's owner, getcpu,
 // the vDSO, a PID namespace's numbers, sequenced packet sockets, the
 // interface requests of ioctl, System V shared memory and semaphores, the
 // namespace links of /proc/self/ns,
@@ -69,6 +69,7 @@
 #include <sys/select.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
@@ -2184,6 +2185,75 @@ static void fionread_file(void) {
 	CHECK(ioctl(fds[0], FIONREAD, &count) == 0 && count == 5);
 	close(fds[0]);
 	close(fds[1]);
+}
+
+// Reads `count` bytes from `fd` into `buffer`: 1 if every one of them is
+// `fill`, else 0.
+static int read_filled(int fd, char *buffer, size_t count, char fill) {
+	size_t done = 0;
+	while(done < count) {
+		ssize_t got = read(fd, buffer + done, count - done);
+		if(got <= 0)
+			return 0;
+		done += (size_t)got;
+	}
+	for(size_t i = 0; i < count; i++)
+		if(buffer[i] != fill)
+			return 0;
+	return 1;
+}
+
+// sendfile copies a file to a socket or to another file: from the offset
+// it is given, which moves past what was sent while the file's own offset
+// stays, or with none from the file's offset, which moves. A count past
+// the end stops there, and at the end it sends nothing. A negative offset
+// and a destination that appends are EINVAL, and a source not open for
+// reading is EBADF. nginx's images serve their files with it.
+static void sendfile_case(void) {
+	char directory[512], path[PATH_MAX], copied[PATH_MAX], appended[PATH_MAX];
+	make_directory(directory, sizeof(directory), "sent");
+	snprintf(path, sizeof(path), "%s/file", directory);
+	snprintf(copied, sizeof(copied), "%s/copy", directory);
+	snprintf(appended, sizeof(appended), "%s/appended", directory);
+	make_file(path, 10000, 's', 0644);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int pair[2];
+	CHECK(fd >= 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
+	if(fd < 0)
+		return;
+	char got[3000];
+	off_t at = 1000;
+	CHECK(sendfile(pair[0], fd, &at, 3000) == 3000);
+	CHECK(at == 4000 && lseek(fd, 0, SEEK_CUR) == 0);
+	CHECK(read_filled(pair[1], got, 3000, 's'));
+	CHECK(sendfile(pair[0], fd, NULL, 2000) == 2000);
+	CHECK(lseek(fd, 0, SEEK_CUR) == 2000);
+	CHECK(read_filled(pair[1], got, 2000, 's'));
+	at = 9000;
+	CHECK(sendfile(pair[0], fd, &at, 3000) == 1000);
+	CHECK(at == 10000);
+	CHECK(read_filled(pair[1], got, 1000, 's'));
+	CHECK(sendfile(pair[0], fd, &at, 10) == 0);
+	CHECK(sendfile(pair[0], fd, NULL, 0) == 0);
+
+	int copy = open(copied, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	CHECK(copy >= 0);
+	at = 0;
+	CHECK(sendfile(copy, fd, &at, 2500) == 2500);
+	struct stat status;
+	CHECK(fstat(copy, &status) == 0 && status.st_size == 2500);
+
+	at = -1;
+	CHECK_ERROR(sendfile(pair[0], fd, &at, 10), EINVAL);
+	int appending = open(appended, O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0644);
+	CHECK(appending >= 0);
+	CHECK_ERROR(sendfile(appending, fd, NULL, 10), EINVAL);
+	CHECK_ERROR(sendfile(pair[0], copy, NULL, 10), EBADF);
+	close(appending);
+	close(copy);
+	close(pair[0]);
+	close(pair[1]);
+	close(fd);
 }
 
 // getcpu names the CPU the thread runs on, which a thread pinned to one
@@ -4312,6 +4382,7 @@ static const struct test_case CASES[] = {
 	{"writev_pipe", writev_pipe},
 	{"owner", owner},
 	{"fionread_file", fionread_file},
+	{"sendfile", sendfile_case},
 	{"getcpu", getcpu_case},
 	{"vdso", vdso_case},
 	{"vectored_flags", vectored_flags},

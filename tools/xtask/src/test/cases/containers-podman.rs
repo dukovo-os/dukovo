@@ -94,7 +94,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder, /dev/shm is a memory filesystem, and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -272,6 +272,10 @@ run env podman run --rm -e GREETING=from-dukovo $alpine sh -c 'echo "env: $GREET
 check env '^env: from-dukovo$' "$out/env.out"
 run workdir podman run --rm -w /usr/share $alpine pwd
 check workdir '^/usr/share$' "$out/workdir.out"
+# /dev/shm is the container's IPC filesystem, which System V shared memory
+# needs, not a plain folder.
+run shm podman run --rm $busybox grep ' /dev/shm ' /proc/mounts
+check shm '^shm /dev/shm tmpfs ' "$out/shm.out"
 run exit3 podman run --rm $alpine sh -c 'exit 3'
 exits exit3 3
 

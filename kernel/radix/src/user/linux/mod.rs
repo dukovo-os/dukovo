@@ -215,6 +215,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::WRITE => files::write(me, user, a[0], a[1], a[2])?,
         nr::PREAD64 => files::pread(me, user, a[0], a[1], a[2], a[3])?,
         nr::PWRITE64 => files::pwrite(me, user, a[0], a[1], a[2], a[3])?,
+        nr::SENDFILE => files::sendfile(user, a[0], a[1], a[2], a[3])?,
         nr::OPEN => files::openat(me, user, paths::AT_FDCWD, a[0], a[1], a[2])?,
         nr::CREAT => files::openat(me, user, paths::AT_FDCWD, a[0], files::CREAT_FLAGS, a[1])?,
         nr::OPENAT => files::openat(me, user, a[0], a[1], a[2], a[3])?,

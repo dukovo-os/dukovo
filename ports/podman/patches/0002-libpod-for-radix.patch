@@ -356,10 +356,10 @@ index cfa2f64..c564ebc 100644
  	}
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
-index 0000000..e686639
+index 0000000..cc2642d
 --- /dev/null
 +++ b/libpod/container_internal_radix.go
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,455 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -381,6 +381,7 @@ index 0000000..e686639
 +	"github.com/sirupsen/logrus"
 +	"go.podman.io/common/libnetwork/types"
 +	"go.podman.io/common/pkg/umask"
++	"go.podman.io/podman/v6/libpod/define"
 +	"go.podman.io/podman/v6/pkg/rootless"
 +	"golang.org/x/sys/unix"
 +)
@@ -591,6 +592,7 @@ index 0000000..e686639
 +	if err := c.addPersonsUserNamespace(g); err != nil {
 +		return err
 +	}
++	c.addSharedMemory(g)
 +
 +	// The hostname is the spec's, and HOSTNAME is set to it unless the
 +	// environment of the container has it already.
@@ -607,6 +609,38 @@ index 0000000..e686639
 +		g.AddProcessEnv("HOSTNAME", hostname)
 +	}
 +	return nil
++}
++
++// addSharedMemory makes the bind of the container's shm folder at /dev/shm
++// a memory filesystem there, which Hull gives as the IPC filesystem of the
++// container's IPC namespace, or of the one it joins, or the person's with
++// none: Linux's Podman mounts a tmpfs on the folder and binds that, which
++// Radix's mountSHM does not, and a plain folder at /dev/shm gives the
++// container no System V shared memory, which PostgreSQL needs.
++func (c *Container) addSharedMemory(g *generate.Generator) {
++	if c.config.ShmDir == "" {
++		return
++	}
++	for _, mount := range g.Mounts() {
++		if mount.Destination != "/dev/shm" || mount.Source != c.config.ShmDir {
++			continue
++		}
++		options := []string{}
++		for _, option := range mount.Options {
++			switch option {
++			case "bind", "rbind", "private", "rprivate":
++			default:
++				options = append(options, option)
++			}
++		}
++		options = append(options, "mode=1777")
++		if c.config.ShmSize > 0 {
++			options = append(options, fmt.Sprintf("size=%d", c.config.ShmSize))
++		}
++		g.RemoveMount("/dev/shm")
++		g.AddMount(spec.Mount{Destination: "/dev/shm", Type: define.TypeTmpfs, Source: "shm", Options: options})
++		return
++	}
 +}
 +
 +func (c *Container) addRootPropagation(_ *generate.Generator, _ []spec.Mount) error {

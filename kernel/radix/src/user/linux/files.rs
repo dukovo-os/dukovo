@@ -29,7 +29,7 @@ use radix_linux::records::{self, Stat, Time};
 use super::magic::{self, Lead};
 use super::namespaces::{self, Subject};
 use super::paths::{self, Place};
-use super::{Error, Result, fail, is, method, results};
+use super::{Error, Result, copy_in, copy_out, fail, is, method, results};
 use crate::Arch;
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
@@ -648,6 +648,39 @@ pub fn pwrite(
         return fail(EINVAL);
     }
     transfer(me, user, fd, file::WRITE, offset, buffer, count)
+}
+
+/// `sendfile(out_fd, in_fd, offset, count)`: the native core's copy
+/// ([`crate::user::files::send_file_of`]) of up to `count` bytes of the
+/// file `in_fd` to `out_fd`, from the `loff_t` at `offset`, which it moves
+/// past what was sent, or with none from `in_fd`'s offset. A negative
+/// offset, an `in_fd` that is no file's node (a pipe, a socket) and an
+/// `out_fd` that appends are EINVAL, and a descriptor not open for the
+/// call's direction EBADF, as on Linux.
+#[inline(never)]
+pub fn sendfile(user: &UserRef, out_fd: u64, in_fd: u64, offset: u64, count: u64) -> Result<u64> {
+    let to = paths::slot_of(out_fd)?;
+    let from = paths::slot_of(in_fd)?;
+    let at = if offset == 0 {
+        file::CURRENT
+    } else {
+        let mut bytes = [0u8; 8];
+        copy_in(offset, &mut bytes)?;
+        u64::try_from(i64::from_le_bytes(bytes)).map_err(|_| Error::Errno(EINVAL))?
+    };
+    let count = count.min(MAX_RW_COUNT);
+    let sent = on_object(user, to, |found| {
+        crate::user::files::send_file_of(user, found, from, at, count)
+    });
+    let (sent, after) = match sent {
+        Err(Error::Native(status)) if is(status, Kernel::MissingRights) => return fail(EBADF),
+        Err(Error::Native(status)) if is(status, Kernel::InvalidArgument) => return fail(EINVAL),
+        sent => sent?,
+    };
+    if offset != 0 {
+        copy_out(offset, &after.to_le_bytes())?;
+    }
+    Ok(sent)
 }
 
 /// The most one read or write moves, as Linux's MAX_RW_COUNT: a page

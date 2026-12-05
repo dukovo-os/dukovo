@@ -49,7 +49,8 @@ use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::view::AttachFlags;
 use radix_vfs::writes::Writer;
 use radix_vfs::{
-    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, SliceMut, Who, want,
+    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, Slice, SliceMut, Who,
+    want,
 };
 
 use super::account::Account;
@@ -695,6 +696,67 @@ fn clone_range(user: &UserRef, file: &FileRef, range: [u64; 4]) -> Result<()> {
         radix_vfs::Error::NotSupported => Kernel::NotSupported.status(0),
         err => fs::status(err),
     })
+}
+
+/// The most [`send_file_of`] reads at once, into the kernel's memory.
+const SEND_FILE_PIECE: usize = 64 * 1024;
+
+/// Linux's `sendfile` (radix-linux(7)): up to `count` bytes of the file in
+/// the caller's slot `from`, read at `offset`, or with CURRENT at its
+/// description's offset, written to the file `found` designates as a
+/// `write` would, a piece of at most [`SEND_FILE_PIECE`] bytes at a time
+/// through the kernel's memory. It stops at the end of the file, at a
+/// write that takes fewer bytes than it was given, or at an error, which
+/// is the call's only if nothing was sent, as on Linux. A description read
+/// at CURRENT moves past what was sent. Only a file's node is read, as
+/// Linux reads only what it could map, and nothing is written to a
+/// description that appends: invalid_argument. The count sent, and the
+/// offset after it.
+pub(super) fn send_file_of(
+    user: &UserRef,
+    found: &Found,
+    from: u32,
+    offset: u64,
+    count: u64,
+) -> Result<(u64, u64)> {
+    let to = file_of(found, Rights::WRITE)?;
+    let (_, source) = objects::file(user.cspace, from, Rights::READ)?;
+    if source.is_special() || to.description().append {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let piece = usize::try_from(count).unwrap_or(usize::MAX).min(SEND_FILE_PIECE);
+    let mut buffer = radix_mm::bytes::zeroed(piece, HEAP.with(Flags::MAY_SLEEP))
+        .map_err(|_| error(Kernel::NoMemory))?;
+    let mut at = if offset == file::CURRENT { *source.offset.lock() } else { offset };
+    let mut sent = 0u64;
+    let stopped = loop {
+        let want = usize::try_from(count - sent).unwrap_or(usize::MAX).min(piece);
+        if want == 0 {
+            break Ok(());
+        }
+        let read = match read_into(user, &source, at, &mut SliceMut(&mut buffer[..want]), false) {
+            Ok(0) => break Ok(()),
+            Ok(read) => read,
+            Err(err) => break Err(err),
+        };
+        let data = &buffer[..usize::try_from(read).unwrap_or(want)];
+        let written = match write_from(user, to, file::CURRENT, &Slice(data), false, false) {
+            Ok(written) => written,
+            Err(err) => break Err(err),
+        };
+        sent += written;
+        at += written;
+        if written < read {
+            break Ok(());
+        }
+    };
+    if offset == file::CURRENT {
+        *source.offset.lock() = at;
+    }
+    match stopped {
+        Err(err) if sent == 0 => Err(err),
+        _ => Ok((sent, at)),
+    }
 }
 
 /// `send_datagram`: sends `data` as one datagram from the Unix socket in
