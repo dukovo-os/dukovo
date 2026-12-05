@@ -14,7 +14,7 @@
 //! socket, builds `tiny` through Podman's build endpoint, and makes the
 //! three containers on a network of the project's own. The case waits for
 //! both health checks to say healthy, which for postgres is the
-//! entrypoint's initialisation, and asks `web` for `db` by name
+//! entrypoint's initialization, and asks `web` for `db` by name
 //! with `getent hosts db`, fetches nginx's page through the published port,
 //! lists and logs the project with `compose ps` and `logs`, and `compose
 //! down -v` leaves no container and no volume. Then `docker compose up -d`
@@ -123,6 +123,9 @@ run ps-up podman ps --format '{{.Names}}'
 check up-web '^demo-web-1$' "$out/ps-up.out"
 check up-db '^demo-db-1$' "$out/ps-up.out"
 check up-tiny '^demo-tiny-1$' "$out/ps-up.out"
+run volumes-up podman volume ls --format '{{.Name}}'
+exits volumes-up 0
+check up-volume '^demo_dbdata$' "$out/volumes-up.out"
 waits db-healthy 1500 sh -c "podman inspect demo-db-1 --format '{{.State.Health.Status}}' | grep -x healthy"
 waits web-healthy 300 sh -c "podman inspect demo-web-1 --format '{{.State.Health.Status}}' | grep -x healthy"
 
@@ -151,8 +154,10 @@ seconds=600
 run down podman compose down -v
 exits down 0
 run ps-down podman ps -a --format '{{.Names}}'
+exits ps-down 0
 lacks down-containers '^demo-' "$out/ps-down.out"
 run volumes-down podman volume ls --format '{{.Name}}'
+exits volumes-down 0
 lacks down-volumes '^demo_dbdata$' "$out/volumes-down.out"
 
 # The same commands as docker: up with the images and the build there, and
@@ -165,6 +170,7 @@ seconds=600
 run docker-down docker compose down
 exits docker-down 0
 run ps-end podman ps -a --format '{{.Names}}'
+exits ps-end 0
 lacks docker-down-containers '^demo-' "$out/ps-end.out"
 cd "$HOME"
 rm -rf "$HOME/demo"

@@ -215,6 +215,11 @@ pub(super) fn write_archive(ctx: &Ctx, name: &str, fixture: &Fixture, file: &Pat
     assemble_archive(ctx, &fetched, fixture, file)
 }
 
+/// The version of the format [`write_archive`] writes, in the name of every
+/// cached archive: change it when the writer changes, so that a cache from
+/// before is not reused as it is.
+const ARCHIVE_FORMAT: u32 = 1;
+
 /// The archive of fixture `name` in `folder`, made if it is not there: the
 /// file is named for the image's config, which names its layers too, so a
 /// newer release of the same tag is another file, and the cases that put
@@ -231,7 +236,7 @@ pub(crate) fn cached_archive(
 ) -> Result<PathBuf> {
     process::create_dir(folder)?;
     let key = fixture.config().sha256().unwrap_or_default();
-    let file = folder.join(format!("{name}-{}.tar", &key[..12]));
+    let file = folder.join(format!("{name}-{}-v{ARCHIVE_FORMAT}.tar", &key[..12]));
     if file.is_file() {
         return Ok(file);
     }
@@ -990,11 +995,25 @@ mod tests {
         let fixtures = fixtures().unwrap();
         let alpine = &fixtures["alpine"];
         let key = &alpine.config().digest[7..19];
-        std::fs::write(dir.join(format!("alpine-{key}.tar")), b"made before").unwrap();
+        std::fs::write(dir.join(format!("alpine-{key}-v{ARCHIVE_FORMAT}.tar")), b"made before")
+            .unwrap();
         // No network: fetching would fail, so this passes only if it is not.
         let ctx = network_ctx("cached");
         let file = cached_archive(&ctx, "alpine", alpine, &dir).unwrap();
         assert_eq!(std::fs::read(file).unwrap(), b"made before");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_of_another_format_is_made_again() {
+        let dir = scratch("cached-format");
+        let fixtures = fixtures().unwrap();
+        let alpine = &fixtures["alpine"];
+        let key = &alpine.config().digest[7..19];
+        std::fs::write(dir.join(format!("alpine-{key}.tar")), b"made by an older writer").unwrap();
+        // No network: making it again fails, which is what this expects.
+        let ctx = network_ctx("cached-format");
+        assert!(cached_archive(&ctx, "alpine", alpine, &dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

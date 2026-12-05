@@ -25,7 +25,7 @@
 //! and `--json` says the same of the package.
 //!
 //! The postgres steps wait up to 1500 seconds for the entrypoint's
-//! initialisation without KVM, and all the steps 4200: run the case
+//! initialization without KVM, and all the steps 4200: run the case
 //! with `--timeout 5400`. Each check says what it measured on the serial log.
 
 use super::super::*;

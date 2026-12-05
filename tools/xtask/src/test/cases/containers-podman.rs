@@ -63,10 +63,10 @@ pub(in crate::test) const BUNDLE_PREFIXES: [&str; 2] = ["io.podman.podman-", "co
 pub(super) const PODMAN_FILE: &str = "io.podman.podman-6.2.1.dkv";
 pub(super) const COMPOSE_FILE: &str = "com.docker.compose-5.8.1.dkv";
 
-/// The disks' sizes in KiB: the bundles of Podman and Compose, which are Go
-/// programs of tens of MiB each, and the archives of seven images, about
-/// 270 MiB with the scripts.
-const BUNDLES_KIB: u64 = 384 * 1024;
+/// The disks' sizes in KiB: 64 MiB for the bundles of Podman and Compose,
+/// which hold 31 MB together, and 448 MiB for the archives of seven images
+/// and the scripts, about 270 MiB.
+const BUNDLES_KIB: u64 = 64 * 1024;
 const ARCHIVES_KIB: u64 = 448 * 1024;
 
 /// The room after the root the image makes, which is 512 MiB: with it the
@@ -181,21 +181,21 @@ run() {
 exits() {
 	if [ "$code" = "$2" ]; then pass "$1" "exit $code"; else fail "$1" "wanted exit $2, measured $code: $(tail -n 3 "$out/$run_name.out" | tr '\n' ' ')"; fi
 }
-# waits STEP SECONDS COMMAND...: within SECONDS the command succeeds, tried
-# every two seconds; what it printed last is the measure.
+# waits STEP SECONDS COMMAND...: within SECONDS of the clock the command
+# succeeds, tried every two seconds, each try for at most 60; what it
+# printed last is the measure.
 waits() {
 	wait_name=$1
 	wait_seconds=$2
 	shift 2
-	waited=0
+	started=$(date +%s)
 	while :; do
 		if timeout -k 2 60 "$@" > "$out/$wait_name.out" 2>&1 < /dev/null; then
-			pass "$wait_name" "after $waited s: $(tail -n 1 "$out/$wait_name.out")"
+			pass "$wait_name" "after $(($(date +%s) - started)) s: $(tail -n 1 "$out/$wait_name.out")"
 			return 0
 		fi
-		if [ "$waited" -ge "$wait_seconds" ]; then break; fi
+		if [ $(($(date +%s) - started)) -ge "$wait_seconds" ]; then break; fi
 		sleep 2
-		waited=$((waited + 2))
 	done
 	fail "$wait_name" "not within $wait_seconds s: $(tail -n 2 "$out/$wait_name.out" | tr '\n' ' ')"
 	return 1
@@ -224,8 +224,8 @@ run info-network podman info --format '{{.Host.NetworkBackend}} {{.Host.NetworkB
 check info-network '^netavark /system/commands/hull-network$' "$out/info-network.out"
 run info-driver podman info --format '{{.Store.GraphDriverName}}'
 check info-driver '^btrfs$' "$out/info-driver.out"
-run info-mappings podman info
-check info-mappings '^ +container_id: 0$' "$out/info-mappings.out"
+run info-mappings podman info --format '{{range .Host.IDMappings.UIDMap}}{{.ContainerID}}:{{.HostID}}:{{.Size}} {{end}}'
+check info-mappings "^0:$own:1 1:100000:65536" "$out/info-mappings.out"
 
 # The images load from their archives, under their full names.
 seconds=300
@@ -257,9 +257,15 @@ run detach podman run -d --name web1 $alpine sh -c 'echo started-web1; i=0; whil
 check detach-id '^[0-9a-f]{64}$' "$out/detach.out"
 waits ps 60 sh -c "podman ps --format '{{.Names}} {{.Status}}' | grep -E '^web1 Up'"
 waits logs 60 sh -c "podman logs web1 | grep -x started-web1"
-seconds=8
+run before podman logs web1
+exits before 0
+before=$(grep '^tick-' "$out/before.out" | tail -n 1 | sed 's/^tick-//')
+matches before-tick '^[0-9]+$' "$before"
+seconds=15
 run follow podman logs -f web1
-atleast follow-ticks 3 "$(grep -c '^tick-' "$out/follow.out")"
+exits follow 124
+last=$(grep '^tick-' "$out/follow.out" | tail -n 1 | sed 's/^tick-//')
+atleast follow-ticks "$((before + 1))" "$last"
 seconds=120
 run exec podman exec web1 cat /etc/os-release
 check exec '^ID=alpine$' "$out/exec.out"
@@ -320,7 +326,7 @@ run n1 podman run -d --name n1 --network net1 --network-alias n1alias $busybox s
 exits n1 0
 run n2 podman run -d --name n2 --network net1 $busybox sleep 3600
 exits n2 0
-ip1=$(podman inspect n1 --format '{{(index .NetworkSettings.Networks "net1").IPAddress}}' 2>&1)
+ip1=$(timeout -k 2 60 podman inspect n1 --format '{{(index .NetworkSettings.Networks "net1").IPAddress}}' 2>&1)
 matches n1-address '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$ip1"
 run ping-name podman exec n2 ping -c 1 -W 5 n1
 check ping-name ' 0% packet loss' "$out/ping-name.out"
@@ -331,10 +337,10 @@ check lookup-name "Address.*$ip1" "$out/lookup-name.out"
 run lookup-alias podman exec n2 nslookup n1alias
 check lookup-alias "Address.*$ip1" "$out/lookup-alias.out"
 run isolated podman run --rm $busybox nslookup n1
-if [ "$code" != 0 ] && ! grep -F -e "$ip1" "$out/isolated.out" > /dev/null; then
-	pass isolated "exit $code: $(grep -v '^exit-status' "$out/isolated.out" | tail -n 1)"
+if [ "$code" != 0 ] && grep -F -e "can't find n1" "$out/isolated.out" > /dev/null && ! grep -F -e "$ip1" "$out/isolated.out" > /dev/null; then
+	pass isolated "exit $code: $(grep -F -e "can't find n1" "$out/isolated.out" | head -n 1)"
 else
-	fail isolated "a container on default found n1 (exit $code): $(tail -n 3 "$out/isolated.out" | tr '\n' ' ')"
+	fail isolated "a container on default did not fail with nslookup's \"can't find n1\", or found n1 (exit $code): $(tail -n 3 "$out/isolated.out" | tr '\n' ' ')"
 fi
 run net-clean podman rm -f n1 n2
 exits net-clean 0
@@ -346,7 +352,7 @@ seconds=300
 run memory-max podman run --rm --memory 64m $busybox cat /sys/fs/cgroup/memory.max
 check memory-max '^67108864$' "$out/memory-max.out"
 run hog podman run --name hog --memory 64m $busybox sh -c 'head -c 100000000 /dev/zero | sort > /dev/null; echo hog-status $?'
-state=$(podman inspect hog --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
+state=$(timeout -k 2 60 podman inspect hog --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
 said=$(grep '^hog-status' "$out/hog.out")
 case "$said $state" in
 "hog-status "[1-9]*" false 0" | *" true "[0-9]*) pass hog "$said OOMKilled and exit code: $state" ;;
@@ -356,7 +362,9 @@ run hog-rm podman rm -f hog
 run pids-max podman run --rm --pids-limit 16 $busybox cat /sys/fs/cgroup/pids.max
 check pids-max '^16$' "$out/pids-max.out"
 run pids-forks podman run --rm --pids-limit 16 $busybox sh -c 'i=0; while [ $i -lt 40 ]; do sleep 20 & i=$((i + 1)); done 2> /dev/null; sleep 1; n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; echo processes $n'
-atmost pids-forks 16 "$(sed -n 's/^processes //p' "$out/pids-forks.out")"
+processes=$(sed -n 's/^processes //p' "$out/pids-forks.out")
+atmost pids-forks 16 "$processes"
+atleast pids-forks-made 12 "$processes"
 
 # podman build of a Containerfile with a RUN and a COPY, then run.
 seconds=900
@@ -390,7 +398,7 @@ seconds=180
 run restart podman run -d --name rp1 --restart on-failure:2 $busybox sh -c 'echo attempt; exit 3'
 exits restart 0
 waits restart-count 240 sh -c "podman inspect rp1 --format '{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}' | grep -x '2 exited 3'"
-equals restart-attempts 3 "$(podman logs rp1 2>&1 | grep -c '^attempt$')"
+equals restart-attempts 3 "$(timeout -k 2 60 podman logs rp1 2>&1 | grep -c '^attempt$')"
 run restart-rm podman rm -f rp1
 exits restart-rm 0
 
@@ -565,25 +573,46 @@ pub(super) fn power_off(vm: &mut Vm) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// What the terminal step types: a container with a terminal that reads a
-/// line and says it.
+/// What the terminal step types: a container with a terminal that says a
+/// sum's result, reads a line and says it. The text it prints is not in the
+/// command line (`ready-$((40+2))` prints `ready-42`, `echo "pty:" yes`
+/// prints `pty: yes`), so the echo of what was typed cannot be taken for it.
 const TERMINAL_COMMAND: &str = "clear; podman run -it --rm docker.io/library/alpine:3.24.4 sh -c \
-     'echo terminal-ready; read line; echo \"heard: $line\"; test -t 0 && echo \"pty: yes\"'";
+     'echo ready-$((40+2)); read line; echo \"heard: $line\"; test -t 0 && echo \"pty:\" yes'";
+
+/// How long the terminal step waits for each thing it expects, in seconds.
+const TERMINAL_SECONDS: u64 = 120;
+
+/// Waits up to `seconds` until the screen shows each of `needles`.
+fn expect_screen_within(vm: &mut Vm, needles: &[&str], seconds: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let screen = vm.screen()?;
+        match screen_shows(&screen, needles) {
+            Ok(()) => return Ok(()),
+            Err(err) if Instant::now() >= deadline => return Err(err),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
 
 /// `podman run -it` in her pane: the container's input is the terminal's,
 /// so what she types is echoed by the pty and read by the container.
 fn terminal_echoes(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(vm, "$", TERMINAL_COMMAND)?;
-    vm.expect_screen(&["terminal-ready"])?;
+    expect_screen_within(vm, &["ready-42"], TERMINAL_SECONDS)?;
     vm.type_text("through a pty\n")?;
-    vm.expect_screen(&["heard: through a pty", "pty: yes"])
+    expect_screen_within(vm, &["heard: through a pty", "pty: yes"], TERMINAL_SECONDS)
 }
 
 fn containers_podman(vm: &mut Vm, case: &Case) -> Result<(), String> {
     ready(vm, case)?;
     install(vm, PODMAN_FILE, false)?;
     first_run(vm, "podman --version", "podman version 6.2.1")?;
-    first_run(vm, "docker --version", "podman version 6.2.1")?;
+    // docker is Podman under another name and prints the same version, which
+    // the step before leaves on the screen until `clear` runs: the sum's
+    // result is text only this step prints.
+    first_run(vm, "docker --version; echo docker-ran-$((40+2))", "docker-ran-42")?;
     run_script(vm, "run-podman.sh", "containers-podman", RUN_SECONDS)?;
     terminal_echoes(vm)?;
     power_off(vm)
@@ -638,7 +667,8 @@ mod tests {
         // end it by `timeout`, and the loops of the prelude count to a limit.
         assert!(PRELUDE.contains("timeout -k 2 \"$seconds\""));
         assert!(PRELUDE.contains("timeout -k 2 60"));
-        assert!(PRELUDE.contains("[ \"$waited\" -ge \"$wait_seconds\" ]"));
+        assert!(PRELUDE.contains("-ge \"$wait_seconds\" ]"));
+        assert!(PRELUDE.contains("started=$(date +%s)"));
         // A wait names its seconds, and the script has no loop of its own but
         // the containers'.
         assert!(!SCRIPT.contains("while true") && !SCRIPT.contains("until "));
@@ -647,6 +677,42 @@ mod tests {
             assert!((1..=240).contains(&seconds), "{wait}");
         }
         const { assert!(RUN_SECONDS < 3600) };
+    }
+
+    /// The lines of `script` that call podman, docker or hull outside `run`
+    /// and `waits`, or inside a `$(...)`, without `timeout` before the call.
+    fn unbounded_calls(script: &str) -> Vec<String> {
+        let helpers = ["run ", "waits ", "check ", "lacks ", "matches ", "equals ", "exits "];
+        let calls = |text: &str| ["podman ", "docker ", "hull "].iter().any(|call| text.contains(call));
+        script
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .filter(|line| {
+                let outside = !helpers.iter().any(|helper| line.starts_with(helper));
+                let substituted = line.split("$(").skip(1).any(|part| {
+                    let command = part.split(')').next().unwrap_or("");
+                    calls(command) && !command.contains("timeout -k 2 ")
+                });
+                (outside && calls(line) && !line.contains("timeout -k 2 ")) || substituted
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_call_of_a_script_is_bounded_by_timeout() {
+        for (name, script) in [
+            ("podman", SCRIPT),
+            ("images", super::super::containers_images::SCRIPT),
+            ("compose", super::super::containers_compose::SCRIPT),
+        ] {
+            assert_eq!(unbounded_calls(script), Vec::<String>::new(), "{name}");
+        }
+        // The check catches a call that has no `timeout`.
+        let found = unbounded_calls("ip=$(podman inspect n1)\nrun x podman ps\nstate=$(timeout -k 2 60 podman ps)\n");
+        assert_eq!(found, ["ip=$(podman inspect n1)"]);
+        assert_eq!(unbounded_calls("podman rm -f a\n"), ["podman rm -f a"]);
     }
 
     #[test]
