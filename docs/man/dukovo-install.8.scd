@@ -121,6 +121,9 @@ password field holds is never said: a character typed into it is
 "star". The reader's own keys, held with Caps Lock or Insert, still
 review the screen (*reader*(1)).
 
+A system installed with speech speaks from its boot menu on
+(*start_speech*, *dukovo-start*(5)).
+
 The install then shows its steps, a bar of its progress and the log's
 last line; L shows the whole log, during the install and after, and the
 shell on Alt+F2 keeps working throughout. The Done page restarts the

@@ -2876,12 +2876,19 @@ fn remove_if_there(path: &Path) -> Result<()> {
     }
 }
 
+/// Where port `name` is built: its sources in `src`, its build in `build`,
+/// under `target/ports/work`. A tool that uses what a port builds for this
+/// machine (`ob boot speech` runs eSpeak NG's) looks there.
+pub fn work_dir(ctx: &Ctx, name: &str) -> PathBuf {
+    ctx.target.join("ports/work").join(name)
+}
+
 /// Builds one port: a fresh copy of its sources with its patches applied,
 /// then its build.sh.
 fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
     let (recipe, dir) = (&port.recipe, port.dir.as_path());
     step(&format!("Building port {} {}", recipe.name, recipe.version));
-    let work = ctx.target.join("ports/work").join(&recipe.name);
+    let work = work_dir(ctx, &recipe.name);
     if work.exists() {
         std::fs::remove_dir_all(&work).context(|| format!("removing {}", work.display()))?;
     }

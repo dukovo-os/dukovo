@@ -14,7 +14,9 @@
 //! console, [`keys`] reads a serial port's bytes as keys, and [`ports`]
 //! names the serial ports the menu runs on and reads ACPI's SPCR table.
 //! [`sbat`] decides whether a startup image's stub has been revoked, and
-//! what the machine's revocation level is.
+//! what the machine's revocation level is. [`speech`] is the recorded
+//! voice: the texts that have a recording, how a sentence is made of them
+//! and how the recordings are kept.
 //! [`first_disk`] says which of the firmware's boot options the stick's
 //! *Boot from first disk* may start.
 //!
@@ -34,6 +36,7 @@ pub mod plan;
 pub mod ports;
 pub mod sbat;
 pub mod sheet;
+pub mod speech;
 pub mod text;
 pub mod tune;
 pub mod words;

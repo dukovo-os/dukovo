@@ -16,7 +16,8 @@ use core::ptr::NonNull;
 
 use r_efi::protocols::simple_text_input::{self, InputKey};
 use r_efi::protocols::simple_text_input_ex::{
-    self, KEY_STATE_EXPOSED, KeyData, LEFT_SHIFT_PRESSED, NUM_LOCK_ACTIVE, RIGHT_SHIFT_PRESSED,
+    self, KEY_STATE_EXPOSED, KeyData, LEFT_ALT_PRESSED, LEFT_CONTROL_PRESSED, LEFT_SHIFT_PRESSED,
+    NUM_LOCK_ACTIVE, RIGHT_ALT_PRESSED, RIGHT_CONTROL_PRESSED, RIGHT_SHIFT_PRESSED,
     SHIFT_STATE_VALID, TOGGLE_STATE_VALID,
 };
 
@@ -69,8 +70,21 @@ pub struct Key {
 impl Key {
     /// Whether a Shift key was held, as far as the firmware says.
     pub fn shift_held(&self) -> bool {
+        self.modifiers_known() && self.shift_state & (LEFT_SHIFT_PRESSED | RIGHT_SHIFT_PRESSED) != 0
+    }
+
+    /// Whether a Control key and an Alt key were both held, as far as the
+    /// firmware says.
+    pub fn control_alt_held(&self) -> bool {
+        self.modifiers_known()
+            && self.shift_state & (LEFT_CONTROL_PRESSED | RIGHT_CONTROL_PRESSED) != 0
+            && self.shift_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0
+    }
+
+    /// Whether the firmware says which modifier keys were held: only Simple
+    /// Text Input Ex does.
+    pub fn modifiers_known(&self) -> bool {
         self.shift_state & SHIFT_STATE_VALID != 0
-            && self.shift_state & (LEFT_SHIFT_PRESSED | RIGHT_SHIFT_PRESSED) != 0
     }
 
     /// Whether the stroke is a modifier key pressed alone, which the

@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The start menu's Troubleshooting starts Dukovo with only the essentials (ADR 0501): after a start cut short, the menu shows, drawn in Dukovo's colours on the screen (ADR 0505) and plain on the serial port, Troubleshooting opens its own menu, and its essentials entry starts the system's own services and no added ones, once; the next start is as usual. Check the screenshot start-menu by hand: the slate background, the name over the release, the entries in a blue-grey box with the chosen one on tan"
+about = "The boot manager's start-trouble screen starts Dukovo with only the essentials (ADR 0501): after a start cut short, the screen shows, drawn in the boot menu's look on the screen (ADR 0964) and plain on the serial port, and its Start only the essentials choice starts the system's own services and no added ones, once; the next start is as usual. Check the screenshot start-trouble by hand: the title says that Dukovo did not finish starting last time, over the choices Start normally, Start only the essentials and More choices, the chosen one marked as the boot menu marks it"
 time = "15m"
 fresh = true
 
 # A health check of 60 seconds, so that the start the cord cuts is not
-# seen through and the menu shows at the next start, for 10 seconds.
+# seen through and the start-trouble screen shows at the next start, for
+# 10 seconds.
 [[step]]
 run = '''printf '[[check]]\nname = "wait"\ncommand = ["sleep", "60"]\nrequired = true\ntimeout = 120\n' > /users/lab/health.toml'''
 [[step]]
@@ -23,25 +24,21 @@ serial = "spark: started slot a, @system.a"
 power = "cut"
 [[step]]
 power = "on"
-# The menu: Dukovo, its startup trouble entry, then Troubleshooting. The
-# screen draws it with the slot's theme, in a font the console's cells do
-# not hold, so its text is read from the serial port, which gets GRUB's
-# plain menu; the screen is kept for a person to look at.
-# The menu's lines are GRUB's, drawn before the system starts, so a
-# console that starts with the network (netlog) never carries them; the
-# steps need the console from the power-on.
+# The start-trouble screen: Start normally, then Start only the essentials,
+# as a fresh install has no previous version. The screen draws it in the
+# boot menu's look, in a font the console's cells do not hold, so its text
+# is read from the serial port, which gets the same words plain; the
+# screen is kept for a person to look at. The boot manager draws it before
+# the system starts, so a console that starts with the network (netlog)
+# never carries it; the steps need the console from the power-on.
 [[step]]
-serial = "Troubleshooting"
+serial = "did not finish starting"
 early = true
-[[step]]
-screenshot = "start-menu"
-[[step]]
-keys = ["down", "down", "ret"]
 [[step]]
 serial = "Start only the essentials"
 early = true
 [[step]]
-screenshot = "troubleshooting"
+screenshot = "start-trouble"
 [[step]]
 keys = ["down", "ret"]
 [[step]]

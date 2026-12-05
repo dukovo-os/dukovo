@@ -11,7 +11,9 @@
 //!   then `EFI/BOOT/BOOTX64.EFI` with the running release's `boot.efi`
 //!   where they differ: the new file is written beside the old, read back,
 //!   the old removed and the new renamed, so one of the two paths is whole
-//!   at every moment and the firmware has both ([`replace`]);
+//!   at every moment and the firmware has both ([`replace`]), with the
+//!   release's voice written before them and the voices of other boot
+//!   managers removed after them ([`super::speech_file`]);
 //! - started by GRUB on a UEFI machine whose slots all hold a startup
 //!   image, it makes the move, in the five steps of the design
 //!   ([`write_everything`], [`try_once`], [`keep_it`], [`give_up`],
@@ -42,6 +44,7 @@ use slots::Slot;
 use super::esp_slot::{self, Disk, Listed, Partition, Prepared};
 use super::held;
 use super::place::{self, Root};
+use super::speech_file::{self, Voice};
 use super::stage;
 use crate::boot_setup::{self, ENTRY_LABEL, ENTRY_LOADER, Settings};
 use crate::efiboot::{self, Firmware, Variables};
@@ -50,6 +53,9 @@ use crate::util::{self, Fail};
 
 /// Where the move's state is kept.
 pub const MOVE: &str = "/system/state/boot/move";
+
+/// The folder of the boot manager of the release that runs, and its voice.
+const RELEASE_DIR: &str = "/system/boot/dukovo";
 
 /// The boot manager of the release that runs.
 const RELEASE_MANAGER: &str = "/system/boot/dukovo/boot.efi";
@@ -168,27 +174,48 @@ pub fn replace(
     partition.rename(temp, to).map_err(|why| failed(temp, why))
 }
 
-/// Replaces the boot manager of each partition, `boot.efi` first and then,
-/// when `fallback`, the firmware's fallback path.
+/// Replaces the boot manager of each partition: the release's `voice`
+/// first, then `boot.efi` and, when `fallback`, the firmware's fallback
+/// path, and last the voices of other boot managers are removed. A
+/// partition where a write failed keeps its old voices, which an older boot
+/// manager there still reads.
 fn keep(
     partitions: &mut [Box<dyn Partition>],
     manager: &[u8],
+    voice: Option<&Voice>,
     fallback: bool,
 ) -> Result<(), String> {
     let mut problems = Vec::new();
     for partition in partitions {
-        let mut paths = vec![(MANAGER, MANAGER_NEW)];
-        if fallback {
-            paths.push((FALLBACK, FALLBACK_NEW));
-        }
-        for (path, temp) in paths {
-            if let Err(why) = replace(partition.as_mut(), path, temp, manager) {
-                problems.push(why);
-                break;
-            }
+        let partition = partition.as_mut();
+        if let Err(why) = keep_on(partition, manager, voice, fallback) {
+            problems.push(why);
         }
     }
     if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// [`keep`] on one partition.
+fn keep_on(
+    partition: &mut dyn Partition,
+    manager: &[u8],
+    voice: Option<&Voice>,
+    fallback: bool,
+) -> Result<(), String> {
+    if let Some((name, bytes)) = voice {
+        speech_file::put(partition, name, bytes)?;
+    }
+    let mut paths = vec![(MANAGER, MANAGER_NEW)];
+    if fallback {
+        paths.push((FALLBACK, FALLBACK_NEW));
+    }
+    for (path, temp) in paths {
+        replace(partition, path, temp, manager)?;
+    }
+    if let Some((name, _)) = voice {
+        speech_file::forget_others(partition, name);
+    }
+    Ok(())
 }
 
 /// Reads one slot's startup files, checked.
@@ -207,14 +234,16 @@ pub(crate) struct Everything {
 }
 
 /// Step 1: writes everything that starts nothing: both slots' folders,
-/// `start.env` and `EFI/Dukovo/boot.efi` (`manager`), on every partition,
-/// each read back. GRUB stays at the fallback path, so a slot whose files
-/// fail their check stops the step with nothing started from what was
-/// written before it.
+/// `start.env` (with the speech each partition has now), the release's
+/// `voice` and `EFI/Dukovo/boot.efi` (`manager`), on every partition, each
+/// read back, and then removes the voices of other boot managers. GRUB
+/// stays at the fallback path, so a slot whose files fail their check
+/// stops the step with nothing started from what was written before it.
 pub(crate) fn write_everything(
     partitions: &mut [Box<dyn Partition>],
     everything: &Everything,
     manager: &[u8],
+    voice: Option<&Voice>,
 ) -> Result<(), String> {
     for &slot in &everything.slots {
         let files = (everything.files)(slot)?;
@@ -223,8 +252,13 @@ pub(crate) fn write_everything(
         }
     }
     for partition in partitions {
-        boot_setup::put_settings(partition.as_mut(), &everything.settings)?;
-        boot_setup::put_manager_file(partition.as_mut(), manager)?;
+        let partition = partition.as_mut();
+        let speech = boot_setup::speech_on(partition);
+        boot_setup::put_settings(partition, &Settings { speech, ..everything.settings.clone() })?;
+        boot_setup::put_manager_file(partition, manager, voice)?;
+        if let Some((name, _)) = voice {
+            speech_file::forget_others(partition, name);
+        }
     }
     Ok(())
 }
@@ -262,9 +296,10 @@ pub(crate) fn keep_it(
     variables: &mut dyn Variables,
     number: u16,
     manager: &[u8],
+    voice: Option<&Voice>,
 ) -> Result<(), String> {
     put_first_alone(variables, number).map_err(|status| efiboot::refused(status).message)?;
-    keep(partitions, manager, true)
+    keep(partitions, manager, voice, true)
 }
 
 /// Puts the entry `number` first in `BootOrder` and deletes the firmware's
@@ -296,8 +331,9 @@ pub(crate) fn give_up(variables: &mut dyn Variables, number: Option<u16>) -> Res
 pub(crate) fn without_variables(
     partitions: &mut [Box<dyn Partition>],
     manager: &[u8],
+    voice: Option<&Voice>,
 ) -> Result<(), String> {
-    keep(partitions, manager, true)
+    keep(partitions, manager, voice, true)
 }
 
 /// What a health check says when the boot manager waits for the owner's
@@ -352,6 +388,8 @@ pub(crate) struct Machine<'a> {
     pub entry_path: &'a dyn Fn() -> Result<Vec<u8>, String>,
     /// The running release's boot manager.
     pub manager: &'a [u8],
+    /// Its voice, if the release has one.
+    pub voice: Option<&'a Voice>,
     /// The running release's version, which names the boot manager.
     pub version: &'a str,
     /// Whether the firmware starts only programs the owner's own key
@@ -392,7 +430,13 @@ pub(crate) fn step(
             Ok(outcome)
         }
         (true, Move::Tried { version, entry: Some(number) }) => {
-            keep_it(machine.partitions, machine.variables, *number, machine.manager)?;
+            keep_it(
+                machine.partitions,
+                machine.variables,
+                *number,
+                machine.manager,
+                machine.voice,
+            )?;
             Ok(Outcome {
                 state: Move::Done { version: version.clone() },
                 said: vec![
@@ -404,7 +448,7 @@ pub(crate) fn step(
             })
         }
         (true, Move::Tried { version, entry: None }) => {
-            keep(machine.partitions, machine.manager, true)?;
+            keep(machine.partitions, machine.manager, machine.voice, true)?;
             Ok(Outcome {
                 state: Move::Done { version: version.clone() },
                 said: vec![
@@ -414,7 +458,7 @@ pub(crate) fn step(
             })
         }
         (true, _) => {
-            keep(machine.partitions, machine.manager, true)?;
+            keep(machine.partitions, machine.manager, machine.voice, true)?;
             Ok(keep_state(state, ""))
         }
         (false, Move::Tried { .. }) if started.tried_this_start => Ok(keep_state(state, "")),
@@ -443,7 +487,7 @@ pub(crate) fn step(
 /// Steps 1 and 2, or 1 and 5.
 fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
     let everything = (machine.everything)()?;
-    write_everything(machine.partitions, &everything, machine.manager)?;
+    write_everything(machine.partitions, &everything, machine.manager, machine.voice)?;
     let mut said = vec![
         "the startup files of both slots, the start settings and the boot manager are on the EFI \
          system partitions, read back"
@@ -464,14 +508,15 @@ fn begin(machine: &mut Machine<'_>) -> Result<Outcome, String> {
                 "the firmware's variables cannot be written ({why}): the boot manager takes the \
                  fallback path from GRUB now"
             ));
-            without_variables(machine.partitions, machine.manager)?;
+            without_variables(machine.partitions, machine.manager, machine.voice)?;
             Ok(Outcome { state: Move::Done { version }, said, waits: false })
         }
     }
 }
 
 /// The boot manager's lines of `grub.cfg`: `set dukovo_console="…"`,
-/// `set dukovo_cmdline="…"` and `set dukovo_timeout=N`.
+/// `set dukovo_cmdline="…"` and `set dukovo_timeout=N`. GRUB has no speech:
+/// [`write_everything`] keeps what each partition's `start.env` has.
 ///
 /// # Errors
 ///
@@ -491,6 +536,7 @@ pub(crate) fn settings_of(grub_cfg: &str, root: &str) -> Result<Settings, String
         console: value("dukovo_console").unwrap_or_default(),
         cmdline: value("dukovo_cmdline").unwrap_or_default(),
         timeout,
+        speech: false,
     })
 }
 
@@ -517,6 +563,7 @@ fn follow_locked(root: &Root) -> Result<(), String> {
     // of this system (such as a view without its folder), and is said.
     let manager =
         std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
+    let voice = speech_file::release_file(Path::new(RELEASE_DIR))?;
     let version = stage::running_version(root).map_err(|why| why.message)?;
     let names = place::partitions(root).map_err(|why| why.message)?;
     let mut partitions: Vec<Box<dyn Partition>> =
@@ -542,6 +589,7 @@ fn follow_locked(root: &Root) -> Result<(), String> {
         everything: &everything,
         entry_path: &entry_path,
         manager: &manager,
+        voice: voice.as_ref(),
         version: &version,
         holding: own::holds_for_signature(),
     };
@@ -595,9 +643,9 @@ fn keep_note(folder: &Path, waits: bool, version: &str) -> std::io::Result<bool>
 /// the owner's signature to the running release's: `sign` is given the
 /// release's boot manager and gives it back signed. It is signed before
 /// anything is written, so that a failure or a cut leaves each path as it
-/// was, and then written as [`follow`] writes it, at `EFI/Dukovo/boot.efi`
-/// and the firmware's fallback path of each partition, each replaced only
-/// once its new copy has read back. The note is removed once every
+/// was, and then written as [`follow`] writes it, with the release's voice,
+/// at `EFI/Dukovo/boot.efi` and the firmware's fallback path of each
+/// partition, each replaced only once its new copy has read back. The note is removed once every
 /// partition holds it.
 ///
 /// Takes the stage's lock, which the caller does not hold. Gives `false`
@@ -612,10 +660,11 @@ pub(crate) fn put_signed(root: &Root, sign: &Signer) -> Result<bool, String> {
     let load = || {
         let manager =
             std::fs::read(RELEASE_MANAGER).map_err(|err| format!("{RELEASE_MANAGER}: {err}"))?;
+        let voice = speech_file::release_file(Path::new(RELEASE_DIR))?;
         let names = place::partitions(root).map_err(|why| why.message)?;
         let partitions: Vec<Box<dyn Partition>> =
             names.iter().map(|name| Box::new(Disk::of(name)) as Box<dyn Partition>).collect();
-        Ok((manager, partitions))
+        Ok(Loaded { manager, voice, partitions })
     };
     put_signed_with(Path::new(held::FOLDER), load, sign)
 }
@@ -630,8 +679,8 @@ fn put_signed_with(
     if held::version(folder, held::BOOT_MANAGER).is_none() {
         return Ok(false);
     }
-    let (manager, mut partitions) = load()?;
-    put_signed_on(&mut partitions, &manager, sign)?;
+    let Loaded { manager, voice, mut partitions } = load()?;
+    put_signed_on(&mut partitions, &manager, voice.as_ref(), sign)?;
     held::clear(folder, held::BOOT_MANAGER)
         .map_err(|err| format!("{}: {err}", folder.join(held::BOOT_MANAGER).display()))?;
     Ok(true)
@@ -641,18 +690,24 @@ fn put_signed_with(
 /// or why not.
 pub(crate) type Signer<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, String> + 'a;
 
-/// The release's boot manager and the partitions to put it on.
-type Loaded = (Vec<u8>, Vec<Box<dyn Partition>>);
+/// The release's boot manager and voice, and the partitions to put them
+/// on.
+struct Loaded {
+    manager: Vec<u8>,
+    voice: Option<Voice>,
+    partitions: Vec<Box<dyn Partition>>,
+}
 
 /// Signs `manager` with `sign` and then writes it on `partitions` at both
 /// paths. It is signed first: a failed signing must leave what is there.
 fn put_signed_on(
     partitions: &mut [Box<dyn Partition>],
     manager: &[u8],
+    voice: Option<&Voice>,
     sign: &Signer<'_>,
 ) -> Result<(), String> {
     let signed = sign(manager)?;
-    keep(partitions, &signed, true)
+    keep(partitions, &signed, voice, true)
 }
 
 /// Tells whoever is signed in that a newer boot manager waits.
@@ -768,6 +823,7 @@ mod tests {
                 console: String::new(),
                 cmdline: String::new(),
                 timeout: 1,
+                speech: false,
             },
         })
     }
@@ -798,6 +854,7 @@ mod tests {
             everything: &everything,
             entry_path: &entry_path,
             manager: b"manager 1.2",
+            voice: None,
             version: "1.2.0",
             holding,
         };
@@ -821,7 +878,7 @@ mod tests {
     fn step_1_writes_everything_and_changes_nothing_that_starts() {
         let mut parts = two_partitions();
         let all = everything().unwrap();
-        write_everything(&mut parts, &all, b"manager 1.2").unwrap();
+        write_everything(&mut parts, &all, b"manager 1.2", None).unwrap();
         for at in 0..2 {
             assert_eq!(file(&parts, at, "EFI/Dukovo/a/radix"), Some(b"radix".to_vec()));
             assert_eq!(file(&parts, at, "EFI/Dukovo/b/startup.efi"), Some(b"startup.efi".to_vec()));
@@ -832,6 +889,119 @@ mod tests {
             assert_eq!(file(&parts, at, "boot/grub/once"), Some(slots::once::cleared(0).to_vec()));
             assert_eq!(file(&parts, at, MANAGER), Some(b"manager 1.2".to_vec()));
             assert_eq!(file(&parts, at, FALLBACK), Some(b"grub".to_vec()));
+        }
+    }
+
+    const VOICE: &str = "speech-0123456789abcdef.dat";
+    const OLD_VOICE: &str = "EFI/Dukovo/speech-00112233445566ff.dat";
+
+    fn voice() -> Voice {
+        (VOICE.to_string(), b"voice".to_vec())
+    }
+
+    #[test]
+    fn step_1_writes_the_voice_before_the_boot_manager_and_removes_the_old_one_after() {
+        let mut part = Fake::new("vda1");
+        part.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(part)];
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", Some(&voice()))
+            .unwrap();
+        assert_eq!(file(&parts, 0, &format!("EFI/Dukovo/{VOICE}")), Some(b"voice".to_vec()));
+        assert_eq!(file(&parts, 0, OLD_VOICE), None);
+        assert_eq!(file(&parts, 0, MANAGER), Some(b"manager 1.2".to_vec()));
+    }
+
+    #[test]
+    fn the_move_keeps_the_speech_each_partition_has_and_a_new_one_has_none() {
+        let mut on = Fake::new("vda1");
+        on.files.insert(boot_setup::START_ENV.into(), {
+            Settings { speech: true, ..everything().unwrap().settings }.block().unwrap().to_vec()
+        });
+        let fresh = Fake::new("vdb1");
+        let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(on), Box::new(fresh)];
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", None).unwrap();
+        let speech = |at: usize| {
+            let block = file(&parts, at, boot_setup::START_ENV).unwrap();
+            let read = slots::envblock::parse(&block).unwrap();
+            slots::envblock::get(&read, "start_speech") == Some("on")
+        };
+        assert!(speech(0));
+        assert!(!speech(1));
+    }
+
+    #[test]
+    fn the_voice_comes_first_and_the_old_one_goes_after_both_paths_of_the_boot_manager() {
+        let mut part = Fake::new("vda1");
+        part.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        part.files.insert(MANAGER.into(), b"manager 1.1".to_vec());
+        part.files.insert(FALLBACK.into(), b"manager 1.1".to_vec());
+        keep_on(&mut part, b"manager 1.2", Some(&voice()), true).unwrap();
+        assert_eq!(
+            part.changes,
+            [
+                format!("write EFI/Dukovo/{VOICE}"),
+                format!("write {MANAGER_NEW}"),
+                format!("remove {MANAGER}"),
+                format!("rename {MANAGER_NEW} boot.efi"),
+                format!("write {FALLBACK_NEW}"),
+                format!("remove {FALLBACK}"),
+                format!("rename {FALLBACK_NEW} BOOTX64.EFI"),
+                format!("remove {OLD_VOICE}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_boot_manager_that_did_not_write_leaves_the_old_voice() {
+        let mut part = Fake::new("vda1");
+        part.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        part.files.insert(MANAGER.into(), b"manager 1.1".to_vec());
+        part.corrupts = Some(FALLBACK_NEW.into());
+        let why = keep_on(&mut part, b"manager 1.2", Some(&voice()), true).unwrap_err();
+        assert!(why.contains("does not read back"), "{why}");
+        assert_eq!(part.files[OLD_VOICE], b"old voice");
+    }
+
+    #[test]
+    fn a_release_with_no_voice_writes_none_and_removes_none() {
+        let mut part = Fake::new("vda1");
+        part.files.insert(OLD_VOICE.into(), b"old voice".to_vec());
+        keep_on(&mut part, b"manager 1.2", None, true).unwrap();
+        assert!(!part.changes.iter().any(|change| change.contains("speech")), "{:?}", part.changes);
+        assert_eq!(part.files[OLD_VOICE], b"old voice");
+        let mut parts: Vec<Box<dyn Partition>> = vec![Box::new(Fake::new("vdb1"))];
+        write_everything(&mut parts, &everything().unwrap(), b"manager 1.2", None).unwrap();
+        assert_eq!(file(&parts, 0, MANAGER), Some(b"manager 1.2".to_vec()));
+    }
+
+    #[test]
+    fn the_health_check_writes_the_voice_with_the_boot_manager_of_a_start_it_saw() {
+        let mut parts = two_partitions();
+        for part in &mut parts {
+            part.write(MANAGER, b"manager 1.1").unwrap();
+            part.write(FALLBACK, b"manager 1.1").unwrap();
+            part.write(OLD_VOICE, b"old voice").unwrap();
+        }
+        let entry_path = || Ok(PATH.to_vec());
+        let mut variables = Vars::default();
+        let voice = voice();
+        let mut machine = Machine {
+            partitions: &mut parts,
+            variables: &mut variables,
+            everything: &everything,
+            entry_path: &entry_path,
+            manager: b"manager 1.2",
+            voice: Some(&voice),
+            version: "1.2.0",
+            holding: false,
+        };
+        let started =
+            Started { by_dukovo: true, uefi: true, slots_ready: true, tried_this_start: false };
+        step(&mut machine, &Move::Done { version: "1.1.0".into() }, started).unwrap();
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, &format!("EFI/Dukovo/{VOICE}")), Some(b"voice".to_vec()));
+            assert_eq!(file(&parts, at, OLD_VOICE), None);
+            assert_eq!(file(&parts, at, FALLBACK), Some(b"manager 1.2".to_vec()));
         }
     }
 
@@ -850,7 +1020,7 @@ mod tests {
                 Slot::B => Err("slot B's radix is not the file its startup image names".into()),
             }
         });
-        let why = write_everything(&mut parts, &all, b"manager 1.2").unwrap_err();
+        let why = write_everything(&mut parts, &all, b"manager 1.2", None).unwrap_err();
         assert!(why.contains("slot B's radix"), "{why}");
         assert_eq!(asked.take(), [Slot::A, Slot::B], "each slot once, for both partitions");
         for at in 0..2 {
@@ -937,6 +1107,7 @@ mod tests {
             everything: &everything,
             entry_path: &entry_path,
             manager: b"manager 1.2",
+            voice: None,
             version: "1.2.0",
             holding: false,
         };
@@ -975,6 +1146,7 @@ mod tests {
                 everything: &everything,
                 entry_path: &entry_path,
                 manager: b"manager 1.2",
+                voice: None,
                 version: "1.2.0",
                 holding: false,
             };
@@ -1039,7 +1211,8 @@ mod tests {
                 root: "uuid".into(),
                 console: " console=ttyS0".into(),
                 cmdline: "quiet foo=1".into(),
-                timeout: 5
+                timeout: 5,
+                speech: false,
             }
         );
         let bare = settings_of("set dukovo_timeout=0\n", "uuid").unwrap();
@@ -1075,6 +1248,7 @@ mod tests {
             everything: &everything,
             entry_path: &entry_path,
             manager,
+            voice: None,
             version: "1.2.0",
             holding,
         };
@@ -1191,7 +1365,7 @@ mod tests {
             Ok(signed_by_the_owner(bytes))
         };
         let mut parts = holding_both(&old);
-        put_signed_on(&mut parts, &current, &sign).unwrap();
+        put_signed_on(&mut parts, &current, None, &sign).unwrap();
         assert_eq!(signs.get(), 1);
         for at in 0..2 {
             for path in [MANAGER, FALLBACK] {
@@ -1203,12 +1377,24 @@ mod tests {
         // A signing that fails leaves every partition as it was.
         let mut parts = holding_both(&old);
         let refuse = |_: &[u8]| Err("the passphrase was wrong".to_string());
-        let why = put_signed_on(&mut parts, &current, &refuse).unwrap_err();
+        let why = put_signed_on(&mut parts, &current, None, &refuse).unwrap_err();
         assert!(why.contains("passphrase"));
         for at in 0..2 {
             assert_eq!(file(&parts, at, MANAGER), Some(old.clone()));
             assert_eq!(file(&parts, at, FALLBACK), Some(old.clone()));
         }
+    }
+
+    #[test]
+    fn put_signed_writes_the_voice_with_the_signed_boot_manager() {
+        let current = release(1);
+        let mut parts = holding_both(&signed_by_the_owner(&release(0)));
+        parts[0].write(OLD_VOICE, b"old voice").unwrap();
+        put_signed_on(&mut parts, &current, Some(&voice()), &owner_signs).unwrap();
+        for at in 0..2 {
+            assert_eq!(file(&parts, at, &format!("EFI/Dukovo/{VOICE}")), Some(b"voice".to_vec()));
+        }
+        assert_eq!(file(&parts, 0, OLD_VOICE), None);
     }
 
     #[test]
@@ -1221,7 +1407,9 @@ mod tests {
         let failing = || Err("no boot manager".to_string());
         assert!(put_signed_with(&folder, failing, &owner_signs).is_err());
         assert_eq!(held::version(&folder, held::BOOT_MANAGER).as_deref(), Some("1.2.0"));
-        let ready = || Ok((release(1), holding_both(&release(0))));
+        let ready = || {
+            Ok(Loaded { manager: release(1), voice: None, partitions: holding_both(&release(0)) })
+        };
         assert_eq!(put_signed_with(&folder, ready, &owner_signs), Ok(true));
         assert_eq!(held::version(&folder, held::BOOT_MANAGER), None);
     }

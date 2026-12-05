@@ -19,6 +19,11 @@
 //! difference, the case's folder holds the screen, the expected picture
 //! and where they differ, as PNG files whose names begin with
 //! boot-boot-manager-menu.
+//!
+//! This machine has no sound card, so Ctrl+Alt+S, which turns the boot
+//! manager's speech on, cannot play: the serial port gets the line "Speech
+//! cannot play:" with its reason, the screen goes on, and Enter still starts
+//! Dukovo. The low double tone on the PC speaker is not heard here.
 
 use super::super::*;
 use super::start_menu::cut_short;
@@ -27,7 +32,7 @@ use super::update_stage::{power_off, started};
 /// The test.
 pub const CASE: Case = Case {
     name: "boot-manager-menu",
-    about: "after a start cut short, the boot manager's start-trouble screen, drawn pixel for pixel as its look draws it, says on the serial port that Dukovo did not finish starting last time and offers Start normally, Start only the essentials and More choices, and Enter starts Dukovo within 40 seconds (design 1.2 step 1a)",
+    about: "after a start cut short, the boot manager's start-trouble screen, drawn pixel for pixel as its look draws it, says on the serial port that Dukovo did not finish starting last time and offers Start normally, Start only the essentials and More choices, Ctrl+Alt+S says it cannot speak with no sound card, and Enter starts Dukovo within 40 seconds (design 1.2 step 1a and 1c)",
     firmware: Firmware::Uefi,
     media: Media::Disk,
     cmdline: "console-sign-in=off",
@@ -117,6 +122,8 @@ fn boot_manager_menu(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     shows_the_start_trouble_screen(vm)?;
     // Back to the first choice, which Enter starts as a start normally does.
     vm.press(&["up"])?;
+    vm.press(&["ctrl-alt-s"])?;
+    vm.expect("Speech cannot play:")?;
     let key = std::time::Instant::now();
     vm.press(&["ret"])?;
     started(vm, 'a')?;

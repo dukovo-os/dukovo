@@ -92,6 +92,7 @@ fn stick() -> Plan {
         timeout: 10,
         default: LiveDefault::Install,
         extras: Vec::new(),
+        speech: false,
     };
     decide(&Inputs {
         kind: Kind::Live,

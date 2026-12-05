@@ -312,12 +312,13 @@ fn start(app: &mut App, log: Log, source: Source) -> Running {
     let answers = app.answers();
     // A setup file's answers come with their hashes; typed ones do not.
     let passwords = if app.loaded.is_some() { Vec::new() } else { app.passwords() };
+    let speech = app.machine.speech;
     app.forget_passwords();
     std::thread::spawn(move || {
         let mut log = log.watched(tell);
         let result = answers.and_then(|mut answers| {
             hash_passwords(&mut answers, passwords, &mut log)?;
-            install::install(&answers, &source, &mut log)?;
+            install::install(&answers, &source, speech, &mut log)?;
             install::secure_boot(&answers, &mut log);
             Ok(messages::with(
                 "installed-line",

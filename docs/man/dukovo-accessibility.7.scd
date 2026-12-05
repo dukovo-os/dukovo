@@ -24,6 +24,13 @@ A program built with a toolkit that speaks the protocol has nothing to
 do. This page is for whoever writes such a toolkit, or a program that
 draws its window itself, as *terminal*(1) does.
 
+Speech starts before the desktop does, and the voice is the same. The boot
+menu speaks from power-on, from recordings of the screen reader's voice,
+when Ctrl+Alt+S turns it on or *start_speech* keeps it on (*dukovo-boot*(7),
+*Speech in the boot menu*); the install stick's menu carries speech on
+into the installer; and *readerd*(8) speaks the consoles of the live and
+of the installed system, which the desktop's reader then follows.
+
 # THE PROTOCOL
 
 The protocol's file, with every request and event, is
@@ -244,4 +251,4 @@ what it holds and logs what the reader asks of it:
 # SEE ALSO
 
 *desktop-reader*(8), *windowd*(1), *reader*(1), *readerd*(8),
-*consoled*(8), *terminal*(1)
+*consoled*(8), *terminal*(1), *dukovo-boot*(7)

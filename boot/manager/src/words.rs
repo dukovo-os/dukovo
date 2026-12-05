@@ -11,6 +11,15 @@
 //! `rescue.cfg`'s, `live.cfg.in`'s and `grub.cfg.in`'s word for word, with the
 //! previous version's release date added.
 //!
+//! Speech says these sentences too, through the recordings of
+//! [`crate::speech`] (design 4.2): it reads a sentence's words from the
+//! vocabulary, so a title is changed here once. Where the written form uses
+//! symbols or abbreviations that read badly aloud, this module also holds
+//! the spoken one ([`Hint::spoken`], [`spoken_countdown`]), and the few
+//! sentences only speech says ([`Spoken`], [`seconds_left`], [`place`]).
+//! [`spoken_all`] lists them as [`all`] lists the screen's, for the
+//! vocabulary's tests.
+//!
 //! A title that reads differently from what the boot test expects is
 //! compared against this file first: `boot-manager-menu` and the `update-*`
 //! cases match these words on the serial port.
@@ -20,6 +29,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use slots::once::Choice;
+
+use crate::speech::vocabulary::REASONS;
 
 /// What a system is called when its image names none, as `menu.cfg` names a
 /// slot with no `slot.env`.
@@ -69,6 +80,21 @@ impl Hint {
     }
 }
 
+impl Hint {
+    /// The hint as it is said, with no countdown: the keys by name, which
+    /// the arrows and the dots of [`Hint::text`] cannot be.
+    #[must_use]
+    pub const fn spoken(self) -> &'static str {
+        match self {
+            Hint::Menu => "Up and down choose. Enter starts. E edits.",
+            Hint::Troubleshooting => "Up and down choose. Enter starts. Escape goes back.",
+            Hint::StartTrouble => "Up and down choose. Enter starts.",
+            Hint::Stick => "Up and down choose. Enter starts. S, R or M start at once.",
+            Hint::Edit => "Left and right move. Enter starts once. Escape goes back.",
+        }
+    }
+}
+
 /// The countdown that follows a hint: "starts in 9 s", or, on the
 /// start-trouble screen, where the default is the usual start, "starts
 /// normally in 9 s".
@@ -79,6 +105,27 @@ pub fn countdown(seconds: u32, normally: bool, form: Form) -> String {
         Form::Screen => format!(" · starts {how}in {seconds} s"),
         Form::Serial => format!(" Starts {how}in {seconds} s."),
     }
+}
+
+/// A number of seconds in words: "1 second", "10 seconds".
+#[must_use]
+pub fn seconds_left(seconds: u32) -> String {
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!("{seconds} {unit}")
+}
+
+/// The countdown as it is said: "Starts in 10 seconds.", or, where the
+/// default is the usual start, "Starts normally in 10 seconds."
+#[must_use]
+pub fn spoken_countdown(seconds: u32, normally: bool) -> String {
+    let how = if normally { "normally " } else { "" };
+    format!("Starts {how}in {}.", seconds_left(seconds))
+}
+
+/// Where the chosen row is in its list, as it is said: "2 of 4".
+#[must_use]
+pub fn place(row: usize, of: usize) -> String {
+    format!("{row} of {of}")
 }
 
 /// `said`, a hint or a note, with the countdown after it when one is
@@ -244,6 +291,74 @@ impl Fixed {
             }
         }
     }
+}
+
+/// A sentence that only speech says: the screens have no words for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spoken {
+    /// Ctrl+Alt+S turned speech on.
+    SpeechOn,
+    /// Ctrl+Alt+S turned speech off.
+    SpeechOff,
+    /// Speech was turned on on an installed system, and stays on at each
+    /// start.
+    SpeechStays,
+    /// The name of the installed system's menu, when it appears.
+    BootMenu,
+    /// The name of the start-trouble screen, when it appears.
+    StartupTrouble,
+    /// The edit line has opened.
+    EditLine,
+    /// The start the person chose is about to begin.
+    Starting,
+}
+
+impl Spoken {
+    /// Every sentence, for [`spoken_all`].
+    pub const ALL: [Spoken; 7] = [
+        Spoken::SpeechOn,
+        Spoken::SpeechOff,
+        Spoken::SpeechStays,
+        Spoken::BootMenu,
+        Spoken::StartupTrouble,
+        Spoken::EditLine,
+        Spoken::Starting,
+    ];
+
+    /// The words.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Spoken::SpeechOn => "Speech on.",
+            Spoken::SpeechOff => "Speech off.",
+            Spoken::SpeechStays => "Speech stays on at each start.",
+            Spoken::BootMenu => "Boot menu",
+            Spoken::StartupTrouble => "Startup trouble",
+            Spoken::EditLine => "Edit line",
+            Spoken::Starting => "Starting",
+        }
+    }
+}
+
+/// The line below the menu when the sound card stopped answering while
+/// speech was on (design 1.2 step 1c, 3.3). Speech cannot say it, so it
+/// has no recording and is not in [`all`].
+pub const SPEECH_STOPPED: &str = "Speech stopped: the sound card did not answer.";
+
+/// The line below the menu when speech was asked for and cannot play,
+/// with the reason: no sound card that plays, or no speech file of this
+/// boot manager. Not in [`all`], as [`SPEECH_STOPPED`].
+#[must_use]
+pub fn no_speech(reason: &str) -> String {
+    format!("Speech cannot play: {reason}.")
+}
+
+/// The line below the menu that names the codec speech plays through
+/// (vendor and device), which a lab run looks for in the serial log. Not
+/// in [`all`]: it is not said.
+#[must_use]
+pub fn speech_plays(codec: &str) -> String {
+    format!("speech: playing through {codec}")
 }
 
 /// `installed.cfg.in`'s first sentence for a machine whose root is not found.
@@ -481,6 +596,8 @@ pub fn all() -> Vec<String> {
         String::from(not_here(Choice::Rescue)),
         String::from(not_here(Choice::Windows)),
         system_name(None, version),
+        system_name(None, Some("1.0.0-alpha.1")),
+        system_name(None, Some("1.1.0-beta.2")),
         previous_version(name, date),
         previous_version(name, None),
         go_back_to(name, date),
@@ -519,6 +636,30 @@ pub fn all() -> Vec<String> {
         StickEntry::InstallSerial,
     ];
     sentences.extend(stick.map(|entry| stick_title(entry, version)));
+    sentences
+}
+
+/// Every sentence the boot manager says that the screen does not show
+/// word for word, with sample values as [`all`] has, and a could-not-start
+/// sentence with each reason the firmware can give. The screen's own
+/// sentences, which speech reads as they are, are in [`all`].
+#[must_use]
+pub fn spoken_all() -> Vec<String> {
+    let mut sentences: Vec<String> =
+        Spoken::ALL.iter().map(|spoken| String::from(spoken.text())).collect();
+    let hints = [Hint::Menu, Hint::Troubleshooting, Hint::StartTrouble, Hint::Stick, Hint::Edit];
+    sentences.extend(hints.map(|hint| String::from(hint.spoken())));
+    sentences.extend([
+        spoken_countdown(10, false),
+        spoken_countdown(10, true),
+        spoken_countdown(1, false),
+        seconds_left(5),
+        seconds_left(1),
+        place(2, 4),
+        place(10, 12),
+    ]);
+    let stopped = could_not_start("Dukovo Server 1.2.1");
+    sentences.extend(REASONS.iter().map(|reason| format!("{stopped}. {reason}")));
     sentences
 }
 

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The tune the install stick's menu plays as it shows (ADR 0324), for a
-//! person who cannot see the screen.
+//! person who cannot see the screen, and the tones that say speech cannot
+//! play.
 //!
 //! It is GRUB's `play 480 523 1 659 1 784 1 1047 2` in
 //! `image/grub/live.cfg.in`: a tempo of 480 beats a minute, then each
@@ -29,6 +30,14 @@ pub const RISING: [Note; 4] = [
     Note { hertz: 1047, milliseconds: 2 * BEAT_MS },
 ];
 
+/// The low falling pair that says speech cannot play (design 1.2 step 1c,
+/// 4.4): no sound card that plays, or no speech file. The line below the
+/// menu says why.
+pub const NO_SPEECH: [Note; 2] = [
+    Note { hertz: 330, milliseconds: 2 * BEAT_MS },
+    Note { hertz: 220, milliseconds: 2 * BEAT_MS },
+];
+
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
@@ -51,7 +60,7 @@ mod tests {
 
     #[test]
     fn every_pitch_is_one_the_timer_can_make() {
-        for note in RISING {
+        for note in RISING.iter().chain(&NO_SPEECH) {
             // The timer's divisor has 16 bits (`efiapi::speaker::tone`).
             assert!((19..=1_193_182).contains(&note.hertz));
         }

@@ -362,3 +362,15 @@ SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
 path = ["image/boot/mark.svg", "kernel/lib/look/src/marks.bin"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "LicenseRef-Dukovo-Marks"
+
+# The boot menu's recorded voice (release 1.2, step 1c): what `ob boot speech`
+# makes with eSpeak NG, which is under the GPL version 3 or later and whose
+# voices mix sampled sounds from its data into what they say, so the
+# recordings and the list that names them are under it too. Their source is
+# their text (boot/manager/src/speech/vocabulary.rs), the eSpeak NG that
+# ports/espeak-ng pins and `ob boot speech`. The boot manager reads them as
+# data, joined into one file, and holds none of them.
+[[annotations]]
+path = ["boot/speech/clips/*.ima", "boot/speech/clips.toml"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors, with eSpeak NG's voice data"
+SPDX-License-Identifier = "GPL-3.0-or-later"

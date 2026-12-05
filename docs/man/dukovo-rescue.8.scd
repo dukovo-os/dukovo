@@ -218,9 +218,15 @@ that died. The line it holds names the person, what they do and where.
 	signed by the root that Rescue trusts. It starts from a snapshot of the
 	slot, so that only what differs is written, and afresh when that
 	fails, reads every file back against the signed list, and seals the
-	slot read-only. The slot state then names the slot the default, with
-	no previous version and no update, and the count of starts not seen
-	through goes back to 0. The settings, the state, every user's files
+	slot read-only. It writes the slot's startup files (its startup image,
+	kernel and startup archive, *dukovo-start*(5)) into the slot's folder
+	on each EFI system partition, from which the boot manager starts it,
+	and reads each back. The slot state then names the slot the default,
+	with no previous version and no update, and the count of starts not
+	seen through goes back to 0. On a computer that enrolled the owner's
+	own Secure Boot keys without Dukovo's certificate (*secureboot*(8)),
+	the firmware refuses those files until the owner signs them: Rescue
+	says to start once with Secure Boot off and run *secureboot sign*. The settings, the state, every user's files
 	and apps, and shared files are not written. Rescue reinstalls its own
 	version, which is the newest the system proved (ADR 0543); the
 	system then updates as usual.

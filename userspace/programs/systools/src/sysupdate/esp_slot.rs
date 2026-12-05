@@ -61,6 +61,9 @@ pub(crate) trait Partition {
     fn read(&self, path: &str, most: usize) -> Result<Option<Vec<u8>>, String>;
     /// Writes `data` as the file `path`, making the folders on its way.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
+    /// The names of the files directly in the folder `path`; none when the
+    /// folder is not there.
+    fn list_files(&self, path: &str) -> Result<Vec<String>, String>;
     /// Removes the file `path`, if it is there.
     fn remove_file(&mut self, path: &str) -> Result<(), String>;
     /// Removes the folder `path` and all it holds, if it is there.
@@ -112,6 +115,10 @@ impl Partition for Disk {
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
         disk::esp::put_file(self.device(true)?, path, data)
+    }
+
+    fn list_files(&self, path: &str) -> Result<Vec<String>, String> {
+        disk::esp::list_files(self.device(false)?, path)
     }
 
     fn remove_file(&mut self, path: &str) -> Result<(), String> {
@@ -399,6 +406,11 @@ pub(crate) mod fake {
         pub corrupts: Option<String>,
         /// Whether every write fails, as a read-only partition's.
         pub read_only: bool,
+        /// A path whose removal fails.
+        pub fails_to_remove: Option<String>,
+        /// Each write, removal and rename of a file, in order, as `write PATH`,
+        /// `remove PATH` and `rename PATH NAME`.
+        pub changes: Vec<String>,
     }
 
     impl Fake {
@@ -409,6 +421,8 @@ pub(crate) mod fake {
                 free: 100 << 20,
                 corrupts: None,
                 read_only: false,
+                fails_to_remove: None,
+                changes: Vec::new(),
             }
         }
     }
@@ -433,11 +447,22 @@ pub(crate) mod fake {
             if self.read_only {
                 return Err("its filesystem is full".into());
             }
+            self.changes.push(format!("write {path}"));
             self.files.insert(path.into(), data.to_vec());
             Ok(())
         }
 
+        fn list_files(&self, path: &str) -> Result<Vec<String>, String> {
+            let prefix = format!("{path}/");
+            let inside = self.files.keys().filter_map(|name| name.strip_prefix(&prefix));
+            Ok(inside.filter(|name| !name.contains('/')).map(str::to_string).collect())
+        }
+
         fn remove_file(&mut self, path: &str) -> Result<(), String> {
+            if self.fails_to_remove.as_deref() == Some(path) {
+                return Err("its filesystem is read-only".into());
+            }
+            self.changes.push(format!("remove {path}"));
             self.files.remove(path);
             Ok(())
         }
@@ -450,6 +475,7 @@ pub(crate) mod fake {
 
         fn rename(&mut self, path: &str, name: &str) -> Result<(), String> {
             let bytes = self.files.remove(path).ok_or("it is not there")?;
+            self.changes.push(format!("rename {path} {name}"));
             let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
             self.files.insert(format!("{folder}/{name}"), bytes);
             Ok(())

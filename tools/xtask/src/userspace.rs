@@ -70,6 +70,11 @@ pub const ARCHIVE: &[(&str, &str)] = &[
 /// the release's `system` (design 3.2.5).
 pub const BOOT_MANAGER_PATH: &str = "system/boot/dukovo/boot.efi";
 
+/// The folder of [`BOOT_MANAGER_PATH`], which also holds the boot menu's
+/// speech file, `speech-<hash>.dat`, that the manager of the same release
+/// reads.
+pub const BOOT_MANAGER_DIR: &str = "system/boot/dukovo";
+
 /// Empty directories of the boot archive: mount points under `/system`
 /// for what Spark mounts there (spark(8)).
 pub const ARCHIVE_DIRS: &[&str] =
@@ -844,8 +849,11 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     crate::manuals::install(ctx, &mut files)?;
     // Dukovo's boot manager, which the system puts on the EFI system
     // partitions (ADR 0960), and which each release proves before it
-    // replaces the one there.
-    files.push((BOOT_MANAGER_PATH.to_string(), crate::boot::build(ctx)?.manager));
+    // replaces the one there, and the voice it speaks with, put there
+    // before it.
+    let boot = crate::boot::build(ctx)?;
+    files.push((format!("{BOOT_MANAGER_DIR}/{}", boot.speech_name), boot.speech));
+    files.push((BOOT_MANAGER_PATH.to_string(), boot.manager));
     // Microsoft's certificates and signed updates, which secureboot(8)
     // writes to a machine's firmware (ADR 0967).
     files.extend(crate::secure_boot_objects::carried(ctx)?);

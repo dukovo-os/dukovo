@@ -12,6 +12,9 @@ publish.workspace = true
 
 [dependencies]
 r-efi = "7.2.0"
+# The register windows and DMA memory the kernel's drivers take, which the
+# boot manager's speech drives an HD Audio controller with (step 1c).
+radix-hw = { path = "../../kernel/lib/hw" }
 
 [lints]
 workspace = true

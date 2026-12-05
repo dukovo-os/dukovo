@@ -42,6 +42,7 @@ fn stick(default: LiveDefault, timeout: u32) -> Settings {
         timeout,
         default,
         extras: Vec::new(),
+        speech: false,
     }
 }
 
@@ -114,6 +115,28 @@ fn live_entries_start_the_live_image_with_their_words() {
         }
     );
     assert_eq!(plan.start(action_of(&plan, "first-disk")).step.launch, Launch::FirstDisk);
+}
+
+#[test]
+fn speech_turned_on_in_the_menu_starts_the_live_system_speaking() {
+    let plan = plan_of(Kind::Live, &stick(LiveDefault::Install, 10));
+    let after = |id| match plan.start_spoken(action_of(&plan, id)).step.launch {
+        Launch::Image { request, .. } => request.after,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(after("install"), "install speech console-sign-in=off quiet-flag");
+    // The entry that speaks already says so once.
+    assert_eq!(after("install-speech"), "install speech console-sign-in=off quiet-flag");
+    assert_eq!(
+        after("repair-startup"),
+        "install repair-startup speech console-sign-in=off quiet-flag"
+    );
+    assert_eq!(after("try"), "speech console-sign-in=off quiet-flag");
+    // What is not the live system starts as it would.
+    for id in ["memory-test", "first-disk"] {
+        let action = action_of(&plan, id);
+        assert_eq!(plan.start_spoken(action), plan.start(action));
+    }
 }
 
 #[test]

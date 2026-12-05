@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use boot_manager::speech::data;
 use startup_image::about::{self, About, Kind};
 use startup_image::hash;
 use startup_image::modules::{self, FileRef, Modules};
@@ -116,6 +117,14 @@ pub struct Boot {
     pub manager: PathBuf,
     /// `boot-stub.efi`, which every startup image is made from.
     pub stub: PathBuf,
+    /// `speech.dat`, the boot menu's recorded voice, joined from the clips
+    /// in `boot/speech`. The manager reads the file named by its hash
+    /// ([`Boot::speech_name`]) from the partition it started from, so it
+    /// goes beside the manager wherever the manager goes.
+    pub speech: PathBuf,
+    /// The name the file is put under, `speech-<first 16 hex digits of its
+    /// SHA-256>.dat`, which is also built into the manager.
+    pub speech_name: String,
 }
 
 /// Builds the boot manager and the stub for [`TARGET`] and checks each
@@ -129,9 +138,12 @@ pub struct Boot {
 pub fn build(ctx: &Ctx) -> Result<Boot> {
     step("Building the boot manager and the startup image's stub");
     let letters = write_letters(ctx)?;
+    let (speech, speech_hash) = write_speech(ctx)?;
     let mut cmd = cargo(ctx, "build");
     // The menu's letters, which the manager's build script includes.
     cmd.env("DUKOVO_BOOT_ASSETS", &letters);
+    // The hash of the speech file, which names the file the manager reads.
+    cmd.env("DUKOVO_SPEECH_SHA256", hash::to_hex(&speech_hash));
     // The lowest generation of the stub's `.sbat` line the manager starts.
     cmd.env("DUKOVO_STUB_SBAT_GENERATION", STUB_SBAT_GENERATION.to_string());
     cmd.args(["-p", "boot-manager", "-p", "boot-stub", "--target", TARGET, "--release"]);
@@ -156,7 +168,21 @@ pub fn build(ctx: &Ctx) -> Result<Boot> {
     // second signature at the next build.
     let manager = ctx.target.join("boot").join("signed").join("boot.efi");
     secure_boot::sign_copy(&secure_boot::test_key(ctx)?, &built, &manager)?;
-    Ok(Boot { manager, stub })
+    Ok(Boot { manager, stub, speech, speech_name: data::name_of(&speech_hash) })
+}
+
+/// Joins the boot menu's recordings into `target/boot/speech.dat`, after
+/// checking that they are the vocabulary's, and returns where that is and
+/// its SHA-256. The file is written only when it changes, so that the
+/// system and the images, which copy it, are not made again for nothing.
+fn write_speech(ctx: &Ctx) -> Result<(PathBuf, [u8; 32])> {
+    let joined = crate::speech::join(ctx)?;
+    let file = ctx.target.join("boot").join("speech.dat");
+    if std::fs::read(&file).ok().as_deref() != Some(joined.bytes.as_slice()) {
+        process::create_dir(&ctx.target.join("boot"))?;
+        std::fs::write(&file, &joined.bytes).context(|| format!("writing {}", file.display()))?;
+    }
+    Ok((file, joined.hash))
 }
 
 /// Draws the boot menu's letters into `target/boot-assets/letters.bin`, and
@@ -433,7 +459,12 @@ mod tests {
         let (kernel, archive) = (dir.join("radix"), dir.join("archive"));
         std::fs::write(&kernel, b"kernel").unwrap();
         std::fs::write(&archive, b"archive").unwrap();
-        let boot = Boot { manager: dir.join("manager.efi"), stub };
+        let boot = Boot {
+            manager: dir.join("manager.efi"),
+            stub,
+            speech: dir.join("speech.dat"),
+            speech_name: String::from("speech-0123456789abcdef.dat"),
+        };
         let release = Release { version: "1.2.0", date: "2026-12-04" };
         let make = || {
             startup_image(
@@ -478,7 +509,12 @@ mod tests {
         std::fs::write(&stub, program(NX_COMPAT | DYNAMIC_BASE, 0x6000_0020)).unwrap();
         let kernel = dir.join("radix");
         std::fs::write(&kernel, b"kernel").unwrap();
-        let boot = Boot { manager: dir.join("manager.efi"), stub };
+        let boot = Boot {
+            manager: dir.join("manager.efi"),
+            stub,
+            speech: dir.join("speech.dat"),
+            speech_name: String::from("speech-0123456789abcdef.dat"),
+        };
         let release = Release { version: "1.2.0", date: "2026-12-04" };
         let part = || Part { name: "radix", from: Source::File(&kernel) };
         let current = startup_image(&boot, Kind::Slot, release, "", part(), &[]).unwrap();
