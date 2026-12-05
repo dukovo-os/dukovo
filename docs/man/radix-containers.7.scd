@@ -320,7 +320,11 @@ nothing is copied. Its _getsockname_ still shows the space's address. The
 gateway is the machine: port 53 goes to its resolver at 127.0.0.53, and any
 other port to its own address, the first card's, so that a service bound to
 every address or to the card answers and one bound to 127.0.0.1 alone does
-not. *publish* has the machine's interfaces give a port of the machine to
+not. A segment may have a name server, a space that took the gateway's
+addresses with *serve_names* (ADR 0643): port 53 of the gateway, UDP and
+TCP, then goes to its sockets, which answer from the gateway's address, and
+goes to the machine's resolver again once that space leaves or is gone.
+*publish* has the machine's interfaces give a port of the machine to
 a port of a socket of the space, which sees the real client's address; it
 needs the receive right for the machine's port, and other machines reach it
 as the firewall's rules allow (*firewall*(8)).

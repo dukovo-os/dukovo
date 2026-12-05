@@ -22,13 +22,24 @@
 //! machine's tables taken through the authority the space was made with: the
 //! space keeps the rights and ports of the capability it was made from.
 //!
+//! A segment has a name server at most (ADR 0643): a space that joined it
+//! in that [`Role`], whose place has the gateway's two addresses, and whose
+//! id the segment keeps with its members. What a member sends to the
+//! gateway's port 53 goes on the segment to the name server's sockets then,
+//! where it went to the machine's resolver before; `inet`'s way of a socket
+//! asks whether the segment has one for that port alone.
+//!
 //! Locking, outermost first: [`SEGMENTS`], which a segment's `members` may
-//! be taken under; a space's `place`, before its segment's `members` and
-//! stack; and a space's `published`, which a socket's state lock is never
-//! taken under and a machine's stack lock may be (a socket's pools are made
-//! from a copy of the list, after it is let go). No stack lock is taken
-//! under `SEGMENTS` or `members`, and nothing is allocated under either or
-//! under `place`: room is made first, with no lock held.
+//! be taken under; a socket's state, under which its way to an address
+//! takes the space's `place`; a space's `place`, before its segment's
+//! `members`, which holds the segment's `name_server` too, and before its
+//! `lo`'s stack; and a space's `published`, which a socket's state lock is
+//! never taken under and a machine's stack lock may be (a socket's pools
+//! are made from a copy of the list, after it is let go). A join and a
+//! socket's way to the gateway's port 53 hold `place` and then `members`,
+//! the latter only to read or set the name server's id. No stack lock is
+//! taken under `SEGMENTS` or `members`, and nothing is allocated under
+//! either or under `place`: room is made first, with no lock held.
 
 use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
@@ -73,31 +84,33 @@ fn error(kind: Kernel) -> Status {
     kind.status(0)
 }
 
-/// Makes room in `list` for one more item, with no lock held while it
-/// allocates, up to `limit` items: a list that holds that many has none
-/// made. `Err` if there is no memory for it.
-fn make_room<T>(list: &Mutex<Vec<T, Kmalloc>>, limit: usize) -> Result<(), ()> {
+/// Makes room for one more item in the list `held` holds, with no lock
+/// held while it allocates, up to `limit` items: a list that holds that
+/// many has none made. `Err` if there is no memory for it.
+fn make_room<T, L: AsMut<Vec<T, Kmalloc>>>(held: &Mutex<L>, limit: usize) -> Result<(), ()> {
     loop {
         let wanted = {
-            let guard = list.lock();
-            if guard.capacity() > guard.len() || guard.len() >= limit {
+            let mut guard = held.lock();
+            let list = guard.as_mut();
+            if list.capacity() > list.len() || list.len() >= limit {
                 return Ok(());
             }
-            (guard.len() * 2 + 4).min(limit)
+            (list.len() * 2 + 4).min(limit)
         };
         let mut bigger = Vec::new_in(kmalloc());
         bigger.try_reserve_exact(wanted).map_err(|_| ())?;
-        let mut guard = list.lock();
-        if guard.capacity() > guard.len() {
+        let mut guard = held.lock();
+        let list = guard.as_mut();
+        if list.capacity() > list.len() {
             // Another thread made room.
             return Ok(());
         }
-        if guard.len() >= bigger.capacity() {
+        if list.len() >= bigger.capacity() {
             // Another thread grew it, and filled it: its length is asked
             // again.
             continue;
         }
-        core::mem::swap(&mut *guard, &mut bigger);
+        core::mem::swap(list, &mut bigger);
         // What it held moves to the vector with room for it, in the order it
         // had, and the old one is freed once the lock is let go.
         let mut old = bigger.into_iter();
@@ -105,7 +118,7 @@ fn make_room<T>(list: &Mutex<Vec<T, Kmalloc>>, limit: usize) -> Result<(), ()> {
             // The new vector has room for every one: its capacity is more
             // than the length the old one had, which was checked above with
             // the lock held.
-            let _ = guard.push_within_capacity(kept);
+            let _ = list.push_within_capacity(kept);
         }
         drop(guard);
         drop(old);
@@ -165,6 +178,21 @@ pub struct Place {
     segment: SegmentRef,
     v4: Ipv4Address,
     v6: Ipv6Address,
+    /// Whether the space is the segment's name server, at the gateway's
+    /// addresses, and not one of its members.
+    serves_names: bool,
+}
+
+/// What a space is on the segment it joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// One of its members, at the addresses asked for, or for none the next
+    /// free hosts of its prefixes.
+    Member(Option<Ipv4Address>, Option<Ipv6Address>),
+    /// Its name server (ADR 0643), at the gateway's addresses, which takes
+    /// what the members send to the gateway's port 53. It takes no host of
+    /// the prefixes and is not counted among the [`MEMBERS_MAX`] members.
+    NameServer,
 }
 
 /// A copy of a space's place, taken out of its lock.
@@ -242,7 +270,21 @@ pub struct Segment {
     name: TextBuf<16>,
     prefixes: Prefixes,
     interface: Arc<Interface, Kmalloc>,
-    members: Mutex<Vec<Member, Kmalloc>>,
+    members: Mutex<Members>,
+}
+
+/// The spaces on a segment.
+struct Members {
+    /// Its members, each at its own hosts of the prefixes.
+    list: Vec<Member, Kmalloc>,
+    /// The id of the space that is its name server, if one is.
+    name_server: Option<u64>,
+}
+
+impl AsMut<Vec<Member, Kmalloc>> for Members {
+    fn as_mut(&mut self) -> &mut Vec<Member, Kmalloc> {
+        &mut self.list
+    }
 }
 
 /// A space that is on a segment, and its addresses there.
@@ -357,7 +399,7 @@ pub fn open_segment(
     let prefixes = wanted.unwrap_or(Prefixes::DEFAULT);
     let interface = super::segment_stack(prefixes).ok_or(error(Kernel::NoMemory))?;
     // Its list of members has room made as they come.
-    let members = Mutex::new(Vec::new_in(kmalloc()));
+    let members = Mutex::new(Members { list: Vec::new_in(kmalloc()), name_server: None });
     let segment = Segment { owner, name: text, prefixes, interface, members };
     let segment = Arc::try_new_in(segment, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
     if let Some(other) = found(&wanted)? {
@@ -380,7 +422,8 @@ impl Segment {
 pub enum JoinError {
     /// The space has a place already.
     Exists,
-    /// An address asked for is taken, or is the gateway's.
+    /// An address asked for is taken, or is the gateway's; or the segment
+    /// has a name server already.
     Occupied,
     /// An address asked for is not a host of the prefix.
     Invalid,
@@ -415,23 +458,19 @@ pub enum SettingError {
 /// How many addresses `lo` has of each version of IP at most.
 const LO_ADDRESSES: usize = 8;
 
-/// Gives `space` a place on `segment`, at the addresses asked for or the
-/// next free hosts.
+/// Gives `space` a place on `segment` in `role`.
 ///
 /// # Errors
 ///
 /// See [`JoinError`].
-pub fn join(
-    space: &SpaceRef,
-    segment: &SegmentRef,
-    v4: Option<Ipv4Address>,
-    v6: Option<Ipv6Address>,
-) -> Result<(), JoinError> {
+pub fn join(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), JoinError> {
     loop {
-        // Room for the member is made first, with no lock held: nothing
-        // allocates under `place`.
-        make_room(&segment.members, MEMBERS_MAX).map_err(|()| JoinError::NoMemory)?;
-        match join_once(space, segment, v4, v6) {
+        // Room for a member is made first, with no lock held: nothing
+        // allocates under `place`. A name server is no member and needs none.
+        if matches!(role, Role::Member(..)) {
+            make_room(&segment.members, MEMBERS_MAX).map_err(|()| JoinError::NoMemory)?;
+        }
+        match join_once(space, segment, role) {
             Ok(()) => return Ok(()),
             Err(Some(err)) => return Err(err),
             // Another space took the room that was made: made again.
@@ -442,20 +481,55 @@ pub fn join(
 
 /// [`join`], once: `Err(None)` if the list of members had no room left for
 /// one more.
-fn join_once(
-    space: &SpaceRef,
-    segment: &SegmentRef,
-    v4: Option<Ipv4Address>,
-    v6: Option<Ipv6Address>,
-) -> Result<(), Option<JoinError>> {
+fn join_once(space: &SpaceRef, segment: &SegmentRef, role: Role) -> Result<(), Option<JoinError>> {
     let mut place = space.place.lock();
     if place.is_some() {
         return Err(Some(JoinError::Exists));
     }
     let (v4, v6) = {
         let mut members = segment.members.lock();
-        members.retain(|member| member.space.strong_count() > 0);
-        if members.len() >= MEMBERS_MAX {
+        match role {
+            Role::Member(v4, v6) => members.admit(space, segment.prefixes, v4, v6)?,
+            Role::NameServer => {
+                if members.name_server.is_some() {
+                    return Err(Some(JoinError::Occupied));
+                }
+                members.name_server = Some(space.id);
+                (segment.prefixes.gateway_v4(), segment.prefixes.gateway_v6())
+            }
+        }
+    };
+    // The segment's stack holds the gateway's addresses alone and takes
+    // every packet: the space's addresses are on its `lo` and on its
+    // sockets, which are bound to them. A name server's are the gateway's,
+    // so that what it sends to the gateway stays on its own `lo`.
+    space.lo_add(Some(Ipv4Cidr::new(v4, 32)), Some(Ipv6Cidr::new(v6, 128)));
+    let serves_names = role == Role::NameServer;
+    *place = Some(Place { segment: segment.clone(), v4, v6, serves_names });
+    drop(place);
+    let name = segment.name();
+    if serves_names {
+        info!("Net: network space {} serves the names of segment {name} at {v4}, {v6}", space.id);
+    } else {
+        info!("Net: network space {} joined segment {name} as {v4}, {v6}", space.id);
+    }
+    Ok(())
+}
+
+impl Members {
+    /// Adds `space` as a member at `v4` and `v6`, or for none the next free
+    /// hosts of `prefixes`, and gives the addresses it took: `Err(None)` if
+    /// the list has no room for it.
+    fn admit(
+        &mut self,
+        space: &SpaceRef,
+        prefixes: Prefixes,
+        v4: Option<Ipv4Address>,
+        v6: Option<Ipv6Address>,
+    ) -> Result<(Ipv4Address, Ipv6Address), Option<JoinError>> {
+        let list = &mut self.list;
+        list.retain(|member| member.space.strong_count() > 0);
+        if list.len() >= MEMBERS_MAX {
             return Err(Some(JoinError::NoRoom));
         }
         let chosen = |choice: Choice| match choice {
@@ -463,25 +537,14 @@ fn join_once(
             Choice::Occupied => Some(JoinError::Occupied),
             Choice::NoRoom => Some(JoinError::NoRoom),
         };
-        let v4 = subnet::choose_v4(segment.prefixes.v4(), v4, |at| {
-            members.iter().any(|member| member.v4 == at)
-        })
-        .map_err(chosen)?;
-        let v6 = subnet::choose_v6(segment.prefixes.v6(), v6, |at| {
-            members.iter().any(|member| member.v6 == at)
-        })
-        .map_err(chosen)?;
+        let v4 = subnet::choose_v4(prefixes.v4(), v4, |at| list.iter().any(|m| m.v4 == at))
+            .map_err(chosen)?;
+        let v6 = subnet::choose_v6(prefixes.v6(), v6, |at| list.iter().any(|m| m.v6 == at))
+            .map_err(chosen)?;
         let member = Member { v4, v6, space: Arc::downgrade(space) };
-        members.push_within_capacity(member).map_err(|_| None)?;
-        (v4, v6)
-    };
-    // The segment's stack holds the gateway's addresses alone and takes
-    // every packet: the member's addresses are on its `lo` and on its
-    // sockets, which are bound to them.
-    space.lo_add(Some(Ipv4Cidr::new(v4, 32)), Some(Ipv6Cidr::new(v6, 128)));
-    *place = Some(Place { segment: segment.clone(), v4, v6 });
-    info!("Net: network space {} joined segment {} as {v4}, {v6}", space.id, segment.name());
-    Ok(())
+        list.push_within_capacity(member).map_err(|_| None)?;
+        Ok((v4, v6))
+    }
 }
 
 /// Takes `space` off its segment, if it is on one.
@@ -493,11 +556,28 @@ pub fn leave(space: &NetworkSpace) {
 }
 
 impl Place {
-    /// Takes `space`'s addresses off its segment and its own `lo`.
+    /// Takes `space`'s addresses off its segment and its own `lo`: a name
+    /// server's going gives the gateway's port 53 back to the machine's
+    /// resolver.
     fn depart(self, space: &NetworkSpace) {
-        let Place { segment, v4, v6 } = self;
-        segment.members.lock().retain(|member| member.v4 != v4);
+        let Place { segment, v4, v6, serves_names } = self;
+        {
+            let mut members = segment.members.lock();
+            if serves_names {
+                members.name_server = None;
+            } else {
+                members.list.retain(|member| member.v4 != v4);
+            }
+        }
         space.lo_remove(v4, v6);
+        if serves_names {
+            info!(
+                "Net: network space {} no longer serves the names of segment {}: its gateway \
+                 carries port 53 to the machine's resolver again",
+                space.id,
+                segment.name()
+            );
+        }
     }
 }
 
@@ -549,6 +629,15 @@ impl NetworkSpace {
     /// Its `lo`.
     pub fn lo(&self) -> InterfaceRef {
         InterfaceRef::Space(self.loopback.clone())
+    }
+
+    /// Whether the segment it is on has a name server (ADR 0643), which
+    /// takes what it sends to the gateway's port 53. Only the way to that
+    /// port asks: the answer takes its place's lock and its segment's
+    /// members' lock.
+    pub fn segment_serves_names(&self) -> bool {
+        let place = self.place.lock();
+        place.as_ref().is_some_and(|place| place.segment.members.lock().name_server.is_some())
     }
 
     /// A copy of its place on a segment, if it has one.

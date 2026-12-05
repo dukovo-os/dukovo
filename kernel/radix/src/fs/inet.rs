@@ -89,7 +89,7 @@ use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::{icmp, tcp, udp};
 use radix_net::smoltcp::time::Duration;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
-use radix_net::subnet::{self, Route};
+use radix_net::subnet::{self, GatewayWay, Route};
 use radix_net::{Across, ConnectError, IpVersion, Ipv4Address, Ipv6Address, OtherEnd, TcpMemory};
 use radix_sync::{Mutex, MutexGuard, Once};
 use radix_vfs::mount::Location;
@@ -742,7 +742,8 @@ impl State {
     /// it is link-local, goes: through the stack the routes give a
     /// machine's socket, and a space's socket through its own `lo`, its
     /// segment, the gateway, which carries it to the machine, or out
-    /// through the machine's stacks (ADR 0638).
+    /// through the machine's stacks (ADR 0638). The gateway's port 53 is on
+    /// the segment when the segment has a name server (ADR 0643).
     fn way(&self, to: Peer, scope: u32) -> Result<Egress, Status> {
         let unreachable = status(Kernel::Unreachable);
         let Some(space) = &self.space else {
@@ -776,11 +777,19 @@ impl State {
             }
             Route::Gateway => {
                 let place = space.place().ok_or(unreachable)?;
+                let from = Some(place.address_for(to.0));
+                // The name server holds the gateway's addresses on the
+                // segment: what goes to it is addressed as the program gave
+                // it, and its answers come from the gateway's address.
+                if subnet::gateway_way(to.1, || space.segment_serves_names()) == GatewayWay::Segment
+                {
+                    let interface = InterfaceRef::Space(place.interface);
+                    return Ok(Egress { interface, to, outside: false, gateway: None, from });
+                }
                 let v6 = matches!(to.0, IpAddress::Ipv6(_));
                 let first = net::first_ipv4().map(Ipv4Address::from);
                 let carried =
                     subnet::carried(to.1, v6, first, net::first_ipv6()).ok_or(unreachable)?;
-                let from = Some(place.address_for(to.0));
                 outside(net::route(carried), (carried, to.1), Some(to.0), from)
             }
             Route::Outside => {
