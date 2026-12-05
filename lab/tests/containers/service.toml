@@ -31,7 +31,7 @@ expect = "podman version 6.2.1"
 # The image goes into the service's own storage, as root, where the service
 # will look for it: pull = "never" finds nothing else.
 [[step]]
-run = "sh -c '/applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/ctr-web/storage pull --quiet docker.io/library/nginx:1.30.8-alpine > /dev/null && /applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/ctr-web/storage images --format \"{{.Repository}}:{{.Tag}}\"'"
+run = "sh -c '/applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod pull --quiet docker.io/library/nginx:1.30.8-alpine > /dev/null && /applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod images --format \"{{.Repository}}:{{.Tag}}\"'"
 root = true
 expect = "docker.io/library/nginx:1.30.8-alpine"
 
@@ -74,15 +74,15 @@ expect = "start worker process"
 run = "service ctr-web enable"
 root = true
 [[step]]
-run = "service list"
-expect = "ctr-web"
+run = "sh -c 'service list | grep \"^ctr-web \"'"
+expect = ["ctr-web", "running"]
 [[step]]
 run = "sync"
 [[step]]
 run = "sh -c '(sleep 2; reboot) > /dev/null 2>&1 &'"
 root = true
 [[step]]
-serial = "asked to restart the machine"
+serial = "spark: shutting down to restart"
 [[step]]
 serial = "Boot complete."
 [[step]]

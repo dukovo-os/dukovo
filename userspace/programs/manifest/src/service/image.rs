@@ -15,6 +15,25 @@ use alloc::format;
 use alloc::string::String;
 use core::net::Ipv6Addr;
 
+/// The names of containers/image's transports (`go.podman.io/image/v5`,
+/// each transport's `Name`, as `transports/alltransports` registers
+/// them, and `ostree`, which it keeps as a stub): Podman reads
+/// `NAME:` at the start of an image name as one, so a domain with such a
+/// host and a port, `dir:1/x`, is a transport and a path.
+const TRANSPORTS: &[&str] = &[
+    "atomic",
+    "containers-storage",
+    "dir",
+    "docker",
+    "docker-archive",
+    "docker-daemon",
+    "oci",
+    "oci-archive",
+    "ostree",
+    "sif",
+    "tarball",
+];
+
 /// The longest path of an image, after its domain: the distribution
 /// project's `NameTotalLengthMax`.
 const PATH_MAX: usize = 255;
@@ -30,6 +49,9 @@ const DIGEST_HEX: usize = 64;
 pub(super) enum Fault {
     /// It names no registry, so it is a short name.
     ShortName,
+    /// It names neither a tag nor a digest, which a full reference has:
+    /// Podman would take `latest`, a tag that moves.
+    NoTag,
     /// It breaks the grammar, in the words of what is wrong.
     Malformed(String),
 }
@@ -44,8 +66,10 @@ fn malformed(why: impl Into<String>) -> Fault {
 ///
 /// [`Fault::ShortName`] when the first part of the reference is not a
 /// domain: containers/image takes it for a domain when it holds a `.` or
-/// a `:`, is `localhost`, or has an uppercase letter. [`Fault::Malformed`]
-/// when anything in it breaks the grammar.
+/// a `:`, is `localhost`, or has an uppercase letter. [`Fault::NoTag`]
+/// when it has neither a tag nor a digest. [`Fault::Malformed`] when
+/// anything in it breaks the grammar, or when its domain is the name of a
+/// transport (`dir:1/x`), which Podman reads as a transport and a path.
 pub(super) fn check(reference: &str) -> Result<(), Fault> {
     if reference.is_empty() {
         return Err(malformed("it is empty"));
@@ -70,7 +94,10 @@ pub(super) fn check(reference: &str) -> Result<(), Fault> {
     if let Some(tag) = tag {
         check_tag(tag)?;
     }
-    digest.map_or(Ok(()), check_digest)
+    match (tag, digest) {
+        (None, None) => Err(Fault::NoTag),
+        (_, digest) => digest.map_or(Ok(()), check_digest),
+    }
 }
 
 /// Whether `first`, the part before the first `/`, is taken for a
@@ -103,6 +130,14 @@ fn check_domain(domain: &str) -> Result<(), Fault> {
             None => (Some(domain), None),
         }
     };
+    if let Some(host) = host
+        && TRANSPORTS.contains(&host)
+    {
+        return Err(malformed(format!(
+            "`{host}:` starts the name of a transport, which Podman reads as one and not as the \
+             domain `{domain}`"
+        )));
+    }
     if let Some(host) = host
         && !host.split('.').all(is_domain_component)
     {
@@ -198,24 +233,63 @@ mod tests {
     fn references_in_full_are_taken() {
         // From the distribution project's reference tests.
         for reference in [
-            "test.com/repo",
-            "test:5000/repo",
+            "test.com/repo:1",
+            "test:5000/repo:1",
             "test:5000/repo:tag",
             "test.com/repo:tag",
-            "sub-dom1.foo.com/bar/baz/quux",
+            "sub-dom1.foo.com/bar/baz/quux:1",
             "sub-dom1.foo.com/bar/baz/quux:some-long-tag",
             "b.gcr.io/test.example.com/my-app:test.example.com",
             "xn--n3h.com/myimage:xn--n3h.com",
             "registry.example/a__b/c-d/e.f:1.2_3-4",
-            "localhost/foo",
+            "localhost/foo:1",
             "localhost:5000/foo:tag",
-            "[::1]:5000/foo",
-            "[2001:db8::1]/foo",
-            "10.0.0.1:5000/foo",
+            "[::1]:5000/foo:1",
+            "[2001:db8::1]/foo:1",
+            "10.0.0.1:5000/foo:1",
             "docker.io/library/nginx:1.29.3",
             "ghcr.io/owner/app@sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b",
             "test:5000/repo:tag@sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b",
         ] {
+            assert_eq!(check(reference), Ok(()), "{reference}");
+        }
+    }
+
+    #[test]
+    fn a_reference_without_a_tag_or_a_digest_is_refused() {
+        // Podman would take `latest`, a tag that moves.
+        for reference in [
+            "test.com/repo",
+            "test:5000/repo",
+            "sub-dom1.foo.com/bar/baz/quux",
+            "localhost/foo",
+            "[::1]:5000/foo",
+            "10.0.0.1:5000/foo",
+            "docker.io/library/nginx",
+        ] {
+            assert_eq!(check(reference), Err(Fault::NoTag), "{reference}");
+        }
+        // A tag or a digest, alone or together, is enough.
+        assert_eq!(check("test.com/repo:1"), Ok(()));
+        assert_eq!(check(&format!("test.com/repo@{DIGEST}")), Ok(()));
+    }
+
+    #[test]
+    fn a_domain_that_is_a_transport_s_name_is_refused() {
+        // Podman reads `dir:1/x` as the directory transport and a path.
+        let refused = |reference: &str| match check(reference) {
+            Err(Fault::Malformed(why)) => why.contains("starts the name of a transport"),
+            _ => false,
+        };
+        for transport in TRANSPORTS {
+            assert!(refused(&format!("{transport}:1/x:tag")), "{transport}");
+            assert!(refused(&format!("{transport}:65535/a/b@{DIGEST}")), "{transport}");
+        }
+        for reference in ["docker-archive:1/x", "oci-archive:5/a", "dir:1/x", "docker:5000/x"] {
+            assert!(refused(&format!("{reference}:tag")), "{reference}");
+        }
+        // A registry whose name only starts like one is a registry.
+        for reference in ["dir.example:1/x:tag", "docker.io:5000/x:tag", "mydir:1/x:tag"] {
             assert_eq!(check(reference), Ok(()), "{reference}");
         }
     }
@@ -291,9 +365,9 @@ mod tests {
         let tag = |len: usize| format!("test.com/repo:{}", "a".repeat(len));
         assert_eq!(check(&tag(TAG_MAX)), Ok(()));
         assert!(check(&tag(TAG_MAX + 1)).is_err());
-        let path = |len: usize| format!("test.com/{}", "a".repeat(len));
+        let path = |len: usize| format!("test.com/{}:1", "a".repeat(len));
         assert_eq!(check(&path(PATH_MAX)), Ok(()));
-        assert!(check(&path(PATH_MAX + 1)).is_err());
+        assert!(matches!(check(&path(PATH_MAX + 1)), Err(Fault::Malformed(_))));
         assert_eq!(check(&format!("test.com/repo@{DIGEST}")), Ok(()));
     }
 }

@@ -128,6 +128,9 @@ pub struct Spec {
     pub folders: Vec<String>,
     /// Whether it runs a container, with Podman: its file's `[container]`.
     pub container: bool,
+    /// The folder its view attaches at `/system/state/hull`, in place of
+    /// the machine's, for a container service without an account.
+    pub hull_state: Option<String>,
     /// The places it mounts filesystems beneath, which it gets as
     /// descriptors too.
     pub mounts: Vec<String>,
@@ -213,18 +216,20 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
     file.check_links(name)?;
     file.check_certificates(name)?;
     file.check_people(name)?;
+    file.check_container_places(name)?;
     let network = &file.permissions.network;
     // A container service runs Podman, with the arguments and the
     // environment that run its container, and holds what Podman needs.
     let account = file.account.as_deref();
     let podman = service::arguments(name, &file);
+    let hull_state = service::hull_state(name, &file);
     let mut environment: Vec<String> =
         file.environment.iter().map(|(name, value)| format!("{name}={value}")).collect();
     environment.extend(service::container_environment(name, &file));
     let mut places = file.permissions.places();
     let mut folders = Vec::new();
     if file.container.is_some() {
-        places.extend(service::container_places(name, account));
+        places = service::join_places(places, service::container_places(name, account));
         folders = service::container_folders(name, account);
     }
     let stop_timeout = u64::from(service::stop_wait(&file)) * SECOND;
@@ -272,6 +277,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         places,
         folders,
         container: file.container.is_some(),
+        hull_state,
         mounts: file.permissions.files.mount.clone(),
         whole_tree: file.permissions.runs_with_your_access,
         device_class: {

@@ -1987,7 +1987,8 @@ fn a_container_service_runs_podman_with_the_arguments_of_its_file() {
     assert_eq!(
         line,
         "--root /system/state/services/website/storage \
-         --runroot /system/live/services/web/storage --tmpdir /system/live/services/web/libpod \
+         --runroot /system/live/services/web/containers/website/storage \
+         --tmpdir /system/live/services/web/containers/website/libpod \
          run --name service-website --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 \
          -p 8080:80 -v /shared/www:/usr/share/nginx/html:ro -e NGINX_PORT=80 \
          docker.io/library/nginx:1.29.3 nginx -g daemon off;"
@@ -1995,7 +1996,7 @@ fn a_container_service_runs_podman_with_the_arguments_of_its_file() {
 }
 
 #[test]
-fn a_container_service_without_an_account_has_the_live_folder_of_its_name() {
+fn a_container_service_has_a_live_folder_of_its_own_beneath_the_containers_folder() {
     let service = service::from_toml(&container_file("")).unwrap();
     let words = service::arguments("site", &service).unwrap();
     assert_eq!(
@@ -2004,13 +2005,17 @@ fn a_container_service_without_an_account_has_the_live_folder_of_its_name() {
             "--root",
             "/system/state/services/site/storage",
             "--runroot",
-            "/system/live/site/storage",
+            "/system/live/containers/services/site/storage",
             "--tmpdir",
-            "/system/live/site/libpod"
+            "/system/live/containers/services/site/libpod"
         ]
     );
     assert_eq!(words.last().unwrap(), "docker.io/library/nginx:1.29.3");
-    assert_eq!(service::live_folder("site", Some("web")), "/system/live/services/web");
+    assert_eq!(
+        service::live_folder("site", Some("web")),
+        "/system/live/services/web/containers/site"
+    );
+    assert_eq!(service::account_live_folder("web"), "/system/live/services/web");
     assert_eq!(service::state_folder("site"), "/system/state/services/site");
     assert_eq!(service::container_name("site"), "service-site");
     assert_eq!(service::arguments("true", &service::from_toml(&file("")).unwrap()), None);
@@ -2092,7 +2097,7 @@ fn an_image_is_a_full_reference() {
     };
     let digest = "sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b";
     assert!(image(&format!("ghcr.io/owner/app@{digest}")).is_ok());
-    assert_eq!(image("localhost:5000/app").unwrap(), "localhost:5000/app");
+    assert_eq!(image("localhost:5000/app:1").unwrap(), "localhost:5000/app:1");
     assert_eq!(
         image("nginx").unwrap_err().to_string(),
         "container.image `nginx` is a short name, and a service names its image in \
@@ -2111,6 +2116,42 @@ fn an_image_is_a_full_reference() {
     );
     assert!(image("docker.io/library/nginx:").is_err());
     assert!(image("").is_err());
+}
+
+#[test]
+fn an_image_names_a_tag_or_a_digest() {
+    let image = |image: &str| {
+        let text = container_file("").replace("docker.io/library/nginx:1.29.3", image);
+        service::from_toml(&text).map(|_| ())
+    };
+    for reference in ["docker.io/library/nginx", "localhost:5000/app", "ghcr.io/owner/app"] {
+        assert_eq!(
+            image(reference).unwrap_err().to_string(),
+            format!(
+                "container.image `{reference}` names no tag: add :TAG, or @sha256:DIGEST to pin it"
+            )
+        );
+    }
+    assert!(image("docker.io/library/nginx:latest").is_ok());
+    let digest = "sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b";
+    assert!(image(&format!("docker.io/library/nginx@{digest}")).is_ok());
+}
+
+#[test]
+fn an_image_whose_domain_is_a_transport_is_refused() {
+    let image = |image: &str| {
+        let text = container_file("").replace("docker.io/library/nginx:1.29.3", image);
+        service::from_toml(&text).unwrap_err().to_string()
+    };
+    assert_eq!(
+        image("docker-archive:1/x:tag"),
+        "container.image `docker-archive:1/x:tag` is not an image reference: `docker-archive:` \
+         starts the name of a transport, which Podman reads as one and not as the domain \
+         `docker-archive:1`: write it as REGISTRY/PATH:TAG, with @sha256:DIGEST to pin it"
+    );
+    for transport in ["oci-archive:5/a", "dir:1/x", "oci:2/y", "docker-daemon:3/z"] {
+        assert!(image(&format!("{transport}:1")).contains("starts the name of a transport"));
+    }
 }
 
 #[test]
@@ -2171,15 +2212,15 @@ fn a_published_port_is_in_podman_s_forms_and_no_others() {
 }
 
 #[test]
-fn a_mount_s_source_is_a_place_of_the_view_or_a_volume() {
+fn a_mount_s_source_is_exactly_a_place_the_file_names_or_a_volume() {
     let volumes = |items: &str| {
         service::from_toml(&container_file(&format!("volumes = {items}")))
             .map(|service| service.container.unwrap().volumes)
     };
-    let read = volumes("[\"/shared/www:/www:ro\", \"/shared/www/site:/site:ro\"]").unwrap();
+    let read = volumes("[\"/shared/www:/www:ro\"]").unwrap();
     assert!(read.iter().all(|volume| volume.read_only));
     let write =
-        volumes("[\"/shared/data:/data\", \"/shared/data/x:/x:ro\", \"cache:/cache\"]").unwrap();
+        volumes("[\"/shared/data:/data\", \"/shared/data:/x:ro\", \"cache:/cache\"]").unwrap();
     assert_eq!(write[0].to_string(), "/shared/data:/data");
     assert_eq!((write[2].source.as_str(), write[2].read_only), ("cache", false));
     assert_eq!(
@@ -2190,14 +2231,62 @@ fn a_mount_s_source_is_a_place_of_the_view_or_a_volume() {
     );
     assert_eq!(
         volumes("[\"/shared/other:/o:ro\"]").unwrap_err().to_string(),
-        "container.volumes `/shared/other:/o:ro` mounts /shared/other, which is in \
-         neither files.read nor files.read-write: add /shared/other to files.read, with :ro on \
-         the volume, or to files.read-write"
+        "container.volumes `/shared/other:/o:ro` mounts /shared/other, which is not a place the \
+         file names (files.read, files.read-write, files.mount or files.shared): name \
+         /shared/other itself in files.read, with :ro on the volume, or in files.read-write"
     );
     assert!(volumes("[\"/shared/database:/d\"]").is_err());
-    let everything = "service_version = 3\n[container]\nimage = \"docker.io/library/nginx\"\n\
+    let everything = "service_version = 3\n[container]\nimage = \"docker.io/library/nginx:1\"\n\
                       volumes = [\"/anywhere:/x\"]\n[permissions]\nruns-with-your-access = true\n";
-    assert!(service::from_toml(everything).is_ok());
+    assert!(service::from_toml(everything).is_err());
+}
+
+#[test]
+fn a_mount_below_a_place_is_refused_because_hull_follows_links_in_a_source() {
+    let volumes = |items: &str| {
+        service::from_toml(&container_file(&format!("volumes = {items}"))).unwrap_err().to_string()
+    };
+    assert_eq!(
+        volumes("[\"/shared/data/site:/site\"]"),
+        "container.volumes `/shared/data/site:/site` mounts /shared/data/site, which is below \
+         /shared/data, a place the file names, but is not one itself: Hull follows links in a \
+         mount's source, so a folder below a place could be replaced with a link to anything \
+         the view holds: name /shared/data/site itself in files.read, with :ro on the volume, \
+         or in files.read-write"
+    );
+    assert!(volumes("[\"/shared/www/site:/site:ro\"]").contains("is below /shared/www,"));
+    let every_kind = "service_version = 3\n[container]\n\
+                      image = \"docker.io/library/nginx:1\"\n\
+                      volumes = [\"/shared/a:/a:ro\", \"/shared/b:/b\", \"/volumes/c:/c\", \
+                      \"/shared/d:/d\"]\n[permissions]\nfiles.read = [\"/shared/a\"]\n\
+                      files.read-write = [\"/shared/b\"]\nfiles.mount = [\"/volumes/c\"]\n\
+                      files.shared = [\"d\"]\n";
+    assert!(service::from_toml(every_kind).is_ok());
+}
+
+#[test]
+fn a_container_service_does_not_run_with_your_access() {
+    let text = "service_version = 3\n[container]\nimage = \"docker.io/library/nginx:1\"\n\
+                [permissions]\nruns-with-your-access = true\n";
+    assert_eq!(
+        error(text),
+        "a container service cannot run with your access: it would skip the check of each \
+         volume's source, and Hull would open the container's mounts with Spark's bypass right: \
+         leave it out, and name the folders the container mounts in files.read and \
+         files.read-write"
+    );
+}
+
+#[test]
+fn a_container_service_names_no_secrets() {
+    let text = container_file("").replace("[container]", "secrets = [\"token\"]\n[container]");
+    assert_eq!(
+        error(&text),
+        "a container service cannot name secrets: their folder cannot be a volume's source, so \
+         a credential would end up in `-e` on Podman's command line and in the Runs line of \
+         `service status`: leave secrets out: keep the credential in a file of a folder of its \
+         own, name that folder in files.read and mount it with :ro"
+    );
 }
 
 #[test]
@@ -2278,22 +2367,24 @@ fn a_container_s_other_settings_are_checked_as_the_file_s_are() {
     );
     assert!(error(&container_file("environment = { A = \"1\\u0000\" }")).contains("holds a NUL"));
     assert!(error(&container_file("colour = \"red\"")).contains("`colour` is not a setting here"));
-    assert!(error("service_version = 3\n[container]\n").contains("image"));
+    assert_eq!(error("service_version = 3\n[container]\n"), "line 2: missing field `image`");
     let ready = container_file("") + "[ready]\nwhen = \"listening\"\nport = 9000\n";
     assert!(service::from_toml(&ready).is_ok());
 }
 
 #[test]
-fn a_container_view_adds_podman_s_folder_and_the_devices_hull_attaches() {
+fn a_container_view_adds_podman_s_folder_and_the_devices_linuxd_serves() {
     use service::{ALWAYS, CONTAINER_ALWAYS, CONTAINER_ROOT, PODMAN, PODMAN_BUNDLE};
-    assert_eq!(
-        CONTAINER_ALWAYS,
-        [(PODMAN_BUNDLE, false), ("/devices/fuse", true), ("/devices/pts", true)]
-    );
     assert!(PODMAN.starts_with(&format!("{PODMAN_BUNDLE}/")));
-    for (path, _) in CONTAINER_ALWAYS.iter().chain(CONTAINER_ROOT) {
+    for (path, _, why) in CONTAINER_ALWAYS.iter().chain(CONTAINER_ROOT) {
         assert!(ALWAYS.iter().all(|(always, _)| !beneath(path, always)), "{path}");
+        assert!(!why.is_empty(), "{path}");
     }
+    // A container service has no terminal: Hull mounts an empty folder at
+    // the container's /dev/pts without one.
+    let places = service::container_places("site", None);
+    assert!(places.iter().all(|place| !beneath(&place.path, "/devices/pts")));
+    assert!(places.iter().all(|place| !place.path.contains("ptmx")));
 }
 
 #[test]
@@ -2305,30 +2396,52 @@ fn a_container_service_holds_its_folders_and_root_s_shared_places_only_as_root()
             .collect()
     };
     let own = |path: &str| (path.to_string(), true);
-    let always: Vec<(String, bool)> =
-        service::CONTAINER_ALWAYS.iter().map(|&(path, write)| (path.to_string(), write)).collect();
+    let always: Vec<(String, bool)> = service::CONTAINER_ALWAYS
+        .iter()
+        .map(|&(path, write, _)| (path.to_string(), write))
+        .collect();
     let mut as_root = always.clone();
     as_root.extend([
         own("/system/state/services/site"),
-        own("/system/live/site"),
-        own("/system/state/hull"),
+        own("/system/live/containers/services/site"),
         own("/system/live/containers/networks"),
         own("/system/live/lock"),
     ]);
     assert_eq!(paths(None), as_root);
+    // The account's live folder holds the service's own, and Podman's
+    // network address database, which all of the account's Podmans share.
     let mut as_web = always;
     as_web.extend([own("/system/state/services/site"), own("/system/live/services/web")]);
     assert_eq!(paths(Some("web")), as_web);
 }
 
 #[test]
-fn spark_makes_a_container_s_state_folder_before_what_is_in_it() {
+fn hull_keeps_a_root_container_service_s_containers_in_a_folder_of_its_own() {
+    let as_root = service::from_toml(&container_file("")).unwrap();
+    assert_eq!(service::HULL_STATE, "/system/state/hull");
+    assert_eq!(
+        service::hull_state("site", &as_root).as_deref(),
+        Some("/system/live/containers/services/site/hull")
+    );
+    let as_web = service::from_toml(&format!("account = \"web\"\n{}", container_file(""))).unwrap();
+    assert_eq!(service::hull_state("site", &as_web), None);
+    let plain = service::from_toml(&file("")).unwrap();
+    assert_eq!(service::hull_state("true", &plain), None);
+    // The folder is made by Spark, and no place of the view holds it
+    // apart from the live folder's.
+    let folders = service::container_folders("site", None);
+    assert!(folders.contains(&"/system/live/containers/services/site/hull".to_string()));
+}
+
+#[test]
+fn spark_makes_a_container_s_folders_before_what_is_in_them() {
     assert_eq!(
         service::container_folders("site", None),
         [
             "/system/state/services/site",
             "/system/state/services/site/tmp",
-            "/system/live/site",
+            "/system/live/containers/services/site",
+            "/system/live/containers/services/site/hull",
             "/system/live/containers/networks",
         ]
     );
@@ -2338,17 +2451,120 @@ fn spark_makes_a_container_s_state_folder_before_what_is_in_it() {
             "/system/state/services/site",
             "/system/state/services/site/tmp",
             "/system/live/services/web",
+            "/system/live/services/web/containers",
+            "/system/live/services/web/containers/site",
         ]
     );
-    // Each folder Spark makes beneath /system/live is a place of the view,
-    // and the temporary files' folder is in the state folder.
-    let places = service::container_places("site", None);
-    for folder in service::container_folders("site", None) {
-        assert!(
-            places.iter().any(|place| place.write && beneath(&folder, &place.path)),
-            "{folder}"
-        );
+    // Each folder Spark makes is in a place of the view that is written:
+    // the state folder, the live folder or the account's, and the networks'.
+    for account in [None, Some("web")] {
+        let places = service::container_places("site", account);
+        for folder in service::container_folders("site", account) {
+            assert!(
+                places.iter().any(|place| place.write && beneath(&folder, &place.path)),
+                "{folder}"
+            );
+        }
     }
+}
+
+#[test]
+fn two_container_services_never_share_a_live_folder() {
+    for account in [None, Some("web")] {
+        let one = service::live_folder("site", account);
+        let other = service::live_folder("shop", account);
+        assert!(!beneath(&one, &other) && !beneath(&other, &one));
+    }
+    // A service called like another program's folder cannot collide.
+    for name in ["spark", "notify", "lock", "networks"] {
+        let live = service::live_folder(name, None);
+        assert!(beneath(&live, "/system/live/containers/services"), "{name}");
+    }
+}
+
+#[test]
+fn a_file_may_name_the_places_a_container_holds_and_they_are_joined_once() {
+    let text = format!("{WEBSITE}files.read-write = [\"/system/live/services/web\"]\n");
+    let service = service::from_toml(&text).unwrap();
+    assert!(service.check_container_places("website").is_ok());
+    let places = service::join_places(
+        service.permissions.places(),
+        service::container_places("website", Some("web")),
+    );
+    let paths: Vec<&str> = places.iter().map(|place| place.path.as_str()).collect();
+    let mut sorted = paths.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), paths.len(), "{paths:?}");
+    assert!(paths.contains(&"/system/live/services/web"));
+}
+
+#[test]
+fn a_joined_place_is_written_if_either_writes_it() {
+    let place = |path: &str, write| service::Place { path: path.into(), write };
+    let joined = service::join_places(
+        vec![place("/a", false), place("/b", true), place("/c", false)],
+        vec![place("/c", true), place("/b", false), place("/d", false)],
+    );
+    assert_eq!(
+        joined,
+        [place("/a", false), place("/b", true), place("/c", true), place("/d", false)]
+    );
+}
+
+#[test]
+fn a_file_place_within_a_container_place_or_holding_one_is_refused() {
+    let with = |place: &str| {
+        let text = container_file("").replace(
+            "files.read-write = [\"/shared/data\"]",
+            &format!("files.read-write = [\"/shared/data\", \"{place}\"]"),
+        );
+        service::from_toml(&text).unwrap().check_container_places("site")
+    };
+    assert!(with("/system/state/services/site").is_ok());
+    assert_eq!(
+        with("/system/state/services/site/data").unwrap_err(),
+        "files names /system/state/services/site/data, which is within \
+         /system/state/services/site, and a container service holds \
+         /system/state/services/site for the service's state, where Podman keeps its images, \
+         containers and volumes: leave /system/state/services/site/data out of files"
+    );
+    assert_eq!(
+        with("/system/state/services").unwrap_err(),
+        "files names /system/state/services, which holds /system/state/services/site, and a \
+         container service holds /system/state/services/site for the service's state, where \
+         Podman keeps its images, containers and volumes: leave /system/state/services out of \
+         files, or name a folder in it that does not hold /system/state/services/site"
+    );
+    assert!(
+        with("/system/live/containers/services/site/hull")
+            .unwrap_err()
+            .contains("for the service's live folder")
+    );
+    assert_eq!(
+        with("/system/state/hull").unwrap_err(),
+        "files names /system/state/hull, which a container service holds for Hull's state for \
+         the service's containers: leave /system/state/hull out of files"
+    );
+    assert!(
+        with("/system/live/containers")
+            .unwrap_err()
+            .contains("holds /system/live/containers/services/site")
+    );
+    assert!(with("/system/live/lock/x").unwrap_err().contains("the networks' lock"));
+    assert!(with("/applications/io.podman.podman").is_ok());
+    assert!(
+        with("/applications/io.podman.podman/share")
+            .unwrap_err()
+            .contains("for Podman's program and settings")
+    );
+    // A file that is no container service holds these as it likes.
+    let plain = service::from_toml(
+        "service_version = 2\nprogram = \"/system/commands/true\"\n[permissions]\n\
+         files.read-write = [\"/system/state/hull\"]\n",
+    )
+    .unwrap();
+    assert!(plain.check_container_places("site").is_ok());
 }
 
 #[test]

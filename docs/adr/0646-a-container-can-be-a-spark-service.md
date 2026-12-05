@@ -42,14 +42,28 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
 - **The file is checked against its permissions, in one place** (the
   manifest crate's `service::container`, which `service check` and Spark
   both read, so that a file that reads there starts):
-  - `image` is a reference in full, a registry, a path and a tag, which a
-    digest may pin; a short name is refused, since its resolution can ask a
-    question and Spark cannot answer one (ADR 0645).
-  - each `publish` host port is a port `network.listen` names, and a
-    `network` of `none` publishes nothing;
-  - each `volumes` source is in `files.read` (with `:ro`) or
-    `files.read-write`, or is the name of a volume that lives in the
-    service's storage;
+  - `image` is a reference in full, a registry, a path and a tag or a
+    digest (`@sha256:`), or both; a short name is refused, since its
+    resolution can ask a question and Spark cannot answer one (ADR 0645),
+    and so is a reference with neither, whose tag Podman would take to be
+    `latest`, and one whose registry is the name of a transport
+    (`docker-archive:1/x`), which Podman reads as a transport and a path;
+  - each `publish` host port is a port `network.listen` names, in any of
+    its ranges, and a `network` of `none` publishes nothing;
+  - each `volumes` source is exactly one of the places `files.read` (with
+    `:ro`), `files.read-write`, `files.mount` or `files.shared` names, or
+    is the name of a volume that lives in the service's storage. A source
+    below a place is refused: Hull follows links in a bind source, so a
+    folder below a place could be replaced with a link to anything the
+    view holds, and the file names the folder itself instead;
+  - `runs-with-your-access` is refused, since it skips the check of each
+    volume's source and Hull would open the container's mounts with
+    Spark's bypass right, and so is `secrets`, whose folder cannot be a
+    volume's source, so that a credential would end up in `-e` on Podman's
+    command line and in the `Runs` line of `service status`;
+  - a place `files` names is not within a place the container's view holds,
+    and does not hold one (the same place is held once, changeable if
+    either asks to change it), as the view would hold two places in one;
   - Podman's own network modes (`host`, `bridge`, `pasta` and the rest) are
     not a `network`.
   Each refusal names the key, the value and what to add or change, in the
@@ -68,22 +82,39 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
     [--network NETWORK] IMAGE [COMMAND...]
   ```
 
-  `STATE` is `/system/state/services/NAME` and `LIVE` the live folder
-  (`/system/live/NAME`, or `/system/live/services/ACCOUNT` with an
-  `account`). The container is `service-NAME`, so `podman ps` shows which
-  service it is, and its output is the service's log. A machine without the
+  `STATE` is `/system/state/services/NAME` and `LIVE` the service's live
+  folder, one of its own so that two container services share no run root
+  or temporary folder: `/system/live/containers/services/NAME`, or
+  `/system/live/services/ACCOUNT/containers/NAME` with an `account`. The
+  container is `service-NAME`, which `podman ps` shows when it is given the
+  service's options (`podman --root STATE/storage --runroot LIVE/storage
+  --tmpdir LIVE/libpod ps`), since the container lives in the service's own
+  storage, and its output is the service's log. A machine without the
   bundle installed for everyone fails the service once, with "install Podman
   for everyone (bundle install io.podman.podman --for-everyone)".
 - **The view adds what Podman and Hull need and nothing else**:
-  the Podman bundle's folder read-only; `/devices/fuse` and
-  `/devices/pts`, which linuxd and Hull attach; the service's state and
-  live folders read-write, which Spark makes first, with a `tmp` folder
-  for the large files Podman writes while it pulls (`TMPDIR`). A service
-  without an account holds three places that all of root's containers
-  share, read-write: Hull's state for root, the run folder of root's
+  the Podman bundle's folder read-only; `/devices/fuse`, which linuxd
+  serves a container's `/proc` through; the service's state folder and
+  live folder read-write, which Spark makes first (a folder only when it is
+  not there, and the account's if it has one), with a `tmp` folder in the
+  state folder for the large files Podman writes while it pulls (`TMPDIR`).
+  A container service has no terminal: its view holds neither
+  `/devices/pts` nor `/devices/ptmx`, and Hull mounts an empty folder at a
+  container's `/dev/pts`. A service without an account holds two places
+  that all of root's containers share, read-write: the run folder of root's
   networks, where the database of addresses keeps two containers from being
-  given one, and the folder of Podman's lock. `/system/commands` and
-  `/system/settings` are in every service's view already.
+  given one, and the folder of Podman's lock. Hull keeps root's state in
+  `/system/state/hull`, the folder of every root container on the machine,
+  with the sockets of their keepers, which accept `exec`; a service without
+  an account holds its own folder there instead, `LIVE/hull`, which Spark
+  attaches at `/system/state/hull`, so that Hull keeps the service's
+  containers in it and Podman's cleanup, which passes Hull no `--root`,
+  finds them. With an account, the account's live folder
+  (`/system/live/services/ACCOUNT`), which holds the service's own, is the
+  place, and `XDG_RUNTIME_DIR` is that folder: Podman keeps a person's
+  network address database there, shared by all of the account's Podmans.
+  `/system/commands` and `/system/settings` are in every service's view
+  already.
 - **Its domain may make domains.** A container service has the write right
   on its `SLOT_DOMAIN`, as a person's session has, so that Hull makes each
   container's domain below the service's and the container counts against
@@ -91,20 +122,27 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
   its file does not name: Podman publishes the container's ports with the
   rights of `network.listen`, so that other machines reach a published port
   as the firewall's rule for listening programs lets them reach any
-  service's (ADR 0334). The kernel takes the ports a container's space may
-  receive on from the first range of the capabilities, and the container's
-  published ports are in that range.
+  service's (ADR 0334). The kernel takes the rights of a published port
+  from every range the capabilities give (`held_authority`), so a
+  published port may be in any range `network.listen` names.
 - **An account runs Podman rootless.** With an `account`, Spark sets `HOME`
   to the state folder, where Podman makes the `.config` it must own, and
-  `XDG_RUNTIME_DIR` to the live folder; without one, Podman acts as root, as
-  any service without an account does.
+  `XDG_RUNTIME_DIR` to the account's live folder; without one, Podman acts
+  as root, as any service without an account does.
 - **A stop gives the container its time and Podman ten seconds.** `service
-  stop` sends `stop.signal` to Podman, which passes it to the container and
-  gives it `stop.timeout` (`--stop-timeout` is the same number), and Spark
-  waits `stop.timeout` and 10 seconds more before it ends the service's
-  domain, for Podman to take the container off its network and remove
-  it: ending the domain sooner leaves the container's address taken until
-  the next start replaces it.
+  stop` sends `stop.signal` to Podman, which passes it to the container, and
+  Spark waits `stop.timeout` and 10 seconds more before it ends the
+  service's domain. Foreground `podman run` enforces no timeout:
+  `--stop-timeout` (the same number as `stop.timeout`) applies to `podman
+  stop`, which Spark does not run. The margin helps a container that ends
+  within `stop.timeout`: Podman then takes it off its network and removes
+  it, each a program of its own, and ending the domain sooner would leave
+  the container's address taken in the networks' database. A container that
+  ignores its signal is ended with the service's domain at `stop.timeout`
+  plus the margin, and the next start's `--replace` removes what remained;
+  its address stays taken until then (a bounded stop is in
+  `docs/deferred.md`). The boot case prints the seconds `service stop` took
+  for nginx, from which the margin is set.
 
 ## Consequences
 
@@ -113,21 +151,28 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
   status` with its limits and health check and logs where every service
   does, with no one signed in.
 - A container service cannot publish a port below `network.listen`, mount
-  a place its file does not hold, or pull with no `network.outbound`: the
-  refusal is `service check`'s, before the first start.
+  a folder its file does not name itself, run with its person's access,
+  name secrets or hold a place within another, or pull with no
+  `network.outbound`: the refusal is `service check`'s, before the first
+  start.
+- Two container services never share a run root or a temporary folder, and
+  no service's name is another program's folder; a root service's
+  containers are in a folder of its own, not the one of every root
+  container.
 - Podman's database keeps the folders of the first run and refuses a later
   one that names others, so an image for a service without an account is
   loaded as root with the options of its `Runs` line before `load`
   (spark(8)).
-- The kernel takes a published port's rights from the first listening
-  range only, so a container whose port is in a later range does not start;
-  the file's ranges are to be made one.
 - Spark's startup archive (ADR 0427) grows by the argument builder and the
   checks, which `service` shares.
-- The boot case `containers-service` loads an nginx image into a service's
-  own storage, checks the file and its refusal of a published port that
-  `network.listen` does not name, starts the service, reaches it on its port
-  from the machine and through the card, finds its output in the service's
-  log, and reaches it again after a reboot with no one signed in.
+- The boot case `containers-service` starts the service before Podman is
+  installed and finds the words that say to install it, loads an nginx
+  image into a service's own storage, checks the file and its refusal of a
+  published port that `network.listen` does not name, starts the service,
+  reaches it on its port from the machine and through the card, finds its
+  output in the service's log and Hull's folder for it, stops it and
+  prints the seconds that took, runs a second service as an account, whose
+  folders are the account's, and reaches the first again after a reboot
+  with no one signed in.
 - **Not yet:** Quadlet's own files are not read; the service format is
   Dukovo's, and Podman's `kube` and pod commands are not a service.
