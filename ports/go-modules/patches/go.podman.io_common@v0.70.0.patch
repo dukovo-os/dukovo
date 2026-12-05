@@ -28,6 +28,11 @@ for the machine's architecture, and the default profile is the embedded
 seccomp.json, which go generate writes from the default_linux.go that
 Radix cannot build. Hull compiles the specification into the filter
 (ADR 0637), so IsEnabled is true.
+
+Large temporary files of an image being pulled or loaded go to the image
+store's own tmp folder by default on Radix (image_copy_tmp_dir
+"storage", pkg/config/default_radix.go), which is made when it is not
+there yet: /tmp is in memory, and /var/tmp is no one's but root's.
 diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 --- a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 +++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
@@ -407,6 +412,24 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go b/go.pod
 +func (p *PestoClient) DeletePorts(_ []types.PortMapping, _, _ string) error {
 +	return errPestoNotSupported
 +}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config.go b/go.podman.io_common@v0.70.0/pkg/config/config.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/config.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/config.go
+@@ -1174,7 +1174,13 @@
+ 	case "":
+ 		return "", nil
+ 	case "storage":
+-		return filepath.Join(c.Engine.graphRoot, "tmp"), nil
++		// Nothing else makes this folder, and an image copy's temporary
++		// folder is made in it.
++		dir := filepath.Join(c.Engine.graphRoot, "tmp")
++		if err := os.MkdirAll(dir, 0o700); err != nil {
++			return "", err
++		}
++		return dir, nil
+ 	default:
+ 		if filepath.IsAbs(c.Engine.ImageCopyTmpDir) {
+ 			return c.Engine.ImageCopyTmpDir, nil
 diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
 --- a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
 +++ b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
@@ -434,12 +457,34 @@ diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_common.go b/go.podman
  
  package config
  
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
+@@ -0,0 +1,9 @@
++package config
++
++// getDefaultTmpDir for Radix: the image store's own folder for large
++// temporary files ("storage"), which is on disk and the person's own.
++// /tmp is in memory, too small for an image being pulled or loaded, and
++// /var/tmp is no one's but root's.
++func getDefaultTmpDir() string {
++	return "storage"
++}
 diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
 --- a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
 +++ b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
 @@ -1,4 +1,4 @@
 -//go:build linux || freebsd || netbsd || openbsd
 +//go:build linux || freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go b/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !windows
++//go:build !linux && !windows && !radix
  
  package config
  

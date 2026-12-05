@@ -16,7 +16,10 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
 - the host's memory, uptime and processors come from /processes (info);
 - the disk usage of the graph root is read with statvfs;
 - the files named for FreeBSD alone take radix beside it, and the
-  platform OS libpod reports is the image platform's.
+  platform OS libpod reports is the image platform's;
+- a person's Podman opens its storage without moving into a user
+  namespace (runtime_userns_radix.go), as Hull gives a container its
+  owners through the kernel's owner maps (ADR 0632).
 
 diff --git a/libpod/boltdb_state.go b/libpod/boltdb_state.go
 index 25de91b..53497fb 100644
@@ -1641,7 +1644,7 @@ index 585cec2..a8fa473 100644
  package libpod
  
 diff --git a/libpod/runtime.go b/libpod/runtime.go
-index 4f2b962..35f1239 100644
+index 4f2b962..7106f0f 100644
 --- a/libpod/runtime.go
 +++ b/libpod/runtime.go
 @@ -1,4 +1,4 @@
@@ -1650,6 +1653,31 @@ index 4f2b962..35f1239 100644
  
  package libpod
  
+@@ -43,7 +43,6 @@ import (
+ 	"go.podman.io/storage"
+ 	"go.podman.io/storage/pkg/fileutils"
+ 	"go.podman.io/storage/pkg/lockfile"
+-	"go.podman.io/storage/pkg/unshare"
+ 	stypes "go.podman.io/storage/types"
+ )
+ 
+@@ -464,13 +463,9 @@ func makeRuntime(ctx context.Context, runtime *Runtime) (retErr error) {
+ 	}
+ 	runtime.eventer = eventer
+ 
+-	needsUserns := os.Geteuid() != 0
+-	if !needsUserns {
+-		hasCapSysAdmin, err := unshare.HasCapSysAdmin()
+-		if err != nil {
+-			return err
+-		}
+-		needsUserns = !hasCapSysAdmin
++	needsUserns, err := needsUserNamespace()
++	if err != nil {
++		return err
+ 	}
+ 	// Set up containers/storage
+ 	if needsUserns {
 diff --git a/libpod/runtime_cstorage.go b/libpod/runtime_cstorage.go
 index 0ee1030..4cac97c 100644
 --- a/libpod/runtime_cstorage.go
@@ -1783,6 +1811,56 @@ index 97e494c..94fff31 100644
  
  package libpod
  
+diff --git a/libpod/runtime_userns_radix.go b/libpod/runtime_userns_radix.go
+new file mode 100644
+index 0000000..7a1d1ba
+--- /dev/null
++++ b/libpod/runtime_userns_radix.go
+@@ -0,0 +1,15 @@
++//go:build radix
++
++package libpod
++
++// needsUserNamespace says whether this Podman must first move into a user
++// namespace of its own before it opens its storage. On Radix it never
++// does: a person's Podman opens its storage as the person, and Hull gives
++// each container the person's own user and their subordinate ones through
++// the kernel's owner maps (ADR 0632), with no Podman process in a user
++// namespace. Linux's rule, a user that is not root, would leave a
++// person's storage unopened on every run but the first after the machine
++// starts, the one that refreshes the state.
++func needsUserNamespace() (bool, error) {
++	return false, nil
++}
+diff --git a/libpod/runtime_userns_unix.go b/libpod/runtime_userns_unix.go
+new file mode 100644
+index 0000000..1e34b0a
+--- /dev/null
++++ b/libpod/runtime_userns_unix.go
+@@ -0,0 +1,23 @@
++//go:build (linux || freebsd) && !radix
++
++package libpod
++
++import (
++	"os"
++
++	"go.podman.io/storage/pkg/unshare"
++)
++
++// needsUserNamespace says whether this Podman must first move into a user
++// namespace of its own before it opens its storage: when it is not root,
++// or is root without CAP_SYS_ADMIN.
++func needsUserNamespace() (bool, error) {
++	if os.Geteuid() != 0 {
++		return true, nil
++	}
++	hasCapSysAdmin, err := unshare.HasCapSysAdmin()
++	if err != nil {
++		return false, err
++	}
++	return !hasCapSysAdmin, nil
++}
 diff --git a/libpod/runtime_volume.go b/libpod/runtime_volume.go
 index 02cb4cf..1c428a1 100644
 --- a/libpod/runtime_volume.go
