@@ -48,9 +48,10 @@ mod image;
 
 use container::ContainerFile;
 pub use container::{
-    CONTAINER_ALWAYS, CONTAINER_ROOT, Container, PODMAN, PODMAN_BUNDLE, PODMAN_MISSING, Protocol,
-    Publish, Pull, STOP_MARGIN, Volume, arguments, container_environment, container_folders,
-    container_name, container_places, live_folder, state_folder, stop_wait,
+    CONTAINER_ALWAYS, CONTAINER_ROOT, Container, HULL_STATE, PODMAN, PODMAN_BUNDLE, PODMAN_MISSING,
+    Protocol, Publish, Pull, STOP_MARGIN, Volume, account_live_folder, arguments,
+    container_environment, container_folders, container_name, container_places, hull_state,
+    join_places, live_folder, state_folder, stop_wait,
 };
 
 /// The version of the format this reads, the newest there is.
@@ -2062,6 +2063,30 @@ fn check(file: File) -> Result<Service, Problem> {
                 "a container service runs Podman: leave `arguments` out",
             )
             .with_fix("the container's command is container.command"));
+        }
+        if file.permissions.runs_with_your_access {
+            return Err(Problem::about(
+                "runs-with-your-access",
+                "a container service cannot run with your access: it would skip the check of each \
+                 volume's source, and Hull would open the container's mounts with Spark's bypass \
+                 right",
+            )
+            .with_fix(
+                "leave it out, and name the folders the container mounts in files.read and \
+                       files.read-write",
+            ));
+        }
+        if !file.secrets.is_empty() {
+            return Err(Problem::about(
+                "secrets",
+                "a container service cannot name secrets: their folder cannot be a volume's \
+                 source, so a credential would end up in `-e` on Podman's command line and in \
+                 the Runs line of `service status`",
+            )
+            .with_fix(
+                "leave secrets out: keep the credential in a file of a folder of its own, \
+                       name that folder in files.read and mount it with :ro",
+            ));
         }
     }
     let program = match (file.program, &file.container) {
