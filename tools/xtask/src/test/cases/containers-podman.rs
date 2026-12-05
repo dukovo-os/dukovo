@@ -23,8 +23,8 @@
 //! container's root gives the owner 33 and that she owns outside; a named
 //! volume survives `rm` and a second container reads it. busybox's httpd
 //! behind `-p 8080:80` answers at 127.0.0.1:8080. `podman network create`
-//! makes net1, on which two containers ping and look up each other by name
-//! and by alias, while a container on `default` cannot find either. A
+//! makes net1, on which one container reaches the other's httpd and looks
+//! it up by name and by alias, while a container on `default` cannot find either. A
 //! memory limit of 64m shows in memory.max and refuses a hog that sorts 100
 //! MB, a limit of 16 processes shows in pids.max and holds 40 `sleep`s to
 //! 16. `podman build` of a Containerfile with a RUN and a COPY runs and
@@ -94,7 +94,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; a network made with podman network create resolves containers by name and by alias for two containers on it and not for one on default; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -330,16 +330,18 @@ run net-create podman network create net1
 exits net-create 0
 run net-list podman network ls --format '{{.Name}}'
 check net-listed '^net1$' "$out/net-list.out"
-run n1 podman run -d --name n1 --network net1 --network-alias n1alias $busybox sleep 3600
+run n1 podman run -d --name n1 --network net1 --network-alias n1alias $busybox sh -c 'mkdir -p /www && echo from-n1 > /www/index.html && exec httpd -f -p 8080 -h /www'
 exits n1 0
 run n2 podman run -d --name n2 --network net1 $busybox sleep 3600
 exits n2 0
 ip1=$(timeout -k 2 60 podman inspect n1 --format '{{(index .NetworkSettings.Networks "net1").IPAddress}}' 2>&1)
 matches n1-address '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$ip1"
-run ping-name podman exec n2 ping -c 1 -W 5 n1
-check ping-name ' 0% packet loss' "$out/ping-name.out"
-run ping-alias podman exec n2 ping -c 1 -W 5 n1alias
-check ping-alias ' 0% packet loss' "$out/ping-alias.out"
+# BusyBox's ping opens a raw socket only, which needs CAP_NET_RAW, not in
+# Podman's default set on Linux either; its wget reaches n1's httpd.
+waits reach-name 60 podman exec n2 wget -q -T 5 -O - http://n1:8080/
+check reach-name '^from-n1$' "$out/reach-name.out"
+waits reach-alias 60 podman exec n2 wget -q -T 5 -O - http://n1alias:8080/
+check reach-alias '^from-n1$' "$out/reach-alias.out"
 run lookup-name podman exec n2 nslookup n1
 check lookup-name "Address.*$ip1" "$out/lookup-name.out"
 run lookup-alias podman exec n2 nslookup n1alias
@@ -369,7 +371,9 @@ esac
 run hog-rm podman rm -f hog
 run pids-max podman run --rm --pids-limit 16 $busybox cat /sys/fs/cgroup/pids.max
 check pids-max '^16$' "$out/pids-max.out"
-run pids-forks podman run --rm --pids-limit 16 $busybox sh -c 'i=0; while [ $i -lt 40 ]; do sleep 20 & i=$((i + 1)); done 2> /dev/null; sleep 1; n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; echo processes $n'
+# A shell ends at the first fork the limit refuses, on Linux too, so the
+# forks are an inner shell's, and the outer one counts with builtins only.
+run pids-forks podman run --rm --pids-limit 16 $busybox sh -c 'sh -c "i=0; while [ \$i -lt 40 ]; do sleep 20 & i=\$((i + 1)); done" 2> /dev/null; n=0; for p in /proc/[0-9]*; do n=$((n + 1)); done; echo processes $n'
 processes=$(sed -n 's/^processes //p' "$out/pids-forks.out")
 atmost pids-forks 16 "$processes"
 atleast pids-forks-made 12 "$processes"

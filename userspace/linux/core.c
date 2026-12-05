@@ -2093,7 +2093,8 @@ static void writev_pipe(void) {
 // F_SETOWN and F_GETOWN keep a description's owner: a process, or with a
 // negative number a process group; F_SETOWN_EX and F_GETOWN_EX give it as a
 // kind and a number. The owner is kept with the description, so a copy made
-// by dup sees it.
+// by dup sees it. FIOASYNC, which nginx asks of each channel to a worker,
+// is taken on a pipe and a socket, with no owner to signal.
 static void owner(void) {
 	int fds[2];
 	CHECK(pipe(fds) == 0);
@@ -2138,6 +2139,17 @@ static void owner(void) {
 	CHECK(fcntl(fd, F_SETOWN, 0) == 0);
 	CHECK(fcntl(fd, F_GETOWN) == 0);
 	CHECK_ERROR(fcntl(-1, F_GETOWN), EBADF);
+
+	int on = 1, off = 0;
+	CHECK(ioctl(fd, FIOASYNC, &on) == 0);
+	CHECK(ioctl(fd, FIOASYNC, &off) == 0);
+	int pair[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
+	CHECK(ioctl(pair[0], FIOASYNC, &on) == 0);
+	CHECK(ioctl(pair[0], FIOASYNC, &off) == 0);
+	CHECK_ERROR(ioctl(pair[0], FIOASYNC, NULL), EFAULT);
+	close(pair[0]);
+	close(pair[1]);
 	close(copy);
 	close(fds[0]);
 	close(fds[1]);

@@ -90,7 +90,8 @@ of Podman's own is the nearest system to start from.
 - **Statistics are runc's.** `podman stats` runs `hull events --stats ID`
   and reads runc's JSON through `libpod/runtimestats`, a package that
   builds on every system so that its test runs where Podman is built.
-  `podman top` runs the image's `ps` in the container.
+  `podman top` runs the image's `ps` in the container, by default with
+  Podman's columns less `pcpu`, which BusyBox's `ps` refuses.
 - **`podman build` runs its steps through Hull.** Buildah's `RUN` makes a
   specification with the build's root as `root.path`, its mounts,
   environment, user and working folder, and runs it with `hull run`. A

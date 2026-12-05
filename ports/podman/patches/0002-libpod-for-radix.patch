@@ -863,10 +863,10 @@ index 0000000..d0438bb
 +}
 diff --git a/libpod/container_top_radix.go b/libpod/container_top_radix.go
 new file mode 100644
-index 0000000..5b9f5aa
+index 0000000..baed0ba
 --- /dev/null
 +++ b/libpod/container_top_radix.go
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,130 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -910,9 +910,11 @@ index 0000000..5b9f5aa
 +		return nil, errors.New("top can only be used on running containers")
 +	}
 +
-+	// Default to 'ps -ef' compatible descriptors
++	// Default to 'ps -ef' compatible descriptors, less pcpu: the image's
++	// own ps prints them here, and BusyBox's, which Alpine has, takes
++	// every other one of them but refuses pcpu.
 +	if len(strings.Join(descriptors, "")) == 0 {
-+		descriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
++		descriptors = []string{"user", "pid", "ppid", "etime", "tty", "time", "args"}
 +	}
 +
 +	// If everything in descriptors is a supported AIX format

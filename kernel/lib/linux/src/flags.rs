@@ -291,6 +291,9 @@ pub const FIONBIO: u32 = 0x5421;
 pub const FIOCLEX: u32 = 0x5451;
 /// The `ioctl` request that clears the descriptor's close-on-exec flag.
 pub const FIONCLEX: u32 = 0x5450;
+/// The `ioctl` request that sets or clears signal-driven I/O (`O_ASYNC`),
+/// with an `int` that says which.
+pub const FIOASYNC: u32 = 0x5452;
 /// `TCSBRK`: wait for the output to drain, or send a break.
 pub const TCSBRK: u32 = 0x5409;
 
