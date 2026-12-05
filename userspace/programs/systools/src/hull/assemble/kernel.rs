@@ -120,12 +120,24 @@ impl Kernel {
     ///
     /// When the folder cannot be had or read.
     pub fn domain_processes(domain: u32) -> Result<Vec<u64>, Failed> {
-        let folder = new_descriptor(|to| resource_domain::processes(&SYS, domain, to))
-            .map_err(failed("the domain's processes"))?;
-        let names = sysapi::dir::Dir::from(folder)
-            .names()
-            .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))?;
+        let names = Kernel::process_names(domain)?;
         Ok(names.iter().filter_map(|name| name.parse().ok()).collect())
+    }
+
+    /// The domain's `/processes`, open.
+    fn processes_folder(domain: u32) -> Result<sysapi::dir::Dir, Failed> {
+        new_descriptor(|to| resource_domain::processes(&SYS, domain, to))
+            .map(sysapi::dir::Dir::from)
+            .map_err(failed("the domain's processes"))
+    }
+
+    /// The names in the domain's `/processes`, read through a folder of its
+    /// own: the domain gives it with the read right alone, which no copy of
+    /// the descriptor can be made of, as [`sysapi::dir::Dir::names`] makes.
+    fn process_names(domain: u32) -> Result<Vec<String>, Failed> {
+        Kernel::processes_folder(domain)?
+            .into_names()
+            .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))
     }
 
     /// What `domain` keeps: its memory, threads and disk use, and the CPU
@@ -138,12 +150,8 @@ impl Kernel {
     pub fn domain_figures(domain: u32, skip: u64) -> Result<Figures, Failed> {
         let info = resource_domain::info(&SYS, domain).map_err(failed("the domain"))?;
         let usage = resource_domain::usage(&SYS, domain).map_err(failed("the domain's usage"))?;
-        let folder = new_descriptor(|to| resource_domain::processes(&SYS, domain, to))
-            .map_err(failed("the domain's processes"))?;
-        let processes = sysapi::dir::Dir::from(folder);
-        let names = processes
-            .names()
-            .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))?;
+        let names = Kernel::process_names(domain)?;
+        let processes = Kernel::processes_folder(domain)?;
         // A process that ended since the list was read has no file.
         let cpu = cpu_time(&names, skip, |name| {
             let (status, _) = processes.dir_at(name).ok()?.read("status", STATUS_MAX).ok()?;

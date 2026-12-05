@@ -189,6 +189,29 @@ impl Dir {
         Ok(self.names_iter()?.collect())
     }
 
+    /// The names [`Dir::names`] gives, read through the folder's own
+    /// descriptor, which goes with it: for a folder whose descriptor no
+    /// copy can be made of, as a resource domain's `/processes` given with
+    /// the read right alone.
+    ///
+    /// # Errors
+    ///
+    /// What fdopendir(3) fails with.
+    pub fn into_names(self) -> io::Result<Vec<String>> {
+        let fd = self.0;
+        // SAFETY: fdopendir takes the descriptor, which this function owns,
+        // and on success owns it.
+        let dir = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        if dir.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // The stream owns it now; closedir closes it.
+        let _ = std::os::fd::IntoRawFd::into_raw_fd(fd);
+        // SAFETY: `dir` is the open stream made above.
+        unsafe { libc::rewinddir(dir) };
+        Ok(Names { dir }.collect())
+    }
+
     /// The names [`Dir::names`] gives, one at a time as they are read, for a
     /// caller that stops at a number of them in a folder that may hold
     /// millions.
@@ -478,6 +501,20 @@ mod tests {
         first_two.dedup();
         assert_eq!(first_two.len(), 2, "no name twice");
         assert_eq!(dir.names_iter().unwrap().count(), 3);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn the_names_are_read_through_the_folders_own_descriptor_when_it_goes() {
+        let (path, dir) = scratch("into-names");
+        for name in ["a", "b"] {
+            drop(dir.create_new(name, 0o600).unwrap());
+        }
+        // Read part way first: the stream starts again from the first name.
+        assert_eq!(dir.names_iter().unwrap().take(1).count(), 1);
+        let mut names = dir.into_names().unwrap();
+        names.sort();
+        assert_eq!(names, ["a", "b"]);
         std::fs::remove_dir_all(&path).unwrap();
     }
 

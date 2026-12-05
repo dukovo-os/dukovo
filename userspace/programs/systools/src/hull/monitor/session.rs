@@ -373,6 +373,14 @@ impl Session<'_> {
     ///
     /// A log that cannot start a new file.
     pub fn drain(&mut self) -> io::Result<()> {
+        // A client that connected before the container ended but that the
+        // loop had not taken yet, as a container that ends at once can end
+        // before the loop's first wait, gets the last of the output too.
+        if let Some(server) = &mut self.server
+            && let Err(error) = server.accept_waiting()
+        {
+            warn(&format!("Failed to accept client connection: {error}"));
+        }
         for index in 0..self.outputs.len() {
             while self.outputs[index].open && self.read_output(index)? {}
         }
@@ -477,6 +485,56 @@ mod tests {
         input.pending = b"lost".to_vec();
         input.flush();
         assert!(input.fd.is_none() && input.pending.is_empty());
+    }
+
+    #[test]
+    fn a_client_not_taken_yet_when_the_container_ends_gets_the_last_output() {
+        use std::io::Read;
+
+        use socket2::{Domain, SockAddr, Socket, Type};
+
+        use super::super::args::{Invocation, parse};
+
+        let bundle = std::env::temp_dir().join(format!("hull-drain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let path = bundle.to_string_lossy().into_owned();
+        let args = ["-c", "ctr1", "-u", "uuid1", "-r", "/r", "-l", "none", "-b", &path];
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let Ok(Invocation::Run(options)) =
+            parse(&[args, vec!["--full-attach".into()]].concat(), "/w")
+        else {
+            panic!("the options parse");
+        };
+        let (read, write) = fd::pipe().unwrap();
+        let (wake, _wake_writer) = fd::pipe().unwrap();
+        let mut session = Session {
+            options: &options,
+            log: None,
+            outputs: vec![Output::new(read, Stream::Stdout).unwrap()],
+            input: Input::default(),
+            server: AttachServer::create(&options).unwrap(),
+            wake,
+            container: 0,
+            deadline: None,
+            oom: None,
+        };
+        // The client connects and the container writes and ends before the
+        // loop has taken the client.
+        let client = Socket::new(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+        client.connect(&SockAddr::unix(bundle.join("attach")).unwrap()).unwrap();
+        fd::write(&write, b"last words").unwrap();
+        drop(write);
+        session.drain().unwrap();
+        assert!(
+            poll::wait_readable(&client, Duration::from_secs(5)).unwrap(),
+            "the client gets the container's last output"
+        );
+        let mut buffer = [0u8; 64];
+        let got = (&client).read(&mut buffer).unwrap();
+        assert_eq!(&buffer[..got], b"\x02last words");
+        drop(session);
+        std::fs::remove_dir_all(bundle).unwrap();
     }
 
     #[test]
