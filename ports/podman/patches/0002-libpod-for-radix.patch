@@ -22,6 +22,12 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   owners through the kernel's owner maps (ADR 0632), and the owners of a
   file it writes for a container are kept in the file's record, as
   idtools keeps them (chownWritten);
+- a person's container that keeps the person's user namespace, as a
+  rootless container on Linux keeps the one its Podman runs in, gets a
+  namespace with the person's maps in the runtime's specification
+  (addPersonsUserNamespace): Radix has no namespace of the person's to
+  keep, and Hull makes the map; the container's storage keeps the ids the
+  container shows in records, so its layer is never given other owners;
 - a volume takes the owners and mode its folder in the image shows, and
   a file it writes is given the mode a container shows, through idtools'
   ShownStat and SafeChmod, which read and write the record on Radix and
@@ -350,10 +356,10 @@ index cfa2f64..c564ebc 100644
  	}
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
-index 0000000..3d55503
+index 0000000..e686639
 --- /dev/null
 +++ b/libpod/container_internal_radix.go
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,421 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -375,6 +381,7 @@ index 0000000..3d55503
 +	"github.com/sirupsen/logrus"
 +	"go.podman.io/common/libnetwork/types"
 +	"go.podman.io/common/pkg/umask"
++	"go.podman.io/podman/v6/pkg/rootless"
 +	"golang.org/x/sys/unix"
 +)
 +
@@ -581,6 +588,9 @@ index 0000000..3d55503
 +			return err
 +		}
 +	}
++	if err := c.addPersonsUserNamespace(g); err != nil {
++		return err
++	}
 +
 +	// The hostname is the spec's, and HOSTNAME is set to it unless the
 +	// environment of the container has it already.
@@ -737,6 +747,39 @@ index 0000000..3d55503
 +		return err
 +	}
 +	return f.Close()
++}
++
++// addPersonsUserNamespace gives a person's container that keeps the
++// person's user namespace, as a rootless container on Linux keeps the one
++// its Podman runs in, a namespace with the person's maps: the person as 0
++// and the subordinate range from 1 (ADR 0641). Radix has no namespace of
++// the person's to keep, and Hull makes the map (ADR 0632). The maps go in
++// the runtime's specification alone: the container's storage keeps the
++// ids the container shows in each file's record, so its layer is never
++// given other owners.
++func (c *Container) addPersonsUserNamespace(g *generate.Generator) error {
++	if !rootless.IsRootless() || c.config.UserNsCtr != "" {
++		return nil
++	}
++	for _, ns := range g.Config.Linux.Namespaces {
++		if ns.Type == spec.UserNamespace {
++			return nil
++		}
++	}
++	uids, gids, err := rootless.GetConfiguredMappings(false)
++	if err != nil {
++		return err
++	}
++	if err := g.AddOrReplaceLinuxNamespace(string(spec.UserNamespace), ""); err != nil {
++		return err
++	}
++	for _, m := range uids {
++		g.AddLinuxUIDMapping(uint32(m.HostID), uint32(m.ContainerID), uint32(m.Size))
++	}
++	for _, m := range gids {
++		g.AddLinuxGIDMapping(uint32(m.HostID), uint32(m.ContainerID), uint32(m.Size))
++	}
++	return nil
 +}
 diff --git a/libpod/container_log.go b/libpod/container_log.go
 index 75ef55b..5cc039b 100644
