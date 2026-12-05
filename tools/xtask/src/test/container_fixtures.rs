@@ -227,6 +227,12 @@ fn archive_file(folder: &Path, name: &str, fixture: &Fixture) -> PathBuf {
     folder.join(format!("{name}-{}-v{ARCHIVE_FORMAT}.tar", &key[..12]))
 }
 
+/// The folder where the archives of the fixtures are kept, once made: the
+/// boot cases' disks and `ob bench`'s rows take them from it.
+pub(crate) fn archive_cache(ctx: &Ctx) -> PathBuf {
+    ctx.target.join("containers-podman").join("archives")
+}
+
 /// The archive of fixture `name` in `folder`, made if it is not there: the
 /// file is named for the image's config, which names its layers too, so a
 /// newer release of the same tag is another file, and the cases that put

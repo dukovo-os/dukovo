@@ -50,28 +50,28 @@ use super::super::*;
 
 /// The labels of the two disks after the root, and where Spark mounts them:
 /// the second and the third virtio disks.
-const BUNDLES_LABEL: &str = "PODMAN";
+pub(in crate::test) const BUNDLES_LABEL: &str = "PODMAN";
 const ARCHIVES_LABEL: &str = "ARCHIVES";
 pub(super) const BUNDLES: &str = "/volumes/vdb";
-pub(super) const ARCHIVES: &str = "/volumes/vdc";
+pub(in crate::test) const ARCHIVES: &str = "/volumes/vdc";
 
 /// The start of the names of the bundle files the first disk holds, which
 /// the shared disk of bundles leaves out.
 pub(in crate::test) const BUNDLE_PREFIXES: [&str; 2] = ["io.podman.podman-", "com.docker.compose-"];
 
 /// The bundle files, from the recipes' versions.
-pub(super) const PODMAN_FILE: &str = "io.podman.podman-6.2.1.dkv";
+pub(in crate::test) const PODMAN_FILE: &str = "io.podman.podman-6.2.1.dkv";
 pub(super) const COMPOSE_FILE: &str = "com.docker.compose-5.8.1.dkv";
 
 /// The disks' sizes in KiB: 64 MiB for the bundles of Podman and Compose,
 /// which hold 31 MB together, and 448 MiB for the archives of seven images
 /// and the scripts, about 270 MiB.
-const BUNDLES_KIB: u64 = 64 * 1024;
+pub(in crate::test) const BUNDLES_KIB: u64 = 64 * 1024;
 const ARCHIVES_KIB: u64 = 448 * 1024;
 
 /// The room after the root the image makes, which is 512 MiB: with it the
 /// root has 3 GiB, for the bundles and the layers of every image of a case.
-const ROOM_KIB: u64 = 2560 * 1024;
+pub(in crate::test) const ROOM_KIB: u64 = 2560 * 1024;
 
 /// Dukovo's root on a copy of the test image with room after it, then the
 /// disks of bundles and of archives. Every Podman case boots from these.
@@ -526,7 +526,7 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
 /// Boots to alice's shell with the root grown to 3 GiB and both disks
 /// mounted, as `go-toolchain` does for its bundle's room, and elevate
 /// unlocked.
-pub(super) fn ready(vm: &mut Vm, case: &Case) -> Result<(), String> {
+pub(in crate::test) fn ready(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {BUNDLES}"))?;
@@ -540,7 +540,7 @@ pub(super) fn ready(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 /// Installs the bundle `file` of the disk of bundles, for alice, or for
 /// everyone through elevate, and waits for its end.
-pub(super) fn install(vm: &mut Vm, file: &str, for_everyone: bool) -> Result<(), String> {
+pub(in crate::test) fn install(vm: &mut Vm, file: &str, for_everyone: bool) -> Result<(), String> {
     let elevate = if for_everyone { "elevate " } else { "" };
     let everyone = if for_everyone { "--for-everyone " } else { "" };
     run_within(
@@ -553,7 +553,7 @@ pub(super) fn install(vm: &mut Vm, file: &str, for_everyone: bool) -> Result<(),
 
 /// Runs `command`, a command of a bundle, once with its answer to the
 /// question the first run of such a command asks, until `needle` shows.
-pub(super) fn first_run(vm: &mut Vm, command: &str, needle: &str) -> Result<(), String> {
+pub(in crate::test) fn first_run(vm: &mut Vm, command: &str, needle: &str) -> Result<(), String> {
     run_answering_until(vm, &format!("clear; {command}"), needle, FIRST_RUN_SECONDS)
 }
 

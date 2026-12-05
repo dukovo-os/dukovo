@@ -36,6 +36,17 @@
 //! the same on every machine, unlike the timings. With `--gate` it fails
 //! if an operation on one CPU takes more than its [`BUDGETS`].
 //!
+//! The container rows, `ct_start`, `ct_exec`, `ct_tcp_segment`,
+//! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx`, compare Dukovo with the
+//! runner's own Linux, since the virtual machine's initramfs has no container
+//! runtime: [`bench_containers`] measures the runner's side, and Dukovo's is
+//! measured under KVM, in each of the runs, on a machine of its own with
+//! Podman installed, which runs the POSIX benchmarks' program with
+//! `--containers` ([`test::container_bench`]). A side that cannot be
+//! measured gives no number and says why, and the report shows the other
+//! alone. They are reported, not gated, until CI's first numbers say what each
+//! can be held to, and `--instructions` leaves them out.
+//!
 //! With `--from FILE` it measures nothing, and reports the numbers of a
 //! real machine instead: Dukovo's and Linux's, which the disk check
 //! measures on it in turn and Linux's side saves in FILE (ADR 0124).
@@ -151,9 +162,11 @@ const ICOUNT: &str = "shift=0,align=off";
 /// figures (the count it was set from is in the comment). Operations on
 /// two CPUs depend on how QEMU interleaves the CPUs, and its clock runs on
 /// while one waits, so they have no budget; nor do the disk transfers
-/// and the Btrfs rows, which wait for the disk or start writing to it. A change that makes an
-/// operation longer raises its budget in the same pull request, and says
-/// why.
+/// and the Btrfs rows, which wait for the disk or start writing to it. The
+/// container rows have none either: each takes minutes under counting, and
+/// their machine ([`test::container_bench`]) does not run with
+/// `--instructions`. A change that makes an operation longer raises its
+/// budget in the same pull request, and says why.
 pub const BUDGETS: &[(&str, u64)] = &[
     ("syscall_null", 220),                     // 192, with the thunks (ADR 0793)
     ("syscall_yield", 740),                    // 669, with the thunks (ADR 0793)
@@ -309,34 +322,15 @@ const fn linux_program(name: &'static str, what: &'static str) -> Row {
     }
 }
 
-/// A row of the container runtime: Hull on Dukovo against runc, or crun, on
-/// the runner's own Linux with the same bundle, which the virtual machine's
-/// initramfs has no runtime for ([`bench_containers`]). Reported only until
-/// Radix measures it, which needs Hull as a command of the system, and
-/// PR 6 gates it.
-const fn container(name: &'static str, what: &'static str) -> Row {
-    Row {
-        radix: name,
-        what,
-        linux: Some((name, "runc or crun on the runner's Linux, the same bundle")),
-        gate: Gate::Yet,
-        host: true,
-    }
-}
-
-/// A row of the container runtime's network: a TCP exchange between network
-/// namespaces on the runner's own Linux, as the rows of
-/// [`bench_containers`] time it, against Dukovo's between containers.
-/// Reported only until Radix measures it, and PR 6 gates it.
-const fn container_tcp(name: &'static str, what: &'static str, linux: &'static str) -> Row {
-    Row { radix: name, what, linux: Some((name, linux)), gate: Gate::Yet, host: true }
-}
-
-/// A row of Podman: Podman with Hull on Dukovo against Podman with crun on
-/// the runner's own Linux, from the same OCI archive of the image
-/// ([`bench_containers`]). Reported only until CI's numbers say the ratio
-/// Radix can be held to.
-const fn container_podman(name: &'static str, what: &'static str, linux: &'static str) -> Row {
+/// A row of the containers: Hull, or Podman with Hull, on Dukovo against
+/// runc, or crun, or Podman with crun, or namespaces joined by a veth pair,
+/// on the runner's own Linux, which the virtual machine's initramfs has no
+/// runtime for: `linux` says what that is, and the rows' numbers for it are
+/// [`bench_containers`]'s. Dukovo's side is the program of
+/// `userspace/posix/bench.c` with `--containers`, on a machine of its own
+/// ([`test::container_bench`]). Reported only until CI's first numbers say
+/// the ratio each can be held to, which the step's owner decides from them.
+const fn container(name: &'static str, what: &'static str, linux: &'static str) -> Row {
     Row { radix: name, what, linux: Some((name, linux)), gate: Gate::Yet, host: true }
 }
 
@@ -624,27 +618,29 @@ const ROWS: &[Row] = &[
     container(
         crate::bench_containers::START_ROW,
         "Container: `hull run` of busybox `true`, from create to exit",
+        "runc, or crun, on the runner's Linux, the same bundle",
     ),
     container(
         crate::bench_containers::EXEC_ROW,
         "Container: `hull exec` of `true` in a running container",
+        "runc, or crun, on the runner's Linux, the same bundle",
     ),
-    container_tcp(
+    container(
         crate::bench_containers::TCP_SEGMENT_ROW,
-        "Container: a 64-byte request and its response between two containers on a segment, on one TCP connection",
-        "two network namespaces joined by a veth pair, the same exchange",
+        "Container: a 64-byte request and its response between two containers on one segment of Hull's network, on one TCP connection (`pingpong` in each)",
+        "`pingpong` in two network namespaces joined by a veth pair, the same exchange",
     ),
-    container_tcp(
+    container(
         crate::bench_containers::TCP_CARRIED_ROW,
-        "Container: a 64-byte request and its response from a container to a server on the machine, on one TCP connection",
-        "pasta's rootless path, or a veth pair to the server's namespace without it, the same exchange",
+        "Container: a 64-byte request and its response from a container to a server of the benchmark program on the machine, at the segment's gateway, on one TCP connection",
+        "`pingpong` in a network namespace, through pasta if the runner has it, else a veth pair, to a server on the runner's network, the same exchange",
     ),
-    container_podman(
+    container(
         crate::bench_containers::PODMAN_RUN_ROW,
         "Container: `podman run --rm busybox true`, from the command to its exit",
         "Podman with crun on the runner's Linux, the same image from the same OCI archive",
     ),
-    container_podman(
+    container(
         crate::bench_containers::NGINX_ROW,
         "Container: one request for nginx's page, on one of 8 keep-alive connections, through a published port",
         "nginx in a container under Podman with crun on the runner's Linux, the same image, settings and client",
@@ -792,6 +788,19 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         keep_best(&mut numbers.radix, posix);
         step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
         keep_best(&mut numbers.radix, test::linux_bench::radix_numbers(ctx, profile)?);
+        if kvm {
+            step(&format!("Booting Dukovo with Podman installed for the container rows{of}"));
+            // The rows are not gated yet, so a machine that fails leaves them
+            // with Linux's number alone, as a row Dukovo cannot measure is.
+            match test::container_bench::radix_numbers(ctx, profile) {
+                Ok(containers) => keep_best(&mut numbers.radix, containers),
+                Err(err) => eprintln!("    No container rows on Dukovo this time: {err}"),
+            }
+        } else {
+            eprintln!(
+                "    No KVM: the container rows on Dukovo, which take Podman minutes to run, are left out."
+            );
+        }
         if numbers.counts.is_empty() {
             numbers.counts = counts;
             numbers.counts.extend(posix_counts);
@@ -2381,7 +2390,7 @@ mod tests {
         ];
         // The lx_ rows are measured by linux-bench itself, run on Radix too.
         let linux_bench = [include_str!("../../linux-bench/src/main.rs")];
-        for row in ROWS.iter().filter(|row| !row.host) {
+        for row in ROWS {
             let source: &[&str] =
                 if row.radix.starts_with("lx_") { &linux_bench } else { &programs };
             assert!(prints(source, row.radix), "{}", row.radix);
@@ -2539,6 +2548,15 @@ mod tests {
         keep_best(&mut best, vec![measurement("a", 90.0), measurement("b", 70.0)]);
         keep_best(&mut best, vec![measurement("c", 10.0), measurement("a", 95.0)]);
         assert_eq!(best, [measurement("a", 90.0), measurement("b", 50.0), measurement("c", 10.0)]);
+    }
+
+    #[test]
+    fn the_container_rows_have_no_budget_and_are_not_counted() {
+        assert!(BUDGETS.iter().all(|(name, _)| !name.starts_with("ct_")));
+        let source = include_str!("bench.rs");
+        let counting = source.split("fn count_instructions").nth(1).unwrap();
+        let counting = counting.split("\n}\n").next().unwrap();
+        assert!(!counting.contains("container_bench"));
     }
 
     #[test]

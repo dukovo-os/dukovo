@@ -25,6 +25,10 @@
 // repository it makes in /tmp, with that git: the same release on both,
 // built for each (ADR 0294). With --scaling it runs nothing but the
 // open/close scaling benchmark (`scaling`), for `ob bench --scaling`.
+// With --containers <directory>, on Radix only, it runs nothing but the
+// container rows `ct_` (`containers`), as alice on a machine with Podman
+// installed: `ob bench` boots one for them, and no Spark boot of the
+// others' runs them.
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -1309,6 +1313,629 @@ static void scaling(void) {
 	munmap(shared, sizeof(*shared));
 }
 
+#ifdef __radix__
+// The container benchmarks (`--containers DIRECTORY`): Dukovo's side of the
+// ct_ rows of `ob bench`, whose Linux side tools/xtask/src/bench_containers.rs
+// measures on the runner. `ob bench` boots Dukovo with Podman installed for
+// alice and the disk of tools/xtask/src/test/container_bench.rs mounted at
+// DIRECTORY, and runs this program as her with this option alone, which
+// makes it run nothing else. Each row does what the Linux side does, the
+// same number of times:
+//
+//   ct_start         `hull run` of busybox's `true`, CT_ROUNDS times
+//   ct_exec          `hull exec` of `true` in a container that runs,
+//                    CT_ROUNDS times
+//   ct_tcp_segment   `pingpong` in one container serving and in another on
+//                    the same segment timing CT_EXCHANGES exchanges
+//   ct_tcp_carried   `pingpong` in a container timing CT_EXCHANGES
+//                    exchanges with this program's own server, which it
+//                    reaches at the segment's gateway
+//   ct_podman_run    `podman run --rm` of busybox's `true`, CT_ROUNDS
+//                    times after one that is not counted
+//   ct_nginx         `serverbench --http` against nginx in a container,
+//                    behind a published port
+//
+// A program is started with posix_spawn and timed from before it starts
+// to the end of the wait. A row that cannot be measured says why on the
+// screen and in the kernel log, as `posix-bench: ROW: WHY`, and prints no
+// BENCH line.
+#include <spawn.h>
+#include <stdarg.h>
+
+extern char **environ;
+
+#define CT_ROUNDS 20
+#define CT_EXCHANGES 20000
+#define CT_EXCHANGE_BYTES 64
+#define CT_PORT 7000
+#define CT_NGINX_PORT "18090"
+#define CT_WAIT_SECONDS 60
+#define CT_ARGUMENTS 32
+
+// The files of the disk: busybox's image as an OCI layout, the program of
+// the TCP rows, the OCI archives of the images named in `images`, nginx's
+// settings, and the `config.json` of each bundle, which holds @ROOTFS@ and
+// @DIR@ where this machine's folders go and "@UID@" and "@GID@" where
+// alice's numbers go.
+#define CT_LAYOUT "busybox"
+#define CT_PINGPONG "pingpong"
+#define CT_IMAGES "images"
+#define CT_NGINX_CONF "nginx-conf"
+#define CT_CONFIGS "configs"
+
+// The network of the TCP rows: hull makes it with this prefix, whose
+// gateway is the first host and whose first container's address is the
+// next.
+#define CT_SEGMENT "ctbench"
+#define CT_PREFIX "10.99.0.0/24"
+#define CT_FIRST "10.99.0.2"
+
+#define CT_HULL "/system/commands/hull"
+#define CT_PODMAN "podman"
+#define CT_SERVERBENCH "/system/tests/posix/serverbench"
+#define CT_NGINX_NAME "ob-bench-nginx"
+
+// The disk's folder, this run's folder in alice's home, the folder of the
+// layers that hull makes, the root folder of busybox's container, and the
+// full names of the two images.
+static const char *ct_dir, *ct_work, *ct_store, *ct_rootfs;
+static char *ct_busybox, *ct_nginx_image;
+
+// Writes a line on the screen and in the kernel log, whose copy the serial
+// log keeps whole.
+static void ct_log(const char *text, ...) __attribute__((format(printf, 1, 2)));
+static void ct_log(const char *text, ...) {
+	char line[512];
+	va_list arguments;
+	va_start(arguments, text);
+	vsnprintf(line, sizeof(line) - 1, text, arguments);
+	va_end(arguments);
+	strcat(line, "\n");
+	fputs(line, stdout);
+	fflush(stdout);
+	int log = open("/devices/kmsg", O_WRONLY);
+	if(log < 0)
+		return;
+	if(write(log, line, strlen(line)) < 0) {
+		// The screen has the line.
+	}
+	close(log);
+}
+
+// Says why a row has no number.
+static void ct_why(const char *row, const char *text, ...) __attribute__((format(printf, 2, 3)));
+static void ct_why(const char *row, const char *text, ...) {
+	char why[400];
+	va_list arguments;
+	va_start(arguments, text);
+	vsnprintf(why, sizeof(why), text, arguments);
+	va_end(arguments);
+	ct_log("posix-bench: %s: %s", row, why);
+}
+
+static void ct_row(const char *row, double ns, uint64_t iterations) {
+	ct_log("BENCH name=%s ns=%.2f iterations=%llu", row, ns, (unsigned long long)iterations);
+}
+
+// A string made like printf makes one. The program is short-lived and
+// never frees these.
+static char *ct_format(const char *text, ...) __attribute__((format(printf, 1, 2)));
+static char *ct_format(const char *text, ...) {
+	va_list arguments;
+	va_start(arguments, text);
+	int length = vsnprintf(NULL, 0, text, arguments);
+	va_end(arguments);
+	char *result = malloc((size_t)length + 1);
+	if(!result)
+		fail("memory");
+	va_start(arguments, text);
+	vsnprintf(result, (size_t)length + 1, text, arguments);
+	va_end(arguments);
+	return result;
+}
+
+// What the file `path` holds, or NULL if it cannot be read.
+static char *ct_read(const char *path) {
+	FILE *file = fopen(path, "r");
+	if(!file)
+		return NULL;
+	size_t size = 0, capacity = 4096;
+	char *text = malloc(capacity);
+	while(text) {
+		size += fread(text + size, 1, capacity - size - 1, file);
+		if(size < capacity - 1)
+			break;
+		capacity *= 2;
+		text = realloc(text, capacity);
+	}
+	fclose(file);
+	if(text)
+		text[size] = 0;
+	return text;
+}
+
+// The last line of the file `path`, for a reason.
+static const char *ct_last_line(const char *path) {
+	char *text = ct_read(path);
+	if(!text)
+		return "it printed nothing";
+	size_t length = strlen(text);
+	while(length > 0 && (text[length - 1] == '\n' || text[length - 1] == ' '))
+		text[--length] = 0;
+	char *line = strrchr(text, '\n');
+	if(length == 0)
+		return "it printed nothing";
+	return line ? line + 1 : text;
+}
+
+// Where the last command's output went.
+static char *ct_output(void) {
+	return ct_format("%s/output.txt", ct_work);
+}
+
+// Starts `argv`, a program by its path or by a name PATH leads to, with
+// no standard input and its output and error in the descriptor `output`,
+// or on the null device if that is -1. Gives its number, or -1.
+static pid_t ct_spawn(char *const argv[], int output) {
+	int null = open("/devices/null", O_RDWR);
+	if(null < 0)
+		return -1;
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	int into = output >= 0 ? output : null;
+	posix_spawn_file_actions_adddup2(&actions, null, 0);
+	posix_spawn_file_actions_adddup2(&actions, into, 1);
+	posix_spawn_file_actions_adddup2(&actions, into, 2);
+	pid_t pid;
+	int error = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+	posix_spawn_file_actions_destroy(&actions);
+	close(null);
+	return error ? -1 : pid;
+}
+
+// Starts the program `first`, then `prefix`'s `count` arguments and the
+// NULL-ended `arguments`, with its output in the file `into`, or on the
+// null device if that is NULL. Gives its number, or -1.
+static pid_t ct_vstart(const char *into, const char *const *prefix, size_t count, va_list arguments) {
+	const char *argv[CT_ARGUMENTS];
+	for(size_t i = 0; i < count; i++)
+		argv[i] = prefix[i];
+	for(const char *argument; (argument = va_arg(arguments, const char *)) && count < CT_ARGUMENTS - 1;)
+		argv[count++] = argument;
+	argv[count] = NULL;
+	int output = -1;
+	if(into) {
+		output = open(into, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if(output < 0)
+			return -1;
+	}
+	pid_t pid = ct_spawn((char *const *)argv, output);
+	if(output >= 0)
+		close(output);
+	return pid;
+}
+
+// Waits for `pid` and gives its exit status, or -1 if it did not exit.
+static int ct_wait(pid_t pid) {
+	int status;
+	while(waitpid(pid, &status, 0) < 0)
+		if(errno != EINTR)
+			return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// Starts hull with the state of this run, and then the NULL-ended
+// `arguments`, its output in the file `into` or on the null device if that
+// is NULL: its number, or -1.
+static pid_t ct_hull_vstart(const char *into, va_list arguments) {
+	const char *prefix[] = {CT_HULL, "--root", NULL};
+	prefix[2] = ct_format("%s/hull", ct_work);
+	return ct_vstart(into, prefix, 3, arguments);
+}
+
+static pid_t ct_hull_start(const char *into, ...) {
+	va_list arguments;
+	va_start(arguments, into);
+	pid_t pid = ct_hull_vstart(into, arguments);
+	va_end(arguments);
+	return pid;
+}
+
+// Runs hull to its end: its exit status, or -1.
+static int ct_hull(const char *into, ...) {
+	va_list arguments;
+	va_start(arguments, into);
+	pid_t pid = ct_hull_vstart(into, arguments);
+	va_end(arguments);
+	return pid < 0 ? -1 : ct_wait(pid);
+}
+
+// Podman with the folders of this run, and then the NULL-ended arguments,
+// run to its end; its exit status, or -1. It is given the cgroup manager
+// and the event log of the Linux side's Podman, which are Dukovo's own
+// settings too.
+static int ct_podman(const char *into, ...) {
+	const char *prefix[] = {CT_PODMAN, "--root", NULL, "--runroot", NULL, "--cgroup-manager",
+	                        "cgroupfs", "--events-logger", "file"};
+	prefix[2] = ct_format("%s/podman/storage", ct_work);
+	prefix[4] = ct_format("%s/podman/run", ct_work);
+	va_list arguments;
+	va_start(arguments, into);
+	pid_t pid = ct_vstart(into, prefix, sizeof(prefix) / sizeof(prefix[0]), arguments);
+	va_end(arguments);
+	return pid < 0 ? -1 : ct_wait(pid);
+}
+
+// The text with each `token` in it put as `value`, in a new string.
+static char *ct_replace(const char *text, const char *token, const char *value) {
+	size_t count = 0, token_length = strlen(token);
+	for(const char *at = text; (at = strstr(at, token)); at += token_length)
+		count++;
+	char *result = malloc(strlen(text) + count * strlen(value) + 1), *to = result;
+	if(!result)
+		fail("memory");
+	while(*text) {
+		if(!strncmp(text, token, token_length)) {
+			size_t length = strlen(value);
+			memcpy(to, value, length);
+			to += length;
+			text += token_length;
+		} else {
+			*to++ = *text++;
+		}
+	}
+	*to = 0;
+	return result;
+}
+
+// Makes the bundle `name` in this run's folder from the disk's `config.json`
+// for it, with this machine's folders and alice's numbers put in. Gives its
+// folder, or NULL with the reason in `why`.
+static char *ct_bundle(const char *name, char *why, size_t why_size) {
+	char *source = ct_format("%s/%s/%s.json", ct_dir, CT_CONFIGS, name);
+	char *text = ct_read(source);
+	if(!text) {
+		snprintf(why, why_size, "the disk has no %s", source);
+		return NULL;
+	}
+	text = ct_replace(text, "\"@UID@\"", ct_format("%u", (unsigned)getuid()));
+	text = ct_replace(text, "\"@GID@\"", ct_format("%u", (unsigned)getgid()));
+	text = ct_replace(text, "@ROOTFS@", ct_rootfs);
+	text = ct_replace(text, "@DIR@", ct_dir);
+	char *folder = ct_format("%s/bundles/%s", ct_work, name);
+	char *config = ct_format("%s/config.json", folder);
+	char *bundles = ct_format("%s/bundles", ct_work);
+	if((mkdir(bundles, 0700) != 0 && errno != EEXIST) || (mkdir(folder, 0700) != 0 && errno != EEXIST)) {
+		snprintf(why, why_size, "cannot make %s: %s", folder, strerror(errno));
+		return NULL;
+	}
+	FILE *file = fopen(config, "w");
+	if(!file || fputs(text, file) < 0 || fclose(file) != 0) {
+		snprintf(why, why_size, "cannot write %s: %s", config, strerror(errno));
+		return NULL;
+	}
+	return folder;
+}
+
+// Unpacks busybox's image into this run's folder of layers and finds the
+// folder of its root: `hull image unpack` writes the top layer's chain id.
+static int ct_unpack(char *why, size_t why_size) {
+	char *layout = ct_format("%s/%s", ct_dir, CT_LAYOUT);
+	ct_store = ct_format("%s/containers", ct_work);
+	char *output = ct_output();
+	char *chain = NULL;
+	if(ct_hull(output, "image", "unpack", layout, ct_store, NULL) == 0)
+		chain = ct_read(output);
+	if(!chain || !chain[0]) {
+		snprintf(why, why_size, "hull image unpack of %s failed: %s", layout, ct_last_line(output));
+		return -1;
+	}
+	chain[strcspn(chain, "\n")] = 0;
+	ct_rootfs = ct_format("%s/layers/%s", ct_store, chain);
+	return 0;
+}
+
+// `ct_start`: the average of `hull run` over CT_ROUNDS runs, each a
+// container made, started, waited for and deleted.
+static void ct_start(const char *bundle) {
+	uint64_t began = now_ns();
+	for(int round = 0; round < CT_ROUNDS; round++) {
+		int status = ct_hull(NULL, "run", "--bundle", bundle, ct_format("ob-bench-%d", round), NULL);
+		if(status != 0) {
+			ct_why("ct_start", "hull run ended with status %d in round %d", status, round);
+			return;
+		}
+	}
+	ct_row("ct_start", (double)(now_ns() - began) / CT_ROUNDS, CT_ROUNDS);
+}
+
+// `ct_exec`: the average of `hull exec` of `true` over CT_ROUNDS runs in a
+// container that is created and started first and killed and deleted last.
+static void ct_exec(const char *bundle) {
+	const char *id = "ob-bench-exec";
+	int running = ct_hull(NULL, "create", "--bundle", bundle, id, NULL) == 0
+	              && ct_hull(NULL, "start", id, NULL) == 0;
+	int failed = !running;
+	uint64_t began = now_ns();
+	for(int round = 0; !failed && round < CT_ROUNDS; round++)
+		failed = ct_hull(NULL, "exec", id, "/bin/busybox", "true", NULL) != 0;
+	uint64_t ended = now_ns();
+	ct_hull(NULL, "kill", id, "KILL", NULL);
+	ct_hull(NULL, "delete", "--force", id, NULL);
+	if(failed)
+		ct_why("ct_exec", "%s", running ? "hull exec of true failed in the running container"
+		                                : "hull could not create and start the container");
+	else
+		ct_row("ct_exec", (double)(ended - began) / CT_ROUNDS, CT_ROUNDS);
+}
+
+// The server of `ct_tcp_carried`, on this machine: a child that takes one
+// connection and answers each request of CT_EXCHANGE_BYTES bytes with as
+// many, as pingpong's server does, then exits. Gives its number, or -1.
+static pid_t ct_serve(void) {
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	int on = 1;
+	struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(CT_PORT)};
+	if(listener < 0 || setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) != 0
+	   || bind(listener, (struct sockaddr *)&to, sizeof(to)) != 0 || listen(listener, 1) != 0)
+		return -1;
+	pid_t pid = fork();
+	if(pid != 0) {
+		close(listener);
+		return pid;
+	}
+	int fd = accept(listener, NULL, NULL);
+	if(fd < 0 || setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) != 0)
+		_exit(1);
+	char buffer[CT_EXCHANGE_BYTES];
+	for(;;) {
+		size_t done = 0;
+		while(done < sizeof(buffer)) {
+			ssize_t n = read(fd, buffer + done, sizeof(buffer) - done);
+			if(n <= 0)
+				_exit(0);
+			done += (size_t)n;
+		}
+		if(write(fd, buffer, sizeof(buffer)) != (ssize_t)sizeof(buffer))
+			_exit(0);
+	}
+}
+
+// Runs the client container of `bundle`, which prints `ns_per_exchange N`,
+// and reports `row` from it.
+static void ct_client(const char *row, const char *bundle) {
+	char *output = ct_output();
+	int status = ct_hull(output, "run", "--bundle", bundle, "ob-bench-client", NULL);
+	char *text = ct_read(output);
+	const char *line = text ? strstr(text, "ns_per_exchange ") : NULL;
+	if(status == 0 && line)
+		ct_row(row, strtod(line + strlen("ns_per_exchange "), NULL), CT_EXCHANGES);
+	else
+		ct_why(row, "the client container ended with status %d: %s", status, ct_last_line(output));
+}
+
+// Whether the container `id` runs on its segment at `address`, as `hull
+// state` says it.
+static int ct_listening(const char *id, const char *address) {
+	char *output = ct_output();
+	if(ct_hull(output, "state", id, NULL) != 0)
+		return 0;
+	char *text = ct_read(output);
+	return text && strstr(text, "\"status\": \"running\"")
+	       && strstr(text, ct_format("\"ipv4\": \"%s\"", address));
+}
+
+// `ct_tcp_segment`: pingpong in a container serves on the segment, and
+// pingpong in another container on it times its exchanges with it.
+static void ct_tcp_segment(const char *server, const char *client) {
+	const char *id = "ob-bench-server";
+	pid_t pid = ct_hull_start(NULL, "run", "--bundle", server, id, NULL);
+	if(pid < 0) {
+		ct_why("ct_tcp_segment", "hull could not start the server's container: %s",
+		       strerror(errno));
+		return;
+	}
+	int up = 0;
+	for(int tries = 0; !up && tries < CT_WAIT_SECONDS; tries++) {
+		up = ct_listening(id, CT_FIRST);
+		if(!up)
+			sleep(1);
+	}
+	if(up)
+		ct_client("ct_tcp_segment", client);
+	else
+		ct_why("ct_tcp_segment", "the server's container did not run at %s within %d s", CT_FIRST,
+		       CT_WAIT_SECONDS);
+	ct_hull(NULL, "kill", id, "KILL", NULL);
+	ct_wait(pid);
+	ct_hull(NULL, "delete", "--force", id, NULL);
+}
+
+// `ct_tcp_carried`: pingpong in a container times its exchanges with this
+// program's own server, which it reaches at the segment's gateway.
+static void ct_tcp_carried(const char *client) {
+	pid_t server = ct_serve();
+	if(server < 0) {
+		ct_why("ct_tcp_carried", "this program cannot serve on port %d: %s", CT_PORT,
+		       strerror(errno));
+		return;
+	}
+	ct_client("ct_tcp_carried", client);
+	kill(server, SIGKILL);
+	ct_wait(server);
+}
+
+// The rows of hull: a container's start and exec, each from a bundle of
+// busybox's image, and the TCP rows on a network that hull makes.
+static void ct_hull_rows(void) {
+	char why[400];
+	if(ct_unpack(why, sizeof(why)) != 0) {
+		for(const char *const *row = (const char *const[]){"ct_start", "ct_exec", "ct_tcp_segment",
+		                                                  "ct_tcp_carried", NULL};
+		    *row; row++)
+			ct_why(*row, "%s", why);
+		return;
+	}
+	char *run = ct_bundle("run", why, sizeof(why));
+	if(run)
+		ct_start(run);
+	else
+		ct_why("ct_start", "%s", why);
+	char *exec = ct_bundle("exec", why, sizeof(why));
+	if(exec)
+		ct_exec(exec);
+	else
+		ct_why("ct_exec", "%s", why);
+	char *program = ct_format("%s/%s", ct_dir, CT_PINGPONG);
+	char *server = ct_bundle("server", why, sizeof(why));
+	char *segment_client = server ? ct_bundle("client", why, sizeof(why)) : NULL;
+	char *carried_client = segment_client ? ct_bundle("carried", why, sizeof(why)) : NULL;
+	if(carried_client && access(program, F_OK) != 0)
+		snprintf(why, sizeof(why), "the disk has no %s, which ob bench builds with a C compiler",
+		         program);
+	else if(carried_client && ct_hull(ct_output(), "network", "create", "--subnet", CT_PREFIX,
+	                                  CT_SEGMENT, NULL) != 0)
+		snprintf(why, sizeof(why), "hull network create failed: %s", ct_last_line(ct_output()));
+	else if(carried_client) {
+		ct_tcp_segment(server, segment_client);
+		ct_tcp_carried(carried_client);
+		return;
+	}
+	ct_why("ct_tcp_segment", "%s", why);
+	ct_why("ct_tcp_carried", "%s", why);
+}
+
+// The images' full names, from the disk's file of `busybox NAME` and
+// `nginx NAME` lines; false if it lacks either.
+static int ct_images(void) {
+	char *text = ct_read(ct_format("%s/%s", ct_dir, CT_IMAGES));
+	if(!text)
+		return 0;
+	for(char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+		if(!strncmp(line, "busybox ", 8))
+			ct_busybox = line + 8;
+		else if(!strncmp(line, "nginx ", 6))
+			ct_nginx_image = line + 6;
+	}
+	return ct_busybox && ct_nginx_image;
+}
+
+// Loads the image archive `NAME.tar` of the disk into Podman's storage.
+static int ct_load(const char *name) {
+	return ct_podman(ct_output(), "load", "-i", ct_format("%s/%s.tar", ct_dir, name), NULL);
+}
+
+// `ct_podman_run`: the average of `podman run --rm busybox true` over
+// CT_ROUNDS runs after one that is not counted.
+static void ct_podman_run(void) {
+	if(ct_podman(ct_output(), "run", "--rm", ct_busybox, "true", NULL) != 0) {
+		ct_why("ct_podman_run", "podman could not run busybox: %s", ct_last_line(ct_output()));
+		return;
+	}
+	uint64_t began = now_ns();
+	for(int round = 0; round < CT_ROUNDS; round++) {
+		if(ct_podman(NULL, "run", "--rm", ct_busybox, "true", NULL) != 0) {
+			ct_why("ct_podman_run", "podman run of busybox failed in round %d", round);
+			return;
+		}
+	}
+	ct_row("ct_podman_run", (double)(now_ns() - began) / CT_ROUNDS, CT_ROUNDS);
+}
+
+// Starts nginx's container, with the settings of the disk in place of the
+// image's default server and its port published, and waits until nginx
+// says its workers started. Gives the reason if it cannot.
+static const char *ct_nginx_start(void) {
+	if(ct_load("nginx") != 0)
+		return "podman could not load the nginx image";
+	char *conf = ct_format("%s/%s:/etc/nginx/conf.d:ro", ct_dir, CT_NGINX_CONF);
+	if(ct_podman(ct_output(), "run", "--detach", "--name", CT_NGINX_NAME, "-p",
+	             CT_NGINX_PORT ":80", "-v", conf, ct_nginx_image, NULL) != 0)
+		return "podman could not run nginx's container";
+	for(int tries = 0; tries < CT_WAIT_SECONDS; tries++) {
+		char *logs = ct_output();
+		if(ct_podman(logs, "logs", CT_NGINX_NAME, NULL) != 0)
+			return "podman could not read nginx's log";
+		char *text = ct_read(logs);
+		if(text && strstr(text, "start worker process"))
+			return NULL;
+		sleep(1);
+	}
+	return "nginx did not start";
+}
+
+// Runs `program` and then the NULL-ended arguments to its end, as ct_hull
+// does.
+static int ct_program(const char *into, const char *program, ...) {
+	const char *prefix[] = {program};
+	va_list arguments;
+	va_start(arguments, program);
+	pid_t pid = ct_vstart(into, prefix, 1, arguments);
+	va_end(arguments);
+	return pid < 0 ? -1 : ct_wait(pid);
+}
+
+// `ct_nginx`: the passes of `serverbench --http` against nginx in the
+// container, whose lines for the row are printed as they come.
+static void ct_nginx(void) {
+	const char *why = ct_nginx_start();
+	if(!why) {
+		char *output = ct_output();
+		int status = ct_program(output, CT_SERVERBENCH, "--http", CT_NGINX_PORT, "index.html",
+		                        "ct_nginx", NULL);
+		char *text = ct_read(output);
+		int rows = 0;
+		for(char *line = text ? strtok(text, "\n") : NULL; line; line = strtok(NULL, "\n")) {
+			if(!strncmp(line, "BENCH name=ct_nginx ", strlen("BENCH name=ct_nginx "))) {
+				ct_log("%s", line);
+				rows++;
+			}
+		}
+		if(!rows)
+			why = ct_format("serverbench ended with status %d: %s", status, ct_last_line(output));
+	}
+	if(why)
+		ct_why("ct_nginx", "%s", why);
+	// A container that never started is not there to remove.
+	ct_podman(NULL, "rm", "--force", CT_NGINX_NAME, NULL);
+}
+
+// The rows of Podman, which loads the images once, untimed.
+static void ct_podman_rows(void) {
+	const char *why = NULL;
+	if(!ct_images())
+		why = "the disk's file of images names no busybox and nginx";
+	else if(ct_load("busybox") != 0)
+		why = ct_format("podman could not load the busybox image: %s", ct_last_line(ct_output()));
+	if(why) {
+		ct_why("ct_podman_run", "%s", why);
+		ct_why("ct_nginx", "%s", why);
+		return;
+	}
+	ct_podman_run();
+	ct_nginx();
+}
+
+// Makes a folder of this run's, which may be there.
+static void ct_make(const char *path) {
+	if(mkdir(path, 0700) != 0 && errno != EEXIST)
+		fail(path);
+}
+
+// Runs the rows with the disk mounted at `dir`, in a folder of alice's home
+// that the machine does not keep: it is powered off after the run.
+static void containers(const char *dir) {
+	const char *home = getenv("HOME");
+	ct_dir = dir;
+	ct_work = ct_format("%s/ct-bench", home && home[0] ? home : "/tmp");
+	ct_make(ct_work);
+	ct_make(ct_format("%s/hull", ct_work));
+	ct_make(ct_format("%s/podman", ct_work));
+	ct_hull_rows();
+	ct_podman_rows();
+}
+#endif
+
 int main(int argc, char **argv) {
 	if(argc > 1 && !strcmp(argv[1], "--exit"))
 		return 0;
@@ -1321,6 +1948,7 @@ int main(int argc, char **argv) {
 	const char *disk_path = NULL, *nvme_path = NULL, *sd_path = NULL, *disc_path = NULL;
 	const char *btrfs_path = NULL;
 	const char *git = NULL;
+	const char *containers_path = NULL;
 	int networked = 0;
 	for(int i = 1; i < argc; i++) {
 		if(!strcmp(argv[i], "--network"))
@@ -1337,11 +1965,24 @@ int main(int argc, char **argv) {
 			btrfs_path = argv[++i];
 		else if(i + 1 < argc && !strcmp(argv[i], "--git"))
 			git = argv[++i];
+		else if(i + 1 < argc && !strcmp(argv[i], "--containers"))
+			containers_path = argv[++i];
 	}
 	const char *self = argv[0];
 	if(!self || !strchr(self, '/')) {
 		printf("posix-bench: run me by my path, which the exec benchmark runs again\n");
 		return 2;
+	}
+	if(containers_path) {
+#ifdef __radix__
+		containers(containers_path);
+		printf("posix-bench: done\n");
+		fflush(stdout);
+		return 0;
+#else
+		printf("posix-bench: --containers runs Dukovo's side of the container rows\n");
+		return 2;
+#endif
 	}
 	int cpus[2];
 	int count = allowed_cpus(cpus, 2);
