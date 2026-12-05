@@ -1,0 +1,24 @@
+SPDX-FileCopyrightText: Dave Cheney
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-2-Clause
+
+The file attributes and the listing of a Unix system are Radix's.
+
+diff -ruN a/github.com_pkg_sftp@v1.13.11/attrs_unix.go b/github.com_pkg_sftp@v1.13.11/attrs_unix.go
+--- a/github.com_pkg_sftp@v1.13.11/attrs_unix.go
++++ b/github.com_pkg_sftp@v1.13.11/attrs_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || aix || js || zos
++//go:build darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || aix || js || zos || radix
+ // +build darwin dragonfly freebsd !android,linux netbsd openbsd solaris aix js zos
+ 
+ package sftp
+diff -ruN a/github.com_pkg_sftp@v1.13.11/ls_unix.go b/github.com_pkg_sftp@v1.13.11/ls_unix.go
+--- a/github.com_pkg_sftp@v1.13.11/ls_unix.go
++++ b/github.com_pkg_sftp@v1.13.11/ls_unix.go
+@@ -1,4 +1,4 @@
+-//go:build aix || darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || js || zos
++//go:build aix || darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || js || zos || radix
+ // +build aix darwin dragonfly freebsd !android,linux netbsd openbsd solaris js zos
+ 
+ package sftp

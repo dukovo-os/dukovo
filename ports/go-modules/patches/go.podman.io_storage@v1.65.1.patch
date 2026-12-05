@@ -1,0 +1,1070 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Podman's storage library for Radix (ADR 0600; ports/podman). Files for
+Linux that Radix does as Linux does are copied to _radix.go (a Go file
+named _linux.go cannot take another system by a constraint): the
+extended attributes, stat, sync and memory information of package
+system, and the stat and xattr code beneath it. Mounting is not done by
+Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
+refuses it. Rootless is a user other than root, with no user namespace
+to enter and the identity mappings Hull gives (pkg/unshare). The
+storage's default run and graph roots are /system/live/containers/storage
+and /system/state/containers/storage; the folder of its shipped
+configuration is the bundle's, which the build names with -ldflags
+(configfile.systemConfigPath).
+
+drivers/btrfs/btrfs_radix.go is the "btrfs" driver of Radix: it keeps
+each layer as a subvolume that Hull makes, with hull layer create
+[--parent], remove and apply (a tar on standard input, the size of what
+it wrote on standard output). The driver probes a folder with hull layer
+create and remove before it takes it, and answers graphdriver.
+ErrNotSupported where that fails, so that vfs, the next in Priority, is
+tried. Layers stay writable, as the layers of Linux's btrfs driver do.
+Its diffs and changes are the naive driver's, which compares a layer with
+its parent's folder.
+
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
+--- a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
++++ b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
+@@ -0,0 +1,300 @@
++//go:build radix
++
++package btrfs
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++
++	"github.com/sirupsen/logrus"
++	graphdriver "go.podman.io/storage/drivers"
++	"go.podman.io/storage/internal/driver"
++	"go.podman.io/storage/internal/tempdir"
++	"go.podman.io/storage/pkg/archive"
++	"go.podman.io/storage/pkg/directory"
++	"go.podman.io/storage/pkg/fileutils"
++	"go.podman.io/storage/pkg/idtools"
++)
++
++// hullCommand is the program that makes, fills and removes the subvolumes
++// of layers (hull-layer(1)). It reads and writes layers as Hull's own image
++// code does, so that an unpacked layer is one a container's view can use.
++const hullCommand = "/system/commands/hull"
++
++func init() {
++	graphdriver.MustRegister("btrfs", Init)
++}
++
++// Init returns a layer store that keeps each layer as a Btrfs subvolume in
++// home, made through `hull layer`. It fails with graphdriver.ErrNotSupported
++// when home is not on Btrfs, so that storage tries the next driver.
++func Init(home string, options graphdriver.Options) (graphdriver.Driver, error) {
++	d := &Driver{home: home, syncMode: graphdriver.SyncModeNone}
++	if options.ImageStore != "" {
++		return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
++	}
++	for _, option := range options.DriverOptions {
++		driver, key, val, err := driver.ParseDriverOption(option)
++		if err != nil {
++			return nil, err
++		}
++		if driver != "" && driver != "btrfs" {
++			// do not parse options meant for another storage driver
++			continue
++		}
++		switch key {
++		case "ignore_chown_errors":
++			d.ignoreChownErrors, err = strconv.ParseBool(val)
++			if err != nil {
++				return nil, err
++			}
++		case "imagestore":
++			return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
++		case "min_space", "size":
++			return nil, fmt.Errorf("the btrfs driver does not support quotas on Dukovo (%q): %w", option, graphdriver.ErrNotSupported)
++		case "mountopt":
++			return nil, errors.New("btrfs driver does not support mount options")
++		default:
++			return nil, fmt.Errorf("unknown option %q (%q)", key, option)
++		}
++	}
++
++	if err := os.MkdirAll(d.subvolumesDir(), 0o700); err != nil {
++		return nil, err
++	}
++	probe := filepath.Join(home, ".probe")
++	if err := runHull(nil, "layer", "create", probe); err != nil {
++		logrus.Debugf("btrfs: %v", err)
++		return nil, fmt.Errorf("%s is not on Btrfs (%v): %w", home, err, graphdriver.ErrNotSupported)
++	}
++	if err := runHull(nil, "layer", "remove", probe); err != nil {
++		return nil, err
++	}
++
++	d.updater = graphdriver.NewNaiveLayerIDMapUpdater(d)
++	d.naiveDiff = graphdriver.NewNaiveDiffDriver(d, d.updater)
++	return d, nil
++}
++
++// Driver keeps layers as subvolumes. It implements graphdriver.ProtoDriver
++// and takes Diff, Changes and DiffSize from the NaiveDiffDriver.
++//
++// Image layers stay writable once they are applied, as they do in the Linux
++// driver: storage creates a layer and applies its diff once, in that order,
++// and never marks it done.
++type Driver struct {
++	home              string
++	ignoreChownErrors bool
++	syncMode          graphdriver.SyncMode
++	naiveDiff         graphdriver.DiffDriver
++	updater           graphdriver.LayerIDMapUpdater
++}
++
++// runHull runs `hull args...`, giving it stdin, and returns what it printed.
++// A failed run is reported with the one line Hull writes on stderr.
++func runHull(stdin io.Reader, args ...string) error {
++	_, err := outputHull(stdin, args...)
++	return err
++}
++
++func outputHull(stdin io.Reader, args ...string) (string, error) {
++	cmd := exec.Command(hullCommand, args...)
++	cmd.Stdin = stdin
++	var stdout, stderr bytes.Buffer
++	cmd.Stdout = &stdout
++	cmd.Stderr = &stderr
++	if err := cmd.Run(); err != nil {
++		return "", fmt.Errorf("hull %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
++	}
++	return strings.TrimSpace(stdout.String()), nil
++}
++
++func (d *Driver) String() string {
++	return "btrfs"
++}
++
++// Status gives the versions of what makes the layers.
++func (d *Driver) Status() [][2]string {
++	return [][2]string{
++		{"Build Version", "Dukovo"},
++		{"Library Version", "hull"},
++	}
++}
++
++// Metadata is not kept for a layer.
++func (d *Driver) Metadata(id string) (map[string]string, error) {
++	return nil, nil //nolint: nilnil
++}
++
++// Cleanup has nothing to undo: a layer is a subvolume, not a mount.
++func (d *Driver) Cleanup() error {
++	return nil
++}
++
++// SyncMode returns the sync mode configured for the driver.
++func (d *Driver) SyncMode() graphdriver.SyncMode {
++	return d.syncMode
++}
++
++func (d *Driver) subvolumesDir() string {
++	return filepath.Join(d.home, "subvolumes")
++}
++
++func (d *Driver) dir(id string) string {
++	return filepath.Join(d.subvolumesDir(), filepath.Base(id))
++}
++
++// CreateFromTemplate creates a layer with the same contents and parent as another layer.
++func (d *Driver) CreateFromTemplate(id, template string, templateIDMappings *idtools.IDMappings, parent string, parentIDMappings *idtools.IDMappings, opts *graphdriver.CreateOpts, readWrite bool) error {
++	if readWrite {
++		return d.CreateReadWrite(id, template, opts)
++	}
++	return d.Create(id, template, opts)
++}
++
++// CreateReadWrite creates a layer that is writable for use as a container
++// file system.
++func (d *Driver) CreateReadWrite(id, parent string, opts *graphdriver.CreateOpts) error {
++	return d.create(id, parent, opts)
++}
++
++// Create creates a layer for an image, which ApplyDiff then fills.
++func (d *Driver) Create(id, parent string, opts *graphdriver.CreateOpts) error {
++	return d.create(id, parent, opts)
++}
++
++func (d *Driver) create(id, parent string, opts *graphdriver.CreateOpts) error {
++	if opts != nil && len(opts.StorageOpt) != 0 {
++		return errors.New("--storage-opt is not supported for btrfs on Dukovo")
++	}
++	args := []string{"layer", "create", d.dir(id)}
++	if parent != "" {
++		args = append(args, "--parent", d.dir(parent))
++	}
++	return runHull(nil, args...)
++}
++
++// Remove removes the layer's subvolume.
++func (d *Driver) Remove(id string) error {
++	return runHull(nil, "layer", "remove", d.dir(id))
++}
++
++// DeferredRemove removes the layer at once: a subvolume is removed by Hull,
++// not staged for deletion.
++func (d *Driver) DeferredRemove(id string) (tempdir.CleanupTempDirFunc, error) {
++	return nil, d.Remove(id)
++}
++
++// GetTempDirRootDirs is not implemented.
++func (d *Driver) GetTempDirRootDirs() []string {
++	return []string{}
++}
++
++// Get returns the layer's folder, which a container's view takes as it is.
++func (d *Driver) Get(id string, options graphdriver.MountOpts) (string, error) {
++	for _, opt := range options.Options {
++		if opt == "ro" {
++			// ignore "ro" option
++			continue
++		}
++		return "", errors.New("btrfs driver does not support mount options")
++	}
++	dir := d.dir(id)
++	if st, err := os.Stat(dir); err != nil {
++		return "", err
++	} else if !st.IsDir() {
++		return "", fmt.Errorf("%s: not a directory", dir)
++	}
++	return dir, nil
++}
++
++// Put does nothing: Get mounted nothing.
++func (d *Driver) Put(id string) error {
++	return nil
++}
++
++// ApplyDiff unpacks the diff into the layer through `hull layer apply`, which
++// prints the bytes it unpacked.
++func (d *Driver) ApplyDiff(id string, options graphdriver.ApplyDiffOpts) (int64, error) {
++	out, err := outputHull(options.Diff, "layer", "apply", d.dir(id))
++	if err != nil {
++		return -1, err
++	}
++	size, err := strconv.ParseInt(out, 10, 64)
++	if err != nil {
++		return -1, fmt.Errorf("hull layer apply printed %q, not the number of bytes unpacked: %w", out, err)
++	}
++	return size, nil
++}
++
++// ReadWriteDiskUsage returns the disk usage of the layer's folder.
++func (d *Driver) ReadWriteDiskUsage(id string) (*directory.DiskUsage, error) {
++	return directory.Usage(d.dir(id))
++}
++
++// Exists checks to see if the layer's folder exists.
++func (d *Driver) Exists(id string) bool {
++	return fileutils.Exists(d.dir(id)) == nil
++}
++
++// ListLayers lists the layers of the store.
++func (d *Driver) ListLayers() ([]string, error) {
++	entries, err := os.ReadDir(d.subvolumesDir())
++	if err != nil {
++		return nil, err
++	}
++	layers := make([]string, 0, len(entries))
++	for _, entry := range entries {
++		if entry.IsDir() {
++			layers = append(layers, entry.Name())
++		}
++	}
++	return layers, nil
++}
++
++// AdditionalImageStores is empty: Init refuses them.
++func (d *Driver) AdditionalImageStores() []string {
++	return nil
++}
++
++// Dedup is not implemented: Btrfs shares extents through snapshots alone.
++func (d *Driver) Dedup(req graphdriver.DedupArgs) (graphdriver.DedupResult, error) {
++	return graphdriver.DedupResult{}, nil
++}
++
++// SupportsShifting tells whether the driver support shifting of the UIDs/GIDs to the provided mapping in an userNS
++func (d *Driver) SupportsShifting(uidmap, gidmap []idtools.IDMap) bool {
++	return d.updater.SupportsShifting(uidmap, gidmap)
++}
++
++// UpdateLayerIDMap updates ID mappings in a from matching the ones specified
++// by toContainer to those specified by toHost.
++func (d *Driver) UpdateLayerIDMap(id string, toContainer, toHost *idtools.IDMappings, mountLabel string) error {
++	return d.updater.UpdateLayerIDMap(id, toContainer, toHost, mountLabel)
++}
++
++// Changes produces a list of changes between the specified layer
++// and its parent layer. If parent is "", then all changes will be ADD changes.
++func (d *Driver) Changes(id string, idMappings *idtools.IDMappings, parent string, parentMappings *idtools.IDMappings, mountLabel string) ([]archive.Change, error) {
++	return d.naiveDiff.Changes(id, idMappings, parent, parentMappings, mountLabel)
++}
++
++// Diff produces an archive of the changes between the specified
++// layer and its parent layer which may be "".
++func (d *Driver) Diff(id string, idMappings *idtools.IDMappings, parent string, parentMappings *idtools.IDMappings, mountLabel string) (io.ReadCloser, error) {
++	return d.naiveDiff.Diff(id, idMappings, parent, parentMappings, mountLabel)
++}
++
++// DiffSize calculates the changes between the specified id
++// and its parent and returns the size in bytes of the changes
++// relative to its base filesystem directory.
++func (d *Driver) DiffSize(id string, idMappings *idtools.IDMappings, parent string, parentMappings *idtools.IDMappings, mountLabel string) (size int64, err error) {
++	return d.naiveDiff.DiffSize(id, idMappings, parent, parentMappings, mountLabel)
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/dummy_unsupported.go b/go.podman.io_storage@v1.65.1/drivers/btrfs/dummy_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/drivers/btrfs/dummy_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/drivers/btrfs/dummy_unsupported.go
+@@ -1,3 +1,3 @@
+-//go:build !linux || !cgo
++//go:build (!linux || !cgo) && !radix
+ 
+ package btrfs
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/driver_radix.go b/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
+--- a/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
++++ b/go.podman.io_storage@v1.65.1/drivers/driver_radix.go
+@@ -0,0 +1,35 @@
++//go:build radix
++
++package graphdriver
++
++import "go.podman.io/storage/pkg/mount"
++
++var (
++	// Slice of drivers that should be used in an order
++	Priority = []string{
++		"btrfs",
++		"vfs",
++	}
++
++	// FsNames maps filesystem id to name of the filesystem.
++	FsNames = map[FsMagic]string{}
++)
++
++// GetFSMagic returns the filesystem id given the path: none, as Hull checks
++// that a layer's folder is on Btrfs.
++func GetFSMagic(rootpath string) (FsMagic, error) {
++	return FsMagicUnsupported, nil
++}
++
++// NewDefaultChecker returns a check that reads the list of mounts to check
++// if the specified path is mounted.
++func NewDefaultChecker() Checker {
++	return &defaultChecker{}
++}
++
++type defaultChecker struct{}
++
++func (c *defaultChecker) IsMounted(path string) bool {
++	m, _ := mount.Mounted(path)
++	return m
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/driver_unsupported.go b/go.podman.io_storage@v1.65.1/drivers/driver_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/drivers/driver_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/drivers/driver_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd && !solaris && !darwin
++//go:build !linux && !freebsd && !solaris && !darwin && !radix
+ 
+ package graphdriver
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/drivers/register/register_btrfs.go b/go.podman.io_storage@v1.65.1/drivers/register/register_btrfs.go
+--- a/go.podman.io_storage@v1.65.1/drivers/register/register_btrfs.go
++++ b/go.podman.io_storage@v1.65.1/drivers/register/register_btrfs.go
+@@ -1,4 +1,4 @@
+-//go:build !exclude_graphdriver_btrfs && linux
++//go:build !exclude_graphdriver_btrfs && (linux || radix)
+ 
+ package register
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/internal/stat/stat_radix.go b/go.podman.io_storage@v1.65.1/internal/stat/stat_radix.go
+--- a/go.podman.io_storage@v1.65.1/internal/stat/stat_radix.go
++++ b/go.podman.io_storage@v1.65.1/internal/stat/stat_radix.go
+@@ -0,0 +1,18 @@
++//go:build radix
++
++package stat
++
++import "syscall"
++
++// FromStatT converts a syscall.Stat_t type to a StatT type
++func FromStatT(s *syscall.Stat_t) *StatT {
++	return &StatT{
++		size: s.Size,
++		mode: s.Mode,
++		uid:  s.Uid,
++		gid:  s.Gid,
++		rdev: uint64(s.Rdev), //nolint:unconvert
++		mtim: s.Mtim,
++		dev:  uint64(s.Dev), //nolint:unconvert
++	}
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
+--- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
++++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
+@@ -0,0 +1,186 @@
++//go:build radix
++
++package xattrs
++
++import (
++	"bytes"
++	"fmt"
++	"os"
++	"path"
++	"path/filepath"
++
++	"go.podman.io/storage/internal/rootlookupcache"
++	"golang.org/x/sys/unix"
++)
++
++// newLHandle creates a Handle for parentFile/fsBasename (using errorRoot/errorPath for error reporting).
++// If fsBasename is a symbolic link, it refers to the symbolic link, not to the target.
++func newLHandle(parentFile *os.File, fsBasename string, errorRoot *os.Root, errorPath string) (*Handle, error) {
++	// A path per fs.ValidPath should not contain a ".."; reject it so that we can ensure no escape from parentFile.
++	if fsBasename == ".." {
++		return nil, fmt.Errorf("trailing .. in newLhandle in %q", errorPath)
++	}
++	fd, err := syscallConnControl(parentFile, func(parentDir uintptr) (int, error) {
++		return unix.Openat(int(parentDir), filepath.FromSlash(fsBasename), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
++	})
++	if err != nil {
++		return nil, err
++	}
++
++	return &Handle{
++		fd:        fd,
++		errorRoot: errorRoot,
++		errorPath: errorPath,
++	}, nil
++}
++
++// NewLHandle creates a Handle for fsBasename in parentRoot, which was the one last obtained from rootCache.
++// If fsBasename is a symbolic link, it refers to the symbolic link, not to the target.
++//
++// The handle must be closed using .Close().
++func NewLHandle(parentRoot *os.Root, fsBasename string, rootCache *rootlookupcache.Cache) (*Handle, error) {
++	parentFile, err := rootCache.FileForRoot(parentRoot)
++	if err != nil {
++		return nil, err
++	}
++	return newLHandle(parentFile, fsBasename, parentRoot, fsBasename)
++}
++
++// getxattr is the logic underlying Lgetxattr and RootLgetxattr.
++// Returns a []byte slice if the xattr is set and nil otherwise.
++func getxattr(syscallName string, pathInError func() string, getSyscall func(dest []byte) (int, error)) ([]byte, error) {
++	// Start with a 128 length byte array
++	dest := make([]byte, 128)
++	sz, errno := getSyscall(dest)
++
++	for errno == unix.ERANGE {
++		// Buffer too small, use zero-sized buffer to get the actual size
++		sz, errno = getSyscall([]byte{})
++		if errno != nil {
++			return nil, &os.PathError{Op: syscallName, Path: pathInError(), Err: errno}
++		}
++		dest = make([]byte, sz)
++		sz, errno = getSyscall(dest)
++	}
++
++	switch {
++	case errno == unix.ENODATA:
++		return nil, nil
++	case errno != nil:
++		return nil, &os.PathError{Op: syscallName, Path: pathInError(), Err: errno}
++	}
++
++	return dest[:sz], nil
++}
++
++// Lgetxattr retrieves the value of the extended attribute identified by attr
++// and associated with the given path in the file system.
++// Returns a []byte slice if the xattr is set and nil otherwise.
++func Lgetxattr(path string, attr string) ([]byte, error) {
++	return getxattr("lgetxattr", func() string { return path }, func(dest []byte) (int, error) {
++		return unix.Lgetxattr(path, attr, dest)
++	})
++}
++
++// Getxattr retrieves the value of the extended attribute identified by attr.
++// Returns a []byte slice if the xattr is set and nil otherwise.
++func (h *Handle) Getxattr(attr string) ([]byte, error) {
++	// Ideally we would use getxattrat() here, but as of 2026-05 that might be too recent.
++	return getxattr("Handle.Getxattr", h.pathInError, func(dest []byte) (int, error) {
++		return unix.Getxattr(fmt.Sprintf("/proc/self/fd/%d", h.fd), attr, dest)
++	})
++}
++
++// RootLgetxattr retrieves the value of the extended attribute identified by attr
++// in fsPath (per fs.ValidPath) under root.
++// Returns a []byte slice if the xattr is set and nil otherwise.
++func RootLgetxattr(root *os.Root, fsPath string, attr string) ([]byte, error) {
++	// We can use neither root.Open nor pathrs.OpenatInRoot to get the target file descriptor because they follow trailing symlinks.
++	parentDir, err := root.Open(path.Dir(fsPath))
++	if err != nil {
++		return nil, err
++	}
++	defer parentDir.Close()
++
++	handle, err := newLHandle(parentDir, path.Base(fsPath), root, fsPath)
++	if err != nil {
++		return nil, err
++	}
++	defer handle.Close()
++
++	return handle.Getxattr(attr)
++}
++
++// Lsetxattr sets the value of the extended attribute identified by attr
++// and associated with the given path in the file system.
++func Lsetxattr(path string, attr string, data []byte, flags int) error {
++	if err := unix.Lsetxattr(path, attr, data, flags); err != nil {
++		return &os.PathError{Op: "lsetxattr", Path: path, Err: err}
++	}
++
++	return nil
++}
++
++// listxattr is the logic underlying Llistxattr and RootLlistxattr.
++func listxattr(syscallName string, pathInError func() string, listSyscall func(dest []byte) (int, error)) ([]string, error) {
++	dest := make([]byte, 128)
++	sz, errno := listSyscall(dest)
++
++	for errno == unix.ERANGE {
++		// Buffer too small, use zero-sized buffer to get the actual size
++		sz, errno = listSyscall([]byte{})
++		if errno != nil {
++			return nil, &os.PathError{Op: syscallName, Path: pathInError(), Err: errno}
++		}
++
++		dest = make([]byte, sz)
++		sz, errno = listSyscall(dest)
++	}
++	if errno != nil {
++		return nil, &os.PathError{Op: syscallName, Path: pathInError(), Err: errno}
++	}
++
++	var attrs []string
++	for token := range bytes.SplitSeq(dest[:sz], []byte{0}) {
++		if len(token) > 0 {
++			attrs = append(attrs, string(token))
++		}
++	}
++
++	return attrs, nil
++}
++
++// Llistxattr lists extended attributes associated with the given path
++// in the file system.
++func Llistxattr(path string) ([]string, error) {
++	return listxattr("llistxattr", func() string { return path }, func(dest []byte) (int, error) {
++		return unix.Llistxattr(path, dest)
++	})
++}
++
++// Listxattr lists extended attributes associated with the given handle.
++func (h *Handle) Listxattr() ([]string, error) {
++	// Ideally we would use listxattrat() here, but as of 2026-05 that might be too recent.
++	return listxattr("Handle.Listxattr", h.pathInError, func(dest []byte) (int, error) {
++		return unix.Listxattr(fmt.Sprintf("/proc/self/fd/%d", h.fd), dest)
++	})
++}
++
++// RootLlistxattr lists extended attributes associated with
++// fsPath (per fs.ValidPath) under root.
++func RootLlistxattr(root *os.Root, fsPath string) ([]string, error) {
++	// We can use neither root.Open nor pathrs.OpenatInRoot to get the target file descriptor because they follow trailing symlinks.
++	parentDir, err := root.Open(path.Dir(fsPath))
++	if err != nil {
++		return nil, err
++	}
++	defer parentDir.Close()
++
++	handle, err := newLHandle(parentDir, path.Base(fsPath), root, fsPath)
++	if err != nil {
++		return nil, err
++	}
++	defer handle.Close()
++
++	return handle.Listxattr()
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
+--- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
++++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd
++//go:build linux || darwin || freebsd || radix
+ 
+ package xattrs
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin && !freebsd
++//go:build !linux && !darwin && !freebsd && !radix
+ 
+ package xattrs
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
+--- a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
++++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
+@@ -1,4 +1,4 @@
+-//go:build netbsd || freebsd || darwin
++//go:build netbsd || freebsd || darwin || radix
+ 
+ package archive
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
+@@ -0,0 +1,27 @@
++//go:build radix
++
++package mount
++
++import "errors"
++
++var errNoMounting = errors.New("mounting is not done by Podman on Dukovo: Hull builds each view")
++
++func unmount(target string, flags int) error {
++	return &mountError{
++		op:     "umount",
++		target: target,
++		flags:  uintptr(flags),
++		err:    errNoMounting,
++	}
++}
++
++func mount(device, target, mType string, flag uintptr, data string) error {
++	return &mountError{
++		op:     "mount",
++		source: device,
++		target: target,
++		flags:  flag,
++		data:   data,
++		err:    errNoMounting,
++	}
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_unsupported.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !(freebsd && cgo)
++//go:build !linux && !(freebsd && cgo) && !radix
+ 
+ package mount
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/unmount_unix.go b/go.podman.io_storage@v1.65.1/pkg/mount/unmount_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/mount/unmount_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/mount/unmount_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !radix
+ 
+ package mount
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go
+@@ -0,0 +1,54 @@
++//go:build radix
++
++package system
++
++import (
++	"bufio"
++	"fmt"
++	"os"
++	"strconv"
++	"strings"
++)
++
++// meminfoFile lists the kernel's memory in KiB, one key a line
++// (radix-proc(5)).
++const meminfoFile = "/processes/meminfo"
++
++// ReadMemInfo retrieves memory statistics of the host system and returns a
++// MemInfo type. The memory available is what is free and what the page
++// cache gives back when memory runs low.
++func ReadMemInfo() (*MemInfo, error) {
++	file, err := os.Open(meminfoFile)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++
++	values := make(map[string]int64)
++	scanner := bufio.NewScanner(file)
++	for scanner.Scan() {
++		key, rest, ok := strings.Cut(scanner.Text(), ":")
++		if !ok {
++			continue
++		}
++		fields := strings.Fields(rest)
++		if len(fields) == 0 {
++			continue
++		}
++		kib, err := strconv.ParseInt(fields[0], 10, 64)
++		if err != nil {
++			return nil, fmt.Errorf("parsing %s of %s: %w", key, meminfoFile, err)
++		}
++		values[strings.TrimSpace(key)] = kib * 1024
++	}
++	if err := scanner.Err(); err != nil {
++		return nil, err
++	}
++	return &MemInfo{
++		MemTotal:     values["total"],
++		MemFree:      values["free"],
++		MemAvailable: values["free"] + values["page_cache"],
++		SwapTotal:    values["swap_total"],
++		SwapFree:     values["swap_free"],
++	}, nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_unsupported.go b/go.podman.io_storage@v1.65.1/pkg/system/meminfo_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/meminfo_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !windows && !solaris && !(freebsd && cgo)
++//go:build !linux && !windows && !solaris && !(freebsd && cgo) && !radix
+ 
+ package system
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/process_unix.go b/go.podman.io_storage@v1.65.1/pkg/system/process_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/process_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/process_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || solaris || darwin
++//go:build linux || freebsd || solaris || darwin || radix
+ 
+ package system
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/stat_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/stat_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/stat_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/stat_radix.go
+@@ -0,0 +1,15 @@
++//go:build radix
++
++package system
++
++import (
++	"syscall"
++
++	"go.podman.io/storage/internal/stat"
++)
++
++// FromStatT converts a syscall.Stat_t type to a system.Stat_t type
++// This is exposed on Linux as pkg/archive/changes uses it.
++func FromStatT(s *syscall.Stat_t) (*StatT, error) {
++	return stat.FromStatT(s), nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/syncfs_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/syncfs_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/syncfs_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/syncfs_radix.go
+@@ -0,0 +1,13 @@
++//go:build radix
++
++package system
++
++import "golang.org/x/sys/unix"
++
++// Syncfs synchronizes the filesystem containing the given path.
++// Dukovo's C library has no syncfs(2), so this calls sync(2), which syncs
++// all filesystems.
++func Syncfs(path string) error {
++	unix.Sync()
++	return nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/syncfs_unix.go b/go.podman.io_storage@v1.65.1/pkg/system/syncfs_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/syncfs_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/syncfs_unix.go
+@@ -1,4 +1,4 @@
+-//go:build unix && !linux
++//go:build unix && !linux && !radix
+ 
+ package system
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/syscall_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/syscall_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/syscall_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/syscall_radix.go
+@@ -0,0 +1,26 @@
++//go:build radix
++
++package system
++
++import (
++	"errors"
++
++	"golang.org/x/sys/unix"
++)
++
++// Unmount fails on Dukovo, where Hull builds each view and Podman mounts
++// nothing.
++func Unmount(dest string) error {
++	return errors.New("unmounting is not done by Podman on Dukovo: Hull builds each view")
++}
++
++// CommandLineToArgv should not be used on Unix.
++// It simply returns commandLine in the only element in the returned array.
++func CommandLineToArgv(commandLine string) ([]string, error) {
++	return []string{commandLine}, nil
++}
++
++// IsEBUSY checks if the specified error is EBUSY.
++func IsEBUSY(err error) bool {
++	return errors.Is(err, unix.EBUSY)
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/syscall_unix.go b/go.podman.io_storage@v1.65.1/pkg/system/syscall_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/syscall_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/syscall_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !radix
+ 
+ package system
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/xattrs_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/xattrs_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/xattrs_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/xattrs_radix.go
+@@ -0,0 +1,18 @@
++//go:build radix
++
++package system
++
++import (
++	"golang.org/x/sys/unix"
++)
++
++const (
++	// Value is larger than the maximum size allowed
++	E2BIG unix.Errno = unix.E2BIG
++
++	// Operation not supported
++	ENOTSUP unix.Errno = unix.ENOTSUP
++
++	// Value is too small or too large for maximum size allowed
++	EOVERFLOW unix.Errno = unix.EOVERFLOW
++)
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/xattrs_unsupported.go b/go.podman.io_storage@v1.65.1/pkg/system/xattrs_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/pkg/system/xattrs_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/pkg/system/xattrs_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin && !freebsd
++//go:build !linux && !darwin && !freebsd && !radix
+ 
+ package system
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_radix.go b/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_radix.go
+@@ -0,0 +1,168 @@
++//go:build radix
++
++package unshare
++
++import (
++	"errors"
++	"os"
++	"os/exec"
++	"syscall"
++
++	"github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/storage/pkg/idtools"
++	"go.podman.io/storage/pkg/reexec"
++)
++
++const (
++	// UsernsEnvName is the environment variable, if set indicates in rootless mode
++	UsernsEnvName = "_CONTAINERS_USERNS_CONFIGURED"
++
++	// subordinateStart and subordinateSize are the ids a person's containers
++	// may use beyond their own, as useradd gives them on Linux. Hull shows
++	// them and enforces nothing (ADR 0632), so no /etc/subuid is read.
++	subordinateStart = 100000
++	subordinateSize  = 65536
++)
++
++// IsRootless tells us if we are running in rootless mode
++func IsRootless() bool {
++	return os.Geteuid() != 0
++}
++
++// GetRootlessUID returns the UID of the user in the parent userNS
++func GetRootlessUID() int {
++	return os.Getuid()
++}
++
++// GetRootlessGID returns the GID of the user in the parent userNS
++func GetRootlessGID() int {
++	return os.Getgid()
++}
++
++// RootlessEnv returns the environment settings for the rootless containers
++func RootlessEnv() []string {
++	return append(os.Environ(), UsernsEnvName+"=")
++}
++
++// MaybeReexecUsingUserNamespace does nothing: Dukovo's programs are not
++// re-executed in a user namespace.
++func MaybeReexecUsingUserNamespace(evenForRoot bool) {
++}
++
++// GetHostIDMappings returns the mappings of the person's user and group
++// ids: their own id as 0 and the subordinate range from 1, whoever the
++// process is. A process of the administrator has every id as itself.
++func GetHostIDMappings(pid string) ([]specs.LinuxIDMapping, []specs.LinuxIDMapping, error) {
++	if !IsRootless() {
++		all := []specs.LinuxIDMapping{{ContainerID: 0, HostID: 0, Size: 4294967295}}
++		return all, all, nil
++	}
++	mapping := func(id int) []specs.LinuxIDMapping {
++		return []specs.LinuxIDMapping{
++			{ContainerID: 0, HostID: uint32(id), Size: 1}, //nolint:gosec // ids are not negative
++			{ContainerID: 1, HostID: subordinateStart, Size: subordinateSize},
++		}
++	}
++	return mapping(os.Getuid()), mapping(os.Getgid()), nil
++}
++
++// ParseIDMappings parses mapping triples.
++func ParseIDMappings(uidmap, gidmap []string) ([]idtools.IDMap, []idtools.IDMap, error) {
++	return nil, nil, nil
++}
++
++// HasCapSysAdmin returns whether the current process has CAP_SYS_ADMIN.
++func HasCapSysAdmin() (bool, error) {
++	return os.Geteuid() == 0, nil
++}
++
++// Cmd wraps an exec.Cmd created by the reexec package, with the fields
++// Podman sets as on Linux.
++type Cmd struct {
++	*exec.Cmd
++	Setsid  bool
++	Setpgrp bool
++	Ctty    *os.File
++	Hook    func(pid int) error
++}
++
++// Command creates a new Cmd which can be customized.
++func Command(args ...string) *Cmd {
++	cmd := reexec.Command(args...)
++	return &Cmd{
++		Cmd: cmd,
++	}
++}
++
++// Start starts the command. Nothing is re-executed in a user namespace on
++// Dukovo, so the child starts as any other and the hook runs once it has.
++func (c *Cmd) Start() error {
++	if c.Ctty != nil {
++		return errors.New("unshare: a controlling terminal is not supported on Dukovo")
++	}
++	if c.Setsid || c.Setpgrp {
++		if c.SysProcAttr == nil {
++			c.SysProcAttr = &syscall.SysProcAttr{}
++		}
++		c.SysProcAttr.Setsid = c.Setsid
++		c.SysProcAttr.Setpgid = c.Setpgrp
++	}
++	if err := c.Cmd.Start(); err != nil {
++		return err
++	}
++	if c.Hook != nil {
++		return c.Hook(c.Process.Pid)
++	}
++	return nil
++}
++
++func (c *Cmd) Run() error {
++	if err := c.Start(); err != nil {
++		return err
++	}
++	return c.Wait()
++}
++
++func (c *Cmd) CombinedOutput() ([]byte, error) {
++	return nil, errors.New("unshare: CombinedOutput() not implemented")
++}
++
++func (c *Cmd) Output() ([]byte, error) {
++	return nil, errors.New("unshare: Output() not implemented")
++}
++
++type Runnable interface {
++	Run() error
++}
++
++// ExecRunnable runs the specified unshare command, captures its exit status,
++// and exits with the same status.
++func ExecRunnable(cmd Runnable, cleanup func()) {
++	exit := func(status int) {
++		if cleanup != nil {
++			cleanup()
++		}
++		os.Exit(status)
++	}
++	if err := cmd.Run(); err != nil {
++		if exitError, ok := err.(*exec.ExitError); ok {
++			if exitError.ProcessState.Exited() {
++				if waitStatus, ok := exitError.ProcessState.Sys().(syscall.WaitStatus); ok {
++					if waitStatus.Exited() {
++						logrus.Debugf("%v", exitError)
++						exit(waitStatus.ExitStatus())
++					}
++					if waitStatus.Signaled() {
++						logrus.Debugf("%v", exitError)
++						exit(int(waitStatus.Signal()) + 128)
++					}
++				}
++			}
++		}
++		logrus.Errorf("%v", err)
++		logrus.Errorf("(Unable to determine exit status)")
++		exit(1)
++	}
++	exit(0)
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_unsupported.go b/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/pkg/unshare/unshare_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin
++//go:build !linux && !darwin && !radix
+ 
+ package unshare
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/types/options_radix.go b/go.podman.io_storage@v1.65.1/types/options_radix.go
+--- a/go.podman.io_storage@v1.65.1/types/options_radix.go
++++ b/go.podman.io_storage@v1.65.1/types/options_radix.go
+@@ -0,0 +1,10 @@
++//go:build radix
++
++package types
++
++const (
++	// these are default path for run and graph root for rootful users
++	// for rootless path is constructed via getRootlessStorageOpts
++	defaultRunRoot   string = "/system/live/containers/storage"
++	defaultGraphRoot string = "/system/state/containers/storage"
++)

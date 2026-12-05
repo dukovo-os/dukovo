@@ -1,0 +1,93 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The images of Radix are Linux's: the operating system a program asks
+images for is linux, by internal/pkg/hostos, in the matcher of platforms,
+the index of OCI manifests and the tarball source.
+
+diff -ruN a/go.podman.io_image_v5@v5.42.1/internal/manifest/oci_index.go b/go.podman.io_image_v5@v5.42.1/internal/manifest/oci_index.go
+--- a/go.podman.io_image_v5@v5.42.1/internal/manifest/oci_index.go
++++ b/go.podman.io_image_v5@v5.42.1/internal/manifest/oci_index.go
+@@ -4,6 +4,7 @@
+ 	"bytes"
+ 	"encoding/json"
+ 	"fmt"
++	"go.podman.io/image/v5/internal/pkg/hostos"
+ 	"maps"
+ 	"math"
+ 	"runtime"
+@@ -366,7 +367,7 @@
+ 		platform := manifest.Platform
+ 		if platform == nil {
+ 			platform = &imgspecv1.Platform{
+-				OS:           runtime.GOOS,
++				OS:           hostos.OS,
+ 				Architecture: runtime.GOARCH,
+ 			}
+ 		}
+diff -ruN a/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos.go b/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos.go
+--- a/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos.go
++++ b/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos.go
+@@ -0,0 +1,9 @@
++//go:build !radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++import "runtime"
++
++// OS is the operating system of the programs the host runs.
++const OS = runtime.GOOS
+diff -ruN a/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos_radix.go b/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos_radix.go
+--- a/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos_radix.go
++++ b/go.podman.io_image_v5@v5.42.1/internal/pkg/hostos/hostos_radix.go
+@@ -0,0 +1,8 @@
++//go:build radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++// OS is linux: the programs that run in containers on Radix are Linux's, and
++// images never name radix.
++const OS = "linux"
+diff -ruN a/go.podman.io_image_v5@v5.42.1/internal/pkg/platform/platform_matcher.go b/go.podman.io_image_v5@v5.42.1/internal/pkg/platform/platform_matcher.go
+--- a/go.podman.io_image_v5@v5.42.1/internal/pkg/platform/platform_matcher.go
++++ b/go.podman.io_image_v5@v5.42.1/internal/pkg/platform/platform_matcher.go
+@@ -19,6 +19,7 @@
+ import (
+ 	"bufio"
+ 	"fmt"
++	"go.podman.io/image/v5/internal/pkg/hostos"
+ 	"os"
+ 	"runtime"
+ 	"slices"
+@@ -174,7 +175,7 @@
+ 		wantedVariant = ctx.VariantChoice
+ 	}
+ 
+-	wantedOS := runtime.GOOS
++	wantedOS := hostos.OS
+ 	if ctx != nil && ctx.OSChoice != "" {
+ 		wantedOS = ctx.OSChoice
+ 	}
+diff -ruN a/go.podman.io_image_v5@v5.42.1/tarball/tarball_src.go b/go.podman.io_image_v5@v5.42.1/tarball/tarball_src.go
+--- a/go.podman.io_image_v5@v5.42.1/tarball/tarball_src.go
++++ b/go.podman.io_image_v5@v5.42.1/tarball/tarball_src.go
+@@ -5,6 +5,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"go.podman.io/image/v5/internal/pkg/hostos"
+ 	"io"
+ 	"maps"
+ 	"os"
+@@ -158,7 +159,7 @@
+ 		config.Architecture = runtime.GOARCH
+ 	}
+ 	if config.OS == "" {
+-		config.OS = runtime.GOOS
++		config.OS = hostos.OS
+ 	}
+ 	config.RootFS = imgspecv1.RootFS{
+ 		Type:    "layers",

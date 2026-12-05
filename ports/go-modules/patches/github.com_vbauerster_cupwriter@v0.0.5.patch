@@ -1,0 +1,17 @@
+SPDX-FileCopyrightText: Vladimir Bauer
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Unlicense
+
+A terminal's attributes are read with TCGETS on Radix, as on Linux.
+
+diff -ruN a/github.com_vbauerster_cupwriter@v0.0.5/util_radix.go b/github.com_vbauerster_cupwriter@v0.0.5/util_radix.go
+--- a/github.com_vbauerster_cupwriter@v0.0.5/util_radix.go
++++ b/github.com_vbauerster_cupwriter@v0.0.5/util_radix.go
+@@ -0,0 +1,7 @@
++//go:build radix
++
++package cupwriter
++
++import "golang.org/x/sys/unix"
++
++const ioctlReadTermios = unix.TCGETS

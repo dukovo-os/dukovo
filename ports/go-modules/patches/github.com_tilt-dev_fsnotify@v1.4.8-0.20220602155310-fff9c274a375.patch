@@ -1,0 +1,34 @@
+SPDX-FileCopyrightText: The Go Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-3-Clause
+
+Radix has no inotify or kqueue for fsnotify to use: its Watcher is the
+unsupported one, whose NewWatcher fails, and which has the Events and
+Errors channels that callers read, so that their code builds. Docker
+Compose's watch then cannot start on Radix.
+
+diff -ruN a/github.com_tilt-dev_fsnotify@v1.4.8-0.20220602155310-fff9c274a375/fsnotify_unsupported.go b/github.com_tilt-dev_fsnotify@v1.4.8-0.20220602155310-fff9c274a375/fsnotify_unsupported.go
+--- a/github.com_tilt-dev_fsnotify@v1.4.8-0.20220602155310-fff9c274a375/fsnotify_unsupported.go
++++ b/github.com_tilt-dev_fsnotify@v1.4.8-0.20220602155310-fff9c274a375/fsnotify_unsupported.go
+@@ -2,8 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !darwin && !dragonfly && !freebsd && !openbsd && !linux && !netbsd && !solaris && !windows
+-// +build !darwin,!dragonfly,!freebsd,!openbsd,!linux,!netbsd,!solaris,!windows
++//go:build (!darwin && !dragonfly && !freebsd && !openbsd && !linux && !netbsd && !solaris && !windows) || radix
+ 
+ package fsnotify
+ 
+@@ -13,7 +12,10 @@
+ )
+ 
+ // Watcher watches a set of files, delivering events to a channel.
+-type Watcher struct{}
++type Watcher struct {
++	Events chan Event
++	Errors chan error
++}
+ 
+ // NewWatcher establishes a new watcher with the underlying OS and begins waiting for events.
+ func NewWatcher() (*Watcher, error) {

@@ -14,6 +14,12 @@ Syscall6, Syscall9, RawSyscall and RawSyscall6 fail with ENOSYS, as
 package syscall's do on Radix. Shared files name radix where Radix does
 what they do.
 
+Added for Podman (ports/podman): the extended attribute calls of
+Linux's, Getxattr to Fremovexattr and their L and F forms, through the
+library's; Major, Minor and Mkdev of Linux's device numbers (dev_radix.go);
+and Mount and Unmount, which fail with ENOSYS, as mlibc keeps no
+mount(2): Hull mounts a container's views, not the program (mount_radix.go).
+
 go.mod names Go 1.22, the oldest whose language this code builds with,
 so that a program whose go.mod names an older Go than 1.26 may take it
 in place of any version of the module (ADR 0600).
@@ -41,6 +47,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/go.mod b/golang.org_x_sys@v0.50.0/go.mod
 +// the newest it was released for, so that a program that names an older
 +// Go may take it (ADR 0600).
 +go 1.22
+Binary files a/golang.org_x_sys@v0.50.0/unix/_obj/_cgo_2.o and b/golang.org_x_sys@v0.50.0/unix/_obj/_cgo_2.o differ
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/aliases.go b/golang.org_x_sys@v0.50.0/unix/aliases.go
 --- a/golang.org_x_sys@v0.50.0/unix/aliases.go
 +++ b/golang.org_x_sys@v0.50.0/unix/aliases.go
@@ -89,6 +96,52 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/constants.go b/golang.org_x_sys@v0.50.
  
  package unix
  
+diff -ruN a/golang.org_x_sys@v0.50.0/unix/dev_radix.go b/golang.org_x_sys@v0.50.0/unix/dev_radix.go
+--- a/golang.org_x_sys@v0.50.0/unix/dev_radix.go
++++ b/golang.org_x_sys@v0.50.0/unix/dev_radix.go
+@@ -0,0 +1,42 @@
++// Copyright 2017 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// Functions to access/create device major and minor numbers matching the
++// encoding used by the Linux kernel and glibc.
++//
++// The information below is extracted and adapted from bits/sysmacros.h in the
++// glibc sources:
++//
++// dev_t in glibc is 64-bit, with 32-bit major and minor numbers. glibc's
++// default encoding is MMMM Mmmm mmmM MMmm, where M is a hex digit of the major
++// number and m is a hex digit of the minor number. This is backward compatible
++// with legacy systems where dev_t is 16 bits wide, encoded as MMmm. It is also
++// backward compatible with the Linux kernel, which for some architectures uses
++// 32-bit dev_t, encoded as mmmM MMmm.
++
++package unix
++
++// Major returns the major component of a Linux device number.
++func Major(dev uint64) uint32 {
++	major := uint32((dev & 0x00000000000fff00) >> 8)
++	major |= uint32((dev & 0xfffff00000000000) >> 32)
++	return major
++}
++
++// Minor returns the minor component of a Linux device number.
++func Minor(dev uint64) uint32 {
++	minor := uint32((dev & 0x00000000000000ff) >> 0)
++	minor |= uint32((dev & 0x00000ffffff00000) >> 12)
++	return minor
++}
++
++// Mkdev returns a Linux device number generated from the given major and minor
++// components.
++func Mkdev(major, minor uint32) uint64 {
++	dev := (uint64(major) & 0x00000fff) << 8
++	dev |= (uint64(major) & 0xfffff000) << 32
++	dev |= (uint64(minor) & 0x000000ff) << 0
++	dev |= (uint64(minor) & 0xffffff00) << 12
++	return dev
++}
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/dirent.go b/golang.org_x_sys@v0.50.0/unix/dirent.go
 --- a/golang.org_x_sys@v0.50.0/unix/dirent.go
 +++ b/golang.org_x_sys@v0.50.0/unix/dirent.go
@@ -400,6 +453,28 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go b/golang.org_x_sys@v0
  
  package unix
  
+diff -ruN a/golang.org_x_sys@v0.50.0/unix/mount_radix.go b/golang.org_x_sys@v0.50.0/unix/mount_radix.go
+--- a/golang.org_x_sys@v0.50.0/unix/mount_radix.go
++++ b/golang.org_x_sys@v0.50.0/unix/mount_radix.go
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Dukovo contributors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build radix
++
++package unix
++
++// Mount fails with ENOSYS: Radix's C library has no mount(2), and a
++// program's views are built by Hull, not by the program (ADR 0632).
++func Mount(source string, target string, fstype string, flags uintptr, data *byte) error {
++	return ENOSYS
++}
++
++// Unmount fails with ENOSYS for the reason Mount does.
++func Unmount(target string, flags int) error {
++	return ENOSYS
++}
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go b/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
 --- a/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
 +++ b/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
@@ -487,7 +562,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall.go b/golang.org_x_sys@v0.50.0/
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go b/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
 --- a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
 +++ b/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,734 @@
 +// Copyright 2026 The Dukovo contributors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -1202,6 +1277,18 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go b/golang.org_x_sys@v0
 +//sys	Stat(path string, stat *Stat_t) (err error)
 +//sys	Symlink(path string, link string) (err error)
 +//sys	Symlinkat(oldpath string, newdirfd int, newpath string) (err error)
++//sys	Getxattr(path string, attr string, dest []byte) (sz int, err error)
++//sys	Lgetxattr(path string, attr string, dest []byte) (sz int, err error)
++//sys	Fgetxattr(fd int, attr string, dest []byte) (sz int, err error)
++//sys	Setxattr(path string, attr string, data []byte, flags int) (err error)
++//sys	Lsetxattr(path string, attr string, data []byte, flags int) (err error)
++//sys	Fsetxattr(fd int, attr string, data []byte, flags int) (err error)
++//sys	Listxattr(path string, dest []byte) (sz int, err error)
++//sys	Llistxattr(path string, dest []byte) (sz int, err error)
++//sys	Flistxattr(fd int, dest []byte) (sz int, err error)
++//sys	Removexattr(path string, attr string) (err error)
++//sys	Lremovexattr(path string, attr string) (err error)
++//sys	Fremovexattr(fd int, attr string) (err error)
 +//sys	Sync()
 +//sysnb	Times(tms *Tms) (ticks uintptr, err error)
 +//sys	Truncate(path string, length int64) (err error)
@@ -2759,7 +2846,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go b/golang.org_x_
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
 --- a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
 +++ b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
-@@ -0,0 +1,2270 @@
+@@ -0,0 +1,2583 @@
 +// go run mksyscall.go -libc -tags radix,amd64 syscall_radix.go syscall_radix_amd64.go
 +// Code generated by the command above; see README.md. DO NOT EDIT.
 +
@@ -4903,6 +4990,319 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go b/golang.org_x
 +
 +// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
 +
++func Getxattr(path string, attr string, dest []byte) (sz int, err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p2 unsafe.Pointer
++	if len(dest) > 0 {
++		_p2 = unsafe.Pointer(&dest[0])
++	} else {
++		_p2 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall6(libc_getxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), uintptr(_p2), uintptr(len(dest)), 0, 0)
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_getxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_getxattr getxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Lgetxattr(path string, attr string, dest []byte) (sz int, err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p2 unsafe.Pointer
++	if len(dest) > 0 {
++		_p2 = unsafe.Pointer(&dest[0])
++	} else {
++		_p2 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall6(libc_lgetxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), uintptr(_p2), uintptr(len(dest)), 0, 0)
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_lgetxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_lgetxattr lgetxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Fgetxattr(fd int, attr string, dest []byte) (sz int, err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p1 unsafe.Pointer
++	if len(dest) > 0 {
++		_p1 = unsafe.Pointer(&dest[0])
++	} else {
++		_p1 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall6(libc_fgetxattr_trampoline_addr, uintptr(fd), uintptr(unsafe.Pointer(_p0)), uintptr(_p1), uintptr(len(dest)), 0, 0)
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_fgetxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_fgetxattr fgetxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Setxattr(path string, attr string, data []byte, flags int) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p2 unsafe.Pointer
++	if len(data) > 0 {
++		_p2 = unsafe.Pointer(&data[0])
++	} else {
++		_p2 = unsafe.Pointer(&_zero)
++	}
++	_, _, e1 := syscall_syscall6(libc_setxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), uintptr(_p2), uintptr(len(data)), uintptr(flags), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_setxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_setxattr setxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Lsetxattr(path string, attr string, data []byte, flags int) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p2 unsafe.Pointer
++	if len(data) > 0 {
++		_p2 = unsafe.Pointer(&data[0])
++	} else {
++		_p2 = unsafe.Pointer(&_zero)
++	}
++	_, _, e1 := syscall_syscall6(libc_lsetxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), uintptr(_p2), uintptr(len(data)), uintptr(flags), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_lsetxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_lsetxattr lsetxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Fsetxattr(fd int, attr string, data []byte, flags int) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	var _p1 unsafe.Pointer
++	if len(data) > 0 {
++		_p1 = unsafe.Pointer(&data[0])
++	} else {
++		_p1 = unsafe.Pointer(&_zero)
++	}
++	_, _, e1 := syscall_syscall6(libc_fsetxattr_trampoline_addr, uintptr(fd), uintptr(unsafe.Pointer(_p0)), uintptr(_p1), uintptr(len(data)), uintptr(flags), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_fsetxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_fsetxattr fsetxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Listxattr(path string, dest []byte) (sz int, err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 unsafe.Pointer
++	if len(dest) > 0 {
++		_p1 = unsafe.Pointer(&dest[0])
++	} else {
++		_p1 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall(libc_listxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(_p1), uintptr(len(dest)))
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_listxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_listxattr listxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Llistxattr(path string, dest []byte) (sz int, err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 unsafe.Pointer
++	if len(dest) > 0 {
++		_p1 = unsafe.Pointer(&dest[0])
++	} else {
++		_p1 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall(libc_llistxattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(_p1), uintptr(len(dest)))
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_llistxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_llistxattr llistxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Flistxattr(fd int, dest []byte) (sz int, err error) {
++	var _p0 unsafe.Pointer
++	if len(dest) > 0 {
++		_p0 = unsafe.Pointer(&dest[0])
++	} else {
++		_p0 = unsafe.Pointer(&_zero)
++	}
++	r0, _, e1 := syscall_syscall(libc_flistxattr_trampoline_addr, uintptr(fd), uintptr(_p0), uintptr(len(dest)))
++	sz = int(r0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_flistxattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_flistxattr flistxattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Removexattr(path string, attr string) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	_, _, e1 := syscall_syscall(libc_removexattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_removexattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_removexattr removexattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Lremovexattr(path string, attr string) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(path)
++	if err != nil {
++		return
++	}
++	var _p1 *byte
++	_p1, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	_, _, e1 := syscall_syscall(libc_lremovexattr_trampoline_addr, uintptr(unsafe.Pointer(_p0)), uintptr(unsafe.Pointer(_p1)), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_lremovexattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_lremovexattr lremovexattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
++func Fremovexattr(fd int, attr string) (err error) {
++	var _p0 *byte
++	_p0, err = BytePtrFromString(attr)
++	if err != nil {
++		return
++	}
++	_, _, e1 := syscall_syscall(libc_fremovexattr_trampoline_addr, uintptr(fd), uintptr(unsafe.Pointer(_p0)), 0)
++	if e1 != 0 {
++		err = errnoErr(e1)
++	}
++	return
++}
++
++var libc_fremovexattr_trampoline_addr uintptr
++
++//go:cgo_import_dynamic libc_fremovexattr fremovexattr "libc.so"
++
++// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
++
 +func Sync() {
 +	syscall_syscall(libc_sync_trampoline_addr, 0, 0, 0)
 +	return
@@ -5033,7 +5433,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go b/golang.org_x
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
 --- a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
 +++ b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,744 @@
 +// go run mkasm.go radix amd64
 +// Code generated by the command above; DO NOT EDIT.
 +
@@ -5678,6 +6078,66 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s b/golang.org_x_
 +	JMP	libc_symlinkat(SB)
 +GLOBL	·libc_symlinkat_trampoline_addr(SB), RODATA, $8
 +DATA	·libc_symlinkat_trampoline_addr(SB)/8, $libc_symlinkat_trampoline<>(SB)
++
++TEXT libc_getxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_getxattr(SB)
++GLOBL	·libc_getxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_getxattr_trampoline_addr(SB)/8, $libc_getxattr_trampoline<>(SB)
++
++TEXT libc_lgetxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_lgetxattr(SB)
++GLOBL	·libc_lgetxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_lgetxattr_trampoline_addr(SB)/8, $libc_lgetxattr_trampoline<>(SB)
++
++TEXT libc_fgetxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_fgetxattr(SB)
++GLOBL	·libc_fgetxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_fgetxattr_trampoline_addr(SB)/8, $libc_fgetxattr_trampoline<>(SB)
++
++TEXT libc_setxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_setxattr(SB)
++GLOBL	·libc_setxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_setxattr_trampoline_addr(SB)/8, $libc_setxattr_trampoline<>(SB)
++
++TEXT libc_lsetxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_lsetxattr(SB)
++GLOBL	·libc_lsetxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_lsetxattr_trampoline_addr(SB)/8, $libc_lsetxattr_trampoline<>(SB)
++
++TEXT libc_fsetxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_fsetxattr(SB)
++GLOBL	·libc_fsetxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_fsetxattr_trampoline_addr(SB)/8, $libc_fsetxattr_trampoline<>(SB)
++
++TEXT libc_listxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_listxattr(SB)
++GLOBL	·libc_listxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_listxattr_trampoline_addr(SB)/8, $libc_listxattr_trampoline<>(SB)
++
++TEXT libc_llistxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_llistxattr(SB)
++GLOBL	·libc_llistxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_llistxattr_trampoline_addr(SB)/8, $libc_llistxattr_trampoline<>(SB)
++
++TEXT libc_flistxattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_flistxattr(SB)
++GLOBL	·libc_flistxattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_flistxattr_trampoline_addr(SB)/8, $libc_flistxattr_trampoline<>(SB)
++
++TEXT libc_removexattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_removexattr(SB)
++GLOBL	·libc_removexattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_removexattr_trampoline_addr(SB)/8, $libc_removexattr_trampoline<>(SB)
++
++TEXT libc_lremovexattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_lremovexattr(SB)
++GLOBL	·libc_lremovexattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_lremovexattr_trampoline_addr(SB)/8, $libc_lremovexattr_trampoline<>(SB)
++
++TEXT libc_fremovexattr_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_fremovexattr(SB)
++GLOBL	·libc_fremovexattr_trampoline_addr(SB), RODATA, $8
++DATA	·libc_fremovexattr_trampoline_addr(SB)/8, $libc_fremovexattr_trampoline<>(SB)
 +
 +TEXT libc_sync_trampoline<>(SB),NOSPLIT,$0-0
 +	JMP	libc_sync(SB)

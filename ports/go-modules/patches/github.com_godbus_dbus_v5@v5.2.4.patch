@@ -1,0 +1,27 @@
+SPDX-FileCopyrightText: Georg Reinke, Google
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-2-Clause
+
+The credentials of the peer of a Unix socket are not sent on Radix, as
+on OpenBSD: transport_unixcred_radix.go is OpenBSD's.
+
+diff -ruN a/github.com_godbus_dbus_v5@v5.2.4/transport_unixcred_radix.go b/github.com_godbus_dbus_v5@v5.2.4/transport_unixcred_radix.go
+--- a/github.com_godbus_dbus_v5@v5.2.4/transport_unixcred_radix.go
++++ b/github.com_godbus_dbus_v5@v5.2.4/transport_unixcred_radix.go
+@@ -0,0 +1,16 @@
++//go:build radix
++
++package dbus
++
++import "io"
++
++func (t *unixTransport) SendNullByte() error {
++	n, _, err := t.UnixConn.WriteMsgUnix([]byte{0}, nil, nil)
++	if err != nil {
++		return err
++	}
++	if n != 1 {
++		return io.ErrShortWrite
++	}
++	return nil
++}

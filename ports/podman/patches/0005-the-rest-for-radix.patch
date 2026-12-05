@@ -1,0 +1,140 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The remaining packages on Radix (ADR 0641)
+
+The packages that name FreeBSD or Linux in their constraints and need
+nothing else on Radix: autoupdate, checkpoint, parallel, ps, systemd and
+Podman's internal packages.
+
+diff --git a/internal/domain/infra/abi/testing.go b/internal/domain/infra/abi/testing.go
+index 5d016b8..1616e26 100644
+--- a/internal/domain/infra/abi/testing.go
++++ b/internal/domain/infra/abi/testing.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/internal/domain/infra/runtime_abi.go b/internal/domain/infra/runtime_abi.go
+index ce40e39..81b3552 100644
+--- a/internal/domain/infra/runtime_abi.go
++++ b/internal/domain/infra/runtime_abi.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package infra
+ 
+diff --git a/internal/domain/infra/runtime_proxy.go b/internal/domain/infra/runtime_proxy.go
+index fd3682a..8ec989d 100644
+--- a/internal/domain/infra/runtime_proxy.go
++++ b/internal/domain/infra/runtime_proxy.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package infra
+ 
+diff --git a/internal/localapi/utils.go b/internal/localapi/utils.go
+index d205ef2..526c857 100644
+--- a/internal/localapi/utils.go
++++ b/internal/localapi/utils.go
+@@ -1,4 +1,4 @@
+-//go:build amd64 || arm64
++//go:build (amd64 || arm64) && !radix
+ 
+ package localapi
+ 
+diff --git a/internal/localapi/utils_unsupported.go b/internal/localapi/utils_unsupported.go
+index a0beb03..7b1633c 100644
+--- a/internal/localapi/utils_unsupported.go
++++ b/internal/localapi/utils_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !amd64 && !arm64
++//go:build (!amd64 && !arm64) || radix
+ 
+ package localapi
+ 
+diff --git a/pkg/autoupdate/autoupdate.go b/pkg/autoupdate/autoupdate.go
+index f7197eb..32c20fd 100644
+--- a/pkg/autoupdate/autoupdate.go
++++ b/pkg/autoupdate/autoupdate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package autoupdate
+ 
+diff --git a/pkg/checkpoint/checkpoint_restore.go b/pkg/checkpoint/checkpoint_restore.go
+index d4f2697..4f559a3 100644
+--- a/pkg/checkpoint/checkpoint_restore.go
++++ b/pkg/checkpoint/checkpoint_restore.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package checkpoint
+ 
+diff --git a/pkg/parallel/ctr/ctr.go b/pkg/parallel/ctr/ctr.go
+index 31ee9e1..fe8c9a3 100644
+--- a/pkg/parallel/ctr/ctr.go
++++ b/pkg/parallel/ctr/ctr.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package ctr
+ 
+diff --git a/pkg/ps/ps.go b/pkg/ps/ps.go
+index 21755fa..970a4d8 100644
+--- a/pkg/ps/ps.go
++++ b/pkg/ps/ps.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package ps
+ 
+diff --git a/pkg/systemd/dbus.go b/pkg/systemd/dbus.go
+index b648dbd..6cd8e52 100644
+--- a/pkg/systemd/dbus.go
++++ b/pkg/systemd/dbus.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package systemd
+ 
+diff --git a/pkg/systemd/generate/common.go b/pkg/systemd/generate/common.go
+index f2ccb6f..fc67d41 100644
+--- a/pkg/systemd/generate/common.go
++++ b/pkg/systemd/generate/common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/systemd/generate/containers.go b/pkg/systemd/generate/containers.go
+index 34eaf54..440b65f 100644
+--- a/pkg/systemd/generate/containers.go
++++ b/pkg/systemd/generate/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/systemd/generate/pods.go b/pkg/systemd/generate/pods.go
+index fbdb8ea..3836c34 100644
+--- a/pkg/systemd/generate/pods.go
++++ b/pkg/systemd/generate/pods.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 

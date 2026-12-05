@@ -1,0 +1,37 @@
+SPDX-FileCopyrightText: The Moby Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Radix keeps the extended attributes of files, which a layer archive
+carries: its xattr code takes Linux's, with ENODATA as the error of an
+attribute that is not there.
+
+diff -ruN a/github.com_moby_go-archive@v0.3.3/xattr_supported.go b/github.com_moby_go-archive@v0.3.3/xattr_supported.go
+--- a/github.com_moby_go-archive@v0.3.3/xattr_supported.go
++++ b/github.com_moby_go-archive@v0.3.3/xattr_supported.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd || netbsd
++//go:build linux || darwin || freebsd || netbsd || radix
+ 
+ package archive
+ 
+diff -ruN a/github.com_moby_go-archive@v0.3.3/xattr_supported_radix.go b/github.com_moby_go-archive@v0.3.3/xattr_supported_radix.go
+--- a/github.com_moby_go-archive@v0.3.3/xattr_supported_radix.go
++++ b/github.com_moby_go-archive@v0.3.3/xattr_supported_radix.go
+@@ -0,0 +1,7 @@
++//go:build radix
++
++package archive
++
++import "golang.org/x/sys/unix"
++
++var noattr = unix.ENODATA
+diff -ruN a/github.com_moby_go-archive@v0.3.3/xattr_unsupported.go b/github.com_moby_go-archive@v0.3.3/xattr_unsupported.go
+--- a/github.com_moby_go-archive@v0.3.3/xattr_unsupported.go
++++ b/github.com_moby_go-archive@v0.3.3/xattr_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin && !freebsd && !netbsd
++//go:build !linux && !darwin && !freebsd && !netbsd && !radix
+ 
+ package archive
+ 
