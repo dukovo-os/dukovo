@@ -144,10 +144,16 @@ fail() {
 	log "FAILED $1: $2"
 	echo "FAILED $1: $2" | tr -d '$' | tr '\n' ' ' | fold -w 56 | head -n 3 | sed "s/^/$case: /"
 }
+# shows FILE: the first lines of FILE in the kernel's log, after a
+# failure: the cause is there (a Go panic's message is above its stack,
+# whose end is all the failure's own line has room for).
+shows() {
+	head -n 8 "$1" 2> /dev/null | while IFS= read -r shown; do log "  | $shown"; done
+}
 # check STEP PATTERN FILE: a line of FILE matches PATTERN.
 check() {
 	line=$(grep -E -e "$2" "$3" 2> /dev/null | head -n 1)
-	if [ -n "$line" ]; then pass "$1" "$line"; else fail "$1" "/$2/ not in $(basename "$3"): $(tail -n 2 "$3" 2>&1 | tr '\n' ' ')"; fi
+	if [ -n "$line" ]; then pass "$1" "$line"; else fail "$1" "/$2/ not in $(basename "$3"): $(tail -n 2 "$3" 2>&1 | tr '\n' ' ')"; shows "$3"; fi
 }
 # lacks STEP PATTERN FILE: no line of FILE matches PATTERN.
 lacks() {
@@ -179,7 +185,7 @@ run() {
 }
 # exits STEP WANT: the last run ended with the status WANT.
 exits() {
-	if [ "$code" = "$2" ]; then pass "$1" "exit $code"; else fail "$1" "wanted exit $2, measured $code: $(tail -n 3 "$out/$run_name.out" | tr '\n' ' ')"; fi
+	if [ "$code" = "$2" ]; then pass "$1" "exit $code"; else fail "$1" "wanted exit $2, measured $code: $(tail -n 3 "$out/$run_name.out" | tr '\n' ' ')"; shows "$out/$run_name.out"; fi
 }
 # waits STEP SECONDS COMMAND...: within SECONDS of the clock the command
 # succeeds, tried every two seconds, each try for at most 60; what it
@@ -198,6 +204,7 @@ waits() {
 		sleep 2
 	done
 	fail "$wait_name" "not within $wait_seconds s: $(tail -n 2 "$out/$wait_name.out" | tr '\n' ' ')"
+	shows "$out/$wait_name.out"
 	return 1
 }
 # finish: the last line, which the test reads.

@@ -176,7 +176,10 @@ pub(crate) const DISK_CONFIGS: &str = "configs";
 /// container to join gets the next. They are the addresses of the Linux
 /// side's veth pair, so that the two sides run the same command lines.
 pub(crate) const SEGMENT: &str = "ctbench";
-pub(crate) const SEGMENT_PREFIX: &str = "10.99.0.0/24";
+/// bench.c makes the network with its own copy of this prefix, which a test
+/// holds to this one.
+#[cfg(test)]
+const SEGMENT_PREFIX: &str = "10.99.0.0/24";
 const SEGMENT_GATEWAY: &str = "10.99.0.1";
 const SEGMENT_FIRST: &str = "10.99.0.2";
 
