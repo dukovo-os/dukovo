@@ -158,7 +158,7 @@ line Spark runs for it, as its file says it now, with the words a shell
 would split or change in single quotes:
 
 ```
-     Runs: /applications/io.podman.podman/bin/podman --root /system/state/services/web/storage --runroot /system/live/web/storage --tmpdir /system/live/web/libpod run --name service-web --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 -p 8080:80 docker.io/library/nginx:1.29.3
+     Runs: /applications/io.podman.podman/bin/podman --root /system/state/services/web/storage --runroot /system/live/containers/services/web/storage --tmpdir /system/live/containers/services/web/libpod run --name service-web --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 -p 8080:80 docker.io/library/nginx:1.29.3
 ```
 
 *Active* is one of *active (running) as process* _n_, with how long it

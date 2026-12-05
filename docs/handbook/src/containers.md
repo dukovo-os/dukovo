@@ -303,21 +303,39 @@ $ elevate service web enable
 
 `service check` refuses a file whose image is a short name (a service names
 its image in full, since a short name can ask a question and no service can
-answer one), whose `publish` port `network.listen` does not name, or whose
-volume's source is in neither `files.read` nor `files.read-write`, each with
-the setting, the value and what to change. `network.outbound` lets the
-service pull its image and the container connect out; with `pull = "never"`
-it runs an image that is on the machine already. `service web status` shows
+answer one) or names neither a tag nor a digest, whose `publish` port
+`network.listen` does not name, or whose volume's source is not itself a
+place of `files` (a folder below a place is refused, since Hull follows
+links in a mount's source: name the folder itself), each with the setting,
+the value and what to change. A container service cannot run with your
+access or name `secrets` either (service.toml(5) says why and what to do
+instead), and the places `files` names may not lie within the places the
+container's view holds, or hold one. `network.outbound` lets the service
+pull its image and the container connect out; with `pull = "never"` it
+runs an image that is on the machine already. `service web status` shows
 the Podman command line it runs, the container is named `service-web`, and
 its output is the service's log (`service web logs`).
 
 Podman runs as the service's account, rootless, and keeps its images in the
-service's own state folder, `/system/state/services/web`. An image for a
-service with no account is loaded as root, with the options of its `Runs`
-line before `load` (spark(8)). `service web stop` gives the container the
-service's `stop.timeout` and Podman ten seconds more to take it off its
-network and remove it. service.toml(5) has every setting of `[container]`,
-and spark(8) says what the service's view holds.
+service's own state folder, `/system/state/services/web`, and what goes at
+shutdown in a live folder of its own,
+`/system/live/services/web/containers/web` (for a service with no account,
+`/system/live/containers/services/web`). An image for a service with no
+account is loaded as root, with the options of its `Runs` line before
+`load` (spark(8)), and the same options before `ps` list its container,
+which a plain `podman ps` does not show (`STATE` and `LIVE` are the folders
+of the `Runs` line):
+
+```
+$ elevate podman --root STATE/storage --runroot LIVE/storage --tmpdir LIVE/libpod ps
+```
+
+`service web stop` gives the container the service's `stop.timeout`, and
+Spark waits ten seconds more for Podman to take a container that has ended
+off its network and remove it. A container that ignores its signal is ended
+with the service after the whole wait, and the next start removes what
+remained. service.toml(5) has every setting of `[container]`, and spark(8)
+says what the service's view holds.
 
 ### What is left out
 
