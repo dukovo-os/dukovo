@@ -93,6 +93,12 @@ impl<'a> Token<'a> {
                 self.kind = Kind::Digit;
                 self.digits();
             }
+            // A digit straight after a letter is a digit token, as in
+            // apk-tools' next_token: `1.2a3` is 1, 2, a, 3.
+            b'0'..=b'9' if self.kind == Kind::Letter => {
+                self.kind = Kind::Digit;
+                self.digits();
+            }
             b'0'..=b'9' if self.kind == Kind::Suffix => {
                 self.kind = Kind::SuffixNumber;
                 self.digits();
@@ -253,6 +259,18 @@ mod tests {
              1.0 < 1.0a
              1.0a < 1.0b",
         );
+    }
+
+    #[test]
+    fn a_digit_straight_after_a_letter_is_a_number() {
+        check(
+            "1.2a3 < 1.2a4
+             1.2a3 > 1.2a
+             1.2a9 < 1.2a10
+             1.2a3 < 1.2b",
+        );
+        assert_ne!(compare("1.2a3", "1.2a4"), Ordering::Equal);
+        assert_ne!(Token::first("1.2a3").kind, Kind::Invalid);
     }
 
     #[test]

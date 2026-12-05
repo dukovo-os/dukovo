@@ -126,7 +126,7 @@ exits redis-rm 0
 seconds=180
 run flaws-alpine hull image flaws --osv "$disk/Alpine.zip" $alpine
 exits flaws-alpine 3
-check flaws-alpine-head '^Alpine:v3\.24: 1 of [0-9]+ packages have known flaws' "$out/flaws-alpine.out"
+check flaws-alpine-head '^Alpine:v3\.24: 1 of [0-9]+ source packages have known flaws' "$out/flaws-alpine.out"
 check flaws-alpine-row '^musl .*1\.2\.6-r3 +1\.2\.6-r9 +critical +ALPINE-CVE-2026-0001' "$out/flaws-alpine.out"
 lacks flaws-alpine-others 'ALPINE-CVE-2026-000[23]' "$out/flaws-alpine.out"
 run flaws-alpine-json hull image flaws --json --osv "$disk/Alpine.zip" $alpine
@@ -135,7 +135,7 @@ json=$(grep '^{' "$out/flaws-alpine-json.out" | head -n 1)
 equals flaws-alpine-json "1.2.6-r3 1.2.6-r9 critical ALPINE-CVE-2026-0001" "$(echo "$json" | jq -r '.flaws[] | select(.package == "musl") | "\(.version) \(.fixed) \(.severity) \(.advisories[0].id)"' 2>&1)"
 run flaws-debian hull image flaws --osv "$disk/Debian.zip" $debian
 exits flaws-debian 3
-check flaws-debian-head '^Debian:13: 1 of [0-9]+ packages have known flaws' "$out/flaws-debian.out"
+check flaws-debian-head '^Debian:13: 1 of [0-9]+ source packages have known flaws' "$out/flaws-debian.out"
 check flaws-debian-row '^glibc .*2\.41-12\+deb13u5 +2\.41-12\+deb13u9 +medium +DEBIAN-CVE-2026-0001' "$out/flaws-debian.out"
 lacks flaws-debian-others 'DEBIAN-CVE-2026-000[23]' "$out/flaws-debian.out"
 run flaws-debian-json hull image flaws --json --osv "$disk/Debian.zip" $debian

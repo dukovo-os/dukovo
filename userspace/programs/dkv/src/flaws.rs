@@ -84,7 +84,7 @@ impl Severity {
     pub fn from_word(word: &str) -> Option<Severity> {
         match word.to_ascii_lowercase().as_str() {
             "unknown" => Some(Severity::Unknown),
-            "low" => Some(Severity::Low),
+            "low" | "negligible" => Some(Severity::Low),
             "medium" | "moderate" => Some(Severity::Medium),
             "high" => Some(Severity::High),
             "critical" => Some(Severity::Critical),
@@ -440,9 +440,26 @@ pub struct Advisory {
     affected: Vec<Affected>,
 }
 
+/// The highest priority word of the entries of type `Ubuntu` in an
+/// advisory's `severity`.
+fn ubuntu_severity(entry: &Value) -> Option<Severity> {
+    entry["severity"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["type"].as_str() == Some("Ubuntu"))
+        .filter_map(|s| s["score"].as_str().and_then(Severity::from_word))
+        .max()
+}
+
 impl Advisory {
     /// Reads one advisory in the OSV format; none for one that is
     /// withdrawn or only informational.
+    ///
+    /// The severity is the highest `CVSS_V3` score's; else `MAL-` records
+    /// are critical; else the highest word of the `Ubuntu` entries
+    /// (`{"type": "Ubuntu", "score": "medium"}`, where `negligible` is low);
+    /// else `database_specific.severity`. `CVSS_V4` scores are not read.
     ///
     /// # Errors
     ///
@@ -476,9 +493,10 @@ impl Advisory {
             Some(score) => Severity::of_score(score),
             // Malicious code, as OpenSSF's database lists it: the worst.
             None if id.starts_with("MAL-") => Severity::Critical,
-            None => entry["database_specific"]["severity"]
-                .as_str()
-                .and_then(Severity::from_word)
+            None => ubuntu_severity(entry)
+                .or_else(|| {
+                    entry["database_specific"]["severity"].as_str().and_then(Severity::from_word)
+                })
                 .unwrap_or(Severity::Unknown),
         };
         let mut affected = Vec::new();
@@ -1161,5 +1179,28 @@ mod tests {
         assert!(List::read(bad).is_err());
         assert!(List::read(br#"{"flaws": []}"#).is_err());
         assert!(find("org.example.tool", "1.0.0", "PackageName: regex\n", &advisories).is_empty());
+    }
+
+    #[test]
+    fn an_ubuntu_record_names_its_severity_as_a_priority_word() {
+        let ubuntu = |severity: &str| {
+            advisory(&format!(
+                r#"{{"id": "UBUNTU-CVE-2026-0001", "severity": {severity},
+                    "affected": [{{"package": {{"ecosystem": "Ubuntu:24.04:LTS", "name": "glibc"}},
+                      "ranges": [{{"type": "ECOSYSTEM", "events": [{{"introduced": "0"}}, {{"fixed": "2.39-0ubuntu8.7"}}]}}]}}]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(ubuntu(r#"[{"type": "Ubuntu", "score": "medium"}]"#).severity, Severity::Medium);
+        assert_eq!(
+            ubuntu(r#"[{"type": "Ubuntu", "score": "negligible"}]"#).severity,
+            Severity::Low
+        );
+        let worst = r#"[{"type": "Ubuntu", "score": "low"}, {"type": "Ubuntu", "score": "High"}]"#;
+        assert_eq!(ubuntu(worst).severity, Severity::High);
+        // A CVSS_V4 score is not read, and a word that is no priority is unknown.
+        let v4 = r#"[{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]"#;
+        assert_eq!(ubuntu(v4).severity, Severity::Unknown);
+        assert_eq!(ubuntu(r#"[{"type": "Ubuntu", "score": "soon"}]"#).severity, Severity::Unknown);
     }
 }

@@ -162,7 +162,7 @@ fn the_table_names_the_package_its_fix_its_severity_and_its_advisories() {
     let shown = text(&copy(1_793_000_000), &report);
     assert_eq!(
         shown,
-        "Alpine:v3.22: 2 of 4 packages have known flaws, by OSV's list of 2026-10-26.\n\
+        "Alpine:v3.22: 2 of 4 source packages have known flaws, by OSV's list of 2026-10-26.\n\
          PACKAGE         VERSION    FIXED       SEVERITY  ADVISORIES\n\
          curl (libcurl)  8.14.1-r1  8.14.1-r10  critical  ALPINE-CVE-2026-0001, ALPINE-CVE-2026-0002\n\
          musl            1.2.5-r10  -           unknown   ALPINE-CVE-2026-0005\n"
@@ -177,7 +177,7 @@ fn an_image_with_no_known_flaws_says_so() {
     assert!(report.rows.is_empty());
     assert_eq!(
         text(&copy(1_793_000_000), &report),
-        "No known flaws in 4 packages of Alpine:v3.22, by OSV's list of 2026-10-26.\n"
+        "No known flaws in 4 source packages of Alpine:v3.22, by OSV's list of 2026-10-26.\n"
     );
 }
 
@@ -244,6 +244,45 @@ fn a_distroless_image_keeps_its_packages_in_status_d() {
     let image = read_image(image.path()).unwrap();
     let names: Vec<&str> = image.packages.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["base-files", "libc6"]);
+}
+
+#[test]
+fn a_status_folder_over_the_count_is_refused_without_being_listed_whole() {
+    let listed = Cell::new(0usize);
+    let endless = std::iter::repeat_with(|| {
+        listed.set(listed.get() + 1);
+        format!("package-{}", listed.get())
+    });
+    let why = packages_of_files("status.d", endless, |_| panic!("no file is read")).unwrap_err();
+    assert!(why.contains("more than 100000 names"), "{why}");
+    assert_eq!(listed.get(), STATUS_NAMES_MAX + 1);
+}
+
+#[test]
+fn the_files_of_a_status_folder_give_their_packages_and_the_checksums_none() {
+    let files = [
+        ("b", "Package: b\nStatus: install ok installed\nVersion: 1\n"),
+        ("a", "Package: a\nStatus: install ok installed\nVersion: 1\n"),
+        ("a.md5sums", "d41d8cd98f00b204e9800998ecf8427e  etc/issue\n"),
+    ];
+    let listing = files.iter().map(|(name, _)| (*name).to_string());
+    let read = |name: &str| {
+        let (_, text) = files.iter().find(|(file, _)| *file == name).unwrap();
+        Ok(text.as_bytes().to_vec())
+    };
+    let packages = packages_of_files("status.d", listing, read).unwrap().unwrap();
+    let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert!(packages_of_files("status.d", std::iter::empty(), read).unwrap().is_none());
+}
+
+#[test]
+fn the_files_of_a_status_folder_may_take_only_so_many_bytes_together() {
+    let listing = ["a", "b", "c"].map(String::from);
+    let half = usize::try_from(STATUS_BYTES_MAX / 2).unwrap();
+    let why =
+        packages_of_files("status.d", listing.into_iter(), |_| Ok(vec![b' '; half])).unwrap_err();
+    assert!(why.contains(&format!("more than {STATUS_BYTES_MAX} bytes")), "{why}");
 }
 
 #[test]
@@ -330,6 +369,9 @@ fn an_argument_is_a_folder_when_it_starts_like_a_path() {
     }
 }
 
+/// `podman image inspect` of an image on the btrfs driver: libimage's
+/// `DriverData` is `Name` and `Data`, and `Data` is what the driver's
+/// `Metadata` returns, which is the layer's `Dir` alone.
 #[test]
 fn podmans_layer_folder_is_graph_driver_data_dir() {
     let inspect = br#"[{"Id": "abc", "GraphDriver": {"Name": "btrfs",
@@ -340,6 +382,8 @@ fn podmans_layer_folder_is_graph_driver_data_dir() {
     );
     let overlay = br#"[{"GraphDriver": {"Name": "overlay", "Data": {"UpperDir": "/x"}}}]"#;
     assert!(layer_folder(overlay, "alpine").unwrap_err().contains("btrfs"));
+    let none = br#"[{"GraphDriver": {"Name": "btrfs", "Data": null}}]"#;
+    assert!(layer_folder(none, "alpine").unwrap_err().contains("names no layer folder"));
     assert!(layer_folder(b"[]", "alpine").is_err());
     assert!(layer_folder(b"not json", "alpine").unwrap_err().starts_with("alpine: "));
 }

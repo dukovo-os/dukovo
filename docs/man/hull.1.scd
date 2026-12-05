@@ -101,7 +101,9 @@ network namespace of its own is.
 	Writes one line of JSON with the container's statistics, as runc's
 	*events --stats* does and Podman's *stats* reads: _type_ *stats*, the
 	_id_, and _data_ with _cpu.usage_ (_total_, _user_ and _kernel_
-	nanoseconds of the container's processes, without linuxd's),
+	nanoseconds of the container's processes that are alive when the line
+	is made, without linuxd's: the total falls when a process ends, and
+	Podman reads a fall as a restart of the container),
 	_memory.usage_ (the bytes charged, the most charged at once and the
 	limit, which is the largest number when there is none), _pids_ (the
 	threads and their limit, 0 when there is none) and _blkio_ (the bytes
@@ -175,8 +177,8 @@ network namespace of its own is.
 	the address of its network, and one left out is the default's. It
 	fails if the network exists, and for the name *default*, which is
 	built in: 10.88.0.0/16 and fd00:88::/64, the gateway the first host of
-	each. It fails for *none* too, the
-	name of a container on no segment.
+	each. It fails for *none* too: that is what a container on no
+	segment has for its network, and no network's name.
 
 *network remove* _name_
 	Removes a network's file. It fails for *default*, which stays, and
@@ -358,21 +360,30 @@ whose _os-release_ gives no _VERSION_ID_. The packages are Alpine's
 _lib/apk/db/installed_, and Debian's and Ubuntu's _var/lib/dpkg/status_
 and each file of _var/lib/dpkg/status.d_, as a distroless image keeps
 them, those whose _Status_ is *installed*. The rpm database is not read.
-No file is read through a link, in the image's folder or on the way to
-it: a link in the image may lead anywhere on this machine, so it is
-refused, which for _etc/os-release_ means that _usr/lib/os-release_ is
-read instead. A file is read only up to 64 MiB.
+No file is read through a link inside the image's folder: each part of a
+path beneath it is opened without following a link, as a link in the
+image may lead anywhere on this machine. That refuses a link, which for
+_etc/os-release_ means that _usr/lib/os-release_ is read instead. The
+folder itself is opened that way for its last name only: a link in a
+name above it is followed. A file is read only up to 64 MiB, and the
+files of _var/lib/dpkg/status.d_ together too; a folder of more than
+100000 names is refused.
 
 OSV names a package of Alpine by its origin (the _o:_ line of the
 database, *curl* for *libcurl*), and a package of Debian or Ubuntu by its
 source package (_Source:_, with its version when that differs, so *libc6*
-2.41-12+b1 is *glibc* 2.41-12). The table's PACKAGE is that name, with the
-image's own names for what is built from it in brackets, and VERSION is
-that package's version, which is ordered as *apk* orders Alpine's
+2.41-12+b1 is *glibc* 2.41-12). The first line counts these source
+packages, each with its version, not the image's own. The table's
+PACKAGE is that name, with the image's own names for what is built from
+it in brackets, and VERSION is that package's version, which is ordered as *apk* orders Alpine's
 versions and *dpkg* Debian's, Ubuntu's included. FIXED is the newest of
 the versions that fix the package's advisories, or *-* when one of them
-has no fix; SEVERITY is the worst of their CVSS 3 ratings, *unknown* when
-OSV gives none. Advisories that are withdrawn are left out.
+has no fix; SEVERITY is the worst of their CVSS 3 scores. An advisory
+with none is *critical* when its ID starts with _MAL-_ (OpenSSF's records
+of malicious code), else the word of its *Ubuntu* severity entry (*negligible*
+is *low*), else the word of its _database_specific_ _severity_, and
+*unknown* when it has none. CVSS 4 scores are not read. Advisories that
+are withdrawn are left out.
 
 *Nothing about the image leaves this machine.* OSV's whole export for the
 distribution (*https://osv-vulnerabilities.storage.googleapis.com/*
@@ -388,8 +399,8 @@ that cannot be read is counted on the standard error and the rest are
 used.
 
 *--osv* _file_ reads that export instead, and never fetches: for a
-machine that has no network, and for tests, which put _Alpine.zip_ or
-_Debian.zip_ made as OSV's own are beside the image.
+machine that has no network, and for tests, which name an export made in
+the shape of OSV's own.
 
 *--json* prints one line of JSON (ADR 0541) in place of the table:
 
@@ -446,7 +457,7 @@ An image's known flaws, from its folder, as a script reads them:
 
 ```
 $ hull image flaws ~/containers/layers/$top
-Alpine:v3.22: 1 of 14 packages have known flaws, by OSV's list of 2026-11-30.
+Alpine:v3.22: 1 of 14 source packages have known flaws, by OSV's list of 2026-11-30.
 PACKAGE         VERSION    FIXED      SEVERITY  ADVISORIES
 curl (libcurl)  8.14.1-r1  8.14.1-r4  high      ALPINE-CVE-2026-6276
 $ hull image flaws --json ~/containers/layers/$top | jq '.flaws[].package'

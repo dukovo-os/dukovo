@@ -48,8 +48,15 @@ const FRESH: Duration = Duration::from_hours(24);
 const EXPORT_MAX: u64 = 3 << 30;
 /// The most a package database or `os-release` may take.
 const FILE_MAX: u64 = 64 << 20;
-/// The most files of `var/lib/dpkg/status.d` that are read.
-const STATUS_FILES_MAX: usize = 100_000;
+/// The most names `var/lib/dpkg/status.d` may hold. A distroless image has
+/// two files for each package, so this allows about 50,000 packages, more
+/// than any image has; a folder of more is refused before it is all listed.
+const STATUS_NAMES_MAX: usize = 100_000;
+/// The most bytes all the files of `var/lib/dpkg/status.d` may take together.
+/// `var/lib/dpkg/status` is held to FILE_MAX, and status.d is the same
+/// database in a file for each package, so the files together get the same
+/// bound.
+const STATUS_BYTES_MAX: u64 = FILE_MAX;
 /// Where root keeps what it fetched; a person's is in `~/.cache/hull/osv`.
 const SYSTEM_CACHE: &str = "/system/state/hull/osv";
 /// The exit status for an image that has known flaws, as `bundle list`'s.
@@ -107,7 +114,7 @@ fn is_folder(target: &str) -> bool {
 /// Hull runs Podman.
 fn image_folder(image: &str) -> Result<PathBuf, String> {
     let output = Command::new("podman")
-        .args(["image", "inspect", "--format", "json"])
+        .args(["image", "inspect", "--format", "json", "--"])
         .arg(image)
         .stdin(Stdio::null())
         .output()
@@ -184,29 +191,50 @@ fn read_at(root: &Dir, path: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// The files of `var/lib/dpkg/status.d`, whole, in the order of their
-/// names. A distroless image keeps its packages there, each with a file
-/// of its checksums (`NAME.md5sums`), which hold no package.
-fn status_files(root: &Dir) -> Result<Vec<Vec<u8>>, String> {
+/// The packages of the files of `var/lib/dpkg/status.d`, in the order of
+/// their names, or none if the image has no such folder or it holds no
+/// file. A distroless image keeps its packages there, each with a file of
+/// its checksums (`NAME.md5sums`), which hold no package.
+fn status_packages(root: &Dir) -> Result<Option<Vec<Package>>, String> {
     const FOLDER: &str = "var/lib/dpkg/status.d";
     let folders: Vec<&str> = FOLDER.split('/').collect();
-    let names = match in_folder(root, &folders, &mut |dir| dir.names()) {
-        Ok(names) => names,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let listing = match in_folder(root, &folders, &mut |dir| dir.names_iter()) {
+        Ok(listing) => listing,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(why) => return Err(why_not(FOLDER, &why)),
     };
-    let mut names: Vec<String> = names.into_iter().filter(|n| !n.ends_with(".md5sums")).collect();
-    names.sort();
-    if names.len() > STATUS_FILES_MAX {
-        return Err(format!("{FOLDER}: holds more than {STATUS_FILES_MAX} files"));
+    packages_of_files(FOLDER, listing, |name| {
+        read_at(root, &format!("{FOLDER}/{name}"))?
+            .ok_or_else(|| format!("{FOLDER}/{name}: gone while it was read"))
+    })
+}
+
+/// The packages of the files `listing` names in `folder`, each read through
+/// `read` and parsed before the next is read, so that only the packages are
+/// kept. The listing is read to `STATUS_NAMES_MAX` names and no further; the
+/// files may take `STATUS_BYTES_MAX` bytes together.
+fn packages_of_files(
+    folder: &str,
+    listing: impl Iterator<Item = String>,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Option<Vec<Package>>, String> {
+    let mut names: Vec<String> = listing.take(STATUS_NAMES_MAX + 1).collect();
+    if names.len() > STATUS_NAMES_MAX {
+        return Err(format!("{folder}: holds more than {STATUS_NAMES_MAX} names"));
     }
-    names
-        .iter()
-        .map(|name| {
-            read_at(root, &format!("{FOLDER}/{name}"))?
-                .ok_or_else(|| format!("{FOLDER}/{name}: gone while it was read"))
-        })
-        .collect()
+    names.retain(|name| !name.ends_with(".md5sums"));
+    names.sort();
+    let mut bytes_read = 0u64;
+    let mut packages = Vec::new();
+    for name in &names {
+        let bytes = read(name)?;
+        bytes_read = bytes_read.saturating_add(bytes.len() as u64);
+        if bytes_read > STATUS_BYTES_MAX {
+            return Err(format!("{folder}: its files take more than {STATUS_BYTES_MAX} bytes"));
+        }
+        packages.extend(packages::dpkg_status(&String::from_utf8_lossy(&bytes)));
+    }
+    Ok((!names.is_empty()).then_some(packages))
 }
 
 /// Reads the release and the packages from the image at `folder`.
@@ -245,15 +273,16 @@ fn read_image(folder: &Path) -> Result<Image, String> {
         }
         Family::Dpkg => {
             let status = read_at(&root, "var/lib/dpkg/status")?;
-            let files = status_files(&root)?;
-            if status.is_none() && files.is_empty() {
+            let files = status_packages(&root)?;
+            if status.is_none() && files.is_none() {
                 return Err("no var/lib/dpkg/status or status.d: it holds no dpkg database".into());
             }
-            status
+            let mut packages = status
                 .iter()
-                .chain(&files)
                 .flat_map(|bytes| packages::dpkg_status(&String::from_utf8_lossy(bytes)))
-                .collect()
+                .collect::<Vec<_>>();
+            packages.extend(files.unwrap_or_default());
+            packages
         }
     };
     Ok(Image { release, packages })
@@ -396,6 +425,9 @@ impl Row {
 struct Report {
     ecosystem: String,
     packages: usize,
+    /// How many source packages the image's packages are built from: the
+    /// rows are by source package, so this is what they are counted against.
+    sources: usize,
     /// How many advisories the export holds, and the files in it that
     /// could not be read.
     advisories: usize,
@@ -413,6 +445,7 @@ fn check<S: Source + ?Sized>(image: &Image, zip: &S) -> Result<Report, String> {
             .or_default()
             .insert(&package.name);
     }
+    let source_count = sources.len();
     let names: BTreeSet<String> = sources.keys().map(|(source, _)| (*source).to_string()).collect();
     let ecosystem = &image.release.ecosystem;
     let osv = flaws::read_osv_for(zip, ecosystem, &names)?;
@@ -437,6 +470,7 @@ fn check<S: Source + ?Sized>(image: &Image, zip: &S) -> Result<Report, String> {
     Ok(Report {
         ecosystem: ecosystem.clone(),
         packages: image.packages.len(),
+        sources: source_count,
         advisories: osv.read,
         unreadable: osv.unreadable,
         rows,
@@ -479,11 +513,11 @@ fn ids_column(row: &Row) -> String {
 /// What the command prints without `--json`, in the style of bundle(1)'s
 /// FLAWS: a table, the worst first.
 fn text(copy: &Copy, report: &Report) -> String {
-    let (count, made) = (report.packages, date(copy));
+    let (count, made) = (report.sources, date(copy));
     if report.rows.is_empty() {
         return format!(
             "No known flaws in {count} {} of {}, by OSV's list of {made}.\n",
-            if count == 1 { "package" } else { "packages" },
+            if count == 1 { "source package" } else { "source packages" },
             report.ecosystem,
         );
     }
@@ -506,7 +540,7 @@ fn text(copy: &Copy, report: &Report) -> String {
     };
     let widths = [width(0), width(1), width(2), width(3)];
     let mut out = format!(
-        "{}: {} of {count} packages have known flaws, by OSV's list of {made}.\n",
+        "{}: {} of {count} source packages have known flaws, by OSV's list of {made}.\n",
         report.ecosystem,
         report.rows.len()
     );
