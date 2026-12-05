@@ -5,24 +5,412 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Containers
 
-Dukovo runs OCI containers, the kind Docker and Podman run, without
-needing root. The program that does it is Hull. It takes the command line
-of runc, the usual OCI runtime, so a tool that can be told which runtime to
-use can be told `hull`. Podman is the first, and it is the next step of
-this work: this chapter is about Hull itself.
+Dukovo runs OCI containers, the kind Docker and Podman run, without needing
+root. You use Podman: it pulls images from a registry, builds them from a
+Containerfile, runs containers, and keeps their volumes and networks. It
+takes Docker's commands, so most scripts and guides written for Docker work
+as they are. Docker Compose, run through Podman, brings up the application
+that a compose file describes. Under Podman, Hull runs each container; it is
+described [after Podman and Compose](#hull).
 
 A container is a Linux program, or several, run by Dukovo's Linux layer
 (see [Linux programs](linux-programs.md)) with a narrower view of the
-machine than your own. Hull makes the view, puts the program in it, and
-starts it as process 1.
+machine than your own. Podman makes the container's files from an image,
+Hull makes the view, puts the program in it, and starts it as process 1.
 
-## What Hull is
+<!-- guide: io.podman.podman -->
+
+## Podman
+
+Podman is the command to pull, build and run containers with. It is the
+same Podman that runs on Linux, built for Dukovo: it needs no daemon and no root, and it
+runs each container on Hull. Install it from the catalog for yourself, or,
+as an administrator, for everyone, which a container that runs as a service
+needs (see [A container as a service](#a-container-as-a-service)):
+
+```
+$ bundle install io.podman.podman
+$ elevate bundle install --for-everyone io.podman.podman
+```
+
+A `.dkv` file installs too, as for any bundle (see [Bundles](bundles.md)).
+The first time you run `podman`, Dukovo asks whether it may run with your
+access, as for any command of the catalog's that does; answer `A` to allow
+it always. Then run a first container:
+
+```
+$ podman run --rm alpine cat /etc/os-release
+```
+
+The first time, Podman pulls `alpine` from Docker Hub, which needs the
+machine's network, keeps the image, and runs the command in a container
+that goes away when the command ends. The programs in a container run as
+the user the image names, often root, and the container sees root and the
+other owners its image gave its files. To the machine they are all you: a
+container reaches nothing you could not reach, and an image you pull or a
+container you remove needs no root.
+
+Your images, containers and volumes are in `~/.local/share/containers/storage`,
+on Btrfs as your home is, where each layer of an image is a snapshot of
+the one below it and a second container of an image costs the files it
+changes. Root's are in `/system/state/containers/storage`. Podman reads its
+settings from `~/.config/containers`, then the administrator's
+`/etc/containers` (a link to `/system/settings/containers`), then the
+bundle's own `share/containers` folder, whose files make Hull the runtime
+and hull-network and hull-dns the network. Podman's manual pages come in
+the bundle, with the pages of the files it reads (podman(1),
+containers.conf(5), containers-registries.conf(5) and
+containers-policy.json(5)).
+
+### Running a container
+
+Podman's commands and options are the ones you know from Podman or Docker:
+
+```
+$ podman run -d --name web -p 8080:80 nginx
+$ podman ps
+$ podman logs -f web
+$ podman exec -it web sh
+$ podman stop web
+$ podman rm web
+```
+
+`run` takes `-e` for the environment, `-w` for the working folder, `--user`,
+`--restart`, `-it` for a terminal and `--rm`. `podman stats`, `top`,
+`inspect`, `cp`, `pull`, `push`, `save`, `load`, `commit` and `images` are
+there too. A name with no registry, such as `nginx`, is searched on Docker
+Hub, or is what the short-name list says it is (see
+[Registries and signatures](#registries-and-signatures)).
+
+A published port, `-p 8080:80`, is reached from the machine at 127.0.0.1:8080
+or at the machine's own address. Other machines do not reach it until a
+firewall rule allows them, as with any port your own programs listen on:
+
+```
+$ elevate firewall allow tcp 8080
+```
+
+You may publish the ports your own programs may listen on: a port below that
+range is refused. A container publishes at most 64 ports.
+
+`--memory 64m` limits the container's memory, and a program that passes it
+is ended; `--pids-limit 16` limits its threads; `--cpu-shares` and
+`--blkio-weight` weigh it against others. They are the limits of
+[Limits](#limits) below. `--cpus`, a CPU quota and CPU sets are refused,
+since the kernel only weighs containers against one another.
+
+A container with `--restart on-failure:2` that keeps failing runs three
+times and then stays stopped. A directory of yours mounted in a container
+with `-v ~/data:/data` is yours outside, whoever the container's programs
+make their files belong to; the container sees the owners they gave.
+
+### Building an image
+
+`podman build` reads a Containerfile, or a Dockerfile, and makes an image:
+
+```
+$ cat Containerfile
+FROM alpine
+RUN echo hi > /x
+$ podman build -t hello .
+$ podman run --rm hello cat /x
+hi
+```
+
+Each `RUN` step runs in a container of Hull's, on your `default` network,
+which reaches out through the machine, so `RUN apk add curl` finds its
+packages. `podman build --network none` gives the steps no network, and `COPY` takes
+files from the folder you build in. A step
+cannot have a terminal or devices, run with chroot isolation, mount an
+overlay or a cache (`RUN --mount=type=cache`), or take a CPU quota; Podman
+refuses each with a line that says "on Dukovo".
+
+`podman save -o hello.tar hello` writes an image as an archive, `podman load
+-i hello.tar` reads one back, and `podman commit` makes an image of a
+container's changes.
+
+### Networks and names
+
+A container is on a network of its own with a loopback, an address and ports
+of its own. `podman network create` makes another, and containers on it
+find each other by name and by alias:
+
+```
+$ podman network create net1
+$ podman run -d --name n1 --network net1 --network-alias n1alias busybox sleep 3600
+$ podman run --rm --network net1 busybox ping -c 1 n1
+$ podman run --rm --network net1 busybox nslookup n1alias
+```
+
+A container on the default network does not find the containers of
+`net1`. Containers on a network reach one another by address, on any port,
+directly. Each network is yours alone: another person's containers cannot reach yours,
+and cannot open a network of the same name.
+
+Each network is one of the kernel's *segments* (see
+[A container's network](#a-containers-network)), and the commands Podman
+uses to make and join it are `hull-network` and `hull-dns` (hull-network(8)
+and hull-dns(8)), which take the places of netavark and aardvark-dns. A
+network's name server answers at its gateway, port 53; every other name goes
+on to the machine's resolver, so a container finds the machine's names as
+you do.
+
+A container is on one network at a time, and one that asks for two is
+refused with the reason. The networks that need a layer-2 link, `macvlan`
+and `ipvlan`, are refused, and so are an `--internal` network, the bridge options (`mtu`, `vlan`, `mode`,
+`isolate`), a fixed MAC address, the `dhcp` and `none` address assignments
+and a second subnet of a family, each with its reason. The hardware address
+`podman inspect` shows is made from the container's address, since no frame
+carries one.
+
+### Volumes
+
+A named volume is a folder Podman keeps for you in its storage, which
+outlives the container that made it:
+
+```
+$ podman run --rm -v vol1:/v alpine sh -c 'echo kept > /v/f'
+$ podman run --rm -v vol1:/v alpine cat /v/f
+kept
+$ podman volume ls
+$ podman volume rm vol1
+```
+
+`-v ~/data:/data` mounts a folder of yours, and `:ro` mounts it read-only.
+A container sees only the folders it is given.
+
+### The docker command
+
+`docker` is another name for the same Podman, so `docker run`, `docker ps`
+and `docker build` do what the `podman` commands do, as your user, with no
+daemon and no root. There is no Docker in the system and nothing
+listens at `/var/run/docker.sock`: a program that wants Docker's API needs
+Podman's, which `podman system service` serves on a socket (see
+[Docker Compose](#docker-compose)).
+
+### Registries and signatures
+
+Two files say what Podman pulls: `registries.conf` says where a name with no
+registry is looked for, and `policy.json` says which images are accepted.
+Both come in the bundle's `share/containers` folder; your own copies in
+`~/.config/containers`, and the administrator's in `/etc/containers`,
+are read first, and the first `policy.json` found is the one that counts.
+
+The bundle's `registries.conf` searches Docker Hub alone for a name with no
+registry, and has the list of short names that the containers project keeps,
+such as `alpine` for `docker.io/library/alpine` and `fedora` for
+`registry.fedoraproject.org/fedora` (`registries.conf.d/00-shortnames.conf`).
+With one registry to search, a short name needs no answer from you; if you
+add a second to `unqualified-search-registries`, Podman asks which one in a
+terminal and refuses where there is none, for a name that is not in the
+list. Mirrors, blocked registries and your own aliases go in the same files
+(containers-registries.conf(5)).
+
+The bundle's `policy.json` accepts every image, as Podman's own default
+does. To require a signature, add a rule for a registry or a repository, and
+Podman refuses what is not signed by the key. A key made with sigstore's
+tools, for one repository:
+
+```json
+{
+	"default": [{ "type": "insecureAcceptAnything" }],
+	"transports": {
+		"docker": {
+			"registry.example.com/team": [
+				{
+					"type": "sigstoreSigned",
+					"keyPath": "/users/alice/.config/containers/team.pub",
+					"signedIdentity": { "type": "matchRepository" }
+				}
+			]
+		}
+	}
+}
+```
+
+Put it in `~/.config/containers/policy.json` for yourself, or in
+`/etc/containers/policy.json` for everyone (`elevate`). A `signedBy`
+requirement with `"keyType": "GPGKeys"` and a `keyPath` asks for a GPG
+signature instead, and a `reject` requirement refuses a registry's images, or, as the
+`default`, every image that no other rule accepts. `podman image trust set` writes the same
+rules. Podman checks GPG signatures with Go's own OpenPGP code and sigstore
+signatures in Go, so no other program is needed. containers-policy.json(5)
+has every field.
+
+### Known flaws in an image
+
+`hull image flaws` says which known flaws the packages inside an image have:
+
+```
+$ hull image flaws alpine
+$ hull image flaws ./rootfs
+```
+
+An image's name or ID is one Podman knows (for that, Hull asks Podman for
+the image's top layer); a folder, which starts with `/`, `./` or `../`, is an
+image's or a container's root. The command reads the package databases it
+finds (Alpine's, Debian's and Ubuntu's; not rpm's) and the release in
+`etc/os-release`, and matches each package and version against OSV's
+advisories for that release. It prints each package that has any, with its
+version, the version that fixes it, how bad it is and the advisories, and
+exits with 3 if it found any, 0 if none and 1 if it could not look; `--json`
+prints the same as one line of JSON.
+
+Nothing about the image leaves the machine. The command downloads OSV's
+whole export for the distribution (Ubuntu's is about 1 GB), keeps it in
+`~/.cache/hull/osv` (`/system/state/hull/osv` for root), and matches there.
+A copy under a day old is used as it is, `--refresh` fetches a new one, and
+with no network the older copy is used and the output says its date. An
+image of Fedora, Red Hat, SUSE or Amazon Linux is refused by name, since its
+packages are kept in a database the check does not read.
+
+### A container as a service
+
+A container that runs for as long as the machine does is a Spark service,
+with the same file, permissions and commands as any other (see
+[Running services](services.md)), and it starts at boot with no one signed
+in. A service file with a `[container]` table (service_version 3) runs
+Podman for it:
+
+```toml
+service_version = 3
+description = "Website"
+account = "web"
+
+[container]
+image = "docker.io/library/nginx:1.29.3"
+publish = ["8080:80"]
+volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+environment = { NGINX_PORT = "80" }
+
+[permissions]
+network.listen = [8080]
+files.read = ["/shared/www"]
+network.outbound = true
+```
+
+Install Podman for everyone, as an administrator, then write the file as
+`/system/settings/spark/services/web.toml` (`elevate service new web`
+starts one, and `elevate service edit web` changes it), check it and start
+it:
+
+```
+$ elevate bundle install --for-everyone io.podman.podman
+$ elevate service check web
+$ elevate service web start
+$ elevate service web enable
+```
+
+`service check` refuses a file whose image is a short name (a service names
+its image in full, since a short name can ask a question and no service can
+answer one), whose `publish` port `network.listen` does not name, or whose
+volume's source is in neither `files.read` nor `files.read-write`, each with
+the setting, the value and what to change. `network.outbound` lets the
+service pull its image and the container connect out; with `pull = "never"`
+it runs an image that is on the machine already. `service web status` shows
+the Podman command line it runs, the container is named `service-web`, and
+its output is the service's log (`service web logs`).
+
+Podman runs as the service's account, rootless, and keeps its images in the
+service's own state folder, `/system/state/services/web`. An image for a
+service with no account is loaded as root, with the options of its `Runs`
+line before `load` (spark(8)). `service web stop` gives the container the
+service's `stop.timeout` and Podman ten seconds more to take it off its
+network and remove it. service.toml(5) has every setting of `[container]`,
+and spark(8) says what the service's view holds.
+
+### What is left out
+
+- **Pods.** A pod needs the Kubernetes pause image, `registry.k8s.io/pause`,
+  which no test here pulls: no test runs a pod.
+- **`podman machine`, `podman farm`,** which run virtual machines for other
+  systems, are not built. **`pause`, checkpoint and restore** are refused by
+  Hull.
+- **CPU quotas and sets, SELinux and AppArmor labels, GPUs and other
+  devices.** Hull refuses them by name.
+- **A container on two networks, macvlan and ipvlan, internal networks.**
+  See [Networks and names](#networks-and-names).
+- **Signatures in the tests.** The signature policy works as Podman's does,
+  but no boot test checks an image's signature yet.
+- **Images of rpm distributions in `hull image flaws`.**
+
+<!-- guide: com.docker.compose -->
+
+## Docker Compose
+
+Docker Compose reads a compose file and brings up the containers, networks
+and volumes it names. On Dukovo it runs through Podman: `podman compose` and
+`docker compose` run the `docker-compose` command against Podman's API, so
+the containers are Podman's, as your user. Install it beside Podman:
+
+```
+$ bundle install com.docker.compose
+```
+
+The first time `docker-compose` runs, Dukovo asks whether it may run with
+your access, as for Podman. Run `docker-compose --version` once and answer
+it, then bring up an application, with a `compose.yaml` such as:
+
+```yaml
+services:
+  web:
+    image: docker.io/library/nginx
+    ports:
+      - "8081:80"
+    depends_on:
+      - db
+  db:
+    image: docker.io/library/postgres:alpine
+    environment:
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - dbdata:/var/lib/postgresql
+volumes:
+  dbdata: {}
+```
+
+```
+$ podman compose up -d
+$ podman compose ps
+$ podman compose logs
+$ podman compose down -v
+```
+
+`docker compose` does the same. The containers of the project are on a
+network of its own, where `web` finds `db` by name, and `web` is reached at
+127.0.0.1:8081. `down -v` removes the containers and the volume.
+
+Compose speaks the Docker API, which Podman answers on a socket from
+`podman system service`, and nothing starts that service for you.
+`podman compose` does: if the socket, `$XDG_RUNTIME_DIR/podman/podman.sock`
+(`/system/live/podman/podman.sock` for root), refuses a connection, it
+starts `podman system service --time 120` on it in the background, with its
+output in `service.log` beside the socket, and waits up to 10 seconds. The
+service ends after two minutes with no request, so the next `compose` after
+a short pause finds it still there. A `DOCKER_HOST` you set is left as it
+is. Podman says on its standard error that it runs an external compose
+provider; `PODMAN_COMPOSE_WARNING_LOGS=false` silences that.
+
+A `build:` section goes to Podman's builder, so its `RUN` steps run as in
+[Building an image](#building-an-image). `docker-compose watch` does not
+work, since Dukovo has no inotify for it. docker-compose(1) says the same
+shortly.
+
+## Hull
+
+Hull is what Podman drives. It takes the command line of runc, the usual
+OCI runtime, so a tool that can be told which runtime to use can be told
+`hull`; Podman is told it by the bundle's settings. This part is about Hull
+itself: what it makes of a container, and the commands you can run
+without Podman.
 
 Hull is the command `hull`, and beside it `hull-monitor`, which Podman
 starts in place of conmon to watch each container, keep its log and answer
-its attach socket. You do not run `hull-monitor` yourself. The manual pages
-are hull(1), hull-monitor(8) and hull-init(8), and radix-containers(7) is
-for programmers.
+its attach socket, and `hull-network` and `hull-dns`, which Podman starts in
+place of netavark and aardvark-dns to give a container its network and the
+names of its neighbors. You do not run those three yourself. The manual
+pages are hull(1), hull-monitor(8), hull-network(8) and hull-dns(8), and
+radix-containers(7) is for programmers.
 
 Hull's commands are runc's:
 
@@ -36,13 +424,19 @@ hull exec [--process FILE | ARGS...] [--detach] [--tty] ID
 hull run [create's options] ID
 hull list [--format table|json] [--quiet]
 hull update [--resources FILE | --memory N --pids-limit N ...] ID
+hull events --stats ID
 hull features
 hull spec [--rootless] [--bundle DIR]
 hull image unpack LAYOUT[:TAG] DIR
+hull image flaws IMAGE|FOLDER
+hull layer create|apply|remove ...
 ```
 
 and `hull network`, Hull's own, for the networks of containers (see [A
-container's network](#a-containers-network)).
+container's network](#a-containers-network)). `hull layer` is what Podman's
+storage driver runs to keep an image's layers, and `hull events --stats`
+gives Podman a container's statistics; `hull image flaws` is described under
+[Known flaws in an image](#known-flaws-in-an-image).
 
 A container lives in a *bundle*: a folder with a `config.json` that says
 what to run and how, and a root folder that holds its files. `hull spec`
@@ -78,7 +472,10 @@ digest and size in the layout, refuses a layer whose files would reach
 outside its folder, and removes a layer that fails halfway, so that the
 next run starts it again.
 
-`hull image` has no other command yet: it cannot list images or remove one.
+Hull has no command to list images or remove one. Podman keeps its images
+through `hull layer`, which makes a layer's subvolume (`create`, empty or as
+a snapshot of its parent), unpacks a tar into it with the same rules
+(`apply`) and takes it away (`remove`).
 
 ## Running one
 
@@ -174,6 +571,11 @@ there is none:
 	"org.dukovo.hull.network": "lab"
 }
 ```
+
+The value `none` makes the container's space with its loopback alone, on no
+network until `hull network connect` puts it on one. Podman asks for that,
+and then joins the container to its own network, so `none` is no name a
+network may have.
 
 `hull state` says where a container is, in a `network` object with the
 network's name and the container's IPv4 and IPv6 addresses, and `hull
@@ -324,7 +726,7 @@ fields of `linux.resources` that Hull takes:
 
 `hull update` changes them for a running container.
 
-## What is not there yet
+## What Hull leaves out
 
 - **More than one network for a container, and rules between containers.**
   A container is on one network at a time, and the firewall's rules do not
@@ -347,8 +749,8 @@ fields of `linux.resources` that Hull takes:
   checkpoint a container yet".
 - **Logs in the journal.** `hull-monitor` keeps a container's log in a
   file; the `journald` driver is refused until Dukovo has a journal for it.
-- **Podman itself, and Linux bundles with services.** They are the next
-  step.
+- **Linux bundles with services.** A bundle of Linux programs may not
+  have a service: its manifest is refused.
 - **Some of the OCI runtime-tools' tests.** Hull is checked against the
   Open Container Initiative's own validation tests of a runtime. 27 of the
   58 run and must pass. 31 wait, each for a reason in

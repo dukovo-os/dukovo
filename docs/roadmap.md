@@ -503,7 +503,7 @@ A server subset of the Linux binary compatibility layer, outside the TCB except 
 - **18c Podman (M):** Podman and podman compose, and containers in the web console. A container holds at most the capabilities of whoever started it, so it never reaches other apps' data; images are checked against a signature policy (Podman's policy.json, which can require sigstore signatures); the vulnerability check reads images too; a long-running container is declared as a service with the same permission names, as Podman's Quadlet does on systemd; and published ports follow the firewall rule for programs that listen (12c).
 - **Exit (milestone: 1.0.0-alpha.2):** the Linux compatibility core, the OCI runtime and Podman pass their tests, and Podman runs containers from the web console.
 
-**Status:** under way on its own branch, `phase/18-containers`, which joins `main` after 1.0.0-alpha.1 is tagged. Static Linux programs run unchanged, each Linux call ending in a native method.
+**Status:** under way on `main`. Static Linux programs run unchanged, each Linux call ending in a native method. Hull runs OCI containers, each with a network of its own (ADRs 0635 to 0640), and Podman and Docker Compose run on it, with their image layers, networks, services and signature policy (ADRs 0641 to 0647). Containers in the web console are still to come.
 
 ### Phase 19: Server hardware (XL)
 

@@ -48,8 +48,9 @@ runs with the access of whoever runs it.
 # LIMITS ON DUKOVO
 
 *docker-compose watch* does not work: Dukovo has no inotify for it.
-Building images (*build:* in a compose file) is done by Podman's builder,
-which does not run the steps (*RUN*) of a Containerfile on Dukovo yet.
+Building images (*build:* in a compose file) is done by Podman's builder
+(*podman-build*(1)), whose steps (*RUN*) run in containers of Hull's, on the
+person's default network.
 
 # SEE ALSO
 
