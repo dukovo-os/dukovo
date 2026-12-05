@@ -48,8 +48,9 @@ mod image;
 
 use container::ContainerFile;
 pub use container::{
-    CONTAINER_ALWAYS, Container, PODMAN, Protocol, Publish, Pull, Volume, arguments,
-    container_name, live_folder, state_folder,
+    CONTAINER_ALWAYS, CONTAINER_ROOT, Container, PODMAN, PODMAN_BUNDLE, PODMAN_MISSING, Protocol,
+    Publish, Pull, STOP_MARGIN, Volume, arguments, container_environment, container_folders,
+    container_name, container_places, live_folder, state_folder, stop_wait,
 };
 
 /// The version of the format this reads, the newest there is.

@@ -119,8 +119,15 @@ pub struct Spec {
     /// Whether it gets the capability to `people`, the domain people's
     /// sessions go below: people, authd's alone (ADR 0630).
     pub people: bool,
-    /// The places its view holds beyond what every service's does.
+    /// The places its view holds beyond what every service's does: its
+    /// file's, and a container service's Podman's (ADR 0646).
     pub places: Vec<Place>,
+    /// The folders Spark makes for it before it builds its view, each its
+    /// account's: a container service's state and live folders and those
+    /// Podman keeps its files in.
+    pub folders: Vec<String>,
+    /// Whether it runs a container, with Podman: its file's `[container]`.
+    pub container: bool,
     /// The places it mounts filesystems beneath, which it gets as
     /// descriptors too.
     pub mounts: Vec<String>,
@@ -165,7 +172,9 @@ pub struct Spec {
     /// its sockets rather than at boot.
     pub on_connection: bool,
     /// The signal that asks it to stop, and how long Spark waits for it
-    /// to end before it ends its domain, in nanoseconds (ADR 0477).
+    /// to end before it ends its domain, in nanoseconds (ADR 0477): a
+    /// container service's is longer than its file's, for Podman to
+    /// remove the container after it stopped.
     pub stop_signal: Signal,
     pub stop_timeout: u64,
     /// More groups its processes are in, by name: the groups of sockets
@@ -205,6 +214,20 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
     file.check_certificates(name)?;
     file.check_people(name)?;
     let network = &file.permissions.network;
+    // A container service runs Podman, with the arguments and the
+    // environment that run its container, and holds what Podman needs.
+    let account = file.account.as_deref();
+    let podman = service::arguments(name, &file);
+    let mut environment: Vec<String> =
+        file.environment.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    environment.extend(service::container_environment(name, &file));
+    let mut places = file.permissions.places();
+    let mut folders = Vec::new();
+    if file.container.is_some() {
+        places.extend(service::container_places(name, account));
+        folders = service::container_folders(name, account);
+    }
+    let stop_timeout = u64::from(service::stop_wait(&file)) * SECOND;
     // A service that names certificates starts after certd, which makes
     // this machine's and keeps the rest, when certd is starting too.
     let mut after = file.after;
@@ -218,7 +241,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         name: name.to_string(),
         description: file.description,
         program: file.program,
-        arguments: file.arguments,
+        arguments: podman.unwrap_or(file.arguments),
         order: file.order,
         restart: file.restart,
         weight: file.limits.cpu_weight,
@@ -234,11 +257,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         io_write_ops: file.limits.io_write_ops,
         threads: file.limits.threads,
         open_files: file.limits.open_files,
-        environment: file
-            .environment
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect(),
+        environment,
         enabled: file.enabled,
         outbound: network.outbound,
         listen: network.listen.iter().map(|p| (u32::from(p.first), p.count())).collect(),
@@ -250,7 +269,9 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         jit: file.permissions.memory.jit,
         domain: file.permissions.domain,
         people: file.permissions.people,
-        places: file.permissions.places(),
+        places,
+        folders,
+        container: file.container.is_some(),
         mounts: file.permissions.files.mount.clone(),
         whole_tree: file.permissions.runs_with_your_access,
         device_class: {
@@ -276,7 +297,7 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
         sockets: file.sockets,
         on_connection: file.start == Start::OnConnection,
         stop_signal: file.stop.signal,
-        stop_timeout: u64::from(file.stop.timeout) * SECOND,
+        stop_timeout,
         groups: file.groups,
         timer: file.timer.is_some(),
         reopen: file.logs.map(|logs| logs.reopen),

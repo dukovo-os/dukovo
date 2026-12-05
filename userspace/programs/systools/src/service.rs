@@ -1204,8 +1204,9 @@ mod tests {
         let service = manifest::service::from_toml(text).unwrap();
         assert_eq!(
             podman_line("web", &service).unwrap(),
-            "/applications/commands/podman --root /system/state/services/web/storage \
-             --runroot /system/live/web/storage run --name service-web --replace --rm \
+            "/applications/io.podman.podman/bin/podman --root \
+             /system/state/services/web/storage --runroot /system/live/web/storage \
+             --tmpdir /system/live/web/libpod run --name service-web --replace --rm \
              --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 \
              -e 'A=it'\\''s' docker.io/library/nginx:1.29.3 nginx -g 'daemon off;'"
         );

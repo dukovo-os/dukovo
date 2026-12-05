@@ -67,6 +67,11 @@ fn file(text: &str) -> String {
     format!("service_version = 1\nprogram = \"/system/commands/true\"\n{text}")
 }
 
+/// Whether the path `inner` is `outer` or beneath it.
+fn beneath(inner: &str, outer: &str) -> bool {
+    inner.strip_prefix(outer).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The error reading `text` gives, as service check says it.
 fn error(text: &str) -> String {
     service::from_toml(text).unwrap_err().to_string()
@@ -1982,8 +1987,8 @@ fn a_container_service_runs_podman_with_the_arguments_of_its_file() {
     assert_eq!(
         line,
         "--root /system/state/services/website/storage \
-         --runroot /system/live/services/web/storage run --name service-website --replace --rm \
-         --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 \
+         --runroot /system/live/services/web/storage --tmpdir /system/live/services/web/libpod \
+         run --name service-website --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 \
          -p 8080:80 -v /shared/www:/usr/share/nginx/html:ro -e NGINX_PORT=80 \
          docker.io/library/nginx:1.29.3 nginx -g daemon off;"
     );
@@ -1994,8 +1999,15 @@ fn a_container_service_without_an_account_has_the_live_folder_of_its_name() {
     let service = service::from_toml(&container_file("")).unwrap();
     let words = service::arguments("site", &service).unwrap();
     assert_eq!(
-        words[..4],
-        ["--root", "/system/state/services/site/storage", "--runroot", "/system/live/site/storage"]
+        words[..6],
+        [
+            "--root",
+            "/system/state/services/site/storage",
+            "--runroot",
+            "/system/live/site/storage",
+            "--tmpdir",
+            "/system/live/site/libpod"
+        ]
     );
     assert_eq!(words.last().unwrap(), "docker.io/library/nginx:1.29.3");
     assert_eq!(service::live_folder("site", Some("web")), "/system/live/services/web");
@@ -2015,7 +2027,7 @@ fn what_a_container_adds_to_its_command_line_is_in_the_order_of_the_design() {
     let service = service::from_toml(&text).unwrap();
     let words = service::arguments("web", &service).unwrap();
     assert_eq!(
-        words[9..],
+        words[11..],
         [
             "--pull=always",
             "--sdnotify=ignore",
@@ -2272,13 +2284,112 @@ fn a_container_s_other_settings_are_checked_as_the_file_s_are() {
 }
 
 #[test]
-fn a_container_view_adds_podman_s_folder_and_fuse() {
-    use service::{ALWAYS, CONTAINER_ALWAYS};
+fn a_container_view_adds_podman_s_folder_and_the_devices_hull_attaches() {
+    use service::{ALWAYS, CONTAINER_ALWAYS, CONTAINER_ROOT, PODMAN, PODMAN_BUNDLE};
     assert_eq!(
         CONTAINER_ALWAYS,
-        [("/applications/io.podman.podman", false), ("/devices/fuse", true)]
+        [(PODMAN_BUNDLE, false), ("/devices/fuse", true), ("/devices/pts", true)]
     );
-    for (path, _) in CONTAINER_ALWAYS {
-        assert!(ALWAYS.iter().all(|(always, _)| always != path), "{path}");
+    assert!(PODMAN.starts_with(&format!("{PODMAN_BUNDLE}/")));
+    for (path, _) in CONTAINER_ALWAYS.iter().chain(CONTAINER_ROOT) {
+        assert!(ALWAYS.iter().all(|(always, _)| !beneath(path, always)), "{path}");
     }
+}
+
+#[test]
+fn a_container_service_holds_its_folders_and_root_s_shared_places_only_as_root() {
+    let paths = |account| -> Vec<(String, bool)> {
+        service::container_places("site", account)
+            .into_iter()
+            .map(|place| (place.path, place.write))
+            .collect()
+    };
+    let own = |path: &str| (path.to_string(), true);
+    let always: Vec<(String, bool)> =
+        service::CONTAINER_ALWAYS.iter().map(|&(path, write)| (path.to_string(), write)).collect();
+    let mut as_root = always.clone();
+    as_root.extend([
+        own("/system/state/services/site"),
+        own("/system/live/site"),
+        own("/system/state/hull"),
+        own("/system/live/containers/networks"),
+        own("/system/live/lock"),
+    ]);
+    assert_eq!(paths(None), as_root);
+    let mut as_web = always;
+    as_web.extend([own("/system/state/services/site"), own("/system/live/services/web")]);
+    assert_eq!(paths(Some("web")), as_web);
+}
+
+#[test]
+fn spark_makes_a_container_s_state_folder_before_what_is_in_it() {
+    assert_eq!(
+        service::container_folders("site", None),
+        [
+            "/system/state/services/site",
+            "/system/state/services/site/tmp",
+            "/system/live/site",
+            "/system/live/containers/networks",
+        ]
+    );
+    assert_eq!(
+        service::container_folders("site", Some("web")),
+        [
+            "/system/state/services/site",
+            "/system/state/services/site/tmp",
+            "/system/live/services/web",
+        ]
+    );
+    // Each folder Spark makes beneath /system/live is a place of the view,
+    // and the temporary files' folder is in the state folder.
+    let places = service::container_places("site", None);
+    for folder in service::container_folders("site", None) {
+        assert!(
+            places.iter().any(|place| place.write && beneath(&folder, &place.path)),
+            "{folder}"
+        );
+    }
+}
+
+#[test]
+fn podman_gets_a_home_of_its_own_only_with_an_account() {
+    let as_root = service::from_toml(&container_file("")).unwrap();
+    assert_eq!(
+        service::container_environment("site", &as_root),
+        ["TMPDIR=/system/state/services/site/tmp"]
+    );
+    let as_web = service::from_toml(&format!("account = \"web\"\n{}", container_file(""))).unwrap();
+    assert_eq!(
+        service::container_environment("site", &as_web),
+        [
+            "TMPDIR=/system/state/services/site/tmp",
+            "HOME=/system/state/services/site",
+            "XDG_RUNTIME_DIR=/system/live/services/web",
+        ]
+    );
+    // What the file's environment sets is the file's.
+    let set = service::from_toml(&format!(
+        "account = \"web\"\n{}[environment]\nTMPDIR = \"/shared/data\"\n",
+        container_file("")
+    ))
+    .unwrap();
+    let variables = service::container_environment("site", &set);
+    assert_eq!(variables.len(), 2);
+    assert!(variables.iter().all(|variable| !variable.starts_with("TMPDIR=")));
+    assert!(
+        service::container_environment("true", &service::from_toml(&file("")).unwrap()).is_empty()
+    );
+}
+
+#[test]
+fn spark_waits_for_podman_to_remove_a_container_after_its_stop_timeout() {
+    let container = service::from_toml(&(container_file("") + "[stop]\ntimeout = 30\n")).unwrap();
+    assert_eq!(service::stop_wait(&container), 30 + service::STOP_MARGIN);
+    let words = service::arguments("site", &container).unwrap();
+    assert!(words.contains(&"--stop-timeout=30".to_string()));
+    let plain = service::from_toml(
+        "service_version = 2\nprogram = \"/system/commands/true\"\n[stop]\ntimeout = 30\n",
+    )
+    .unwrap();
+    assert_eq!(service::stop_wait(&plain), 30);
 }
