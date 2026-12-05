@@ -4230,23 +4230,35 @@ static void interfaces_answered(int udp) {
 	close(pipes[1]);
 }
 
+// Whether the program has a linuxd to answer what the kernel does not:
+// Linux always does, and on Dukovo a program that `linux run` started, which
+// gets a netlink route socket from it; one run by its name gets
+// EAFNOSUPPORT.
+static int has_linuxd(void) {
+	if(!on_dukovo)
+		return 1;
+	int netlink = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0);
+	if(netlink < 0) {
+		CHECK(errno == EAFNOSUPPORT);
+		return 0;
+	}
+	close(netlink);
+	return 1;
+}
+
 // The interface requests of ioctl, which a program makes where it does not
 // ask netlink: musl's if_nametoindex and if_indextoname, busybox's `ip` and
-// `ifconfig`. On Dukovo they are linuxd's to answer (ADR 0638), and a
-// program run by its name has none, so the first request tells which of the
-// two this run is.
+// `ifconfig`. On Dukovo they are linuxd's to answer (ADR 0638), which a
+// program run by its name does not have.
 static void interfaces(void) {
 	int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	CHECK(udp >= 0);
 	if(udp < 0)
 		return;
-	struct ifreq request;
-	ifreq_named(&request, "lo");
-	errno = 0;
-	if(on_dukovo && ioctl(udp, SIOCGIFINDEX, &request) == -1 && errno == ENOTTY)
-		interfaces_without_linuxd(udp);
-	else
+	if(has_linuxd())
 		interfaces_answered(udp);
+	else
+		interfaces_without_linuxd(udp);
 	close(udp);
 }
 

@@ -171,22 +171,16 @@ const STEP: usize = linux_call::COPY_MAX as usize;
 /// it answers radix-file(2)'s `socket_option` for the kind of socket it is:
 /// a network socket for `kind`, a Unix socket, which says that it has none,
 /// for `unix_kind`. The kernel's table asks the same to tell the two apart
-/// (`flavor` of sockets.rs); what answers that it is no socket, or has no
-/// such method, is not one.
-fn answers_socket_kind(slot: u32) -> Result<bool, i32> {
+/// (`flavor` of sockets.rs); what refuses both, a file of linuxd's such as
+/// a netlink socket among them, is not one.
+fn answers_socket_kind(slot: u32) -> bool {
     let ask = |option| file::socket_option(&SYS, slot, option, false, 0);
-    let answer = match ask(SocketOption::Kind) {
+    match ask(SocketOption::Kind) {
+        Ok(_) => true,
         Err(status) if Kernel::from_status(status) == Some(Kernel::NotSupported) => {
-            ask(SocketOption::UnixKind)
+            ask(SocketOption::UnixKind).is_ok()
         }
-        answer => answer,
-    };
-    match answer {
-        Ok(_) => Ok(true),
-        Err(status) => match Kernel::from_status(status) {
-            Some(Kernel::NotSocket | Kernel::WrongKind | Kernel::NoSuchMethod) => Ok(false),
-            _ => Err(errno_of(status)),
-        },
+        Err(_) => false,
     }
 }
 
@@ -256,9 +250,9 @@ impl Process for Call {
 
     fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32> {
         self.take(fd, self.scratch)?;
-        let asked = answers_socket_kind(self.scratch);
+        let socket = answers_socket_kind(self.scratch);
         let _ = capability::delete(&SYS, self.scratch);
-        asked
+        Ok(socket)
     }
 
     fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
