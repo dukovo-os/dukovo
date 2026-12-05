@@ -509,9 +509,10 @@ pub fn route(space: &NetworkSpace, to: IpAddress) -> Route {
 
 /// The stacks and the addresses on them where a socket of a space bound to
 /// `address` (any if none) and to the interface numbered `device` (0 for
-/// none), of `versions` of IP, is: its `lo` when that is up, and its place on a
-/// segment, for any address at its own addresses there and for one of its own
-/// at that one.
+/// none), of `versions` of IP, is: its `lo`, up or down, as a Linux socket
+/// binds and listens on a `lo` that is down (nothing is sent through it
+/// until it is up), and its place on a segment, for any address at its own
+/// addresses there and for one of its own at that one.
 pub type Stacks = Flatten<array::IntoIter<Option<(InterfaceRef, Option<IpAddress>)>, 3>>;
 
 impl NetworkSpace {
@@ -591,7 +592,7 @@ impl NetworkSpace {
         let mut found: [Option<(InterfaceRef, Option<IpAddress>)>; 3] = [None, None, None];
         let mut at = 0;
         let lo_has = |address: IpAddress| self.loopback.stack.lock().has_address(address);
-        if (device == 0 || device == 1) && self.is_up() && address.is_none_or(lo_has) {
+        if (device == 0 || device == 1) && address.is_none_or(lo_has) {
             found[at] = Some((self.lo(), address));
             at += 1;
         }

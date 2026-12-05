@@ -43,12 +43,16 @@ are the machine's own, with nothing to copy.
   another space's capability is `wrong_kind`.
 - **Making one.** `make_space` (radix-network(2), method 11, version 8)
   makes a space from a network capability and gives back a capability
-  with every right. The space keeps that capability's rights and ports as
-  its `Authority`: what its sockets and published ports may use of the
-  machine. Its `lo` is up. `unshare(CLONE_NEWNET)` and `clone` with it
-  (ADR 0639) make one below the caller's, with the rights of the
-  capability in the caller's `SLOT_NETWORK`, its `lo` down as Linux's is,
-  and on no segment. A process `join`s a space (radix-process(2), version
+  with every right. The space keeps as its `Authority` what that
+  capability and the caller's other network capabilities allow together:
+  the rights of all of them, and the ports of the first with the receive
+  right. That is what its sockets and published ports may use of the
+  machine. A person's session holds the send right and the receive right
+  (from port 1024) in two capabilities, and a container of theirs both
+  connects out and publishes. Its `lo` is up. `unshare(CLONE_NEWNET)` and
+  `clone` with it (ADR 0639) make one below the caller's, with what the
+  caller's network capabilities allow (in a space, its space's), its `lo`
+  down as Linux's is, and on no segment. A process `join`s a space (radix-process(2), version
   16) with the read right; its `SLOT_NETWORK` then holds a capability to
   it and its other network slots are empty, so that it holds no network
   capability of the machine's.
@@ -72,7 +76,9 @@ are the machine's own, with nothing to copy.
   another member's address in the segment's prefix; `Gateway` for the
   gateway's address; and `Outside` for the rest. A space has no multicast
   and no broadcast, and a space with no place on a segment has only its
-  loopback: any other address is `unreachable`.
+  loopback: any other address is `unreachable`. A socket binds and
+  listens on `lo` whether it is up or down, as on Linux; nothing is sent
+  through it until it is up.
 - **Outside.** A socket that connects or sends outside the segment is made
   on the machine's stack that routes to the address, with a port from the
   machine's tables taken through the space's `Authority`, exactly as a

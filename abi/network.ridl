@@ -413,9 +413,11 @@ interface network = 0x000f version 8 {
     /// container's network, and puts a capability with every right to it
     /// in slot `to`. It has a loopback of its own, up, and no place on a
     /// segment; its sockets, and the ports it publishes, may use of the
-    /// machine what this capability's rights and ports allow, and the
-    /// caller's user owns it. Needs the send or the receive right. (Since
-    /// version 8, ADR 0638.)
+    /// machine what this capability and the other network capabilities in
+    /// the caller's network slots allow together: the rights of all of
+    /// them, and the ports of the first with the receive right, this one
+    /// first. The caller's user owns it. Needs the send or the receive
+    /// right. (Since version 8, ADR 0638.)
     method make_space = 11 (to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory];
     /// Puts in slot `to` a capability, with every right, to the caller's

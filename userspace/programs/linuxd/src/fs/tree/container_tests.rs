@@ -317,9 +317,11 @@ fn a_machines_cgroup_is_as_it_was() {
 }
 
 #[test]
-fn the_socket_files_are_owned_by_the_inside_user() {
+fn the_socket_files_are_owned_by_linuxd_itself() {
+    // linuxd opens them as itself: owned by the container's root, they
+    // would refuse it (EACCES).
     let attr = tree().attr(Node::Fixed(Fixed::Netlink), 80001).unwrap();
-    assert_eq!((attr.user, attr.group), (0, 0));
+    assert_eq!((attr.user, attr.group), (1000, 100));
 }
 
 /// Every file of every process, and the lists and links that name them,

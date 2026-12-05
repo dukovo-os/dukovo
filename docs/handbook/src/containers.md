@@ -207,7 +207,7 @@ otherwise:
 
 ```json
 "annotations": {
-	"org.dukovo.hull.ports": "8080:80,5353:53/udp"
+	"org.dukovo.hull.ports": "8080:80,8053:53/udp"
 }
 ```
 

@@ -224,7 +224,7 @@ space (*radix-network-space*(2)) made for the container, on the segment
 that the annotation _org.dukovo.hull.network_ names, *default* if it is
 left out or empty. The annotation _org.dukovo.hull.ports_ lists ports to
 publish, _HOST:CONTAINER_ and _/udp_ for UDP (TCP otherwise), separated by
-commas, as _8080:80,5353:53/udp_; a machine port listed twice is refused.
+commas, as _8080:80,8053:53/udp_; a machine port listed twice is refused.
 The container has *lo* and *eth0* with its address on the segment, reaches
 the other containers of the segment by theirs, and reaches the machine at
 the segment's gateway, the first host: its resolver at port 53 and any

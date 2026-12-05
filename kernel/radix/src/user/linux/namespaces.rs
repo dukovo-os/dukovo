@@ -81,7 +81,7 @@ pub fn subject(user: &UserRef, whose: Whose) -> Result<Subject> {
     let Whose::Number(number) = whose else { return Ok(None) };
     let machine =
         numbers::named_by(&user.process, u64::from(number)).ok_or(Error::Errno(ENOENT))?;
-    let process = crate::user::posix::find_process(&user.process, machine)
+    let process = crate::user::posix::find_any_process(&user.process, machine)
         .map_err(|_| Error::Errno(ENOENT))?;
     if process.user() != user.process.user() {
         return fail(EACCES);
@@ -908,8 +908,9 @@ pub(super) fn mount_errno(err: radix_vfs::Error) -> i32 {
     errno::from_status(crate::fs::status(err))
 }
 
-/// The authority a network space made below the caller's has: the rights
-/// and ports of the capability in its SLOT_NETWORK, or its space's.
+/// The authority a network space made below the caller's has: what the
+/// network capabilities in its network slots allow together, or, in a
+/// space, its space's within the capability in its SLOT_NETWORK.
 fn net_authority(user: &UserRef) -> Authority {
     let none = Authority { rights: Rights::NONE, ports: (0, 0) };
     let Ok(cap) = objects::capability(user.cspace, SLOT_NETWORK) else { return none };
@@ -918,12 +919,12 @@ fn net_authority(user: &UserRef) -> Authority {
             let held = space.authority();
             Authority { rights: held.rights.intersection(cap.rights()), ports: held.ports }
         }
-        None => match cap.range() {
-            Some(ports) if cap.kind() == ObjectKind::Network => {
-                Authority { rights: cap.rights(), ports }
-            }
-            _ => none,
-        },
+        // As a space made with radix-network(2)'s `make_space`: what the
+        // caller's network capabilities allow together.
+        None if cap.kind() == ObjectKind::Network => {
+            crate::user::network::held_authority(user, None)
+        }
+        None => none,
     }
 }
 

@@ -455,7 +455,7 @@ fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
 pub fn namespace_of(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let a = NamespaceOfArgs::decode(args)?;
     let machine = numbers::named_by(&user.process, a.pid).ok_or(error(Kernel::NoSuchProcess))?;
-    let process = super::posix::find_process(&user.process, machine)?;
+    let process = super::posix::find_any_process(&user.process, machine)?;
     if process.user() != user.process.user() {
         return Err(error(Kernel::NotPermitted));
     }

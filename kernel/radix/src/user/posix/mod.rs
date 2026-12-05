@@ -335,6 +335,20 @@ pub(crate) fn find_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
     })
 }
 
+/// The process numbered `pid` (a machine number), as [`find_process`]
+/// finds it, or one that has made no POSIX call yet and so is in no tree:
+/// a container's process 1, which Hull makes and sets up and which does
+/// not run until `start`, while a runtime's tests read its
+/// `/proc/<n>/ns` links (ADR 0639).
+///
+/// # Errors
+///
+/// no_such_process if no process has the number.
+pub(crate) fn find_any_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
+    find_process(me, pid)
+        .or_else(|err| crate::user::objects::process_by_number(pid).ok_or(err))
+}
+
 /// Where process `pid` is in the tree, for `/processes`: its parent, process
 /// group and session, and whether it has ended unreaped (a zombie); none
 /// if it is not in the tree.

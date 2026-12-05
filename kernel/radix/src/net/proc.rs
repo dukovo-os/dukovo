@@ -345,11 +345,16 @@ fn sockets(
             stack.sockets().filter(|socket| socket.tcp == tcp && socket.is_ipv6() == v6).filter(own)
         {
             // Ports are taken one socket each, so one at the same place
-            // is the same socket.
+            // is the same socket. A space's socket bound to any address
+            // has a part on its `lo` at any address and one on its segment
+            // at its own address there, which is that socket again: Linux
+            // shows it once, at any address.
             let once = !tcp || socket.state == State::Listen;
+            let any = (None, socket.local.1);
             let seen = once
                 && shown.iter().any(|other: &Shown| {
-                    other.local == socket.local && other.state == socket.state
+                    let same = other.local == socket.local || (mine.is_some() && other.local == any);
+                    same && other.state == socket.state
                 });
             if !seen && shown.push_within_capacity(socket).is_err() {
                 break;

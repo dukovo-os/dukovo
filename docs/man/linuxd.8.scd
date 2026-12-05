@@ -219,7 +219,9 @@ are absent, as the kernel has no CPU quota and no CPU sets.
 
 A netlink socket of the *NETLINK_ROUTE* protocol is a file of linuxd's
 filesystem, in a folder no one lists, which linuxd opens and gives to the
-program as the descriptor *socket* returns. It answers the dump requests
+program as the descriptor *socket* returns. The file and its folder are
+linuxd's own, mode 0600 and 0500, in a container too, and no program's
+view reaches them. It answers the dump requests
 *RTM_GETLINK*, *RTM_GETADDR* and *RTM_GETROUTE*, and an *RTM_GETLINK* for
 one interface by number or name (ENODEV for one it has not), which is what
 *getifaddrs*(3), Go's *net.Interfaces* and Node's *os.networkInterfaces*

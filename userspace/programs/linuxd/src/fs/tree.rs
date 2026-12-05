@@ -84,7 +84,9 @@ pub struct Tree<K: Kernel> {
     netlinks: Arc<Netlinks>,
     /// The file the launcher wrote the sandbox's mounts to.
     mounts: Option<String>,
-    /// The user and group of linuxd, who owns the socket files.
+    /// The user and group of linuxd, who owns the socket files: its own
+    /// ids, in a container too, as the kernel checks linuxd's own opening
+    /// of them against those.
     owner: (u32, u32),
     /// The container linuxd serves, if it serves one: its processes by
     /// their numbers there, its owners, its host name and its limits.
@@ -122,11 +124,11 @@ impl<K: Kernel> Tree<K> {
 
     /// The tree of a container: only the processes that have a number in
     /// its space, shown by those numbers, with the owners its user map
-    /// gives, and its host name and limits.
+    /// gives, and its host name and limits. The socket files keep
+    /// linuxd's own owner: linuxd opens them through its own root, as
+    /// itself, and no view of the container's reaches them.
     #[must_use]
     pub fn in_container(mut self, container: Box<dyn Container>) -> Tree<K> {
-        let users = container.users();
-        self.owner = (users.user(self.owner.0), users.group(self.owner.1));
         self.container = Some(container);
         self
     }
