@@ -1262,10 +1262,10 @@ index 3f01f62..ad52152 100644
  
 diff --git a/pkg/specgen/generate/storage_radix.go b/pkg/specgen/generate/storage_radix.go
 new file mode 100644
-index 0000000..d488efb
+index 0000000..e8629a6
 --- /dev/null
 +++ b/pkg/specgen/generate/storage_radix.go
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,14 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -1277,18 +1277,8 @@ index 0000000..d488efb
 +)
 +
 +func imageRunPath(ctx context.Context, img *libimage.Image) (string, error) {
-+	if img != nil {
-+		inspectData, err := img.Inspect(ctx, nil)
-+		if err != nil {
-+			return "", err
-+		}
-+		if inspectData.Os == "freebsd" {
-+			return "/var/run", nil
-+		}
-+		return "/run", nil
-+	} else {
-+		return "/var/run", nil
-+	}
++	// The images of Radix are Linux's, whose run folder is /run.
++	return "/run", nil
 +}
 diff --git a/pkg/specgen/generate/validate_radix.go b/pkg/specgen/generate/validate_radix.go
 new file mode 100644
