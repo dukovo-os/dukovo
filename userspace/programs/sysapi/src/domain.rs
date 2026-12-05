@@ -6,6 +6,19 @@
 //! the CPU time the processes of a domain have used. linuxd's `cpu.stat`
 //! and Hull's `events --stats` both sum it, so that a container's cgroup
 //! and Podman's `stats` give the same figure.
+//!
+//! [`value`] and [`number`] read any `key: value` file under `/processes`
+//! (radix-proc(5)): linuxd reads a process's `status`, and the machine's
+//! `stat`, `meminfo`, `uptime` and `load`, through them, and
+//! [`CpuTime`] reads `user_ns` and `system_ns` of a `status`. They check no
+//! file's name, so a caller names the file it means.
+//!
+//! The CPU time is the sum over the processes that exist when the files are
+//! read. The time of a process that has ended leaves the sum, so the total
+//! falls when one ends, which a counter of CPU time must not do.
+
+/// The bytes of memory a page of the kernel's accounting is.
+pub const PAGE_BYTES: u64 = 4096;
 
 /// The value of the line `key: value` of `text`, a file of such lines.
 /// The key is matched whole, so `user` finds `user: 0` and not

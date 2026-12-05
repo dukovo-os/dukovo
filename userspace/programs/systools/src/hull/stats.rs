@@ -10,15 +10,22 @@
 //! processes have used, without linuxd's own, which linuxd's `cpu.stat`
 //! leaves out too; both sum it with `sysapi::domain::CpuTime`.
 //!
+//! The sum covers the processes that are alive when it is made, so it falls
+//! when a process ends: the kernel keeps no counter that holds the time of
+//! processes that have ended. Podman reads a total that falls as a restart of
+//! the container, so a container that starts and ends short processes shows
+//! odd CPU figures in `podman stats`. docs/deferred.md lists the counter that
+//! would fix it.
+//!
 //! The statistics have no `network_interfaces`: a network space keeps no
 //! counters yet, and Podman shows 0 for a container that lists none.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sysapi::domain::{CpuTime, PAGE_BYTES};
 
-/// The bytes of memory a page of the kernel's accounting is.
-const PAGE_BYTES: u64 = 4096;
+use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
 
 /// What the domain keeps, as the keeper reads it and sends it to `events`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +48,28 @@ pub struct Figures {
     pub read_bytes: u64,
     /// The bytes it has written to disks.
     pub written_bytes: u64,
+}
+
+/// The CPU time of the processes of a domain whose numbers are `names`, but
+/// the one numbered `skip` (linuxd, which linuxd's `cpu.stat` leaves out as
+/// well). `status_of` gives the `status` file of the process of a name, and
+/// `None` for a process that ended since the list was read.
+pub fn cpu_time<N: AsRef<str>>(
+    names: impl IntoIterator<Item = N>,
+    skip: u64,
+    mut status_of: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> CpuTime {
+    let mut cpu = CpuTime::default();
+    for name in names {
+        let name = name.as_ref();
+        if name.parse() == Ok(skip) {
+            continue;
+        }
+        if let Some(status) = status_of(name) {
+            cpu.add_status(&status);
+        }
+    }
+    cpu
 }
 
 #[derive(Serialize)]
@@ -110,9 +139,9 @@ struct Transfer {
 /// When `id` does not go into JSON, which it always does as text.
 pub fn event(id: &str, figures: &Figures) -> serde_json::Result<String> {
     let pages = |count: u64| count.saturating_mul(PAGE_BYTES);
-    let limit = if figures.limit_pages == u64::MAX { u64::MAX } else { pages(figures.limit_pages) };
+    let limit = if figures.limit_pages == NO_LIMIT { u64::MAX } else { pages(figures.limit_pages) };
     let thread_limit =
-        if figures.thread_limit == u32::MAX { 0 } else { u64::from(figures.thread_limit) };
+        if figures.thread_limit == NO_THREAD_LIMIT { 0 } else { u64::from(figures.thread_limit) };
     let event = Event {
         r#type: "stats",
         id,
@@ -162,6 +191,10 @@ mod tests {
         }
     }
 
+    /// The line of this test is the text that libpod/runtimestats'
+    /// `statsFixture` holds in the patch of Podman's libpod
+    /// (ports/podman/patches/0002), which parses it: a field renamed on one
+    /// side fails a test on the other.
     #[test]
     fn the_line_has_the_fields_podman_reads_in_runcs_shape() {
         assert_eq!(
@@ -172,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_domain_without_limits_gives_runcs_numbers_for_none() {
-        let free = Figures { limit_pages: u64::MAX, thread_limit: u32::MAX, ..figures() };
+        let free = Figures { limit_pages: NO_LIMIT, thread_limit: NO_THREAD_LIMIT, ..figures() };
         let line: serde_json::Value = serde_json::from_str(&event("db", &free).unwrap()).unwrap();
         assert_eq!(line["data"]["memory"]["usage"]["limit"], u64::MAX);
         assert_eq!(line["data"]["pids"]["limit"], 0);
@@ -200,5 +233,20 @@ mod tests {
         let line: serde_json::Value = serde_json::from_str(&event("x", &huge).unwrap()).unwrap();
         assert_eq!(line["data"]["memory"]["usage"]["usage"], u64::MAX);
         assert_eq!(line["data"]["cpu"]["usage"]["total"], u64::MAX);
+    }
+
+    #[test]
+    fn the_cpu_time_leaves_out_linuxd_and_the_processes_that_ended() {
+        let statuses = |name: &str| match name {
+            "7" => Some(b"user_ns: 100\nsystem_ns: 10\n".to_vec()),
+            "9" => Some(b"user_ns: 5000\nsystem_ns: 500\n".to_vec()),
+            "12" => Some(b"user_ns: 20\nsystem_ns: 2\n".to_vec()),
+            _ => None,
+        };
+        // Process 9 is linuxd; 13 has ended since the list was read.
+        let time = cpu_time(["7", "9", "12", "13"], 9, statuses);
+        assert_eq!(time, CpuTime { user_ns: 120, system_ns: 12 });
+        // A name that is no number is not the skipped one.
+        assert_eq!(cpu_time(["x"], 0, |_| Some(b"user_ns: 1\n".to_vec())).user_ns, 1);
     }
 }

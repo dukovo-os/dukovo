@@ -1815,10 +1815,10 @@ index 7806a31..c3290bd 100644
  
 diff --git a/libpod/runtimestats/runtimestats.go b/libpod/runtimestats/runtimestats.go
 new file mode 100644
-index 0000000..9c17f32
+index 0000000..e1d4685
 --- /dev/null
 +++ b/libpod/runtimestats/runtimestats.go
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +// Package runtimestats reads the statistics that an OCI runtime prints for a
 +// running container with `events --stats ID`: runc's event of type "stats",
 +// as Hull prints it (hull(1)). It builds on every system, so that its
@@ -1882,8 +1882,9 @@ index 0000000..9c17f32
 +	} `json:"ioServiceBytesRecursive"`
 +}
 +
-+// NetworkInterface holds the counters of a network interface as
-+// runc's libcontainer writes them.
++// NetworkInterface holds the counters of a network interface. The keys are
++// Hull's own, which `hull events --stats` does not print yet: a network space
++// keeps no counters, so Podman shows 0 for the network.
 +type NetworkInterface struct {
 +	Name      string `json:"name"`
 +	RxBytes   uint64 `json:"rx_bytes"`
@@ -1913,40 +1914,50 @@ index 0000000..9c17f32
 +}
 diff --git a/libpod/runtimestats/runtimestats_test.go b/libpod/runtimestats/runtimestats_test.go
 new file mode 100644
-index 0000000..8daf148
+index 0000000..8d487f2
 --- /dev/null
 +++ b/libpod/runtimestats/runtimestats_test.go
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,58 @@
 +package runtimestats
 +
 +import "testing"
 +
-+// statsFixture is the line `hull events --stats ID` prints, in the text of
-+// the form hull(1) documents for it.
-+const statsFixture = `{"type":"stats","id":"c1","data":{` +
-+	`"cpu":{"usage":{"total":3000,"user":2000,"kernel":1000}},` +
-+	`"memory":{"usage":{"usage":4096,"max":8192,"limit":16384},"raw":{}},` +
-+	`"pids":{"current":3,"limit":100},` +
-+	`"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":10},{"op":"write","value":20}]},` +
-+	`"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}` + "\n"
++// statsFixture is the line `hull events --stats web` prints. The test of
++// event() in userspace/programs/systools/src/hull/stats.rs expects this very
++// text, so a field renamed on one side fails a test on the other.
++const statsFixture = `{"type":"stats","id":"web","data":{"cpu":{"usage":{"total":3001500000,"user":3000000000,"kernel":1500000}},"memory":{"usage":{"usage":1228800,"max":2097152,"limit":134217728},"raw":{}},"pids":{"current":5,"limit":64},"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":4096},{"op":"write","value":8192}]}}}`
++
++// networkFixture is a line with the network counters in the keys Hull will use
++// when it prints them; Hull's line has none yet.
++const networkFixture = `{"type":"stats","id":"web","data":{"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}`
 +
 +func TestParse(t *testing.T) {
-+	s, err := Parse("c1", []byte(statsFixture))
++	s, err := Parse("web", []byte(statsFixture+"\n"))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	if s.CPU.Usage.Total != 3000 || s.CPU.Usage.User != 2000 || s.CPU.Usage.Kernel != 1000 {
++	if s.CPU.Usage.Total != 3001500000 || s.CPU.Usage.User != 3000000000 || s.CPU.Usage.Kernel != 1500000 {
 +		t.Errorf("cpu: %+v", s.CPU)
 +	}
-+	if s.Memory.Usage.Usage != 4096 || s.Memory.Usage.Max != 8192 || s.Memory.Usage.Limit != 16384 {
++	if s.Memory.Usage.Usage != 1228800 || s.Memory.Usage.Max != 2097152 || s.Memory.Usage.Limit != 134217728 {
 +		t.Errorf("memory: %+v", s.Memory)
 +	}
-+	if s.Pids.Current != 3 || s.Pids.Limit != 100 {
++	if s.Pids.Current != 5 || s.Pids.Limit != 64 {
 +		t.Errorf("pids: %+v", s.Pids)
 +	}
 +	b := s.Blkio.IoServiceBytesRecursive
-+	if len(b) != 2 || b[0].Op != "read" || b[0].Value != 10 || b[1].Op != "write" || b[1].Value != 20 {
++	if len(b) != 2 || b[0].Op != "read" || b[0].Value != 4096 || b[1].Op != "write" || b[1].Value != 8192 {
 +		t.Errorf("blkio: %+v", b)
++	}
++	if len(s.NetworkInterfaces) != 0 {
++		t.Errorf("network: %+v", s.NetworkInterfaces)
++	}
++}
++
++func TestParseNetwork(t *testing.T) {
++	s, err := Parse("web", []byte(networkFixture))
++	if err != nil {
++		t.Fatal(err)
 +	}
 +	n := s.NetworkInterfaces
 +	if len(n) != 1 || n[0].Name != "eth0" || n[0].RxBytes != 111 || n[0].TxBytes != 222 {
@@ -1958,10 +1969,10 @@ index 0000000..8daf148
 +	if _, err := Parse("other", []byte(statsFixture)); err == nil {
 +		t.Error("a line for another container was accepted")
 +	}
-+	if _, err := Parse("c1", []byte(`{"type":"oom","id":"c1"}`)); err == nil {
++	if _, err := Parse("web", []byte(`{"type":"oom","id":"web"}`)); err == nil {
 +		t.Error("an event that is not stats was accepted")
 +	}
-+	if _, err := Parse("c1", []byte("not json")); err == nil {
++	if _, err := Parse("web", []byte("not json")); err == nil {
 +		t.Error("bad JSON was accepted")
 +	}
 +}

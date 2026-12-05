@@ -19,9 +19,9 @@
 //! file with `resource_domain info` of the domain.
 
 use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
-use sysapi::domain::CpuTime;
+use sysapi::domain::{CpuTime, PAGE_BYTES};
 
-use super::container::{Figures, PAGE_BYTES};
+use super::container::Figures;
 use super::text::Page;
 
 /// The controllers a container's domain has: those of the kernel's

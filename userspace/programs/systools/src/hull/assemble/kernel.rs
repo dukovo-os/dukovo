@@ -27,13 +27,12 @@ use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
-use sysapi::domain::CpuTime;
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
 use crate::hull::network::{Place, Prefixes};
 use crate::hull::plan::{Protocol, Publish};
-use crate::hull::stats::Figures;
+use crate::hull::stats::{Figures, cpu_time};
 use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
@@ -142,19 +141,14 @@ impl Kernel {
         let folder = new_descriptor(|to| resource_domain::processes(&SYS, domain, to))
             .map_err(failed("the domain's processes"))?;
         let processes = sysapi::dir::Dir::from(folder);
-        let ours =
-            |error: std::io::Error| format!("the domain's processes: {}", strip_os_error(&error));
-        let mut cpu = CpuTime::default();
-        for name in processes.names().map_err(ours)? {
-            if name.parse() == Ok(skip) {
-                continue;
-            }
-            // A process that ended since the list was read has no file.
-            let Ok(process) = processes.dir_at(&name) else { continue };
-            if let Ok((status, _)) = process.read("status", STATUS_MAX) {
-                cpu.add_status(&status);
-            }
-        }
+        let names = processes
+            .names()
+            .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))?;
+        // A process that ended since the list was read has no file.
+        let cpu = cpu_time(&names, skip, |name| {
+            let (status, _) = processes.dir_at(name).ok()?.read("status", STATUS_MAX).ok()?;
+            Some(status)
+        });
         Ok(Figures {
             user_ns: cpu.user_ns,
             system_ns: cpu.system_ns,

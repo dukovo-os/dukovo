@@ -22,9 +22,6 @@ use radix_abi::{host_name, number_space, resource_domain, startup, user_map};
 
 use crate::sys::{SYS, errno_of};
 
-/// The bytes of memory a page of the kernel's accounting is.
-pub const PAGE_BYTES: u64 = 4096;
-
 /// One range of a user or group map: the first inside id, the first
 /// outside id and how many ids, as a line of `uid_map` gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
