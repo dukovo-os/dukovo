@@ -527,7 +527,7 @@ machine asks for them.
 | Queued messages charged to a resource domain | ipc design note |
 | A process's handles freed before its parent is told it ended | ADR 0309 |
 | System V message queues (`msgget`, `msgsnd`, `msgrcv`), which PHP's `sysvmsg` extension needs; libc-test's `ipc_msg`; the Linux table has none either, so a container's programs get ENOSYS (ADR 0634) | ADR 0490, ADR 0499 |
-| Folders and symbolic links in `/dev/shm` | ADR 0490 |
+| Folders and symbolic links in `/dev/shm`, the machine's and a container's: making one there fails | ADR 0490 |
 | A memory filesystem, and so System V keys, for each account or view, as Linux's IPC namespaces: every service shares `/devices/shm`, as Linux's services share one namespace unless told otherwise | ADRs 0490, 0522 |
 | `ipcs` and `ipcrm`; `IPC_INFO`, `SHM_INFO`, `SEM_INFO` and the `*_STAT` commands that take an index | ADR 0490 |
 | `shmat`'s `SHM_EXEC` with write access, which Radix never maps together | ADR 0490 |

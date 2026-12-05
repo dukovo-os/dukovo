@@ -313,8 +313,8 @@ static void fd_link_case(void) {
 	char first[80];
 	char second[80];
 	char target[32];
-	snprintf(first, sizeof(first), "/dev/shm/view-link-%ld", (long)getpid());
-	snprintf(second, sizeof(second), "/dev/shm/view-log-%ld", (long)getpid());
+	snprintf(first, sizeof(first), "/tmp/view-link-%ld", (long)getpid());
+	snprintf(second, sizeof(second), "/tmp/view-log-%ld", (long)getpid());
 	snprintf(target, sizeof(target), "/dev/fd/%d", ends[1]);
 	CHECK(symlink(target, first) == 0);
 	// Relative, as a link to a neighbour often is.
