@@ -68,8 +68,8 @@ use radix_abi::Status;
 use radix_abi::errors::Kernel;
 use radix_hal::{SyscallRegs, UserMode};
 use radix_ipc::info::Info;
-use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, EPERM};
-use radix_linux::nr;
+use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, ENOTTY, EPERM};
+use radix_linux::{flags, nr};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub use robust::ending;
@@ -237,6 +237,14 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::PWRITEV => descriptors::pwritev(me, user, a[0], a[1], a[2], a[3])?,
         nr::CLOSE_RANGE => descriptors::close_range(me, user, a[0], a[1], a[2])?,
         nr::LSEEK => descriptors::lseek(me, user, a[0], a[1], a[2])?,
+        // An interface request (SIOCGIFFLAGS and the others) has no answer
+        // of the kernel's: it goes to linuxd (`forward`), which lists the
+        // links as its netlink sockets do, so that the two agree. A program
+        // without linuxd gets what any descriptor that takes no such request
+        // does.
+        nr::IOCTL if flags::is_interface_request(a[1] as u32) => {
+            forward::forward(me, user, regs.number, a).unwrap_or(Err(Error::Errno(ENOTTY)))?
+        }
         nr::IOCTL => descriptors::ioctl(me, user, a[0], a[1], a[2])?,
         nr::ACCESS => names::faccessat(user, paths::AT_FDCWD, a[0], a[1], 0)?,
         nr::FACCESSAT => names::faccessat(user, a[0], a[1], a[2], 0)?,

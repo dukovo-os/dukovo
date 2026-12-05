@@ -294,6 +294,26 @@ pub const FIONCLEX: u32 = 0x5450;
 /// `TCSBRK`: wait for the output to drain, or send a break.
 pub const TCSBRK: u32 = 0x5409;
 
+/// `SIOCGIFNAME`: the name of the interface whose number a `struct ifreq`
+/// holds.
+pub const SIOCGIFNAME: u32 = 0x8910;
+/// `SIOCGIFFLAGS`: the flags of the interface a `struct ifreq` names.
+pub const SIOCGIFFLAGS: u32 = 0x8913;
+/// `SIOCSIFFLAGS`: sets the flags of the interface a `struct ifreq` names.
+pub const SIOCSIFFLAGS: u32 = 0x8914;
+/// `SIOCGIFINDEX`: the number of the interface a `struct ifreq` names.
+pub const SIOCGIFINDEX: u32 = 0x8933;
+/// `SIOCGIFTXQLEN`: the length of the transmit queue of the interface a
+/// `struct ifreq` names.
+pub const SIOCGIFTXQLEN: u32 = 0x8942;
+
+/// Whether `request` is one of the interface requests, which the kernel
+/// does not answer: they read or change the network's links, which are
+/// linuxd's to list, so that they agree with netlink.
+pub fn is_interface_request(request: u32) -> bool {
+    matches!(request, SIOCGIFNAME | SIOCGIFFLAGS | SIOCSIFFLAGS | SIOCGIFINDEX | SIOCGIFTXQLEN)
+}
+
 /// The size of the kernel's `struct termios`, which `TCGETS` writes and
 /// `TCSETS` reads: four flag words, the line and 19 control characters.
 /// The C libraries' `struct termios` is longer; the kernel's is what the

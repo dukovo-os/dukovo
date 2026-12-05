@@ -9,8 +9,9 @@
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
 // descriptors, vectored reads and writes, a descriptor's owner, getcpu,
-// the vDSO, a PID namespace's numbers, sequenced packet sockets, System V
-// shared memory and semaphores, the namespace links of /proc/self/ns,
+// the vDSO, a PID namespace's numbers, sequenced packet sockets, the
+// interface requests of ioctl, System V shared memory and semaphores, the
+// namespace links of /proc/self/ns,
 // user namespaces and their maps, unshare and setns of every kind, a child
 // that is process 1 of a new PID namespace, bind mounts in a mount
 // namespace of the program's own, and a container's credentials, host name
@@ -50,6 +51,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
+#include <net/if.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -4153,6 +4155,101 @@ static void nested_owner(void) {
 	in_child(nested_owner_body);
 }
 
+// A `struct ifreq` that names interface `name` and holds nothing else.
+static void ifreq_named(struct ifreq *request, const char *name) {
+	memset(request, 0, sizeof(*request));
+	snprintf(request->ifr_name, sizeof(request->ifr_name), "%s", name);
+}
+
+// What a program that is run by its name gets of the interface requests: it
+// has no linuxd to forward them to, so each is ENOTTY, as it is of any
+// descriptor that takes no such request.
+static void interfaces_without_linuxd(int udp) {
+	struct ifreq request;
+	ifreq_named(&request, "lo");
+	CHECK_ERROR(ioctl(udp, SIOCGIFINDEX, &request), ENOTTY);
+	CHECK_ERROR(ioctl(udp, SIOCGIFFLAGS, &request), ENOTTY);
+	CHECK_ERROR(ioctl(udp, SIOCSIFFLAGS, &request), ENOTTY);
+	CHECK_ERROR(ioctl(udp, SIOCGIFTXQLEN, &request), ENOTTY);
+	request.ifr_ifindex = 1;
+	CHECK_ERROR(ioctl(udp, SIOCGIFNAME, &request), ENOTTY);
+	errno = 0;
+	CHECK(if_nametoindex("lo") == 0 && errno == ENOTTY);
+	char name[IF_NAMESIZE];
+	errno = 0;
+	CHECK(if_indextoname(1, name) == NULL && errno == ENOTTY);
+}
+
+// What Linux answers, and what a program run through `linux run`, which has
+// a linuxd, gets: the loopback is interface 1, found by its name and named
+// again by its number; its flags are up and loopback; a name or a number that
+// no interface has is ENODEV (ENXIO from if_indextoname); a request to set the
+// flags needs CAP_NET_ADMIN before it looks for the interface, which is not
+// tried as the superuser; and a descriptor that is no socket takes none of
+// the requests.
+static void interfaces_answered(int udp) {
+	struct ifreq request;
+	ifreq_named(&request, "lo");
+	CHECK(ioctl(udp, SIOCGIFINDEX, &request) == 0 && request.ifr_ifindex == 1);
+	CHECK(if_nametoindex("lo") == 1);
+	char name[IF_NAMESIZE];
+	CHECK(if_indextoname(1, name) == name && !strcmp(name, "lo"));
+	errno = 0;
+	CHECK(if_nametoindex("nonexistent") == 0 && errno == ENODEV);
+	errno = 0;
+	CHECK(if_indextoname(1000000, name) == NULL && errno == ENXIO);
+
+	ifreq_named(&request, "lo");
+	CHECK(ioctl(udp, SIOCGIFFLAGS, &request) == 0);
+	CHECK((request.ifr_flags & IFF_UP) && (request.ifr_flags & IFF_LOOPBACK));
+	short flags = request.ifr_flags;
+	ifreq_named(&request, "lo");
+	CHECK(ioctl(udp, SIOCGIFTXQLEN, &request) == 0 && request.ifr_qlen >= 0);
+	ifreq_named(&request, "nonexistent");
+	CHECK_ERROR(ioctl(udp, SIOCGIFFLAGS, &request), ENODEV);
+	CHECK_ERROR(ioctl(udp, SIOCGIFINDEX, &request), ENODEV);
+	CHECK_ERROR(ioctl(udp, SIOCGIFTXQLEN, &request), ENODEV);
+	request.ifr_ifindex = 1000000;
+	CHECK_ERROR(ioctl(udp, SIOCGIFNAME, &request), ENODEV);
+
+	if(geteuid() == 0) {
+		note("SIOCSIFFLAGS is not tried as the superuser");
+	} else {
+		ifreq_named(&request, "lo");
+		request.ifr_flags = flags;
+		CHECK_ERROR(ioctl(udp, SIOCSIFFLAGS, &request), EPERM);
+		ifreq_named(&request, "nonexistent");
+		CHECK_ERROR(ioctl(udp, SIOCSIFFLAGS, &request), EPERM);
+	}
+
+	int pipes[2];
+	CHECK(pipe(pipes) == 0);
+	ifreq_named(&request, "lo");
+	CHECK_ERROR(ioctl(pipes[0], SIOCGIFFLAGS, &request), ENOTTY);
+	close(pipes[0]);
+	close(pipes[1]);
+}
+
+// The interface requests of ioctl, which a program makes where it does not
+// ask netlink: musl's if_nametoindex and if_indextoname, busybox's `ip` and
+// `ifconfig`. On Dukovo they are linuxd's to answer (ADR 0638), and a
+// program run by its name has none, so the first request tells which of the
+// two this run is.
+static void interfaces(void) {
+	int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	CHECK(udp >= 0);
+	if(udp < 0)
+		return;
+	struct ifreq request;
+	ifreq_named(&request, "lo");
+	errno = 0;
+	if(on_dukovo && ioctl(udp, SIOCGIFINDEX, &request) == -1 && errno == ENOTTY)
+		interfaces_without_linuxd(udp);
+	else
+		interfaces_answered(udp);
+	close(udp);
+}
+
 struct test_case {
 	const char *name;
 	void (*run)(void);
@@ -4218,6 +4315,7 @@ static const struct test_case CASES[] = {
 	{"bind_through_link", bind_through_link},
 	{"setns_owner", setns_owner},
 	{"nested_owner", nested_owner},
+	{"interfaces", interfaces},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };

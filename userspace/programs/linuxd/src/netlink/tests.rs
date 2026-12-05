@@ -126,6 +126,10 @@ impl Process for Program {
         self.memory.node_of(fd)
     }
 
+    fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32> {
+        self.memory.is_kernel_socket(fd)
+    }
+
     fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
         self.memory.network_space()
     }

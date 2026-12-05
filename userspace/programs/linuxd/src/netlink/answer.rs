@@ -63,8 +63,8 @@ const RT_TABLE_MAIN: u8 = 254;
 const RTN_UNICAST: u8 = 1;
 
 /// The length of an interface's send queue, which Linux gives `lo` and a
-/// card alike.
-const TX_QUEUE_LEN: u32 = 1000;
+/// card alike. IFLA_TXQLEN and `SIOCGIFTXQLEN` both say it.
+pub(super) const TX_QUEUE_LEN: u32 = 1000;
 
 /// The RTM_NEWLINK for `link`: `flags` is NLM_F_MULTI in a list, 0 for
 /// the one interface a request asked about.
@@ -247,7 +247,7 @@ fn dump(table: Table, family: u8, machine: &dyn Machine, seq: u32, pid: u32) -> 
 }
 
 /// The interface a request names.
-fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
+pub(super) fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
     links.into_iter().find(|link| match lookup {
         Lookup::Index(index) => link.index == index,
         Lookup::Name(name) => link.name.as_bytes() == name,

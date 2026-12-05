@@ -35,9 +35,9 @@ below) shows them as the container sees them.
 *The forwarded calls.* The program's slot 57 (*SLOT_LINUX*) holds the
 send end of an endpoint, and linuxd's holds the receive end. A call the
 kernel's table does not know, a *socket* of a family the kernel does not
-have, and a socket call on a descriptor that is no socket of the
-kernel's, go there as a message with the call's number and six arguments
-(*radix-linux-call*(2)). A few threads of linuxd receive them. Each
+have, a socket call on a descriptor that is no socket of the kernel's, and
+an interface *ioctl*, go there as a message with the call's number and six
+arguments (*radix-linux-call*(2)). A few threads of linuxd receive them. Each
 takes a capability to the call, which reaches the program's memory and
 descriptors for as long as the call lasts, and replies with Linux's
 result. The threads take them in the last six of the 256 slots a
@@ -49,6 +49,9 @@ holds a thread of linuxd. The calls linuxd answers are:
 - *socket* of *AF_NETLINK*, and the socket calls on the sockets it makes
   (*connect*, *bind*, *getsockname*, *getpeername*, *sendto*, *sendmsg*,
   *recvfrom*, *recvmsg*, *shutdown*, *setsockopt* and *getsockopt*);
+- *ioctl* of the interface requests *SIOCGIFNAME*, *SIOCGIFFLAGS*,
+  *SIOCSIFFLAGS*, *SIOCGIFINDEX* and *SIOCGIFTXQLEN*, on a socket (NETLINK,
+  below), and ENOTTY for any other request that reaches it;
 - *personality*, which answers 0 to a question about the persona and to
   *PER_LINUX*, and EINVAL to any other;
 - *socket* of any other family the kernel has not: EAFNOSUPPORT.
@@ -265,6 +268,35 @@ its change mask (an MTU, a name), and for every other request to change
 link has; EADDRNOTAVAIL for one it has not; ENOSPC for more than four. A
 program in no space changes nothing: its request is EPERM, or EOPNOTSUPP
 for root, as the machine's network is the kernel's to set (*ip*(8)).
+
+*The interface requests.* BusyBox's *ip* and *ifconfig* and musl's
+*if_nametoindex*(3) and *if_indextoname*(3) ask for an interface by
+*ioctl* on a socket, not by netlink. linuxd answers five requests, on a
+socket of the kernel's (*AF_INET*, *AF_INET6* or *AF_UNIX*) or a netlink
+socket of its own, from the links its netlink sockets list, the program's
+space or the machine, so that the two agree. The program gives a *struct
+ifreq* of 40 bytes, whose name is at most fifteen bytes, the sixteenth
+being taken as a NUL, and has the whole record back with the answer in it:
+
+- *SIOCGIFNAME*, the name of the interface that *ifr_ifindex* numbers;
+- *SIOCGIFINDEX*, the number of the interface *ifr_name* names;
+- *SIOCGIFFLAGS*, its flags in *ifr_flags*, the low sixteen bits of those
+  *RTM_GETLINK* gives (*IFF_UP*, *IFF_LOOPBACK*, *IFF_RUNNING* and the
+  rest);
+- *SIOCGIFTXQLEN*, its transmit queue length in *ifr_qlen*, 1000, as
+  *IFLA_TXQLEN* says;
+- *SIOCSIFFLAGS*, which brings it up or down by *IFF_UP* of *ifr_flags* as
+  *RTM_NEWLINK* does, ignoring the other flags, with the same errors: EPERM
+  for a program that did not hold CAP_NET_ADMIN in its user map and for one
+  in no space, whether or not the flags would change and before the
+  interface is looked for, as Linux checks it first, and EOPNOTSUPP for
+  *eth0*.
+
+The others are ENODEV for an interface that the links do not have, EFAULT
+for a record that is not wholly in the program's memory, EBADF for a
+descriptor that is not open, and ENOTTY for one that is no socket. A program
+that has no linuxd, as one run from a shell by its name has none, gets
+ENOTTY of all five.
 
 
 # STARTING AND STARTING AGAIN

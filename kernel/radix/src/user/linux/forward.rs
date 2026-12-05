@@ -7,8 +7,9 @@
 //!
 //! A program that `linux run` starts has, in its slot SLOT_LINUX, an
 //! endpoint linuxd receives on. A call the table does not know, a
-//! `socket` of a family the kernel does not have, and a socket call on a
-//! descriptor that is no socket of the kernel's go there as a call
+//! `socket` of a family the kernel does not have, a socket call on a
+//! descriptor that is no socket of the kernel's, and an interface `ioctl`
+//! (`radix_linux::flags::is_interface_request`) go there as a call
 //! ([`forward`], radix-linux-call(2)): the call's number and its six
 //! arguments, which linuxd answers with Linux's result. The thread that
 //! received it takes a capability to the call with its process's

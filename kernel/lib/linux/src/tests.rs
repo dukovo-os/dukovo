@@ -1792,6 +1792,20 @@ fn ioctl_requests_the_table_answers_itself_are_linuxs() {
 }
 
 #[test]
+fn the_interface_requests_are_linuxs_and_the_other_ioctls_are_not_theirs() {
+    let requests = [SIOCGIFNAME, SIOCGIFFLAGS, SIOCSIFFLAGS, SIOCGIFINDEX, SIOCGIFTXQLEN];
+    assert_eq!(requests, [0x8910, 0x8913, 0x8914, 0x8933, 0x8942]);
+    for request in requests {
+        assert!(is_interface_request(request), "{request:#x}");
+    }
+    // SIOCGIFCONF, SIOCGIFADDR and SIOCGIFMTU, which linuxd does not
+    // answer, and the requests the table answers itself.
+    for request in [0x8912, 0x8915, 0x8921, FIONBIO, FIOCLEX, FIONCLEX, TCSBRK, 0] {
+        assert!(!is_interface_request(request), "{request:#x}");
+    }
+}
+
+#[test]
 fn whence_has_five_values() {
     let known = [Seek::Set, Seek::Current, Seek::End, Seek::Data, Seek::Hole];
     for (raw, seek) in known.into_iter().enumerate() {

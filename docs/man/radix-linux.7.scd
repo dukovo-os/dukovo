@@ -89,9 +89,11 @@ are answered below (NAMESPACES AND MOUNTS).
 A program that *linux*(1) runs has, in its slot 57 (*SLOT_LINUX*), an
 endpoint that linuxd receives on (*linuxd*(8), ADR 0618). A call the
 table does not know, a *socket* of a family the kernel does not have
-(*AF_NETLINK*), and a socket call on a descriptor that is no socket of
-the kernel's (a netlink socket, which is a file of linuxd's) go there as
-a call: its number and its six arguments. The thread that receives it
+(*AF_NETLINK*), a socket call on a descriptor that is no socket of
+the kernel's (a netlink socket, which is a file of linuxd's), and an
+interface *ioctl* (*SIOCGIFFLAGS* and the four others, which linuxd answers
+from the links its netlink sockets list) go there as a call: its number and
+its six arguments. The thread that receives it
 takes a capability to the call with the process's *forwarded_call*
 (*radix-process*(2)), reads and writes the caller's memory and gives and
 takes its descriptors through it (*radix-linux-call*(2)), and replies

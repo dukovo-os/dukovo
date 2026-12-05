@@ -127,8 +127,10 @@ are the machine's own, with nothing to copy.
   the calling process in linuxd's slot, with the control right if the
   process has CAP_NET_ADMIN in its user map. linuxd answers a program's
   netlink socket from its space (RTM_GETLINK, RTM_GETADDR, RTM_GETROUTE,
-  and RTM_NEWADDR, RTM_DELADDR and RTM_NEWLINK with IFF_UP on `lo`) and
-  serves its settings as the files of `/proc/sys/net/ipv4`; the kernel
+  and RTM_NEWADDR, RTM_DELADDR and RTM_NEWLINK with IFF_UP on `lo`),
+  answers the interface ioctls from the same links (busybox does `ip link
+  set lo up` with SIOCSIFFLAGS, not with netlink), and serves its settings
+  as the files of `/proc/sys/net/ipv4`; the kernel
   writes `/processes/<n>/net` for the space process `n` is in
   (radix-proc(5)); and a segment's capability is no space's, so every
   method of the space fails on it with `wrong_kind`.

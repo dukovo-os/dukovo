@@ -24,6 +24,10 @@
 //! `linuxd-netlink` runs) and `answer`; and what they list in `machine`,
 //! read from the kernel's own files.
 //!
+//! The same links answer the interface requests of `ioctl`, which BusyBox's
+//! `ip` and musl's `if_nametoindex` make on any socket in place of a
+//! netlink request (`interfaces`).
+//!
 //! A program in a network space (ADR 0638) has the space's network, not
 //! the machine's: a socket keeps the space of the process that made it
 //! (`space`), lists its `lo` and `eth0` from the space's `links`, and its
@@ -47,6 +51,7 @@
 
 mod answer;
 mod calls;
+mod interfaces;
 pub mod machine;
 mod socket;
 pub mod space;
@@ -195,6 +200,13 @@ impl Netlinks {
     /// ENOTSOCK unless the descriptor is one of these sockets.
     pub fn call(&self, process: &mut dyn Process, number: u64, args: &[u64; 6]) -> Answer {
         calls::call(self, process, number, args)
+    }
+
+    /// ioctl(2) of an interface request (`SIOCGIFNAME`, `SIOCGIFFLAGS`,
+    /// `SIOCSIFFLAGS`, `SIOCGIFINDEX` and `SIOCGIFTXQLEN`) on a descriptor of
+    /// `process`: ENOTTY unless the descriptor is a socket.
+    pub fn interface_ioctl(&self, process: &mut dyn Process, args: &[u64; 6]) -> Answer {
+        interfaces::ioctl(self, process, args)
     }
 
     /// read(2) on socket `id`'s file, of at most `size` bytes: a receive.
