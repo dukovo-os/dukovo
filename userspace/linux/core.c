@@ -68,6 +68,7 @@
 #include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
@@ -3608,6 +3609,32 @@ static void setns_back(void) {
 	in_child(setns_back_body);
 }
 
+// A network socket is made in a net namespace of the program's own, and
+// a listening one takes a port of its tables, its loopback down as a new
+// namespace's is.
+static void net_namespace_sockets_body(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER | CLONE_NEWNET) == 0);
+	int datagram = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	CHECK(datagram >= 0);
+	close(datagram);
+	int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK(listener >= 0);
+	struct sockaddr_in any = {.sin_family = AF_INET};
+	CHECK(bind(listener, (struct sockaddr *)&any, sizeof(any)) == 0);
+	CHECK(listen(listener, 1) == 0);
+	struct sockaddr_in bound;
+	socklen_t length = sizeof(bound);
+	CHECK(getsockname(listener, (struct sockaddr *)&bound, &length) == 0);
+	CHECK(bound.sin_port != 0);
+	close(listener);
+}
+
+static void net_namespace_sockets(void) {
+	if(!namespaces_allowed())
+		return;
+	in_child(net_namespace_sockets_body);
+}
+
 // What setns refuses: a file that is no namespace's or no file, a kind
 // that is not the file's, flags a process descriptor does not take, the
 // user namespace the program is in, and a process number space above the
@@ -4181,6 +4208,7 @@ static const struct test_case CASES[] = {
 	{"unshare_user", unshare_user},
 	{"unshare_kinds", unshare_kinds},
 	{"setns_back", setns_back},
+	{"net_namespace_sockets", net_namespace_sockets},
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
 	{"mount_rules", mount_rules},

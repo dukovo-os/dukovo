@@ -53,14 +53,14 @@ expect_not = ["FAILED"]
 host = "sh -c 'sleep 1 | nc -w 3 {machine} {machine-port:8080}'"
 expect_not = ["one 10.88.0.2"]
 [[step]]
-run = "sh -c 'firewall allow tcp 8080 && firewall allow udp 5353 && echo allowed'"
+run = "sh -c 'firewall allow tcp 8080 && firewall allow udp 8053 && echo allowed'"
 root = true
 expect = "allowed"
 [[step]]
 host = "sh -c 'sleep 1 | nc -w 3 {machine} {machine-port:8080}'"
 expect = "one 10.88.0.2 10.0.2.2"
 [[step]]
-host = "sh -c 'echo hi | nc -u -w 3 {machine} {machine-port:5353}'"
+host = "sh -c 'echo hi | nc -u -w 3 {machine} {machine-udp-port:8053}'"
 expect = "one 10.88.0.2 10.0.2.2"
 
 # The containers end, and the network is empty again.

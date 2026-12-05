@@ -99,11 +99,20 @@ failed=0
 pass() { echo "containers-runtime: $1 ok" >> "$summary"; }
 fail() {
 	failed=$((failed + 1))
-	echo "containers-runtime: $1 FAILED: $2" | tee -a "$summary" | cut -c 1-78
+	echo "containers-runtime: $1 FAILED: $2" >> "$summary"
+	# The measured value is on the screen, in as many lines as it needs, up
+	# to three, without the dollar signs of a pattern, which the test takes
+	# for the prompt that ends the script.
+	echo "$1 FAILED: $2" | tr -d '$' | tr '\n' ' ' | fold -w 56 | head -n 3 | sed 's/^/containers-runtime: /'
 }
-# check STEP PATTERN FILE: a line of FILE matches PATTERN.
+# check STEP PATTERN FILE: a line of FILE matches PATTERN; if not, the
+# measured value is the lines of FILE that start as the pattern does
+# ("^s: links" for "^s: links lo *$"), or else its last line.
 check() {
-	if grep -q -E -e "$2" "$3"; then pass "$1"; else fail "$1" "no line /$2/ in $3"; fi
+	if grep -q -E -e "$2" "$3"; then pass "$1"; return; fi
+	start=$(echo "$2" | sed -n 's/^\^\([a-z0-9-]*: [a-z0-9-]*\).*/\1/p')
+	if [ -n "$start" ]; then said=$(grep -e "^$start" "$3" | tr '\n' ' '); else said=$(tail -n 1 "$3" 2>&1); fi
+	fail "$1" "/$2/ not in: $said"
 }
 # status ID WANT: within 30 s, hull state says WANT.
 status() {
@@ -271,8 +280,9 @@ with() {
 }
 # config NAME PROGRAM NAMESPACES [MASKED]: a bundle of busybox's layer, its
 # root read-only with /proc, a /dev, a /dev/shm for System V IPC and a /tmp
-# of their own, the disk at /probe and a folder of the person's at /work, that runs sh /probe/PROGRAM as the root of a map of alice's id
-# alone; NAMESPACES and MASKED are the items of linux.namespaces and
+# of their own, the disk at /probe and a folder of the person's at /work,
+# that runs sh /probe/PROGRAM as the root of a map of alice's id alone;
+# NAMESPACES and MASKED are the items of linux.namespaces and
 # linux.maskedPaths.
 config() {
 	mkdir -p "$bundles/$1"
@@ -331,7 +341,7 @@ for n in net pid mnt user; do
 	check "sandbox-$n" "^s: $n differs$" "$out/ns.log"
 done
 check nsenter-sibling '^e: sibling Operation not permitted$' "$out/ns.log"
-check nsenter-parent '^e: parent 1$' "$out/ns.log"
+check nsenter-parent '^e: parent lo *$' "$out/ns.log"
 
 # Joining by path: a container that holds an ipc and a cgroup namespace and
 # a System V segment, and containers that join its ipc and its cgroup by
@@ -487,7 +497,7 @@ while [ "$(readlink /proc/$sibling/ns/net)" = "$outer_net" ] && [ $i -lt 30 ]; d
 	i=$((i + 1))
 done
 echo "e: sibling $(unshare -Ur nsenter -t $sibling -n true 2>&1 | sed 's/.*: //')"
-echo "e: parent $(nsenter -t $sibling -n ip -o link | wc -l)"
+echo "e: parent $(nsenter -t $sibling -n ip -o link 2>&1 | sed -E 's/^[0-9]+: ([^:@]+).*/\1/' | tr '\n' ' ')"
 kill $sibling
 "#;
 
@@ -529,7 +539,7 @@ echo "k: made $(unshare -Urm umount /work/b 2>&1 | sed 's/.*: //')"
 /// namespaces, each different from the container's.
 const NS_SANDBOX: &str = r#"#!/bin/sh
 echo "s: pid $$"
-echo "s: links $(ip -o link | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')"
+echo "s: links $(ip -o link 2>&1 | sed -E 's/^[0-9]+: ([^:@]+).*/\1/' | tr '\n' ' ')"
 for n in net pid mnt user; do
 	eval "outer=\$outer_$n"
 	if [ "$(readlink /proc/self/ns/$n)" = "$outer" ]; then echo "s: $n same"; else echo "s: $n differs"; fi
@@ -564,14 +574,21 @@ echo "join: shm $(ipcs -m | grep -c 0x00004d4b)"
 /// read for `/proc/N/ns/*`; `shm` makes a System V segment with the key
 /// 0x4d4b and ends, leaving it, as `ipcmk -M` does; `pivot DIR` makes the
 /// folder DIR its root with `pivot_root`, which changes the root of the
-/// caller alone, and lists it.
+/// caller alone, and lists it; `name ADDRESS PORT` connects to the IPv4
+/// ADDRESS and PORT by TCP and prints the address `getsockname` gives the
+/// connection as `name A.B.C.D`, then the first line it reads as `read
+/// LINE`, for containers-network.
 pub(super) const HELPER: &str = r#"#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -629,7 +646,36 @@ int main(int argc, char **argv) {
 		perror("ls");
 		return 1;
 	}
-	fprintf(stderr, "usage: ns-probe unshare FILE | link PATH | shm | pivot DIR\n");
+	if (argc == 4 && strcmp(argv[1], "name") == 0) {
+		struct sockaddr_in to = {.sin_family = AF_INET};
+		to.sin_port = htons((unsigned short)atoi(argv[3]));
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0 || inet_pton(AF_INET, argv[2], &to.sin_addr) != 1
+		    || connect(fd, (struct sockaddr *)&to, sizeof to) != 0) {
+			perror("connect");
+			return 1;
+		}
+		struct sockaddr_in own;
+		socklen_t length = sizeof own;
+		char text[INET_ADDRSTRLEN];
+		if (getsockname(fd, (struct sockaddr *)&own, &length) != 0
+		    || inet_ntop(AF_INET, &own.sin_addr, text, sizeof text) == NULL) {
+			perror("getsockname");
+			return 1;
+		}
+		printf("name %s\n", text);
+		char line[128];
+		ssize_t got = read(fd, line, sizeof line - 1);
+		if (got < 0) {
+			perror("read");
+			return 1;
+		}
+		line[got] = '\0';
+		line[strcspn(line, "\n")] = '\0';
+		printf("read %s\n", line);
+		return 0;
+	}
+	fprintf(stderr, "usage: ns-probe unshare FILE | link PATH | shm | pivot DIR | name ADDRESS PORT\n");
 	return 2;
 }
 "#;
@@ -803,7 +849,7 @@ mod tests {
         assert!(NS.contains(&format!("/probe/{NS_SANDBOX_FILE}")));
         assert!(HOLD.contains(&format!("/probe/{HELPER_FILE} shm")));
         assert!(SCRIPT.contains(&format!("$disk/{HELPER_FILE}")));
-        for mode in ["unshare", "link", "shm", "pivot"] {
+        for mode in ["unshare", "link", "shm", "pivot", "name"] {
             assert!(HELPER.contains(&format!("\"{mode}\"")), "{mode}");
         }
         for line in ["m: bind ok", "k: detach", "s: pid", "e: sibling", "e: parent"] {

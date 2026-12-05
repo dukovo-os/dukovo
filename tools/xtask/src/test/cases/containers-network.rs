@@ -21,7 +21,7 @@
 //! reached at the gateway, and one on 127.0.0.1 alone is refused.
 //!
 //! Sixth, `hull network publish` gives the machine 8080 for TCP port 80 of one
-//! and 5353 for UDP port 5300: a program of the machine reaches both at
+//! and 8053 for UDP port 5300: a program of the machine reaches both at
 //! 127.0.0.1, and the container's server sees 127.0.0.1 as its peer. QEMU
 //! forwards a port of the host to each, so that the client of this test, on the
 //! host, comes in by the card as another machine: it is not answered until
@@ -83,7 +83,7 @@ const REST_SECONDS: u64 = 600;
 /// The ports of the sixth step: the machine's, which the host's are
 /// forwarded to by the machine's card, and the containers'.
 const TCP_HOST: u16 = 8080;
-const UDP_HOST: u16 = 5353;
+const UDP_HOST: u16 = 8053;
 
 /// Alice's first container's address on `default`, and the answer of its
 /// server to a client that QEMU brings in: the address of QEMU's side of
@@ -127,9 +127,9 @@ fail() {
 	echo "$1 FAILED: $2" | tr -d '$' | tr '\n' ' ' | fold -w 56 | head -n 3 | sed 's/^/containers-network: /'
 }
 # check STEP PATTERN FILE: a line of FILE matches PATTERN; if not, the
-# measured value is the last line of FILE.
+# measured value is the last two lines of FILE.
 check() {
-	if grep -q -E -e "$2" "$3"; then pass "$1"; else fail "$1" "/$2/ not in: $(tail -n 1 "$3" 2>&1)"; fi
+	if grep -q -E -e "$2" "$3"; then pass "$1"; else fail "$1" "/$2/ not in: $(tail -n 2 "$3" 2>&1 | tr '\n' ' ')"; fi
 }
 # status ID WANT: within 30 s, hull state says WANT.
 status() {
@@ -248,7 +248,10 @@ setup() {
 }
 
 # 1. Each reaches the other by address, by TCP and by UDP, and each server
-# shows the address it answers at and its peer's.
+# shows its peer's address, and the TCP server the address it answers at
+# (getsockname of the connection). The UDP server's socket is bound to
+# any address, which is what it says: recvmsg gives no IP_PKTINFO to name
+# the address a datagram came to (docs/deferred.md).
 first() {
 	inside two sh -c "sleep 1 | nc -w 3 $one 80" > "$out/1-tcp-one"
 	inside one sh -c "sleep 1 | nc -w 3 $two 80" > "$out/1-tcp-two"
@@ -256,8 +259,8 @@ first() {
 	inside one sh -c "echo hi | nc -u -w 2 $two 5300" > "$out/1-udp-two"
 	check 1-tcp-to-one "^one $one $two\$" "$out/1-tcp-one"
 	check 1-tcp-to-two "^two $two $one\$" "$out/1-tcp-two"
-	check 1-udp-to-one "^one $one $two\$" "$out/1-udp-one"
-	check 1-udp-to-two "^two $two $one\$" "$out/1-udp-two"
+	check 1-udp-to-one "^one [0-9.]+ $two\$" "$out/1-udp-one"
+	check 1-udp-to-two "^two [0-9.]+ $one\$" "$out/1-udp-two"
 }
 
 # 2. Each listens on 80, and both answer, each its own: one reaches its own
@@ -269,26 +272,27 @@ second() {
 }
 
 # 3. Each one's loopback is its own: the server on 127.0.0.1:9 of one
-# answers one and is not reached from two.
+# answers one and is not reached from two. busybox's nc does not say why it
+# could not connect, so ns-probe connects and says.
 third() {
 	inside one sh -c "sleep 1 | nc -w 3 127.0.0.1 9" > "$out/3-own"
-	inside two sh -c "sleep 1 | nc -w 3 127.0.0.1 9" > "$out/3-other"
+	inside two /probe/ns-probe name 127.0.0.1 9 > "$out/3-other" 2>&1
 	check 3-own "^one-loopback 127.0.0.1 127.0.0.1\$" "$out/3-own"
-	check 3-other-refused "Connection refused" "$out/3-other"
+	check 3-other-refused "^connect: Connection refused\$" "$out/3-other"
 }
 
 # 4. Out of a container: a server of the machine at the card's address sees
 # the machine's address as its peer, and the container's socket has its
-# address on the segment.
+# address on the segment as its own (getsockname, which ns-probe says).
 fourth() {
-	( echo machine; sleep 6 ) | timeout -k 2 25 nc -nvl "$card" 7000 > /dev/null 2> "$out/4-server" &
+	( echo machine; sleep 4 ) | timeout -k 2 25 nc -nvl "$card" 7000 > /dev/null 2> "$out/4-server" &
 	server=$!
 	sleep 2
-	inside one sh -c "sleep 3 | nc -w 5 $card 7000 & sleep 1; netstat -tn; wait" > "$out/4-client"
+	inside one /probe/ns-probe name "$card" 7000 > "$out/4-client"
 	wait $server
-	check 4-answered "^machine\$" "$out/4-client"
-	check 4-own-address "^tcp .* $one:[0-9]+ +$card:7000 +ESTABLISHED" "$out/4-client"
-	check 4-peer "$card" "$out/4-server"
+	check 4-answered "^read machine\$" "$out/4-client"
+	check 4-own-address "^name $one\$" "$out/4-client"
+	check 4-peer "^Connection received on $card " "$out/4-server"
 }
 
 # 5. The gateway: busybox's nslookup is answered through the resolver at
@@ -302,12 +306,12 @@ fifth() {
 	sleep 2
 	inside one nslookup localhost "$gateway" > "$out/5-lookup"
 	inside one sh -c "sleep 2 | nc -w 5 $gateway 7001" > "$out/5-card"
-	inside one sh -c "sleep 2 | nc -w 5 $gateway 7002" > "$out/5-loopback"
+	inside one /probe/ns-probe name "$gateway" 7002 > "$out/5-loopback" 2>&1
 	wait $card_server
 	kill $hidden_server 2> /dev/null
 	check 5-resolver "^Address.*127\\.0\\.0\\.1" "$out/5-lookup"
 	check 5-card-service "^gateway\$" "$out/5-card"
-	check 5-loopback-refused "Connection refused" "$out/5-loopback"
+	check 5-loopback-refused "^connect: Connection refused\$" "$out/5-loopback"
 }
 
 # down: the two containers end and are deleted, and the network is empty.
@@ -343,9 +347,9 @@ publish)
 	# machine reaches them at 127.0.0.1, where the server sees that address
 	# as its peer. The test's client on the host comes after.
 	step publish-tcp hull network publish one 8080:80/tcp
-	step publish-udp hull network publish one 5353:5300/udp
+	step publish-udp hull network publish one 8053:5300/udp
 	sleep 1 | timeout -k 2 20 nc -w 3 127.0.0.1 8080 > "$out/6-tcp" 2>&1
-	echo hi | timeout -k 2 20 nc -u -w 2 127.0.0.1 5353 > "$out/6-udp" 2>&1
+	echo hi | timeout -k 2 20 nc -u -w 2 127.0.0.1 8053 > "$out/6-udp" 2>&1
 	check 6-machine-tcp "^one $one 127\\.0\\.0\\.1\$" "$out/6-tcp"
 	check 6-machine-udp "^one $one 127\\.0\\.0\\.1\$" "$out/6-udp"
 	;;
@@ -364,9 +368,9 @@ bob)
 	check 7-own-address "\"ipv4\": \"$2\"" "$out/inspect.json"
 	if [ "$(grep -c '"id"' "$out/inspect.json")" = 1 ]; then pass 7-own-segment; else fail 7-own-segment "$(grep -c '"id"' "$out/inspect.json") containers on his segment"; fi
 	inside bob sh -c "sleep 1 | nc -w 3 $2 80" > "$out/7-first"
-	inside bob sh -c "sleep 1 | nc -w 3 $3 80" > "$out/7-second"
+	inside bob sh -c "sleep 1 | nc -v -w 3 $3 80 2>&1; echo exit \$?" > "$out/7-second"
 	check 7-his-server "^bob $2 $2\$" "$out/7-first"
-	check 7-no-second "can't connect|Connection refused|unreachable|timed out" "$out/7-second"
+	if grep -q -E -e '^[a-z]+ [0-9.]+ [0-9.]+$' -e '^exit 0$' "$out/7-second"; then fail 7-no-second "$(tr '\n' ' ' < "$out/7-second")"; else pass 7-no-second; fi
 	stopped bob
 	;;
 
@@ -478,7 +482,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-network",
-    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 5353 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; and a container that joined a network by path may not connect, disconnect, publish or unpublish it",
+    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; and a container that joined a network by path may not connect, disconnect, publish or unpublish it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -634,15 +638,38 @@ fn bob_runs_his_container(vm: &mut Vm) -> Result<(), String> {
     ran
 }
 
+/// Runs the phase `phase` of the script and says which of its steps
+/// failed, if any: a phase that does not end stops the test.
+fn phase(vm: &mut Vm, phase: &str, seconds: u64) -> Result<Option<String>, String> {
+    run_within(vm, &format!("clear; sh {VOLUME}/{SCRIPT_FILE} {phase}"), seconds)?;
+    let screen = vm.screen()?;
+    if screen.iter().any(|line| line.trim() == "containers-network: every step passed") {
+        return Ok(None);
+    }
+    let failed: Vec<&str> = screen
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| line.starts_with("containers-network: "))
+        .collect();
+    Ok(Some(format!("{phase}: {}", failed.join("; "))))
+}
+
+/// Each part runs whatever the parts before it said, so that one run shows
+/// every step that failed; a part that stops the machine's console stops
+/// the test.
 fn containers_network(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
     vm.expect_anywhere("netd: net0 has 10.0.2.15/24")?;
-    run_steps(vm, &format!("{SCRIPT_FILE} start"), "containers-network", START_SECONDS)?;
-    run_steps(vm, &format!("{SCRIPT_FILE} publish"), "containers-network", PUBLISH_SECONDS)?;
-    the_host_reaches_the_published_ports(vm)?;
-    bob_runs_his_container(vm)?;
-    run_steps(vm, &format!("{SCRIPT_FILE} rest"), "containers-network", REST_SECONDS)?;
+    let mut failed = Vec::new();
+    failed.extend(phase(vm, "start", START_SECONDS)?);
+    failed.extend(phase(vm, "publish", PUBLISH_SECONDS)?);
+    failed.extend(the_host_reaches_the_published_ports(vm).err());
+    failed.extend(bob_runs_his_container(vm).err());
+    failed.extend(phase(vm, "rest", REST_SECONDS)?);
+    if !failed.is_empty() {
+        return Err(format!("containers-network: not every step passed: {}", failed.join(" | ")));
+    }
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;

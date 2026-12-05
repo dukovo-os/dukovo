@@ -125,9 +125,9 @@ fn runtime_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
 
 /// The program of the TCP rows, in C, built with `SIZE` as
 /// [`EXCHANGE_BYTES`]: `pingpong server ADDRESS PORT` takes one connection
-/// and answers each request of that many bytes with as many; `pingpong client ADDRESS PORT EXCHANGES` makes that many
-/// exchanges on one connection, with no delay, and prints
-/// `ns_per_exchange N`. It is static, so that it runs in any namespace
+/// and answers each request of that many bytes with as many; `pingpong
+/// client ADDRESS PORT EXCHANGES` makes that many exchanges on one
+/// connection, with no delay, and prints `ns_per_exchange N`. It is static, so that it runs in any namespace
 /// whatever the runner has, and Dukovo's Linux personality can run the same
 /// program for the Radix side.
 const PINGPONG: &str = r#"#define _GNU_SOURCE
