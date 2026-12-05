@@ -833,7 +833,7 @@ pub fn join_named(
 ///
 /// # Errors
 ///
-/// Why the path is none Hull joins, that it names another kind of
+/// Why the path is not one Hull can join, that it names another kind of
 /// namespace, or why the kernel refuses the space.
 pub fn open_network_space(sys: &mut dyn Spaces, path: &str, own: u64) -> Result<u32, String> {
     let (pid, link) = super::plan::namespace_link(path, own)?;
@@ -843,6 +843,18 @@ pub fn open_network_space(sys: &mut dyn Spaces, path: &str, own: u64) -> Result<
         ));
     }
     sys.namespace_of(pid, NamespaceKind::Network)
+}
+
+/// Whether `why`, a failure of [`open_network_space`], says that the
+/// process has ended (no_such_process) or has no network space of its own
+/// (invalid_argument), as `namespace_of` fails (radix-process(2)): a
+/// failure is text, which the kernel's calls end with the status's name.
+#[must_use]
+pub fn network_space_is_gone(why: &str) -> bool {
+    let status = why.rsplit(": ").next().unwrap_or(why);
+    ["no_such_process", "invalid_argument"].iter().any(|name| {
+        status.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// `hull network disconnect`: the space leaves its segment.

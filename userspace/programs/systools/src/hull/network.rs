@@ -183,8 +183,14 @@ pub(crate) fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
         length.parse().ok().filter(|length| (1..=SUBNET_LONGEST).contains(length)).ok_or_else(
             || format!("'{text}' has a prefix length that is not from 1 to {SUBNET_LONGEST}"),
         )?;
-    let mask = u32::MAX << (32 - u32::from(length));
-    Ok((Ipv4Addr::from(u32::from(address) & mask), length))
+    Ok((network_v4(address, length), length))
+}
+
+/// `address` with the bits after the first `length` cleared: the address
+/// of its network. A `length` of 0 clears them all.
+pub(crate) fn network_v4(address: Ipv4Addr, length: u8) -> Ipv4Addr {
+    let mask = u32::MAX.checked_shl(32 - u32::from(length)).unwrap_or(0);
+    Ipv4Addr::from(u32::from(address) & mask)
 }
 
 /// An IPv6 prefix, `ADDRESS/LENGTH`, as the address of its network.
@@ -196,8 +202,13 @@ pub(crate) fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
         length.parse().ok().filter(|length| (1..=SUBNET6_LONGEST).contains(length)).ok_or_else(
             || format!("'{text}' has a prefix length that is not from 1 to {SUBNET6_LONGEST}"),
         )?;
-    let mask = u128::MAX << (128 - u32::from(length));
-    Ok((Ipv6Addr::from(u128::from(address) & mask), length))
+    Ok((network_v6(address, length), length))
+}
+
+/// As [`network_v4`], for an IPv6 address.
+pub(crate) fn network_v6(address: Ipv6Addr, length: u8) -> Ipv6Addr {
+    let mask = u128::MAX.checked_shl(128 - u32::from(length)).unwrap_or(0);
+    Ipv6Addr::from(u128::from(address) & mask)
 }
 
 /// The folder of the networks' files, below `--root`.

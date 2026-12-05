@@ -6,7 +6,11 @@
 //! Setup is each step below, and a step that fails takes the ones before
 //! it back, the last first:
 //!
-//! 1. The options are checked, and nothing is touched.
+//! 1. The options are read once ([`parse`]) and checked, and nothing is
+//!    touched. What a segment cannot give is a refusal that is kept in what
+//!    is read, which setup alone acts on: a teardown of a container whose
+//!    network Podman has changed since (`podman network update --dns-add`)
+//!    still takes it off.
 //! 2. The container's network space is opened through its path
 //!    (`namespace_of`), which must have no place on a segment yet.
 //! 3. The space takes a place on the network's segment, at the addresses
@@ -23,19 +27,21 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use super::types::{Address, Cidr, Interface, Network, Options, PortMapping, Status};
 use crate::hull::assemble::{
-    Spaces, join_named, open_network_space, publish_ports, unpublish_ports,
+    Spaces, join_named, network_space_is_gone, open_network_space, publish_ports, unpublish_ports,
 };
-use crate::hull::network::Prefixes;
+use crate::hull::network::{Definition, Place, Prefixes};
 use crate::hull::plan::{Protocol, Publish, check_segment};
-use crate::hull_dns::files::{Entry, is_safe};
+use crate::hull_dns::answer::SEARCH_DOMAIN;
+use crate::hull_dns::files::{Entry, check_network_name, is_safe};
 
-/// The search domain every name is also known by.
-const SEARCH_DOMAIN: &str = "dns.podman";
+/// How many ports a network space publishes (ADR 0638).
+const PORTS_MAX: usize = 64;
 
 /// The name server's files and process.
 pub trait Names {
-    /// Puts `entry` on `network`, which is served on `segment` at
-    /// `gateways` and asks `servers` about other names, if it has no file.
+    /// Puts `entry` on `network`, which is served on `segment` with the
+    /// prefixes `subnets`, at `gateways`, and asks `servers` about other
+    /// names, if it has no file.
     ///
     /// # Errors
     ///
@@ -44,6 +50,7 @@ pub trait Names {
         &mut self,
         network: &str,
         segment: &str,
+        subnets: &[String],
         gateways: &[IpAddr],
         servers: &[IpAddr],
         entry: Entry,
@@ -64,16 +71,17 @@ pub trait Names {
     /// Why the file could not be changed.
     fn set_servers(&mut self, network: &str, servers: &[IpAddr]) -> Result<bool, String>;
 
-    /// Has the name server read its files, and with `start`, starts it
-    /// where none is running.
+    /// Has the name server read its files, after the file of `network`
+    /// was changed, and with `start`, starts it where none is running.
     ///
     /// # Errors
     ///
-    /// Why it could not be signalled or started.
-    fn refresh(&mut self, start: bool) -> Result<(), String>;
+    /// Why it could not be signalled or started, or what it says is wrong
+    /// with `network`.
+    fn refresh(&mut self, network: &str, start: bool) -> Result<(), String>;
 }
 
-/// What a `setup` or `teardown` asks, once it is checked.
+/// What a `setup` or `teardown` asks, as the options say it.
 #[derive(Debug)]
 struct Planned {
     network: String,
@@ -92,24 +100,27 @@ struct Planned {
     network_servers: Vec<IpAddr>,
     container_servers: Vec<IpAddr>,
     container: String,
+    /// The first thing the options ask that a segment cannot give, which
+    /// refuses a setup and no teardown.
+    refusal: Option<String>,
 }
 
 impl Planned {
+    /// The network's subnets, the IPv4 one first.
+    fn subnets(&self) -> impl Iterator<Item = &Cidr> {
+        let family = |v4: bool| self.subnets.iter().filter(move |s| s.address.is_ipv4() == v4);
+        family(true).chain(family(false))
+    }
+
     /// The segment's gateways: the first host of each subnet.
     fn gateways(&self) -> Vec<IpAddr> {
-        self.subnets.iter().filter_map(Cidr::first_host).collect()
+        self.subnets().filter_map(Cidr::first_host).collect()
     }
-}
 
-/// The prefix as `open_segment` takes it: the network address and the
-/// length.
-fn prefix_bytes(subnet: &Cidr) -> Vec<u8> {
-    let mut bytes = match subnet.network() {
-        IpAddr::V4(address) => address.octets().to_vec(),
-        IpAddr::V6(address) => address.octets().to_vec(),
-    };
-    bytes.push(subnet.length);
-    bytes
+    /// The segment's prefixes as the name server's file keeps them.
+    fn subnet_texts(&self) -> Vec<String> {
+        self.subnets().map(|subnet| format!("{}/{}", subnet.network(), subnet.length)).collect()
+    }
 }
 
 fn address_bytes(address: IpAddr) -> Vec<u8> {
@@ -131,9 +142,11 @@ pub fn mac_address(address: Ipv4Addr) -> String {
 }
 
 /// The ports of the container as one publication each. `host_ip` empty or
-/// unspecified is all of the machine's addresses.
+/// unspecified is all of the machine's addresses. A space publishes
+/// [`PORTS_MAX`] ports, so the count is made before a range is spread.
 fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
     let mut ports = Vec::new();
+    let mut count = 0usize;
     for mapping in mappings {
         let address = match mapping.host_ip.as_str() {
             "" => None,
@@ -158,8 +171,9 @@ fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
                 .into());
         }
         let protocols = if mapping.protocol.is_empty() { "tcp" } else { mapping.protocol.as_str() };
+        let mut kinds = Vec::new();
         for protocol in protocols.split(',') {
-            let protocol = match protocol.trim() {
+            kinds.push(match protocol.trim() {
                 "tcp" => Protocol::Tcp,
                 "udp" => Protocol::Udp,
                 other => {
@@ -168,7 +182,16 @@ fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
                          publishes tcp and udp ports"
                     ));
                 }
-            };
+            });
+        }
+        count = count.saturating_add(usize::try_from(range).unwrap_or(usize::MAX) * kinds.len());
+        if count > PORTS_MAX {
+            return Err(format!(
+                "the container publishes more than {PORTS_MAX} ports, which is as many as a \
+                 network space publishes (a range and each protocol count one port each)"
+            ));
+        }
+        for protocol in kinds {
             for offset in 0..range {
                 // Both sums were kept under 65536 above.
                 let host = mapping.host_port + u16::try_from(offset).unwrap_or(0);
@@ -180,72 +203,96 @@ fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
     Ok(ports)
 }
 
-/// Checks `options` for the one network a container can be on, and says
-/// what to do for it.
-fn plan(options: &Options) -> Result<Planned, String> {
-    let named = match options.networks.as_slice() {
-        [] => return Err("must specify at least one network".into()),
-        [one] => one,
-        _ => {
-            return Err("a container on two networks at once is not available: a network space \
-                        has one place on a segment"
-                .into());
-        }
+/// What the options ask, read once for `setup` and `teardown`.
+///
+/// What a segment cannot give is no failure here but the first
+/// [`Planned::refusal`], so that a teardown of what was set up goes on
+/// when Podman has since changed what setup would refuse.
+///
+/// # Errors
+///
+/// That the options name no network Podman describes, or a name that
+/// cannot be a file's.
+fn parse(options: &Options) -> Result<Planned, String> {
+    let mut refusal: Option<String> = None;
+    let mut refuse = |why: String| {
+        refusal.get_or_insert(why);
     };
+    let Some(named) = options.networks.first() else {
+        return Err("must specify at least one network".into());
+    };
+    check_network_name(&named.name)?;
+    if options.networks.len() > 1 {
+        refuse(
+            "a container on two networks at once is not available: a network space has one \
+             place on a segment"
+                .into(),
+        );
+    }
     let info: &Network = options
         .network_info
         .get(&named.name)
         .ok_or_else(|| format!("network {} is not in the network info", named.name))?;
     if !(info.driver.is_empty() || info.driver == "bridge") {
-        return Err(format!(
+        refuse(format!(
             "the network {} has the driver {}, and only bridge networks are available",
             named.name, info.driver
         ));
     }
     let own = &named.options;
     if own.static_mac.as_deref().is_some_and(|mac| !mac.is_empty()) {
-        return Err("a fixed MAC address is not available: a network space has no link layer, \
-                    and the address shown is made from the container's IPv4 address"
-            .into());
+        refuse(
+            "a fixed MAC address is not available: a network space has no link layer, and the \
+             address shown is made from the container's IPv4 address"
+                .into(),
+        );
     }
     if let Some(option) = own.options.keys().next() {
-        return Err(format!(
+        refuse(format!(
             "the network option {option} is not available: a network on Dukovo is a segment of \
              the kernel's"
         ));
     }
     if own.interface_name.is_empty() {
-        return Err(format!("interface name on network {} is empty", named.name));
+        refuse(format!("interface name on network {} is empty", named.name));
     }
     let segment = info
         .network_interface
         .clone()
         .ok_or_else(|| format!("network {} has no interface name", named.name))?;
-    check_segment(&segment)
-        .map_err(|why| format!("the network {} has an interface name that {why}", named.name))?;
+    if let Err(why) = check_segment(&segment) {
+        refuse(format!("the network {} has an interface name that {why}", named.name));
+    }
     let subnets: Vec<Cidr> = info.subnets.iter().map(|subnet| subnet.subnet).collect();
-    let v4 = subnets.iter().find(|subnet| subnet.address.is_ipv4());
-    let v6 = subnets.iter().find(|subnet| subnet.address.is_ipv6());
-    let Some(v4_subnet) = v4 else {
-        return Err(format!("network {} has no IPv4 subnet", named.name));
+    let v4_subnet = subnets.iter().find(|subnet| subnet.address.is_ipv4());
+    let prefixes = match v4_subnet {
+        Some(v4_subnet) => prefixes_of(&segment, v4_subnet, &subnets).unwrap_or_else(|why| {
+            refuse(why);
+            Prefixes::default()
+        }),
+        None => {
+            refuse(format!("network {} has no IPv4 subnet", named.name));
+            Prefixes::default()
+        }
     };
-    let prefixes = Prefixes { v4: prefix_bytes(v4_subnet), v6: v6.map_or_default(prefix_bytes) };
     let (mut first4, mut first6) = (Vec::new(), Vec::new());
     for address in &own.static_ips {
         if !subnets.iter().any(|subnet| subnet.contains(*address)) {
-            return Err(format!(
+            refuse(format!(
                 "requested static ip {address} not in any subnet on network {}",
                 named.name
             ));
+            continue;
         }
         let slot = if address.is_ipv4() { &mut first4 } else { &mut first6 };
         if !slot.is_empty() {
-            return Err(format!(
+            refuse(format!(
                 "more than one {} address for the container on network {}: a network space has \
                  one of each",
                 if address.is_ipv4() { "IPv4" } else { "IPv6" },
                 named.name
             ));
+            continue;
         }
         *slot = address_bytes(*address);
     }
@@ -256,7 +303,18 @@ fn plan(options: &Options) -> Result<Planned, String> {
             names.push(name);
         }
     }
-    let planned = Planned {
+    let ports = publications(&options.port_mappings).unwrap_or_else(|why| {
+        refuse(why);
+        Vec::new()
+    });
+    if info.dns_enabled && !is_safe(&options.container_id) {
+        refuse(format!(
+            "the container ID '{}' cannot be a line of the name server's file: it is empty or has \
+             a comma, a space or a newline",
+            options.container_id
+        ));
+    }
+    let mut planned = Planned {
         network: named.name.clone(),
         segment,
         prefixes,
@@ -265,19 +323,20 @@ fn plan(options: &Options) -> Result<Planned, String> {
         wanted: own.static_ips.clone(),
         subnets,
         interface: own.interface_name.clone(),
-        ports: publications(&options.port_mappings)?,
+        ports,
         names,
         dns: info.dns_enabled,
         network_servers: info.network_dns_servers.clone(),
         container_servers: options.dns_servers.clone(),
         container: options.container_id.clone(),
+        refusal: None,
     };
     if planned.dns {
         // A name server asked to ask itself would never answer.
         let gateways = planned.gateways();
         for server in planned.network_servers.iter().chain(&planned.container_servers) {
             if gateways.contains(server) {
-                return Err(format!(
+                refuse(format!(
                     "DNS server {server} is the gateway of network {}; using it would cause the \
                      name server to forward queries to itself",
                     planned.network
@@ -285,7 +344,15 @@ fn plan(options: &Options) -> Result<Planned, String> {
             }
         }
     }
+    planned.refusal = refusal;
     Ok(planned)
+}
+
+/// The prefixes the segment `segment` is opened with: `v4`, and the IPv6
+/// subnet of `subnets` if there is one.
+fn prefixes_of(segment: &str, v4: &Cidr, subnets: &[Cidr]) -> Result<Prefixes, String> {
+    let v6 = subnets.iter().find(|subnet| subnet.address.is_ipv6()).map(Cidr::to_string);
+    Definition::new(segment, Some(&v4.to_string()), v6.as_deref())?.prefixes()
 }
 
 /// Says on the standard error what an undoing could not do: it is no news
@@ -309,7 +376,10 @@ pub fn setup(
     own: u64,
     options: &Options,
 ) -> Result<BTreeMap<String, Status>, String> {
-    let planned = plan(options)?;
+    let planned = parse(options)?;
+    if let Some(why) = &planned.refusal {
+        return Err(why.clone());
+    }
     let space = open_network_space(sys, path, own)?;
     let result = place(sys, names, space, &planned);
     sys.close(space);
@@ -347,6 +417,9 @@ fn finish(
     planned: &Planned,
 ) -> Result<Status, String> {
     let given = sys.place(space)?.ok_or("the container has no place on the network")?;
+    // The kernel also gives the segment's other family an address, which
+    // a network of one family does not list: only the subnets Podman holds
+    // are shown.
     let mut addresses = Vec::new();
     for (address, subnet) in [given.ipv4.map(IpAddr::V4), given.ipv6.map(IpAddr::V6)]
         .into_iter()
@@ -375,6 +448,14 @@ fn finish(
         return Err(why);
     }
     let gateways = planned.gateways();
+    // With no name server of its own, a container with no server asked for
+    // asks the gateway, which carries port 53 to the machine's resolver
+    // (ADR 0638).
+    let dns_server_ips = if planned.dns || planned.container_servers.is_empty() {
+        gateways
+    } else {
+        planned.container_servers.clone()
+    };
     Ok(Status {
         interfaces: BTreeMap::from([(
             planned.interface.clone(),
@@ -389,7 +470,7 @@ fn finish(
                 mac_address: mac_address(v4),
             },
         )]),
-        dns_server_ips: if planned.dns { gateways } else { planned.container_servers.clone() },
+        dns_server_ips,
         dns_search_domains: if planned.dns { vec![SEARCH_DOMAIN.to_owned()] } else { Vec::new() },
     })
 }
@@ -420,21 +501,35 @@ fn serve_names(
         .add(
             &planned.network,
             &planned.segment,
+            &planned.subnet_texts(),
             &planned.gateways(),
             &planned.network_servers,
             entry,
         )
         .map_err(|why| format!("error while applying dns entries: {why}"))?;
-    if let Err(why) = names.refresh(true) {
+    if let Err(why) = names.refresh(&planned.network, true) {
         note("its name", names.remove(&planned.network, &planned.container));
         return Err(format!("error while applying dns entries: {why}"));
     }
     Ok(())
 }
 
+/// Whether `place` is the one `setup` gave this container: on the planned
+/// segment, at an address Podman gave in the options. A process number is
+/// reused, and the space a path names then is another container's.
+fn is_planned(place: &Place, planned: &Planned) -> bool {
+    place.segment == planned.segment
+        && [place.ipv4.map(IpAddr::V4), place.ipv6.map(IpAddr::V6)]
+            .into_iter()
+            .flatten()
+            .any(|address| planned.wanted.contains(&address))
+}
+
 /// `teardown`: takes the container off its network. A network space that
-/// is gone (the container ended) is not a failure: only its names are
-/// taken off.
+/// is gone (the container ended, or its number is another process's with
+/// no network space of its own) is not a failure: only its names are
+/// taken off. A space whose place is not the one the options describe is
+/// left as it is.
 ///
 /// # Errors
 ///
@@ -447,29 +542,34 @@ pub fn teardown(
     own: u64,
     options: &Options,
 ) -> Result<(), String> {
-    let planned = plan(options)?;
+    let planned = parse(options)?;
     let mut first: Option<String> = None;
     let mut keep = |result: Result<(), String>| {
         if let Err(why) = result {
             first.get_or_insert(why);
         }
     };
-    if let Ok(space) = open_network_space(sys, path, own) {
-        // A space with no place has nothing published and nothing to leave:
-        // setup failed before it, or it was torn down already.
-        match sys.place(space) {
-            Ok(Some(_)) => {
-                keep(unpublish_ports(sys, space, &planned.ports));
-                keep(sys.leave_segment(space));
+    match open_network_space(sys, path, own) {
+        Ok(space) => {
+            match sys.place(space) {
+                Ok(Some(place)) if is_planned(&place, &planned) => {
+                    keep(unpublish_ports(sys, space, &planned.ports));
+                    keep(sys.leave_segment(space));
+                }
+                // A space with no place has nothing published and nothing
+                // to leave: setup failed before it, or it was torn down
+                // already.
+                Ok(_) => {}
+                Err(why) => keep(Err(why)),
             }
-            Ok(None) => {}
-            Err(why) => keep(Err(why)),
+            sys.close(space);
         }
-        sys.close(space);
+        Err(why) if network_space_is_gone(&why) => {}
+        Err(why) => keep(Err(why)),
     }
     if let (Some(names), true) = (names, planned.dns) {
         keep(names.remove(&planned.network, &planned.container));
-        keep(names.refresh(false));
+        keep(names.refresh(&planned.network, false));
     }
     first.map_or(Ok(()), Err)
 }
@@ -478,8 +578,10 @@ pub fn teardown(
 ///
 /// # Errors
 ///
-/// Why the file could not be changed or the name server told.
+/// A name that cannot be a network's, why the file could not be changed
+/// or the name server told.
 pub fn update(names: &mut dyn Names, network: &str, servers: &[IpAddr]) -> Result<(), String> {
+    check_network_name(network)?;
     names.set_servers(network, servers)?;
-    names.refresh(false)
+    names.refresh(network, false)
 }

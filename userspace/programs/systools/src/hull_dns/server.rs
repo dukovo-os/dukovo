@@ -11,7 +11,9 @@
 //! waits, since a thread blocked in a call on a socket of a space is not
 //! reached by a signal. A question that is passed on waits for its
 //! servers, so it has a thread of its own, at most [`RELAYS`] at a time,
-//! and a TCP client has one, at most [`CLIENTS`].
+//! and a TCP client has one, at most [`CLIENTS`]. Those threads are kept
+//! with the server and joined when it ends, so that no socket of the
+//! network, nor the space, is open once the server is gone.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -19,23 +21,25 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use netproto::dns::{self, Question};
-use sysapi::poll::wait_readable;
+use sysapi::fd::set_nonblocking;
+use sysapi::poll::{PollFd, poll, wait_readable};
 
 use super::answer::{Decision, Zone};
-use super::files::Network;
+use super::files::{Network, Problem};
 
 /// How often a thread that waits looks at whether it is to stop.
 const LOOK: Duration = Duration::from_millis(250);
-/// How long a server has to answer a question that is passed on.
-const WAIT: Duration = Duration::from_secs(2);
+/// How long the servers that a question is passed on to have in all,
+/// shared among them equally, as aardvark-dns shares it.
+pub const RELAY_TOTAL: Duration = Duration::from_secs(5);
 /// How long a TCP client may take to send a question, or to send the
-/// next one.
-const IDLE: Duration = Duration::from_secs(10);
+/// next one, and to take an answer.
+const CLIENT_IDLE: Duration = Duration::from_secs(10);
 /// The questions passed on that wait at once, over UDP: past them, a
 /// question is dropped, and its client asks again.
 const RELAYS: usize = 64;
@@ -123,18 +127,19 @@ pub struct Bound {
 
 /// Makes the sockets a network is served on.
 pub trait Binder {
-    /// Takes the place of the name server on `segment`, and binds port 53
-    /// of each of `gateways` over UDP and TCP.
+    /// Takes the place of the name server on the segment of `network`,
+    /// opened with its prefixes, and binds port 53 of each of its gateways
+    /// over UDP and TCP.
     ///
     /// # Errors
     ///
     /// Why the place or a socket could not be had.
-    fn bind(&mut self, segment: &str, gateways: &[IpAddr]) -> io::Result<Bound>;
+    fn bind(&mut self, network: &Network) -> io::Result<Bound>;
 }
 
 impl<T: Binder + ?Sized> Binder for &mut T {
-    fn bind(&mut self, segment: &str, gateways: &[IpAddr]) -> io::Result<Bound> {
-        (**self).bind(segment, gateways)
+    fn bind(&mut self, network: &Network) -> io::Result<Bound> {
+        (**self).bind(network)
     }
 }
 
@@ -146,6 +151,8 @@ pub struct Relay {
     pub resolver: SocketAddr,
     /// The port the servers a network names are asked on.
     pub port: u16,
+    /// How long all the servers asked have between them.
+    pub total: Duration,
 }
 
 impl Relay {
@@ -157,12 +164,27 @@ impl Relay {
         }
     }
 
-    /// The answer to `query` from the first of `servers` that gives one,
+    /// The time each of `count` servers has, which is an equal share of
+    /// the total.
+    fn share(&self, count: usize) -> Duration {
+        self.total / u32::try_from(count).unwrap_or(u32::MAX).max(1)
+    }
+
+    /// The answer to `query` from the first of the servers that gives one,
     /// asked over UDP from a port the kernel picks for each question, in
-    /// the machine's own network: never through the space that serves.
-    fn over_udp(&self, query: &[u8], question: &Question, named: &[IpAddr]) -> Option<Vec<u8>> {
+    /// the machine's own network: never through the space that serves. The
+    /// wait ends when `stop` is set.
+    fn over_udp(
+        &self,
+        query: &[u8],
+        question: &Question,
+        named: &[IpAddr],
+        stop: &AtomicBool,
+    ) -> Option<Vec<u8>> {
         let id = dns::header(query)?.id;
-        for server in self.servers(named) {
+        let servers = self.servers(named);
+        let share = self.share(servers.len());
+        for server in servers {
             let any: IpAddr = if server.is_ipv4() {
                 Ipv4Addr::UNSPECIFIED.into()
             } else {
@@ -172,12 +194,17 @@ impl Relay {
             if socket.send_to(query, server).is_err() {
                 continue;
             }
-            let deadline = Instant::now() + WAIT;
+            let deadline = Instant::now() + share;
             let mut buffer = vec![0; 65_535];
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
-                if !wait_readable(&socket, left).unwrap_or(false) {
+                if left.is_zero() || stop.load(Ordering::Acquire) {
                     break;
+                }
+                match wait_readable(&socket, left.min(LOOK)) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => break,
                 }
                 let Ok((len, from)) = socket.recv_from(&mut buffer) else { break };
                 // An answer is taken from the server asked, for the
@@ -194,19 +221,31 @@ impl Relay {
     }
 
     /// As [`Relay::over_udp`], over TCP, for a client that asked so.
-    fn over_tcp(&self, query: &[u8], question: &Question, named: &[IpAddr]) -> Option<Vec<u8>> {
+    fn over_tcp(
+        &self,
+        query: &[u8],
+        question: &Question,
+        named: &[IpAddr],
+        stop: &AtomicBool,
+    ) -> Option<Vec<u8>> {
         let id = dns::header(query)?.id;
         let framed = framed(query)?;
-        for server in self.servers(named) {
-            let Ok(mut stream) = TcpStream::connect_timeout(&server, WAIT) else { continue };
-            let _ = stream.set_read_timeout(Some(WAIT));
-            let _ = stream.set_write_timeout(Some(WAIT));
+        let servers = self.servers(named);
+        let share = self.share(servers.len());
+        for server in servers {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let deadline = Instant::now() + share;
+            let Ok(mut stream) = TcpStream::connect_timeout(&server, share) else { continue };
             let mut length = [0; 2];
-            if stream.write_all(&framed).is_err() || stream.read_exact(&mut length).is_err() {
+            if !write_before(&mut stream, &framed, deadline)
+                || !read_before(&mut stream, &mut length, deadline)
+            {
                 continue;
             }
             let mut answer = vec![0; usize::from(u16::from_be_bytes(length))];
-            if stream.read_exact(&mut answer).is_ok()
+            if read_before(&mut stream, &mut answer, deadline)
                 && dns::header(&answer).is_some_and(|header| header.id == id)
                 && dns::answers(&answer, question)
             {
@@ -215,6 +254,25 @@ impl Relay {
         }
         None
     }
+}
+
+/// Writes `bytes` to `stream` within the time left to `deadline`. A
+/// timeout that cannot be set is a failure: the call would wait for as
+/// long as the server likes.
+fn write_before(stream: &mut TcpStream, bytes: &[u8], deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    !left.is_zero()
+        && stream.set_write_timeout(Some(left)).is_ok()
+        && stream.write_all(bytes).is_ok()
+}
+
+/// Reads `buffer` full from `stream` within the time left to `deadline`,
+/// as [`write_before`] writes.
+fn read_before(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    !left.is_zero()
+        && stream.set_read_timeout(Some(left)).is_ok()
+        && stream.read_exact(buffer).is_ok()
 }
 
 /// `message` behind the two bytes of its length, as DNS over TCP sends it
@@ -234,9 +292,15 @@ type Shared = Arc<RwLock<Arc<Zone>>>;
 struct Context {
     zone: Shared,
     relay: Relay,
-    stop: Arc<AtomicBool>,
+    stop: AtomicBool,
+    /// How long a TCP client has for each part of a question and for an
+    /// answer.
+    idle: Duration,
     relays: AtomicUsize,
     clients: AtomicUsize,
+    /// The threads of relayed questions and of TCP clients, which the
+    /// server joins when it ends.
+    workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Context {
@@ -248,19 +312,30 @@ impl Context {
         self.stop.load(Ordering::Acquire)
     }
 
-    /// The answer to `query` from `client` that the network or its
-    /// servers give, for a client that asked over `tcp` or not.
-    fn answer(&self, query: &[u8], client: IpAddr, tcp: bool) -> Option<Vec<u8>> {
-        let servers = match self.zone().decide(query, client) {
+    /// Starts `run` in a thread of its own that the server will join, and
+    /// forgets the threads that have ended.
+    fn spawn_worker(&self, name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let worker = thread::Builder::new().name(name.into()).spawn(run)?;
+        let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+        workers.retain(|other| !other.is_finished());
+        workers.push(worker);
+        Ok(())
+    }
+
+    /// The answer to `query`, which `decision` was made for: given, or
+    /// asked of the servers `decision` names, for a client that asked over
+    /// `tcp` or not.
+    fn answer(&self, query: &[u8], decision: Decision, tcp: bool) -> Option<Vec<u8>> {
+        let servers = match decision {
             Decision::Reply(answer) => return Some(answer),
             Decision::Ignore => return None,
             Decision::Forward(servers) => servers,
         };
         let question = dns::question(query)?;
         let answer = if tcp {
-            self.relay.over_tcp(query, &question, &servers)
+            self.relay.over_tcp(query, &question, &servers, &self.stop)
         } else {
-            self.relay.over_udp(query, &question, &servers)
+            self.relay.over_udp(query, &question, &servers, &self.stop)
         };
         answer.or_else(|| Some(dns::failure(query, &question, dns::SERVFAIL)))
     }
@@ -269,9 +344,10 @@ impl Context {
 /// A network being served: the threads of its sockets.
 pub struct Server {
     zone: Shared,
-    stop: Arc<AtomicBool>,
+    context: Arc<Context>,
     threads: Vec<JoinHandle<()>>,
     segment: String,
+    subnets: Vec<String>,
     gateways: Vec<IpAddr>,
     // The network space the sockets are in, which goes when the server
     // does and gives port 53 of the gateway back to the machine.
@@ -286,21 +362,23 @@ impl Server {
     ///
     /// Why the sockets could not be had, or a thread started.
     pub fn start(binder: &mut dyn Binder, network: &Network, relay: Relay) -> io::Result<Server> {
-        let bound = binder.bind(&network.segment, &network.gateways)?;
+        let bound = binder.bind(network)?;
         let zone: Shared = Arc::new(RwLock::new(Arc::new(Zone::of(network))));
-        let stop = Arc::new(AtomicBool::new(false));
         let context = Arc::new(Context {
             zone: zone.clone(),
             relay,
-            stop: stop.clone(),
+            stop: AtomicBool::new(false),
+            idle: CLIENT_IDLE,
             relays: AtomicUsize::new(0),
             clients: AtomicUsize::new(0),
+            workers: Mutex::new(Vec::new()),
         });
         let mut server = Server {
             zone,
-            stop,
+            context: context.clone(),
             threads: Vec::new(),
             segment: network.segment.clone(),
+            subnets: network.subnets.clone(),
             gateways: network.gateways.clone(),
             _kept: bound.kept,
         };
@@ -327,9 +405,12 @@ impl Server {
     }
 
     /// Whether `network` is served by this one as it is: on the same
-    /// segment, at the same addresses. Another is a server to make anew.
+    /// segment, with the same prefixes, at the same addresses. Another is
+    /// a server to make anew.
     fn serves(&self, network: &Network) -> bool {
-        self.segment == network.segment && self.gateways == network.gateways
+        self.segment == network.segment
+            && self.subnets == network.subnets
+            && self.gateways == network.gateways
     }
 
     fn replace(&self, network: &Network) {
@@ -339,10 +420,19 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.context.stop.store(true, Ordering::Release);
+        // The threads of the sockets end first, since they start the
+        // others.
         for thread in self.threads.drain(..) {
             // A thread that panicked has said so; its sockets are closed.
             let _ = thread.join();
+        }
+        let workers = std::mem::take(
+            &mut *self.context.workers.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        for worker in workers {
+            // As above.
+            let _ = worker.join();
         }
     }
 }
@@ -358,10 +448,12 @@ fn serve_datagrams(socket: &Arc<dyn Datagrams>, context: &Arc<Context>) {
         let query = buffer[..len].to_vec();
         // Answers the network gives are quick; those passed on wait for a
         // server, and are answered from a thread of their own.
-        if matches!(context.zone().decide(&query, from.ip()), Decision::Forward(_)) {
-            relay_datagram(socket, context, query, from);
-        } else if let Some(answer) = context.answer(&query, from.ip(), false) {
-            send_datagram(socket.as_ref(), &query, answer, from);
+        match context.zone().decide(&query, from.ip()) {
+            Decision::Ignore => {}
+            Decision::Reply(answer) => send_datagram(socket.as_ref(), &query, answer, from),
+            forward @ Decision::Forward(_) => {
+                relay_datagram(socket, context, query, forward, from);
+            }
         }
     }
 }
@@ -375,17 +467,17 @@ fn relay_datagram(
     socket: &Arc<dyn Datagrams>,
     context: &Arc<Context>,
     query: Vec<u8>,
+    forward: Decision,
     from: SocketAddr,
 ) {
     if context.relays.fetch_add(1, Ordering::AcqRel) >= RELAYS {
         context.relays.fetch_sub(1, Ordering::AcqRel);
         return;
     }
-    let (socket, context) = (socket.clone(), context.clone());
-    let started = thread::Builder::new().name("relay".into()).spawn({
-        let context = context.clone();
+    let started = context.spawn_worker("relay", {
+        let (socket, context) = (socket.clone(), context.clone());
         move || {
-            if let Some(answer) = context.answer(&query, from.ip(), false) {
+            if let Some(answer) = context.answer(&query, forward, false) {
                 send_datagram(socket.as_ref(), &query, answer, from);
             }
             context.relays.fetch_sub(1, Ordering::AcqRel);
@@ -405,12 +497,16 @@ fn serve_connections(listener: &Arc<dyn Acceptor>, context: &Arc<Context>) {
             continue;
         }
         let Ok((connection, from)) = listener.accept() else { continue };
+        // A write to a connection that does not read would wait for ever;
+        // one that cannot be made to fail instead is not served.
+        if set_nonblocking(connection.as_fd(), true).is_err() {
+            continue;
+        }
         if context.clients.fetch_add(1, Ordering::AcqRel) >= CLIENTS {
             context.clients.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        let context = context.clone();
-        let started = thread::Builder::new().name("client".into()).spawn({
+        let started = context.spawn_worker("client", {
             let context = context.clone();
             move || {
                 serve_client(connection, from, &context);
@@ -423,11 +519,11 @@ fn serve_connections(listener: &Arc<dyn Acceptor>, context: &Arc<Context>) {
     }
 }
 
-/// Reads `buffer` full from `connection`, waiting at most `IDLE` for each
-/// part of it and looking for the stop. `false` at the end of the
+/// Reads `buffer` full from `connection`, waiting at most the context's
+/// idle time for each part of it and looking for the stop. `false` at the end of the
 /// connection, a failure, a wait that ran out, or the stop.
 fn read_all(connection: &mut dyn Connection, buffer: &mut [u8], context: &Context) -> bool {
-    let deadline = Instant::now() + IDLE;
+    let deadline = Instant::now() + context.idle;
     let mut got = 0;
     while got < buffer.len() {
         if context.stopping() || Instant::now() >= deadline {
@@ -437,8 +533,46 @@ fn read_all(connection: &mut dyn Connection, buffer: &mut [u8], context: &Contex
             continue;
         }
         match connection.read(&mut buffer[got..]) {
-            Ok(0) | Err(_) => return false,
+            Ok(0) => return false,
             Ok(n) => got += n,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Writes `bytes` to `connection`, which does not block, waiting at most
+/// the context's idle time for it to take them all and looking for the stop: a client that
+/// does not read cannot hold the thread. `false` for a failure, a wait that
+/// ran out, or the stop.
+fn send_all(connection: &mut dyn Connection, mut bytes: &[u8], context: &Context) -> bool {
+    let deadline = Instant::now() + context.idle;
+    while !bytes.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if context.stopping() || left.is_zero() {
+            return false;
+        }
+        let mut fds = [PollFd::new(connection.as_fd(), libc::POLLOUT)];
+        match poll(&mut fds, Some(left.min(LOOK))) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+        match connection.write(bytes) {
+            Ok(0) => return false,
+            Ok(n) => bytes = &bytes[n..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return false,
         }
     }
     true
@@ -456,9 +590,10 @@ fn serve_client(mut connection: Box<dyn Connection>, from: SocketAddr, context: 
         if !read_all(connection.as_mut(), &mut query, context) {
             return;
         }
-        let Some(answer) = context.answer(&query, from.ip(), true) else { return };
+        let decision = context.zone().decide(&query, from.ip());
+        let Some(answer) = context.answer(&query, decision, true) else { return };
         let Some(framed) = framed(&answer) else { return };
-        if connection.write_all(&framed).is_err() {
+        if !send_all(connection.as_mut(), &framed, context) {
             return;
         }
     }
@@ -478,13 +613,14 @@ impl<B: Binder> Servers<B> {
     }
 
     /// Serves `networks` and no other: a network that is no more, or has
-    /// another segment or other gateways, stops, and one that is new
-    /// starts; one that goes on has its containers changed under the
-    /// threads that serve it, with none of their sockets closed.
+    /// another segment, other prefixes or other gateways, stops, and one
+    /// that is new starts; one that goes on has its containers changed
+    /// under the threads that serve it, with none of their sockets
+    /// closed.
     ///
     /// Returns what could not be started, each with its network's name:
     /// the others are served.
-    pub fn serve(&mut self, networks: &[Network]) -> Vec<String> {
+    pub fn serve(&mut self, networks: &[Network]) -> Vec<Problem> {
         self.running.retain(|name, server| {
             networks.iter().any(|network| &network.name == name && server.serves(network))
         });
@@ -498,10 +634,13 @@ impl<B: Binder> Servers<B> {
                 Ok(server) => {
                     self.running.insert(network.name.clone(), server);
                 }
-                Err(error) => problems.push(format!(
-                    "network {} is not served on segment {}: {error}",
-                    network.name, network.segment
-                )),
+                Err(error) => problems.push(Problem {
+                    network: network.name.clone(),
+                    why: format!(
+                        "network {} is not served on segment {}: {error}",
+                        network.name, network.segment
+                    ),
+                }),
             }
         }
         problems
@@ -539,14 +678,18 @@ mod tests {
     }
 
     impl Binder for Loopback {
-        fn bind(&mut self, segment: &str, gateways: &[IpAddr]) -> io::Result<Bound> {
-            if self.refuse == Some(segment) {
+        fn bind(&mut self, network: &Network) -> io::Result<Bound> {
+            if self.refuse == Some(network.segment.as_str()) {
                 return Err(io::Error::other("the segment has a name server already"));
             }
             let udp = UdpSocket::bind("127.0.0.1:0")?;
             let tcp = TcpListener::bind("127.0.0.1:0")?;
-            assert!(!gateways.is_empty());
-            self.bound.lock().unwrap().push((segment.into(), udp.local_addr()?, tcp.local_addr()?));
+            assert!(!network.gateways.is_empty());
+            self.bound.lock().unwrap().push((
+                network.segment.clone(),
+                udp.local_addr()?,
+                tcp.local_addr()?,
+            ));
             Ok(Bound { udp: vec![Arc::new(udp)], tcp: vec![Arc::new(tcp)], kept: Box::new(()) })
         }
     }
@@ -555,6 +698,7 @@ mod tests {
         Network {
             name: name.into(),
             segment: segment.into(),
+            subnets: vec!["10.89.0.0/24".into()],
             gateways: vec!["10.89.0.1".parse().unwrap()],
             servers: servers.iter().map(SocketAddr::ip).collect(),
             entries: vec![Entry {
@@ -628,7 +772,11 @@ mod tests {
     }
 
     fn relay_to(upstream: &Upstream) -> Relay {
-        Relay { resolver: upstream.address, port: upstream.address.port() }
+        Relay {
+            resolver: upstream.address,
+            port: upstream.address.port(),
+            total: Duration::from_secs(2),
+        }
     }
 
     fn ask_udp(server: SocketAddr, name: &str, qtype: u16, id: u16, udp: u16) -> Vec<u8> {
@@ -704,13 +852,16 @@ mod tests {
         let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = dead.local_addr().unwrap();
         let (binder, bound) = loopback();
-        let relay = Relay { resolver: address, port: address.port() };
+        let relay =
+            Relay { resolver: address, port: address.port(), total: Duration::from_millis(600) };
         let mut servers = Servers::new(binder, relay);
         servers.serve(&[network("lab", "podman1", &[])]);
         let (_, udp, _) = bound.lock().unwrap()[0].clone();
         let started = Instant::now();
         let answer = ask_udp(udp, "example.com", dns::A, 5, 512);
         assert_eq!(dns::header(&answer).unwrap().rcode(), dns::SERVFAIL);
+        // The one server has the whole time and no more.
+        assert!(started.elapsed() >= Duration::from_millis(600));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
@@ -789,8 +940,9 @@ mod tests {
         let problems =
             servers.serve(&[network("lab", "podman1", &[]), network("blue", "podman2", &[])]);
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("network lab is not served on segment podman1"));
-        assert!(problems[0].contains("name server already"));
+        assert_eq!(problems[0].network, "lab");
+        assert!(problems[0].why.contains("network lab is not served on segment podman1"));
+        assert!(problems[0].why.contains("name server already"));
         assert_eq!(servers.names(), ["blue"]);
         let (segment, udp, _) = bound.lock().unwrap()[0].clone();
         assert_eq!(segment, "podman2");

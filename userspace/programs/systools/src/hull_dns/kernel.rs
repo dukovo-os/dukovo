@@ -6,22 +6,27 @@
 //! (`network_space serve_names`, radix-network-space(2)), with a UDP
 //! socket and a TCP listener on port 53 of each gateway address in it.
 //!
-//! The sockets are the space's (`sysapi::space`), made and bound through
-//! its capability, since the kernel gives a space's sockets to no other
-//! network capability. The segment is opened with no prefixes, which the
-//! kernel allows for a segment that is live: the name server asks nothing
-//! of its addresses, the segment's gateways are its own. Built for another
-//! system every call fails with no_such_syscall.
+//! The space and the segment are made and opened as Hull makes and opens
+//! them ([`Kernel`]). The sockets are the space's (`sysapi::space`), made
+//! and bound through its capability, since the kernel gives a space's
+//! sockets to no other network capability. The segment is opened with the
+//! prefixes the network's file names, which the kernel checks against a
+//! segment that is live: a segment with other prefixes is refused, so the
+//! name server never answers at a gateway that is not the segment's. Built
+//! for another system every call fails with no_such_syscall.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::sync::Arc;
 
-use radix_abi::{network, network_space};
-use sysapi::kernel::{SYS, io_error, new_descriptor, slot_of};
+use radix_abi::network_space;
 use sysapi::space::Space;
 
+use super::files::Network;
 use super::server::{Acceptor, Binder, Bound, Datagrams, PORT};
-use crate::ip::through_slots;
+use crate::hull::assemble::kernel::Kernel;
+use crate::hull::assemble::{Spaces, System};
+use crate::sys::{SYS, io_error};
 
 /// How many connections a listener keeps waiting.
 const BACKLOG: u32 = 16;
@@ -30,32 +35,30 @@ const BACKLOG: u32 = 16;
 pub struct KernelBinder;
 
 impl Binder for KernelBinder {
-    fn bind(&mut self, segment: &str, gateways: &[IpAddr]) -> io::Result<Bound> {
-        let space = new_descriptor(|to| through_slots(|slot| network::make_space(&SYS, slot, to)))
-            .map_err(io_error)?;
-        let place = new_descriptor(|to| {
-            through_slots(|slot| {
-                network::open_segment(&SYS, slot, segment.as_bytes(), &[], &[], to)
-            })
-        })
-        .map_err(|status| {
-            let error = io_error(status);
-            io::Error::new(error.kind(), format!("the segment cannot be opened: {error}"))
-        })?;
-        network_space::serve_names(&SYS, slot_of(&space), slot_of(&place)).map_err(|status| {
+    fn bind(&mut self, network: &Network) -> io::Result<Bound> {
+        let prefixes = network.prefixes().map_err(io::Error::other)?;
+        let mut kernel = Kernel::new();
+        let space = kernel.make_network_space().map_err(io::Error::other)?;
+        let place = kernel
+            .open_segment(&network.segment, &prefixes)
+            .map_err(|why| io::Error::other(format!("the segment cannot be opened: {why}")))?;
+        network_space::serve_names(&SYS, space, place).map_err(|status| {
             let error = io_error(status);
             io::Error::new(error.kind(), format!("the name server's place is not given: {error}"))
         })?;
-        let space = Space::new(space);
-        let mut udp: Vec<std::sync::Arc<dyn Datagrams>> = Vec::new();
-        let mut tcp: Vec<std::sync::Arc<dyn Acceptor>> = Vec::new();
-        for gateway in gateways {
+        let space = kernel
+            .take(space)
+            .map(Space::new)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+        let mut udp: Vec<Arc<dyn Datagrams>> = Vec::new();
+        let mut tcp: Vec<Arc<dyn Acceptor>> = Vec::new();
+        for gateway in &network.gateways {
             let at = SocketAddr::new(*gateway, PORT);
-            udp.push(std::sync::Arc::new(space.udp(at)?));
-            tcp.push(std::sync::Arc::new(space.listen(at, BACKLOG)?));
+            udp.push(Arc::new(space.udp(at)?));
+            tcp.push(Arc::new(space.listen(at, BACKLOG)?));
         }
         // The space leaves with the last socket, and with it the place on
-        // the segment; the segment's capability is kept as long.
-        Ok(Bound { udp, tcp, kept: Box::new((space, place)) })
+        // the segment; the kernel keeps the segment's capability as long.
+        Ok(Bound { udp, tcp, kept: Box::new((space, kernel)) })
     }
 }

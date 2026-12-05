@@ -3,7 +3,8 @@
 
 //! `hull-network`: the command line of netavark, which Podman's netavark
 //! backend runs to make a network and to put a container on it
-//! (hull-network(8)).
+//! (hull-network(8)). Podman runs it by its own name, `hull-network`, as
+//! its settings say, so the program is no `netavark`.
 //!
 //! ```text
 //! hull-network [--config DIR] [--rootless[=BOOL]] [--aardvark-binary PATH]
@@ -19,13 +20,15 @@
 //! the standard output of a command that succeeded. A command that fails
 //! ends with status 1 and writes `{"error": TEXT}` on the standard output
 //! instead, which `libnetwork/netavark/exec.go` decodes with no unknown
-//! field allowed; anything it has to say besides goes to the standard
-//! error, which Podman shows as netavark's log.
+//! field allowed, and nothing on the standard error: Podman shows that as
+//! the program's log, beside the error it reports. The standard error
+//! only has what a failure cannot say, as a step that could not be taken
+//! back.
 //!
 //! Where to look when a container's network does not come up: the text
-//! after `netavark:` in Podman's error, then `hull-dns`'s own standard
-//! error and the files in `--config`/`aardvark-dns`, then
-//! `hull network list` for the segment the network is.
+//! after `netavark:` in Podman's error, then `log -t hull-dns` and the
+//! files in `--config`/`aardvark-dns`, then `hull network list` for the
+//! segment the network is.
 
 mod create;
 mod setup;
@@ -33,7 +36,7 @@ mod setup;
 mod tests;
 mod types;
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -81,12 +84,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Err(failure) => return Ok(fail(&failure.message)),
     };
     if invocation.command == Command::Version {
-        println!("hull-network {}", env!("CARGO_PKG_VERSION"));
-        return Ok(0);
+        return Ok(answered(&format!("hull-network {}", env!("CARGO_PKG_VERSION"))));
     }
     let mut input = String::new();
     if matches!(invocation.command, Command::Create | Command::Setup(_) | Command::Teardown(_))
-        && let Err(error) = std::io::stdin().read_to_string(&mut input)
+        && let Err(error) = io::stdin().read_to_string(&mut input)
     {
         return Ok(fail(&format!("failed to read stdin: {error}")));
     }
@@ -98,25 +100,41 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut kernel = Kernel::new();
     let names = files.as_mut().map(|files| files as &mut dyn Names);
     match run(&invocation.command, &input, &mut kernel, names, &now(), &mut random_byte) {
-        Ok(output) => {
-            if !output.is_empty() {
-                println!("{output}");
-            }
-            let _ = std::io::stdout().flush();
-            Ok(0)
-        }
+        Ok(output) if output.is_empty() => Ok(0),
+        Ok(output) => Ok(answered(&output)),
         Err(why) => Ok(fail(&why)),
     }
 }
 
-/// The failure as Podman reads it: the JSON on the standard output, the
-/// text on the standard error, status 1.
+/// Writes `text` as the answer and gives the exit status: 1 if it cannot
+/// be written, which only the standard error can say.
+fn answered(text: &str) -> i32 {
+    match write_answer(text) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("hull-network: the answer cannot be written: {error}");
+            1
+        }
+    }
+}
+
+/// Writes `text` and a newline on the standard output, and has it
+/// written out: Podman reads the answer when the program ends.
+fn write_answer(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{text}")?;
+    out.flush()
+}
+
+/// The failure as Podman reads it: the JSON on the standard output,
+/// status 1. Nothing goes on the standard error but a failure to write
+/// that, since Podman shows the error it reads.
 fn fail(text: &str) -> i32 {
-    eprintln!("hull-network: {text}");
     let line = serde_json::to_string(&Failure { error: text })
         .unwrap_or_else(|_| String::from("{\"error\":\"hull-network failed\"}"));
-    println!("{line}");
-    let _ = std::io::stdout().flush();
+    if let Err(error) = write_answer(&line) {
+        eprintln!("hull-network: {text} (and it cannot be written: {error})");
+    }
     1
 }
 
@@ -273,11 +291,12 @@ impl Names for Files {
         &mut self,
         network: &str,
         segment: &str,
+        subnets: &[String],
         gateways: &[IpAddr],
         servers: &[IpAddr],
         entry: Entry,
     ) -> Result<(), String> {
-        self.directory.add(network, segment, gateways, servers, entry).map_err(|error| {
+        self.directory.add(network, segment, subnets, gateways, servers, entry).map_err(|error| {
             format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
         })
     }
@@ -294,12 +313,23 @@ impl Names for Files {
         })
     }
 
-    fn refresh(&mut self, start: bool) -> Result<(), String> {
-        let signalled = control::reload(&self.directory)
+    /// The folder's lock is held from the look for a running server to the
+    /// signal, or to the start of a new one, so that two processes never
+    /// start two. It is let go before the wait for the answer: the server
+    /// takes the lock itself when it decides to end.
+    fn refresh(&mut self, network: &str, start: bool) -> Result<(), String> {
+        let lock = self.directory.lock().map_err(|error| {
+            format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
+        })?;
+        let asked = control::reload(&self.directory, network)
             .map_err(|error| format!("failed to send SIGHUP to the name server: {error}"))?;
-        if signalled || !start {
-            return Ok(());
+        match asked {
+            Some(asked) => {
+                drop(lock);
+                asked.wait().map_err(|error| error.to_string())
+            }
+            None if start => control::start(&self.binary, &self.directory, network),
+            None => Ok(()),
         }
-        control::start(&self.binary, &self.directory)
     }
 }

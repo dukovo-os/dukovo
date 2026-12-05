@@ -697,7 +697,7 @@ fn link_name(kind: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Why the path is none, to follow `its path '...'`.
+/// Why the path is not one Hull can join, to follow `its path '...'`.
 pub fn namespace_link(path: &str, own: u64) -> Result<(u64, &str), String> {
     let form = "of the form /proc/PID/ns/NAME or /proc/self/ns/NAME";
     let Some((process, link)) = path
@@ -706,7 +706,7 @@ pub fn namespace_link(path: &str, own: u64) -> Result<(u64, &str), String> {
         .filter(|(process, link)| !process.is_empty() && !link.contains('/'))
     else {
         return Err(format!(
-            "its path '{path}' is none Hull joins: a namespace is joined by a path {form}"
+            "its path '{path}' is not a path Hull can join: a namespace is joined by a path {form}"
         ));
     };
     if process == "self" {
@@ -2045,7 +2045,7 @@ mod tests {
                 text: with_linux(
                     r#"{"namespaces": [{"type": "network", "path": "/var/run/netns/blue"}]}"#,
                 ),
-                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: its path '/var/run/netns/blue' is none Hull joins: a namespace is joined by a path of the form /proc/PID/ns/NAME or /proc/self/ns/NAME.",
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: its path '/var/run/netns/blue' is not a path Hull can join: a namespace is joined by a path of the form /proc/PID/ns/NAME or /proc/self/ns/NAME.",
             },
             Refusal {
                 what: "mount namespace path",
@@ -2391,7 +2391,7 @@ mod tests {
              /proc/PID/ns/NAME or /proc/self/ns/NAME"
         );
         let refused = namespace_link("/var/run/netns/blue", 7).unwrap_err();
-        assert!(refused.starts_with("its path '/var/run/netns/blue' is none Hull joins"));
+        assert!(refused.starts_with("its path '/var/run/netns/blue' is not a path Hull can join"));
     }
 
     #[test]

@@ -6,11 +6,13 @@
 //!
 //! The names of the containers on the network, and their aliases, are
 //! answered here, with the addresses the file gives and a time to live of
-//! [`TTL`], as aardvark-dns answers them: a name with or without
-//! `.dns.podman`, in any case, and the address of a container with its
-//! names. A name of another network is no name of this one, and goes, as
-//! every other question does, to the servers the network or the container
-//! that asks names, and without any, to the machine's resolver.
+//! [`TTL`]: a name with or without `.dns.podman`, in any case. The names
+//! of a container are given for its address, as aardvark-dns gives them
+//! (see [`Zone::decide`]). A name of another network is no name of this
+//! one, and goes, as every other question does, to the servers the
+//! container that asks names, or else the network, and without any, to the
+//! machine's resolver; but a name below `.dns.podman` is answered here
+//! alone, and is no name if the network does not hold it.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -19,11 +21,15 @@ use netproto::dns::{self, Question};
 
 use super::files::Network;
 
-/// How long an answer given here may be kept, as aardvark-dns says.
+/// How long a name's addresses given here may be kept.
 pub const TTL: u32 = 60;
 
+/// How long the names given for an address may be kept: not at all, as
+/// aardvark-dns says of them.
+const PTR_TTL: u32 = 0;
+
 /// The search domain every name is also known by.
-const SEARCH_DOMAIN: &str = "dns.podman";
+pub const SEARCH_DOMAIN: &str = "dns.podman";
 
 /// What to do with a query.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,11 +83,18 @@ impl Zone {
     fn addresses_of(&self, name: &str) -> Option<&[IpAddr]> {
         self.addresses
             .get(name)
-            .or_else(|| self.addresses.get(name.strip_suffix(&format!(".{SEARCH_DOMAIN}"))?))
+            .or_else(|| self.addresses.get(without_domain(name)?))
             .map(Vec::as_slice)
     }
 
     /// What to do with `query`, which came from `client`.
+    ///
+    /// A PTR question is answered, as aardvark-dns answers it, only for a
+    /// client that is a container of the network, and with the names the
+    /// file gives for the address, as they are in it, without the search
+    /// domain and with a time to live of 0. A question about a name below
+    /// the search domain that the network does not hold is answered with
+    /// NXDOMAIN and never passed on.
     #[must_use]
     pub fn decide(&self, query: &[u8], client: IpAddr) -> Decision {
         let Some(header) = dns::header(query) else { return Decision::Ignore };
@@ -91,37 +104,36 @@ impl Zone {
         let Some(question) = dns::question(query) else {
             return dns::format_error(query).map_or(Decision::Ignore, Decision::Reply);
         };
-        match self.answer(query, &question) {
-            Some(answer) => Decision::Reply(answer),
-            None => Decision::Forward(self.by_client.get(&client).unwrap_or(&self.servers).clone()),
+        if let Some(answer) = self.answer(query, &question, client) {
+            Decision::Reply(answer)
+        } else if without_domain(&question.name).is_some() {
+            Decision::Reply(dns::failure(query, &question, dns::NXDOMAIN))
+        } else {
+            Decision::Forward(self.by_client.get(&client).unwrap_or(&self.servers).clone())
         }
     }
 
     /// The answer to `question`, if the network holds what it asks for.
-    fn answer(&self, query: &[u8], question: &Question) -> Option<Vec<u8>> {
+    fn answer(&self, query: &[u8], question: &Question, client: IpAddr) -> Option<Vec<u8>> {
         if question.qclass != dns::IN {
             return None;
         }
         if question.qtype == dns::PTR {
+            if !self.names.contains_key(&client) {
+                return None;
+            }
             let names = self.names.get(&dns::reverse_address(&question.name)?)?;
-            return Some(dns::name_answer(query, question, &with_domain(names), TTL));
+            return Some(dns::name_answer(query, question, names, PTR_TTL));
         }
         let addresses = self.addresses_of(&question.name)?;
         Some(dns::address_answer(query, question, addresses, TTL))
     }
 }
 
-/// The names a pointer record gives for a container: each with the
-/// search domain, which is how Podman shows a name inside a network.
-fn with_domain(names: &[String]) -> Vec<String> {
-    let mut all: Vec<String> = Vec::with_capacity(names.len());
-    for name in names {
-        let full = format!("{name}.{SEARCH_DOMAIN}");
-        if !all.contains(&full) {
-            all.push(full);
-        }
-    }
-    all
+/// The name before the search domain, if `name` is below it: `web` for
+/// `web.dns.podman`. The domain itself is no name below it.
+fn without_domain(name: &str) -> Option<&str> {
+    name.strip_suffix(SEARCH_DOMAIN)?.strip_suffix('.')
 }
 
 #[cfg(test)]
@@ -135,7 +147,8 @@ mod tests {
         Network {
             name: "lab".into(),
             segment: "podman1".into(),
-            gateways: vec!["10.89.0.1".parse().unwrap()],
+            subnets: vec!["10.89.0.0/24".into(), "fd00:89::/64".into()],
+            gateways: vec!["10.89.0.1".parse().unwrap(), "fd00:89::1".parse().unwrap()],
             servers: vec!["9.9.9.9".parse().unwrap()],
             entries: vec![
                 Entry {
@@ -200,7 +213,7 @@ mod tests {
         assert_eq!(ask(&zone, "example.com", dns::A, client()), Decision::Forward(vec![nine]));
         // The name of a container of another network is no name here.
         assert_eq!(ask(&zone, "cache", dns::A, client()), Decision::Forward(vec![nine]));
-        // A container that asks its own servers asks them first.
+        // A container that names servers asks those alone.
         let one: IpAddr = "1.1.1.1".parse().unwrap();
         let db: IpAddr = "10.89.0.3".parse().unwrap();
         assert_eq!(ask(&zone, "example.com", dns::A, db), Decision::Forward(vec![one]));
@@ -210,22 +223,59 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_looked_up_for_the_names_of_its_container() {
+    fn an_address_is_looked_up_for_the_names_of_its_container_as_aardvark_gives_them() {
         let zone = Zone::of(&network());
         let answer = reply(ask(&zone, "2.0.89.10.in-addr.arpa", dns::PTR, client()));
-        assert_eq!(dns::records(&answer).unwrap().len(), 2);
-        let names: Vec<String> = dns::records(&answer)
-            .unwrap()
-            .iter()
-            .map(|r| dns::read_name(&answer, r.data.0).unwrap().0)
-            .collect();
-        assert_eq!(names, ["web.dns.podman", "frontend.dns.podman"]);
+        let records = dns::records(&answer).unwrap();
+        // The names as the file has them, with no search domain, and not
+        // kept: aardvark-dns's PTR records have a time to live of 0.
+        let names: Vec<String> =
+            records.iter().map(|r| dns::read_name(&answer, r.data.0).unwrap().0).collect();
+        assert_eq!(names, ["web", "frontend"]);
+        assert!(records.iter().all(|r| r.ttl == 0));
+        assert_eq!(dns::read_name(&answer, records[0].owner).unwrap().0, "2.0.89.10.in-addr.arpa");
         let v6 = "2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.8.0.0.0.0.d.f.ip6.arpa";
         let answer = reply(ask(&zone, v6, dns::PTR, client()));
         assert_eq!(dns::records(&answer).unwrap().len(), 2);
         // An address that is none of the network's goes on.
         let other = ask(&zone, "8.8.8.8.in-addr.arpa", dns::PTR, client());
         assert!(matches!(other, Decision::Forward(_)), "{other:?}");
+        // So does a question from a client that is no container of it.
+        let stranger: IpAddr = "10.89.0.99".parse().unwrap();
+        let asked = ask(&zone, "2.0.89.10.in-addr.arpa", dns::PTR, stranger);
+        assert!(matches!(asked, Decision::Forward(_)), "{asked:?}");
+    }
+
+    #[test]
+    fn a_name_below_the_search_domain_that_the_network_lacks_is_nxdomain_and_never_passed_on() {
+        let zone = Zone::of(&network());
+        for (name, qtype) in [
+            ("cache.dns.podman", dns::A),
+            ("Cache.DNS.Podman.", dns::AAAA),
+            ("web.other.dns.podman", dns::A),
+        ] {
+            let answer = match ask(&zone, name, qtype, client()) {
+                Decision::Reply(answer) => answer,
+                other => panic!("{name} is not answered: {other:?}"),
+            };
+            let header = dns::header(&answer).unwrap();
+            assert_eq!(
+                (header.id, header.rcode(), header.answers),
+                (7, dns::NXDOMAIN, 0),
+                "{name}"
+            );
+        }
+        // A name the network holds, of a type it has no records of, is not
+        // a name that is missing.
+        let answer = reply(ask(&zone, "web.dns.podman", dns::TXT, client()));
+        let header = dns::header(&answer).unwrap();
+        assert_eq!((header.rcode(), header.answers), (dns::NOERROR, 0));
+        // The domain alone, and a name that only ends like it, are other
+        // names and go on.
+        for name in ["dns.podman", "web.xdns.podman", "web.podman"] {
+            let other = ask(&zone, name, dns::A, client());
+            assert!(matches!(other, Decision::Forward(_)), "{name}: {other:?}");
+        }
     }
 
     #[test]
