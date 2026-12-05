@@ -613,6 +613,11 @@ pub(super) const DEBIAN_HIT: Hit = Hit {
 const CRITICAL_SCORE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
 const MEDIUM_SCORE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L";
 
+/// A CVSS 3 vector that `hull image flaws` rates as `severity`.
+fn score_of(severity: &str) -> &'static str {
+    if severity == "critical" { CRITICAL_SCORE } else { MEDIUM_SCORE }
+}
+
 /// One advisory in the shape of OSV's own, for `package` of `ecosystem`:
 /// affected from the first version up to `fixed`, or with no fix, and rated
 /// `score` (a CVSS 3 vector).
@@ -650,7 +655,13 @@ pub(super) fn osv_exports() -> Result<[(&'static str, Vec<u8>); 2]> {
     let alpine = export(&[
         (
             alpine.id,
-            advisory(alpine.id, "Alpine:v3.24", alpine.package, Some(alpine.fixed), CRITICAL_SCORE),
+            advisory(
+                alpine.id,
+                "Alpine:v3.24",
+                alpine.package,
+                Some(alpine.fixed),
+                score_of(alpine.severity),
+            ),
         ),
         (
             "ALPINE-CVE-2026-0002",
@@ -671,7 +682,13 @@ pub(super) fn osv_exports() -> Result<[(&'static str, Vec<u8>); 2]> {
     let debian = export(&[
         (
             debian.id,
-            advisory(debian.id, "Debian:13", debian.package, Some(debian.fixed), MEDIUM_SCORE),
+            advisory(
+                debian.id,
+                "Debian:13",
+                debian.package,
+                Some(debian.fixed),
+                score_of(debian.severity),
+            ),
         ),
         (
             "DEBIAN-CVE-2026-0002",
@@ -720,7 +737,10 @@ mod tests {
         }
         // The image's own layers: nginx's is Alpine's base and seven more.
         assert_eq!(fixtures["nginx"].source.layers.len(), 8);
-        assert_eq!(fixtures["nginx"].source.layers[0].digest, fixtures["alpine"].source.layers[0].digest);
+        assert_eq!(
+            fixtures["nginx"].source.layers[0].digest,
+            fixtures["alpine"].source.layers[0].digest
+        );
         assert_eq!(fixtures["ubuntu"].source.layers.len(), 2);
     }
 
@@ -743,7 +763,8 @@ mod tests {
 
     #[test]
     fn an_image_without_a_diff_id_for_each_layer_or_a_config_is_refused() {
-        let bare = "    \"sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed\",\n";
+        let bare =
+            "    \"sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed\",\n";
         assert!(FIXTURES.contains(bare));
         let text = FIXTURES.replace(bare, "");
         assert!(parse_fixtures(&text).unwrap_err().contains("busybox needs a sha256 diff ID"));
@@ -955,10 +976,7 @@ mod tests {
             .output()
             .unwrap();
         let index: serde_json::Value = serde_json::from_slice(&entry.stdout).unwrap();
-        assert_eq!(
-            index["manifests"][0]["annotations"][REF_NAME],
-            "docker.io/library/fake:1.0"
-        );
+        assert_eq!(index["manifests"][0]["annotations"][REF_NAME], "docker.io/library/fake:1.0");
         // The same bytes each time.
         let again = dir.join("again.tar");
         assemble_archive(&ctx, &fetched, &image, &again).unwrap();
@@ -989,7 +1007,8 @@ mod tests {
         let [(alpine_name, alpine), (debian_name, debian)] = osv_exports().unwrap();
         assert_eq!((alpine_name, debian_name), ("Alpine.zip", "Debian.zip"));
         // The packages as the fixtures' own databases list them.
-        let alpine_release = release("NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n").unwrap();
+        let alpine_release =
+            release("NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n").unwrap();
         let alpine_packages = apk_installed(
             "P:musl\nV:1.2.6-r3\nA:x86_64\no:musl\n\nP:musl-utils\nV:1.2.6-r3\no:musl\n\n\
              P:busybox\nV:1.37.0-r30\no:busybox\n\n",

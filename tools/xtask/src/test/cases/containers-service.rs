@@ -32,8 +32,11 @@ use std::net::{TcpListener, TcpStream};
 use super::super::*;
 use super::containers_podman::{DISKS, PODMAN_FILE, first_run, install, power_off, ready, run_script};
 
-/// The service, and its files on the disk of archives.
+/// The service, whose name the script and the files on the disk of
+/// archives spell out, as the tests check.
+#[cfg(test)]
 const SERVICE: &str = "ctr-web";
+/// The service's files on the disk of archives.
 pub(super) const SERVICE_FILE: &str = "ctr-web.toml";
 pub(super) const BAD_SERVICE_FILE: &str = "ctr-web-bad.toml";
 

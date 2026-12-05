@@ -6628,7 +6628,9 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)
             && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
-            && !cases::containers_podman::BUNDLE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+            && !cases::containers_podman::BUNDLE_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
     })
 }
