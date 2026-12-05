@@ -29,9 +29,9 @@
 //! MB, a limit of 16 processes shows in pids.max and holds 40 `sleep`s to
 //! 16. `podman build` of a Containerfile with a RUN and a COPY runs and
 //! root owns what they wrote in the image, `save` and `load` make a round
-//! trip, `commit` keeps a file and its owner, and `docker run` and `docker
-//! ps` do what Podman's do. A container with `--restart
-//! on-failure:2` that fails runs three times.
+//! trip, `diff` lists a file a container added and `commit` keeps it and
+//! its owner, and `docker run` and `docker ps` do what Podman's do. A
+//! container with `--restart on-failure:2` that fails runs three times.
 //!
 //! Then the test types, in her pane, `podman run -it` of a shell that reads
 //! a line, so that the terminal's echo and the container's input go through
@@ -94,7 +94,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; a network made with podman network create resolves containers by name and by alias for two containers on it and not for one on default; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and commit keeps a file and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; a network made with podman network create resolves containers by name and by alias for two containers on it and not for one on default; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -391,6 +391,8 @@ check built-owner-copy '^/greeting\.txt 0:0 [0-7]+$' "$out/built-owners.out"
 # commit keeps a file the container made.
 run commit-make podman run --name cm1 $alpine sh -c 'echo committed > /c.txt'
 exits commit-make 0
+run commit-diff podman diff cm1
+check commit-diff '^A /c\.txt$' "$out/commit-diff.out"
 run commit podman commit cm1 committed1
 exits commit 0
 run commit-run podman run --rm localhost/committed1:latest sh -c 'cat /c.txt; stat -c "%n %u:%g %a" /c.txt'

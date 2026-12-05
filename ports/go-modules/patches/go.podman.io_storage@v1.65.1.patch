@@ -5,7 +5,11 @@ Podman's storage library for Radix (ADR 0600; ports/podman). Files for
 Linux that Radix does as Linux does are copied to _radix.go (a Go file
 named _linux.go cannot take another system by a constraint): the
 extended attributes, stat, sync and memory information of package
-system, and the stat and xattr code beneath it. Mounting is not done by
+system, and the stat and xattr code beneath it. An xattr Handle, which
+Linux reads through /proc/self/fd of an O_PATH descriptor, reads through
+a descriptor opened to read with the f forms of the calls, as Radix has
+no /proc; a symbolic link, which no open takes, has none, and shows no
+attributes. Mounting is not done by
 Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
 refuses it. Rootless is a user other than root, with no user namespace
 to enter and the identity mappings Hull gives (pkg/unshare).
@@ -529,13 +533,14 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/stat/stat_radix.go b/go.podman
 diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
 --- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
 +++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,242 @@
 +//go:build radix
 +
 +package xattrs
 +
 +import (
 +	"bytes"
++	"errors"
 +	"fmt"
 +	"os"
 +	"path"
@@ -545,6 +550,53 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.po
 +	"golang.org/x/sys/unix"
 +)
 +
++// Handle allows efficient getxattr / listxattr operations on a single file.
++//
++// Radix has no /proc/self/fd to name an O_PATH descriptor by, which is how
++// Linux reads the attributes of a file it holds only to name: its O_PATH
++// opens the file to read, and the f forms of the calls take that
++// descriptor. A symbolic link, which no open takes, has no descriptor and
++// keeps no attributes here, as Linux allows user.* names on none.
++type Handle struct {
++	fd int // -1 for a symbolic link
++
++	// Only for error reporting
++	errorRoot *os.Root
++	errorPath string // Within errorRoot
++}
++
++func (h *Handle) Close() error {
++	if h.fd < 0 {
++		return nil
++	}
++	return unix.Close(h.fd)
++}
++
++func (h *Handle) pathInError() string {
++	return filepath.Join(h.errorRoot.Name(), h.errorPath)
++}
++
++// syscallConnControl calls fn with the file descriptor of fd,
++// simplifying the boilerplate of f.SyscallConn().Control().
++func syscallConnControl[T any](fd *os.File, fn func(uintptr) (T, error)) (T, error) {
++	var zeroRes T
++	conn, err := fd.SyscallConn()
++	if err != nil {
++		return zeroRes, err
++	}
++	var res T
++	var resErr error
++	if err := conn.Control(func(fd uintptr) {
++		res, resErr = fn(fd)
++	}); err != nil {
++		return zeroRes, err
++	}
++	if resErr != nil {
++		return zeroRes, resErr
++	}
++	return res, nil
++}
++
 +// newLHandle creates a Handle for parentFile/fsBasename (using errorRoot/errorPath for error reporting).
 +// If fsBasename is a symbolic link, it refers to the symbolic link, not to the target.
 +func newLHandle(parentFile *os.File, fsBasename string, errorRoot *os.Root, errorPath string) (*Handle, error) {
@@ -552,9 +604,13 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.po
 +	if fsBasename == ".." {
 +		return nil, fmt.Errorf("trailing .. in newLhandle in %q", errorPath)
 +	}
++	// O_NONBLOCK: a named pipe opens at once.
 +	fd, err := syscallConnControl(parentFile, func(parentDir uintptr) (int, error) {
-+		return unix.Openat(int(parentDir), filepath.FromSlash(fsBasename), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
++		return unix.Openat(int(parentDir), filepath.FromSlash(fsBasename), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 +	})
++	if errors.Is(err, unix.ELOOP) {
++		fd, err = -1, nil
++	}
 +	if err != nil {
 +		return nil, err
 +	}
@@ -617,9 +673,11 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.po
 +// Getxattr retrieves the value of the extended attribute identified by attr.
 +// Returns a []byte slice if the xattr is set and nil otherwise.
 +func (h *Handle) Getxattr(attr string) ([]byte, error) {
-+	// Ideally we would use getxattrat() here, but as of 2026-05 that might be too recent.
++	if h.fd < 0 {
++		return nil, nil
++	}
 +	return getxattr("Handle.Getxattr", h.pathInError, func(dest []byte) (int, error) {
-+		return unix.Getxattr(fmt.Sprintf("/proc/self/fd/%d", h.fd), attr, dest)
++		return unix.Fgetxattr(h.fd, attr, dest)
 +	})
 +}
 +
@@ -692,9 +750,11 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.po
 +
 +// Listxattr lists extended attributes associated with the given handle.
 +func (h *Handle) Listxattr() ([]string, error) {
-+	// Ideally we would use listxattrat() here, but as of 2026-05 that might be too recent.
++	if h.fd < 0 {
++		return nil, nil
++	}
 +	return listxattr("Handle.Listxattr", h.pathInError, func(dest []byte) (int, error) {
-+		return unix.Listxattr(fmt.Sprintf("/proc/self/fd/%d", h.fd), dest)
++		return unix.Flistxattr(h.fd, dest)
 +	})
 +}
 +
@@ -716,15 +776,6 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_radix.go b/go.po
 +
 +	return handle.Listxattr()
 +}
-diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
---- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
-+++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unix.go
-@@ -1,4 +1,4 @@
--//go:build linux || darwin || freebsd
-+//go:build linux || darwin || freebsd || radix
- 
- package xattrs
- 
 diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go
 --- a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go
 +++ b/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go

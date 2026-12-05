@@ -268,7 +268,7 @@ impl Session<'_> {
             slots.push(Slot::Ctl);
             fds.push(PollFd::new(server.ctl(), libc::POLLIN));
             if self.input.pending.len() < INPUT_PENDING_MAX {
-                for (index, client) in server.clients().enumerate() {
+                for (index, client) in server.reading_clients() {
                     slots.push(Slot::Client(index));
                     fds.push(PollFd::new(client, libc::POLLIN));
                 }
@@ -414,7 +414,7 @@ impl Session<'_> {
                 self.input.pending.extend_from_slice(&buffer[..read]);
                 self.input.flush();
             }
-            ClientRead::Gone => {
+            ClientRead::Ended => {
                 if client_end_closes_stdin(self.options) && !self.options.terminal {
                     self.input.close();
                 }
@@ -487,17 +487,9 @@ mod tests {
         assert!(input.fd.is_none() && input.pending.is_empty());
     }
 
-    #[test]
-    fn a_client_not_taken_yet_when_the_container_ends_gets_the_last_output() {
-        use std::io::Read;
-
-        use socket2::{Domain, SockAddr, Socket, Type};
-
+    /// The options of a container attached through `bundle/attach`.
+    fn full_attach(bundle: &std::path::Path) -> super::super::args::Options {
         use super::super::args::{Invocation, parse};
-
-        let bundle = std::env::temp_dir().join(format!("hull-drain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&bundle);
-        std::fs::create_dir_all(&bundle).unwrap();
         let path = bundle.to_string_lossy().into_owned();
         let args = ["-c", "ctr1", "-u", "uuid1", "-r", "/r", "-l", "none", "-b", &path];
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -506,33 +498,94 @@ mod tests {
         else {
             panic!("the options parse");
         };
-        let (read, write) = fd::pipe().unwrap();
-        let (wake, _wake_writer) = fd::pipe().unwrap();
-        let mut session = Session {
-            options: &options,
+        *options
+    }
+
+    /// A session of `options` whose container writes its standard output to
+    /// the pipe `read` is the reading end of, and the writing end of its
+    /// signals' pipe. A wait in it gives up after five seconds.
+    fn attached<'a>(
+        options: &'a super::super::args::Options,
+        read: OwnedFd,
+    ) -> (Session<'a>, OwnedFd) {
+        let (wake, wake_writer) = fd::pipe().unwrap();
+        let session = Session {
+            options,
             log: None,
             outputs: vec![Output::new(read, Stream::Stdout).unwrap()],
             input: Input::default(),
-            server: AttachServer::create(&options).unwrap(),
+            server: AttachServer::create(options).unwrap(),
             wake,
             container: 0,
-            deadline: None,
+            deadline: Some(Instant::now() + Duration::from_secs(5)),
             oom: None,
         };
-        // The client connects and the container writes and ends before the
-        // loop has taken the client.
+        (session, wake_writer)
+    }
+
+    fn a_folder(name: &str) -> std::path::PathBuf {
+        let bundle =
+            std::env::temp_dir().join(format!("hull-session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir_all(&bundle).unwrap();
+        bundle
+    }
+
+    fn a_client(bundle: &std::path::Path) -> socket2::Socket {
+        use socket2::{Domain, SockAddr, Socket, Type};
         let client = Socket::new(Domain::UNIX, Type::SEQPACKET, None).unwrap();
         client.connect(&SockAddr::unix(bundle.join("attach")).unwrap()).unwrap();
+        client
+    }
+
+    fn a_record(client: &socket2::Socket) -> Vec<u8> {
+        use std::io::Read;
+        assert!(
+            poll::wait_readable(client, Duration::from_secs(5)).unwrap(),
+            "the client gets the container's output"
+        );
+        let mut buffer = [0u8; 64];
+        let got = (&*client).read(&mut buffer).unwrap();
+        buffer[..got].to_vec()
+    }
+
+    #[test]
+    fn a_client_not_taken_yet_when_the_container_ends_gets_the_last_output() {
+        let bundle = a_folder("drain");
+        let options = full_attach(&bundle);
+        let (read, write) = fd::pipe().unwrap();
+        let (mut session, _wake) = attached(&options, read);
+        // The client connects and the container writes and ends before the
+        // loop has taken the client.
+        let client = a_client(&bundle);
         fd::write(&write, b"last words").unwrap();
         drop(write);
         session.drain().unwrap();
-        assert!(
-            poll::wait_readable(&client, Duration::from_secs(5)).unwrap(),
-            "the client gets the container's last output"
-        );
-        let mut buffer = [0u8; 64];
-        let got = (&client).read(&mut buffer).unwrap();
-        assert_eq!(&buffer[..got], b"\x02last words");
+        assert_eq!(a_record(&client), b"\x02last words");
+        drop(session);
+        std::fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn a_client_that_ends_its_input_at_once_gets_the_output_after() {
+        let bundle = a_folder("no-input");
+        let options = full_attach(&bundle);
+        let (read, write) = fd::pipe().unwrap();
+        let (mut session, _wake) = attached(&options, read);
+        // `podman run` without -i attaches, shuts down its writing and
+        // only then starts the container.
+        let client = a_client(&bundle);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        for _ in 0..2 {
+            for (slot, events) in session.wait().unwrap() {
+                session.handle(&slot, events).unwrap();
+            }
+        }
+        fd::write(&write, b"started").unwrap();
+        for (slot, events) in session.wait().unwrap() {
+            session.handle(&slot, events).unwrap();
+        }
+        assert_eq!(a_record(&client), b"\x02started");
         drop(session);
         std::fs::remove_dir_all(bundle).unwrap();
     }
