@@ -33,7 +33,7 @@ a layer with its parent's folder.
 diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
 --- a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
 +++ b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,392 @@
 +//go:build radix
 +
 +package btrfs
@@ -60,7 +60,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +)
 +
 +// hullCommand is the program that makes, fills and removes the subvolumes
-+// of layers (hull-layer(1)). It reads and writes layers as Hull's own image
++// of layers (hull(1)). It reads and writes layers as Hull's own image
 +// code does, so that an unpacked layer is one a container's view can use.
 +const hullCommand = "/system/commands/hull"
 +
@@ -70,11 +70,13 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +
 +// Init returns a layer store that keeps each layer as a Btrfs subvolume in
 +// home, made through `hull layer`. It fails with graphdriver.ErrNotSupported
-+// when home is not on Btrfs, so that storage tries the next driver.
++// when home is not on Btrfs, so that storage tries the next driver. An option
++// the driver does not offer is a plain error: wrapped in ErrNotSupported it
++// would send storage on to the vfs driver, which would ignore the option.
 +func Init(home string, options graphdriver.Options) (graphdriver.Driver, error) {
 +	d := &Driver{home: home, syncMode: graphdriver.SyncModeNone}
 +	if options.ImageStore != "" {
-+		return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
++		return nil, errors.New("an additional image store (imagestore) is not available on Dukovo")
 +	}
 +	for _, option := range options.DriverOptions {
 +		driver, key, _, err := driver.ParseDriverOption(option)
@@ -87,9 +89,9 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +		}
 +		switch key {
 +		case "imagestore":
-+			return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
++			return nil, errors.New("an additional image store (imagestore) is not available on Dukovo")
 +		case "min_space", "size":
-+			return nil, fmt.Errorf("the btrfs driver does not support quotas on Dukovo (%q): %w", option, graphdriver.ErrNotSupported)
++			return nil, fmt.Errorf("quotas (%s) are not available on Dukovo", key)
 +		case "mountopt":
 +			return nil, errors.New("btrfs driver does not support mount options")
 +		default:
@@ -215,9 +217,14 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	}
 +}
 +
-+// Metadata is not kept for a layer.
++// Metadata names the layer's folder, which `podman image inspect` prints as
++// GraphDriver.Data.Dir and `hull image flaws` reads to find the image's files.
 +func (d *Driver) Metadata(id string) (map[string]string, error) {
-+	return nil, nil //nolint: nilnil
++	dir, err := d.dir(id)
++	if err != nil {
++		return nil, err
++	}
++	return map[string]string{"Dir": dir}, nil
 +}
 +
 +// Cleanup has nothing to undo: a layer is a subvolume, not a mount.

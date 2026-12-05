@@ -73,13 +73,17 @@ empty, where `hull image unpack` reads a whole image from a layout on disk.
   Linux's driver does. `Get` gives the folder, `Put` does nothing, and
   `Status` says `Build Version` Dukovo and `Library Version` hull.
 - **Quotas, an additional image store and mount options are refused** at
-  `Init` with the reason, and mounting is not done by Podman: Hull builds
-  each view of a layer (ADR 0641).
+  `Init` with the reason, as plain errors that name the option: wrapped in
+  `graphdriver.ErrNotSupported` they would read as "try the next driver"
+  and a store that asks for a quota would silently get vfs. Mounting is not
+  done by Podman: Hull builds each view of a layer (ADR 0641). `Metadata`
+  gives the layer's folder as `Dir`, which `podman image inspect` shows.
 - **A container's statistics come from Hull too.** `podman stats` runs
   `hull events --stats ID`, which writes runc's line of JSON from the
   container's resource domain and what its keeper knows: `cpu.usage`
   (`total`, `user` and `kernel`, in nanoseconds of the container's
-  processes, linuxd's not counted), `memory.usage` (the
+  processes that are alive when it is read, linuxd's not counted, so the
+  total falls when a process ends), `memory.usage` (the
   bytes charged, the most charged at once and the limit, which is the
   largest number when there is none), `pids` (the threads and their limit,
   0 when there is none) and `blkio.ioServiceBytesRecursive` (the bytes read
