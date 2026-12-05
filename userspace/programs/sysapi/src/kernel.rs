@@ -9,10 +9,10 @@
 //! build machine), every call fails with no_such_syscall.
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, IntoRawFd, OwnedFd};
 
 use radix_abi::errors::{File, Kernel};
-use radix_abi::{Status, Syscalls, file, startup};
+use radix_abi::{Status, Syscalls, capability, file, startup};
 
 /// The kernel, through the `syscall` instruction.
 pub struct Sys;
@@ -87,7 +87,7 @@ pub fn slot_of(fd: impl AsFd) -> u32 {
     slot_of_number(fd.as_fd().as_raw_fd())
 }
 
-/// The null device, which [`new_descriptor`] opens to learn the lowest
+/// The null device, which [`new_descriptor`] opens to take the lowest
 /// free descriptor.
 #[cfg(target_os = "radix")]
 const NULL: &str = "/devices/null";
@@ -96,36 +96,48 @@ const NULL: &str = "/dev/null";
 
 /// Runs `call`, a kernel call that puts a new file in the slot it is given
 /// (`open_tunnel`, `trace`), with the slot of the lowest free descriptor,
-/// and owns the descriptor it made, closed on exec. While another thread
-/// takes that number first, the call fails with `occupied`, and it runs
-/// again with the next.
+/// and owns the descriptor it made, closed on exec.
+///
+/// The C library holds the number taken from before the call until the
+/// descriptor is closed: the null device is opened in it and its
+/// capability deleted, which leaves the slot empty for `call`. Were the
+/// number free in the C library's table while the kernel's file is in its
+/// slot, the process's next open would be given it, open its file, be
+/// refused with `occupied` as it put the file in the slot, and close the
+/// file again, which a file that acts on its last close, as linuxd's
+/// netlink socket does, does not survive.
 ///
 /// # Errors
 ///
-/// `no_room` when the process can open no more descriptors; what `call`
-/// fails with but `occupied`.
-pub fn new_descriptor(mut call: impl FnMut(u32) -> Result<(), Status>) -> Result<OwnedFd, Status> {
-    loop {
-        // The C library gives the lowest free number, which is free again
-        // once it is closed.
-        let probe = std::fs::File::open(NULL).map_err(|_| Kernel::NoRoom.status(0))?;
-        let number = probe.as_raw_fd();
-        drop(probe);
-        match call(slot_of_number(number)) {
-            Ok(()) => {
-                // SAFETY: the kernel put a new file in the slot of
-                // descriptor `number`, which was free, as the call fails
-                // with `occupied` otherwise; so nothing else in the process
-                // holds the number.
-                let fd = unsafe { OwnedFd::from_raw_fd(number) };
-                // SAFETY: fcntl sets the flags of a descriptor held here.
-                unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-                return Ok(fd);
-            }
-            Err(status) if Kernel::from_status(status) == Some(Kernel::Occupied) => {}
-            Err(status) => return Err(status),
-        }
+/// `no_room` when the process can open no more descriptors; what emptying
+/// the slot or `call` fails with.
+pub fn new_descriptor(call: impl FnOnce(u32) -> Result<(), Status>) -> Result<OwnedFd, Status> {
+    in_null_slot(|slot| capability::delete(&SYS, slot), call)
+}
+
+/// [`new_descriptor`], with `empty` emptying the null device's slot: the
+/// kernel's `delete`, or nothing in the host's tests, whose slots are not
+/// the kernel's.
+fn in_null_slot(
+    empty: impl FnOnce(u32) -> Result<(), Status>,
+    call: impl FnOnce(u32) -> Result<(), Status>,
+) -> Result<OwnedFd, Status> {
+    let null = std::fs::File::open(NULL).map_err(|_| Kernel::NoRoom.status(0))?;
+    let fd = OwnedFd::from(null);
+    let slot = slot_of(&fd);
+    // A slot that could not be emptied still holds the null device, which
+    // dropping the descriptor closes.
+    empty(slot)?;
+    if let Err(status) = call(slot) {
+        // The slot is empty: the close gives the number back to the C
+        // library, which then answers that the slot had nothing to delete.
+        // SAFETY: the number is this descriptor's, closed once, here.
+        unsafe { libc::close(fd.into_raw_fd()) };
+        return Err(status);
     }
+    // SAFETY: fcntl sets the flags of a descriptor held here.
+    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    Ok(fd)
 }
 
 /// The slot of descriptor number `number`: the capability of a
@@ -151,23 +163,58 @@ pub fn io_error(status: Status) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
+
     use radix_abi::errors::Kernel;
 
-    use super::{new_descriptor, slot_of};
+    use super::{in_null_slot, slot_of};
 
     #[test]
-    fn a_number_taken_first_is_passed_over_and_a_failure_is_given() {
-        let mut slots = Vec::new();
-        let error = new_descriptor(|slot| {
-            slots.push(slot);
-            if slots.len() < 3 {
-                Err(Kernel::Occupied.status(0))
-            } else {
+    fn the_number_stays_taken_while_the_call_runs_and_after() {
+        let mut during = None;
+        let fd = in_null_slot(
+            |_| Ok(()),
+            |_| {
+                during = Some(std::fs::File::open("/dev/null").unwrap());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let after = std::fs::File::open("/dev/null").unwrap();
+        assert_ne!(slot_of(&fd), slot_of(during.as_ref().unwrap()));
+        assert_ne!(slot_of(&fd), slot_of(&after));
+        // SAFETY: fcntl reads the flags of a descriptor held here.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    }
+
+    #[test]
+    fn the_call_is_given_the_slot_it_owns_and_its_failure_is_given() {
+        let mut given = None;
+        let error = in_null_slot(
+            |_| Ok(()),
+            |slot| {
+                given = Some(slot);
                 Err(Kernel::NoSuchSyscall.status(0))
-            }
-        })
+            },
+        )
         .unwrap_err();
-        assert_eq!(slots.len(), 3);
+        assert!(given.is_some_and(|slot| slot >= radix_abi::startup::SLOT_FD_BASE));
+        assert_eq!(Kernel::from_status(error), Some(Kernel::NoSuchSyscall));
+    }
+
+    #[test]
+    fn a_slot_that_cannot_be_emptied_is_not_given_to_the_call() {
+        let mut called = false;
+        let error = in_null_slot(
+            |_| Err(Kernel::NoSuchSyscall.status(0)),
+            |_| {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!called);
         assert_eq!(Kernel::from_status(error), Some(Kernel::NoSuchSyscall));
     }
 
