@@ -269,6 +269,12 @@ impl Container for Inside {
         let info = resource_domain::info(&SYS, startup::SLOT_DOMAIN).map_err(failed)?;
         let usage = resource_domain::usage(&SYS, startup::SLOT_DOMAIN).map_err(failed)?;
         let io = resource_domain::io(&SYS, startup::SLOT_DOMAIN).map_err(failed)?;
+        // This linuxd's own threads are none of the container's.
+        let (threads, thread_limit) = sysapi::domain::container_threads(
+            usage.threads,
+            usage.thread_limit,
+            resource_domain::NO_THREAD_LIMIT,
+        );
         Ok(Figures {
             weight: info.weight,
             oom_stops: info.oom_stops,
@@ -276,8 +282,8 @@ impl Container for Inside {
             peak_pages: info.peak_pages,
             limit_pages: info.limit_pages,
             refused: info.refused,
-            threads: usage.threads,
-            thread_limit: usage.thread_limit,
+            threads,
+            thread_limit,
             read_bytes: usage.read_bytes,
             written_bytes: usage.written_bytes,
             reads: usage.reads,

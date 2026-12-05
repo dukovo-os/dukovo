@@ -157,14 +157,20 @@ impl Kernel {
             let (status, _) = processes.dir_at(name).ok()?.read("status", STATUS_MAX).ok()?;
             Some(status)
         });
+        // linuxd's threads are none of the container's, as its CPU time is not.
+        let (threads, thread_limit) = sysapi::domain::container_threads(
+            usage.threads,
+            usage.thread_limit,
+            resource_domain::NO_THREAD_LIMIT,
+        );
         Ok(Figures {
             user_ns: cpu.user_ns,
             system_ns: cpu.system_ns,
             usage_pages: info.usage_pages,
             peak_pages: info.peak_pages,
             limit_pages: info.limit_pages,
-            threads: usage.threads,
-            thread_limit: usage.thread_limit,
+            threads,
+            thread_limit,
             read_bytes: usage.read_bytes,
             written_bytes: usage.written_bytes,
         })

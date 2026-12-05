@@ -59,7 +59,9 @@ In this order, each a kernel call through the systools module
    machine's name; an ipc one left out gives the person's `/devices/shm`.
 2. The domain, `resource_domain create` below the person's, named for the
    ID cut to 23 bytes, with the weight from `cpu.shares`, the memory
-   limit, `set_threads` from `pids.limit` and `set_io` from `blockIO`.
+   limit, `set_threads` from `pids.limit` with room for linuxd's own
+   threads, which the container's figures leave out, and `set_io` from
+   `blockIO`.
 3. `make_number_space`, `make_user_map` of `uidMappings` and
    `gidMappings`, and `make_host_name`. With no user namespace, the map
    has the process's user and group standing for the person's own, as

@@ -455,7 +455,8 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     let domain =
         format!("create_domain {} 0123456789abcdef0123456 100 16384", startup::SLOT_DOMAIN);
     assert_eq!(fake.calls[0], format!("{domain} -> 1000"));
-    assert_eq!(fake.calls[1], "set_threads 1000 32");
+    // 32 of the container's own, and linuxd's.
+    assert_eq!(fake.calls[1], format!("set_threads 1000 {}", 32 + sysapi::domain::LINUXD_THREADS));
     let no = u64::MAX;
     assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
 }

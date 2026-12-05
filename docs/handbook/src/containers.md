@@ -738,7 +738,7 @@ fields of `linux.resources` that Hull takes:
 | `config.json` | Limit |
 | --- | --- |
 | `memory.limit` | the most memory the container may use; a process that passes it is ended by the out-of-memory policy |
-| `pids.limit` | the most threads |
+| `pids.limit` | the most threads of the container's programs; linuxd's own threads, which serve them, are not counted |
 | `cpu.shares` | the container's CPU weight against other domains, which only matters while the CPUs are busy |
 | `blockIO.weight` and `throttle*` | the container's share of disks, and the bytes and requests a second it may read and write |
 

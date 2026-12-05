@@ -360,12 +360,14 @@ pub fn domain_name(id: &str) -> &str {
 }
 
 /// The domain's thread limit and I/O settings as the kernel takes them:
-/// `None` where the plan leaves the default.
+/// `None` where the plan leaves the default. The thread limit has room for
+/// linuxd's threads above the container's own (`sysapi::domain`).
 #[must_use]
 pub fn domain_settings(limits: &Limits) -> (Option<u32>, Option<(u32, [u64; 4])>) {
-    let threads = limits
-        .threads
-        .map(|threads| u32::try_from(threads).unwrap_or(u32::MAX).min(NO_THREAD_LIMIT - 1));
+    let threads = limits.threads.map(|threads| {
+        let own = u32::try_from(threads).unwrap_or(u32::MAX);
+        sysapi::domain::domain_thread_limit(own).min(NO_THREAD_LIMIT - 1)
+    });
     let io = &limits.io;
     let rates = [io.read_bytes, io.write_bytes, io.read_ios, io.write_ios];
     let any = io.weight.is_some() || rates.iter().any(Option::is_some);

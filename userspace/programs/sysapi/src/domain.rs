@@ -16,6 +16,13 @@
 //! The CPU time is the sum over the processes that exist when the files are
 //! read. The time of a process that has ended leaves the sum, so the total
 //! falls when one ends, which a counter of CPU time must not do.
+//!
+//! A container's domain also runs its linuxd, whose threads are none of
+//! the container's: [`domain_thread_limit`] gives them room above the
+//! container's own limit, and [`container_threads`] leaves them out of
+//! what the container and Podman are shown, as Linux's pids controller
+//! counts no task of the runtime's or of conmon's, which run outside the
+//! container's cgroup.
 
 /// The bytes of memory a page of the kernel's accounting is.
 pub const PAGE_BYTES: u64 = 4096;
@@ -35,6 +42,26 @@ pub fn number(text: &[u8], key: &str) -> Option<u64> {
     let value = value(text, key)?;
     let digits = value.split(|&byte| byte == b' ').next()?;
     std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// The threads a container's linuxd runs in the container's domain: the
+/// one that serves its filesystem and the three that answer its calls.
+pub const LINUXD_THREADS: u32 = 4;
+
+/// The domain's thread limit for a container whose own limit is `limit`
+/// threads: room for linuxd's as well.
+#[must_use]
+pub fn domain_thread_limit(limit: u32) -> u32 {
+    limit.saturating_add(LINUXD_THREADS)
+}
+
+/// The container's own threads and thread limit, from the `threads` its
+/// domain counts and the domain's `limit`, which is `none` for no limit:
+/// linuxd's are left out of both.
+#[must_use]
+pub fn container_threads(threads: u32, limit: u32, none: u32) -> (u32, u32) {
+    let limit = if limit == none { none } else { limit.saturating_sub(LINUXD_THREADS) };
+    (threads.saturating_sub(LINUXD_THREADS), limit)
 }
 
 /// The CPU time of some processes, in nanoseconds.
@@ -66,6 +93,18 @@ impl CpuTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linuxds_threads_have_room_above_a_containers_limit_and_are_not_shown() {
+        const NONE: u32 = u32::MAX;
+        assert_eq!(domain_thread_limit(16), 16 + LINUXD_THREADS);
+        assert_eq!(domain_thread_limit(u32::MAX), u32::MAX);
+        let domain = domain_thread_limit(16);
+        assert_eq!(container_threads(LINUXD_THREADS + 11, domain, NONE), (11, 16));
+        assert_eq!(container_threads(LINUXD_THREADS, NONE, NONE), (0, NONE));
+        // While linuxd starts, the domain may count fewer than its threads.
+        assert_eq!(container_threads(1, 0, NONE), (0, 0));
+    }
 
     #[test]
     fn a_key_is_matched_whole() {
