@@ -39,6 +39,12 @@ const VERSION_MIN: &str = "1.0.0";
 /// Hull follows.
 const VERSION_MAX: &str = "1.3.0";
 
+/// What `hull --version` prints: Hull's version and the specification it
+/// follows, in the lines runc prints, whose first Podman shows.
+pub fn version_text() -> String {
+    format!("hull version {}\nspec: {VERSION_MAX}\n", env!("CARGO_PKG_VERSION"))
+}
+
 /// The structure `hull features` prints.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +173,17 @@ mod tests {
 
     fn document() -> Value {
         serde_json::from_str(&json(&features()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_version_names_hull_first_and_the_specification_second() {
+        let text = version_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [format!("hull version {}", env!("CARGO_PKG_VERSION")).as_str(), "spec: 1.3.0"]
+        );
+        assert_eq!(document()["ociVersionMax"], "1.3.0");
     }
 
     /// The type of a field in runtime-spec's features.md and

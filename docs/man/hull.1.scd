@@ -11,6 +11,8 @@ hull - run OCI containers from a bundle, as runc does
 
 *hull* [*--root* _dir_] [*--log* _file_] [*--log-format* *text*|*json*] [*--debug*] [*--systemd-cgroup*] [*--rootless* *true*|*false*|*auto*] _command_ [_option_...] [_id_]
 
+*hull* *--version*
+
 # DESCRIPTION
 
 hull is Dukovo's OCI runtime (ADR 0635). It reads a bundle, a folder that
@@ -251,6 +253,11 @@ cannot pause or checkpoint a container yet".
 *--debug*, *--systemd-cgroup*, *--rootless*
 	Read as runc reads them. A container's cgroup path is not used: its
 	domain is named for its ID.
+
+*--version*, *-v*
+	Prints Hull's version and the version of the runtime specification
+	it follows, in two lines as runc prints them, which Podman shows in
+	*podman info*.
 
 # NAMESPACES AND NETWORKS
 

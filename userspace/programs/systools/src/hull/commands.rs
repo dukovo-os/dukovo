@@ -174,6 +174,10 @@ impl Context {
                 println!("{}", cli::USAGE);
                 Ok(0)
             }
+            Command::Version => {
+                print!("{}", features::version_text());
+                Ok(0)
+            }
             Command::Create(options) => self.create(options, true).map(|_| 0),
             Command::Run(options) => self.run_container(options),
             Command::Start { id } => self.start(id).map(|()| 0),

@@ -28,6 +28,7 @@ use crate::util::{Fail, usage};
 /// The usage lines every failure of the command line ends with.
 pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format text|json] [--debug]
             [--systemd-cgroup] [--rootless true|false|auto] COMMAND
+       hull --version
   create [--bundle DIR] [--pid-file FILE] [--console-socket SOCK] [--no-pivot]
          [--no-new-keyring] [--preserve-fds N] ID
   start ID
@@ -301,6 +302,9 @@ pub enum LayerCommand {
 pub enum Command {
     /// `help`, `--help`.
     Help,
+    /// `--version`, `-v`: Hull's version and the specification's, as
+    /// runc's are printed, which Podman shows in `podman info`.
+    Version,
     /// `create`.
     Create(Create),
     /// `run`: create, start, and wait.
@@ -420,8 +424,10 @@ pub fn parse(args: &mut Args) -> Result<Invocation, Fail> {
                 "systemd-cgroup" => global.systemd_cgroup = true,
                 "rootless" => global.rootless = rootless(&args.text()?)?,
                 "help" => return Ok(Invocation { global, command: Command::Help }),
+                "version" => return Ok(Invocation { global, command: Command::Version }),
                 _ => return Err(mistake(args, &Arg::Long(long))),
             },
+            Some(Arg::Short('v')) => return Ok(Invocation { global, command: Command::Version }),
             Some(Arg::Operand(word)) => break word.to_string_lossy().into_owned(),
             Some(other) => return Err(mistake(args, &other)),
             None => return Err(usage(USAGE.into())),
@@ -1381,6 +1387,8 @@ mod tests {
     fn help_is_a_command_and_an_option() {
         assert_eq!(command(&["help"]), Command::Help);
         assert_eq!(command(&["--help"]), Command::Help);
+        assert_eq!(command(&["--version"]), Command::Version);
+        assert_eq!(command(&["-v"]), Command::Version);
     }
 
     #[test]
