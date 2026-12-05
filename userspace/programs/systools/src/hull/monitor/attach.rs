@@ -42,6 +42,8 @@ pub const CTL_BUFFER: usize = 200;
 /// The longest path a Unix socket address holds on Linux, the zero byte
 /// included.
 pub const SUN_PATH_MAX: usize = 108;
+/// The name of the attach socket in its folder.
+pub const ATTACH: &str = "attach";
 /// The largest height or width a resize may ask for.
 pub const WINDOW_SIZE_MAX: i32 = 1000;
 
@@ -77,9 +79,8 @@ pub fn client_end_closes_stdin(options: &Options) -> bool {
 /// Where the attach socket is made and how a client is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocketPlace {
-    /// The folder the socket is bound in, which the monitor opens first and
-    /// binds through as `/proc/self/fd/N/attach`, so that a long path
-    /// does not matter.
+    /// The folder the socket is bound in, from which the monitor binds it
+    /// by its name when its path is too long for a socket address.
     pub folder: String,
     /// The socket's own path.
     pub path: String,
@@ -98,7 +99,7 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
     if options.full_attach {
         return Some(SocketPlace {
             folder: options.bundle.clone(),
-            path: format!("{}/attach", options.bundle),
+            path: format!("{}/{ATTACH}", options.bundle),
             symlink: None,
         });
     }
@@ -111,17 +112,9 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
     }
     Some(SocketPlace {
         folder: link.clone(),
-        path: format!("{link}/attach"),
+        path: format!("{link}/{ATTACH}"),
         symlink: Some((link, options.bundle.clone())),
     })
-}
-
-/// The address to bind a socket named `name` in the folder open as
-/// descriptor `folder_fd`, through `/proc`, or `None` when it does not
-/// fit in a socket address.
-pub fn bind_address(folder_fd: i32, name: &str) -> Option<String> {
-    let address = format!("/proc/self/fd/{folder_fd}/{name}");
-    (address.len() < SUN_PATH_MAX).then_some(address)
 }
 
 /// What a line on the `ctl` fifo asks for.
@@ -353,16 +346,6 @@ mod tests {
     #[test]
     fn a_legacy_exec_has_no_socket() {
         assert_eq!(socket_place(&options(&["-e", "--exec-process-spec", "/p"])), None);
-    }
-
-    #[test]
-    fn a_long_bundle_path_is_bound_through_the_descriptor() {
-        assert_eq!(bind_address(7, "attach").as_deref(), Some("/proc/self/fd/7/attach"));
-        assert_eq!(
-            bind_address(12, "notify/notify.sock").as_deref(),
-            Some("/proc/self/fd/12/notify/notify.sock")
-        );
-        assert_eq!(bind_address(7, &"n".repeat(SUN_PATH_MAX)), None);
     }
 
     fn resize(height: u16, width: u16) -> Result<CtlMessage, CtlError> {

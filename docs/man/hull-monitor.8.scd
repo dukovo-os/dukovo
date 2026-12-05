@@ -91,8 +91,8 @@ version.
 
 Without *-t*, the runtime's standard output and standard error are pipes
 that the container inherits, and the monitor reads both. With *-t* the
-monitor makes a socket named *conmon-term.*_pid_ in *--socket-dir-path*,
-tells the runtime of it with *--console-socket*, and takes the terminal's
+monitor makes a socket named *conmon-term.*_pid_ in the temporary folder
+(*TMPDIR*, else _/tmp_), as conmon does, tells the runtime of it with *--console-socket*, and takes the terminal's
 master from the message the runtime sends it with the descriptor
 attached. The socket is a *SOCK_SEQPACKET* socket, where conmon's is a
 stream socket. With *-i* the container has input, a pipe or the
@@ -125,8 +125,8 @@ error, and its bytes are lost.
 and *ctl* beside it is a fifo. Without *--full-attach* the socket is
 behind the symlink *--socket-dir-path*/_uuid_ that points to the bundle,
 which the monitor removes when it ends. A path that does not fit the
-socket address, 107 bytes, is bound through the bundle folder's
-descriptor in */proc/self/fd*.
+socket address, 107 bytes, is bound by the socket's name from the bundle
+folder.
 
 To each client the monitor sends one record for each read of the
 container's output: the byte 2 for standard output or 3 for standard

@@ -107,7 +107,8 @@ JSON, the files and the socket formats.
   `--timeout` killed it. After the process number is told, a failure
   goes to the monitor's standard error only, as there is no one to tell.
 - **The terminal.** With `-t` the monitor makes a socket named
-  `conmon-term.PID` in `--socket-dir-path`, gives it to the runtime as
+  `conmon-term.PID` in the temporary folder (`TMPDIR`, else `/tmp`), as
+  conmon does, gives it to the runtime as
   `--console-socket`, and takes the terminal's master from the message
   the runtime sends with the descriptor attached.
 
@@ -137,8 +138,10 @@ JSON, the files and the socket formats.
   Without `--full-attach` the socket is also behind the symlink
   `--socket-dir-path/UUID`, which leads to the bundle and which the
   monitor removes when it ends. A path that does not fit a socket
-  address (it must be shorter than 108 bytes) is bound through the bundle
-  folder's descriptor in `/proc/self/fd`, which is short.
+  address (it must be shorter than 108 bytes) is bound by the socket's
+  name from the bundle folder, the monitor's working folder for the bind
+  alone, as it has one thread: Dukovo has no `/proc/self/fd` to name the
+  folder by.
 - **Records.** To each client the monitor sends one record for each read
   of the container's output: the byte 2 for standard output or 3 for
   standard error (Podman's `AttachPipeStdout` and `AttachPipeStderr`),
@@ -209,7 +212,7 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   passes it, and is not an option of the monitor.
 - `--api-version` is a flag; the `1` after it is an operand.
 - A path for the attach socket that is 108 bytes or longer is bound
-  through `/proc/self/fd`: a socket address holds 107 bytes and a
+  from its folder by its name: a socket address holds 107 bytes and a
   terminating zero.
 - The driver of the boot case `containers-monitor`, podman-steps, is a C
   test program (`userspace/posix/podman-steps.c`), not a Rust one in

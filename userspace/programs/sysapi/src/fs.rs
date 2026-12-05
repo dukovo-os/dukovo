@@ -269,6 +269,29 @@ pub fn may_access(path: &Path, mode: c_int) -> bool {
     unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
 }
 
+/// Runs `work` in the working folder `folder`, and gives the process the
+/// working folder it had again after, whatever `work` gives: for a call
+/// that takes a path and has no form beneath a folder's descriptor, such
+/// as bind(2) of a local socket whose path is longer than its address
+/// holds. The working folder is the whole process's, so a program whose
+/// other threads use relative paths must not call it.
+///
+/// # Errors
+///
+/// What opening the working folder or changing to either folder fails
+/// with, and what `work` fails with, which comes first.
+pub fn in_folder<T>(folder: impl AsFd, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let here = std::fs::File::open(".")?;
+    // SAFETY: fchdir(2) takes a descriptor, which `folder` keeps open.
+    checked(unsafe { libc::fchdir(folder.as_fd().as_raw_fd()) })?;
+    let done = work();
+    // SAFETY: as above, for `here`.
+    let back = checked(unsafe { libc::fchdir(here.as_raw_fd()) });
+    let value = done?;
+    back?;
+    Ok(value)
+}
+
 /// Opens `name` beneath the folder `dir` with the open(2) flags `flags`
 /// and close-on-exec, as openat(2) does, following a link unless
 /// `O_NOFOLLOW` is among them. The name is a C string made once, so that
@@ -386,8 +409,8 @@ pub fn clone_data(to: impl AsFd, from: impl AsFd) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Link, Lock, Time, access, check_access, lock, make_fifo, may_access, open_at, set_mode,
-        set_times, stat_at, statvfs, unlock, xattr, xattr_names,
+        Link, Lock, Time, access, check_access, in_folder, lock, make_fifo, may_access, open_at,
+        set_mode, set_times, stat_at, statvfs, unlock, xattr, xattr_names,
     };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -403,6 +426,20 @@ mod tests {
         let missing = open_at(&folder, c"missing", libc::O_RDONLY).unwrap_err();
         assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(stat_at(&folder, c"missing").unwrap_err().raw_os_error(), Some(libc::ENOENT));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn work_in_a_folder_names_its_files_and_the_working_folder_comes_back() {
+        let dir = scratch("in-folder");
+        let before = std::env::current_dir().unwrap();
+        let folder = std::fs::File::open(&dir).unwrap();
+        in_folder(&folder, || std::fs::write("made-here", b"x")).unwrap();
+        assert_eq!(std::fs::read(dir.join("made-here")).unwrap(), b"x");
+        assert_eq!(std::env::current_dir().unwrap(), before);
+        let failed = in_folder(&folder, || std::fs::read("missing")).unwrap_err();
+        assert_eq!(failed.raw_os_error(), Some(libc::ENOENT));
+        assert_eq!(std::env::current_dir().unwrap(), before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

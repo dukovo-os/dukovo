@@ -218,7 +218,7 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     };
     let console = if options.terminal && !options.log.passthrough {
         Some(
-            ConsoleSocket::create(&options.socket_dir_path)
+            ConsoleSocket::create(std::env::temp_dir())
                 .map_err(|failure| text_failure("Failed to create the console socket", failure))?,
         )
     } else {

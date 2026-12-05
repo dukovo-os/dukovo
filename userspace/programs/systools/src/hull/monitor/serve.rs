@@ -14,23 +14,23 @@
 //! A client that cannot take what the container wrote at once loses that
 //! record and the container goes on: the container must not wait for a
 //! person's terminal. A client whose connection fails is dropped.
-//! `--full-attach`'s socket paths past 108 bytes are bound through the
-//! bundle folder's descriptor in `/proc/self/fd`, which is short.
+//! `--full-attach`'s socket paths past 108 bytes are bound by the socket's
+//! name from the bundle folder, as a socket address cannot hold them.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use socket2::{Domain, SockAddr, Socket, Type};
+use sysapi::fs::in_folder;
 use sysapi::process;
 
 use super::Stream;
 use super::args::Options;
 use super::attach::{
-    CLIENT_READ_SIZE, CtlError, CtlMessage, CtlParser, SUN_PATH_MAX, bind_address, record,
-    socket_place,
+    ATTACH, CLIENT_READ_SIZE, CtlError, CtlMessage, CtlParser, SUN_PATH_MAX, record, socket_place,
 };
 
 /// What `ctl` is made with before the umask: Podman opens it for writing as
@@ -178,35 +178,34 @@ impl Drop for AttachServer {
     }
 }
 
-/// Binds a listening socket of mode 0700 at `path`, in `folder`.
+/// Binds a listening socket of mode 0700 at `path`, the attach socket in
+/// `folder`.
 fn bind_listener(folder: &str, path: &Path) -> io::Result<Socket> {
     let socket = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
     let _ = fs::remove_file(path);
-    let long = path.as_os_str().len() >= SUN_PATH_MAX;
-    // Held through the bind: the address names the folder by its
-    // descriptor's number.
-    let folder_file;
-    let address = if long {
-        folder_file = File::open(folder)?;
-        let through_proc = bind_address(folder_file.as_raw_fd(), "attach").ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the attach socket's path does not fit a socket address",
-            )
-        })?;
-        SockAddr::unix(through_proc)?
-    } else {
-        SockAddr::unix(path)?
-    };
     // The socket is made with the mode this umask leaves, which is 0700,
     // so that no one else connects in the moment before a chmod.
     let before = process::umask(0o077);
-    let bound = socket.bind(&address);
+    let bound = bind_in(&socket, Path::new(folder), ATTACH);
     let _ = process::umask(before);
     bound?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket)
+}
+
+/// Binds `socket` to the name `name` in `folder`: by its path when a socket
+/// address holds it, else by its name from the folder, which is the
+/// monitor's working folder for the bind alone, as the monitor has one
+/// thread. Dukovo has no /proc/self/fd to name the folder by in a short
+/// address, as conmon does on Linux.
+pub(super) fn bind_in(socket: &Socket, folder: &Path, name: &str) -> io::Result<()> {
+    let path = folder.join(name);
+    if path.as_os_str().len() < SUN_PATH_MAX {
+        return socket.bind(&SockAddr::unix(&path)?);
+    }
+    let folder = File::open(folder)?;
+    in_folder(&folder, || socket.bind(&SockAddr::unix(name)?))
 }
 
 /// Makes the fifo at `path` and opens it for reading, without waiting for
@@ -344,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_attach_path_past_the_address_is_bound_through_proc() {
+    fn a_full_attach_path_past_the_address_is_bound_from_its_folder() {
         let mut bundle = folder("long");
         for part in ["a".repeat(40), "b".repeat(40), "c".repeat(40)] {
             bundle.push(part);
