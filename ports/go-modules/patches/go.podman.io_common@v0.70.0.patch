@@ -33,6 +33,12 @@ Large temporary files of an image being pulled or loaded go to the image
 store's own tmp folder by default on Radix (image_copy_tmp_dir
 "storage", pkg/config/default_radix.go), which is made when it is not
 there yet: /tmp is in memory, and /var/tmp is no one's but root's.
+
+No process of Radix has Linux's capabilities: a container's are Hull's
+to give, so pkg/capabilities takes every capability it knows, those of
+capabilities(7) up to CAP_CHECKPOINT_RESTORE that Hull grants, as the
+capabilities supported and the bounding set (capabilities_radix.go),
+where Linux reads the kernel's.
 diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 --- a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 +++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
@@ -412,6 +418,118 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go b/go.pod
 +func (p *PestoClient) DeletePorts(_ []types.PortMapping, _, _ string) error {
 +	return errPestoNotSupported
 +}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
+@@ -35,7 +35,7 @@
+ // capStrList returns all capabilities supported by the currently running kernel,
+ // or an error if the list can not be obtained.
+ var capStrList = sync.OnceValues(func() ([]string, error) {
+-	list, err := capability.ListSupported()
++	list, err := listSupported()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -52,29 +52,7 @@
+ 	return boundingSet()
+ }
+ 
+-var boundingSet = sync.OnceValues(func() ([]string, error) {
+-	currentCaps, err := capability.NewPid2(0)
+-	if err != nil {
+-		return nil, err
+-	}
+-	err = currentCaps.Load()
+-	if err != nil {
+-		return nil, err
+-	}
+-	list, err := capability.ListSupported()
+-	if err != nil {
+-		return nil, err
+-	}
+-	var r []string
+-	for _, c := range list {
+-		if !currentCaps.Get(capability.BOUNDING, c) {
+-			continue
+-		}
+-		r = append(r, capName(c))
+-	}
+-	slices.Sort(r)
+-	return r, nil
+-})
++var boundingSet = sync.OnceValues(readBoundingSet)
+ 
+ // AllCapabilities returns all capabilities supported by the running kernel.
+ func AllCapabilities() []string {
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
+@@ -0,0 +1,39 @@
++//go:build !radix
++
++package capabilities
++
++import (
++	"slices"
++
++	"github.com/moby/sys/capability"
++)
++
++// listSupported returns the capabilities the running kernel supports.
++func listSupported() ([]capability.Cap, error) {
++	return capability.ListSupported()
++}
++
++// readBoundingSet returns the capabilities in this process's bounding set.
++func readBoundingSet() ([]string, error) {
++	currentCaps, err := capability.NewPid2(0)
++	if err != nil {
++		return nil, err
++	}
++	err = currentCaps.Load()
++	if err != nil {
++		return nil, err
++	}
++	list, err := capability.ListSupported()
++	if err != nil {
++		return nil, err
++	}
++	var r []string
++	for _, c := range list {
++		if !currentCaps.Get(capability.BOUNDING, c) {
++			continue
++		}
++		r = append(r, capName(c))
++	}
++	slices.Sort(r)
++	return r, nil
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
+@@ -0,0 +1,22 @@
++//go:build radix
++
++package capabilities
++
++import "github.com/moby/sys/capability"
++
++// On Radix no process has Linux's capabilities: a container's are Hull's
++// to give (ADR 0635), and Hull gives those of capabilities(7) up to
++// CAP_CHECKPOINT_RESTORE, which are the ones this package knows. Those are
++// the capabilities supported, and the bounding set Podman takes a
++// container's from, for root and a person alike, as a rootless Podman on
++// Linux has every capability in its own user namespace.
++
++// listSupported returns every capability Hull can give a container.
++func listSupported() ([]capability.Cap, error) {
++	return capability.ListKnown(), nil
++}
++
++// readBoundingSet returns every capability Hull can give a container.
++func readBoundingSet() ([]string, error) {
++	return capStrList()
++}
 diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config.go b/go.podman.io_common@v0.70.0/pkg/config/config.go
 --- a/go.podman.io_common@v0.70.0/pkg/config/config.go
 +++ b/go.podman.io_common@v0.70.0/pkg/config/config.go
@@ -460,7 +578,9 @@ diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_common.go b/go.podman
 diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
 --- a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
 +++ b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,11 @@
++//go:build radix
++
 +package config
 +
 +// getDefaultTmpDir for Radix: the image store's own folder for large
