@@ -58,6 +58,9 @@ enum Whiteout {
 /// `first_layer` makes a record for the root folder when the archive has
 /// no entry for it: owner 0, group 0 and mode 0755.
 ///
+/// Gives the sum of the entries' sizes, which is what containers/storage's
+/// `ApplyDiff` reports as the size of a layer.
+///
 /// # Errors
 ///
 /// Fails on an archive that is damaged, an entry that would leave `root`
@@ -67,7 +70,8 @@ pub(crate) fn apply<R: Read>(
     root: &Path,
     archive: &mut Archive<R>,
     first_layer: bool,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
+    let mut size = 0u64;
     let mut unpacker = Unpacker {
         store,
         root,
@@ -78,15 +82,16 @@ pub(crate) fn apply<R: Read>(
     while let Some(header) =
         archive.next_header().map_err(|why| Error::io("the layer's tar archive", why))?
     {
+        size = size.saturating_add(header.size);
         unpacker.entry(&header, archive)?;
     }
     unpacker.set_folder_times()?;
     let default = Record { uid: 0, gid: 0, mode: 0o755, kind: Kind::Dir };
     let record = unpacker.root_record.or(first_layer.then_some(default));
-    match record {
-        Some(record) => unpacker.set_record(root, &record),
-        None => Ok(()),
+    if let Some(record) = record {
+        unpacker.set_record(root, &record)?;
     }
+    Ok(size)
 }
 
 struct Unpacker<'a> {

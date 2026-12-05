@@ -4,6 +4,7 @@
 //! Tests of `hull image unpack` on layouts made in memory, in a temporary
 //! folder, with the folders-and-a-map store.
 
+mod layer;
 mod support;
 
 use std::fs;

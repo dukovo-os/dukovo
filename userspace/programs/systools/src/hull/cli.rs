@@ -44,6 +44,9 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
   image unpack LAYOUT[:TAG] DIR
+  layer create DIR [--parent PARENT]
+  layer apply DIR
+  layer remove DIR
   network create NAME [--subnet CIDR] [--subnet6 PREFIX]
   network remove NAME
   network list
@@ -253,6 +256,28 @@ pub enum NetworkCommand {
     },
 }
 
+/// What `hull layer` does, for containers/storage's driver (ADR 0642).
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerCommand {
+    /// `create`: a subvolume, empty or a snapshot of `parent`.
+    Create {
+        /// The subvolume to make.
+        directory: String,
+        /// `--parent`: the subvolume to snapshot.
+        parent: Option<String>,
+    },
+    /// `apply`: unpacks the tar on the standard input.
+    Apply {
+        /// The subvolume to unpack into.
+        directory: String,
+    },
+    /// `remove`.
+    Remove {
+        /// The subvolume to remove.
+        directory: String,
+    },
+}
+
 /// A command and its options.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -316,6 +341,8 @@ pub enum Command {
         /// The folder to unpack into.
         directory: String,
     },
+    /// `layer`: the layers of a container storage.
+    Layer(LayerCommand),
     /// `network`: the networks, and a container's place on one.
     Network(NetworkCommand),
     /// `keeper`, which `create` starts and no person types: it holds the
@@ -395,6 +422,7 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
         "list" => list(args),
         "spec" => spec(args),
         "image" => image(args),
+        "layer" => layer(args).map(Command::Layer),
         "network" => network(args).map(Command::Network),
         "keeper" => keeper(args),
         refused if REFUSED.contains(&refused) => {
@@ -719,6 +747,37 @@ fn image(args: &mut Args) -> Result<Command, Fail> {
         Ok([layout, directory]) => Ok(Command::ImageUnpack { layout, directory }),
         Err(_) => Err(wrong("image unpack needs LAYOUT[:TAG] and DIR")),
     }
+}
+
+/// `layer`'s command and its options.
+fn layer(args: &mut Args) -> Result<LayerCommand, Fail> {
+    let Some(word) = args.subcommand() else {
+        return match args.next()? {
+            Some(other) => Err(mistake(args, &other)),
+            None => Err(wrong("layer needs a command: create, apply or remove")),
+        };
+    };
+    let word = word.to_string_lossy().into_owned();
+    let mut parent = None;
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match (word.as_str(), arg) {
+            ("create", Arg::Long(long)) if long == "parent" => parent = Some(args.text()?),
+            (_, Arg::Operand(operand)) => operands.push(text(&operand)),
+            (_, other) => return Err(mistake(args, &other)),
+        }
+    }
+    if !matches!(word.as_str(), "create" | "apply" | "remove") {
+        return Err(wrong(&format!("{word} is no command of hull layer")));
+    }
+    let Ok([directory]) = <[String; 1]>::try_from(operands) else {
+        return Err(wrong(&format!("layer {word} needs DIR")));
+    };
+    Ok(match word.as_str() {
+        "create" => LayerCommand::Create { directory, parent },
+        "apply" => LayerCommand::Apply { directory },
+        _ => LayerCommand::Remove { directory },
+    })
 }
 
 /// `network`'s command and its options.
@@ -1116,6 +1175,49 @@ mod tests {
         assert!(parsed(&["image", "unpack", "/only-one"]).is_err());
         assert!(parsed(&["image", "list"]).is_err());
         assert!(parsed(&["image"]).is_err());
+    }
+
+    #[test]
+    fn layer_commands_take_a_folder_and_create_a_parent() {
+        assert_eq!(
+            command(&["layer", "create", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Create {
+                directory: "/g/subvolumes/a".into(),
+                parent: None
+            })
+        );
+        assert_eq!(
+            command(&["layer", "create", "/g/subvolumes/b", "--parent", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Create {
+                directory: "/g/subvolumes/b".into(),
+                parent: Some("/g/subvolumes/a".into()),
+            })
+        );
+        assert_eq!(
+            command(&["layer", "apply", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Apply { directory: "/g/subvolumes/a".into() })
+        );
+        assert_eq!(
+            command(&["layer", "remove", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Remove { directory: "/g/subvolumes/a".into() })
+        );
+    }
+
+    #[test]
+    fn layer_commands_with_the_wrong_operands_or_options_are_refused() {
+        for items in [
+            ["layer"].as_slice(),
+            &["layer", "create"],
+            &["layer", "create", "a", "b"],
+            &["layer", "create", "a", "--read-only"],
+            &["layer", "create", "a", "--parent"],
+            &["layer", "apply"],
+            &["layer", "apply", "a", "--parent", "b"],
+            &["layer", "remove"],
+            &["layer", "size", "a"],
+        ] {
+            assert!(parsed(items).is_err(), "{items:?}");
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
 use super::assemble::{self, Held, Input, Kernel};
-use super::cli::{self, Command, Global, ListFormat, LogFormat};
+use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
@@ -192,6 +192,7 @@ impl Context {
                 Ok(0)
             }
             Command::ImageUnpack { layout, directory } => image_unpack(layout, directory),
+            Command::Layer(command) => layer(command),
             Command::Network(command) => network::run(&self.root, command),
             Command::Keeper { linuxd, mounts, id } => {
                 let container = Container::new(&self.root, id)?;
@@ -793,6 +794,31 @@ fn image_unpack(layout: &str, directory: &str) -> Result<i32, Fail> {
 #[cfg(not(target_os = "radix"))]
 fn image_unpack(_layout: &str, _directory: &str) -> Result<i32, Fail> {
     Err(fail("hull image unpack makes Btrfs snapshots, which only Dukovo has".into()))
+}
+
+/// `layer`: what containers/storage's driver asks of the layers it keeps.
+/// `apply` prints the number of bytes it unpacked.
+#[cfg(target_os = "radix")]
+fn layer(command: &LayerCommand) -> Result<i32, Fail> {
+    use super::image::{self, store::Radix};
+    let failed = |error: image::Error| fail(error.to_string());
+    match command {
+        LayerCommand::Create { directory, parent } => {
+            image::layer::create(&Radix, Path::new(directory), parent.as_deref().map(Path::new))
+        }
+        LayerCommand::Apply { directory } => {
+            image::layer::apply(&Radix, Path::new(directory), std::io::stdin().lock())
+                .map(|size| println!("{size}"))
+        }
+        LayerCommand::Remove { directory } => image::remove_folder(&Radix, Path::new(directory)),
+    }
+    .map(|()| 0)
+    .map_err(failed)
+}
+
+#[cfg(not(target_os = "radix"))]
+fn layer(_command: &LayerCommand) -> Result<i32, Fail> {
+    Err(fail("hull layer makes Btrfs subvolumes, which only Dukovo has".into()))
 }
 
 /// The person's files as the layout looks at them: the root filesystem
