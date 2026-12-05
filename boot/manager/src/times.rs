@@ -15,7 +15,9 @@
 //! tells. A variable the firmware refuses is left unset: the time is a
 //! report, never a reason not to start. If `startup` shows no menu time,
 //! the variables are the first thing to look at (`efibootmgr`-style tools
-//! list them under the GUID of `efiapi::vars::DUKOVO`).
+//! list them under the GUID of `efiapi::vars::DUKOVO`). The menu's
+//! countdown is timed with the same counter and rate
+//! (`boot_manager::clock`).
 
 use efiapi::{Firmware, cpu, event, vars};
 
@@ -26,12 +28,20 @@ const CALIBRATION_US: usize = 5000;
 pub struct Times {
     began: u64,
     waiting_since: Option<u64>,
+    /// The counter's rate, once measured: `Some(None)` when it could not be.
+    hertz: Option<Option<u64>>,
 }
 
 impl Times {
     /// Times from the counter value `began`, read first thing.
     pub fn new(began: u64) -> Times {
-        Times { began, waiting_since: None }
+        Times { began, waiting_since: None, hertz: None }
+    }
+
+    /// The counter's rate in cycles a second, measured the first time it
+    /// is asked for.
+    pub fn hertz(&mut self, firmware: &Firmware) -> Option<u64> {
+        *self.hertz.get_or_insert_with(|| counter_hertz(firmware))
     }
 
     /// The wait for a person or a countdown begins, if it has not already.
@@ -40,11 +50,11 @@ impl Times {
     }
 
     /// Sets the two variables as an image is about to start.
-    pub fn publish(&self, firmware: &Firmware) {
+    pub fn publish(&mut self, firmware: &Firmware) {
         let now = cpu::rdtsc();
         let waited = self.waiting_since.map_or(0, |since| now.saturating_sub(since));
         let own = now.saturating_sub(self.began).saturating_sub(waited);
-        let Some(hertz) = counter_hertz(firmware) else { return };
+        let Some(hertz) = self.hertz(firmware) else { return };
         for (name, cycles) in [("StartMenuWaitUSec", waited), ("StartLoaderUSec", own)] {
             let microseconds = microseconds(cycles, hertz);
             // The system reads them after the start, so runtime access is

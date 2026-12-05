@@ -378,8 +378,9 @@ fn the_start_trouble_screen_stands_in_place_of_the_menu() {
     assert_eq!(menu.hint(), Some(Hint::StartTrouble));
     assert_eq!(menu.rows().len(), 5);
     assert_eq!(menu.seconds_left(), Some(10));
-    // The countdown starts the usual start.
+    // The countdown starts the usual start, and says so.
     let (mut timed, _) = Menu::open(&plan);
+    assert!(timed.starts_normally());
     assert_eq!(id_of(&timed.tick(10_000)), "trouble-normal");
     // Choices start, and More choices shows the whole menu.
     assert_eq!(id_of(&menu.key(Key::Char('3'))), "trouble-essentials");
@@ -387,6 +388,23 @@ fn the_start_trouble_screen_stands_in_place_of_the_menu() {
     assert_eq!(menu.rows().len(), plan.entries.len());
     assert_eq!(menu.selected(), plan.default);
     assert_eq!(menu.seconds_left(), None);
+}
+
+#[test]
+fn the_countdown_to_rescue_does_not_say_it_starts_normally() {
+    // The third start in a row that did not finish: Rescue is chosen.
+    let mut world = World::new().with_state(State { boot: Some(Slot::A), ..state() });
+    world.rescue_starts = Some(2);
+    let plan = world.plan();
+    let (mut menu, _) = Menu::open(&plan);
+    assert_eq!(menu.screen(), Screen::StartTrouble);
+    assert!(!menu.starts_normally());
+    // Home chooses Start normally, and stops the countdown.
+    assert_eq!(menu.key(Key::Home), Effect::Redraw(Redraw::All));
+    assert!(menu.starts_normally());
+    // Not on the menu itself, whose rows are the entries' own.
+    let shown = shown();
+    assert!(!Menu::open(&shown).0.starts_normally());
 }
 
 #[test]

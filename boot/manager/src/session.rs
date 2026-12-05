@@ -28,6 +28,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use boot_manager::clock::Clock;
 use boot_manager::look;
 use boot_manager::menu::{Chosen, Effect, Menu, Screen};
 use boot_manager::plan::{
@@ -39,9 +40,8 @@ use boot_manager::speech::player::Pumped;
 use boot_manager::text::{Scene, Stopped};
 use boot_manager::tune::{self, Note};
 use boot_manager::words::{self, Fixed};
-use efiapi::Firmware;
 use efiapi::event::{self, Event};
-use efiapi::speaker;
+use efiapi::{Firmware, cpu, speaker};
 use slots::trial::{self, Trial};
 use slots::{envblock, once, rescue};
 
@@ -52,7 +52,9 @@ use crate::start::Starter;
 use crate::times::Times;
 use crate::voice::{self, Voice};
 
-/// The time between two looks at the keys, and what the countdown counts.
+/// The time between two looks at the keys. Each look counts the time that
+/// passed, which a slow firmware timer can make much longer
+/// (`boot_manager::clock`).
 const TICK_MS: u32 = 10;
 
 /// The longest the screen's first announcement holds the countdown: a
@@ -196,6 +198,7 @@ impl<'fw> Session<'fw> {
         };
         let context = self.context(plan, next, failed);
         let timer = Event::periodic(self.firmware, Duration::from_millis(u64::from(TICK_MS))).ok();
+        let mut clock = Clock::new(self.times.hertz(self.firmware), cpu::rdtsc());
         self.times.wait_begins();
         let mut effects = Vec::from([(Cause::Opened, effect)]);
         loop {
@@ -214,9 +217,10 @@ impl<'fw> Session<'fw> {
                         event::stall(self.firmware, usize::try_from(TICK_MS * 1000).unwrap_or(0));
                 }
             }
-            self.pump(&mut menu);
+            let elapsed_ms = clock.elapsed_ms(cpu::rdtsc(), TICK_MS);
+            self.pump(&mut menu, elapsed_ms);
             let hidden = menu.screen() == Screen::Hidden;
-            for key in self.input.poll(self.screen.ports(), TICK_MS, hidden) {
+            for key in self.input.poll(self.screen.ports(), elapsed_ms, hidden) {
                 let on = menu.screen();
                 // The edit line before the key, which names what a key
                 // deleted.
@@ -228,7 +232,7 @@ impl<'fw> Session<'fw> {
                 let effect = menu.key(key);
                 effects.push((Cause::Key { key, on, line }, effect));
             }
-            effects.push((Cause::Tick, menu.tick(TICK_MS)));
+            effects.push((Cause::Tick, menu.tick(elapsed_ms)));
         }
     }
 
@@ -421,15 +425,16 @@ impl<'fw> Session<'fw> {
         }
     }
 
-    /// Plays on what speech says, at each tick. The screen's first
-    /// announcement, once it has played, or held the countdown for
-    /// [`HOLD_LIMIT_MS`], lets the countdown run. A sound card that fails
-    /// stops speech, with a line below the menu.
-    fn pump(&mut self, menu: &mut Menu<'_>) {
+    /// Plays on what speech says, at each look at the keys, `elapsed_ms`
+    /// after the last. The screen's first announcement, once it has
+    /// played, or held the countdown for [`HOLD_LIMIT_MS`], lets the
+    /// countdown run. A sound card that fails stops speech, with a line
+    /// below the menu.
+    fn pump(&mut self, menu: &mut Menu<'_>, elapsed_ms: u32) {
         let Some(voice) = &mut self.speech.voice else { return };
         let pumped = voice.pump();
         if let Some(held) = &mut self.speech.announcing {
-            *held += TICK_MS;
+            *held = held.saturating_add(elapsed_ms);
             if pumped != Pumped::Speaking || *held >= HOLD_LIMIT_MS {
                 menu.announced();
                 self.speech.announcing = None;

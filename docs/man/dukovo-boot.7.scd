@@ -222,9 +222,17 @@ screen in place of the menu: "Dukovo did not finish starting last time",
 with *Start normally*, which the countdown starts, going back to the
 previous version where there is one, *Start only the essentials*,
 *Rescue: repair, restore or reinstall* and *More choices*, which shows
-the whole menu. After three such starts in a row Rescue is chosen. The
-boot manager's own time and the time the menu waited for a person are
-kept apart, in two variables that *startup*(8) reads.
+the whole menu. When an update has used up its tries, the screen says
+that Start normally goes back to the version, or for a firmware update the
+firmware, before it. After three such starts in a row Rescue is chosen,
+and the countdown starts it. The boot manager's own time and the time the
+menu waited for a person are kept apart, in two variables that
+*startup*(8) reads.
+
+The hidden second and the countdowns are timed with the processor's
+time-stamp counter, so they last what they say on a firmware whose timer
+ticks slowly: some keep the PC's old 18.2 Hz timer, which signals a wait
+of 10 ms only every 55 ms.
 
 The menu shows on the serial ports the serial console's settings name.
 They are _boot/grub/serial.env_, a GRUB environment block on each EFI
@@ -278,7 +286,8 @@ said, except the words before a start.
    "Troubleshooting"), what it says above its list (the start-trouble
    screen's "Dukovo did not finish starting last time", or a notice), the
    chosen entry and its place in the list ("Start normally, 1 of 5"), the
-   keys, and the countdown ("Starts normally in 10 seconds"). The
+   keys, and the countdown ("Starts normally in 10 seconds", or "Starts
+   in 10 seconds" when it starts another choice). The
    could-not-start screen says what could not start, the reason, and what
    starts next and when.
 |  Up or Down

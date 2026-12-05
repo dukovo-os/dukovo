@@ -134,21 +134,28 @@ fn usual(view: &View<'_>) -> (SlotRun, String) {
     let Some(trying) = state.trying else {
         return (run(default, Word::Usual, true, Write::Started), view.name(default));
     };
-    let firmware = view.firmware(trying);
-    let firmware_update = firmware.is_some()
-        && view.version(trying) == view.version(default)
-        && firmware != view.firmware(default);
-    let (kind, to) = if firmware_update {
-        (UpdateKind::FirmwareUpdate, firmware)
-    } else {
-        (UpdateKind::Update, view.version(trying))
-    };
+    let (kind, to) = update_of(view, trying);
     if state.tries == 0 {
         let title = words::update_failed(&view.name(default), kind, to);
         (run(default, Word::Fallback(trying), true, Write::Started), title)
     } else {
         let title = words::update_try(&view.name(trying), kind, state.tries);
         (run(trying, Word::Usual, true, Write::Started), title)
+    }
+}
+
+/// What the update in `trying` is, and what it would make the system: a
+/// release's version, or a firmware update's firmware set.
+fn update_of<'a>(view: &'a View<'_>, trying: Slot) -> (UpdateKind, Option<&'a str>) {
+    let default = view.state.default;
+    let firmware = view.firmware(trying);
+    let firmware_update = firmware.is_some()
+        && view.version(trying) == view.version(default)
+        && firmware != view.firmware(default);
+    if firmware_update {
+        (UpdateKind::FirmwareUpdate, firmware)
+    } else {
+        (UpdateKind::Update, view.version(trying))
     }
 }
 
@@ -430,7 +437,15 @@ fn trouble_screen(entries: &[Entry], view: &View<'_>, starts: u8, rescue_chosen:
         item: Item::MoreChoices,
     });
     let default = trouble_default(&list, rescue_chosen);
-    Trouble { starts, entries: list, default }
+    // Start normally goes back from an update that used up its tries.
+    let line = match view.state.trying {
+        Some(trying) if view.state.tries == 0 => match update_of(view, trying).0 {
+            UpdateKind::Update => Fixed::UpdateSetAside,
+            UpdateKind::FirmwareUpdate => Fixed::FirmwareUpdateSetAside,
+        },
+        _ => Fixed::NothingChanged,
+    };
+    Trouble { starts, entries: list, default, line }
 }
 
 /// The choice that starts when nobody answers: the usual start, or Rescue

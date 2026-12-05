@@ -150,2375 +150,2393 @@ sha256 = "815d20857553960a2b52b12761f9159ce6a26dacf621dd57a80ce1d23ba5823d"
 
 [[clip]]
 index = 15
-text = "Start options"
+text = "The update did not finish starting, so Start normally goes back to the version before it. Pick what to try:"
 file = "0015.ima"
+samples = 130825
+predictor = -131
+step = 20
+sha256 = "b811ee4e39c12027d022d119fdfdf78fc271452340dc2867236a606c98074afc"
+
+[[clip]]
+index = 16
+text = "The firmware update did not finish starting, so Start normally goes back to the firmware before it. Pick what to try:"
+file = "0016.ima"
+samples = 140395
+predictor = -131
+step = 20
+sha256 = "717e2e00aabb8bc41873f50a7707a798834f01ddbb53af1e42084cd2d73f851c"
+
+[[clip]]
+index = 17
+text = "Start options"
+file = "0017.ima"
 samples = 20256
 predictor = 45
 step = 37
 sha256 = "9348f9e8ace26ed45cb02e67f26d31d9ee3babd04f635b303e558795bc90b4f2"
 
 [[clip]]
-index = 16
+index = 18
 text = "Install stick"
-file = "0016.ima"
+file = "0018.ima"
 samples = 16789
 predictor = -46
 step = 14
 sha256 = "07c30eb030b43c76fce92c23c3b3858256e95db32d17c0aa67720ba77980f0ca"
 
 [[clip]]
-index = 17
+index = 19
 text = "release flags: none"
-file = "0017.ima"
+file = "0019.ima"
 samples = 29506
 predictor = 26
 step = 8
 sha256 = "127444c8e601c2e0c7b6ec8b750ec447087f64ff2732774b62158120afef8b48"
 
 [[clip]]
-index = 18
+index = 20
 text = "Start options cannot be changed while Secure Boot is on"
-file = "0018.ima"
+file = "0020.ima"
 samples = 70082
 predictor = 45
 step = 37
 sha256 = "efcac50ee8b9304116081de5c47a5ed7fa95f049b37ca6b24851fd458e66d5de"
 
 [[clip]]
-index = 19
+index = 21
 text = "Check that its disk is connected, or start Rescue or Try Dukovo from an install stick."
-file = "0019.ima"
+file = "0021.ima"
 samples = 105802
 predictor = -30
 step = 39
 sha256 = "6f31bc23bd3278b1ef82fd12e9e6dec3687d92c8f65c10aeb12b54b67e88566c"
 
 [[clip]]
-index = 20
+index = 22
 text = "Rescue starts, to repair the system or copy data off."
-file = "0020.ima"
+file = "0022.ima"
 samples = 69505
 predictor = -174
 step = 27
 sha256 = "4c02a4f0832d2f07eb9f2d42bb29c43c725526d6fd95ab6c179ba2875c5a735b"
 
 [[clip]]
-index = 21
+index = 23
 text = "Dukovo did not finish starting three times in a row: Rescue starts, to repair it."
-file = "0021.ima"
+file = "0023.ima"
 samples = 101948
 predictor = 47
 step = 43
 sha256 = "2e32c9a37331fb4124b1669226d2d56f2b5475b5ea6891204dd71a3f54a22361"
 
 [[clip]]
-index = 22
+index = 24
 text = "This computer's start settings are missing: Repair startup on an install stick puts them back"
-file = "0022.ima"
+file = "0024.ima"
 samples = 107241
 predictor = -131
 step = 20
 sha256 = "54d96364f72af141d180d67505feec3e196450dd6b5e1c76363d80d04ba127bf"
 
 [[clip]]
-index = 23
+index = 25
 text = "No disk but the stick has an EFI system partition with EFI/BOOT/BOOTX64.EFI."
-file = "0023.ima"
+file = "0025.ima"
 samples = 134286
 predictor = -111
 step = 22
 sha256 = "779cb67d1069d04927dae74962b395705f99604806746a8d9827aca9930baad6"
 
 [[clip]]
-index = 24
+index = 26
 text = "The firmware gave no reason."
-file = "0024.ima"
+file = "0026.ima"
 samples = 31061
 predictor = -131
 step = 20
 sha256 = "872bfe88d4a31f123b7f9bd087dd5373588d2700bb0b10245a0d67201283c4b0"
 
 [[clip]]
-index = 25
+index = 27
 text = "The start chosen by reboot --into is not taken: it could not be cleared."
-file = "0025.ima"
+file = "0027.ima"
 samples = 89720
 predictor = -131
 step = 20
 sha256 = "e0e0030f69f97a17d15496d02995706012da0e02424c65002e54d7678493d9f4"
 
 [[clip]]
-index = 26
+index = 28
 text = "revoked: this version's startup image has a known flaw"
-file = "0026.ima"
+file = "0028.ima"
 samples = 70264
 predictor = 26
 step = 8
 sha256 = "8cff80be4d3914b4e80222d5f785afddc47c160d4e0fe491f1b1a2a21870c2e5"
 
 [[clip]]
-index = 27
+index = 29
 text = "refused: this startup image's .sbat section cannot be read, which Secure Boot needs"
-file = "0027.ima"
+file = "0029.ima"
 samples = 114758
 predictor = 26
 step = 8
 sha256 = "d45325bd41d8222107b2495cddb142e54c313e76fda35fcadfcfff05f42b5483"
 
 [[clip]]
-index = 28
+index = 30
 text = "refused by Secure Boot: its signature is not one this computer trusts, or the file was changed"
-file = "0028.ima"
+file = "0030.ima"
 samples = 124625
 predictor = 26
 step = 8
 sha256 = "3488c7604606bdb790c3237cc5764a67c44f97f51df5c115af384e8fca9d6b0d"
 
 [[clip]]
-index = 29
+index = 31
 text = "There is no previous version to start, so the menu shows."
-file = "0029.ima"
+file = "0031.ima"
 samples = 70048
 predictor = -131
 step = 20
 sha256 = "5d1d4615c8704bb33d0c44070ea7668b84051a5e2924889f256a394fa992432b"
 
 [[clip]]
-index = 30
+index = 32
 text = "Rescue is not on this computer, so the menu shows."
-file = "0030.ima"
+file = "0032.ima"
 samples = 64410
 predictor = -174
 step = 27
 sha256 = "358be6dfe21b1cf1a077694a135fe066fdfcbaf4a1345584e1a1472033a9cefc"
 
 [[clip]]
-index = 31
+index = 33
 text = "Windows is not on this computer, so the menu shows."
-file = "0031.ima"
+file = "0033.ima"
 samples = 65251
 predictor = 24
 step = 8
 sha256 = "d3491349c1a567624619cbc137f6ae2070854aee28b51288fbd0bbe5d758cddf"
 
 [[clip]]
-index = 32
+index = 34
 text = "Dukovo did not finish starting last time"
-file = "0032.ima"
+file = "0034.ima"
 samples = 52756
 predictor = 47
 step = 43
 sha256 = "048fbc1150e0a314369898713ebfc4c52c8a7817ff818951ff6f46a4e1ec1795"
 
 [[clip]]
-index = 33
+index = 35
 text = "Speech on."
-file = "0033.ima"
+file = "0035.ima"
 samples = 12203
 predictor = 45
 step = 37
 sha256 = "a1322f6cba1a82505e67def01c08b09f49b85bf3d08899f34e2baacbbb537a74"
 
 [[clip]]
-index = 34
+index = 36
 text = "Speech off."
-file = "0034.ima"
+file = "0036.ima"
 samples = 11996
 predictor = 45
 step = 37
 sha256 = "a64f864077abfec20eb5e7899cc7e7745bdc0484362bea89feecd41ad6437583"
 
 [[clip]]
-index = 35
+index = 37
 text = "Speech stays on at each start."
-file = "0035.ima"
+file = "0037.ima"
 samples = 34478
 predictor = 45
 step = 37
 sha256 = "999e24599922a9d1761ee1a8a9dbb40dd44177f1dcde1f59188f9fc26d70c03d"
 
 [[clip]]
-index = 36
+index = 38
 text = "Boot menu"
-file = "0036.ima"
+file = "0038.ima"
 samples = 14491
 predictor = 72
 step = 11
 sha256 = "a9c232bd39d651af0d284065ad61cd2388275f79a571c908a3fabf7eca00f514"
 
 [[clip]]
-index = 37
+index = 39
 text = "Edit line"
-file = "0037.ima"
+file = "0039.ima"
 samples = 14144
 predictor = 35
 step = 21
 sha256 = "c9899dabacf3b9b873f9b843c6ec453c2024b418c279e34eaf1b8c7d5d75deda"
 
 [[clip]]
-index = 38
+index = 40
 text = "Starting"
-file = "0038.ima"
+file = "0040.ima"
 samples = 11801
 predictor = 45
 step = 37
 sha256 = "1c87a5cad168248d876a9ea8dccbaa4703ba8ce367c75669aac770b9d2102cf9"
 
 [[clip]]
-index = 39
+index = 41
 text = "Up and down choose. Enter starts. E edits."
-file = "0039.ima"
+file = "0041.ima"
 samples = 64660
 predictor = 57
 step = 15
 sha256 = "24e1c444de7626927e2d3a84ed09a531c347e41ab5b875f2b5501e780d3c0653"
 
 [[clip]]
-index = 40
+index = 42
 text = "Up and down choose. Enter starts. Escape goes back."
-file = "0040.ima"
+file = "0042.ima"
 samples = 74989
 predictor = 57
 step = 15
 sha256 = "0ec6852612686be629962c21f4bec45056047143258f618fa643b1ee8bf03f4a"
 
 [[clip]]
-index = 41
+index = 43
 text = "Up and down choose. Enter starts."
-file = "0041.ima"
+file = "0043.ima"
 samples = 46596
 predictor = 57
 step = 15
 sha256 = "50119108f500a46e6d52635c8945250c3ade33d98711601cf2a5133c185b7ea8"
 
 [[clip]]
-index = 42
+index = 44
 text = "Up and down choose. Enter starts. S, R or M start at once."
-file = "0042.ima"
+file = "0044.ima"
 samples = 91119
 predictor = 57
 step = 15
 sha256 = "8dde2e026989a70f66a69ab35f081387a5a209db160efd0687db187e0eb845d7"
 
 [[clip]]
-index = 43
+index = 45
 text = "Left and right move. Enter starts once. Escape goes back."
-file = "0043.ima"
+file = "0045.ima"
 samples = 83910
 predictor = 22
 step = 4
 sha256 = "4f795b6ea29ab2bdaff9b49f3555da5e0e68be813d82c7d698c963a1e6b07480"
 
 [[clip]]
-index = 44
+index = 46
 text = "Repair startup of an installed Dukovo"
-file = "0044.ima"
+file = "0046.ima"
 samples = 46341
 predictor = 26
 step = 8
 sha256 = "fb33d01b3615347389b55fb43f501e71120df3eafb6cf911d3751d40e6316e89"
 
 [[clip]]
-index = 45
+index = 47
 text = "for this start only. Nothing is saved."
-file = "0045.ima"
+file = "0047.ima"
 samples = 51206
 predictor = 21
 step = 28
 sha256 = "77551470f97a67dc52274b6b68cd03d2e1e687403808de93d2b124688f0ca8c8"
 
 [[clip]]
-index = 46
+index = 48
 text = "Dukovo cannot find its system on the root"
-file = "0046.ima"
+file = "0048.ima"
 samples = 52353
 predictor = 47
 step = 43
 sha256 = "cc5808fa400ed99a1e7882607cc6f86ff44840f1d44e1032854848ec8fc98182"
 
 [[clip]]
-index = 47
+index = 49
 text = "Dukovo did not finish starting the last"
-file = "0047.ima"
+file = "0049.ima"
 samples = 48043
 predictor = 47
 step = 43
 sha256 = "55fab2fa721fbe8bbaf81e5887ea69d45d9bcd57870709d396408fe64e0c329b"
 
 [[clip]]
-index = 48
+index = 50
 text = "Dukovo Server"
-file = "0048.ima"
+file = "0050.ima"
 samples = 20946
 predictor = 47
 step = 43
 sha256 = "3fef33b0613bc2d62cedd329178fe4bb41dd60523be6f35dec1d58c74cd73aea"
 
 [[clip]]
-index = 49
+index = 51
 text = "previous version"
-file = "0049.ima"
+file = "0051.ima"
 samples = 20496
 predictor = 45
 step = 8
 sha256 = "effb09657161d17588df9913462e61e45165be10adc1b0cd573816b50af21a26"
 
 [[clip]]
-index = 50
+index = 52
 text = "Go back to the previous version"
-file = "0050.ima"
+file = "0052.ima"
 samples = 36605
 predictor = -68
 step = 50
 sha256 = "4dca985caf330d3ef42ea93b4c517f9ad08520243bebe2e5c08649dc4d3a7323"
 
 [[clip]]
-index = 51
+index = 53
 text = "Start the previous version"
-file = "0051.ima"
+file = "0053.ima"
 samples = 31659
 predictor = 45
 step = 37
 sha256 = "f94554a439b76399a31acc2e72436f11078622c60410c608b4b9afd0289e32b6"
 
 [[clip]]
-index = 52
+index = 54
 text = "Start with the previous firmware"
-file = "0052.ima"
+file = "0054.ima"
 samples = 35557
 predictor = 45
 step = 37
 sha256 = "3b471ba2f3eb12c8de8ce7ffa80db6254e47c486c69d23b41c92408aa3f1e6f4"
 
 [[clip]]
-index = 53
+index = 55
 text = "Startup trouble"
-file = "0053.ima"
+file = "0055.ima"
 samples = 21266
 predictor = 45
 step = 37
 sha256 = "6029ea1349dfe2f0e830309e24298ff457b1ad9ece720672ea8041b52e3228fd"
 
 [[clip]]
-index = 54
+index = 56
 text = "could not start"
-file = "0054.ima"
+file = "0056.ima"
 samples = 17579
 predictor = 91
 step = 50
 sha256 = "82d1741e3d6d54d34800a9f9218f3c1e74016a0c3d02e5de3a2da307400ee2f0"
 
 [[clip]]
-index = 55
+index = 57
 text = "first try"
-file = "0055.ima"
+file = "0057.ima"
 samples = 16076
 predictor = 21
 step = 28
 sha256 = "340aba3186d824f2f4412e8b1efdedc301857610d8c7bb96d8d016cc443459fa"
 
 [[clip]]
-index = 56
+index = 58
 text = "second try"
-file = "0056.ima"
+file = "0058.ima"
 samples = 18087
 predictor = 424
 step = 48
 sha256 = "71fa1b3c4efae89f58a1c82fbda6c91d2bf9cec060adb4eee45597c696c38677"
 
 [[clip]]
-index = 57
+index = 59
 text = "last try"
-file = "0057.ima"
+file = "0059.ima"
 samples = 15182
 predictor = 24
 step = 9
 sha256 = "331510dc5dafb65de28214f63d12f3675e9a1de9c186a502847a7d4b01cdaaa5"
 
 [[clip]]
-index = 58
+index = 60
 text = "firmware update"
-file = "0058.ima"
+file = "0060.ima"
 samples = 19444
 predictor = 21
 step = 28
 sha256 = "f2a405f41116dc5a666f260ed7c521b7d97a4fa2d78c9d060a4a0e37854aa864"
 
 [[clip]]
-index = 59
+index = 61
 text = "changes bisect"
-file = "0059.ima"
+file = "0061.ima"
 samples = 21530
 predictor = -30
 step = 39
 sha256 = "f6605e23b653cee57a8404f30ff3c4ff040152ed478f1407aeadf521010ff521"
 
 [[clip]]
-index = 60
+index = 62
 text = "without the update"
-file = "0060.ima"
+file = "0062.ima"
 samples = 21595
 predictor = 30
 step = 1
 sha256 = "d16c6e248bdd95e7ab41d1eafbf5846e3ba433efd4af7a4694f4acd87b839a2c"
 
 [[clip]]
-index = 61
+index = 63
 text = "with speech"
-file = "0061.ima"
+file = "0063.ima"
 samples = 13233
 predictor = 27
 step = 0
 sha256 = "560adfdfa0ea250eb9c0c2c0cb2a771b6e3ebec2629560cd4297506fde576f40"
 
 [[clip]]
-index = 62
+index = 64
 text = "live console"
-file = "0062.ima"
+file = "0064.ima"
 samples = 18105
 predictor = 21
 step = 8
 sha256 = "67481008ffba433171c8c55ebd7231a32b016798f3c3046f4fe80e7a322e0b63"
 
 [[clip]]
-index = 63
+index = 65
 text = "serial console"
-file = "0063.ima"
+file = "0065.ima"
 samples = 20824
 predictor = 424
 step = 48
 sha256 = "f1f1e306ce36b626fdd96cf358544f8274c61b71c2095a67a42f01840dd13c66"
 
 [[clip]]
-index = 64
+index = 66
 text = "Starts in"
-file = "0064.ima"
+file = "0066.ima"
 samples = 14411
 predictor = 45
 step = 37
 sha256 = "a3432ed6b92112c5f3a19fb8f4ad1f33a97928b8c08afaa3a318b814441a9425"
 
 [[clip]]
-index = 65
+index = 67
 text = "Starts normally in"
-file = "0065.ima"
+file = "0067.ima"
 samples = 22285
 predictor = 45
 step = 37
 sha256 = "eb8ddc0fc262d9c6eef21100d6bdcedfc991d4216394c8937b94c7876d5ad024"
 
 [[clip]]
-index = 66
+index = 68
 text = "the"
-file = "0066.ima"
+file = "0068.ima"
 samples = 5593
 predictor = -131
 step = 20
 sha256 = "c069171da0e114d23152892be6b3e7094835d00bb8ac87c3a415d9837515b693"
 
 [[clip]]
-index = 67
+index = 69
 text = "update"
-file = "0067.ima"
+file = "0069.ima"
 samples = 10246
 predictor = -30
 step = 21
 sha256 = "0d31aa9324971de7c4a1b7b669dc5490f786c8a401c36e08d3d72f7d2583ba93"
 
 [[clip]]
-index = 68
+index = 70
 text = "to"
-file = "0068.ima"
+file = "0070.ima"
 samples = 5887
 predictor = 99
 step = 48
 sha256 = "9d4b336081a4b117ee99cf3464a3119366b8b0bb7439eca52c363a88386192ef"
 
 [[clip]]
-index = 69
+index = 71
 text = "failed"
-file = "0069.ima"
+file = "0071.ima"
 samples = 9759
 predictor = 21
 step = 28
 sha256 = "7e9466f299d243b6d389f0b52556c8b0804278d008cd1ec2b507fbcfcc8fb658"
 
 [[clip]]
-index = 70
+index = 72
 text = "times"
-file = "0070.ima"
+file = "0072.ima"
 samples = 10520
 predictor = 99
 step = 48
 sha256 = "da4623bd0fe5dc93312b672c1d587d16fcb5e2fe3e35c64fbc1bde456d49e5ca"
 
 [[clip]]
-index = 71
+index = 73
 text = "try"
-file = "0071.ima"
+file = "0073.ima"
 samples = 7578
 predictor = 249
 step = 25
 sha256 = "ba02bd0309e83e953891c72cf1835612a62f66fcf34317e4dbc349a0cce2b62d"
 
 [[clip]]
-index = 72
+index = 74
 text = "Install"
-file = "0072.ima"
+file = "0074.ima"
 samples = 11319
 predictor = -46
 step = 14
 sha256 = "1b249b0fd8a09c14bce3b719a67faa3abe171543b13865002fd97e7cfb26be93"
 
 [[clip]]
-index = 73
+index = 75
 text = "Rescue"
-file = "0073.ima"
+file = "0075.ima"
 samples = 10620
 predictor = 85
 step = 19
 sha256 = "306a292906da1b027ad3f24046f05b1616654778c8ac41dd9d99befdc12f288d"
 
 [[clip]]
-index = 74
+index = 76
 text = "Dukovo"
-file = "0074.ima"
+file = "0076.ima"
 samples = 13466
 predictor = 47
 step = 43
 sha256 = "e8a9173db9b53127bd31a1e8dd02bce158007b4e352b926c20f0b4c44dba570e"
 
 [[clip]]
-index = 75
+index = 77
 text = "Radix"
-file = "0075.ima"
+file = "0077.ima"
 samples = 11637
 predictor = 85
 step = 19
 sha256 = "c680c31f64cf330ab9e95f41f4661711774ada64aa84880289b72da8a2c7336c"
 
 [[clip]]
-index = 76
+index = 78
 text = "Start"
-file = "0076.ima"
+file = "0078.ima"
 samples = 8475
 predictor = 45
 step = 37
 sha256 = "44924b8062d2e19f168fc98508c56f09be62abd70b3f5f6b04ed08ef4c5b0f79"
 
 [[clip]]
-index = 77
+index = 79
 text = "now"
-file = "0077.ima"
+file = "0079.ima"
 samples = 7622
 predictor = -43
 step = 13
 sha256 = "63cbd84add2bd147e29cc8c2bc3fd079570d3fcbfb69df06beb77b289ac8eef4"
 
 [[clip]]
-index = 78
+index = 80
 text = "of"
-file = "0078.ima"
+file = "0080.ima"
 samples = 5684
 predictor = 104
 step = 21
 sha256 = "05412822bdfce069c8d2266bfd10d59591b1ee386fb3989ab8445aa98bee388b"
 
 [[clip]]
-index = 79
+index = 81
 text = "second"
-file = "0079.ima"
+file = "0081.ima"
 samples = 10236
 predictor = 424
 step = 48
 sha256 = "1eb2a43ba36fd7df1b033aab8d0db606802e6a5413c2e75603bf7799af1e2dc0"
 
 [[clip]]
-index = 80
+index = 82
 text = "seconds"
-file = "0080.ima"
+file = "0082.ima"
 samples = 12384
 predictor = 424
 step = 48
 sha256 = "cd1a408698b80bdbf0bd1bda3fdd300bf3250ce1fbfe4d13eb56c3d5d8000d47"
 
 [[clip]]
-index = 81
+index = 83
 text = "point"
-file = "0081.ima"
+file = "0083.ima"
 samples = 8285
 predictor = 149
 step = 27
 sha256 = "586090371db6372df267f7f38b46018e9eb57280963df7552591fde2cfc8859c"
 
 [[clip]]
-index = 82
+index = 84
 text = "alpha"
-file = "0082.ima"
+file = "0084.ima"
 samples = 8413
 predictor = -270
 step = 32
 sha256 = "0c454a0c615eedbcce9d2c191375899ca56a3e109541ceaba4388e4ea239626c"
 
 [[clip]]
-index = 83
+index = 85
 text = "beta"
-file = "0083.ima"
+file = "0085.ima"
 samples = 7682
 predictor = 82
 step = 8
 sha256 = "5df1599399f4f128e32caf83b22396b10a48e2d4a65afc755a28b48614d310a1"
 
 [[clip]]
-index = 84
+index = 86
 text = "choose"
-file = "0084.ima"
+file = "0086.ima"
 samples = 8685
 predictor = -30
 step = 39
 sha256 = "ad65cb65d0df6df49dca1946727c5cc752cab48585521c8851c76541b005e224"
 
 [[clip]]
-index = 85
+index = 87
 text = "Enter"
-file = "0085.ima"
+file = "0087.ima"
 samples = 7481
 predictor = -41
 step = 15
 sha256 = "97cc92fe838287e91357a657a22b01fa997b085398e0d32078a629769697b44c"
 
 [[clip]]
-index = 86
+index = 88
 text = "edit"
-file = "0086.ima"
+file = "0088.ima"
 samples = 7213
 predictor = -41
 step = 15
 sha256 = "ef32fda4282755a39b180c07bbbba7e01f79671c890edcf83878a3dcd7b2f2a7"
 
 [[clip]]
-index = 87
+index = 89
 text = "Esc"
-file = "0087.ima"
+file = "0089.ima"
 samples = 5837
 predictor = -41
 step = 16
 sha256 = "93258226147f3cee12491b70ee2afd71bcd828cf4ea81ffd5a8b9b0ae7ff134b"
 
 [[clip]]
-index = 88
+index = 90
 text = "back"
-file = "0088.ima"
+file = "0090.ima"
 samples = 6270
 predictor = 85
 step = 8
 sha256 = "6f144c06a8feab2d73c74d6dea506ce685d5c9253ae4277e47c8b9406777dea0"
 
 [[clip]]
-index = 89
+index = 91
 text = "or"
-file = "0089.ima"
+file = "0091.ima"
 samples = 5911
 predictor = 191
 step = 27
 sha256 = "02f27b4656cedf0f76c31cc12ec06ac022e4339265c8630bd832ea4bc08d31d6"
 
 [[clip]]
-index = 90
+index = 92
 text = "at"
-file = "0090.ima"
+file = "0092.ima"
 samples = 5265
 predictor = 277
 step = 31
 sha256 = "35f883b3d3b439f002fe93d6f162cc5dd27b8022d38a2b31a089a4097c74f10b"
 
 [[clip]]
-index = 91
+index = 93
 text = "once"
-file = "0091.ima"
+file = "0093.ima"
 samples = 8718
 predictor = 26
 step = 8
 sha256 = "ead4a05d22e197ac28fc544fee452010942185b48836ea365b111b2136421273"
 
 [[clip]]
-index = 92
+index = 94
 text = "move"
-file = "0092.ima"
+file = "0094.ima"
 samples = 8871
 predictor = -20
 step = 7
 sha256 = "ac4d8ceb6b17a0a5a29a445efd33a7e69372ea3fd923f8a60c0ad9b18acf0e64"
 
 [[clip]]
-index = 93
+index = 95
 text = "zero"
-file = "0093.ima"
+file = "0095.ima"
 samples = 9373
 predictor = 188
 step = 32
 sha256 = "a6738f1d40a3ca41f716b48ba10fb88d1137fc0882a385d09d296fd77cdea00a"
 
 [[clip]]
-index = 94
+index = 96
 text = "one"
-file = "0094.ima"
+file = "0096.ima"
 samples = 7255
 predictor = 36
 step = 3
 sha256 = "d53a26d94883f581e85b067b86b36c86ab4d642644f5ba748fa512586d30ca69"
 
 [[clip]]
-index = 95
+index = 97
 text = "two"
-file = "0095.ima"
+file = "0097.ima"
 samples = 6105
 predictor = 99
 step = 48
 sha256 = "76ac441192a2478cac064b999be1ecfc4f051cd81e38d0fd4585b26f976d9e1d"
 
 [[clip]]
-index = 96
+index = 98
 text = "three"
-file = "0096.ima"
+file = "0098.ima"
 samples = 6582
 predictor = -38
 step = 36
 sha256 = "6f49f89006b45d314df4ae2794212a296f36595c81a3423e687b3cf6f1218d1a"
 
 [[clip]]
-index = 97
+index = 99
 text = "four"
-file = "0097.ima"
+file = "0099.ima"
 samples = 7615
 predictor = 21
 step = 28
 sha256 = "5367312e3cfbaeea862af0974bdfbaa6b78110120018d565a3f9d0a45f2bc4b1"
 
 [[clip]]
-index = 98
+index = 100
 text = "five"
-file = "0098.ima"
+file = "0100.ima"
 samples = 9110
 predictor = 21
 step = 28
 sha256 = "facf33bdec47b5b6d2e5ea73da7e055b77d169bfd85b8c0a7b409ce69fcd871f"
 
 [[clip]]
-index = 99
+index = 101
 text = "six"
-file = "0099.ima"
+file = "0101.ima"
 samples = 8438
 predictor = 424
 step = 48
 sha256 = "0d07becb4f6a0fbc97ab4d0ae014f8c30f8982c8f2c0201a9d96593b5397c93d"
 
 [[clip]]
-index = 100
+index = 102
 text = "seven"
-file = "0100.ima"
+file = "0102.ima"
 samples = 9400
 predictor = 424
 step = 48
 sha256 = "4f497210f04aeb525052929f05303d95c7f966d441f68a7c9fc00644d7fc7459"
 
 [[clip]]
-index = 101
+index = 103
 text = "eight"
-file = "0101.ima"
+file = "0103.ima"
 samples = 6095
 predictor = -43
 step = 13
 sha256 = "d3c10148af4535d4b7fac15dbaca086321caac50428428979ed02ca43885902d"
 
 [[clip]]
-index = 102
+index = 104
 text = "nine"
-file = "0102.ima"
+file = "0104.ima"
 samples = 8874
 predictor = -43
 step = 13
 sha256 = "3bdf14a0da85c1558c903b39d151b8ba2a6507e6e232bab4ba52083466b8618a"
 
 [[clip]]
-index = 103
+index = 105
 text = "ten"
-file = "0103.ima"
+file = "0105.ima"
 samples = 6341
 predictor = 99
 step = 48
 sha256 = "f91ee307b61b75c19758c8cad5a41dea1662f3ee4ae58f548ee50f135aed9f6b"
 
 [[clip]]
-index = 104
+index = 106
 text = "eleven"
-file = "0104.ima"
+file = "0106.ima"
 samples = 9967
 predictor = -52
 step = 15
 sha256 = "414f9d705c3c0fb77f2c953861243db6f017e2d4d8e6ad6f19b2de6b88a975a9"
 
 [[clip]]
-index = 105
+index = 107
 text = "twelve"
-file = "0105.ima"
+file = "0107.ima"
 samples = 9038
 predictor = 99
 step = 48
 sha256 = "5a27deb424bf706f263b8868c5c42880a579a5e992bca854e8ebf95090f6ae1b"
 
 [[clip]]
-index = 106
+index = 108
 text = "thirteen"
-file = "0106.ima"
+file = "0108.ima"
 samples = 10983
 predictor = -38
 step = 36
 sha256 = "9318889e4ad4f2c852d3bce11d89606ce5606e2d0716f272f9485e04a4dea414"
 
 [[clip]]
-index = 107
+index = 109
 text = "fourteen"
-file = "0107.ima"
+file = "0109.ima"
 samples = 11295
 predictor = 21
 step = 28
 sha256 = "c8b0897d4d236fb2ddc3e0a7e35fb1fbf7dc27a7be322c77a1f7f19adbb36953"
 
 [[clip]]
-index = 108
+index = 110
 text = "fifteen"
-file = "0108.ima"
+file = "0110.ima"
 samples = 10915
 predictor = 21
 step = 28
 sha256 = "45d6cb7ef3f1c600c32a836d4acda8bb146e04756c35af486256b102f4415dd7"
 
 [[clip]]
-index = 109
+index = 111
 text = "sixteen"
-file = "0109.ima"
+file = "0111.ima"
 samples = 11854
 predictor = 424
 step = 48
 sha256 = "d5e7fe17499a2eaabef062b1a6aab61c184c4a0bfc2659c543ef545169a0b3df"
 
 [[clip]]
-index = 110
+index = 112
 text = "seventeen"
-file = "0110.ima"
+file = "0112.ima"
 samples = 13355
 predictor = 424
 step = 48
 sha256 = "bd0c0f97b8c7ffe74e0182255fe6b3def354b891eb0526c1e4b286e94450321a"
 
 [[clip]]
-index = 111
+index = 113
 text = "eighteen"
-file = "0111.ima"
+file = "0113.ima"
 samples = 9169
 predictor = -44
 step = 11
 sha256 = "4f7db8d48f7aca69f259688e4b0ef01c9b54d8a17e450ca6605486771834af3b"
 
 [[clip]]
-index = 112
+index = 114
 text = "nineteen"
-file = "0112.ima"
+file = "0114.ima"
 samples = 11603
 predictor = -73
 step = 17
 sha256 = "7bf24b3f44442e1df78dc584cad6cb5b72249eba89b418487cc7d78dc2588877"
 
 [[clip]]
-index = 113
+index = 115
 text = "twenty"
-file = "0113.ima"
+file = "0115.ima"
 samples = 9907
 predictor = 99
 step = 48
 sha256 = "4a000dadd5f12fa97eec72dae284eccf8ec18deeeb23f92af9af751c4a880f90"
 
 [[clip]]
-index = 114
+index = 116
 text = "twenty-one"
-file = "0114.ima"
+file = "0116.ima"
 samples = 14296
 predictor = 99
 step = 48
 sha256 = "04960a32dcb8eeaca4b9f19de21c50f021dcba10d1b41f381e56233ec866e5de"
 
 [[clip]]
-index = 115
+index = 117
 text = "twenty-two"
-file = "0115.ima"
+file = "0117.ima"
 samples = 14858
 predictor = 99
 step = 48
 sha256 = "e9746dae5decbdcf0d91318de8c97b6842cb5febb76ddacca89d3c66485fb2d0"
 
 [[clip]]
-index = 116
+index = 118
 text = "twenty-three"
-file = "0116.ima"
+file = "0118.ima"
 samples = 14806
 predictor = 99
 step = 48
 sha256 = "875c65a340237664526be454c4028b918c8669d62ae0ec0b9feba280777647ee"
 
 [[clip]]
-index = 117
+index = 119
 text = "twenty-four"
-file = "0117.ima"
+file = "0119.ima"
 samples = 15708
 predictor = 99
 step = 48
 sha256 = "1bfa42d14d10d1e6c7c24dc4a2b8877ca1e187cb7180021bf05b95cb43eb9217"
 
 [[clip]]
-index = 118
+index = 120
 text = "twenty-five"
-file = "0118.ima"
+file = "0120.ima"
 samples = 17204
 predictor = 99
 step = 48
 sha256 = "9cf254690e47a72b799ddef795444e1e5916d4214b7cb7e7480cde3a4116bb13"
 
 [[clip]]
-index = 119
+index = 121
 text = "twenty-six"
-file = "0119.ima"
+file = "0121.ima"
 samples = 16520
 predictor = 99
 step = 48
 sha256 = "f174c427e559413e600715a133a0cef57978fe2714b84e2b6c41e422d2f6d3dc"
 
 [[clip]]
-index = 120
+index = 122
 text = "twenty-seven"
-file = "0120.ima"
+file = "0122.ima"
 samples = 17296
 predictor = 99
 step = 48
 sha256 = "8e03d9f42106af4f458e9c2bc389bdbb967f49f7bdbddd11d5a24544b3bdcb4f"
 
 [[clip]]
-index = 121
+index = 123
 text = "twenty-eight"
-file = "0121.ima"
+file = "0123.ima"
 samples = 13820
 predictor = 99
 step = 48
 sha256 = "2e045166fcaf404216c1b149123f642be8ceb1caf9c3a517bc96e02126bfc5d3"
 
 [[clip]]
-index = 122
+index = 124
 text = "twenty-nine"
-file = "0122.ima"
+file = "0124.ima"
 samples = 16440
 predictor = 99
 step = 48
 sha256 = "d062c1bbeed20d4bbee825a8540f7510f83b9d0fdfebdd7f9d4e84f2e1d2c3ad"
 
 [[clip]]
-index = 123
+index = 125
 text = "thirty"
-file = "0123.ima"
+file = "0125.ima"
 samples = 9606
 predictor = -38
 step = 36
 sha256 = "67d67a8956daa5eed28808bd8783cc837b2431a6f9868f68180b0c03d0eaed45"
 
 [[clip]]
-index = 124
+index = 126
 text = "thirty-one"
-file = "0124.ima"
+file = "0126.ima"
 samples = 14014
 predictor = -38
 step = 36
 sha256 = "a9953a2305c472e24ac431c191b3c80d2d2e566452b5f18d6335e5923d0b3a18"
 
 [[clip]]
-index = 125
+index = 127
 text = "thirty-two"
-file = "0125.ima"
+file = "0127.ima"
 samples = 14428
 predictor = -38
 step = 36
 sha256 = "54042ad3297506bde01eb607a482cdb976a726053763f32effa39af294bf09d2"
 
 [[clip]]
-index = 126
+index = 128
 text = "thirty-three"
-file = "0126.ima"
+file = "0128.ima"
 samples = 14176
 predictor = -38
 step = 36
 sha256 = "3ad93551795db3840ea327872f578b693037a4217e72e2e08d05a6491a38916a"
 
 [[clip]]
-index = 127
+index = 129
 text = "thirty-four"
-file = "0127.ima"
+file = "0129.ima"
 samples = 15076
 predictor = -38
 step = 36
 sha256 = "32cb60e64f56e9521f57ffb64e21eac0e2483743f708f6e7be2adb8c2faf0120"
 
 [[clip]]
-index = 128
+index = 130
 text = "thirty-five"
-file = "0128.ima"
+file = "0130.ima"
 samples = 16563
 predictor = -38
 step = 36
 sha256 = "990df1f7d73b4c50c9acb2710896e974598efcb07b9d67c3add1f565f064115d"
 
 [[clip]]
-index = 129
+index = 131
 text = "thirty-six"
-file = "0129.ima"
+file = "0131.ima"
 samples = 15899
 predictor = -38
 step = 36
 sha256 = "be572b0770f1592b967a4c31c415ca8af917cf55af7fa6b767606d646448c5d5"
 
 [[clip]]
-index = 130
+index = 132
 text = "thirty-seven"
-file = "0130.ima"
+file = "0132.ima"
 samples = 16857
 predictor = -38
 step = 36
 sha256 = "d672030329853b23e8f16cc1dc22ddc841757aabc2871c916a311fbb7099dd4e"
 
 [[clip]]
-index = 131
+index = 133
 text = "thirty-eight"
-file = "0131.ima"
+file = "0133.ima"
 samples = 13386
 predictor = -38
 step = 36
 sha256 = "66a5682588b50d55229c6a694896def2403d964d7294c90e044842f0181c5372"
 
 [[clip]]
-index = 132
+index = 134
 text = "thirty-nine"
-file = "0132.ima"
+file = "0134.ima"
 samples = 16007
 predictor = -38
 step = 36
 sha256 = "eb7262a307683df1e0da74f5faee903c5ef866a323143dfe92e7f2e32eff3061"
 
 [[clip]]
-index = 133
+index = 135
 text = "forty"
-file = "0133.ima"
+file = "0135.ima"
 samples = 9954
 predictor = 21
 step = 28
 sha256 = "7f25106462e241dce136705d3b5fe234983790fa272a1c500e81bc4be6694d37"
 
 [[clip]]
-index = 134
+index = 136
 text = "forty-one"
-file = "0134.ima"
+file = "0136.ima"
 samples = 14083
 predictor = 21
 step = 28
 sha256 = "ce734ba591c12d694df44948a7432875638e332a0a27d477fa15d5e50eb62e26"
 
 [[clip]]
-index = 135
+index = 137
 text = "forty-two"
-file = "0135.ima"
+file = "0137.ima"
 samples = 14476
 predictor = 21
 step = 28
 sha256 = "63d6773612d020dd6ef3111c2f232460562b634fbaeaa17bf074a66dfe34cc9b"
 
 [[clip]]
-index = 136
+index = 138
 text = "forty-three"
-file = "0136.ima"
+file = "0138.ima"
 samples = 14225
 predictor = 21
 step = 28
 sha256 = "53ce710fbf074260fe9c4c9203838c22fed2f11651b60fecaafa3ffaf05d0b5c"
 
 [[clip]]
-index = 137
+index = 139
 text = "forty-four"
-file = "0137.ima"
+file = "0139.ima"
 samples = 15125
 predictor = 21
 step = 28
 sha256 = "6165caf8752b33ce6bc9ab309a7f66689aae21c4820ea2316ec5437511913fff"
 
 [[clip]]
-index = 138
+index = 140
 text = "forty-five"
-file = "0138.ima"
+file = "0140.ima"
 samples = 16610
 predictor = 21
 step = 28
 sha256 = "28a16cfea909b0b30f3bd97f1c3ad112d6799f9d004025766d7459e1d706bda3"
 
 [[clip]]
-index = 139
+index = 141
 text = "forty-six"
-file = "0139.ima"
+file = "0141.ima"
 samples = 15946
 predictor = 21
 step = 28
 sha256 = "33aa1b5992d5c296d5e32f00a405721f62d4206a316fcd679027f4b613dab5cc"
 
 [[clip]]
-index = 140
+index = 142
 text = "forty-seven"
-file = "0140.ima"
+file = "0142.ima"
 samples = 16903
 predictor = 21
 step = 28
 sha256 = "f5ca92fba421652869cdc9d4bdfac6274c9f7476ad9fff5bab822d69150b7eb3"
 
 [[clip]]
-index = 141
+index = 143
 text = "forty-eight"
-file = "0141.ima"
+file = "0143.ima"
 samples = 13433
 predictor = 21
 step = 28
 sha256 = "fbfb8b70fc21cd549f791a1219899f71c882494b4a07e59e1dc457443639fa6e"
 
 [[clip]]
-index = 142
+index = 144
 text = "forty-nine"
-file = "0142.ima"
+file = "0144.ima"
 samples = 16057
 predictor = 21
 step = 28
 sha256 = "318fbf3551ab63bd5cbe151c8514a87d9d153f10df7aec332eb6d40aa43e8adb"
 
 [[clip]]
-index = 143
+index = 145
 text = "fifty"
-file = "0143.ima"
+file = "0145.ima"
 samples = 9534
 predictor = 21
 step = 28
 sha256 = "6560dbda452d9bf225c55c61f9effcd8c474d431626f98ad124c1549688e7fab"
 
 [[clip]]
-index = 144
+index = 146
 text = "fifty-one"
-file = "0144.ima"
+file = "0146.ima"
 samples = 13938
 predictor = 21
 step = 28
 sha256 = "2a44d20ab6fd47014a753ccbc49750451bb97242772c0260091d83f164ee624e"
 
 [[clip]]
-index = 145
+index = 147
 text = "fifty-two"
-file = "0145.ima"
+file = "0147.ima"
 samples = 14766
 predictor = 21
 step = 28
 sha256 = "c51c2c7d39f5ad82b933a73b92b6a4138672b03420eb34c3d90543fb3c89bc55"
 
 [[clip]]
-index = 146
+index = 148
 text = "fifty-three"
-file = "0146.ima"
+file = "0148.ima"
 samples = 14514
 predictor = 21
 step = 28
 sha256 = "9a536eeba0c81a7ac0e50ba03583c73837269ad2ea102c9cbdf145e0104699ea"
 
 [[clip]]
-index = 147
+index = 149
 text = "fifty-four"
-file = "0147.ima"
+file = "0149.ima"
 samples = 15421
 predictor = 21
 step = 28
 sha256 = "9b3731c771db959315fc2578ba56a02c4532e970265a5e8bf7e343d89fc74c92"
 
 [[clip]]
-index = 148
+index = 150
 text = "fifty-five"
-file = "0148.ima"
+file = "0150.ima"
 samples = 16913
 predictor = 21
 step = 28
 sha256 = "bbf8f76c0de727ffb8c7a1160729ec2e1ac7c616e6e2e6cb31ac21a61e76c159"
 
 [[clip]]
-index = 149
+index = 151
 text = "fifty-six"
-file = "0149.ima"
+file = "0151.ima"
 samples = 16233
 predictor = 21
 step = 28
 sha256 = "96fea644c32145048ed018b12e96f2941b1a4542cea8051c6db73d2e9805e7f2"
 
 [[clip]]
-index = 150
+index = 152
 text = "fifty-seven"
-file = "0150.ima"
+file = "0152.ima"
 samples = 17212
 predictor = 21
 step = 28
 sha256 = "baf46eca91dc14f7c20dc8e51f119e31ef7e4b10f750e5a6200bc3b3e5381305"
 
 [[clip]]
-index = 151
+index = 153
 text = "fifty-eight"
-file = "0151.ima"
+file = "0153.ima"
 samples = 13745
 predictor = 21
 step = 28
 sha256 = "d9a3acae4517fa2a89b392100163ef0d3d4d85ef2b13fde70a8f2314ad784913"
 
 [[clip]]
-index = 152
+index = 154
 text = "fifty-nine"
-file = "0152.ima"
+file = "0154.ima"
 samples = 16352
 predictor = 21
 step = 28
 sha256 = "9f05fa52eacdc0a631131220f94242dfe715d861977613325e940842cb96aa79"
 
 [[clip]]
-index = 153
+index = 155
 text = "sixty"
-file = "0153.ima"
+file = "0155.ima"
 samples = 10479
 predictor = 424
 step = 48
 sha256 = "964ad0f206514471dd5a568b971a54ed4f59828586eeb6df2523930990b5253c"
 
 [[clip]]
-index = 154
+index = 156
 text = "sixty-one"
-file = "0154.ima"
+file = "0156.ima"
 samples = 14883
 predictor = 424
 step = 48
 sha256 = "55174c79f2fc54be4e077cd70f101459a53105b8eea472d8c063465f8c0c1a8f"
 
 [[clip]]
-index = 155
+index = 157
 text = "sixty-two"
-file = "0155.ima"
+file = "0157.ima"
 samples = 15763
 predictor = 424
 step = 48
 sha256 = "fe129292346f4e1da2c13d3273568a64c083c74ca6087cea24926b736fda6e1b"
 
 [[clip]]
-index = 156
+index = 158
 text = "sixty-three"
-file = "0156.ima"
+file = "0158.ima"
 samples = 15513
 predictor = 424
 step = 48
 sha256 = "b91d9f2a0b50bf277c8725534a4404601fa132f60214671bb7b050ca950a6eb6"
 
 [[clip]]
-index = 157
+index = 159
 text = "sixty-four"
-file = "0157.ima"
+file = "0159.ima"
 samples = 16418
 predictor = 424
 step = 48
 sha256 = "e949526a1cbef4d5fb4a724bbc4fccab12fc3fa716840dae45e31ee199563008"
 
 [[clip]]
-index = 158
+index = 160
 text = "sixty-five"
-file = "0158.ima"
+file = "0160.ima"
 samples = 17910
 predictor = 424
 step = 48
 sha256 = "84622f1fb1deed8ec280a90b6dde1d5f96040d31386e30f91fdab8bad9fa74f4"
 
 [[clip]]
-index = 159
+index = 161
 text = "sixty-six"
-file = "0159.ima"
+file = "0161.ima"
 samples = 17227
 predictor = 424
 step = 48
 sha256 = "3821d237c6e85191a5a2b641238dbabb8785cd5a25de4352f0717b8c8cd8ab41"
 
 [[clip]]
-index = 160
+index = 162
 text = "sixty-seven"
-file = "0160.ima"
+file = "0162.ima"
 samples = 18207
 predictor = 424
 step = 48
 sha256 = "75b61a4fc2cde312507701aa707fbfaf131bbc6076b68169a130320445b72159"
 
 [[clip]]
-index = 161
+index = 163
 text = "sixty-eight"
-file = "0161.ima"
+file = "0163.ima"
 samples = 14743
 predictor = 424
 step = 48
 sha256 = "f750cc7c9f67032aa7ca950ff3a04b119c703df59c5982ecbfefe12b363f10da"
 
 [[clip]]
-index = 162
+index = 164
 text = "sixty-nine"
-file = "0162.ima"
+file = "0164.ima"
 samples = 17352
 predictor = 424
 step = 48
 sha256 = "cda82c76f38d04c2b86e49fab11a8f67e27930ecbb3bc06bbd81536a4ffccb2f"
 
 [[clip]]
-index = 163
+index = 165
 text = "seventy"
-file = "0163.ima"
+file = "0165.ima"
 samples = 11963
 predictor = 424
 step = 48
 sha256 = "5e537f6f671adac76e5f18c049b1d2efb60082069e94113974c554e957eef842"
 
 [[clip]]
-index = 164
+index = 166
 text = "seventy-one"
-file = "0164.ima"
+file = "0166.ima"
 samples = 16597
 predictor = 424
 step = 48
 sha256 = "7dd5bd403eaa7affd2832d0a1c6e6881b4d162c3cb923dc5ce7bd31c382efce2"
 
 [[clip]]
-index = 165
+index = 167
 text = "seventy-two"
-file = "0165.ima"
+file = "0167.ima"
 samples = 17226
 predictor = 424
 step = 48
 sha256 = "fc5581fa5e5037e073723830576177130bd288eb214fea365b4c815eaec2b14c"
 
 [[clip]]
-index = 166
+index = 168
 text = "seventy-three"
-file = "0166.ima"
+file = "0168.ima"
 samples = 17161
 predictor = 424
 step = 48
 sha256 = "1dc5484454b11305a689ed4c84e05bd4b282aed864bc9812bc6c967fd6f421b4"
 
 [[clip]]
-index = 167
+index = 169
 text = "seventy-four"
-file = "0167.ima"
+file = "0169.ima"
 samples = 18091
 predictor = 424
 step = 48
 sha256 = "149d09753f104a3e6921cb7a28cd0644f966fafaf64ff901a06f8f911d581b12"
 
 [[clip]]
-index = 168
+index = 170
 text = "seventy-five"
-file = "0168.ima"
+file = "0170.ima"
 samples = 19572
 predictor = 424
 step = 48
 sha256 = "60461de5533d82226fef2756b03b12d200a45c69f30c2da14e9217e8cde7f3eb"
 
 [[clip]]
-index = 169
+index = 171
 text = "seventy-six"
-file = "0169.ima"
+file = "0171.ima"
 samples = 18907
 predictor = 424
 step = 48
 sha256 = "cf3f91bcad747326f0961b40e140890d088e0cd4c83e53e9b13e8ccf622e9906"
 
 [[clip]]
-index = 170
+index = 172
 text = "seventy-seven"
-file = "0170.ima"
+file = "0172.ima"
 samples = 19666
 predictor = 424
 step = 48
 sha256 = "4228930303b66f753c7cbc4b12eb8586d7577dbf3fa317bafe4aa62d3b607f64"
 
 [[clip]]
-index = 171
+index = 173
 text = "seventy-eight"
-file = "0171.ima"
+file = "0173.ima"
 samples = 16193
 predictor = 424
 step = 48
 sha256 = "414bea2b240364042e746b5fdbc15b0044a4a6e75cb38dcff6b8fa91679e86d6"
 
 [[clip]]
-index = 172
+index = 174
 text = "seventy-nine"
-file = "0172.ima"
+file = "0174.ima"
 samples = 18790
 predictor = 424
 step = 48
 sha256 = "c1e452569c1fdb47cc149b2226db712b05fe488a7cc761cccf5a27b6957edb8e"
 
 [[clip]]
-index = 173
+index = 175
 text = "eighty"
-file = "0173.ima"
+file = "0175.ima"
 samples = 7792
 predictor = -44
 step = 11
 sha256 = "9a145b1823df27636ab5b1ecb99dac77e7c7a01ee18ca97723099ab535732980"
 
 [[clip]]
-index = 174
+index = 176
 text = "eighty-one"
-file = "0174.ima"
+file = "0176.ima"
 samples = 12200
 predictor = -44
 step = 11
 sha256 = "2cab3bc70f50914560a95c99274bd48ad071208d928704fb6fadcde0e671f6b9"
 
 [[clip]]
-index = 175
+index = 177
 text = "eighty-two"
-file = "0175.ima"
+file = "0177.ima"
 samples = 12614
 predictor = 28
 step = 18
 sha256 = "ca4acdb1ee7ce9f1d08ec004e1a14b51af8dfc878d0caf669f7d4c956b5e08de"
 
 [[clip]]
-index = 176
+index = 178
 text = "eighty-three"
-file = "0176.ima"
+file = "0178.ima"
 samples = 12362
 predictor = 28
 step = 18
 sha256 = "3c7fe3dce21d683af1f90c58a3646e7459e44479df856c27ea3f870d20b648dd"
 
 [[clip]]
-index = 177
+index = 179
 text = "eighty-four"
-file = "0177.ima"
+file = "0179.ima"
 samples = 13262
 predictor = 28
 step = 18
 sha256 = "227b26a362f1249b44ac353a4a23c849f6c62ea1fdf804324fd17da1eaaac431"
 
 [[clip]]
-index = 178
+index = 180
 text = "eighty-five"
-file = "0178.ima"
+file = "0180.ima"
 samples = 14749
 predictor = 28
 step = 18
 sha256 = "7f71a259c153d759e6a3698d7e8b7f537908af86f4cd3f2b8af78256a0aed4b4"
 
 [[clip]]
-index = 179
+index = 181
 text = "eighty-six"
-file = "0179.ima"
+file = "0181.ima"
 samples = 14085
 predictor = 28
 step = 18
 sha256 = "8e764207293ba42a8842b1135f45d70715a359ba0d37e01e21a550d967e1c858"
 
 [[clip]]
-index = 180
+index = 182
 text = "eighty-seven"
-file = "0180.ima"
+file = "0182.ima"
 samples = 15043
 predictor = 28
 step = 18
 sha256 = "55e5e015027f53e036e364c44d73b8f1fc2be4c7a5b415077087564bc9947f87"
 
 [[clip]]
-index = 181
+index = 183
 text = "eighty-eight"
-file = "0181.ima"
+file = "0183.ima"
 samples = 11572
 predictor = 28
 step = 18
 sha256 = "f0004046d7074e07d82840a0bd4f584696b04e61f671a680bda4382d059e66d3"
 
 [[clip]]
-index = 182
+index = 184
 text = "eighty-nine"
-file = "0182.ima"
+file = "0184.ima"
 samples = 14193
 predictor = 28
 step = 18
 sha256 = "aad68568bc6f2509626d42a92afac36a78d764a3f4293802e12ba86daabaf0d1"
 
 [[clip]]
-index = 183
+index = 185
 text = "ninety"
-file = "0183.ima"
+file = "0185.ima"
 samples = 10223
 predictor = -73
 step = 17
 sha256 = "319aadc738b4be17f8a950235a3e8cf2e16b3fc1336ee831e1d018ef00d75ceb"
 
 [[clip]]
-index = 184
+index = 186
 text = "ninety-one"
-file = "0184.ima"
+file = "0186.ima"
 samples = 14647
 predictor = -73
 step = 17
 sha256 = "0859a75c46fb89f3571373d177ddea4dadf1a69e1623adad0f7f689dffba0820"
 
 [[clip]]
-index = 185
+index = 187
 text = "ninety-two"
-file = "0185.ima"
+file = "0187.ima"
 samples = 14746
 predictor = -124
 step = 23
 sha256 = "933b43d13459d4b2a2e88b5d9ad9a5d771bd6f455a2c872d452d431fc9680e87"
 
 [[clip]]
-index = 186
+index = 188
 text = "ninety-three"
-file = "0186.ima"
+file = "0188.ima"
 samples = 14497
 predictor = -124
 step = 23
 sha256 = "6f7fddd39fa675c7ab1c647e4fed79189118f3979e521b12b88953d5a7406c90"
 
 [[clip]]
-index = 187
+index = 189
 text = "ninety-four"
-file = "0187.ima"
+file = "0189.ima"
 samples = 15383
 predictor = -124
 step = 23
 sha256 = "21c19838dc9266b32843399de4a95068091a18efc523a5a2de802612c2216be0"
 
 [[clip]]
-index = 188
+index = 190
 text = "ninety-five"
-file = "0188.ima"
+file = "0190.ima"
 samples = 16892
 predictor = -124
 step = 23
 sha256 = "a5dfac9a826924bb9eec2f4c41ac7c2831dae59904313ad0e252f60cbd07351e"
 
 [[clip]]
-index = 189
+index = 191
 text = "ninety-six"
-file = "0189.ima"
+file = "0191.ima"
 samples = 16210
 predictor = -124
 step = 23
 sha256 = "bd13cae24ca9fd4dd68c9a82ace5d151860fb1cae9e1032683ef403458b47b13"
 
 [[clip]]
-index = 190
+index = 192
 text = "ninety-seven"
-file = "0190.ima"
+file = "0192.ima"
 samples = 17184
 predictor = -124
 step = 23
 sha256 = "8b045819d4c9cb04f35a0ab8eba72b60340d61e848f7a436938fb4d0a18a8069"
 
 [[clip]]
-index = 191
+index = 193
 text = "ninety-eight"
-file = "0191.ima"
+file = "0193.ima"
 samples = 13715
 predictor = -124
 step = 23
 sha256 = "8d36ce4799af46730fb61b8db675a078e74bed5ede352537608a849e1010da94"
 
 [[clip]]
-index = 192
+index = 194
 text = "ninety-nine"
-file = "0192.ima"
+file = "0194.ima"
 samples = 16323
 predictor = -124
 step = 23
 sha256 = "f0ad45415c08556547700ffd4193196cf11ab5da0298304f0cd29e3e9d9df315"
 
 [[clip]]
-index = 193
+index = 195
 text = "January"
-file = "0193.ima"
+file = "0195.ima"
 samples = 11226
 predictor = 58
 step = 35
 sha256 = "20222bb39ab90492ae9ea12611c13374af4f5f68f948b72486fb79f580912493"
 
 [[clip]]
-index = 194
+index = 196
 text = "February"
-file = "0194.ima"
+file = "0196.ima"
 samples = 11655
 predictor = 21
 step = 28
 sha256 = "8a1c3bc58e315664c928bb42474e34c4e482684c7e546d25c8cb96e06aaa8761"
 
 [[clip]]
-index = 195
+index = 197
 text = "March"
-file = "0195.ima"
+file = "0197.ima"
 samples = 8796
 predictor = -20
 step = 7
 sha256 = "41a829c2ba9356496e00eb20445d251846b809a0dfaca35aaaae1ed4b2168dde"
 
 [[clip]]
-index = 196
+index = 198
 text = "April"
-file = "0196.ima"
+file = "0198.ima"
 samples = 8394
 predictor = -44
 step = 11
 sha256 = "83c0131145c475c765ef8f9caec149b8fc9017448605b04b08a79d709e938ea1"
 
 [[clip]]
-index = 197
+index = 199
 text = "May"
-file = "0197.ima"
+file = "0199.ima"
 samples = 7139
 predictor = -20
 step = 7
 sha256 = "83aa2da71877fb584cab8103ae7e195e7450c904048a979acbbc4643faec31a2"
 
 [[clip]]
-index = 198
+index = 200
 text = "June"
-file = "0198.ima"
+file = "0200.ima"
 samples = 7372
 predictor = 54
 step = 35
 sha256 = "689be9e9eb8600739e61c27e9c263a0e5ead89e2eb22d8bb8d677abd2b328805"
 
 [[clip]]
-index = 199
+index = 201
 text = "July"
-file = "0199.ima"
+file = "0201.ima"
 samples = 9229
 predictor = 54
 step = 35
 sha256 = "8701add5fa8e02362fb21cc03ea0161650cc05ab3da5b9cecc5bcb81e48b4d72"
 
 [[clip]]
-index = 200
+index = 202
 text = "August"
-file = "0200.ima"
+file = "0202.ima"
 samples = 9929
 predictor = -174
 step = 27
 sha256 = "b190cdb3164fe7b9a0169f35648279d799b11ffabf3220b1df8f40d65abe7a5a"
 
 [[clip]]
-index = 201
+index = 203
 text = "September"
-file = "0201.ima"
+file = "0203.ima"
 samples = 15218
 predictor = 424
 step = 48
 sha256 = "36d0913baad1aefb6ba2bf965a4ee7367241bce9d118d7e97a262a479ff78e0f"
 
 [[clip]]
-index = 202
+index = 204
 text = "October"
-file = "0202.ima"
+file = "0204.ima"
 samples = 12874
 predictor = 93
 step = 20
 sha256 = "5eeb229f7ffc061c6bf2dd02a23235aa6afdec9dccbe1890cd5a8605938c92d2"
 
 [[clip]]
-index = 203
+index = 205
 text = "November"
-file = "0203.ima"
+file = "0205.ima"
 samples = 13284
 predictor = 19
 step = 7
 sha256 = "bd4f39cd2a13e55d66ba47230179976d5bf7a236dfae2525165662f4d71ec70c"
 
 [[clip]]
-index = 204
+index = 206
 text = "December"
-file = "0204.ima"
+file = "0206.ima"
 samples = 11433
 predictor = 19
 step = 44
 sha256 = "2d50cab8bf89afccea78785b833ba6b78499836a379bdfaced80643803d02ae0"
 
 [[clip]]
-index = 205
+index = 207
 text = "A"
-file = "0205.ima"
+file = "0207.ima"
 samples = 5199
 predictor = -41
 step = 12
 sha256 = "0ad336dea85bc8fe586d40180bd5cc7beef7c183ece5ac8d40534907c2d0bf7d"
 
 [[clip]]
-index = 206
+index = 208
 text = "B"
-file = "0206.ima"
+file = "0208.ima"
 samples = 5572
 predictor = 83
 step = 8
 sha256 = "d96ee3d002c5bb6ca694e301529675b75fa3009abfabd7b784a79258b1309562"
 
 [[clip]]
-index = 207
+index = 209
 text = "C"
-file = "0207.ima"
+file = "0209.ima"
 samples = 6046
 predictor = 424
 step = 48
 sha256 = "b895ae69a629e85fa48c2fe284fe41238cf78084cdf2a7d0202f5d7e168b90df"
 
 [[clip]]
-index = 208
+index = 210
 text = "D"
-file = "0208.ima"
+file = "0210.ima"
 samples = 4905
 predictor = 50
 step = 44
 sha256 = "673ee7275788ff5078183fc90b6eeeea2b29104d787c6a4d736cc1168a2e7bb2"
 
 [[clip]]
-index = 209
+index = 211
 text = "E"
-file = "0209.ima"
+file = "0211.ima"
 samples = 4442
 predictor = 35
 step = 14
 sha256 = "e037e5ccb0a7f9208e88c2d9ccebb416ce6ec6851787afbaf0a6aa201fe87bf9"
 
 [[clip]]
-index = 210
+index = 212
 text = "F"
-file = "0210.ima"
+file = "0212.ima"
 samples = 5233
 predictor = -41
 step = 16
 sha256 = "842d026051dadff28ca27c5fd3be196d4d2520fe38a3687091c51507dcef036e"
 
 [[clip]]
-index = 211
+index = 213
 text = "G"
-file = "0211.ima"
+file = "0213.ima"
 samples = 5371
 predictor = 54
 step = 35
 sha256 = "78913f991e3bc70f04ae1587e46858ff2feeac6730d1ad834a5f1769a99984f6"
 
 [[clip]]
-index = 212
+index = 214
 text = "H"
-file = "0212.ima"
+file = "0214.ima"
 samples = 7038
 predictor = -43
 step = 13
 sha256 = "ae2241f4d9bb5fad0466cbe479e2cb9645d79eb464415ce245b06491d0621879"
 
 [[clip]]
-index = 213
+index = 215
 text = "I"
-file = "0213.ima"
+file = "0215.ima"
 samples = 5686
 predictor = -289
 step = 32
 sha256 = "e18325a370e9c05aa44111370e596c0fc625e3c2c544590dd8fa917f8f1f319d"
 
 [[clip]]
-index = 214
+index = 216
 text = "J"
-file = "0214.ima"
+file = "0216.ima"
 samples = 5840
 predictor = 54
 step = 35
 sha256 = "8159d07bcc484565ec6a36673bb107b78adc5725e89ecc0d7d5325baa353c675"
 
 [[clip]]
-index = 215
+index = 217
 text = "K"
-file = "0215.ima"
+file = "0217.ima"
 samples = 5959
 predictor = 91
 step = 50
 sha256 = "b3c59ef7d09a1647ca189cbd464e425b196f221d12710174bce9e4305dd9c0ae"
 
 [[clip]]
-index = 216
+index = 218
 text = "L"
-file = "0216.ima"
+file = "0218.ima"
 samples = 5205
 predictor = -41
 step = 16
 sha256 = "6545b7659291d5f03dde560526b05bed90823a3a629094e69af7085782841984"
 
 [[clip]]
-index = 217
+index = 219
 text = "M"
-file = "0217.ima"
+file = "0219.ima"
 samples = 5958
 predictor = -41
 step = 16
 sha256 = "5cb4f4a2b1367adbf03c2256ea4fac134f1d64b2fd0ba34d21ff85dfbb435002"
 
 [[clip]]
-index = 218
+index = 220
 text = "N"
-file = "0218.ima"
+file = "0220.ima"
 samples = 5725
 predictor = -41
 step = 16
 sha256 = "c42cb99978e92dd0f50959ea5a164900948f670b15f181bbce133f2cb27fefbd"
 
 [[clip]]
-index = 219
+index = 221
 text = "O"
-file = "0219.ima"
+file = "0221.ima"
 samples = 5461
 predictor = 30
 step = 15
 sha256 = "4ba88ed89c237d0557300d4f692158d4e517fd6a380d85dec4b5277061d7962c"
 
 [[clip]]
-index = 220
+index = 222
 text = "P"
-file = "0220.ima"
+file = "0222.ima"
 samples = 5191
 predictor = 149
 step = 27
 sha256 = "1acefb53ea247f3698657b113c06bcd6da053b63653197ca1e4edcf6f9ee26de"
 
 [[clip]]
-index = 221
+index = 223
 text = "Q"
-file = "0221.ima"
+file = "0223.ima"
 samples = 7458
 predictor = 35
 step = 25
 sha256 = "3a9f0ff45ee6661e8cf48b8381e81c1fe23f79f0ef61d844534a28ef100a484d"
 
 [[clip]]
-index = 222
+index = 224
 text = "R"
-file = "0222.ima"
+file = "0224.ima"
 samples = 5712
 predictor = -283
 step = 32
 sha256 = "11726c4814c643ecce212c154305428c0001014f10432a437edd823e7e91a571"
 
 [[clip]]
-index = 223
+index = 225
 text = "S"
-file = "0223.ima"
+file = "0225.ima"
 samples = 5211
 predictor = -41
 step = 16
 sha256 = "6cbe09e7a98251efdf3dad471960d655293bab9c9154da6cfd55bff80018e4cd"
 
 [[clip]]
-index = 224
+index = 226
 text = "T"
-file = "0224.ima"
+file = "0226.ima"
 samples = 5353
 predictor = 99
 step = 48
 sha256 = "243b9c4c84443fb844c6e738309b13df29fe9be8135834dd254d28209f9c177a"
 
 [[clip]]
-index = 225
+index = 227
 text = "U"
-file = "0225.ima"
+file = "0227.ima"
 samples = 6951
 predictor = 26
 step = 4
 sha256 = "d5cda91027832668b5583a2cff27d17585b0799177e77a1da3c36cbeec022353"
 
 [[clip]]
-index = 226
+index = 228
 text = "V"
-file = "0226.ima"
+file = "0228.ima"
 samples = 6965
 predictor = -20
 step = 9
 sha256 = "a396f0e497c3ade62caeb9c02ea5b527766feda4b4723c66f5ae04bdab79f1c7"
 
 [[clip]]
-index = 227
+index = 229
 text = "W"
-file = "0227.ima"
+file = "0229.ima"
 samples = 10515
 predictor = 24
 step = 44
 sha256 = "89eca3cf45b221ace52382e05d9aea95dfd40b2dd88abaf8c64078d8c6fedc60"
 
 [[clip]]
-index = 228
+index = 230
 text = "X"
-file = "0228.ima"
+file = "0230.ima"
 samples = 7099
 predictor = -41
 step = 16
 sha256 = "8a9fd0ea8b6dcd5f9f8d00d9d1aca66c061691fdcdc20723a0988731fa5d5381"
 
 [[clip]]
-index = 229
+index = 231
 text = "Y"
-file = "0229.ima"
+file = "0231.ima"
 samples = 7385
 predictor = 26
 step = 8
 sha256 = "a8f76f750c6d227abd26855f9d671a87ffff620f84dbb4911f656580e0502760"
 
 [[clip]]
-index = 230
+index = 232
 text = "Z"
-file = "0230.ima"
+file = "0232.ima"
 samples = 7221
 predictor = 188
 step = 32
 sha256 = "0cbf82caebc1d44a87d5b58a986ccba30086c796a0c976240108bb5b0f087d7e"
 
 [[clip]]
-index = 231
+index = 233
 text = "equals"
-file = "0231.ima"
+file = "0233.ima"
 samples = 11107
 predictor = 24
 step = 19
 sha256 = "bba749ad2f4799a4228117360c9826e35e7b14f1563732f1ccc786ca72b525e3"
 
 [[clip]]
-index = 232
+index = 234
 text = "dot"
-file = "0232.ima"
+file = "0234.ima"
 samples = 5315
 predictor = 50
 step = 44
 sha256 = "4e980a6f28d854bb3b9763c84fba0d27d96ac0dd4c02a4923ec931bb55098278"
 
 [[clip]]
-index = 233
+index = 235
 text = "dash"
-file = "0233.ima"
+file = "0235.ima"
 samples = 5926
 predictor = 50
 step = 44
 sha256 = "77cc003771ff00aefa94950f625bef8b4e4bb4366ef8233549d9260378b6e7c2"
 
 [[clip]]
-index = 234
+index = 236
 text = "underscore"
-file = "0234.ima"
+file = "0236.ima"
 samples = 13819
 predictor = 57
 step = 15
 sha256 = "a37df1de37dd503d299d915f65426aa21787e47d69042dab50788bb4c7457573"
 
 [[clip]]
-index = 235
+index = 237
 text = "comma"
-file = "0235.ima"
+file = "0237.ima"
 samples = 6404
 predictor = 91
 step = 50
 sha256 = "8615743b6f2e1b254d08427f103fbca5243242712630cd1f4fb609ccdd3fa17b"
 
 [[clip]]
-index = 236
+index = 238
 text = "colon"
-file = "0236.ima"
+file = "0238.ima"
 samples = 9208
 predictor = 91
 step = 50
 sha256 = "bccbd0ccec2929afde605727fe896932ce96f7d4def2b8568bfb347f1f480ccf"
 
 [[clip]]
-index = 237
+index = 239
 text = "slash"
-file = "0237.ima"
+file = "0239.ima"
 samples = 8108
 predictor = 424
 step = 48
 sha256 = "28f47f829bc4c715fadf322afa144078bd4cab5b2795cefaed9a5ff275e4e713"
 
 [[clip]]
-index = 238
+index = 240
 text = "space"
-file = "0238.ima"
+file = "0240.ima"
 samples = 8442
 predictor = 45
 step = 37
 sha256 = "f497529f1f8a2242230145ea8a2647bd475fbb0640c86ecd1fddea72073427ef"
 
 [[clip]]
-index = 239
+index = 241
 text = "Load Error"
-file = "0239.ima"
+file = "0241.ima"
 samples = 10684
 predictor = 35
 step = 11
 sha256 = "4d9329841cab1178b8a6e74bfe5662089a780537038aa0815181e38245e97367"
 
 [[clip]]
-index = 240
+index = 242
 text = "Invalid Parameter"
-file = "0240.ima"
+file = "0242.ima"
 samples = 22013
 predictor = -46
 step = 14
 sha256 = "fcff30560420ae8cb6247e884180808b952e6a5129223f22322376b69ab767d9"
 
 [[clip]]
-index = 241
+index = 243
 text = "Unsupported"
-file = "0241.ima"
+file = "0243.ima"
 samples = 16684
 predictor = 52
 step = 14
 sha256 = "a7d2bfcd751dcbae5d94924a9e7485070c2507f409f3044a329497d55c6b76bf"
 
 [[clip]]
-index = 242
+index = 244
 text = "Bad Buffer Size"
-file = "0242.ima"
+file = "0244.ima"
 samples = 20949
 predictor = 73
 step = 10
 sha256 = "b8c1aaec28d63be7c81ba2a7ed79361f5abd6c198fe6b904f1905c7e3a364a59"
 
 [[clip]]
-index = 243
+index = 245
 text = "Buffer Too Small"
-file = "0243.ima"
+file = "0245.ima"
 samples = 19728
 predictor = 73
 step = 10
 sha256 = "3a3cf407f963c1f229d2405c15d89fb23a10b075925eead23ec48dfdc619da6e"
 
 [[clip]]
-index = 244
+index = 246
 text = "Not Ready"
-file = "0244.ima"
+file = "0246.ima"
 samples = 11743
 predictor = 19
 step = 8
 sha256 = "24fd8c252276f4b0eb12f6ca30bddbaa090cc46f52acca95bf556ffe92c1dbc4"
 
 [[clip]]
-index = 245
+index = 247
 text = "Device Error"
-file = "0245.ima"
+file = "0247.ima"
 samples = 12878
 predictor = 19
 step = 44
 sha256 = "762499b9450a078bf1be30670c88dd81ef4c44305e1da34be9fa0c49387feebc"
 
 [[clip]]
-index = 246
+index = 248
 text = "Write Protected"
-file = "0246.ima"
+file = "0248.ima"
 samples = 20567
 predictor = -174
 step = 27
 sha256 = "cf9c87fca03b56b83428c387581ab712b3adde234e9a7d2f0b929f906dee0bbf"
 
 [[clip]]
-index = 247
+index = 249
 text = "Out of Resources"
-file = "0247.ima"
+file = "0249.ima"
 samples = 20359
 predictor = 241
 step = 30
 sha256 = "e637588375437c248bf4d93248b01ebd6d008cff197efb30df24603ff91218e0"
 
 [[clip]]
-index = 248
+index = 250
 text = "Volume Corrupt"
-file = "0248.ima"
+file = "0250.ima"
 samples = 19732
 predictor = -27
 step = 8
 sha256 = "82a654593ddd7754d84d259e36473bbe4b3a53890d19bc34fee2d281b5429c70"
 
 [[clip]]
-index = 249
+index = 251
 text = "Volume Full"
-file = "0249.ima"
+file = "0251.ima"
 samples = 15971
 predictor = -27
 step = 8
 sha256 = "77328e4380427335d55216964b8484429b360679786db8aca1a2fa83866c146f"
 
 [[clip]]
-index = 250
+index = 252
 text = "No Media"
-file = "0250.ima"
+file = "0252.ima"
 samples = 13159
 predictor = -111
 step = 22
 sha256 = "1dc38668189466742f338a19f67d342b99e6362c8efe590cb97ebe1e0736cdbe"
 
 [[clip]]
-index = 251
+index = 253
 text = "Media Changed"
-file = "0251.ima"
+file = "0253.ima"
 samples = 19686
 predictor = -19
 step = 3
 sha256 = "0f9d770595f331b3e5bc3ad7a4122d4f1e8bef1636ac0dc097a0259f6b0f2bce"
 
 [[clip]]
-index = 252
+index = 254
 text = "Not Found"
-file = "0252.ima"
+file = "0254.ima"
 samples = 14534
 predictor = 19
 step = 8
 sha256 = "dc18ecfd6b4f5faf9af7e8eeb77372e2518a11c4c11c82f639df054cce9ec419"
 
 [[clip]]
-index = 253
+index = 255
 text = "Access Denied"
-file = "0253.ima"
+file = "0255.ima"
 samples = 18939
 predictor = 267
 step = 37
 sha256 = "88ae921e3f93047be16ecb1efdd67e09d4103bd736522bc3a9c30a15608d5621"
 
 [[clip]]
-index = 254
+index = 256
 text = "No Response"
-file = "0254.ima"
+file = "0256.ima"
 samples = 15789
 predictor = -111
 step = 22
 sha256 = "42f94d1c41e94f37a10f69e5a25cd4b48637cfa57da8e430de92f10bba250341"
 
 [[clip]]
-index = 255
+index = 257
 text = "No Mapping"
-file = "0255.ima"
+file = "0257.ima"
 samples = 13410
 predictor = -111
 step = 22
 sha256 = "616f145584925f75fda6bbb261f0331f79055a52654c694778902b76d4bf1d25"
 
 [[clip]]
-index = 256
+index = 258
 text = "Timeout"
-file = "0256.ima"
+file = "0258.ima"
 samples = 9559
 predictor = 99
 step = 48
 sha256 = "b5d2821e8b32e9f85980e41118f2fcac969360fddf1caa6388106bddfc1e6749"
 
 [[clip]]
-index = 257
+index = 259
 text = "Not Started"
-file = "0257.ima"
+file = "0259.ima"
 samples = 16740
 predictor = 19
 step = 8
 sha256 = "64444287fc03588b7bfe4226f2f6562479b19070a5bc94ba24fa9b830ff96ecb"
 
 [[clip]]
-index = 258
+index = 260
 text = "Already Started"
-file = "0258.ima"
+file = "0260.ima"
 samples = 20432
 predictor = 178
 step = 27
 sha256 = "63ea229422eca465f348efec9219c8932eec3fcd3deaa0b6078412e9f139ea07"
 
 [[clip]]
-index = 259
+index = 261
 text = "Aborted"
-file = "0259.ima"
+file = "0261.ima"
 samples = 12452
 predictor = 28
 step = 11
 sha256 = "7d7d32a6e65942f4ac56483efa0b2231333ed5c8b0a4c68b0a6f9c0ac16eb2cb"
 
 [[clip]]
-index = 260
+index = 262
 text = "ICMP Error"
-file = "0260.ima"
+file = "0262.ima"
 samples = 17581
 predictor = 260
 step = 31
 sha256 = "b4a2f6c04f86bcc7bc80a76b83aa5c495fae3fc098388ae495164f1a17ca770c"
 
 [[clip]]
-index = 261
+index = 263
 text = "TFTP Error"
-file = "0261.ima"
+file = "0263.ima"
 samples = 17567
 predictor = 99
 step = 48
 sha256 = "0990a4c9174869921799f435854010d9e5d8c96edc5cec5ae99343361f243cdf"
 
 [[clip]]
-index = 262
+index = 264
 text = "Protocol Error"
-file = "0262.ima"
+file = "0264.ima"
 samples = 16595
 predictor = 45
 step = 8
 sha256 = "0165402205f8966e649a8bb3d61062eb97bf298f547545511221f8e4cf02f85e"
 
 [[clip]]
-index = 263
+index = 265
 text = "Incompatible Version"
-file = "0263.ima"
+file = "0265.ima"
 samples = 28447
 predictor = -46
 step = 14
 sha256 = "4faabfc2a041412420db3a82e4e5536affc30d95cff7a4be26c4c0809d7453d6"
 
 [[clip]]
-index = 264
+index = 266
 text = "Security Violation"
-file = "0264.ima"
+file = "0266.ima"
 samples = 27279
 predictor = 424
 step = 48
 sha256 = "cf7527fb744cacdfa7867f8d65498f10a912b25fb729fe138f8e7298e117f239"
 
 [[clip]]
-index = 265
+index = 267
 text = "CRC Error"
-file = "0265.ima"
+file = "0267.ima"
 samples = 14849
 predictor = 424
 step = 48
 sha256 = "5c83885f41e7196eef29ef75ca76c9968c8d5eeb29affda4179da114abed4351"
 
 [[clip]]
-index = 266
+index = 268
 text = "End of Media"
-file = "0266.ima"
+file = "0268.ima"
 samples = 16403
 predictor = 35
 step = 21
 sha256 = "cf540335c5c39ab314a268c57aa654275725e3e4169907e41e6764da8d3f3eb9"
 
 [[clip]]
-index = 267
+index = 269
 text = "End of File"
-file = "0267.ima"
+file = "0269.ima"
 samples = 16507
 predictor = 35
 step = 21
 sha256 = "a5ae561186b6d55ff47633f27058b5a42557324ed03c0de1aeb5f0bd51324df9"
 
 [[clip]]
-index = 268
+index = 270
 text = "Invalid Language"
-file = "0268.ima"
+file = "0270.ima"
 samples = 22809
 predictor = -46
 step = 14
 sha256 = "1a4106791a792e0b7cf47279c2b7e9a835108fbdbb5b646792662494e7370db7"
 
 [[clip]]
-index = 269
+index = 271
 text = "Compromised Data"
-file = "0269.ima"
+file = "0271.ima"
 samples = 23328
 predictor = 91
 step = 50
 sha256 = "285397205cdbcd3d00c7aead7862e2f3aec8b2beb04a1f55c575371bd9910588"
 
 [[clip]]
-index = 270
+index = 272
 text = "IP Address Conflict"
-file = "0270.ima"
+file = "0272.ima"
 samples = 26282
 predictor = 260
 step = 31
 sha256 = "45fe3c22baadf4a7cfc1f3f3be8a4be56b8dfdc6615953d0e1fc21681ad88c99"
 
 [[clip]]
-index = 271
+index = 273
 text = "HTTP Error"
-file = "0271.ima"
+file = "0273.ima"
 samples = 20663
 predictor = 20
 step = 12
 sha256 = "c9f3e57cb5a8f0d6dff5be89db1bb7363210a263bf3b09e89fb2f355be46f372"
 
 [[clip]]
-index = 272
+index = 274
 text = "Network Unreachable"
-file = "0272.ima"
+file = "0274.ima"
 samples = 24186
 predictor = -111
 step = 22
 sha256 = "988c9b581c856b3f1d5df722e4bf22d320ee2aa31c334ef0e0346d968a32cdb9"
 
 [[clip]]
-index = 273
+index = 275
 text = "Host Unreachable"
-file = "0273.ima"
+file = "0275.ima"
 samples = 21417
 predictor = 19
 step = 30
 sha256 = "67854e20b31772bea42f70b110007ed1bd2634d98c3b42e577dcd020642f1963"
 
 [[clip]]
-index = 274
+index = 276
 text = "Protocol Unreachable"
-file = "0274.ima"
+file = "0276.ima"
 samples = 26349
 predictor = 45
 step = 8
 sha256 = "091d523a0e71b81f4751b1e34c20c2f76bd8f164b2d11ccb28a3cb4a41804670"
 
 [[clip]]
-index = 275
+index = 277
 text = "Port Unreachable"
-file = "0275.ima"
+file = "0277.ima"
 samples = 20012
 predictor = 149
 step = 27
 sha256 = "8f2e2939b844953a901f7b1793bc641a51ad5b789ff49764d9ac183bef1f1a23"
 
 [[clip]]
-index = 276
+index = 278
 text = "Connection FIN"
-file = "0276.ima"
+file = "0278.ima"
 samples = 22297
 predictor = 91
 step = 50
 sha256 = "28de7482a9eecbb66404d21c0210a4265c2002bda81ae4cd7f86143388f993d8"
 
 [[clip]]
-index = 277
+index = 279
 text = "Connection Reset"
-file = "0277.ima"
+file = "0279.ima"
 samples = 20030
 predictor = 91
 step = 50
 sha256 = "9e39bbe5a3d8a58b16dedb87f21988ee0c297f142c6050c4155e0f181b4bfdd6"
 
 [[clip]]
-index = 278
+index = 280
 text = "Connection Refused"
-file = "0278.ima"
+file = "0280.ima"
 samples = 23517
 predictor = 91
 step = 50

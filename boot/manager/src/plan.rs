@@ -29,6 +29,8 @@ use slots::state::{Copy as WhichCopy, Slot, State};
 use slots::trial::Trial;
 use startup_image::about::About;
 
+use crate::words::Fixed;
+
 mod failure;
 mod installed;
 mod live;
@@ -231,6 +233,10 @@ pub struct Trouble {
     pub entries: Vec<Entry>,
     /// The choice that starts when nobody answers.
     pub default: usize,
+    /// The line under the title: that nothing has been changed, or, when
+    /// the update being tried used up its tries, that Start normally goes
+    /// back to the version or the firmware before it.
+    pub line: Fixed,
 }
 
 /// What the plan decided, before any draw or write.
