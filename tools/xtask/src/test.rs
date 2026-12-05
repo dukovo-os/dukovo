@@ -644,9 +644,9 @@ const LINUX_BENCH_FILES: u8 = 54;
 const CONTAINER_IMAGES: u8 = 55;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the bundles of Podman and of
-/// Docker Compose and nothing else, about 150 MiB, for the Podman tests
-/// ([`cases::containers_podman::make_bundles_disk`]): the shared disk of
-/// bundles is sized for small ones.
+/// Docker Compose and nothing else, 64 MiB for their 31 MB, for the Podman
+/// tests ([`cases::containers_podman::make_bundles_disk`]): the shared disk
+/// of bundles is sized for small ones.
 const PODMAN_FILES: u8 = 56;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the container fixtures as OCI

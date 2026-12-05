@@ -215,6 +215,18 @@ pub(super) fn write_archive(ctx: &Ctx, name: &str, fixture: &Fixture, file: &Pat
     assemble_archive(ctx, &fetched, fixture, file)
 }
 
+/// The version of the format [`write_archive`] writes, in the name of every
+/// cached archive: change it when the writer changes, so that a cache from
+/// before is not reused as it is.
+const ARCHIVE_FORMAT: u32 = 1;
+
+/// The file of fixture `name`'s archive in `folder`: named for the first 12
+/// digits of its config's digest and the writer's format.
+fn archive_file(folder: &Path, name: &str, fixture: &Fixture) -> PathBuf {
+    let key = fixture.config().sha256().unwrap_or_default();
+    folder.join(format!("{name}-{}-v{ARCHIVE_FORMAT}.tar", &key[..12]))
+}
+
 /// The archive of fixture `name` in `folder`, made if it is not there: the
 /// file is named for the image's config, which names its layers too, so a
 /// newer release of the same tag is another file, and the cases that put
@@ -230,8 +242,7 @@ pub(crate) fn cached_archive(
     folder: &Path,
 ) -> Result<PathBuf> {
     process::create_dir(folder)?;
-    let key = fixture.config().sha256().unwrap_or_default();
-    let file = folder.join(format!("{name}-{}.tar", &key[..12]));
+    let file = archive_file(folder, name, fixture);
     if file.is_file() {
         return Ok(file);
     }
@@ -990,12 +1001,24 @@ mod tests {
         let fixtures = fixtures().unwrap();
         let alpine = &fixtures["alpine"];
         let key = &alpine.config().digest[7..19];
-        std::fs::write(dir.join(format!("alpine-{key}.tar")), b"made before").unwrap();
+        std::fs::write(dir.join(format!("alpine-{key}-v{ARCHIVE_FORMAT}.tar")), b"made before")
+            .unwrap();
         // No network: fetching would fail, so this passes only if it is not.
         let ctx = network_ctx("cached");
         let file = cached_archive(&ctx, "alpine", alpine, &dir).unwrap();
         assert_eq!(std::fs::read(file).unwrap(), b"made before");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_of_another_format_is_another_file() {
+        let fixtures = fixtures().unwrap();
+        let alpine = &fixtures["alpine"];
+        let key = &alpine.config().digest[7..19];
+        let file = archive_file(Path::new("cache"), "alpine", alpine);
+        assert_eq!(file, Path::new("cache").join(format!("alpine-{key}-v{ARCHIVE_FORMAT}.tar")));
+        // A file an older writer named without its format is not this one.
+        assert_ne!(file, Path::new("cache").join(format!("alpine-{key}.tar")));
     }
 
     #[test]

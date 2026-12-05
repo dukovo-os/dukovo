@@ -339,8 +339,9 @@ says what the service's view holds.
 
 ### What is left out
 
-- **Pods.** A pod needs the Kubernetes pause image, `registry.k8s.io/pause`,
-  which no test here pulls: no test runs a pod.
+- **Pods.** A pod holds its containers' shared namespaces in a pause
+  container, and Podman pulls `registry.k8s.io/pause:3.10` for it on the
+  first use of a pod.
 - **`podman machine`, `podman farm`,** which run virtual machines for other
   systems, are not built. **`pause`, checkpoint and restore** are refused by
   Hull.
@@ -348,8 +349,7 @@ says what the service's view holds.
   devices.** Hull refuses them by name.
 - **A container on two networks, macvlan and ipvlan, internal networks.**
   See [Networks and names](#networks-and-names).
-- **Signatures in the tests.** The signature policy works as Podman's does,
-  but no boot test checks an image's signature yet.
+- **Signatures.** The signature policy works as Podman's does.
 - **Images of rpm distributions in `hull image flaws`.**
 
 <!-- guide: com.docker.compose -->
@@ -411,8 +411,8 @@ provider; `PODMAN_COMPOSE_WARNING_LOGS=false` silences that.
 
 A `build:` section goes to Podman's builder, so its `RUN` steps run as in
 [Building an image](#building-an-image). `docker-compose watch` does not
-work, since Dukovo has no inotify for it. docker-compose(1) says the same
-shortly.
+work: Compose watches files with fsnotify, which has no backend for Radix
+(ADR 0644).
 
 ## Hull
 

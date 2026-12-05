@@ -20,17 +20,28 @@ host_needs = ["scp"]
 [[step]]
 host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
 expect = "copied: io.podman.podman"
-# From nothing: a run before may have left it installed.
+# Whether the bundle was installed before the test is kept in a file of the
+# lab account's home, which a root step can write and the last step reads:
+# the test removes only what it installed.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+run = "sh -c 'if test -d /applications/io.podman.podman; then echo present > /users/lab/lab-podman-bundle; else echo absent > /users/lab/lab-podman-bundle; fi; echo \"bundle before: $(cat /users/lab/lab-podman-bundle)\"'"
+root = true
+expect = "bundle before: "
+[[step]]
+run = "sh -c 'if grep -q absent /users/lab/lab-podman-bundle; then bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1; else echo \"installed io.podman.podman: there before the test\"; fi'"
 root = true
 expect = "installed io.podman.podman"
 [[step]]
 run = "/applications/io.podman.podman/bin/podman --version"
 expect = "podman version 6.2.1"
-# What a run before left in the account's storage goes first.
+# Whether the image was there before the test is kept the same way, and the
+# containers and the network a run before left under the test's own names
+# go first, and nothing else.
 [[step]]
-run = "sh -c '/applications/io.podman.podman/bin/podman rm --force --all > /dev/null 2>&1; /applications/io.podman.podman/bin/podman network rm --force net1 > /dev/null 2>&1; echo cleared: $((40 + 2))'"
+run = "sh -c 'if /applications/io.podman.podman/bin/podman image exists docker.io/library/alpine:3.24.4; then echo present > ~/lab-podman-alpine; else echo absent > ~/lab-podman-alpine; fi; echo \"image before: $(cat ~/lab-podman-alpine)\"'"
+expect = "image before: "
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman rm --force --ignore web1 n1 n2 > /dev/null 2>&1; /applications/io.podman.podman/bin/podman network rm --force net1 > /dev/null 2>&1; echo cleared: $((40 + 2))'"
 expect = "cleared: 42"
 
 # Podman reads its first settings and makes its storage at its first run.
@@ -90,7 +101,7 @@ expect = "ID=alpine"
 run = "/applications/io.podman.podman/bin/podman top web1"
 expect = "sh -c"
 [[step]]
-run = '''sh -c 'memory=$(/applications/io.podman.podman/bin/podman stats --no-stream --format "{{.MemUsage}}" web1); case "$memory" in 0B* | "0 B"* | "" | "--"*) echo "memory in use is not above 0: $memory" ;; *) echo "memory in use is above 0: $memory" ;; esac' '''
+run = '''sh -c 'memory=$(/applications/io.podman.podman/bin/podman stats --no-stream --format "{{.MemUsage}}" web1); if printf "%s\n" "$memory" | grep -Eq "^[0-9.]*[1-9][0-9.]* ?[kKMG]?i?B "; then echo "memory in use is above 0: $memory"; else echo "memory in use is not above 0: $memory"; fi' '''
 expect = "memory in use is above 0"
 [[step]]
 run = "/applications/io.podman.podman/bin/podman stop -t 5 web1"
@@ -120,11 +131,12 @@ expect = " 0% packet loss"
 [[step]]
 run = '''sh -c 'address=$(/applications/io.podman.podman/bin/podman inspect n1 --format "{{(index .NetworkSettings.Networks \"net1\").IPAddress}}"); /applications/io.podman.podman/bin/podman exec n2 nslookup n1alias | grep -c "Address.*$address"' '''
 expect = "1"
-# A container on the default network finds neither.
+# A container on the default network does not find n1: nslookup itself says
+# so, and podman run did not fail before it ran.
 [[step]]
 run = '''sh -c '/applications/io.podman.podman/bin/podman run --rm docker.io/library/alpine:3.24.4 nslookup n1; echo "exit $?"' '''
-expect = "exit "
-expect_not = ["exit 0"]
+expect = ["can't find n1", "exit "]
+expect_not = ["exit 0", "exit 125"]
 [[step]]
 run = "/applications/io.podman.podman/bin/podman rm --force n1 n2"
 expect = "n2"
@@ -140,11 +152,14 @@ expect = "docker-ok"
 run = "/applications/io.podman.podman/bin/docker ps --all"
 expect = "CONTAINER ID"
 
-# The account's images and storage go, and the bundle.
+# What the test made goes: its image, if it was not there before, and its
+# bundle, if it was not installed before.
 [[step]]
-run = "sh -c '/applications/io.podman.podman/bin/podman system reset --force > /dev/null 2>&1; /applications/io.podman.podman/bin/podman images --format \"{{.Repository}}\" | wc -l'"
-expect = "0"
+run = "sh -c 'if grep -q absent ~/lab-podman-alpine; then /applications/io.podman.podman/bin/podman rmi docker.io/library/alpine:3.24.4 > /dev/null || echo \"rmi failed\"; else echo \"kept: the image was there before the test\"; fi; rm -f ~/lab-podman-alpine; echo \"image done: $((40 + 2))\"'"
+expect = "image done: 42"
+expect_not = ["rmi failed"]
 [[step]]
-run = "bundle remove --for-everyone --purge io.podman.podman"
+run = "sh -c 'if grep -q absent /users/lab/lab-podman-bundle; then bundle remove --for-everyone --purge io.podman.podman || echo \"remove failed\"; else echo \"kept: the bundle was installed before the test\"; fi; rm -f /users/lab/lab-podman-bundle; echo \"bundle done: $((40 + 2))\"'"
 root = true
-expect = "removed io.podman.podman"
+expect = "bundle done: 42"
+expect_not = ["remove failed"]
