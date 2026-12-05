@@ -655,6 +655,12 @@ const PODMAN_FILES: u8 = 56;
 /// ([`cases::containers_podman::make_archives_disk`]).
 const CONTAINER_ARCHIVES: u8 = 57;
 
+/// [`Disk::fat`] for a FAT32 disk that holds what the container rows of
+/// `ob bench` run on Dukovo: busybox's image as an OCI layout, the OCI
+/// archives of busybox and nginx, `pingpong`, nginx's settings and the
+/// bundles' files ([`container_bench::make_disk`]).
+const CONTAINER_BENCH_FILES: u8 = 58;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1514,6 +1520,13 @@ const fn linux_bench_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: LINUX_BENCH_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what the
+/// container rows of `ob bench` run on Dukovo ([`CONTAINER_BENCH_FILES`]),
+/// which Spark mounts at `/volumes/<disk>`.
+const fn container_bench_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: CONTAINER_BENCH_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
 /// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what `ob test
 /// linux-suite` runs on Dukovo ([`LINUX_SUITE_FILES`]), which Spark mounts
 /// at `/volumes/<disk>`.
@@ -1989,6 +2002,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // same place in CASES. They run after CASES, in the order of the phases.
 mod affected;
 mod console_client;
+pub(crate) mod container_bench;
 pub(crate) mod container_fixtures;
 mod fuzz;
 mod gguf;
@@ -5926,6 +5940,11 @@ fn make_disks(
         }
         if disk.fat == LINUX_BENCH_FILES {
             linux_bench::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == CONTAINER_BENCH_FILES {
+            container_bench::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

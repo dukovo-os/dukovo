@@ -1,13 +1,43 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The Linux side of `ob bench`'s container rows, `ct_start`, `ct_exec`,
-//! `ct_tcp_segment` and `ct_tcp_carried` (Phase 18, ADRs 0635 and 0638):
-//! what runc, or crun when the runner has no runc, costs on the runner's
-//! own Linux for the same bundle that Hull runs on Dukovo, and what a TCP
-//! exchange costs between network namespaces on it. The virtual machine's
-//! initramfs has no container runtime, so these are the runner's numbers,
-//! in the report's "Linux (host)" column, and the rows compare with them.
+//! The container rows of `ob bench`, `ct_start`, `ct_exec`, `ct_tcp_segment`,
+//! `ct_tcp_carried`, `ct_podman_run` and `ct_nginx` (Phase 18, ADRs 0635,
+//! 0638 and 0641): what they cost on the runner's own Linux, measured here,
+//! and what the files are that Dukovo's side is measured with.
+//!
+//! The Linux side is what runc, or crun when the runner has no runc, costs
+//! for the same bundle that Hull runs on Dukovo, what a TCP exchange costs
+//! between network namespaces on the runner, and what Podman with crun
+//! costs. The virtual machine's initramfs has no container runtime, so
+//! these are the runner's numbers, in the report's "Linux (host)" column,
+//! and the rows compare with them.
+//!
+//! Dukovo's side is measured by `userspace/posix/bench.c` with `--containers`,
+//! which `tools/xtask/src/test/container_bench.rs` boots Dukovo for, as
+//! alice with Podman installed. This module writes what the disk of that
+//! boot holds that is the same as here: the bundles' `config.json` files
+//! ([`radix_configs`]), nginx's settings ([`NGINX_CONF`]), `pingpong`
+//! ([`build_pingpong`]) and the names of the images ([`images_file`]). Each
+//! row does the same thing on both sides, the same number of times, from the
+//! same images:
+//!
+//! | Row | On the runner's Linux | On Dukovo |
+//! | --- | --- | --- |
+//! | `ct_start` | `runc run` | `hull run` |
+//! | `ct_exec` | `runc exec` of `true`, in a container that runs | `hull exec` |
+//! | `ct_tcp_segment` | `pingpong` in two network namespaces joined by a veth pair | `pingpong` in two containers on one segment of Hull's network |
+//! | `ct_tcp_carried` | `pingpong` in a network namespace to a server in another that stands for the machine, through pasta if the runner has it | `pingpong` in a container to a server of the bench program, at the segment's gateway |
+//! | `ct_podman_run` | `podman run --rm busybox true` with crun | the same with Hull |
+//! | `ct_nginx` | `serverbench --http` against nginx in Podman's container | the same |
+//!
+//! A Dukovo side that fails says why on the serial log and gives no number
+//! for the row, and the report then shows the Linux side alone, as it does
+//! for a runner that cannot run containers. Dukovo's bundles unpack
+//! busybox's image with `hull image unpack` from an OCI layout, where the
+//! runner's untar its layer, and their `config.json` files are Hull's own
+//! kind (a root mapped to alice, `/proc` and `/dev`) rather than runc's
+//! default, which the runner's runtime writes for its version.
 //!
 //! The bundle is busybox's image, the fixture of
 //! `tools/xtask/src/test/containers-fixtures.toml` unpacked into a folder
@@ -69,21 +99,21 @@ pub const NGINX_ROW: &str = "ct_nginx";
 
 /// How many request and response pairs the TCP rows send on a connection,
 /// and the size of each: an exchange takes tens of microseconds.
-const EXCHANGES: u64 = 20_000;
-const EXCHANGE_BYTES: u64 = 64;
+pub(crate) const EXCHANGES: u64 = 20_000;
+pub(crate) const EXCHANGE_BYTES: u64 = 64;
 
 /// The port of the TCP server, and how long, in seconds, a TCP row may
 /// take before it is given up as stuck.
-const TCP_PORT: &str = "7000";
+pub(crate) const TCP_PORT: &str = "7000";
 const TCP_SECONDS: &str = "120";
 
 /// How many times each row's operation runs: a container takes tens of
 /// milliseconds, so this is seconds.
-const ROUNDS: u64 = 20;
+pub(crate) const ROUNDS: u64 = 20;
 
 /// The program the containers run: busybox's own `true` and `sleep`, by the
 /// path of the image, which names its applets by the program's own name.
-const BUSYBOX: &str = "/bin/busybox";
+pub(crate) const BUSYBOX: &str = "/bin/busybox";
 
 /// The container runtimes, in the order `ob bench` prefers them.
 const RUNTIMES: [&str; 2] = ["runc", "crun"];
@@ -94,10 +124,10 @@ const PODMAN_PROGRAM: &str = "true";
 /// The name of the container of `ct_nginx`, and the port of the machine it
 /// is published at: not serverbench's own nginx port, 18080.
 const NGINX_CONTAINER: &str = "ob-bench-nginx";
-const NGINX_PORT: &str = "18090";
+pub(crate) const NGINX_PORT: &str = "18090";
 
 /// The page `ct_nginx` asks for: the one the image's nginx serves.
-const NGINX_PAGE: &str = "index.html";
+pub(crate) const NGINX_PAGE: &str = "index.html";
 
 /// How long nginx's container may take to say it started, in seconds.
 const NGINX_START_SECONDS: u64 = 60;
@@ -106,8 +136,9 @@ const NGINX_START_SECONDS: u64 = 60;
 /// default server, which has the same page. The image closes a connection
 /// after 1000 requests, which serverbench's driver takes for a failure, and
 /// logs each request to the container's output, which would measure the
-/// logger. Dukovo's side of the row gives the container the same file.
-const NGINX_CONF: &str = "keepalive_requests 1000000;
+/// logger. Both sides give the container this file, Dukovo's from its disk
+/// ([`DISK_NGINX_CONF`]).
+pub(crate) const NGINX_CONF: &str = "keepalive_requests 1000000;
 access_log off;
 server {
     listen 80;
@@ -128,6 +159,113 @@ pub fn host_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     numbers.extend(tcp_numbers(ctx, work)?);
     numbers.extend(podman_numbers(ctx, work)?);
     Ok(numbers)
+}
+
+/// The names of the files on the disk of Dukovo's side, which `--containers`
+/// of `userspace/posix/bench.c` reads, and what is in each: busybox's image
+/// as an OCI layout, `pingpong`, the file of the images' full names, nginx's
+/// settings, and the bundles' `config.json` files by the bundle's name.
+pub(crate) const DISK_LAYOUT: &str = "busybox";
+pub(crate) const DISK_PINGPONG: &str = "pingpong";
+pub(crate) const DISK_IMAGES: &str = "images";
+pub(crate) const DISK_NGINX_CONF: &str = "nginx-conf";
+pub(crate) const DISK_CONFIGS: &str = "configs";
+
+/// The network of the TCP rows on Dukovo, which Hull makes with this prefix:
+/// the machine's end is the first host, the gateway, and the first
+/// container to join gets the next. They are the addresses of the Linux
+/// side's veth pair, so that the two sides run the same command lines.
+pub(crate) const SEGMENT: &str = "ctbench";
+pub(crate) const SEGMENT_PREFIX: &str = "10.99.0.0/24";
+const SEGMENT_GATEWAY: &str = "10.99.0.1";
+const SEGMENT_FIRST: &str = "10.99.0.2";
+
+/// Where a container finds the disk, which holds `pingpong`.
+const CONTAINER_DISK: &str = "/bench";
+
+/// The base of the bundles' `config.json` files on Dukovo: busybox's image
+/// as the root of a user namespace that maps root to alice, with `/proc`
+/// and `/dev`, which Hull's own boot test runs (`containers-runtime`). The
+/// root is a read-only layer, so it is not made writable as the Linux
+/// side's is. `@ROOTFS@`, `@DIR@`, `"@UID@"` and `"@GID@"` are put in by
+/// the program on the machine, which knows where Hull unpacks the layer and
+/// who runs it. A bundle on a segment has a network namespace of its own
+/// and, for `pingpong`, the disk.
+fn radix_spec(segment: bool) -> serde_json::Value {
+    let mut namespaces: Vec<&str> = vec!["pid", "ipc", "uts", "mount", "cgroup", "user"];
+    let mut mounts = vec![
+        serde_json::json!({"destination": "/proc", "type": "proc", "source": "proc"}),
+        serde_json::json!({"destination": "/dev", "type": "tmpfs", "source": "tmpfs"}),
+    ];
+    let mut annotations = serde_json::json!({});
+    if segment {
+        namespaces.push("network");
+        mounts.push(serde_json::json!({
+            "destination": CONTAINER_DISK,
+            "type": "bind",
+            "source": "@DIR@",
+            "options": ["rbind", "ro"],
+        }));
+        annotations = serde_json::json!({ "org.dukovo.hull.network": SEGMENT });
+    }
+    serde_json::json!({
+        "ociVersion": "1.2.0",
+        "process": {
+            "terminal": false,
+            "user": {"uid": 0, "gid": 0},
+            "args": ["sh"],
+            "env": ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+            "cwd": "/",
+            "noNewPrivileges": true,
+        },
+        "root": {"path": "@ROOTFS@", "readonly": true},
+        "hostname": "bench",
+        "mounts": mounts,
+        "annotations": annotations,
+        "linux": {
+            "namespaces": namespaces.iter().map(|kind| serde_json::json!({"type": kind})).collect::<Vec<_>>(),
+            "uidMappings": [{"containerID": 0, "hostID": "@UID@", "size": 1}],
+            "gidMappings": [{"containerID": 0, "hostID": "@GID@", "size": 1}],
+        },
+    })
+}
+
+/// The `config.json` of each bundle of Dukovo's side, by the bundle's name:
+/// `run` runs busybox's `true` as `ct_start` times it, `exec` runs `sleep
+/// 600` for `ct_exec`'s `exec` of `true`, and the three of `pingpong`, which
+/// is on the disk: `server` and `client` on one segment for
+/// `ct_tcp_segment`, and `carried`, a client that reaches the machine's
+/// server at the segment's gateway, for `ct_tcp_carried`.
+///
+/// # Errors
+///
+/// If a file cannot be written as JSON, which these values cannot cause.
+pub(crate) fn radix_configs() -> Result<Vec<(&'static str, String)>> {
+    let busybox = |args: &[&str]| -> Vec<String> {
+        std::iter::once(BUSYBOX).chain(args.iter().copied()).map(String::from).collect()
+    };
+    let pingpong = |args: &[&str]| -> Vec<String> {
+        std::iter::once(format!("{CONTAINER_DISK}/{DISK_PINGPONG}"))
+            .chain(args.iter().map(|arg| (*arg).to_string()))
+            .collect()
+    };
+    let text = |segment: bool, argv: Vec<String>| -> Result<String> {
+        with_argv(&print_config(&radix_spec(segment))?, &argv)
+    };
+    let exchanges = EXCHANGES.to_string();
+    Ok(vec![
+        ("run", text(false, busybox(&["true"]))?),
+        ("exec", text(false, busybox(&["sleep", "600"]))?),
+        ("server", text(true, pingpong(&["server", SEGMENT_FIRST, TCP_PORT]))?),
+        ("client", text(true, pingpong(&["client", SEGMENT_FIRST, TCP_PORT, &exchanges]))?),
+        ("carried", text(true, pingpong(&["client", SEGMENT_GATEWAY, TCP_PORT, &exchanges]))?),
+    ])
+}
+
+/// The disk's file of the images' full names, `busybox NAME` and `nginx
+/// NAME` on a line each, which Podman names them by once loaded.
+pub(crate) fn images_file(busybox: &str, nginx: &str) -> String {
+    format!("busybox {busybox}\nnginx {nginx}\n")
 }
 
 /// Measures `ct_start` and `ct_exec` with the first of [`RUNTIMES`] the
@@ -323,16 +461,7 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
         return Ok(Vec::new());
     }
     step("Measuring TCP between network namespaces on this machine");
-    let source = work.join("pingpong.c");
-    std::fs::write(&source, PINGPONG).context(|| format!("writing {}", source.display()))?;
-    let program = work.join("pingpong");
-    let mut cc = Command::new("cc");
-    cc.args(["-std=c11", "-O2", "-static"])
-        .arg(format!("-DSIZE={EXCHANGE_BYTES}"))
-        .arg("-o")
-        .arg(&program)
-        .arg(&source);
-    process::run(ctx, &mut cc)?;
+    let program = build_pingpong(ctx, work)?;
     let mut numbers = Vec::new();
     let segment = in_namespaces(&program, "segment");
     if segment.is_none() {
@@ -351,6 +480,27 @@ fn tcp_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     }
     numbers.extend(carried.map(|ns| tcp_measurement(TCP_CARRIED_ROW, ns)));
     Ok(numbers)
+}
+
+/// Builds [`PINGPONG`] as a static program in `work`, which the TCP rows run
+/// in network namespaces on Linux and, on the disk of Dukovo's side, in
+/// containers.
+///
+/// # Errors
+///
+/// If the C compiler fails.
+pub(crate) fn build_pingpong(ctx: &Ctx, work: &Path) -> Result<PathBuf> {
+    let source = work.join("pingpong.c");
+    std::fs::write(&source, PINGPONG).context(|| format!("writing {}", source.display()))?;
+    let program = work.join("pingpong");
+    let mut cc = Command::new("cc");
+    cc.args(["-std=c11", "-O2", "-static"])
+        .arg(format!("-DSIZE={EXCHANGE_BYTES}"))
+        .arg("-o")
+        .arg(&program)
+        .arg(&source);
+    process::run(ctx, &mut cc)?;
+    Ok(program)
 }
 
 fn tcp_measurement(name: &str, ns: f64) -> Measurement {
@@ -470,7 +620,7 @@ fn podman_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     };
     step(&format!("Measuring Podman with {}", runtime.display()));
     let fixtures = crate::test::container_fixtures::fixtures().map_err(Error::new)?;
-    let archives = ctx.target.join("containers-podman").join("archives");
+    let archives = crate::test::container_fixtures::archive_cache(ctx);
     let podman = Podman { program, runtime, state: work.join("podman-state") };
     podman.clear();
     process::create_dir(&podman.state)?;
@@ -696,14 +846,27 @@ fn write_config(runtime: &Path, bundle: &Path, rootless: bool, args: &[&str]) ->
 /// `config` with the process that runs `args` of busybox, no terminal, and
 /// a writable root.
 fn with_process(config: &str, args: &[&str]) -> Result<String> {
-    let mut spec: serde_json::Value = serde_json::from_str(config)
-        .map_err(|err| crate::Error::new(format!("config.json: {err}")))?;
     let mut argv = vec![BUSYBOX.to_string()];
     argv.extend(args.iter().map(|arg| (*arg).to_string()));
+    let mut spec = parse_config(&with_argv(config, &argv)?)?;
+    spec["root"]["readonly"] = serde_json::json!(false);
+    print_config(&spec)
+}
+
+/// `config` with the process that runs `argv` and no terminal.
+fn with_argv(config: &str, argv: &[String]) -> Result<String> {
+    let mut spec = parse_config(config)?;
     spec["process"]["args"] = serde_json::json!(argv);
     spec["process"]["terminal"] = serde_json::json!(false);
-    spec["root"]["readonly"] = serde_json::json!(false);
-    serde_json::to_string_pretty(&spec).map_err(|err| crate::Error::new(err.to_string()))
+    print_config(&spec)
+}
+
+fn parse_config(config: &str) -> Result<serde_json::Value> {
+    serde_json::from_str(config).map_err(|err| crate::Error::new(format!("config.json: {err}")))
+}
+
+fn print_config(spec: &serde_json::Value) -> Result<String> {
+    serde_json::to_string_pretty(spec).map_err(|err| crate::Error::new(err.to_string()))
 }
 
 #[cfg(test)]
@@ -781,6 +944,110 @@ mod tests {
         // The size comes from the compiler's command line, as the constant.
         assert!(PINGPONG.contains("SIZE") && !PINGPONG.contains("#define SIZE"));
         assert!(PINGPONG.contains("ns_per_exchange"));
+    }
+
+    /// The value of `#define NAME VALUE` in bench.c, which Dukovo's side is.
+    fn bench_c(name: &str) -> String {
+        let source = include_str!("../../../userspace/posix/bench.c");
+        let prefix = format!("#define {name} ");
+        let line = source.lines().find_map(|line| line.strip_prefix(&prefix));
+        line.unwrap_or_else(|| panic!("bench.c does not define {name}")).trim_matches('"').into()
+    }
+
+    #[test]
+    fn dukovos_side_times_what_the_linux_side_times_as_often() {
+        assert_eq!(bench_c("CT_ROUNDS"), ROUNDS.to_string());
+        assert_eq!(bench_c("CT_EXCHANGES"), EXCHANGES.to_string());
+        assert_eq!(bench_c("CT_EXCHANGE_BYTES"), EXCHANGE_BYTES.to_string());
+        assert_eq!(bench_c("CT_PORT"), TCP_PORT);
+        assert_eq!(bench_c("CT_NGINX_PORT"), NGINX_PORT);
+        assert_eq!(bench_c("CT_WAIT_SECONDS"), NGINX_START_SECONDS.to_string());
+    }
+
+    #[test]
+    fn dukovos_program_reads_the_files_the_disk_has() {
+        assert_eq!(bench_c("CT_LAYOUT"), DISK_LAYOUT);
+        assert_eq!(bench_c("CT_PINGPONG"), DISK_PINGPONG);
+        assert_eq!(bench_c("CT_IMAGES"), DISK_IMAGES);
+        assert_eq!(bench_c("CT_NGINX_CONF"), DISK_NGINX_CONF);
+        assert_eq!(bench_c("CT_CONFIGS"), DISK_CONFIGS);
+        for (name, _) in radix_configs().unwrap() {
+            let source = include_str!("../../../userspace/posix/bench.c");
+            assert!(source.contains(&format!("ct_bundle(\"{name}\"")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_segment_is_the_one_the_linux_side_has() {
+        assert_eq!(bench_c("CT_SEGMENT"), SEGMENT);
+        assert_eq!(bench_c("CT_PREFIX"), SEGMENT_PREFIX);
+        assert_eq!(bench_c("CT_FIRST"), SEGMENT_FIRST);
+        // The same two addresses as the veth pair's.
+        assert!(NAMESPACES.contains(&format!("{SEGMENT_GATEWAY}/24")));
+        assert!(NAMESPACES.contains(&format!("{SEGMENT_FIRST}/24")));
+        assert!(SEGMENT_PREFIX.starts_with(&SEGMENT_GATEWAY[..SEGMENT_GATEWAY.len() - 1]));
+    }
+
+    #[test]
+    fn the_bundles_run_what_each_row_times() {
+        let configs = radix_configs().unwrap();
+        let names: Vec<&str> = configs.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["run", "exec", "server", "client", "carried"]);
+        let args = |name: &str| -> Vec<String> {
+            let text = &configs.iter().find(|(file, _)| *file == name).unwrap().1;
+            let config: serde_json::Value = serde_json::from_str(text).unwrap();
+            serde_json::from_value(config["process"]["args"].clone()).unwrap()
+        };
+        assert_eq!(args("run"), ["/bin/busybox", "true"]);
+        assert_eq!(args("exec"), ["/bin/busybox", "sleep", "600"]);
+        assert_eq!(args("server"), ["/bench/pingpong", "server", "10.99.0.2", "7000"]);
+        assert_eq!(args("client"), ["/bench/pingpong", "client", "10.99.0.2", "7000", "20000"]);
+        assert_eq!(args("carried"), ["/bench/pingpong", "client", "10.99.0.1", "7000", "20000"]);
+    }
+
+    #[test]
+    fn only_the_tcp_bundles_have_a_network_of_their_own_and_the_disk() {
+        for (name, text) in radix_configs().unwrap() {
+            let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let tcp = ["server", "client", "carried"].contains(&name);
+            let kinds: Vec<&str> = config["linux"]["namespaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|namespace| namespace["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(kinds.contains(&"network"), tcp, "{name}");
+            assert!(kinds.contains(&"user"), "{name}");
+            assert_eq!(text.contains("@DIR@"), tcp, "{name}");
+            let segment = &config["annotations"]["org.dukovo.hull.network"];
+            if tcp {
+                assert_eq!(segment, SEGMENT, "{name}");
+            } else {
+                assert!(segment.is_null(), "{name}");
+            }
+            assert_eq!(config["process"]["terminal"], false, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_machine_puts_in_its_folders_and_alices_numbers() {
+        let (_, text) = &radix_configs().unwrap()[0];
+        assert!(text.contains("\"path\": \"@ROOTFS@\""));
+        assert!(text.contains("\"hostID\": \"@UID@\""));
+        assert!(text.contains("\"hostID\": \"@GID@\""));
+        let source = include_str!("../../../userspace/posix/bench.c");
+        for token in ["@UID@", "@GID@", "@ROOTFS@", "@DIR@"] {
+            assert!(source.contains(token), "{token}");
+        }
+    }
+
+    #[test]
+    fn the_images_are_named_in_full_for_podman() {
+        assert_eq!(
+            images_file("docker.io/library/busybox:1.38.0", "docker.io/library/nginx:1.30"),
+            "busybox docker.io/library/busybox:1.38.0\nnginx docker.io/library/nginx:1.30\n"
+        );
+        assert_eq!(bench_c("CT_NGINX_NAME"), NGINX_CONTAINER);
     }
 
     #[test]
