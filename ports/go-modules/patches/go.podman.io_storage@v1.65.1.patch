@@ -1,4 +1,3 @@
-SPDX-FileCopyrightText: The Podman Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
@@ -11,24 +10,30 @@ Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
 refuses it. Rootless is a user other than root, with no user namespace
 to enter and the identity mappings Hull gives (pkg/unshare). The
 storage's default run and graph roots are /system/live/containers/storage
-and /system/state/containers/storage; the folder of its shipped
-configuration is the bundle's, which the build names with -ldflags
-(configfile.systemConfigPath).
+and /system/state/containers/storage.
+
+The settings shipped with a program are in the share/containers folder of
+the bundle that holds it, which pkg/configfile finds from the program's
+path (os.Executable, following links) when it starts: a person's bundle
+is in their own applications folder (ADR 0223), so no fixed path names
+it. A program that re-executes itself (reexec.Command) runs the path it
+was given, as Radix has no /proc/self/exe.
 
 drivers/btrfs/btrfs_radix.go is the "btrfs" driver of Radix: it keeps
 each layer as a subvolume that Hull makes, with hull layer create
 [--parent], remove and apply (a tar on standard input, the size of what
-it wrote on standard output). The driver probes a folder with hull layer
-create and remove before it takes it, and answers graphdriver.
-ErrNotSupported where that fails, so that vfs, the next in Priority, is
-tried. Layers stay writable, as the layers of Linux's btrfs driver do.
-Its diffs and changes are the naive driver's, which compares a layer with
-its parent's folder.
-
+it wrote on standard output). The driver finds the file system of its
+folder from the mounts in /processes/mounts, by the mount whose path is
+the longest prefix of the folder, and answers
+graphdriver.ErrNotSupported where that is not Btrfs, so that vfs, the
+next in Priority, is tried; it makes no folder before it knows. A layer's
+id is one name. Layers stay writable, as the layers of Linux's btrfs
+driver do. Its diffs and changes are the naive driver's, which compares
+a layer with its parent's folder.
 diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
 --- a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
 +++ b/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,385 @@
 +//go:build radix
 +
 +package btrfs
@@ -44,7 +49,6 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	"strconv"
 +	"strings"
 +
-+	"github.com/sirupsen/logrus"
 +	graphdriver "go.podman.io/storage/drivers"
 +	"go.podman.io/storage/internal/driver"
 +	"go.podman.io/storage/internal/tempdir"
@@ -52,6 +56,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	"go.podman.io/storage/pkg/directory"
 +	"go.podman.io/storage/pkg/fileutils"
 +	"go.podman.io/storage/pkg/idtools"
++	"go.podman.io/storage/pkg/mount"
 +)
 +
 +// hullCommand is the program that makes, fills and removes the subvolumes
@@ -72,7 +77,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +		return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
 +	}
 +	for _, option := range options.DriverOptions {
-+		driver, key, val, err := driver.ParseDriverOption(option)
++		driver, key, _, err := driver.ParseDriverOption(option)
 +		if err != nil {
 +			return nil, err
 +		}
@@ -81,11 +86,6 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +			continue
 +		}
 +		switch key {
-+		case "ignore_chown_errors":
-+			d.ignoreChownErrors, err = strconv.ParseBool(val)
-+			if err != nil {
-+				return nil, err
-+			}
 +		case "imagestore":
 +			return nil, fmt.Errorf("the btrfs driver does not support an additional image store: %w", graphdriver.ErrNotSupported)
 +		case "min_space", "size":
@@ -97,21 +97,74 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +		}
 +	}
 +
-+	if err := os.MkdirAll(d.subvolumesDir(), 0o700); err != nil {
++	// The folders are made only once home is known to be on Btrfs: a home
++	// that exists is taken by storage for a driver already in use, and it
++	// would not try the next driver in Priority.
++	fsType, err := fileSystemType(home)
++	if err != nil {
 +		return nil, err
 +	}
-+	probe := filepath.Join(home, ".probe")
-+	if err := runHull(nil, "layer", "create", probe); err != nil {
-+		logrus.Debugf("btrfs: %v", err)
-+		return nil, fmt.Errorf("%s is not on Btrfs (%v): %w", home, err, graphdriver.ErrNotSupported)
++	if fsType != "btrfs" {
++		return nil, fmt.Errorf("%s is on a %s file system, not on Btrfs: %w", home, fsType, graphdriver.ErrNotSupported)
 +	}
-+	if err := runHull(nil, "layer", "remove", probe); err != nil {
++	if err := os.MkdirAll(d.subvolumesDir(), 0o700); err != nil {
 +		return nil, err
 +	}
 +
 +	d.updater = graphdriver.NewNaiveLayerIDMapUpdater(d)
 +	d.naiveDiff = graphdriver.NewNaiveDiffDriver(d, d.updater)
 +	return d, nil
++}
++
++// fileSystemType returns the kind of the file system that holds path, which
++// need not exist: the kind of the mount whose mount point is the longest
++// prefix of the path, and of the last made where two share a mount point.
++func fileSystemType(path string) (string, error) {
++	resolved, err := resolveExisting(path)
++	if err != nil {
++		return "", err
++	}
++	mounts, err := mount.GetMounts()
++	if err != nil {
++		return "", err
++	}
++	holder := ""
++	longest := -1
++	for _, m := range mounts {
++		point := strings.TrimSuffix(m.Mountpoint, "/")
++		if resolved != m.Mountpoint && !strings.HasPrefix(resolved, point+"/") {
++			continue
++		}
++		if len(point) >= longest {
++			holder, longest = m.FSType, len(point)
++		}
++	}
++	if longest < 0 {
++		return "", fmt.Errorf("no mount holds %s", resolved)
++	}
++	return holder, nil
++}
++
++// resolveExisting follows the links of path as far as it exists and appends
++// the rest as it is.
++func resolveExisting(path string) (string, error) {
++	path, err := filepath.Abs(path)
++	if err != nil {
++		return "", err
++	}
++	rest := ""
++	for {
++		resolved, err := filepath.EvalSymlinks(path)
++		if err == nil {
++			return filepath.Join(resolved, rest), nil
++		}
++		parent := filepath.Dir(path)
++		if !errors.Is(err, os.ErrNotExist) || parent == path {
++			return "", err
++		}
++		rest = filepath.Join(filepath.Base(path), rest)
++		path = parent
++	}
 +}
 +
 +// Driver keeps layers as subvolumes. It implements graphdriver.ProtoDriver
@@ -121,11 +174,10 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +// driver: storage creates a layer and applies its diff once, in that order,
 +// and never marks it done.
 +type Driver struct {
-+	home              string
-+	ignoreChownErrors bool
-+	syncMode          graphdriver.SyncMode
-+	naiveDiff         graphdriver.DiffDriver
-+	updater           graphdriver.LayerIDMapUpdater
++	home      string
++	syncMode  graphdriver.SyncMode
++	naiveDiff graphdriver.DiffDriver
++	updater   graphdriver.LayerIDMapUpdater
 +}
 +
 +// runHull runs `hull args...`, giving it stdin, and returns what it printed.
@@ -142,7 +194,11 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	cmd.Stdout = &stdout
 +	cmd.Stderr = &stderr
 +	if err := cmd.Run(); err != nil {
-+		return "", fmt.Errorf("hull %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
++		reason := strings.TrimSpace(stderr.String())
++		if reason == "" {
++			reason = err.Error()
++		}
++		return "", fmt.Errorf("hull %s: %s", strings.Join(args, " "), reason)
 +	}
 +	return strings.TrimSpace(stdout.String()), nil
 +}
@@ -178,8 +234,13 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	return filepath.Join(d.home, "subvolumes")
 +}
 +
-+func (d *Driver) dir(id string) string {
-+	return filepath.Join(d.subvolumesDir(), filepath.Base(id))
++// dir returns the folder of a layer, whose id is one name: an id with a slash
++// in it would name a folder outside the layers.
++func (d *Driver) dir(id string) (string, error) {
++	if id == "" || id == "." || id == ".." || strings.ContainsRune(id, '/') {
++		return "", fmt.Errorf("%q is not a layer id: it must be one name", id)
++	}
++	return filepath.Join(d.subvolumesDir(), id), nil
 +}
 +
 +// CreateFromTemplate creates a layer with the same contents and parent as another layer.
@@ -205,16 +266,33 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +	if opts != nil && len(opts.StorageOpt) != 0 {
 +		return errors.New("--storage-opt is not supported for btrfs on Dukovo")
 +	}
-+	args := []string{"layer", "create", d.dir(id)}
++	dir, err := d.dir(id)
++	if err != nil {
++		return err
++	}
++	args := []string{"layer", "create", dir}
 +	if parent != "" {
-+		args = append(args, "--parent", d.dir(parent))
++		parentDir, err := d.dir(parent)
++		if err != nil {
++			return err
++		}
++		args = append(args, "--parent", parentDir)
 +	}
 +	return runHull(nil, args...)
 +}
 +
 +// Remove removes the layer's subvolume.
++//
++// A layer that is not there is os.ErrNotExist, as Linux's driver answers.
 +func (d *Driver) Remove(id string) error {
-+	return runHull(nil, "layer", "remove", d.dir(id))
++	dir, err := d.dir(id)
++	if err != nil {
++		return err
++	}
++	if err := fileutils.Exists(dir); err != nil {
++		return err
++	}
++	return runHull(nil, "layer", "remove", dir)
 +}
 +
 +// DeferredRemove removes the layer at once: a subvolume is removed by Hull,
@@ -237,7 +315,10 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +		}
 +		return "", errors.New("btrfs driver does not support mount options")
 +	}
-+	dir := d.dir(id)
++	dir, err := d.dir(id)
++	if err != nil {
++		return "", err
++	}
 +	if st, err := os.Stat(dir); err != nil {
 +		return "", err
 +	} else if !st.IsDir() {
@@ -254,7 +335,11 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +// ApplyDiff unpacks the diff into the layer through `hull layer apply`, which
 +// prints the bytes it unpacked.
 +func (d *Driver) ApplyDiff(id string, options graphdriver.ApplyDiffOpts) (int64, error) {
-+	out, err := outputHull(options.Diff, "layer", "apply", d.dir(id))
++	dir, err := d.dir(id)
++	if err != nil {
++		return -1, err
++	}
++	out, err := outputHull(options.Diff, "layer", "apply", dir)
 +	if err != nil {
 +		return -1, err
 +	}
@@ -267,12 +352,17 @@ diff -ruN a/go.podman.io_storage@v1.65.1/drivers/btrfs/btrfs_radix.go b/go.podma
 +
 +// ReadWriteDiskUsage returns the disk usage of the layer's folder.
 +func (d *Driver) ReadWriteDiskUsage(id string) (*directory.DiskUsage, error) {
-+	return directory.Usage(d.dir(id))
++	dir, err := d.dir(id)
++	if err != nil {
++		return nil, err
++	}
++	return directory.Usage(dir)
 +}
 +
 +// Exists checks to see if the layer's folder exists.
 +func (d *Driver) Exists(id string) bool {
-+	return fileutils.Exists(d.dir(id)) == nil
++	dir, err := d.dir(id)
++	return err == nil && fileutils.Exists(dir) == nil
 +}
 +
 +// ListLayers lists the layers of the store.
@@ -633,6 +723,55 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.
  
  package archive
  
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
+--- a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
++++ b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !freebsd
++//go:build !windows && !freebsd && !radix
+ 
+ package configfile
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go b/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
+@@ -0,0 +1,36 @@
++//go:build radix
++
++package configfile
++
++import (
++	"os"
++	"path/filepath"
++)
++
++const (
++	// builtinAdminOverrideConfigPath is the location for admin local override config files.
++	// /etc/containers is a link to the machine's settings folder on Dukovo.
++	builtinAdminOverrideConfigPath = "/etc/containers"
++)
++
++// builtinSystemConfigPath is the share/containers folder of the bundle that
++// holds the program. A person's bundle is in their own applications folder
++// (ADR 0223), so no fixed path names it.
++var builtinSystemConfigPath = bundledConfigPath()
++
++func bundledConfigPath() string {
++	exe, err := os.Executable()
++	if err != nil {
++		return ""
++	}
++	// A command may be run through a link, but the bundle is where the program is.
++	exe, err = filepath.EvalSymlinks(exe)
++	if err != nil {
++		return ""
++	}
++	return filepath.Join(filepath.Dir(exe), "..", "share", _configPathName)
++}
++
++func getAdminOverrideConfigPath() string {
++	return builtinAdminOverrideConfigPath
++}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 --- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
@@ -681,6 +820,56 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/unmount_unix.go b/go.podman.i
 +//go:build !windows && !radix
  
  package mount
+ 
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/reexec/command_radix.go b/go.podman.io_storage@v1.65.1/pkg/reexec/command_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/reexec/command_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/reexec/command_radix.go
+@@ -0,0 +1,37 @@
++//go:build radix
++
++package reexec
++
++import (
++	"context"
++	"os"
++	"os/exec"
++)
++
++// Self returns the path to the current process's binary.
++// Radix has no /proc/self/exe: the path is the one the kernel gave
++// the program when it was run.
++func Self() string {
++	if path, err := os.Executable(); err == nil {
++		return path
++	}
++	return naiveSelf()
++}
++
++// Command returns *exec.Cmd which has Path as current binary.
++// For example if current binary is "docker" at "/usr/bin/", then cmd.Path will
++// be set to "/usr/bin/docker".
++func Command(args ...string) *exec.Cmd {
++	panicIfNotInitialized()
++	cmd := exec.Command(Self())
++	cmd.Args = args
++	return cmd
++}
++
++// CommandContext returns *exec.Cmd which has Path as current binary.
++func CommandContext(ctx context.Context, args ...string) *exec.Cmd {
++	panicIfNotInitialized()
++	cmd := exec.CommandContext(ctx, Self())
++	cmd.Args = args
++	return cmd
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/reexec/command_unsupported.go b/go.podman.io_storage@v1.65.1/pkg/reexec/command_unsupported.go
+--- a/go.podman.io_storage@v1.65.1/pkg/reexec/command_unsupported.go
++++ b/go.podman.io_storage@v1.65.1/pkg/reexec/command_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !windows && !freebsd && !solaris && !darwin
++//go:build !linux && !windows && !freebsd && !solaris && !darwin && !radix
+ 
+ package reexec
  
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go b/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go
 --- a/go.podman.io_storage@v1.65.1/pkg/system/meminfo_radix.go

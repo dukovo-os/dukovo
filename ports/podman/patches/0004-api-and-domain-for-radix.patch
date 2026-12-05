@@ -1,10 +1,10 @@
-SPDX-FileCopyrightText: The Podman Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
 The API and the domain engines on Radix (ADR 0641)
 
-The compat API's container statistics, ping and the engines of the
+The compat API's container statistics (memory, processes and networks
+from the statistics Podman keeps), ping and the engines of the
 domain (containers, system) on Radix are FreeBSD's, with the platform an
 image's, linux; the files for Linux or FreeBSD that nothing in them is
 particular to take radix beside them.
@@ -141,15 +141,16 @@ index d6f762e..9bc3ace 100644
  
 diff --git a/pkg/api/handlers/compat/containers_stats_radix.go b/pkg/api/handlers/compat/containers_stats_radix.go
 new file mode 100644
-index 0000000..84256dc
+index 0000000..ff4a8bb
 --- /dev/null
 +++ b/pkg/api/handlers/compat/containers_stats_radix.go
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,72 @@
 +//go:build !remote && radix
 +
 +package compat
 +
 +import (
++	"fmt"
 +	"time"
 +
 +	"github.com/moby/moby/api/types/container"
@@ -168,10 +169,35 @@ index 0000000..84256dc
 +	}, nil
 +}
 +
-+func statsContainerJSON(_ *libpod.Container, stats *define.ContainerStats, preCPUStats CPUStats, onlineCPUs int) (StatsJSON, error) {
++func statsContainerJSON(ctnr *libpod.Container, stats *define.ContainerStats, preCPUStats CPUStats, onlineCPUs int) (StatsJSON, error) {
++	inspect, err := ctnr.Inspect(false)
++	if err != nil {
++		return StatsJSON{}, fmt.Errorf("unable to inspect container: %w", err)
++	}
++
++	net := make(map[string]container.NetworkStats, len(stats.Network))
++	for netName, netStats := range stats.Network {
++		net[netName] = container.NetworkStats{
++			RxBytes:    netStats.RxBytes,
++			RxPackets:  netStats.RxPackets,
++			RxErrors:   netStats.RxErrors,
++			RxDropped:  netStats.RxDropped,
++			TxBytes:    netStats.TxBytes,
++			TxPackets:  netStats.TxPackets,
++			TxErrors:   netStats.TxErrors,
++			TxDropped:  netStats.TxDropped,
++			EndpointID: inspect.NetworkSettings.EndpointID,
++			InstanceID: "",
++		}
++	}
++
 +	return StatsJSON{
 +		Stats: Stats{
 +			Read: time.Now(),
++			PidsStats: container.PidsStats{
++				Current: stats.PIDs,
++				Limit:   0,
++			},
 +			CPUStats: CPUStats{
 +				CPUUsage: container.CPUUsage{
 +					TotalUsage: stats.CPUNano,
@@ -181,10 +207,14 @@ index 0000000..84256dc
 +				ThrottlingData: container.ThrottlingData{},
 +			},
 +			PreCPUStats: preCPUStats,
-+			MemoryStats: container.MemoryStats{},
++			MemoryStats: container.MemoryStats{
++				Usage: stats.MemUsage,
++				Limit: stats.MemLimit,
++			},
 +		},
-+		Name: stats.Name,
-+		ID:   stats.ContainerID,
++		Name:     stats.Name,
++		ID:       stats.ContainerID,
++		Networks: net,
 +	}, nil
 +}
 diff --git a/pkg/api/handlers/compat/containers_stop.go b/pkg/api/handlers/compat/containers_stop.go
@@ -1253,10 +1283,10 @@ index 4c41cdb..1558614 100644
  
 diff --git a/pkg/domain/infra/abi/system_radix.go b/pkg/domain/infra/abi/system_radix.go
 new file mode 100644
-index 0000000..5865a38
+index 0000000..7bcad07
 --- /dev/null
 +++ b/pkg/domain/infra/abi/system_radix.go
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +//go:build !remote && radix
 +
 +package abi
@@ -1268,7 +1298,8 @@ index 0000000..5865a38
 +// Default path for system runtime state
 +const defaultRunPath = "/var/run"
 +
-+// SetupRootless in a NOP for freebsd as it only configures the rootless userns on linux.
++// SetupRootless does nothing: it configures the user namespace of a rootless
++// run, and nothing on Dukovo re-executes in one.
 +func (ic *ContainerEngine) SetupRootless(_ context.Context, _ bool, _ string) error {
 +	return nil
 +}

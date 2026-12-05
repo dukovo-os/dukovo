@@ -1,12 +1,10 @@
-SPDX-FileCopyrightText: The Moby Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
 The mounts of a process on Radix are the lines of /processes/mounts, in
-the format of Linux's mountinfo, read by mountinfo_radix.go with the
+the format of Linux's /proc/mounts, read by mountinfo_radix.go with the
 octal escapes of its fields undone. Mounted(path) takes the Unix
 implementation.
-
 diff -ruN a/github.com_moby_sys_mountinfo@v0.7.2/mounted_unix.go b/github.com_moby_sys_mountinfo@v0.7.2/mounted_unix.go
 --- a/github.com_moby_sys_mountinfo@v0.7.2/mounted_unix.go
 +++ b/github.com_moby_sys_mountinfo@v0.7.2/mounted_unix.go

@@ -1,4 +1,3 @@
-SPDX-FileCopyrightText: The Podman Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
@@ -8,14 +7,17 @@ The specification of a container is generated as it is for Linux (the
 namespaces, the security and the OCI configuration, copied to _radix.go),
 with FreeBSD's checks of storage and of what is valid, no ambient
 capabilities (Radix has no prctl), and the device lookup of pkg/util.
-Rootless is a user other than root, with no user namespace to enter.
+Rootless is a user other than root, with no user namespace to enter. A
+container's network is always made after Hull has created it
+(needPostConfigureNetNS), and the resource limits are Linux's, so that
+the pids limit of containers.conf is kept.
 
 diff --git a/pkg/rootless/rootless_radix.go b/pkg/rootless/rootless_radix.go
 new file mode 100644
-index 0000000..d3f52ce
+index 0000000..2e525b1
 --- /dev/null
 +++ b/pkg/rootless/rootless_radix.go
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,73 @@
 +//go:build radix
 +
 +package rootless
@@ -23,16 +25,10 @@ index 0000000..d3f52ce
 +import (
 +	"os"
 +
++	"github.com/opencontainers/runtime-spec/specs-go"
 +	"go.podman.io/storage/pkg/idtools"
++	"go.podman.io/storage/pkg/unshare"
 +	"golang.org/x/sys/unix"
-+)
-+
-+const (
-+	// subordinateStart and subordinateSize are the ids a person's containers
-+	// may use beyond their own: Hull shows them and enforces nothing
-+	// (ADR 0632), so they are not read from /etc/subuid.
-+	subordinateStart = 100000
-+	subordinateSize  = 65536
 +)
 +
 +// IsRootless returns whether the user is rootless. A person's programs are
@@ -69,15 +65,22 @@ index 0000000..d3f52ce
 +}
 +
 +// GetConfiguredMappings returns the person's own id as 0 and the
-+// subordinate range from 1, as useradd's ranges give on Linux.
++// subordinate range from 1, which storage's unshare package gives: nothing
++// is read from /etc/subuid (ADR 0632).
 +func GetConfiguredMappings(_ bool) ([]idtools.IDMap, []idtools.IDMap, error) {
-+	mapping := func(id int) []idtools.IDMap {
-+		return []idtools.IDMap{
-+			{ContainerID: 0, HostID: id, Size: 1},
-+			{ContainerID: 1, HostID: subordinateStart, Size: subordinateSize},
-+		}
++	uids, gids, err := unshare.GetHostIDMappings("")
++	if err != nil {
++		return nil, nil, err
 +	}
-+	return mapping(os.Getuid()), mapping(os.Getgid()), nil
++	return idMaps(uids), idMaps(gids), nil
++}
++
++func idMaps(mappings []specs.LinuxIDMapping) []idtools.IDMap {
++	maps := make([]idtools.IDMap, 0, len(mappings))
++	for _, m := range mappings {
++		maps = append(maps, idtools.IDMap{ContainerID: int(m.ContainerID), HostID: int(m.HostID), Size: int(m.Size)})
++	}
++	return maps
 +}
 +
 +// IsFdInherited checks whether the fd is open.
@@ -365,10 +368,10 @@ index cf8c33b..ea810f4 100644
  
 diff --git a/pkg/specgen/generate/namespaces_radix.go b/pkg/specgen/generate/namespaces_radix.go
 new file mode 100644
-index 0000000..b7c0163
+index 0000000..0b698e7
 --- /dev/null
 +++ b/pkg/specgen/generate/namespaces_radix.go
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,169 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -531,8 +534,12 @@ index 0000000..b7c0163
 +	return nil
 +}
 +
-+func needPostConfigureNetNS(s *specgen.SpecGenerator) bool {
-+	return !s.UserNS.IsHost()
++// needPostConfigureNetNS is true always: a container's network is made
++// after Hull has created the container, by hull-network on the network
++// space of its process (libpod's setupNetNS), never before in a namespace
++// that Podman made and the runtime joins.
++func needPostConfigureNetNS(_ *specgen.SpecGenerator) bool {
++	return true
 +}
 diff --git a/pkg/specgen/generate/oci.go b/pkg/specgen/generate/oci.go
 index ea473bf..421c937 100644
@@ -1262,7 +1269,7 @@ index 3f01f62..ad52152 100644
  
 diff --git a/pkg/specgen/generate/storage_radix.go b/pkg/specgen/generate/storage_radix.go
 new file mode 100644
-index 0000000..e8629a6
+index 0000000..e84b336
 --- /dev/null
 +++ b/pkg/specgen/generate/storage_radix.go
 @@ -0,0 +1,14 @@
@@ -1276,45 +1283,69 @@ index 0000000..e8629a6
 +	"go.podman.io/common/libimage"
 +)
 +
-+func imageRunPath(ctx context.Context, img *libimage.Image) (string, error) {
++func imageRunPath(_ context.Context, _ *libimage.Image) (string, error) {
 +	// The images of Radix are Linux's, whose run folder is /run.
 +	return "/run", nil
 +}
 diff --git a/pkg/specgen/generate/validate_radix.go b/pkg/specgen/generate/validate_radix.go
 new file mode 100644
-index 0000000..e3332cf
+index 0000000..c9ef396
 --- /dev/null
 +++ b/pkg/specgen/generate/validate_radix.go
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +//go:build !remote && radix
 +
 +package generate
 +
 +import "go.podman.io/podman/v6/pkg/specgen"
 +
-+// verifyContainerResources does nothing on freebsd as it has no cgroups
++// verifyContainerResources does nothing: Hull takes the resource limits from
++// the specification, and Podman has no cgroups to check them against.
 +func verifyContainerResources(_ *specgen.SpecGenerator) ([]string, error) {
 +	return nil, nil
 +}
 diff --git a/pkg/specgen/resources_radix.go b/pkg/specgen/resources_radix.go
 new file mode 100644
-index 0000000..fb18bbf
+index 0000000..3a9cb3b
 --- /dev/null
 +++ b/pkg/specgen/resources_radix.go
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,33 @@
 +//go:build radix
 +
 +package specgen
 +
 +import (
++	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"go.podman.io/common/pkg/config"
++	"go.podman.io/storage/pkg/unshare"
 +)
 +
-+func (s *SpecGenerator) InitResourceLimits(_ *config.Config) {
++func (s *SpecGenerator) InitResourceLimits(rtc *config.Config) {
++	if s.ResourceLimits == nil || s.ResourceLimits.Pids == nil {
++		if s.CgroupsMode != "disabled" {
++			limit := rtc.PidsLimit()
++			if limit != 0 {
++				if s.ResourceLimits == nil {
++					s.ResourceLimits = &spec.LinuxResources{}
++				}
++				s.ResourceLimits.Pids = &spec.LinuxPids{
++					Limit: &limit,
++				}
++			}
++		}
++		return
++	}
++
++	// Rootless with cgroupfs the pids controller is often not delegated, and a
++	// new cgroup has no pids limit anyway, so do not ask the runtime to set one.
++	if limit := s.ResourceLimits.Pids.Limit; (limit == nil || *limit <= 0) &&
++		unshare.IsRootless() && rtc.Engine.CgroupManager != config.SystemdCgroupsManager {
++		s.ResourceLimits.Pids = nil
++	}
 +}
 diff --git a/pkg/util/utils_radix.go b/pkg/util/utils_radix.go
 new file mode 100644
-index 0000000..1e4b451
+index 0000000..ec5d74d
 --- /dev/null
 +++ b/pkg/util/utils_radix.go
 @@ -0,0 +1,78 @@
@@ -1333,10 +1364,10 @@ index 0000000..1e4b451
 +
 +var errNotADevice = errors.New("not a device node")
 +
-+
++// GetContainerPidInformationDescriptors returns the format descriptors of
++// podman top, which runs the ps of the container's image: the AIX format
++// descriptors that Linux's ps supports.
 +func GetContainerPidInformationDescriptors() ([]string, error) {
-+	// These are chosen to match the set of AIX format descriptors
-+	// supported in Linux - FreeBSD ps does support (many) others.
 +	return []string{
 +		"args",
 +		"comm",

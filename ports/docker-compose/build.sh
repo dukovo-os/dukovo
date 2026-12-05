@@ -13,7 +13,7 @@ set -eu
 cd "$PORT_SRC"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$PORT_DIR/recipe.toml")
 mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/man/man1"
-"$GO_RADIX" build -p "$JOBS" -trimpath \
+"$GO_RADIX" build -p "$JOBS" \
 	-ldflags "-s -w -X=github.com/docker/compose/v5/internal.Version=v$version" \
 	-o "$PORT_BUNDLE/bin/docker-compose" ./cmd
 scdoc <"$PORT_DIR/docker-compose.1.scd" >"$PORT_BUNDLE/man/man1/docker-compose.1"

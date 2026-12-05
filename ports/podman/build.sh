@@ -5,58 +5,65 @@
 # Builds Podman for Radix with Go for Radix ($GO_RADIX, ob(1), PORTS) into
 # the bundle's folder ($PORT_BUNDLE, ADRs 0370 and 0641):
 # - bin/podman, with cgo for SQLite alone (mattn/go-sqlite3 compiles
-#   SQLite's amalgamation into it, as Ollama's does, ADR 0901), and
-#   bin/docker, a link to it: Podman behaves as itself whatever its name.
-# - libexec/podman/netavark and aardvark-dns, links to Hull's network
-#   helpers, which Podman runs by those names (ADR 0643).
-# - share/containers/: the settings of 4.4, which the program reads
-#   from the folder -ldflags name in place of /usr/share/containers.
+#   SQLite's amalgamation into it, as Ollama's does, ADR 0901). The
+#   recipe's alias docker runs it by that name: Podman behaves as itself
+#   whatever its name.
+# - share/containers/: the settings of 4.4, which the program reads from
+#   the share/containers folder beside the bin folder it runs from, in
+#   place of /usr/share/containers (go.podman.io/storage's configfile).
 # - man/: Podman's pages, which its Makefile makes from Markdown with
 #   go-md2man after hack/markdown-preprocess, and the pages of the
 #   libraries it reads files by (containers.conf, registries.conf,
 #   policy.json, storage.conf).
 # Lists the modules it links for the bundle's SBOM and licenses (ADR 0600).
-# The tests of the patches' own code (libpod/stats_radix_test.go) run on
-# Radix, where its tag is true, and are compiled here.
+# Runs the test of the parser of the runtime's statistics
+# (libpod/runtimestats), the one code of the patches a host can run.
 set -eu
 
 cd "$PORT_SRC"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$PORT_DIR/recipe.toml")
 commit=$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$PORT_DIR/recipe.toml")
-bundle=/applications/io.podman.podman
-tags="exclude_graphdriver_devicemapper exclude_graphdriver_overlay containers_image_openpgp seccomp_nolibseccomp"
+tags="exclude_graphdriver_devicemapper exclude_graphdriver_overlay containers_image_openpgp"
 
-# Podman's source carries the modules it was built with in vendor/, which
-# Go reads in place of the module cache and so in place of the patched
-# modules (ADR 0600): the go.sum files name the same versions.
+# Podman's source carries its modules in vendor/. The wrapper's
+# -mod=readonly makes Go read the module cache instead, where the patched
+# modules are (ADR 0600) and go.sum names the same versions; the folder is
+# removed so that nothing here reads the unpatched copies.
 rm -rf vendor
 
-mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/libexec/podman" \
-	"$PORT_BUNDLE/share/containers/registries.conf.d"
+mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/share/containers/registries.conf.d"
 
-# The program. The settings' folder and the helpers' are the bundle's, the
-# one constant of 4.4: containers/storage's configfile reads containers.conf,
-# storage.conf and the rest from it.
+# Podman's seccomp profile is converted to the specification's, and Hull
+# compiles it (ADR 0637). Where the conversion is not built, every
+# container fails to start with "seccomp not enabled in this build".
+seccomp_files=$("$GO_RADIX" --cgo list -tags "$tags" -f '{{.GoFiles}}' go.podman.io/common/pkg/seccomp)
+case $seccomp_files in
+*seccomp_unsupported.go*)
+	echo "podman: go.podman.io/common/pkg/seccomp builds seccomp_unsupported.go: $seccomp_files" >&2
+	exit 1
+	;;
+esac
+
+"$GO_RADIX" --host test -count=1 ./libpod/runtimestats/
+
+# The program. The wrapper sets -trimpath. The build's time is the port's
+# (SOURCE_DATE_EPOCH), in the seconds that Podman's Makefile gives it.
 libpod=go.podman.io/podman/v6/libpod
-"$GO_RADIX" --cgo test -c -tags "$tags" -o "$PORT_BUILD/libpod.test" ./libpod
-"$GO_RADIX" --cgo build -p "$JOBS" -trimpath -tags "$tags" \
+"$GO_RADIX" --cgo build -p "$JOBS" -tags "$tags" \
 	-ldflags "-s -w -X=$libpod/define.gitCommit=$commit \
-		-X=$libpod/define.buildOrigin=Dukovo \
-		-X=go.podman.io/storage/pkg/configfile.systemConfigPath=$bundle/share/containers" \
+		-X=$libpod/define.buildInfo=$SOURCE_DATE_EPOCH \
+		-X=$libpod/define.buildOrigin=Dukovo" \
 	-o "$PORT_BUNDLE/bin/podman" ./cmd/podman
-ln -s podman "$PORT_BUNDLE/bin/docker"
 "$GO_RADIX" version -m "$PORT_BUNDLE/bin/podman" >"$PORT_INFO/modules.txt"
 
-ln -s /system/commands/hull-network "$PORT_BUNDLE/libexec/podman/netavark"
-ln -s /system/commands/hull-dns "$PORT_BUNDLE/libexec/podman/aardvark-dns"
-
-for file in containers.conf storage.conf registries.conf policy.json seccomp.json; do
+for file in containers.conf storage.conf registries.conf policy.json; do
 	install -m 0644 "$PORT_DIR/files/$file" "$PORT_BUNDLE/share/containers/$file"
 done
 install -m 0644 "$PORT_DIR/files/registries.conf.d/00-shortnames.conf" \
 	"$PORT_BUNDLE/share/containers/registries.conf.d/00-shortnames.conf"
 
-# The manual pages. go-md2man is built for the machine that builds, at the
+# The manual pages, but those of podman machine and podman farm, which Radix
+# leaves out. go-md2man is built for the machine that builds, at the
 # version test/tools names; hack/markdown-preprocess (Python) expands the
 # pages' @@option lines into the .md files; each page goes through the
 # filter of Podman's Makefile that makes the Markdown links plain text.
@@ -85,11 +92,17 @@ page() { # page NAME.SECTION.md: its page into man/manSECTION
 	fi
 }
 for md in "$src"/*.[0-9].md; do
-	page "$md"
+	case ${md##*/} in
+	podman-machine*|podman-farm*) ;;
+	*) page "$md" ;;
+	esac
 done
 # A page that is a link (.so) to another, as Podman's docs/source/markdown/links.
 for link in "$src"/links/*; do
 	name=${link##*/}
+	case $name in
+	podman-machine*|podman-farm*) continue ;;
+	esac
 	section=${name##*.}
 	mkdir -p "$PORT_BUNDLE/man/man$section"
 	install -m 0644 "$link" "$PORT_BUNDLE/man/man$section/$name"

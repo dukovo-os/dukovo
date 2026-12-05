@@ -1,4 +1,3 @@
-SPDX-FileCopyrightText: The Compose Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
@@ -6,9 +5,9 @@ Docker Compose on Radix (ADR 0644)
 
 Radix takes the place of Linux, FreeBSD and OpenBSD in the constraints of
 the lock folder (internal/locker) and the cache of remote compose files
-(pkg/remote), and a process is alive on Radix when kill(pid, 0) finds it,
-as on macOS, as Radix has no /proc/PID. Nothing else of Compose changes:
-what its modules need is in ports/go-modules.
+(pkg/remote). A process is alive on Radix when /proc/PID is there, as
+on Linux (radix-proc(5)), so the pidfile code stays as it is. Nothing
+else of Compose changes: what its modules need is in ports/go-modules.
 
 diff --git a/internal/locker/runtime_unix.go b/internal/locker/runtime_unix.go
 index 5daf61a..c9bb303 100644
@@ -20,19 +19,6 @@ index 5daf61a..c9bb303 100644
  
  /*
     Copyright 2020 Docker Compose CLI authors
-diff --git a/internal/pidfile/pidfile_unix.go b/internal/pidfile/pidfile_unix.go
-index 84bcd19..42ea71c 100644
---- a/internal/pidfile/pidfile_unix.go
-+++ b/internal/pidfile/pidfile_unix.go
-@@ -32,7 +32,7 @@ func alive(pid int) bool {
- 		return false
- 	}
- 	switch runtime.GOOS {
--	case "darwin":
-+	case "darwin", "radix":
- 		err := unix.Kill(pid, 0)
- 		return err == nil || errors.Is(err, unix.EPERM)
- 	default:
 diff --git a/pkg/remote/cache_unix.go b/pkg/remote/cache_unix.go
 index 9887dc7..f6dc759 100644
 --- a/pkg/remote/cache_unix.go

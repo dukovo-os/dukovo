@@ -51,18 +51,11 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
-# Podman's settings (ADR 0641): the signature policy is JSON, which has no
-# comments, and the seccomp profile is containers/common's, as it is at the
-# version Podman pins.
+# Podman's signature policy (ADR 0641), which is JSON and has no comments.
 [[annotations]]
 path = "ports/podman/files/policy.json"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
-
-[[annotations]]
-path = "ports/podman/files/seccomp.json"
-SPDX-FileCopyrightText = "The Podman Authors"
-SPDX-License-Identifier = "Apache-2.0"
 
 # A release's notes (ADR 0783), which its GitHub page shows as they are
 # written.

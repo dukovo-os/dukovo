@@ -1,4 +1,3 @@
-SPDX-FileCopyrightText: The Podman Authors
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0
 
@@ -10,8 +9,9 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
 - a container's network is Hull's (annotation org.dukovo.hull.network
   none), so Podman enters and sets up no network namespace here and
   refuses --network container:ID;
-- statistics come from hull events --stats ID, whose JSON is runc's
-  (stats_radix.go, tested by stats_radix_test.go);
+- statistics come from hull events --stats ID, whose JSON is runc's;
+  libpod/runtimestats reads it, in a package that builds on every system
+  so that its test runs where Podman is built;
 - podman top and pod top run ps in the container;
 - the host's memory, uptime and processors come from /processes (info);
 - the disk usage of the graph root is read with statvfs;
@@ -90,24 +90,25 @@ index 78bbf39..e636e89 100644
  
 diff --git a/libpod/container_copy_radix.go b/libpod/container_copy_radix.go
 new file mode 100644
-index 0000000..0243734
+index 0000000..0c659a8
 --- /dev/null
 +++ b/libpod/container_copy_radix.go
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,18 @@
 +//go:build !remote && radix
 +
 +package libpod
 +
 +import "context"
 +
-+// On FreeBSD, the container's mounts are in the global mount
-+// namespace so we can just execute the function directly.
++// joinMountAndExec runs f directly: Hull attaches the container's mounts in
++// the view of its own, and the root Podman reads is the layer's folder, which
++// the host reaches as it is.
 +func (c *Container) joinMountAndExec(f func() error) error {
 +	return f()
 +}
 +
-+// Similarly, we can just use resolvePath for both running and stopped
-+// containers.
++// resolveCopyTarget uses resolvePath for both running and stopped containers,
++// for the reason joinMountAndExec runs f directly.
 +func (c *Container) resolveCopyTarget(ctx context.Context, mountPoint string, containerPath string) (pathResolution, error) {
 +	return c.resolvePath(ctx, mountPoint, containerPath)
 +}
@@ -143,23 +144,43 @@ index c9c1f6d..3cfed65 100644
  
 diff --git a/libpod/container_inspect_radix.go b/libpod/container_inspect_radix.go
 new file mode 100644
-index 0000000..af68a0d
+index 0000000..7fdd4c9
 --- /dev/null
 +++ b/libpod/container_inspect_radix.go
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,52 @@
 +//go:build !remote && radix
 +
 +package libpod
 +
 +import (
++	"fmt"
++
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"go.podman.io/podman/v6/libpod/define"
 +)
 +
 +func (c *Container) platformInspectContainerHostConfig(ctrSpec *spec.Spec, hostConfig *define.InspectContainerHostConfig) error {
-+	// Not sure what to put here. FreeBSD jails use pids from the
-+	// global pool but can only see their own pids.
-+	hostConfig.PidMode = "host"
++	// PID namespace mode: each container has its own process numbers
++	// (ADR 0631), so the mode is Linux's.
++	pidMode := ""
++	if c.config.PIDNsCtr != "" {
++		pidMode = fmt.Sprintf("container:%s", c.config.PIDNsCtr)
++	} else if ctrSpec.Linux != nil {
++		for _, ns := range ctrSpec.Linux.Namespaces {
++			if ns.Type == spec.PIDNamespace {
++				if ns.Path != "" {
++					pidMode = fmt.Sprintf("ns:%s", ns.Path)
++				} else {
++					pidMode = "private"
++				}
++				break
++			}
++		}
++		if pidMode == "" {
++			pidMode = "host"
++		}
++	}
++	hostConfig.PidMode = pidMode
 +
 +	// UTS namespace mode
 +	hostConfig.UTSMode = c.NamespaceMode(spec.UTSNamespace, ctrSpec)
@@ -173,10 +194,8 @@ index 0000000..af68a0d
 +		return err
 +	}
 +
-+	// Console size
-+	// We can't actually get this for now...
-+	// So default to something sane.
-+	// TODO: Populate this.
++	// The size of the container's terminal is not read: {0, 0} is what
++	// Linux's answers where it cannot read it.
 +	hostConfig.ConsoleSize = []uint{0, 0}
 +
 +	return nil
@@ -203,10 +222,10 @@ index cfa2f64..479a73f 100644
  
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
-index 0000000..d6e6d1d
+index 0000000..c45645c
 --- /dev/null
 +++ b/libpod/container_internal_radix.go
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,379 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -430,23 +449,10 @@ index 0000000..d6e6d1d
 +		}
 +	}
 +
-+	// Hostname handling:
-+	// If we have a UTS namespace, set Hostname in the OCI spec.
-+	// Set the HOSTNAME environment variable unless explicitly overridden by
-+	// the user (already present in OCI spec). If we don't have a UTS ns,
-+	// set it to the host's hostname instead.
++	// The hostname is the spec's, and HOSTNAME is set to it unless the
++	// environment of the container has it already.
 +	hostname := c.Hostname()
-+
-+	foundUTS := true
 +	g.SetHostname(hostname)
-+
-+	if !foundUTS {
-+		tmpHostname, err := os.Hostname()
-+		if err != nil {
-+			return err
-+		}
-+		hostname = tmpHostname
-+	}
 +	needEnv := true
 +	for _, checkEnv := range g.Config.Process.Env {
 +		if strings.HasPrefix(checkEnv, "HOSTNAME=") {
@@ -565,8 +571,8 @@ index 0000000..d6e6d1d
 +
 +// containerPathIsFile returns true if the given containerPath is a file
 +func containerPathIsFile(unsafeRoot string, containerPath string) (bool, error) {
-+	// SecureJoin is used as on FreeBSD, since this is only called before the
-+	// container is started and so is not subject to races with its process.
++	// SecureJoin is enough, since this is only called before the container
++	// is started and so is not subject to races with its process.
 +	path, err := securejoin.SecureJoin(unsafeRoot, containerPath)
 +	if err != nil {
 +		return false, err
@@ -660,10 +666,10 @@ index 5cc9b3c..bfc23bc 100644
  
 diff --git a/libpod/container_stat_radix.go b/libpod/container_stat_radix.go
 new file mode 100644
-index 0000000..17a3d16
+index 0000000..d0438bb
 --- /dev/null
 +++ b/libpod/container_stat_radix.go
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,15 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -674,19 +680,17 @@ index 0000000..17a3d16
 +	"go.podman.io/buildah/copier"
 +)
 +
-+// On FreeBSD, jails use the global mount namespace, filtered to only
-+// the mounts the jail should see. This means that we can use
-+// statOnHost whether the container is running or not.
-+// container is running
++// statInContainer uses statOnHost whether the container is running or not,
++// for the reason joinMountAndExec runs f directly (container_copy_radix.go).
 +func (c *Container) statInContainer(ctx context.Context, mountPoint string, containerPath string) (*copier.StatForItem, pathResolution, error) {
 +	return c.statOnHost(ctx, mountPoint, containerPath)
 +}
 diff --git a/libpod/container_top_radix.go b/libpod/container_top_radix.go
 new file mode 100644
-index 0000000..6345c26
+index 0000000..5b9f5aa
 --- /dev/null
 +++ b/libpod/container_top_radix.go
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,128 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -815,7 +819,6 @@ index 0000000..6345c26
 +	}
 +	return stdout, nil
 +}
-+
 diff --git a/libpod/container_validate.go b/libpod/container_validate.go
 index 2e264a0..864ab4d 100644
 --- a/libpod/container_validate.go
@@ -1213,10 +1216,10 @@ index 1212b03..50f568f 100644
  
 diff --git a/libpod/networking_radix.go b/libpod/networking_radix.go
 new file mode 100644
-index 0000000..c6cefaf
+index 0000000..afb60d1
 --- /dev/null
 +++ b/libpod/networking_radix.go
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,98 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -1280,7 +1283,11 @@ index 0000000..c6cefaf
 +	return "", nil, errors.New("network namespaces are made by Hull on Dukovo, after the container is created")
 +}
 +
-+// Tear down the network of a container. Its namespace goes with its process.
++// teardownNetNS tears down the network of a container. Its namespace goes
++// with its process, so the process may be gone and its /proc/PID/ns/net with
++// it: the options carry the container's addresses, the network status that
++// setupNetNS kept (getNetworkOptions), as on Linux, for hull-network to check
++// the namespace it finds against.
 +func (r *Runtime) teardownNetNS(ctr *Container) error {
 +	if err := r.unexposeMachinePorts(ctr.config.PortMappings); err != nil {
 +		// do not return an error otherwise we would prevent network cleanup
@@ -1806,6 +1813,158 @@ index 7806a31..c3290bd 100644
  
  package libpod
  
+diff --git a/libpod/runtimestats/runtimestats.go b/libpod/runtimestats/runtimestats.go
+new file mode 100644
+index 0000000..9c17f32
+--- /dev/null
++++ b/libpod/runtimestats/runtimestats.go
+@@ -0,0 +1,92 @@
++// Package runtimestats reads the statistics that an OCI runtime prints for a
++// running container with `events --stats ID`: runc's event of type "stats",
++// as Hull prints it (hull(1)). It builds on every system, so that its
++// test runs on the machine that builds Podman for Radix.
++package runtimestats
++
++import (
++	"bytes"
++	jsonenc "encoding/json"
++	"fmt"
++)
++
++// statsEvent is the line `hull events --stats ID` prints: runc's
++// event of type "stats", whose data is runc's statistics of a container's
++// cgroups (the fields Hull fills are named in ADR 0642) and the counters of
++// its network interfaces.
++type statsEvent struct {
++	Type string `json:"type"`
++	ID   string `json:"id"`
++	Data Stats  `json:"data"`
++}
++
++// Stats holds the fields of runc's statistics that Podman reads.
++type Stats struct {
++	CPU               CPUStats           `json:"cpu"`
++	Memory            MemoryStats        `json:"memory"`
++	Pids              PidsStats          `json:"pids"`
++	Blkio             BlkioStats         `json:"blkio"`
++	NetworkInterfaces []NetworkInterface `json:"network_interfaces"`
++}
++
++// CPUStats is the processor time the container used, in nanoseconds.
++type CPUStats struct {
++	Usage struct {
++		Total  uint64 `json:"total"`
++		User   uint64 `json:"user"`
++		Kernel uint64 `json:"kernel"`
++	} `json:"usage"`
++}
++
++// MemoryStats is the memory the container holds, its peak and its limit, in bytes.
++type MemoryStats struct {
++	Usage struct {
++		Usage uint64 `json:"usage"`
++		Max   uint64 `json:"max"`
++		Limit uint64 `json:"limit"`
++	} `json:"usage"`
++}
++
++// PidsStats is the number of threads the container holds and may hold.
++type PidsStats struct {
++	Current uint64 `json:"current"`
++	Limit   uint64 `json:"limit"`
++}
++
++// BlkioStats is the bytes the container read and wrote, by operation.
++type BlkioStats struct {
++	IoServiceBytesRecursive []struct {
++		Op    string `json:"op"`
++		Value uint64 `json:"value"`
++	} `json:"ioServiceBytesRecursive"`
++}
++
++// NetworkInterface holds the counters of a network interface as
++// runc's libcontainer writes them.
++type NetworkInterface struct {
++	Name      string `json:"name"`
++	RxBytes   uint64 `json:"rx_bytes"`
++	RxPackets uint64 `json:"rx_packets"`
++	RxErrors  uint64 `json:"rx_errors"`
++	RxDropped uint64 `json:"rx_dropped"`
++	TxBytes   uint64 `json:"tx_bytes"`
++	TxPackets uint64 `json:"tx_packets"`
++	TxErrors  uint64 `json:"tx_errors"`
++	TxDropped uint64 `json:"tx_dropped"`
++}
++
++// Parse reads the one line of JSON that `events --stats` prints
++// for the container id.
++func Parse(id string, line []byte) (*Stats, error) {
++	var event statsEvent
++	if err := jsonenc.Unmarshal(bytes.TrimSpace(line), &event); err != nil {
++		return nil, fmt.Errorf("parsing the statistics of container %s: %w", id, err)
++	}
++	if event.Type != "stats" {
++		return nil, fmt.Errorf("the runtime sent an event of type %q for container %s, not its statistics", event.Type, id)
++	}
++	if event.ID != id {
++		return nil, fmt.Errorf("the runtime sent the statistics of container %s for container %s", event.ID, id)
++	}
++	return &event.Data, nil
++}
+diff --git a/libpod/runtimestats/runtimestats_test.go b/libpod/runtimestats/runtimestats_test.go
+new file mode 100644
+index 0000000..8daf148
+--- /dev/null
++++ b/libpod/runtimestats/runtimestats_test.go
+@@ -0,0 +1,48 @@
++package runtimestats
++
++import "testing"
++
++// statsFixture is the line `hull events --stats ID` prints, in the text of
++// the form hull(1) documents for it.
++const statsFixture = `{"type":"stats","id":"c1","data":{` +
++	`"cpu":{"usage":{"total":3000,"user":2000,"kernel":1000}},` +
++	`"memory":{"usage":{"usage":4096,"max":8192,"limit":16384},"raw":{}},` +
++	`"pids":{"current":3,"limit":100},` +
++	`"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":10},{"op":"write","value":20}]},` +
++	`"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}` + "\n"
++
++func TestParse(t *testing.T) {
++	s, err := Parse("c1", []byte(statsFixture))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if s.CPU.Usage.Total != 3000 || s.CPU.Usage.User != 2000 || s.CPU.Usage.Kernel != 1000 {
++		t.Errorf("cpu: %+v", s.CPU)
++	}
++	if s.Memory.Usage.Usage != 4096 || s.Memory.Usage.Max != 8192 || s.Memory.Usage.Limit != 16384 {
++		t.Errorf("memory: %+v", s.Memory)
++	}
++	if s.Pids.Current != 3 || s.Pids.Limit != 100 {
++		t.Errorf("pids: %+v", s.Pids)
++	}
++	b := s.Blkio.IoServiceBytesRecursive
++	if len(b) != 2 || b[0].Op != "read" || b[0].Value != 10 || b[1].Op != "write" || b[1].Value != 20 {
++		t.Errorf("blkio: %+v", b)
++	}
++	n := s.NetworkInterfaces
++	if len(n) != 1 || n[0].Name != "eth0" || n[0].RxBytes != 111 || n[0].TxBytes != 222 {
++		t.Errorf("network: %+v", n)
++	}
++}
++
++func TestParseRefuses(t *testing.T) {
++	if _, err := Parse("other", []byte(statsFixture)); err == nil {
++		t.Error("a line for another container was accepted")
++	}
++	if _, err := Parse("c1", []byte(`{"type":"oom","id":"c1"}`)); err == nil {
++		t.Error("an event that is not stats was accepted")
++	}
++	if _, err := Parse("c1", []byte("not json")); err == nil {
++		t.Error("bad JSON was accepted")
++	}
++}
 diff --git a/libpod/service.go b/libpod/service.go
 index c4b0164..fdf4769 100644
 --- a/libpod/service.go
@@ -1878,17 +2037,16 @@ index 1faac57..820c6e9 100644
  
 diff --git a/libpod/stats_radix.go b/libpod/stats_radix.go
 new file mode 100644
-index 0000000..a9aacbf
+index 0000000..c1bc991
 --- /dev/null
 +++ b/libpod/stats_radix.go
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,152 @@
 +//go:build !remote && radix
 +
 +package libpod
 +
 +import (
 +	"bytes"
-+	jsonenc "encoding/json"
 +	"fmt"
 +	"os/exec"
 +	"runtime"
@@ -1896,89 +2054,13 @@ index 0000000..a9aacbf
 +	"time"
 +
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/libpod/runtimestats"
 +	"go.podman.io/storage/pkg/system"
 +)
 +
-+// runtimeStatsEvent is the line `hull events --stats ID` prints: runc's
-+// event of type "stats", whose data is runc's statistics of a container's
-+// cgroups (the fields Hull fills are named in ADR 0642) and the counters of
-+// its network interfaces.
-+type runtimeStatsEvent struct {
-+	Type string       `json:"type"`
-+	ID   string       `json:"id"`
-+	Data runtimeStats `json:"data"`
-+}
-+
-+// runtimeStats holds the fields of runc's statistics that Podman reads.
-+type runtimeStats struct {
-+	CPU               runtimeCPUStats           `json:"cpu"`
-+	Memory            runtimeMemoryStats        `json:"memory"`
-+	Pids              runtimePidsStats          `json:"pids"`
-+	Blkio             runtimeBlkioStats         `json:"blkio"`
-+	NetworkInterfaces []runtimeNetworkInterface `json:"network_interfaces"`
-+}
-+
-+type runtimeCPUStats struct {
-+	Usage struct {
-+		Total  uint64 `json:"total"`
-+		User   uint64 `json:"user"`
-+		Kernel uint64 `json:"kernel"`
-+	} `json:"usage"`
-+}
-+
-+type runtimeMemoryStats struct {
-+	Usage struct {
-+		Usage uint64 `json:"usage"`
-+		Max   uint64 `json:"max"`
-+		Limit uint64 `json:"limit"`
-+	} `json:"usage"`
-+}
-+
-+type runtimePidsStats struct {
-+	Current uint64 `json:"current"`
-+	Limit   uint64 `json:"limit"`
-+}
-+
-+type runtimeBlkioStats struct {
-+	IoServiceBytesRecursive []struct {
-+		Op    string `json:"op"`
-+		Value uint64 `json:"value"`
-+	} `json:"ioServiceBytesRecursive"`
-+}
-+
-+// runtimeNetworkInterface holds the counters of a network interface as
-+// runc's libcontainer writes them.
-+type runtimeNetworkInterface struct {
-+	Name      string `json:"name"`
-+	RxBytes   uint64 `json:"rx_bytes"`
-+	RxPackets uint64 `json:"rx_packets"`
-+	RxErrors  uint64 `json:"rx_errors"`
-+	RxDropped uint64 `json:"rx_dropped"`
-+	TxBytes   uint64 `json:"tx_bytes"`
-+	TxPackets uint64 `json:"tx_packets"`
-+	TxErrors  uint64 `json:"tx_errors"`
-+	TxDropped uint64 `json:"tx_dropped"`
-+}
-+
-+// parseRuntimeStats reads the one line of JSON that `events --stats` prints
-+// for the container id.
-+func parseRuntimeStats(id string, line []byte) (*runtimeStats, error) {
-+	var event runtimeStatsEvent
-+	if err := jsonenc.Unmarshal(bytes.TrimSpace(line), &event); err != nil {
-+		return nil, fmt.Errorf("parsing the statistics of container %s: %w", id, err)
-+	}
-+	if event.Type != "stats" {
-+		return nil, fmt.Errorf("the runtime sent an event of type %q for container %s, not its statistics", event.Type, id)
-+	}
-+	if event.ID != id {
-+		return nil, fmt.Errorf("the runtime sent the statistics of container %s for container %s", event.ID, id)
-+	}
-+	return &event.Data, nil
-+}
-+
 +// runtimeStats asks the OCI runtime for the statistics of a running
 +// container.
-+func (r *ConmonOCIRuntime) runtimeStats(id string) (*runtimeStats, error) {
++func (r *ConmonOCIRuntime) runtimeStats(id string) (*runtimestats.Stats, error) {
 +	cmd := exec.Command(r.path, append(r.runtimeFlags, "events", "--stats", id)...)
 +	var stdout, stderr bytes.Buffer
 +	cmd.Stdout = &stdout
@@ -1986,7 +2068,7 @@ index 0000000..a9aacbf
 +	if err := cmd.Run(); err != nil {
 +		return nil, fmt.Errorf("reading the statistics of container %s from %s: %w: %s", id, r.name, err, strings.TrimSpace(stderr.String()))
 +	}
-+	return parseRuntimeStats(id, stdout.Bytes())
++	return runtimestats.Parse(id, stdout.Bytes())
 +}
 +
 +// getPlatformContainerStats gets the platform-specific running stats
@@ -2032,7 +2114,7 @@ index 0000000..a9aacbf
 +// networkStats names each interface's counters by the interface, as the
 +// Linux code does. A container that has no interfaces has no entries, and
 +// Podman shows 0.
-+func networkStats(interfaces []runtimeNetworkInterface) map[string]define.ContainerNetworkStats {
++func networkStats(interfaces []runtimestats.NetworkInterface) map[string]define.ContainerNetworkStats {
 +	if len(interfaces) == 0 {
 +		return nil
 +	}
@@ -2074,7 +2156,7 @@ index 0000000..a9aacbf
 +//	(now - previousSystem) is the time delta in nanoseconds, between the measurement in previousCPU
 +//
 +// and the updated value in stats.
-+func calculateCPUPercent(stats *runtimeStats, previousCPU, now, previousSystem uint64) float64 {
++func calculateCPUPercent(stats *runtimestats.Stats, previousCPU, now, previousSystem uint64) float64 {
 +	var (
 +		cpuPercent  = 0.0
 +		cpuDelta    = float64(stats.CPU.Usage.Total - previousCPU)
@@ -2087,7 +2169,7 @@ index 0000000..a9aacbf
 +	return cpuPercent
 +}
 +
-+func calculateBlockIO(stats *runtimeStats) (read uint64, write uint64) {
++func calculateBlockIO(stats *runtimestats.Stats) (read uint64, write uint64) {
 +	for _, blkIOEntry := range stats.Blkio.IoServiceBytesRecursive {
 +		switch strings.ToLower(blkIOEntry.Op) {
 +		case "read":
@@ -2110,63 +2192,6 @@ index 0000000..a9aacbf
 +		return ctrPID, define.ErrCtrStopped
 +	}
 +	return runtime.NumCPU(), nil
-+}
-+
-diff --git a/libpod/stats_radix_test.go b/libpod/stats_radix_test.go
-new file mode 100644
-index 0000000..d37be16
---- /dev/null
-+++ b/libpod/stats_radix_test.go
-@@ -0,0 +1,50 @@
-+//go:build !remote && radix
-+
-+package libpod
-+
-+import "testing"
-+
-+// statsFixture is the line `hull events --stats ID` prints, in the text of
-+// the design's section 5.3.
-+const statsFixture = `{"type":"stats","id":"c1","data":{` +
-+	`"cpu":{"usage":{"total":3000,"user":2000,"kernel":1000}},` +
-+	`"memory":{"usage":{"usage":4096,"max":8192,"limit":16384},"raw":{}},` +
-+	`"pids":{"current":3,"limit":100},` +
-+	`"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":10},{"op":"write","value":20}]},` +
-+	`"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}` + "\n"
-+
-+func TestParseRuntimeStats(t *testing.T) {
-+	s, err := parseRuntimeStats("c1", []byte(statsFixture))
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if s.CPU.Usage.Total != 3000 || s.CPU.Usage.User != 2000 || s.CPU.Usage.Kernel != 1000 {
-+		t.Errorf("cpu: %+v", s.CPU)
-+	}
-+	if s.Memory.Usage.Usage != 4096 || s.Memory.Usage.Max != 8192 || s.Memory.Usage.Limit != 16384 {
-+		t.Errorf("memory: %+v", s.Memory)
-+	}
-+	if s.Pids.Current != 3 || s.Pids.Limit != 100 {
-+		t.Errorf("pids: %+v", s.Pids)
-+	}
-+	b := s.Blkio.IoServiceBytesRecursive
-+	if len(b) != 2 || b[0].Op != "read" || b[0].Value != 10 || b[1].Op != "write" || b[1].Value != 20 {
-+		t.Errorf("blkio: %+v", b)
-+	}
-+	n := s.NetworkInterfaces
-+	if len(n) != 1 || n[0].Name != "eth0" || n[0].RxBytes != 111 || n[0].TxBytes != 222 {
-+		t.Errorf("network: %+v", n)
-+	}
-+}
-+
-+func TestParseRuntimeStatsRefuses(t *testing.T) {
-+	if _, err := parseRuntimeStats("other", []byte(statsFixture)); err == nil {
-+		t.Error("a line for another container was accepted")
-+	}
-+	if _, err := parseRuntimeStats("c1", []byte(`{"type":"oom","id":"c1"}`)); err == nil {
-+		t.Error("an event that is not stats was accepted")
-+	}
-+	if _, err := parseRuntimeStats("c1", []byte("not json")); err == nil {
-+		t.Error("bad JSON was accepted")
-+	}
 +}
 diff --git a/libpod/storage.go b/libpod/storage.go
 index 145bcdd..f7086b1 100644

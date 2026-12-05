@@ -17,8 +17,9 @@ what they do.
 Added for Podman (ports/podman): the extended attribute calls of
 Linux's, Getxattr to Fremovexattr and their L and F forms, through the
 library's; Major, Minor and Mkdev of Linux's device numbers (dev_radix.go);
-and Mount and Unmount, which fail with ENOSYS, as mlibc keeps no
-mount(2): Hull mounts a container's views, not the program (mount_radix.go).
+and Mount, with the data as a string as Linux's takes it, and Unmount,
+which fail with ENOSYS, as mlibc keeps no mount(2): Hull mounts a
+container's views, not the program (mount_radix.go).
 
 go.mod names Go 1.22, the oldest whose language this code builds with,
 so that a program whose go.mod names an older Go than 1.26 may take it
@@ -47,7 +48,6 @@ diff -ruN a/golang.org_x_sys@v0.50.0/go.mod b/golang.org_x_sys@v0.50.0/go.mod
 +// the newest it was released for, so that a program that names an older
 +// Go may take it (ADR 0600).
 +go 1.22
-Binary files a/golang.org_x_sys@v0.50.0/unix/_obj/_cgo_2.o and b/golang.org_x_sys@v0.50.0/unix/_obj/_cgo_2.o differ
 diff -ruN a/golang.org_x_sys@v0.50.0/unix/aliases.go b/golang.org_x_sys@v0.50.0/unix/aliases.go
 --- a/golang.org_x_sys@v0.50.0/unix/aliases.go
 +++ b/golang.org_x_sys@v0.50.0/unix/aliases.go
@@ -467,7 +467,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mount_radix.go b/golang.org_x_sys@v0.5
 +
 +// Mount fails with ENOSYS: Radix's C library has no mount(2), and a
 +// program's views are built by Hull, not by the program (ADR 0632).
-+func Mount(source string, target string, fstype string, flags uintptr, data *byte) error {
++func Mount(source string, target string, fstype string, flags uintptr, data string) error {
 +	return ENOSYS
 +}
 +

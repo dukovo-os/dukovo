@@ -11,8 +11,8 @@
 # Hull makes (ADR 0642). Its database is SQLite, which cgo compiles into
 # the program, as Ollama's port does (ADR 0901). Its commands run with
 # the access of whoever runs them, as command-line tools do, and docker
-# is a link to podman (ADR 0644). Podman's machine commands, which run
-# virtual machines for other systems, are left out.
+# is a command of the bundle that runs podman (ADR 0644). Podman's machine
+# commands, which run virtual machines for other systems, are left out.
 name = "podman"
 version = "6.2.1"
 summary = "runs containers from OCI images"
@@ -29,7 +29,8 @@ tag = "v6.2.1"
 id = "io.podman.podman"
 name = "Podman"
 description = "Podman and the docker command, which build, pull and run containers from OCI images on Hull, with Docker Compose through podman compose."
-commands = ["podman", "docker"]
+commands = ["podman"]
+aliases = { docker = "podman" }
 # The program is dynamic, and links the C library, through cgo.
 links = ["mlibc"]
 
