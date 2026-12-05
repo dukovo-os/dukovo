@@ -58,7 +58,7 @@
 //! When a container is refused at a step, the message names the step's
 //! kernel call.
 
-mod kernel;
+pub(crate) mod kernel;
 pub mod layout;
 
 pub use kernel::Kernel;
@@ -737,11 +737,7 @@ fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>,
         }
         Network::Space { segment, publish } => {
             let space = sys.make_network_space()?;
-            let place = sys.open_segment(segment, input.prefixes)?;
-            // The place keeps the segment alive.
-            let joined = sys.join_segment(space, place, &[], &[]);
-            sys.close(place);
-            joined?;
+            join_named(sys, space, segment, input.prefixes, &[], &[])?;
             apply_settings(sys, space, &plan.sysctl)?;
             publish_ports(sys, space, publish)?;
             Ok(Some(space))
@@ -803,10 +799,47 @@ pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), Stri
         Some(IpAddr::V6(address)) => (Vec::new(), address.octets().to_vec()),
         None => (Vec::new(), Vec::new()),
     };
-    let segment = sys.open_segment(&join.network.name, &prefixes)?;
-    let joined = sys.join_segment(space, segment, &v4, &v6);
+    join_named(sys, space, &join.network.name, &prefixes, &v4, &v6)
+}
+
+/// Gives `space` a place on the segment `name`, which the first member
+/// makes with `prefixes`, at the addresses `v4` and `v6` or the next free
+/// host where one is empty. The segment's capability is let go at once:
+/// the place keeps the segment alive.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn join_named(
+    sys: &mut dyn Spaces,
+    space: u32,
+    name: &str,
+    prefixes: &Prefixes,
+    v4: &[u8],
+    v6: &[u8],
+) -> Result<(), String> {
+    let segment = sys.open_segment(name, prefixes)?;
+    let joined = sys.join_segment(space, segment, v4, v6);
     sys.close(segment);
     joined
+}
+
+/// The network space of the process a namespace's `path` names, as a
+/// container runtime names it to join it (`/proc/PID/ns/net`); `own` is
+/// the number of `/proc/self`'s process.
+///
+/// # Errors
+///
+/// Why the path is none Hull joins, that it names another kind of
+/// namespace, or why the kernel refuses the space.
+pub fn open_network_space(sys: &mut dyn Spaces, path: &str, own: u64) -> Result<u32, String> {
+    let (pid, link) = super::plan::namespace_link(path, own)?;
+    if link != "net" {
+        return Err(format!(
+            "the path '{path}' is the process's '{link}' namespace, not its network's"
+        ));
+    }
+    sys.namespace_of(pid, NamespaceKind::Network)
 }
 
 /// `hull network disconnect`: the space leaves its segment.

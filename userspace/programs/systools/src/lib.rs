@@ -176,6 +176,8 @@ mod hostnamectl;
 mod hull;
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 mod hull_dns;
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+mod hull_network;
 mod hwinfo;
 mod iostat;
 mod ip;
@@ -380,6 +382,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("hull", hull::main),
     ("hull-monitor", hull::monitor::run::main),
     ("hull-dns", hull_dns::main),
+    ("hull-network", hull_network::main),
     ("hwinfo", hwinfo::main),
     ("ionice", priority::ionice),
     ("iostat", iostat::main),

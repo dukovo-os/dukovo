@@ -200,7 +200,7 @@ impl Directory {
                 // not wrong.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    problems.push(format!("{}: {error}", self.path.join(&name).display()))
+                    problems.push(format!("{}: {error}", self.path.join(&name).display()));
                 }
             }
         }

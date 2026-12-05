@@ -175,7 +175,7 @@ impl Definition {
 }
 
 /// An IPv4 prefix, `ADDRESS/LENGTH`, as the address of its network.
-fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
+pub(crate) fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
     let wrong = || format!("'{text}' is no IPv4 prefix: it is ADDRESS/LENGTH, as 10.89.0.0/24");
     let (address, length) = text.split_once('/').ok_or_else(wrong)?;
     let address: Ipv4Addr = address.parse().map_err(|_| wrong())?;
@@ -188,7 +188,7 @@ fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
 }
 
 /// An IPv6 prefix, `ADDRESS/LENGTH`, as the address of its network.
-fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
+pub(crate) fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
     let wrong = || format!("'{text}' is no IPv6 prefix: it is ADDRESS/LENGTH, as fd00:89::/64");
     let (address, length) = text.split_once('/').ok_or_else(wrong)?;
     let address: Ipv6Addr = address.parse().map_err(|_| wrong())?;

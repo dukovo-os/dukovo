@@ -508,12 +508,14 @@ impl<B: Binder> Servers<B> {
     }
 
     /// The names of the networks served.
+    #[cfg(test)]
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.running.keys().map(String::as_str).collect()
     }
 
     /// Whether no network is served.
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.running.is_empty()

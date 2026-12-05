@@ -33,8 +33,11 @@ or_skip = "needs a QEMU machine"
 host = "sh {here}/copy-images.sh {machine} {machine-port:22}"
 expect = "copied: images"
 
-# The name server Podman's networks use is in the image, and says its
-# name.
+# The two programs Podman's networks use are in the image, and say their
+# names.
+[[step]]
+run = "hull-network --version"
+expect = "hull-network"
 [[step]]
 run = "hull-dns --version"
 expect = "hull-dns"

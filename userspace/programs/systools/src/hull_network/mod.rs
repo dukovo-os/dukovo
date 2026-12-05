@@ -1,0 +1,305 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `hull-network`: the command line of netavark, which Podman's netavark
+//! backend runs to make a network and to put a container on it
+//! (hull-network(8)).
+//!
+//! ```text
+//! hull-network [--config DIR] [--rootless[=BOOL]] [--aardvark-binary PATH]
+//!              [--plugin-directory DIR]... COMMAND
+//!   create                  stdin: CreateConfigOptions, stdout: Network
+//!   setup NETNS             stdin: netavarkOptions, stdout: map of StatusBlock
+//!   teardown NETNS          stdin: netavarkOptions
+//!   update NETWORK --network-dns-servers LIST
+//!   --version               one line, which Podman shows in `podman info`
+//! ```
+//!
+//! Podman writes a JSON document on the standard input and reads one on
+//! the standard output of a command that succeeded. A command that fails
+//! ends with status 1 and writes `{"error": TEXT}` on the standard output
+//! instead, which `libnetwork/netavark/exec.go` decodes with no unknown
+//! field allowed; anything it has to say besides goes to the standard
+//! error, which Podman shows as netavark's log.
+//!
+//! Where to look when a container's network does not come up: the text
+//! after `netavark:` in Podman's error, then `hull-dns`'s own standard
+//! error and the files in `--config`/`aardvark-dns`, then
+//! `hull network list` for the segment the network is.
+
+mod create;
+mod setup;
+#[cfg(test)]
+mod tests;
+mod types;
+
+use std::io::{Read, Write};
+use std::net::IpAddr;
+use std::path::PathBuf;
+
+use ring::rand::{SecureRandom, SystemRandom};
+
+use crate::args::{Arg, Args};
+use crate::hull::assemble::Spaces;
+use crate::hull::assemble::kernel::Kernel;
+use crate::hull_dns::control;
+use crate::hull_dns::files::{Directory, Entry};
+use crate::util::{self, Fail, usage};
+use setup::Names;
+use types::{CreateConfig, Failure, Options};
+
+/// The folder below `--config` where the name server's files are.
+const DNS_FOLDER: &str = "aardvark-dns";
+
+/// What the command line asked for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Create,
+    Setup(String),
+    Teardown(String),
+    Update { network: String, servers: Vec<IpAddr> },
+    Version,
+}
+
+/// The global options, which only the name server's place and the
+/// command's own need.
+#[derive(Debug, PartialEq, Eq)]
+struct Invocation {
+    config: PathBuf,
+    aardvark: Option<PathBuf>,
+    command: Command,
+}
+
+/// The `hull-network` program: `main` of the tool table.
+///
+/// # Errors
+///
+/// None: a failure is the JSON error and status 1.
+pub fn main(args: &mut Args) -> Result<i32, Fail> {
+    let invocation = match parse(args) {
+        Ok(invocation) => invocation,
+        Err(failure) => return Ok(fail(&failure.message)),
+    };
+    if invocation.command == Command::Version {
+        println!("hull-network {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    let mut input = String::new();
+    if matches!(invocation.command, Command::Create | Command::Setup(_) | Command::Teardown(_))
+        && let Err(error) = std::io::stdin().read_to_string(&mut input)
+    {
+        return Ok(fail(&format!("failed to read stdin: {error}")));
+    }
+    let mut files =
+        invocation.aardvark.as_ref().filter(|binary| binary.exists()).map(|binary| Files {
+            directory: Directory::new(invocation.config.join(DNS_FOLDER)),
+            binary: binary.clone(),
+        });
+    let mut kernel = Kernel::new();
+    let names = files.as_mut().map(|files| files as &mut dyn Names);
+    match run(&invocation.command, &input, &mut kernel, names, &now(), &mut random_byte) {
+        Ok(output) => {
+            if !output.is_empty() {
+                println!("{output}");
+            }
+            let _ = std::io::stdout().flush();
+            Ok(0)
+        }
+        Err(why) => Ok(fail(&why)),
+    }
+}
+
+/// The failure as Podman reads it: the JSON on the standard output, the
+/// text on the standard error, status 1.
+fn fail(text: &str) -> i32 {
+    eprintln!("hull-network: {text}");
+    let line = serde_json::to_string(&Failure { error: text })
+        .unwrap_or_else(|_| String::from("{\"error\":\"hull-network failed\"}"));
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+    1
+}
+
+fn now() -> String {
+    crate::logd::rfc3339(util::now_ns())
+}
+
+fn random_byte() -> u8 {
+    let mut byte = [0u8];
+    // A source that fails gives the zero byte, and the prefix is tried
+    // against the used ones all the same.
+    let _ = SystemRandom::new().fill(&mut byte);
+    byte[0]
+}
+
+fn parse(args: &mut Args) -> Result<Invocation, Fail> {
+    args.stop_at_operand();
+    let mut config = PathBuf::from(".");
+    let mut aardvark = None;
+    let mut version = false;
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(ref name) if name == "version" => version = true,
+            Arg::Short('V') => version = true,
+            Arg::Long(ref name) if name == "config" => config = PathBuf::from(args.value()?),
+            Arg::Short('c') => config = PathBuf::from(args.value()?),
+            // `--rootless=true`, as Podman writes it: a network on Dukovo
+            // is the person's own either way.
+            Arg::Long(ref name) if name == "rootless" => drop(args.optional_value()),
+            Arg::Long(ref name) if name == "aardvark-binary" => {
+                let path = args.value()?;
+                aardvark = Some(PathBuf::from(path)).filter(|path| !path.as_os_str().is_empty());
+            }
+            // Directories of plugins, which are never run.
+            Arg::Long(ref name) if name == "plugin-directory" => drop(args.value()?),
+            Arg::Operand(word) => {
+                let rest: Vec<String> =
+                    args.rest().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+                let word = word.to_string_lossy().into_owned();
+                let command = command(&word, &rest)?;
+                return Ok(Invocation { config, aardvark, command });
+            }
+            other => return Err(args.unknown(&other)),
+        }
+    }
+    if version {
+        return Ok(Invocation { config, aardvark, command: Command::Version });
+    }
+    Err(usage("a command is needed: create, setup, teardown or update".into()))
+}
+
+fn command(word: &str, rest: &[String]) -> Result<Command, Fail> {
+    let one = |what: &str| match rest {
+        [one] => Ok(one.clone()),
+        _ => Err(usage(format!("{word} takes the {what}, and no more"))),
+    };
+    match word {
+        "create" => match rest {
+            [] => Ok(Command::Create),
+            _ => {
+                Err(usage("create takes no operand: the options are on its standard input".into()))
+            }
+        },
+        "setup" => one("path of the network namespace").map(Command::Setup),
+        "teardown" => one("path of the network namespace").map(Command::Teardown),
+        "update" => update_command(rest),
+        other => {
+            Err(usage(format!("'{other}' is not a command: create, setup, teardown or update")))
+        }
+    }
+}
+
+/// `update NETWORK --network-dns-servers LIST`, the option before or after
+/// the network, with its value joined by `=` or not.
+fn update_command(rest: &[String]) -> Result<Command, Fail> {
+    let mut network = None;
+    let mut servers = None;
+    let mut items = rest.iter();
+    while let Some(item) = items.next() {
+        let value = if item == "--network-dns-servers" {
+            Some(
+                items
+                    .next()
+                    .ok_or_else(|| usage("--network-dns-servers needs a value".into()))?
+                    .as_str(),
+            )
+        } else {
+            item.strip_prefix("--network-dns-servers=")
+        };
+        match value {
+            Some(list) => servers = Some(list.to_owned()),
+            None if network.is_none() && !item.starts_with('-') => network = Some(item.clone()),
+            None => return Err(usage(format!("update does not take '{item}'"))),
+        }
+    }
+    let network = network.ok_or_else(|| usage("update takes the name of a network".into()))?;
+    let servers = servers.ok_or_else(|| usage("update needs --network-dns-servers".into()))?;
+    let servers = servers
+        .split(',')
+        .filter(|text| !text.is_empty())
+        .map(|text| text.parse().map_err(|_| usage(format!("'{text}' is not an address"))))
+        .collect::<Result<Vec<IpAddr>, Fail>>()?;
+    Ok(Command::Update { network, servers })
+}
+
+/// Runs `command` with `input` on the standard input, and gives what goes
+/// on the standard output.
+fn run(
+    command: &Command,
+    input: &str,
+    sys: &mut dyn Spaces,
+    names: Option<&mut dyn Names>,
+    now: &str,
+    random: &mut dyn FnMut() -> u8,
+) -> Result<String, String> {
+    let own = u64::from(std::process::id());
+    match command {
+        Command::Create => {
+            let config: CreateConfig = serde_json::from_str(input)
+                .map_err(|error| format!("failed to load network create: {error}"))?;
+            let network = create::create(config, now, random)?;
+            serde_json::to_string(&network).map_err(|error| error.to_string())
+        }
+        Command::Setup(path) => {
+            let options = options(input)?;
+            let status = setup::setup(sys, names, path, own, &options)?;
+            serde_json::to_string(&status).map_err(|error| error.to_string())
+        }
+        Command::Teardown(path) => {
+            setup::teardown(sys, names, path, own, &options(input)?)?;
+            Ok(String::new())
+        }
+        Command::Update { network, servers } => {
+            let Some(names) = names else { return Ok(String::new()) };
+            setup::update(names, network, servers)?;
+            Ok(String::new())
+        }
+        Command::Version => Ok(String::new()),
+    }
+}
+
+fn options(input: &str) -> Result<Options, String> {
+    serde_json::from_str(input).map_err(|error| format!("failed to load network options: {error}"))
+}
+
+/// The name server's folder and program.
+struct Files {
+    directory: Directory,
+    binary: PathBuf,
+}
+
+impl Names for Files {
+    fn add(
+        &mut self,
+        network: &str,
+        segment: &str,
+        gateways: &[IpAddr],
+        servers: &[IpAddr],
+        entry: Entry,
+    ) -> Result<(), String> {
+        self.directory.add(network, segment, gateways, servers, entry).map_err(|error| {
+            format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
+        })
+    }
+
+    fn remove(&mut self, network: &str, id: &str) -> Result<(), String> {
+        self.directory.remove(network, id).map_err(|error| {
+            format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
+        })
+    }
+
+    fn set_servers(&mut self, network: &str, servers: &[IpAddr]) -> Result<bool, String> {
+        self.directory.set_servers(network, servers).map_err(|error| {
+            format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
+        })
+    }
+
+    fn refresh(&mut self, start: bool) -> Result<(), String> {
+        let signalled = control::reload(&self.directory)
+            .map_err(|error| format!("failed to send SIGHUP to the name server: {error}"))?;
+        if signalled || !start {
+            return Ok(());
+        }
+        control::start(&self.binary, &self.directory)
+    }
+}
