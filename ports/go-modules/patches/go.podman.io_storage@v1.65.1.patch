@@ -11,9 +11,9 @@ Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
 refuses it. Rootless is a user other than root, with no user namespace
 to enter and the identity mappings Hull gives (pkg/unshare). The
 storage's default run and graph roots are /system/live/containers/storage
-and /system/state/containers/storage, and its configuration is read from
-the share/containers folder of the bundle that holds the program when
-the build did not name another (pkg/configfile).
+and /system/state/containers/storage; the folder of its shipped
+configuration is the bundle's, which the build names with -ldflags
+(configfile.systemConfigPath).
 
 drivers/btrfs/btrfs_radix.go is the "btrfs" driver of Radix: it keeps
 each layer as a subvolume that Hull makes, with hull layer create
@@ -633,40 +633,6 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.
  
  package archive
  
-diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go b/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
---- a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
-+++ b/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go
-@@ -0,0 +1,30 @@
-+//go:build radix
-+
-+package configfile
-+
-+import (
-+	"os"
-+	"path/filepath"
-+)
-+
-+// A bundle keeps its files under its own folder and is installed to a path
-+// that carries its version, so the folder of the settings it ships is found
-+// from the program: bin/podman and share/containers are beside each other.
-+// A path set at build time with -ldflags still wins.
-+func init() {
-+	if systemConfigPath != builtinSystemConfigPath {
-+		return
-+	}
-+	exe, err := os.Executable()
-+	if err != nil {
-+		return
-+	}
-+	exe, err = filepath.EvalSymlinks(exe)
-+	if err != nil {
-+		return
-+	}
-+	shipped := filepath.Join(filepath.Dir(exe), "..", "share", _configPathName)
-+	if info, err := os.Stat(shipped); err == nil && info.IsDir() {
-+		systemConfigPath = filepath.Clean(shipped)
-+	}
-+}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 --- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
