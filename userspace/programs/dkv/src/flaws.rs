@@ -573,7 +573,7 @@ fn in_range(order: Order, events: &[Event], version: &str) -> Option<Option<Stri
             }
             Event::Fixed(v) if order.compare(v, version) != Ordering::Greater => affected = false,
             Event::LastAffected(v) if order.compare(v, version) == Ordering::Less => {
-                affected = false
+                affected = false;
             }
             _ => {}
         }
@@ -618,6 +618,57 @@ pub fn read_osv(data: &[u8]) -> Result<Vec<Advisory>, String> {
         entry => found.extend(Advisory::read(&entry)?),
     }
     Ok(found)
+}
+
+/// One advisory's word on a component.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// The advisory's ID.
+    pub id: String,
+    /// The other IDs it is known by.
+    pub aliases: Vec<String>,
+    /// How bad it is.
+    pub severity: Severity,
+    /// What it is, in a line.
+    pub summary: String,
+    /// The first version of the component without it, if there is one.
+    pub fixed: Option<String>,
+}
+
+/// What `advisories` say of `component`, the worst first.
+#[must_use]
+pub fn findings(component: &Component, advisories: &[Advisory]) -> Vec<Finding> {
+    let mut found: Vec<Finding> = advisories
+        .iter()
+        .filter_map(|advisory| {
+            let fixed = advisory.affects(component)?;
+            Some(Finding {
+                id: advisory.id.clone(),
+                aliases: advisory.aliases.clone(),
+                severity: advisory.severity,
+                summary: advisory.summary.clone(),
+                fixed,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.id.cmp(&b.id)));
+    found.dedup_by(|a, b| a.id == b.id);
+    found
+}
+
+/// The newest of the versions that fix `findings` of a component of
+/// `ecosystem`: the version that ends them all, if each has one.
+#[must_use]
+pub fn fixed_in(ecosystem: &str, findings: &[Finding]) -> Option<String> {
+    let order = Order::of_ecosystem(ecosystem).unwrap_or(Order::Semantic);
+    let mut newest: Option<&String> = None;
+    for finding in findings {
+        let fixed = finding.fixed.as_ref()?;
+        if newest.is_none_or(|n| order.compare(fixed, n) == Ordering::Greater) {
+            newest = Some(fixed);
+        }
+    }
+    newest.cloned()
 }
 
 /// The most an advisory in an export's zip may take unpacked.
@@ -997,6 +1048,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unfixed.affects(&distro("Debian:13", "bash", "5.2.37-2")), Some(None));
+    }
+
+    #[test]
+    fn a_components_findings_are_the_worst_first_and_end_at_the_newest_fix() {
+        let advisories = read_osv(
+            br#"[{"id": "B-2", "affected": [{"package": {"name": "curl", "ecosystem": "Alpine:v3.22"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.14.1-r2"}]}]}]},
+                 {"id": "A-1", "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+                  "affected": [{"package": {"name": "curl", "ecosystem": "Alpine:v3.22"},
+                  "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "8.14.1-r10"}]}]}]}]"#,
+        )
+        .unwrap();
+        let found = findings(&distro("Alpine:v3.22", "curl", "8.14.1-r1"), &advisories);
+        let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["A-1", "B-2"]);
+        // r10 is newer than r2, which a text comparison would not say.
+        assert_eq!(fixed_in("Alpine:v3.22", &found).as_deref(), Some("8.14.1-r10"));
+        let open = Finding { fixed: None, ..found[0].clone() };
+        assert_eq!(fixed_in("Alpine:v3.22", &[found[1].clone(), open]), None);
+        assert_eq!(fixed_in("Alpine:v3.22", &[]), None);
     }
 
     fn export(files: &[(&str, &str)]) -> Vec<u8> {

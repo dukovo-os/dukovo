@@ -121,6 +121,15 @@ network namespace of its own is.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
+*image flaws* [*--json*] [*--refresh*] [*--osv* _file_] _image_|_folder_
+	Says which known flaws the packages inside an image have (KNOWN
+	FLAWS OF AN IMAGE): a table of each package that has any, its
+	version, the version that fixes it, how bad it is, and the
+	advisories. _folder_ is an image's or a container's root folder; it
+	starts with */*, *./* or *../*, or is *.* or *..*. Anything else is
+	the name or ID of an image Podman knows. Exits 3 when it finds a
+	flaw.
+
 *network create* [*--subnet* _cidr_] [*--subnet6* _prefix_] _name_
 	Makes a network, whose prefixes are kept in _networks/name.json_
 	beneath *--root*. A container's network space joins it when the
@@ -291,12 +300,85 @@ The folder _<root>/networks/_ beside the containers' holds _name.json_,
 the prefixes of each network that *network create* made. No container's ID
 may be *networks*.
 
+# KNOWN FLAWS OF AN IMAGE
+
+*hull image flaws* reads the packages an image's folder holds and
+matches them with OSV's advisories (ADR 0647), as *bundle*(1) matches a
+bundle's components (FLAWS there).
+
+For an image's name or ID, hull asks Podman for the top layer's folder,
+_GraphDriver.Data.Dir_ of *podman image inspect*: that folder holds the
+whole image, as each layer is a snapshot of the one below it. It is the
+one place hull runs Podman. Without Podman, an image is refused with
+"give a folder, or install Podman".
+
+The release comes from _etc/os-release_ (else _usr/lib/os-release_), its
+_ID_ and _VERSION_ID_: *alpine* is OSV's *Alpine:v3.22* for 3.22.1,
+*debian* is *Debian:13*, *ubuntu* is *Ubuntu:24.04*, which matches OSV's
+*Ubuntu:24.04:LTS*. Another distribution is refused, and so is a release
+whose _os-release_ gives no _VERSION_ID_. The packages are Alpine's
+_lib/apk/db/installed_, and Debian's and Ubuntu's _var/lib/dpkg/status_
+and each file of _var/lib/dpkg/status.d_, as a distroless image keeps
+them, those whose _Status_ is *installed*. The rpm database is not read.
+No file is read through a link, in the image's folder or on the way to
+it: a link in the image may lead anywhere on this machine, so it is
+refused, which for _etc/os-release_ means that _usr/lib/os-release_ is
+read instead. A file is read only up to 64 MiB.
+
+OSV names a package of Alpine by its origin (the _o:_ line of the
+database, *curl* for *libcurl*), and a package of Debian or Ubuntu by its
+source package (_Source:_, with its version when that differs, so *libc6*
+2.41-12+b1 is *glibc* 2.41-12). The table's PACKAGE is that name, with the
+image's own names for what is built from it in brackets, and VERSION is
+that package's version, which is ordered as *apk* orders Alpine's
+versions and *dpkg* Debian's, Ubuntu's included. FIXED is the newest of
+the versions that fix the package's advisories, or *-* when one of them
+has no fix; SEVERITY is the worst of their CVSS 3 ratings, *unknown* when
+OSV gives none. Advisories that are withdrawn are left out.
+
+*Nothing about the image leaves this machine.* OSV's whole export for the
+distribution (*https://osv-vulnerabilities.storage.googleapis.com/*
+_Alpine_*/all.zip*; _Debian_, _Ubuntu_) is fetched over HTTPS and matched
+here. It is kept as _Alpine.zip_ in _~/.cache/hull/osv_, and for root in
+_/system/state/hull/osv_. A copy under a day old is used as it is;
+*--refresh* fetches a new one anyway. With no network, an older copy is
+used, the date of it is on the output's first line, and a note on the
+standard error says why a new one was not fetched; with no copy at all
+the command fails. The Ubuntu export is about 1 GB: it is fetched once
+a day at most, and read without being held in memory. A file in an export
+that cannot be read is counted on the standard error and the rest are
+used.
+
+*--osv* _file_ reads that export instead, and never fetches: for a
+machine that has no network, and for tests, which put _Alpine.zip_ or
+_Debian.zip_ made as OSV's own are beside the image.
+
+*--json* prints one line of JSON (ADR 0541) in place of the table:
+
+*image*, *release*, *packages*
+	The argument, OSV's name for the release, and how many packages the
+	image holds.
+
+*osv*
+	An object: *made*, when the copy of the export was fetched;
+	*advisories*, how many it holds; *unreadable*, how many files in it
+	could not be read; and *not_fetched*, why a newer copy was not
+	fetched when one was tried, or *null*.
+
+*flaws*
+	Each package that has any, an object: *package* and *version*, as
+	the table's; *installed*, the image's own names for it; *fixed* and
+	*severity*, as the table's (*null* for no fix); and *advisories*,
+	each an object with *id*, *aliases*, *severity*, *summary* and
+	*fixed*, the worst first.
+
 # EXIT STATUS
 
 0 when the command did what was asked; *run* and *exec* without
 *--detach* exit with the status of their process, 128 and the signal's
-number for one a signal ended. 1 on any failure, whose message is on the
-standard error and in the *--log* file.
+number for one a signal ended. *image flaws* exits 0 when it found no
+known flaw and 3 when it found some. 1 on any failure, whose message is
+on the standard error and in the *--log* file.
 
 # EXAMPLES
 
@@ -320,6 +402,16 @@ $ hull network disconnect default demo
 $ hull network connect --ip 10.89.0.10 lab demo
 $ hull network publish demo 8080:80
 $ hull state demo
+```
+
+An image's known flaws, from its folder, as a script reads them:
+
+```
+$ hull image flaws ~/containers/layers/$top
+Alpine:v3.22: 1 of 14 packages have known flaws, by OSV's list of 2026-11-30.
+PACKAGE         VERSION    FIXED      SEVERITY  ADVISORIES
+curl (libcurl)  8.14.1-r1  8.14.1-r4  high      ALPINE-CVE-2026-6276
+$ hull image flaws --json ~/containers/layers/$top | jq '.flaws[].package'
 ```
 
 # SEE ALSO
