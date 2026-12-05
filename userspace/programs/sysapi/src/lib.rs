@@ -8,8 +8,9 @@
 //! socket, a fork, folders reached without following links, the
 //! accounts' entries, local time, the C library's patterns, a driver's
 //! card, the BMC's interface, mapped memory and accesses a test needs to
-//! happen, the kernel's own interface, the descriptor numbers a shell
-//! keeps, and on Linux what the lab's Linux programs need.
+//! happen, the kernel's own interface, the sockets of a network space the
+//! program holds, the descriptor numbers a shell keeps, and on Linux what
+//! the lab's Linux programs need.
 //! It is the one place in user space, beside the runtime, where such a
 //! call is written, so it is where a review of how a program meets the
 //! system starts.
@@ -42,6 +43,7 @@ pub mod poll;
 pub mod process;
 pub mod random;
 pub mod signal;
+pub mod space;
 pub mod system;
 pub mod terminal;
 pub mod text;

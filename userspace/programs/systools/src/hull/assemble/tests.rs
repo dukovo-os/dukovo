@@ -26,6 +26,8 @@ struct Fake {
     programs: BTreeSet<String>,
     /// The place a space has on its segment, which `place` says.
     place: Option<Place>,
+    /// How many `publish` calls succeed before the next one fails.
+    publishes_allowed: Option<usize>,
 }
 
 impl Fake {
@@ -74,6 +76,53 @@ impl Fake {
     }
 }
 
+impl Spaces for Fake {
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
+        self.make(format!("namespace_of {pid} {kind:?}"))
+    }
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
+        self.make(format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6))
+    }
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed> {
+        self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
+    }
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
+        self.call(format!("leave_segment {space}"))
+    }
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
+        if let Some(allowed) = &mut self.publishes_allowed {
+            if *allowed == 0 {
+                self.calls.push(format!("publish {space} {} {}", port.protocol.name(), port.host));
+                return Err("publish: refused".into());
+            }
+            *allowed -= 1;
+        }
+        let address = port.address.map_or(String::new(), |address| format!(" on {address}"));
+        self.call(format!(
+            "publish {space} {} {} {}{address}",
+            port.protocol.name(),
+            port.host,
+            port.container
+        ))
+    }
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
+        self.call(format!("unpublish {space} {} {host}", protocol.name()))
+    }
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
+        self.call(format!("place {space}"))?;
+        Ok(self.place.clone())
+    }
+    fn close(&mut self, slot: u32) {
+        self.calls.push(format!("close {slot}"));
+    }
+}
+
 impl System for Fake {
     fn create_domain(
         &mut self,
@@ -102,45 +151,11 @@ impl System for Fake {
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed> {
         self.make(format!("make_host_name {name:?} {domain:?}"))
     }
-    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
-        self.make(format!("namespace_of {pid} {kind:?}"))
-    }
     fn make_network_space(&mut self) -> Result<u32, Failed> {
         self.make("make_network_space")
     }
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
-        self.make(format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6))
-    }
-    fn join_segment(
-        &mut self,
-        space: u32,
-        segment: u32,
-        v4: &[u8],
-        v6: &[u8],
-    ) -> Result<(), Failed> {
-        self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
-    }
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        self.call(format!("leave_segment {space}"))
-    }
     fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed> {
         self.call(format!("set_setting {space} {name} {value}"))
-    }
-    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
-        let address = port.address.map_or(String::new(), |address| format!(" on {address}"));
-        self.call(format!(
-            "publish {space} {} {} {}{address}",
-            port.protocol.name(),
-            port.host,
-            port.container
-        ))
-    }
-    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
-        self.call(format!("unpublish {space} {} {host}", protocol.name()))
-    }
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        self.call(format!("place {space}"))?;
-        Ok(self.place.clone())
     }
     fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed> {
         self.make(format!("make_view_shared {of}"))
@@ -259,9 +274,6 @@ impl System for Fake {
     }
     fn stop(&mut self, domain: u32) {
         self.calls.push(format!("stop {domain}"));
-    }
-    fn close(&mut self, slot: u32) {
-        self.calls.push(format!("close {slot}"));
     }
 }
 
@@ -983,6 +995,37 @@ fn a_container_with_no_network_namespace_is_on_the_persons_network() {
     let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
     result.unwrap();
     assert!(!fake.has("set_setting"));
+}
+
+#[test]
+fn a_port_that_cannot_be_published_takes_the_ones_before_it_back() {
+    let port = |host, protocol| Publish { host, container: 80, protocol, address: None };
+    let ports = [port(8080, Protocol::Tcp), port(8081, Protocol::Udp), port(8082, Protocol::Tcp)];
+    let mut fake = Fake::new();
+    fake.publishes_allowed = Some(2);
+    let refused = publish_ports(&mut fake, 1000, &ports).unwrap_err();
+    assert_eq!(refused, "publish: refused");
+    // The last that was published goes first.
+    let published: Vec<&str> = fake
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("publish") || call.starts_with("unpublish"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        published,
+        [
+            "publish 1000 tcp 8080 80",
+            "publish 1000 udp 8081 80",
+            "publish 1000 tcp 8082",
+            "unpublish 1000 udp 8081",
+            "unpublish 1000 tcp 8080",
+        ]
+    );
+    let mut fake = Fake::new();
+    publish_ports(&mut fake, 1000, &ports).unwrap();
+    unpublish_ports(&mut fake, 1000, &ports).unwrap();
+    assert_eq!(fake.all("unpublish").len(), 3);
 }
 
 #[test]

@@ -53,6 +53,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"linuxd", "the linux-view boot test's: linux starts it beside each Linux program"},
 		{"hull", "the containers-runtime boot test's: it runs OCI containers from images that test unpacks into a person's Btrfs home"},
 		{"hull-monitor", "the containers-monitor boot test's: it watches a container hull starts, as Podman starts conmon"},
+		{"hull-dns", "the containers-podman boot test's: hull-network starts it, as netavark starts aardvark-dns, to answer the containers' names"},
 		{"setfacl", "the signin boot test's: alice shares a folder with bob"},
 		{"getfacl", "the signin boot test's: it shows the list a file took of its folder"},
 		{"netd", "the dhcp boot test's service: it sets a card up by DHCP, which only QEMU's network answers"},

@@ -28,7 +28,7 @@
 //! [`image`] unpacks and keeps the images' layers. [`monitor`] is
 //! hull-monitor, which Podman starts as it starts conmon.
 
-mod assemble;
+pub(crate) mod assemble;
 mod cli;
 mod commands;
 mod config;
@@ -41,8 +41,8 @@ mod hooks;
 mod image;
 mod keeper;
 pub mod monitor;
-mod network;
-mod plan;
+pub(crate) mod network;
+pub(crate) mod plan;
 pub mod seccomp;
 mod spec;
 mod state;

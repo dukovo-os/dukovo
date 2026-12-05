@@ -174,6 +174,8 @@ mod hostnamectl;
 // Dukovo runs.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 mod hull;
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+mod hull_dns;
 mod hwinfo;
 mod iostat;
 mod ip;
@@ -377,6 +379,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("hostnamectl", hostnamectl::main),
     ("hull", hull::main),
     ("hull-monitor", hull::monitor::run::main),
+    ("hull-dns", hull_dns::main),
     ("hwinfo", hwinfo::main),
     ("ionice", priority::ionice),
     ("iostat", iostat::main),

@@ -565,7 +565,7 @@ mod running {
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
         KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made,
-        Program, System,
+        Program, Spaces, System,
     };
     use crate::hull::commands::{CONFIG, own_ids};
     use crate::hull::network::{self, Join, Unpublish};

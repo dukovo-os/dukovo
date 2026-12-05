@@ -33,6 +33,12 @@ or_skip = "needs a QEMU machine"
 host = "sh {here}/copy-images.sh {machine} {machine-port:22}"
 expect = "copied: images"
 
+# The name server Podman's networks use is in the image, and says its
+# name.
+[[step]]
+run = "hull-dns --version"
+expect = "hull-dns"
+
 # Steps 1, 2 and 4, each with the value it measured if it fails.
 [[step]]
 run = "sh /users/lab/containers-disk/run-network.sh lab"

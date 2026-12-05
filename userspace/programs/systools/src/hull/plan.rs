@@ -681,46 +681,49 @@ fn link_name(kind: &str) -> &str {
     }
 }
 
-/// The process a namespace's `path` names, `/proc/PID/ns/NAME` or
-/// `/proc/self/ns/NAME`, for the type `kind`.
+/// The process and the link's name that a namespace's `path` gives,
+/// `/proc/PID/ns/NAME` or `/proc/self/ns/NAME` (the process `own` is
+/// `self`): the way a container runtime names a namespace to join, and
+/// that `hull-network` is given for a container's network.
 ///
 /// Only a path that names a process's own link is taken: a namespace is
 /// joined through its process (`namespace_of`), and the kernel gives each
-/// process's namespaces to its own person alone. The link's name must be
-/// the type's, as the specification asks, and a type Hull cannot join
-/// (`mount`) is refused here, with why.
-fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
-    let name = link_name(kind);
+/// process's namespaces to its own person alone.
+///
+/// # Errors
+///
+/// Why the path is none, to follow `its path '...'`.
+pub fn namespace_link(path: &str, own: u64) -> Result<(u64, &str), String> {
     let form = "of the form /proc/PID/ns/NAME or /proc/self/ns/NAME";
     let Some((process, link)) = path
         .strip_prefix("/proc/")
         .and_then(|rest| rest.split_once("/ns/"))
         .filter(|(process, link)| !process.is_empty() && !link.contains('/'))
     else {
-        return unsupported(
-            field,
-            &format!(
-                "its path '{path}' is none Hull joins: a namespace is joined by a path {form}"
-            ),
-        );
+        return Err(format!(
+            "its path '{path}' is none Hull joins: a namespace is joined by a path {form}"
+        ));
     };
-    let pid = if process == "self" {
-        own.pid
-    } else {
-        // A number as /proc writes it: digits alone, none leading with 0.
-        let digits = process.bytes().all(|byte| byte.is_ascii_digit()) && !process.starts_with('0');
-        match process.parse::<u64>() {
-            Ok(pid) if digits => pid,
-            _ => {
-                return unsupported(
-                    field,
-                    &format!(
-                        "its path '{path}' names '{process}' for a process, and a path is {form}"
-                    ),
-                );
-            }
+    if process == "self" {
+        return Ok((own, link));
+    }
+    // A number as /proc writes it: digits alone, none leading with 0.
+    let digits = process.bytes().all(|byte| byte.is_ascii_digit()) && !process.starts_with('0');
+    match process.parse::<u64>() {
+        Ok(pid) if digits => Ok((pid, link)),
+        _ => {
+            Err(format!("its path '{path}' names '{process}' for a process, and a path is {form}"))
         }
-    };
+    }
+}
+
+/// The process a namespace's `path` names, for the type `kind`.
+///
+/// The link's name must be the type's, as the specification asks, and a
+/// type Hull cannot join (`mount`) is refused here, with why.
+fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
+    let name = link_name(kind);
+    let (pid, link) = namespace_link(path, own.pid).or_else(|why| unsupported(field, &why))?;
     if link != name {
         let why = if NAMESPACES.iter().any(|other| link_name(other) == link) || link == "time" {
             format!("it is the process's '{link}' namespace, and the type is '{kind}'")
@@ -2363,6 +2366,20 @@ mod tests {
             );
             assert!(message.contains(path), "{path}: {message}");
         }
+    }
+
+    #[test]
+    fn a_namespace_link_gives_its_process_and_name() {
+        assert_eq!(namespace_link("/proc/4242/ns/net", 7), Ok((4242, "net")));
+        assert_eq!(namespace_link("/proc/self/ns/user", 7), Ok((7, "user")));
+        let refused = namespace_link("/proc/077/ns/net", 7).unwrap_err();
+        assert_eq!(
+            refused,
+            "its path '/proc/077/ns/net' names '077' for a process, and a path is of the form \
+             /proc/PID/ns/NAME or /proc/self/ns/NAME"
+        );
+        let refused = namespace_link("/var/run/netns/blue", 7).unwrap_err();
+        assert!(refused.starts_with("its path '/var/run/netns/blue' is none Hull joins"));
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub const CD: u16 = 1 << 4;
 
 /// Response codes. No error.
 pub const NOERROR: u16 = 0;
+/// The query was malformed.
+pub const FORMERR: u16 = 1;
 /// The server failed.
 pub const SERVFAIL: u16 = 2;
 /// No such name.
@@ -359,6 +361,16 @@ pub fn failure(query: &[u8], question: &Question, rcode: u16) -> Vec<u8> {
     answer_start(query, question, rcode)
 }
 
+/// The answer to a query that does not hold one question: FORMERR with
+/// the header alone, numbered as the query was. `None` for bytes too
+/// short to hold a header.
+pub fn format_error(query: &[u8]) -> Option<Vec<u8>> {
+    let mut out = query.get(..HEADER)?.to_vec();
+    out[2..4].copy_from_slice(&(QR | RA | FORMERR).to_be_bytes());
+    out[4..12].fill(0);
+    Some(out)
+}
+
 /// `answer`, cut to its header and question with the TC bit set if it is
 /// longer than `max`, as a UDP client is told to ask again over TCP.
 pub fn fit(answer: Vec<u8>, max: usize) -> Vec<u8> {
@@ -462,6 +474,86 @@ pub fn address_answer(
             out.extend_from_slice(&ttl.to_be_bytes());
             out.extend_from_slice(&(data.len() as u16).to_be_bytes());
             out.extend_from_slice(&data);
+            count += 1;
+        }
+    }
+    out[6..8].copy_from_slice(&count.to_be_bytes());
+    out
+}
+
+/// The address a reverse name is for: `4.3.2.1.in-addr.arpa` is 1.2.3.4,
+/// and a name of 32 nibbles below `ip6.arpa` is an IPv6 address (RFC 1035
+/// 3.5, RFC 3596 2.5). `None` for any other name.
+pub fn reverse_address(name: &str) -> Option<IpAddr> {
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    if let Some(labels) = name.strip_suffix(".in-addr.arpa") {
+        let mut octets = [0u8; 4];
+        let mut parts = labels.split('.').rev();
+        for octet in &mut octets {
+            let part = parts.next()?;
+            // Digits alone, as an address writes them: no sign, no leading zero.
+            if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            if part.len() > 1 && part.starts_with('0') {
+                return None;
+            }
+            *octet = part.parse().ok()?;
+        }
+        return parts.next().is_none().then_some(IpAddr::V4(Ipv4Addr::from(octets)));
+    }
+    let labels = name.strip_suffix(".ip6.arpa")?;
+    let mut value = 0u128;
+    let mut count = 0;
+    for label in labels.split('.').rev() {
+        let [digit] = label.as_bytes() else { return None };
+        value = value << 4 | u128::from(char::from(*digit).to_digit(16)?);
+        count += 1;
+    }
+    (count == 32).then_some(IpAddr::V6(Ipv6Addr::from(value)))
+}
+
+/// The answer to `query`, a PTR question: a PTR record for each of
+/// `names`, each kept `ttl` seconds. NXDOMAIN if there are none. A name
+/// with an empty label or one over 63 bytes is left out.
+pub fn name_answer(query: &[u8], question: &Question, names: &[String], ttl: u32) -> Vec<u8> {
+    let mut data = Vec::new();
+    for name in names {
+        let mut encoded = Vec::with_capacity(name.len() + 2);
+        let trimmed = name.strip_suffix('.').unwrap_or(name);
+        let labels = trimmed.split('.').map(|label| {
+            u8::try_from(label.len())
+                .ok()
+                .filter(|&len| (1..64).contains(&len))
+                .map(|len| (len, label))
+        });
+        let mut whole = !trimmed.is_empty();
+        for label in labels {
+            let Some((len, label)) = label else {
+                whole = false;
+                break;
+            };
+            encoded.push(len);
+            encoded.extend_from_slice(label.as_bytes());
+        }
+        if whole {
+            encoded.push(0);
+            data.push(encoded);
+        }
+    }
+    let rcode = if data.is_empty() { NXDOMAIN } else { NOERROR };
+    let mut out = answer_start(query, question, rcode);
+    let asked = question.qtype == PTR || question.qtype == ANY;
+    let mut count = 0u16;
+    if asked && (question.qclass == IN || question.qclass == ANY) {
+        for encoded in data.iter().take(usize::from(u16::MAX)) {
+            // A pointer to the question's name.
+            out.extend_from_slice(&[0xc0, HEADER as u8]);
+            out.extend_from_slice(&PTR.to_be_bytes());
+            out.extend_from_slice(&IN.to_be_bytes());
+            out.extend_from_slice(&ttl.to_be_bytes());
+            out.extend_from_slice(&(encoded.len() as u16).to_be_bytes());
+            out.extend_from_slice(encoded);
             count += 1;
         }
     }
@@ -700,6 +792,66 @@ mod tests {
         assert_eq!(query(&"a".repeat(64), A, 1, 512), None);
         assert_eq!(type_by_name("aaaa"), Some(AAAA));
         assert_eq!(type_by_name("TYPE65"), Some(65));
+    }
+
+    #[test]
+    fn a_query_with_no_single_question_is_a_format_error() {
+        let mut two = query("web", A, 9, 512).unwrap();
+        two[5] = 2;
+        let out = format_error(&two).unwrap();
+        assert_eq!(out.len(), HEADER);
+        let header = header(&out).unwrap();
+        assert_eq!((header.id, header.flags, header.rcode()), (9, QR | RA | FORMERR, FORMERR));
+        assert_eq!((header.questions, header.answers, header.authorities), (0, 0, 0));
+        assert_eq!(format_error(&two[..5]), None);
+    }
+
+    #[test]
+    fn a_reverse_name_is_the_address_it_spells_backwards() {
+        assert_eq!(reverse_address("2.0.89.10.in-addr.arpa"), Some("10.89.0.2".parse().unwrap()));
+        assert_eq!(reverse_address("2.0.89.10.IN-ADDR.ARPA."), Some("10.89.0.2".parse().unwrap()));
+        let v6 = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.8.0.0.0.0.d.f.ip6.arpa";
+        assert_eq!(reverse_address(v6), Some("fd00:89::1".parse().unwrap()));
+        for not in [
+            "10.89.0.in-addr.arpa",
+            "1.2.0.89.10.in-addr.arpa",
+            "256.0.89.10.in-addr.arpa",
+            "02.0.89.10.in-addr.arpa",
+            "+2.0.89.10.in-addr.arpa",
+            "a.0.89.10.in-addr.arpa",
+            "web.dns.podman",
+            "1.0.0.ip6.arpa",
+            "g.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.8.0.0.0.0.d.f.ip6.arpa",
+            "10.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.8.0.0.0.0.d.f.ip6.arpa",
+        ] {
+            assert_eq!(reverse_address(not), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_question_is_answered_with_the_names_given() {
+        let q = query("2.0.89.10.in-addr.arpa", PTR, 11, 512).unwrap();
+        let asked = question(&q).unwrap();
+        let names = vec!["web.dns.podman".to_string(), "db".to_string()];
+        let a = name_answer(&q, &asked, &names, 60);
+        assert!(answers(&a, &asked));
+        let got = records(&a).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].rtype, got[0].ttl), (PTR, 60));
+        assert_eq!(read_name(&a, got[0].data.0).unwrap().0, "web.dns.podman");
+        assert_eq!(read_name(&a, got[1].data.0).unwrap().0, "db");
+        assert_eq!(header(&a).unwrap().id, 11);
+        let none = name_answer(&q, &asked, &[], 60);
+        assert_eq!(header(&none).unwrap().rcode(), NXDOMAIN);
+        let broken = name_answer(&q, &asked, &["a..b".to_string(), "x".repeat(64)], 60);
+        assert_eq!(header(&broken).unwrap().rcode(), NXDOMAIN);
+        // A name that is there with no record of the type asked: no error, no records.
+        let q = query("2.0.89.10.in-addr.arpa", A, 11, 512).unwrap();
+        let none_of_type = name_answer(&q, &question(&q).unwrap(), &names, 60);
+        assert_eq!(
+            (header(&none_of_type).unwrap().rcode(), header(&none_of_type).unwrap().answers),
+            (NOERROR, 0)
+        );
     }
 
     #[test]

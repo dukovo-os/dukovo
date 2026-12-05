@@ -143,10 +143,45 @@ const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 /// Something that failed, in words that name the call.
 pub type Failed = String;
 
+/// The kernel calls that put a network space on a segment and publish its
+/// ports: the part of [`System`] that `hull-network` makes as well, when
+/// Podman has it set a container's network up. Each that opens a segment
+/// or a space returns the slot it put it in, which stays the caller's
+/// until [`Spaces::close`].
+pub trait Spaces {
+    /// `process namespace_of` the `kind` of process `pid`'s, as the
+    /// capability a process joins.
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed>;
+    /// `network open_segment` of the person's segment `name`, which the
+    /// first member makes with `prefixes`.
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed>;
+    /// `network_space join_segment` of `space` on the segment in
+    /// `segment`, taking the address `v4` and `v6` give, or the next free
+    /// host where one is empty.
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed>;
+    /// `network_space leave_segment`.
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
+    /// `network_space publish`.
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
+    /// `network_space unpublish`.
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
+    /// `network_space info`: the space's place on its segment, or `None`
+    /// for a space on none.
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
+    /// Deletes the capability in `slot`.
+    fn close(&mut self, slot: u32);
+}
+
 /// The kernel calls `create`, the keeper and `exec` make. Each that makes
 /// an object returns the slot it put it in, which stays the caller's until
-/// [`System::close`].
-pub trait System {
+/// [`Spaces::close`].
+pub trait System: Spaces {
     /// `resource_domain create` below `parent`, with every right.
     fn create_domain(
         &mut self,
@@ -171,35 +206,10 @@ pub trait System {
     fn make_user_map(&mut self, users: &[u8], groups: &[u8]) -> Result<u32, Failed>;
     /// `process make_host_name`.
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed>;
-    /// `process namespace_of` the `kind` of process `pid`'s, as the
-    /// capability a process joins.
-    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed>;
     /// `network make_space`, through the person's network capabilities.
     fn make_network_space(&mut self) -> Result<u32, Failed>;
-    /// `network open_segment` of the person's segment `name`, which the
-    /// first member makes with `prefixes`.
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed>;
-    /// `network_space join_segment` of `space` on the segment in
-    /// `segment`, taking the address `v4` and `v6` give, or the next free
-    /// host where one is empty.
-    fn join_segment(
-        &mut self,
-        space: u32,
-        segment: u32,
-        v4: &[u8],
-        v6: &[u8],
-    ) -> Result<(), Failed>;
-    /// `network_space leave_segment`.
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
     /// `network_space setting` of `name`, changed to `value`.
     fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed>;
-    /// `network_space publish`.
-    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
-    /// `network_space unpublish`.
-    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
-    /// `network_space info`: the space's place on its segment, or `None`
-    /// for a space on none.
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
     /// `capability derive` of `slot` with `rights`.
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed>;
     /// `directory map_owners` of `tree` through the user map.
@@ -275,8 +285,6 @@ pub trait System {
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
     /// `resource_domain stop`: ends what a failed `create` started.
     fn stop(&mut self, domain: u32);
-    /// Deletes the capability in `slot`.
-    fn close(&mut self, slot: u32);
 }
 
 /// What `create` opened before the assembly, by slot.
@@ -735,12 +743,45 @@ fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>,
             sys.close(place);
             joined?;
             apply_settings(sys, space, &plan.sysctl)?;
-            for port in publish {
-                sys.publish(space, port)?;
-            }
+            publish_ports(sys, space, publish)?;
             Ok(Some(space))
         }
     }
+}
+
+/// Publishes each of `ports` of `space`. A port that fails takes the ones
+/// published before it back, so that the failure leaves the space as it
+/// was.
+///
+/// # Errors
+///
+/// The first port that could not be published, with why.
+pub fn publish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> Result<(), String> {
+    for (done, port) in ports.iter().enumerate() {
+        if let Err(why) = sys.publish(space, port) {
+            // The refusal of the port is the failure to report; one the
+            // takings back meet is no news beside it.
+            let _ = unpublish_ports(sys, space, &ports[..done]);
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// Takes the publication of each of `ports` back, the last first, and
+/// goes on past one that fails.
+///
+/// # Errors
+///
+/// The first that could not be taken back.
+pub fn unpublish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> Result<(), String> {
+    let mut first = None;
+    for port in ports.iter().rev() {
+        if let Err(why) = sys.unpublish(space, port.protocol, port.host) {
+            first.get_or_insert(why);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// `hull network connect`: the space in `space` takes a place on the

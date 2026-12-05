@@ -29,7 +29,7 @@ use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
-use super::{Failed, GIVEN, READ_ONLY, System};
+use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
 use crate::hull::network::{Place, Prefixes};
 use crate::hull::plan::{Protocol, Publish};
 use crate::ip::through_slots;
@@ -123,6 +123,98 @@ fn relative(path: &str) -> &[u8] {
     path.trim_start_matches('/').as_bytes()
 }
 
+impl Spaces for Kernel {
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
+        let name = match kind {
+            NamespaceKind::Numbers => "pid",
+            NamespaceKind::Users => "user",
+            NamespaceKind::Host => "uts",
+            NamespaceKind::Network => "network",
+            NamespaceKind::Ipc => "ipc",
+            NamespaceKind::Mount => "mount",
+            NamespaceKind::Cgroup => "cgroup",
+        };
+        self.make(&format!("joining the {name} namespace of process {pid}"), |to| {
+            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, kind, to)
+        })
+    }
+
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
+        self.make(&format!("opening the network {name}"), |to| {
+            through_slots(|slot| {
+                network::open_segment(&SYS, slot, name.as_bytes(), &prefixes.v4, &prefixes.v6, to)
+            })
+        })
+    }
+
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed> {
+        network_space::join_segment(&SYS, space, segment, v4, v6)
+            .map_err(failed("joining its network"))
+    }
+
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
+        network_space::leave_segment(&SYS, space).map_err(failed("leaving its network"))
+    }
+
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
+        // The family, 4 or 6, then 16 bytes of the address; empty for all.
+        let address: Vec<u8> = match port.address {
+            None => Vec::new(),
+            Some(std::net::IpAddr::V4(ip)) => {
+                [4].into_iter().chain(ip.octets()).chain([0; 12]).collect()
+            }
+            Some(std::net::IpAddr::V6(ip)) => [6].into_iter().chain(ip.octets()).collect(),
+        };
+        network_space::publish(
+            &SYS,
+            space,
+            protocol(port.protocol),
+            u32::from(port.host),
+            u32::from(port.container),
+            &address,
+        )
+        .map_err(failed(&format!(
+            "publishing {} port {}",
+            port.protocol.name(),
+            port.host
+        )))
+    }
+
+    fn unpublish(&mut self, space: u32, kind: Protocol, host: u16) -> Result<(), Failed> {
+        network_space::unpublish(&SYS, space, protocol(kind), u32::from(host))
+            .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
+    }
+
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
+        let mut bytes = [0u8; SpaceInfo::SIZE];
+        let info = network_space::info(&SYS, space, &mut bytes)
+            .map_err(failed("its place on its network"))?;
+        if !info.has_place {
+            return Ok(None);
+        }
+        let octets = |at: usize| -> [u8; 16] { bytes[at..at + 16].try_into().unwrap_or_default() };
+        let v4 = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+        let v6 = std::net::Ipv6Addr::from(octets(SpaceInfo::OFFSET_V6));
+        let length = usize::from(bytes[SpaceInfo::OFFSET_NAME_LEN]).min(16);
+        let name = &bytes[SpaceInfo::OFFSET_NAME..SpaceInfo::OFFSET_NAME + length];
+        Ok(Some(Place {
+            segment: String::from_utf8_lossy(name).into_owned(),
+            ipv4: Some(v4).filter(|ip| !ip.is_unspecified()),
+            ipv6: Some(v6).filter(|ip| !ip.is_unspecified()),
+        }))
+    }
+
+    fn close(&mut self, slot: u32) {
+        self.held.remove(&slot);
+    }
+}
+
 impl System for Kernel {
     fn create_domain(
         &mut self,
@@ -187,48 +279,10 @@ impl System for Kernel {
         })
     }
 
-    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
-        let name = match kind {
-            NamespaceKind::Numbers => "pid",
-            NamespaceKind::Users => "user",
-            NamespaceKind::Host => "uts",
-            NamespaceKind::Network => "network",
-            NamespaceKind::Ipc => "ipc",
-            NamespaceKind::Mount => "mount",
-            NamespaceKind::Cgroup => "cgroup",
-        };
-        self.make(&format!("joining the {name} namespace of process {pid}"), |to| {
-            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, kind, to)
-        })
-    }
-
     fn make_network_space(&mut self) -> Result<u32, Failed> {
         self.make("making its network space", |to| {
             through_slots(|slot| network::make_space(&SYS, slot, to))
         })
-    }
-
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
-        self.make(&format!("opening the network {name}"), |to| {
-            through_slots(|slot| {
-                network::open_segment(&SYS, slot, name.as_bytes(), &prefixes.v4, &prefixes.v6, to)
-            })
-        })
-    }
-
-    fn join_segment(
-        &mut self,
-        space: u32,
-        segment: u32,
-        v4: &[u8],
-        v6: &[u8],
-    ) -> Result<(), Failed> {
-        network_space::join_segment(&SYS, space, segment, v4, v6)
-            .map_err(failed("joining its network"))
-    }
-
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        network_space::leave_segment(&SYS, space).map_err(failed("leaving its network"))
     }
 
     fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed> {
@@ -236,54 +290,6 @@ impl System for Kernel {
         network_space::setting(&SYS, space, name.as_bytes(), value.as_bytes(), true, &mut shown)
             .map(drop)
             .map_err(failed(&format!("setting {name}")))
-    }
-
-    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
-        // The family, 4 or 6, then 16 bytes of the address; empty for all.
-        let address: Vec<u8> = match port.address {
-            None => Vec::new(),
-            Some(std::net::IpAddr::V4(ip)) => {
-                [4].into_iter().chain(ip.octets()).chain([0; 12]).collect()
-            }
-            Some(std::net::IpAddr::V6(ip)) => [6].into_iter().chain(ip.octets()).collect(),
-        };
-        network_space::publish(
-            &SYS,
-            space,
-            protocol(port.protocol),
-            u32::from(port.host),
-            u32::from(port.container),
-            &address,
-        )
-        .map_err(failed(&format!(
-            "publishing {} port {}",
-            port.protocol.name(),
-            port.host
-        )))
-    }
-
-    fn unpublish(&mut self, space: u32, kind: Protocol, host: u16) -> Result<(), Failed> {
-        network_space::unpublish(&SYS, space, protocol(kind), u32::from(host))
-            .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
-    }
-
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        let mut bytes = [0u8; SpaceInfo::SIZE];
-        let info = network_space::info(&SYS, space, &mut bytes)
-            .map_err(failed("its place on its network"))?;
-        if !info.has_place {
-            return Ok(None);
-        }
-        let octets = |at: usize| -> [u8; 16] { bytes[at..at + 16].try_into().unwrap_or_default() };
-        let v4 = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
-        let v6 = std::net::Ipv6Addr::from(octets(SpaceInfo::OFFSET_V6));
-        let length = usize::from(bytes[SpaceInfo::OFFSET_NAME_LEN]).min(16);
-        let name = &bytes[SpaceInfo::OFFSET_NAME..SpaceInfo::OFFSET_NAME + length];
-        Ok(Some(Place {
-            segment: String::from_utf8_lossy(name).into_owned(),
-            ipv4: Some(v4).filter(|ip| !ip.is_unspecified()),
-            ipv6: Some(v6).filter(|ip| !ip.is_unspecified()),
-        }))
     }
 
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed> {
@@ -468,9 +474,5 @@ impl System for Kernel {
     fn stop(&mut self, domain: u32) {
         // Nothing may be running in it yet.
         let _ = resource_domain::stop(&SYS, domain);
-    }
-
-    fn close(&mut self, slot: u32) {
-        self.held.remove(&slot);
     }
 }

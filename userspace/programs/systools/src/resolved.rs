@@ -505,13 +505,7 @@ impl Shared {
             return None;
         }
         self.queries.fetch_add(1, Ordering::Relaxed);
-        let Some(question) = dns::question(query) else {
-            // FORMERR, with the header alone.
-            let mut out = query.get(..dns::HEADER)?.to_vec();
-            out[2..4].copy_from_slice(&(dns::QR | dns::RA | 1).to_be_bytes());
-            out[4..12].fill(0);
-            return Some(out);
-        };
+        let Some(question) = dns::question(query) else { return dns::format_error(query) };
         if dns::is_multicast_name(&question.name) {
             self.local.fetch_add(1, Ordering::Relaxed);
             return Some(multicast_answer(query, &question));
