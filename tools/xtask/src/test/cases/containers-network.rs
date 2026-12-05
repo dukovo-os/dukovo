@@ -30,9 +30,9 @@
 //! bob, signed in on the second console, makes a container of his own on the
 //! segment default that gets a segment of his own: his first address is the
 //! first of alice's, and his server answers there, not hers, while the second
-//! of alice's addresses reaches nothing. Eighth, a network made by `unshare
-//! --net` in a container has lo alone, down, until `ip link set lo up`, and the
-//! container's `ip addr` shows lo and eth0 with its address. Ninth,
+//! of alice's addresses reaches nothing. Eighth, in a container a network
+//! made by `unshare --net` has lo alone, down, until `ip link set lo up`, and
+//! the container's `ip addr` shows lo and eth0 with its address. Ninth,
 //! /proc/net/tcp of each container lists its own listeners only. Tenth, a
 //! publish below the person's ports is refused. Last, a container that joined
 //! the network of one by the path /proc/PID/ns/net is refused `hull network

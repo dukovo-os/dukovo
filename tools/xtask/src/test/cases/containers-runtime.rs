@@ -31,9 +31,9 @@
 //! which it binds, mounts a tmpfs, unmounts, and changes its root by `chroot`
 //! and by `pivot_root`, and the container's own view stays as it was. No one in
 //! it detaches the mask, binds / or leaves the mask out of an `--rbind` copy,
-//! and a mask its root makes cannot be detached after `unshare -Urm`. `unshare
-//! -Urmnpf --mount-proc sh` makes a sandbox with its own process 1, its own lo
-//! and namespace links; `nsenter` into the network of a sibling sandbox is
+//! and a mask its root makes cannot be detached after `unshare -Urm`. A sandbox
+//! that `unshare -Urmnpf --mount-proc sh` makes has its own process 1, its own
+//! lo and namespace links; `nsenter` into the network of a sibling sandbox is
 //! refused, and the root above it enters. In alpine, `unshare -r` makes root 0
 //! with a map that is written once, and the container's root writes several
 //! lines of another's map within the ids it has, and none outside them. A
