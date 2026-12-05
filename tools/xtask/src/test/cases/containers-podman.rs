@@ -221,7 +221,7 @@ check info-runtime '^hull /system/commands/hull$' "$out/info-runtime.out"
 run info-monitor podman info --format '{{.Host.Conmon.Path}}'
 check info-monitor '^/system/commands/hull-monitor$' "$out/info-monitor.out"
 run info-network podman info --format '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Path}}'
-check info-network '^netavark .*/libexec/podman/netavark$' "$out/info-network.out"
+check info-network '^netavark /system/commands/hull-network$' "$out/info-network.out"
 run info-driver podman info --format '{{.Store.GraphDriverName}}'
 check info-driver '^btrfs$' "$out/info-driver.out"
 run info-mappings podman info
@@ -266,16 +266,19 @@ check exec '^ID=alpine$' "$out/exec.out"
 run top podman top web1
 check top ' sh -c|sleep' "$out/top.out"
 run stats podman stats --no-stream --format '{{.MemUsage}}' web1
+exits stats 0
 memory=$(sed -n 1p "$out/stats.out")
-case $memory in
-0B* | "0 B"* | "" | "--"*) fail stats-memory "memory in use is '$memory', not above 0" ;;
-*) pass stats-memory "$memory" ;;
-esac
+if printf '%s\n' "$memory" | grep -Eq '^[0-9.]*[1-9][0-9.]* ?[kKMG]?i?B '; then
+	pass stats-memory "$memory"
+else
+	fail stats-memory "memory in use is '$memory', not above 0"
+fi
 run stop podman stop -t 5 web1
 exits stop 0
 run rm podman rm web1
 exits rm 0
 run ps-after podman ps -a --format '{{.Names}}'
+exits ps-after 0
 equals removed "" "$(grep -x web1 "$out/ps-after.out")"
 
 # A folder of hers at /data: the container's root gives the file the owner
@@ -344,9 +347,10 @@ run memory-max podman run --rm --memory 64m $busybox cat /sys/fs/cgroup/memory.m
 check memory-max '^67108864$' "$out/memory-max.out"
 run hog podman run --name hog --memory 64m $busybox sh -c 'head -c 100000000 /dev/zero | sort > /dev/null; echo hog-status $?'
 state=$(podman inspect hog --format '{{.State.OOMKilled}} {{.State.ExitCode}}' 2>&1)
-case "$(grep '^hog-status' "$out/hog.out") $state" in
-"hog-status 0 false 0") fail hog "the sort of 100 MB succeeded in 64m (OOMKilled and exit code: $state)" ;;
-*) pass hog "$(grep '^hog-status' "$out/hog.out") OOMKilled and exit code: $state" ;;
+said=$(grep '^hog-status' "$out/hog.out")
+case "$said $state" in
+"hog-status "[1-9]*" false 0" | *" true "[0-9]*) pass hog "$said OOMKilled and exit code: $state" ;;
+*) fail hog "the sort of 100 MB in 64m was not stopped ('$said', OOMKilled and exit code: $state)" ;;
 esac
 run hog-rm podman rm -f hog
 run pids-max podman run --rm --pids-limit 16 $busybox cat /sys/fs/cgroup/pids.max

@@ -42,7 +42,7 @@ run = '''/applications/io.podman.podman/bin/podman info --format '{{.Host.Conmon
 expect = "/system/commands/hull-monitor"
 [[step]]
 run = '''/applications/io.podman.podman/bin/podman info --format '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Path}}' '''
-expect = ["netavark ", "/libexec/podman/netavark"]
+expect = ["netavark /system/commands/hull-network"]
 [[step]]
 run = '''/applications/io.podman.podman/bin/podman info --format '{{.Store.GraphDriverName}}' '''
 expect = "btrfs"
