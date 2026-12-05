@@ -244,6 +244,13 @@ impl Caller {
     /// container's or below one, whose maps the capabilities that carry
     /// none already show in the container's terms.
     pub fn machine_map(&self) -> Option<&IdMap> {
+        // Most processes are in no such map, which their flag says without
+        // the credentials' lock and copy: `stat` asks on every call.
+        if self.held.get().is_none()
+            && !sched::running()?.user().is_some_and(|user| user.process.in_machine_map())
+        {
+            return None;
+        }
         let inside = self.credentials().as_deref()?.inside.as_ref()?;
         inside.map.of_machine().then_some(&inside.map.map)
     }

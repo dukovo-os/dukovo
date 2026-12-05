@@ -143,6 +143,12 @@ pub struct ProcessObject {
     /// changes before it starts (radix-names(2)), and its place in a user
     /// map, with its Linux credentials there (ADR 0632).
     credentials: SpinLock<CredentialsRef>,
+    /// Whether its credentials put it in a user map whose ids are the
+    /// machine's (`UserMap::of_machine`), set with them each time they are
+    /// replaced: the calls that show and take real ids read it without the
+    /// credentials' lock (`Caller::machine_map`), so that a process in no
+    /// such map, as nearly all are, pays nothing more on each `stat`.
+    in_machine_map: AtomicBool,
     /// The capability space its threads use.
     cspace: SpaceId,
     /// The hidden capability space: its address space's original
@@ -428,6 +434,7 @@ fn object(
         number: if FIRST_MADE.swap(true, Ordering::Relaxed) { sched::take_number() } else { 1 },
         numbered: AtomicBool::new(false),
         name: SpinLock::new(Name::new(name)),
+        in_machine_map: AtomicBool::new(of_machine_map(&credentials)),
         credentials: SpinLock::new(credentials),
         cspace,
         keep,
@@ -477,6 +484,12 @@ fn object(
         linux: super::linux::LinuxProcess::new(),
         local: AtomicU32::new(0),
     }
+}
+
+/// Whether `credentials` put a process in a user map whose ids are the
+/// machine's (`UserMap::of_machine`), which holds for the map's life.
+fn of_machine_map(credentials: &Credentials) -> bool {
+    credentials.inside.as_ref().is_some_and(|inside| inside.map.of_machine())
 }
 
 impl Drop for ProcessObject {
@@ -807,6 +820,15 @@ impl ProcessObject {
         self.credentials.lock().inside.is_some()
     }
 
+    /// Whether its credentials put it in a user map whose ids are the
+    /// machine's, read without their lock: a change of the credentials may
+    /// overtake it at once, as it may a copy of them.
+    pub fn in_machine_map(&self) -> bool {
+        // Relaxed: it is set under the credentials' lock, and a caller that
+        // finds it set reads the credentials themselves under that lock.
+        self.in_machine_map.load(Ordering::Relaxed)
+    }
+
     /// Puts `new` in place of its credentials if they are still `old`, the
     /// ones `new` was made from; if another change came first, gives `new`
     /// back, for the caller to let go of with no lock held.
@@ -819,6 +841,7 @@ impl ProcessObject {
         if !Arc::ptr_eq(&held, old) {
             return Err(new);
         }
+        self.in_machine_map.store(of_machine_map(&new), Ordering::Relaxed);
         let before = core::mem::replace(&mut *held, new);
         drop(held);
         drop(before);
@@ -829,7 +852,10 @@ impl ProcessObject {
     /// gives a child its parent's, and `exec` the ones its program runs
     /// with.
     pub fn set_credentials(&self, new: CredentialsRef) {
-        let before = core::mem::replace(&mut *self.credentials.lock(), new);
+        let mut held = self.credentials.lock();
+        self.in_machine_map.store(of_machine_map(&new), Ordering::Relaxed);
+        let before = core::mem::replace(&mut *held, new);
+        drop(held);
         drop(before);
     }
 

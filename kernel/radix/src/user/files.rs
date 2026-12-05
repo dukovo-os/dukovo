@@ -4473,9 +4473,7 @@ fn refused_as_not_permitted(err: radix_vfs::Error) -> radix_abi::Status {
 
 /// Writes what `node`, on `mount`, is to the caller's `buffer` as a
 /// FileStatus, as a capability with the user map `map` shows it to the
-/// caller `me`. Out of line: the status and what the caller is inside the
-/// map are not in the frame of `directory_call` (ADR 0058).
-#[inline(never)]
+/// caller `me`.
 fn put_status(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -4561,7 +4559,6 @@ fn status_bytes(
 /// and group, which a caller in a map it made below the machine's sees by
 /// its own ids ([`radix_vfs::owners::lift_real`]).
 /// The node is never changed: only what is copied out.
-#[inline(never)]
 fn shown(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -4570,10 +4567,27 @@ fn shown(
 ) -> Access {
     let Some(map) = map else {
         // No map on the capability: the real ids, as the caller's own map
-        // numbers them if it made one below the machine's.
+        // numbers them if it made one below the machine's. Inline: this is
+        // every `stat` of a program outside a container.
         let real = node.access();
-        return me.machine_map().map_or(real, |own| radix_vfs::owners::lift_real(own, real));
+        return match me.machine_map() {
+            None => real,
+            Some(own) => radix_vfs::owners::lift_real(own, real),
+        };
     };
+    shown_through(me, map, node, stat)
+}
+
+/// [`shown`] through a capability with the user map `map`. Out of line:
+/// what the caller is inside the map is not in the frame of every `stat`
+/// (ADR 0058).
+#[inline(never)]
+fn shown_through(
+    me: &Caller,
+    map: &UserMapRef,
+    node: &NodeRef,
+    stat: &mut radix_vfs::Stat,
+) -> Access {
     if let Some(record) = node.owner_record()
         && let Some(kind) = record.kind
     {
