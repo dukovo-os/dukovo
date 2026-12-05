@@ -59,9 +59,11 @@ expect = "allowed"
 [[step]]
 host = "sh -c 'sleep 1 | nc -w 3 {machine} {machine-port:8080}'"
 expect = "one 10.88.0.2 10.0.2.2"
+# The UDP server says it is bound to any address: it cannot name the one a
+# datagram came to yet (no IP_PKTINFO, docs/deferred.md).
 [[step]]
 host = "sh -c 'echo hi | nc -u -w 3 {machine} {machine-udp-port:8053}'"
-expect = "one 10.88.0.2 10.0.2.2"
+expect = ["one ", " 10.0.2.2\n"]
 
 # The containers end, and the network is empty again.
 [[step]]

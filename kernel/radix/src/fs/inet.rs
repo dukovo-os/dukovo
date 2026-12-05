@@ -757,7 +757,13 @@ impl State {
             let interface = InterfaceRef::Machine(interface.ok_or(unreachable)?);
             Ok(Egress { interface, to, outside: true, gateway, from })
         };
-        match space::route(space, to.0) {
+        let route = space::route(space, to.0);
+        if matches!(route, Route::Loopback)
+            && let Some(interface) = self.reply_to_machine(space, to)
+        {
+            return Ok(Egress { interface, to, outside: true, gateway: None, from: None });
+        }
+        match route {
             Route::Loopback if space.is_up() => {
                 Ok(Egress { interface: space.lo(), to, outside: false, gateway: None, from: None })
             }
@@ -783,6 +789,21 @@ impl State {
                 outside(net::route_scoped(to.0, scope), to, None, from)
             }
         }
+    }
+
+    /// The machine's `lo`, when a datagram of a space's socket to `to`, a
+    /// loopback address, answers a program of the machine that sent to a
+    /// port the space published (ADR 0638): the socket has a part on that
+    /// `lo` serving the publication, and no socket of the space holds
+    /// `to`'s port, as each of the space's own that sends holds its own.
+    fn reply_to_machine(&self, space: &SpaceRef, to: Peer) -> Option<InterfaceRef> {
+        let v6 = matches!(to.0, IpAddress::Ipv6(_));
+        if space.ports().held(Protocol::Udp, v6, to.1) {
+            return None;
+        }
+        let lo = net::route(to.0)?;
+        let serving = self.parts.iter().any(|part| part.publish != 0 && part.interface.is(lo));
+        serving.then_some(InterfaceRef::Machine(lo))
     }
 
     /// The address a datagram that goes by `way` is sent from, when the

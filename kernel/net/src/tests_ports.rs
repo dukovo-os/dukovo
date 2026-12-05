@@ -53,6 +53,22 @@ fn dropping_a_held_port_frees_it_in_its_own_table_alone() {
 }
 
 #[test]
+fn held_says_which_ports_a_socket_holds_in_these_tables() {
+    let (machine, space) = (tables(), tables());
+    let alone = take(&space, Protocol::Udp, Versions::Ipv4, 40_000).unwrap();
+    let shared = take_on(&space, 5300, 0, REUSE_PORT).unwrap();
+    assert!(space.held(Protocol::Udp, false, 40_000));
+    assert!(space.held(Protocol::Udp, false, 5300));
+    // Another protocol, another version, other tables: not held there.
+    assert!(!space.held(Protocol::Tcp, false, 40_000));
+    assert!(!space.held(Protocol::Udp, true, 40_000));
+    assert!(!machine.held(Protocol::Udp, false, 40_000));
+    drop((alone, shared));
+    assert!(!space.held(Protocol::Udp, false, 40_000));
+    assert!(!space.held(Protocol::Udp, false, 5300));
+}
+
+#[test]
 fn a_held_port_keeps_its_tables_alive() {
     let space = tables();
     let held = take(&space, Protocol::Udp, Versions::Ipv6, 53).unwrap();

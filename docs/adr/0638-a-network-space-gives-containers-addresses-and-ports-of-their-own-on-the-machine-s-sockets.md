@@ -96,20 +96,23 @@ are the machine's own, with nothing to copy.
   `host.containers.internal` at an address pasta maps to the host's own,
   and a service bound to the host's loopback alone is opt-in there too.
 - **Publishing.** `publish` (radix-network-space(2)) has the machine's
-  interfaces, `lo` included, take what comes to a port of the machine,
-  TCP or UDP, and give it to a port of a socket of the space, which sees
-  the real client's address and has the space's address and the container
-  port as its own. A publish made before the socket listens takes effect
-  when it does. The space needs the receive right for the host port in its
-  `Authority` (`missing_rights`: a port below the person's range is
-  refused as it is for the person's own sockets) and nothing more: the
-  machine reaches the port at once, and other machines as a firewall rule
-  allows, as for any socket of a person's (ADR 0334), unless the
-  `Authority` has the inbound right as well. A person who publishes a port
-  for other machines runs `elevate firewall allow tcp PORT`. A space
-  publishes 64 ports, 8 for one container port (`no_room`); a port that is
-  taken, or published already, is `occupied`; `unpublish` of one that is
-  not published is `not_found`.
+  interfaces, `lo` included, take what comes to a port of the machine, TCP
+  or UDP, and give it to a port of a socket of the space, which sees the
+  real client's address and has the space's address and the container port
+  as its own. A publish made before the socket listens takes effect when
+  it does. A UDP socket's answer to a program of the machine, which it
+  sees at 127.0.0.1, goes back out of the machine's `lo` the datagram came
+  in on, as Linux's connection tracking sends it back: an answer to a
+  loopback address and port that no socket of the space holds is one. The
+  space needs the receive right for the host port in its `Authority`
+  (`missing_rights`: a port below the person's range is refused as it is
+  for the person's own sockets) and nothing more: the machine reaches the
+  port at once, and other machines as a firewall rule allows, as for any
+  socket of a person's (ADR 0334), unless the `Authority` has the inbound
+  right as well. A person who publishes a port for other machines runs
+  `elevate firewall allow tcp PORT`. A space publishes 64 ports, 8 for one
+  container port (`no_room`); a port that is taken, or published already,
+  is `occupied`; `unpublish` of one that is not published is `not_found`.
 - **The four settings** are the files of `/proc/sys/net/ipv4` a container
   has: `ip_forward`, `ping_group_range`, `ip_unprivileged_port_start` and
   `ip_local_port_range`, read and written with `setting`. Raw sockets stay

@@ -134,6 +134,13 @@ impl Tables {
         &self.tables[protocol as usize * 2 + usize::from(v6)]
     }
 
+    /// Whether a socket holds `port` of `protocol` and IPv6 if `v6`, else
+    /// IPv4, in these tables, alone or with others.
+    pub fn held(&self, protocol: Protocol, v6: bool, port: u16) -> bool {
+        let (word, bit) = place(port);
+        self.table(protocol, v6).words[word].load(Ordering::Acquire) & bit != 0
+    }
+
     /// The key that tells this table's holders of shared ports from
     /// another's in [`SHARED`].
     fn key(&self) -> usize {
