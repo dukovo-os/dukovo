@@ -72,7 +72,7 @@ use radix_abi::resource_domain::{
 };
 use radix_abi::startup;
 
-use self::layout::{Attach, Layout, Source};
+use self::layout::{Attach, Layout, Look, Source};
 use super::network::{Join, Place, Prefixes};
 use super::plan::{
     CAPABILITIES, IdRange, Limits, Membership, Namespaces, Network, Plan, ProcessPlan, Protocol,
@@ -234,6 +234,10 @@ pub trait System: Spaces {
     fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory attach` of `what` at `at`, a path in the view.
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
+    /// [`System::attach`] of a person's folder: `Ok(false)`, with nothing
+    /// attached, when `what` is a view's own folder, which no view may
+    /// attach (`not_supported`).
+    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed>;
     /// `directory attach_under` of the folder `what` under the view's
     /// folder at `at`, `.` for its root.
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
@@ -302,13 +306,16 @@ pub struct Held {
 }
 
 /// Everything [`build`] works from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Input<'a> {
     pub id: &'a str,
     pub plan: &'a Plan,
     pub layout: &'a Layout,
     /// linuxd's root, as [`layout::linuxd_root`] lays it out.
     pub linuxd_root: &'a [Attach],
+    /// What lists the person's folders, for one that is a view's own and
+    /// is attached entry by entry.
+    pub look: &'a dyn Look,
     /// The root filesystem's absolute path in the person's root.
     pub rootfs: &'a str,
     /// The machine's own host name, which linuxd shows a container with
@@ -921,7 +928,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let processes = sys.processes(domain)?;
     let daemon_root = sys.make_view(base)?;
     let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
-    attach_all(sys, daemon_root, input.linuxd_root, &sources)?;
+    attach_all(sys, daemon_root, input.linuxd_root, &sources, input.look)?;
     let daemon_root_given = sys.narrow(daemon_root, GIVEN)?;
     let daemon = Daemon {
         domain,
@@ -957,12 +964,15 @@ struct Sources {
 }
 
 /// Attaches each of `attaches` to `view`, in order: a folder that goes
-/// under the view's comes before the places beneath it.
+/// under the view's comes before the places beneath it. A person's folder
+/// that is a view's own, as a service's view has (ADR 0646), is attached
+/// entry by entry ([`layout::entries`]), as `look` lists it.
 fn attach_all(
     sys: &mut dyn System,
     view: u32,
     attaches: &[Attach],
     from: &Sources,
+    look: &dyn Look,
 ) -> Result<(), String> {
     for attach in attaches {
         let at = match attach.at.trim_start_matches('/') {
@@ -982,6 +992,16 @@ fn attach_all(
                 } else {
                     sys.open(rootfs, path, attach.folder, attach.write)?
                 }
+            }
+            Source::Person(path) if attach.folder && !attach.under => {
+                let opened = sys.open(from.person, path, true, attach.write)?;
+                let attached = sys.attach_folder(view, at, opened);
+                sys.close(opened);
+                if !attached? {
+                    let entries = layout::entries(look, &attach.at, path, attach.write)?;
+                    attach_all(sys, view, &entries, from, look)?;
+                }
+                continue;
             }
             Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
             Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
@@ -1045,7 +1065,7 @@ fn build_view(
         ipc: o.ipc,
         processes,
     };
-    let attached = attach_all(sys, view, &input.layout.attaches, &sources);
+    let attached = attach_all(sys, view, &input.layout.attaches, &sources, input.look);
     sys.close(rootfs);
     attached?;
     // Without control: nothing more is attached to it.

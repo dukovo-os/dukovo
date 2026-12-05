@@ -323,25 +323,8 @@ fn view_files(attaches: &[Attach]) -> usize {
 ///
 /// If the person's root cannot be listed.
 pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
-    let root = Source::Person("/".into());
-    let mut attaches = Vec::new();
-    for entry in look.list(&root)? {
-        if entry.name == "processes" {
-            continue;
-        }
-        let at = join("/", &entry.name);
-        let folder = entry.kind == Kind::Folder;
-        let source = match entry.kind {
-            Kind::Link(target) => Source::Link(target),
-            Kind::Other => continue,
-            Kind::Folder | Kind::File | Kind::Device => Source::Person(at.clone()),
-        };
-        // A file of the root, as `.hidden` is, is the system's, which the
-        // person may read and not change, so it is opened to read: opened
-        // to change, it would be refused. In a folder, its files' own
-        // owners and modes decide.
-        attaches.push(Attach { at, source, write: folder, folder, under: false });
-    }
+    let mut attaches = entries(look, "/", "/", true)?;
+    attaches.retain(|attach| attach.at != "/processes");
     attaches.push(Attach {
         at: "/processes".into(),
         source: Source::Processes,
@@ -349,6 +332,33 @@ pub fn linuxd_root(look: &dyn Look) -> Result<Vec<Attach>, String> {
         folder: true,
         under: false,
     });
+    Ok(attaches)
+}
+
+/// The places that show the person's folder `path` at `at` entry by entry:
+/// what Hull attaches in its stead when the folder is a view's own, which
+/// no view may attach whole, as the folders a service's view makes for the
+/// places it attaches are (ADR 0646). Each folder is a place, writable if
+/// `write`, each file and device a place to read, and each link a link.
+/// A file of the root, as `.hidden` is, is the system's, which the person
+/// may read and not change, so it is opened to read: opened to change, it
+/// would be refused. In a folder, its files' own owners and modes decide.
+///
+/// # Errors
+///
+/// If the folder cannot be listed.
+pub fn entries(look: &dyn Look, at: &str, path: &str, write: bool) -> Result<Vec<Attach>, String> {
+    let mut attaches = Vec::new();
+    for entry in look.list(&Source::Person(path.into()))? {
+        let folder = entry.kind == Kind::Folder;
+        let source = match entry.kind {
+            Kind::Link(target) => Source::Link(target),
+            Kind::Other => continue,
+            Kind::Folder | Kind::File | Kind::Device => Source::Person(join(path, &entry.name)),
+        };
+        let at = join(at, &entry.name);
+        attaches.push(Attach { at, source, write: write && folder, folder, under: false });
+    }
     Ok(attaches)
 }
 

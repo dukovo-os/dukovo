@@ -114,7 +114,10 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
   place, and `XDG_RUNTIME_DIR` is that folder: Podman keeps a person's
   network address database there, shared by all of the account's Podmans.
   `/system/commands` and `/system/settings` are in every service's view
-  already.
+  already. The folders the view makes for its places, as `/applications`
+  for the bundle's, are the view's own, which no view may attach whole:
+  Hull gives linuxd's root and a container's binds such a folder entry by
+  entry.
 - **Its domain may make domains.** A container service has the write right
   on its `SLOT_DOMAIN`, as a person's session has, so that Hull makes each
   container's domain below the service's and the container counts against

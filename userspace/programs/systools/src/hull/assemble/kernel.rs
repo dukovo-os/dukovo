@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, MakeViewFlags, OpenFlags};
+use radix_abi::errors::Kernel as KernelError;
 use radix_abi::network;
 use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
@@ -429,6 +430,16 @@ impl System for Kernel {
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         directory::attach(&SYS, view, at.as_bytes(), what, true)
             .map_err(failed(&format!("attaching /{at}")))
+    }
+
+    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed> {
+        match directory::attach(&SYS, view, at.as_bytes(), what, true) {
+            Ok(()) => Ok(true),
+            Err(status) if KernelError::from_status(status) == Some(KernelError::NotSupported) => {
+                Ok(false)
+            }
+            Err(status) => Err(failed(&format!("attaching /{at}"))(status)),
+        }
     }
 
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {

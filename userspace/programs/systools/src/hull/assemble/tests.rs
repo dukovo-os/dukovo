@@ -10,7 +10,7 @@ use radix_abi::capability::Rights;
 use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
 use radix_abi::startup;
 
-use super::layout::{Attach, Layout, Source};
+use super::layout::{Attach, Entry, Kind, Layout, Look, Source};
 use super::*;
 use crate::hull::network::{Definition, Join, Place};
 use crate::hull::plan::{Ids, from_json};
@@ -28,6 +28,8 @@ struct Fake {
     place: Option<Place>,
     /// How many `publish` calls succeed before the next one fails.
     publishes_allowed: Option<usize>,
+    /// The paths in a view that `attach_folder` finds a view's own folder.
+    views_own: BTreeSet<String>,
 }
 
 impl Fake {
@@ -203,6 +205,13 @@ impl System for Fake {
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach {view} {at} {what}"))
     }
+    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed> {
+        if self.views_own.contains(at) {
+            self.call(format!("views_own {view} {at} {what}"))?;
+            return Ok(false);
+        }
+        self.attach(view, at, what).map(|()| true)
+    }
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach_under {view} {at} {what}"))
     }
@@ -341,6 +350,29 @@ fn layout() -> Layout {
     }
 }
 
+/// The person's folders as the tests list them: `/system` has a folder,
+/// a file and a link, and its folder `commands` a program.
+struct Listing;
+
+impl Look for Listing {
+    fn list(&self, source: &Source) -> Result<Vec<Entry>, String> {
+        let entry = |name: &str, kind: Kind| Entry { name: name.into(), kind };
+        match source {
+            Source::Person(path) if path == "/system" => Ok(vec![
+                entry("commands", Kind::Folder),
+                entry("motd", Kind::File),
+                entry("current", Kind::Link("commands".into())),
+            ]),
+            Source::Person(path) if path == "/system/commands" => Ok(vec![entry("ls", Kind::File)]),
+            _ => Err(format!("{source:?}: not listed")),
+        }
+    }
+
+    fn kind(&self, _: &Source) -> Option<Kind> {
+        None
+    }
+}
+
 fn linuxd_root() -> Vec<Attach> {
     vec![
         Attach {
@@ -380,6 +412,11 @@ fn assembled_on(
 ) -> (Result<Built, String>, Fake) {
     let mut fake = Fake::new();
     fake.failing = failing;
+    assembled_by(plan, fake, prefixes)
+}
+
+/// [`assembled`] by `fake`, made ready beforehand.
+fn assembled_by(plan: &Plan, mut fake: Fake, prefixes: &Prefixes) -> (Result<Built, String>, Fake) {
     let layout = layout();
     let daemon_root = linuxd_root();
     let held = held();
@@ -388,6 +425,7 @@ fn assembled_on(
         plan,
         layout: &layout,
         linuxd_root: &daemon_root,
+        look: &Listing,
         rootfs: "/home/alice/b/rootfs",
         machine_name: "machine",
         root: "/system/state/hull/1000",
@@ -441,6 +479,30 @@ fn a_container_without_a_pid_namespace_is_refused_before_any_call() {
     let refused = result.unwrap_err();
     assert!(refused.contains("has no pid namespace"), "{refused}");
     assert!(fake.calls.is_empty());
+}
+
+#[test]
+fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
+    // A service's view makes /system of what it attaches, and no view may
+    // attach a view's own folder: its entries are attached in its stead,
+    // down to folders that are places.
+    let mut fake = Fake::new();
+    fake.views_own.insert("system".into());
+    let (result, fake) = assembled_by(&plan_of(ROOT_SHELL, ALL, ""), fake, &Prefixes::default());
+    result.unwrap();
+    let own = fake.all("views_own ");
+    assert_eq!(own.len(), 1, "{:#?}", fake.calls);
+    let view = own[0].split(' ').nth(1).unwrap();
+    let opened = |path: &str| {
+        let call = fake.calls.iter().find(|call| call.starts_with("open ") && call.contains(path));
+        call.unwrap().rsplit(' ').next().unwrap().to_string()
+    };
+    let commands = opened(" /system/commands folder=true write=true");
+    assert!(fake.has(&format!("attach {view} system/commands {commands}")), "{:#?}", fake.calls);
+    let motd = opened(" /system/motd folder=false write=false");
+    assert!(fake.has(&format!("attach {view} system/motd {motd}")));
+    assert!(fake.has(&format!("attach_link {view} system/current commands")));
+    assert!(fake.all(&format!("attach {view} system ")).is_empty());
 }
 
 #[test]

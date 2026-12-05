@@ -310,6 +310,7 @@ impl Context {
             plan: &plan,
             layout: &layout,
             linuxd_root: &linuxd_root,
+            look: &disk,
             rootfs: &rootfs,
             machine_name: &util::hostname(),
             root: &root,
