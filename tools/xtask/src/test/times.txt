@@ -69,6 +69,7 @@ catalog-withdraw 120
 certificates 120
 consoles 38
 containers-monitor 300
+containers-network 600
 containers-runtime 600
 containers-validation 900
 copy 15

@@ -12,9 +12,7 @@
 # validation/: building the disk fails when the list leaves one out or names
 # one that is not there.
 #
-# 5c runs 23 of the 58 and 35 wait. linux_sysctl waits for the network
-# spaces of 5b, as the test sets network sysctls; 5b moves it and the four
-# linux_ns tests to the run list. The tests run from alice's shell, not
+# 27 of the 58 run and 31 wait. The tests run from alice's shell, not
 # under `linux run`, so the eight that read Linux's control group files
 # on the machine itself, in /proc and /sys, wait for Linux programs
 # outside `linux run` to have them. Others wait for a run as root, or for
@@ -52,11 +50,14 @@ run poststop_fail
 run killsig
 run poststart
 run poststop
+run linux_ns_nopath
+run linux_ns_path_type
+run linux_sysctl
+run config_updates_without_affect
 
 wait prestart it holds runtime-spec 1.0.1's prestart hooks, which start calls, where runtime-spec 1.0.2 and later, runc and Hull call them in create
 wait hooks it compares what its hooks write with lines they never write ("post-start1" for "post-start1 called"), so no runtime can pass it
 wait linux_devices it asks for device nodes by numbers no machine has (10:666 and 8:666), which only root may make, as rootless runc cannot either, and for a fifo as a device, which Hull, attaching the devices of /devices, refuses
-wait config_updates_without_affect it sets net.ipv4.ip_forward, a sysctl of the network, which comes with the network spaces of 5b
 wait start its last check makes a container with no process and asks start to succeed, where runtime-spec has start fail without one, and runc and Hull refuse to create it
 wait pidfile it kills its container after the program, `true`, has ended, which runtime-spec asks a runtime to refuse; it passes only when the kill wins the race
 wait hooks_stdin it reads the container's process number with `state` after its program, `true`, has ended, when Hull, as runc does, shows 0; it passes only when the read wins the race
@@ -72,14 +73,11 @@ wait linux_cgroups_devices device rules are the view's, not a control group's
 wait linux_cgroups_relative_devices device rules are the view's, not a control group's
 wait linux_cgroups_network needs net_cls, which Dukovo has no counterpart of
 wait linux_cgroups_relative_network needs net_cls, which Dukovo has no counterpart of
-wait linux_ns_path joining a namespace by its path comes with 5b's network and other spaces
-wait linux_ns_path_type joining a namespace by its path comes with 5b's network and other spaces
-wait linux_ns_itype joining a namespace by its path comes with 5b's network and other spaces
-wait linux_ns_nopath joining a namespace by its path comes with 5b's network and other spaces
+wait linux_ns_path it runs `unshare --ipc` (and `--mount`, `--net`, `--pid`, `--uts`) without a user namespace, which Linux allows only to root; it waits for a run as root, as linux_masked_paths does
+wait linux_ns_itype removes the pid and user namespaces too; Hull numbers a container's processes in a number space of its own and runs them in a user map
 wait linux_process_apparmor_profile AppArmor profiles are labels Dukovo has no counterpart of
 wait linux_mount_label SELinux mount labels are labels Dukovo has no counterpart of
 wait linux_rootfs_propagation Hull takes the propagation and ignores it, which the test sees as wrong
-wait linux_sysctl the sysctls the test sets include the network's, which come with the network spaces of 5b
 wait delete_only_create_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
 wait delete_resources reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have
 wait linux_cgroups_memory reads Linux's control group files of the machine itself, in /proc and /sys, which a Linux program outside linux run does not have

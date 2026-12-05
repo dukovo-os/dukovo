@@ -10,10 +10,12 @@
 //! runtime did what the specification asks; it runs runtimetest inside
 //! the container it makes. The tests are static Linux programs that run as
 //! they are from alice's shell, as linux-programs' do, with PATH set to
-//! /system/commands and RUNTIME to hull, so that they find Dukovo's tar
-//! and Hull there. Not under linux run: its view has the shell and the
-//! core commands alone (ADR 0626), and Hull, which builds containers from
-//! the person's own files, would see only the view.
+//! her folder of the run and /system/commands and RUNTIME to hull, so
+//! that they find Dukovo's tar and Hull there, and a small unshare in the
+//! folder, which linux_ns_path_type starts as util-linux's and Dukovo has
+//! no program of that name. Not under linux run: its view has the shell
+//! and the core commands alone (ADR 0626), and Hull, which builds
+//! containers from the person's own files, would see only the view.
 //!
 //! ob builds the tests on the build machine with Go, as static Linux
 //! programs ([`container_fixtures::build_runtime_tools`]), at runtime-tools'
@@ -24,8 +26,8 @@
 //! console and runs the tests one at a time, each under a time limit.
 //!
 //! The list in tools/xtask/src/test/containers-validation.txt has the 58
-//! tests: 24 that run, each of which must pass (a test that skips is not a
-//! pass, but for the skips the list names, each with why), and 34
+//! tests: 27 that run, each of which must pass (a test that skips is not a
+//! pass, but for the skips the list names, each with why), and 31
 //! that wait, each with what Hull or Dukovo lacks or what keeps the test
 //! from passing. The test ends when every test has run, so that one run
 //! shows all that failed, each with the lines of its TAP output that say
@@ -44,6 +46,77 @@ const VOLUME: &str = "/volumes/vda";
 const RUNTIME_TOOLS: &str = "runtime-tools";
 const SCRIPT_FILE: &str = "run-validation.sh";
 
+/// The small `unshare` on the disk, beside the tests: they start the
+/// program of util-linux's name, and Dukovo's commands have none.
+const UNSHARE_FILE: &str = "unshare";
+
+/// The C program of [`UNSHARE_FILE`]: the options linux_ns_path_type gives
+/// (a namespace of each kind, `--fork`), then the program to run. It asks
+/// the kernel for the namespaces as util-linux's does, so a refusal is the
+/// kernel's, and the test, which holds the runtime to refusing a path
+/// of the wrong type, reads the namespaces of its own process.
+const UNSHARE: &str = r#"#define _GNU_SOURCE
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    static const struct {
+        const char *option;
+        int flag;
+    } kinds[] = {
+        {"--cgroup", CLONE_NEWCGROUP}, {"--ipc", CLONE_NEWIPC}, {"--mount", CLONE_NEWNS},
+        {"--net", CLONE_NEWNET},       {"--pid", CLONE_NEWPID}, {"--user", CLONE_NEWUSER},
+        {"--uts", CLONE_NEWUTS},
+    };
+    const size_t count = sizeof kinds / sizeof kinds[0];
+    int flags = 0, fork_first = 0, next = 1;
+    for (; next < argc && argv[next][0] == '-'; next++) {
+        size_t kind = 0;
+        if (strcmp(argv[next], "--fork") == 0) {
+            fork_first = 1;
+            continue;
+        }
+        while (kind < count && strcmp(argv[next], kinds[kind].option) != 0) {
+            kind++;
+        }
+        if (kind == count) {
+            fprintf(stderr, "unshare: unrecognized option '%s'\n", argv[next]);
+            return 2;
+        }
+        flags |= kinds[kind].flag;
+    }
+    if (next == argc) {
+        fprintf(stderr, "usage: unshare [--cgroup --ipc --mount --net --pid --user --uts --fork] PROGRAM [ARGUMENT]...\n");
+        return 2;
+    }
+    if (unshare(flags) != 0) {
+        perror("unshare failed");
+        return 1;
+    }
+    if (fork_first) {
+        pid_t child = fork();
+        if (child < 0) {
+            perror("fork failed");
+            return 1;
+        }
+        if (child > 0) {
+            int status = 0;
+            if (waitpid(child, &status, 0) < 0) {
+                perror("waitpid failed");
+                return 1;
+            }
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        }
+    }
+    execvp(argv[next], argv + next);
+    perror(argv[next]);
+    return 127;
+}
+"#;
+
 /// How long each test may take, in seconds: a test makes a few containers,
 /// each started, stopped and deleted, and the script ends one that hangs
 /// at this limit so that it is reported by its name.
@@ -51,7 +124,7 @@ const TEST_SECONDS: u64 = 120;
 
 /// How long the run may take together, in seconds: each test at its limit,
 /// and the script's start.
-const RUN_SECONDS: u64 = TEST_SECONDS * 23 + 60;
+const RUN_SECONDS: u64 = TEST_SECONDS * 27 + 60;
 
 /// The script that runs the tests, `run-validation.sh`, from the folder of
 /// the script: each test of `@TESTS@` from the folder of runtime-tools,
@@ -82,6 +155,7 @@ dir=$(cd "$(dirname "$0")" && pwd)/@RUNTIME_TOOLS@
 work=/tmp/runtime-tools
 rm -rf "$work"
 mkdir -p "$work" && cp "$dir/runtimetest" "$dir/rootfs-amd64.tar.gz" "$work/" || exit 1
+cp "$dir/@UNSHARE_FILE@" "$work/@UNSHARE_FILE@" && chmod +x "$work/@UNSHARE_FILE@" || exit 1
 cd "$work" || exit 1
 # Hull through a script that keeps each call with what Hull, and the
 # keeper a create starts, said and its status, for a test that fails.
@@ -95,7 +169,7 @@ printf '%s\n' '#!/bin/sh' \
 	'sed 1d "$said" >&2' \
 	'echo "hull: status $status" >>"$said"' \
 	'exit $status' >"$work/hull" && chmod +x "$work/hull" || exit 1
-export RUNTIME="$work/hull" PATH=/system/commands
+export RUNTIME="$work/hull" PATH="$work:/system/commands"
 summary=/tmp/containers-validation.txt
 : > "$summary"
 count=0
@@ -144,6 +218,7 @@ fn script(tests: &Tests) -> String {
         if known.is_empty() { String::new() } else { format!("| grep -v -F {}", known.join(" ")) };
     SCRIPT
         .replace("@RUNTIME_TOOLS@", RUNTIME_TOOLS)
+        .replace("@UNSHARE_FILE@", UNSHARE_FILE)
         .replace("@TESTS@", &tests.run.join(" "))
         .replace("@SECONDS@", &TEST_SECONDS.to_string())
         .replace("@KNOWN_SKIPS@", &filter)
@@ -156,7 +231,7 @@ const DISKS: &[Disk] = &[containers_files_disk(384 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-validation",
-    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 23 of its 58 tests, which create, start, query, kill and delete containers, and run a program that writes at the top of the root, with a signal it traps; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts and a read-only root; map users and install a seccomp filter; and stop a container, or carry on, as the specification asks when its prestart, poststart or poststop hook fails, and run its poststart and poststop hooks; each must pass, and a skip is not a pass but for those the list names with why: runtimetest's skips of what it checks for no runtime; the other 35 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
+    about: "runtime-tools v0.9.0's validation tests, built with Go as static Linux programs, run against Hull, Dukovo's container runtime, from alice's shell with RUNTIME=hull, finding Dukovo's tar and Hull in /system/commands (ADR 0635): 27 of its 58 tests, which create, start, query, kill and delete containers, and run a program that writes at the top of the root, with a signal it traps; set the process, its user, capabilities, resource limits and OOM score; set the host name, mounts and a read-only root; map users and install a seccomp filter; leave a namespace out of the file or join one by its path, as the type's name asks, and set the network's sysctls; and stop a container, or carry on, as the specification asks when its prestart, poststart or poststop hook fails, and run its poststart and poststop hooks; each must pass, and a skip is not a pass but for those the list names with why: runtimetest's skips of what it checks for no runtime; the other 31 wait in tools/xtask/src/test/containers-validation.txt, each with what is missing; busybox and alpine, as OCI image layouts, are on the disk as test fixtures",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Not lockdep: each test makes several containers, and the limit of a
@@ -174,13 +249,19 @@ pub const CASE: Case = Case {
 };
 
 /// Makes the disk of fixtures and tests: FAT32 holding runtime-tools'
-/// programs in a folder of their own, busybox's and alpine's layouts, and
-/// the script.
+/// programs, and the small unshare, in a folder of their own, busybox's and
+/// alpine's layouts, and the script.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let staged = container_fixtures::staging(ctx).map_err(|err| err.to_string())?;
     let tests = Tests::listed()?;
     container_fixtures::build_runtime_tools(ctx, &tests, &staged.join(RUNTIME_TOOLS))
         .map_err(|err| err.to_string())?;
+    super::containers_runtime::build_static_c(
+        ctx,
+        UNSHARE_FILE,
+        UNSHARE,
+        &staged.join(RUNTIME_TOOLS).join(UNSHARE_FILE),
+    )?;
     for (name, fixture) in container_fixtures::fixtures()? {
         container_fixtures::write_layout(ctx, &name, &fixture, &staged.join(&name))
             .map_err(|err| err.to_string())?;
@@ -252,14 +333,18 @@ mod tests {
         assert_eq!(placeholder, None, "a placeholder is left in the script");
         let line = script.lines().find(|line| line.starts_with("for name in ")).unwrap();
         let named: Vec<&str> = line["for name in ".len()..].trim_end_matches("; do").split(' ').collect();
-        assert_eq!(named.len(), 23);
+        assert_eq!(named.len(), 27);
         assert!(named.contains(&"prestart_fail") && named.contains(&"linux_uid_mappings"));
         assert!(named.contains(&"killsig") && named.contains(&"poststop"));
+        assert!(named.contains(&"linux_ns_nopath") && named.contains(&"linux_ns_path_type"));
+        assert!(named.contains(&"linux_sysctl"));
+        assert!(named.contains(&"config_updates_without_affect"));
         for (waiting, _) in &tests.wait {
             assert!(!named.contains(&waiting.as_str()), "{waiting} waits");
         }
         assert!(script.contains("'/system/commands/hull \"$@\" 2>>\"$said\"'"));
-        assert!(script.contains("export RUNTIME=\"$work/hull\""));
+        assert!(script.contains("export RUNTIME=\"$work/hull\" PATH=\"$work:/system/commands\""));
+        assert!(script.contains(&format!("cp \"$dir/{UNSHARE_FILE}\" \"$work/{UNSHARE_FILE}\"")));
     }
 
     #[test]
