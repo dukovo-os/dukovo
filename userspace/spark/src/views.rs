@@ -35,6 +35,11 @@
 //! names the file gives in it; so is a device that each open makes anew,
 //! such as `/devices/ptmx`, which an opened one would not stand for.
 //!
+//! A container service's (ADR 0646) holds what Podman and Hull need
+//! beside: the places of manifest's `container_places`, its state and
+//! live folders among them, which Spark makes first with the folders of
+//! `container_folders`, each its account's if it has one.
+//!
 //! A file with `runs-with-your-access` gets Spark's own root instead, the
 //! whole tree with the bypass right, as consoled needs to start root's
 //! shells until sign-in (13b.5).
@@ -156,6 +161,16 @@ pub fn build(
     spec: &Spec,
     domain: Option<u32>,
 ) -> Result<View, String> {
+    // A container service's folders, the state folder before the one in
+    // it: Podman needs them made and its own, and the run folder of root's
+    // networks is deeper in /system/live than a place is made.
+    for folder in &spec.folders {
+        let path = &folder[1..];
+        if root.stat(path).is_err() {
+            services::make_dirs(root, path)?;
+            own(root, account, path)?;
+        }
+    }
     if spec.whole_tree {
         return Ok(View { root: Root::Spark, mounts: Vec::new() });
     }

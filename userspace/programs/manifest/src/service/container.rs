@@ -8,7 +8,10 @@
 //! `service check` and Spark read the table through [`ContainerFile`], so
 //! a file that reads here starts. [`arguments`] builds the command line in
 //! one place for Spark, which runs it, and `service status`, which shows
-//! it. A mistake in the table is a [`Problem`] about the key, as in the
+//! it; what else Spark gives Podman is here too, so that it is tested on
+//! the host: the places of the view ([`container_places`]), the folders
+//! Spark makes ([`container_folders`]), Podman's environment
+//! ([`container_environment`]) and the wait at a stop ([`stop_wait`]). A mistake in the table is a [`Problem`] about the key, as in the
 //! rest of the file; `service check` prints it with the line.
 
 use alloc::borrow::ToOwned;
@@ -24,25 +27,86 @@ use serde::de::Deserializer;
 use super::image::{self, Fault};
 use super::{Environment, Permissions, Place, Problem, Service, within};
 
-/// The Podman bundle's command, which a container service runs in place
-/// of a program.
-pub const PODMAN: &str = "/applications/commands/podman";
+/// The folder of the Podman bundle, installed for everyone (ADR 0641).
+pub const PODMAN_BUNDLE: &str = "/applications/io.podman.podman";
+
+/// The Podman bundle's program, which a container service runs in place
+/// of a program: the program in the bundle's sealed folder, as bundled
+/// names a bundle's service's program. `/applications/commands/podman`
+/// leads to bundle(1), which asks bundled, whose socket no service's view
+/// holds, and the person, whom no service has, before it runs Podman.
+pub const PODMAN: &str = "/applications/io.podman.podman/bin/podman";
+
+/// Why a container service does not start on a machine without the
+/// Podman bundle installed for everyone: what Spark says once, and
+/// `service status` after it.
+pub const PODMAN_MISSING: &str =
+    "install Podman for everyone (bundle install io.podman.podman --for-everyone)";
 
 /// What a container service's view holds beyond [`super::ALWAYS`], as
 /// that is: places and whether the service may change them.
 ///
-/// - The Podman bundle's folder, read-only: `podman`, and the Go runtime's
-///   files it reads, are in it.
+/// - The Podman bundle's folder, read-only: `podman`, and the settings
+///   in `share/containers` it reads beside itself, are in it.
 /// - `/devices/fuse`: linuxd serves the `/proc` and `/sys` that Linux
-///   programs in a container read through it.
+///   programs in a container read through it, and Hull opens it for
+///   linuxd.
+/// - `/devices/pts`: Podman's configuration of every container mounts
+///   devpts at `/dev/pts`, which Hull attaches from the caller's
+///   `/devices/pts` and refuses to start the container without. A
+///   container's terminal is written, so it is held so.
 ///
 /// What else Podman and Hull need is in [`super::ALWAYS`] already:
 /// `/system/commands` holds hull, hull-monitor, hull-network, hull-dns and
-/// linuxd, and `/devices/shm` is the containers' shared memory. The
-/// service's state folder, [`state_folder`], and live folder,
-/// [`live_folder`], depend on its name, so Spark adds them beside these.
+/// linuxd, which Podman finds there (`helper_binaries_dir`,
+/// `conmon_path`, the `hull` runtime); `/system/settings` holds
+/// `/etc/containers`, Podman's settings and the networks that root made
+/// with `podman network create`, which a service reads and does not
+/// change; and `/devices/shm` is the
+/// containers' shared memory. Hull leaves out of a container's `/dev`
+/// the default devices the service has not (`full`, `tty`, `ptmx`),
+/// which a container without a terminal does without. The service's
+/// state folder, [`state_folder`], and live folder, [`live_folder`],
+/// depend on its name, and a service without an account adds
+/// [`CONTAINER_ROOT`]; [`container_places`] gives them all.
 pub const CONTAINER_ALWAYS: &[(&str, bool)] =
-    &[("/applications/io.podman.podman", false), ("/devices/fuse", true)];
+    &[(PODMAN_BUNDLE, false), ("/devices/fuse", true), ("/devices/pts", true)];
+
+/// The folder of root's networks' run files, which Spark makes, as its
+/// views make no folder that deep in `/system/live` (see
+/// [`container_folders`]).
+const ROOT_NETWORKS: &str = "/system/live/containers/networks";
+
+/// What a container service without an account holds beside
+/// [`CONTAINER_ALWAYS`]: the places Podman and Hull share between all of
+/// root's containers, each read-write, since they keep one copy of
+/// each for the machine.
+///
+/// - `/system/state/hull`: Hull's state for root, where each container's
+///   folder and keeper socket are. Podman passes Hull no `--root` of a
+///   service's own when it cleans a container up after its end (its
+///   cleanup command carries no runtime flags), so root's containers,
+///   the service's among them, are in Hull's folder for root.
+/// - `/system/live/containers/networks`: the run folder of root's
+///   networks, with their address database, which every root Podman
+///   shares so that no two containers are given one address. A person's
+///   is beneath their run root, as the service's is with an account.
+/// - `/system/live/lock`: `/run/lock`, where root's Podman takes the
+///   networks' lock, `netavark.lock`, for the same reason. With an
+///   account, the lock is in the service's own storage.
+pub const CONTAINER_ROOT: &[(&str, bool)] =
+    &[("/system/state/hull", true), (ROOT_NETWORKS, true), ("/system/live/lock", true)];
+
+/// How long Spark waits, beyond `stop.timeout`, for a container service
+/// to end after its stop signal, in seconds. Podman passes the signal to
+/// the container, which has `stop.timeout` to end, as `--stop-timeout`
+/// gives `podman stop` too; once it has, Podman runs hull-network to take
+/// it off its network, has Hull remove it and removes its layer (`--rm`),
+/// each a program of its own. Spark's wait ends Podman's domain, which
+/// would leave the container's address taken in the networks' database
+/// until the next start replaced it, so it waits for a container that
+/// ended at the last moment to be removed too.
+pub const STOP_MARGIN: u32 = 10;
 
 /// The folder of the states of the services, each in a folder of its name.
 const STATES: &str = "/system/state/services/";
@@ -486,6 +550,77 @@ pub fn live_folder(name: &str, account: Option<&str>) -> String {
     }
 }
 
+/// The places of the view of the container service `name`, which has an
+/// `account` or not, beyond [`super::ALWAYS`] and its file's own:
+/// [`CONTAINER_ALWAYS`], its state and live folders, read-write, and,
+/// without an account, [`CONTAINER_ROOT`].
+pub fn container_places(name: &str, account: Option<&str>) -> Vec<Place> {
+    let place = |&(path, write): &(&str, bool)| Place { path: path.into(), write };
+    let own = [state_folder(name), live_folder(name, account)];
+    let root = if account.is_none() { CONTAINER_ROOT } else { &[] };
+    CONTAINER_ALWAYS
+        .iter()
+        .map(place)
+        .chain(own.into_iter().map(|path| Place { path, write: true }))
+        .chain(root.iter().map(place))
+        .collect()
+}
+
+/// The folders Spark makes for the container service `name`, in order,
+/// before it builds its view, each the account's if it has one: its state
+/// folder, the folder of Podman's large temporary files in it
+/// ([`container_environment`]'s `TMPDIR`), its live folder, and, without an
+/// account, the run folder of root's networks, which is deeper in
+/// `/system/live` than a view makes a place.
+pub fn container_folders(name: &str, account: Option<&str>) -> Vec<String> {
+    let state = state_folder(name);
+    let tmp = format!("{state}/tmp");
+    let mut folders = Vec::from([state, tmp, live_folder(name, account)]);
+    if account.is_none() {
+        folders.push(ROOT_NETWORKS.into());
+    }
+    folders
+}
+
+/// What Spark adds to the environment of Podman for the container
+/// service `name`, as `NAME=value`, where its file's `environment` does
+/// not set the name already:
+///
+/// - `TMPDIR`, `STATE/tmp`: Podman writes an image it pulls or loads
+///   there first, which is too large for the memory `/tmp` is in, and its
+///   default, `/var/tmp`, is no place of the view.
+/// - With an account, Podman runs rootless, and needs a home of its own:
+///   `HOME`, the state folder, where it makes `.config` (its
+///   `XDG_CONFIG_HOME`, which it must own, and which Spark's `HOME=/`
+///   cannot be), and `XDG_RUNTIME_DIR`, the live folder, for what goes at
+///   shutdown, as a person's `/run/user/UID` does. Podman passes them on
+///   to the cleanup it has hull-monitor run at the container's end.
+pub fn container_environment(name: &str, service: &Service) -> Vec<String> {
+    if service.container.is_none() {
+        return Vec::new();
+    }
+    let state = state_folder(name);
+    let mut variables = Vec::from([("TMPDIR", format!("{state}/tmp"))]);
+    if let Some(account) = service.account.as_deref() {
+        variables.push(("HOME", state));
+        variables.push(("XDG_RUNTIME_DIR", live_folder(name, Some(account))));
+    }
+    variables
+        .into_iter()
+        .filter(|(variable, _)| service.environment.iter().all(|(set, _)| set != variable))
+        .map(|(variable, value)| format!("{variable}={value}"))
+        .collect()
+}
+
+/// How long Spark waits for the service to end after its stop signal
+/// before it ends its domain, in seconds: `stop.timeout`, and for a
+/// container [`STOP_MARGIN`] more, for Podman to remove the container
+/// after the container's own `stop.timeout`.
+pub fn stop_wait(service: &Service) -> u32 {
+    let margin = if service.container.is_some() { STOP_MARGIN } else { 0 };
+    service.stop.timeout + margin
+}
+
 /// The name Podman gives the container of the service `name`, so that
 /// `podman ps` shows which service one is.
 pub fn container_name(name: &str) -> String {
@@ -494,17 +629,23 @@ pub fn container_name(name: &str) -> String {
 
 /// The arguments Spark gives [`PODMAN`] to run the service `name`, and
 /// `service status` shows: Podman's `run` in the foreground, in storage
-/// of the service's own, stopped by Spark's stop signal and left
-/// `[stop]`'s time to stop the container. `None` for a service that is no
-/// container.
+/// of the service's own, its run root and the files it keeps until
+/// shutdown (`--tmpdir`) in the live folder, so that the mark of its first
+/// run since the machine started is its own and no other Podman's run
+/// hides a restart from it. Spark's stop signal reaches the container
+/// through Podman, and `--stop-timeout` gives `podman stop` the same time
+/// as `[stop]`. `None` for a service that is no container.
 pub fn arguments(name: &str, service: &Service) -> Option<Vec<String>> {
     let container = service.container.as_ref()?;
     let storage = |folder: String| format!("{folder}/storage");
+    let live = live_folder(name, service.account.as_deref());
     let mut words: Vec<String> = [
         "--root",
         &storage(state_folder(name)),
         "--runroot",
-        &storage(live_folder(name, service.account.as_deref())),
+        &storage(live.clone()),
+        "--tmpdir",
+        &format!("{live}/libpod"),
         "run",
         "--name",
         &container_name(name),

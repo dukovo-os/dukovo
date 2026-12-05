@@ -768,7 +768,7 @@ foreground, with these arguments, which *service status* shows as its
 *Runs* line:
 
 ```
-podman --root STATE/storage --runroot LIVE/storage
+podman --root STATE/storage --runroot LIVE/storage --tmpdir LIVE/libpod
   run --name service-NAME --replace --rm --pull=PULL --sdnotify=ignore
   --log-driver=passthrough --stop-timeout=SECONDS
   [-p PORT]... [-v MOUNT]... [-e VARIABLE=value]...
@@ -781,13 +781,17 @@ keeps its images, containers and volumes, and _LIVE_ its live folder
 with an *account*). The container is named *service-*_name_, so that
 *podman ps* shows which service it is. *--log-driver=passthrough* gives
 the container's output to the service's log. *service stop* sends
-*stop.signal* to Podman, which stops the container, and
-*--stop-timeout* is *stop.timeout*. *ready.when = "listening"* works as
-for any service: the published port is the machine's.
+*stop.signal* to Podman, which passes it to the container, and Spark
+waits *stop.timeout* and 10 seconds more, for Podman to remove the
+container, before it ends the service; *--stop-timeout* is
+*stop.timeout*. *ready.when = "listening"* works as for any service: the
+published port is the machine's.
 
 The service's view holds what Podman needs beyond what every service has:
-the Podman bundle's folder, _/devices/fuse_, and its state and live
-folders. It needs no root: a container service may have an *account*.
+the Podman bundle's folder, _/devices/fuse_ and _/devices/pts_, its state
+and live folders, and, without an *account*, the places root's
+containers share; *spark*(8) says which, and why. It needs no root: a
+container service may have an *account*, as which Podman runs rootless.
 
 A website, served from _/shared/www_ in a container, on port 8080:
 
