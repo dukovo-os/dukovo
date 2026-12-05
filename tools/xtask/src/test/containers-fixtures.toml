@@ -226,7 +226,7 @@ size = 6101
 digest = "sha256:361b470b601cf8a9aa8c64e03dfcba094c46cee598d6e35e45f1bb7dd1d5dff8"
 size = 182
 
-# redis 8.12.1 on Alpine 3.24. The image index of the tag, which `alpine` is
+# redis 8.12.1 on Alpine 3.23. The image index of the tag, which `alpine` is
 # too, is
 #   sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
 # and its manifest for linux/amd64

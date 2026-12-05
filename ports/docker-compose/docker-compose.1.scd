@@ -47,7 +47,8 @@ runs with the access of whoever runs it.
 
 # LIMITS ON DUKOVO
 
-*docker-compose watch* does not work: Dukovo has no inotify for it.
+*docker-compose watch* does not work: Compose watches files with fsnotify,
+which has no backend for Radix.
 Building images (*build:* in a compose file) is done by Podman's builder
 (*podman-build*(1)), whose steps (*RUN*) run in containers of Hull's, on the
 person's default network.
