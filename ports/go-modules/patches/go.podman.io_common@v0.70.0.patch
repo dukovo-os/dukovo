@@ -1,0 +1,320 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Podman's shared library for Radix (ADR 0600; ports/podman). Radix takes
+the place FreeBSD has in this module's constraints: the netavark network
+backend, the service reaper, the timezone, password and parse code and
+the default configuration of the BSDs take radix beside freebsd, and
+each file that FreeBSD's excludes names !radix. Radix has no
+network namespaces for Podman to enter (Hull builds each container's
+network, ADR 0638), so the rootless network namespace is refused with a
+message "not supported on Dukovo"; the networks' configuration folder is
+/etc/containers/networks and their run folder
+/system/live/containers/networks. The image platform of a Radix machine
+is linux, as Linux images are what Hull runs (internal/hostos).
+
+diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
+--- a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
++++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
+@@ -0,0 +1,9 @@
++//go:build !radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++import "runtime"
++
++// OS is the operating system of the programs the host runs.
++const OS = runtime.GOOS
+diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
+--- a/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
++++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
+@@ -0,0 +1,8 @@
++//go:build radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++// OS is linux: the programs that run in containers on Radix are Linux's, and
++// images never name radix.
++const OS = "linux"
+diff -ruN a/go.podman.io_common@v0.70.0/libimage/platform/platform.go b/go.podman.io_common@v0.70.0/libimage/platform/platform.go
+--- a/go.podman.io_common@v0.70.0/libimage/platform/platform.go
++++ b/go.podman.io_common@v0.70.0/libimage/platform/platform.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"fmt"
++	"go.podman.io/common/internal/hostos"
+ 	"runtime"
+ 
+ 	"github.com/containerd/platforms"
+@@ -45,7 +46,7 @@
+ 
+ func ToString(os, arch, variant string) string {
+ 	if os == "" {
+-		os = runtime.GOOS
++		os = hostos.OS
+ 	}
+ 	if arch == "" {
+ 		arch = runtime.GOARCH
+diff -ruN a/go.podman.io_common@v0.70.0/libimage/pull.go b/go.podman.io_common@v0.70.0/libimage/pull.go
+--- a/go.podman.io_common@v0.70.0/libimage/pull.go
++++ b/go.podman.io_common@v0.70.0/libimage/pull.go
+@@ -6,6 +6,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"go.podman.io/common/internal/hostos"
+ 	"io"
+ 	"os"
+ 	"runtime"
+@@ -484,7 +485,7 @@
+ 	if options.Architecture != runtime.GOARCH {
+ 		lookupImageOptions.Architecture = options.Architecture
+ 	}
+-	if options.OS != runtime.GOOS {
++	if options.OS != hostos.OS {
+ 		lookupImageOptions.OS = options.OS
+ 	}
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go b/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
+@@ -0,0 +1,39 @@
++//go:build radix
++
++package rootlessnetns
++
++import (
++	"errors"
++
++	"go.podman.io/common/libnetwork/types"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/storage/pkg/lockfile"
++)
++
++var ErrNotSupported = errors.New("rootless netns is not supported on Dukovo")
++
++type Netns struct{}
++
++func New(dir string, conf *config.Config) (*Netns, error) {
++	return nil, ErrNotSupported
++}
++
++func (n *Netns) Setup(nets int, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Teardown(nets int, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Run(lock *lockfile.LockFile, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Info() *types.RootlessNetnsInfo {
++	return &types.RootlessNetnsInfo{}
++}
++
++func (n *Netns) PestoSocketPath() string {
++	return ""
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package network
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
+@@ -0,0 +1,11 @@
++//go:build radix
++
++package network
++
++const (
++	// netavarkConfigDir is the config directory for the rootful network files.
++	// /etc/containers is a link to the machine's settings folder on Dukovo.
++	netavarkConfigDir = "/etc/containers/networks"
++	// netavarkRunDir is the run directory for the rootful temporary network files such as the ipam db.
++	netavarkRunDir = "/system/live/containers/networks"
++)
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
+@@ -0,0 +1,19 @@
++//go:build radix
++
++package pasta
++
++import (
++	"errors"
++
++	"go.podman.io/common/libnetwork/types"
++)
++
++var errPestoNotSupported = errors.New("pesto is not supported on Dukovo")
++
++func (p *PestoClient) AddPorts(_ []types.PortMapping, _, _ string) error {
++	return errPestoNotSupported
++}
++
++func (p *PestoClient) DeletePorts(_ []types.PortMapping, _, _ string) error {
++	return errPestoNotSupported
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd || netbsd || openbsd
++//go:build freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go b/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd || netbsd || openbsd
++//go:build freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_common.go b/go.podman.io_common@v0.70.0/pkg/config/default_common.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_common.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_common.go
+@@ -1,4 +1,4 @@
+-//go:build !freebsd && !netbsd
++//go:build !freebsd && !netbsd && !radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || netbsd || openbsd
++//go:build linux || freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go b/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
+--- a/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
++++ b/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd
++//go:build linux || darwin || freebsd || radix
+ 
+ package parse
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/password/password_supported.go b/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
+--- a/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
++++ b/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd || netbsd
++//go:build linux || darwin || freebsd || netbsd || radix
+ 
+ package password
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go b/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
+--- a/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
++++ b/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package servicereaper
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package timezone
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !linux
++//go:build !windows && !linux && !radix
+ 
+ package timezone
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
+@@ -0,0 +1,10 @@
++//go:build radix
++
++package timezone
++
++import (
++	"golang.org/x/sys/unix"
++)
++
++// O_PATH value on Dukovo, which mlibc gives as on Linux.
++const O_PATH = unix.O_PATH //nolint:staticcheck // ST1003: should not use ALL_CAPS

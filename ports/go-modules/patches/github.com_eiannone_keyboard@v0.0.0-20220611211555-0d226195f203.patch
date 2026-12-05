@@ -1,0 +1,32 @@
+SPDX-FileCopyrightText: The termbox-go authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The terminal's attributes are read and set with TCGETS and TCSETS on
+Radix, as on Linux: syscalls_radix.go is syscalls_linux.go.
+
+diff -ruN a/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls.go b/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls.go
+--- a/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls.go
++++ b/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls.go
+@@ -1,5 +1,5 @@
+-//go:build !windows && !linux
+-// +build !windows,!linux
++//go:build !windows && !linux && !radix
++// +build !windows,!linux,!radix
+ 
+ package keyboard
+ 
+diff -ruN a/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls_radix.go b/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls_radix.go
+--- a/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls_radix.go
++++ b/github.com_eiannone_keyboard@v0.0.0-20220611211555-0d226195f203/syscalls_radix.go
+@@ -0,0 +1,10 @@
++package keyboard
++
++import (
++	"golang.org/x/sys/unix"
++)
++
++const (
++	ioctl_GETATTR = unix.TCGETS
++	ioctl_SETATTR = unix.TCSETS
++)

@@ -1,0 +1,16 @@
+SPDX-FileCopyrightText: The Moby Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Looking users and groups up in the files /etc/passwd and /etc/group is
+what Radix does, as the Unix systems do.
+
+diff -ruN a/github.com_moby_sys_user@v0.4.1/lookup_unix.go b/github.com_moby_sys_user@v0.4.1/lookup_unix.go
+--- a/github.com_moby_sys_user@v0.4.1/lookup_unix.go
++++ b/github.com_moby_sys_user@v0.4.1/lookup_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || radix
+ 
+ package user
+ 

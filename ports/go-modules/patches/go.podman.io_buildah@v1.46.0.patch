@@ -1,0 +1,174 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Buildah's library for Radix (ADR 0600; ports/podman): the code for Unix
+systems that FreeBSD's constraints name takes radix too, and the
+unsupported twins of the files exclude it. The platform that builds and
+information name is the image platform, linux (containerd/platforms),
+not runtime.GOOS. The uptime is read from /processes/uptime. Running a
+step of a Containerfile (RUN) is not supported on Radix.
+
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
+--- a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
++++ b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
+@@ -1,4 +1,4 @@
+-//go:build (linux && !mips && !mipsle && !mips64 && !mips64le) || freebsd || netbsd
++//go:build (linux && !mips && !mipsle && !mips64 && !mips64le) || freebsd || netbsd || radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/xattrs.go b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
+--- a/go.podman.io_buildah@v1.46.0/copier/xattrs.go
++++ b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
+@@ -1,4 +1,4 @@
+-//go:build linux || netbsd || freebsd || darwin
++//go:build linux || netbsd || freebsd || darwin || radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go b/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !netbsd && !freebsd && !darwin
++//go:build !linux && !netbsd && !freebsd && !darwin && !radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go b/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || windows || netbsd
++//go:build darwin || windows || netbsd || radix
+ 
+ package define
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/imagebuildah/build.go b/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
+--- a/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
++++ b/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
+@@ -12,7 +12,6 @@
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+-	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -258,7 +257,7 @@
+ 	for _, platform := range options.Platforms {
+ 		platformContext := *systemContext
+ 		if platform.OS == "" && platform.Arch != "" {
+-			platform.OS = runtime.GOOS
++			platform.OS = platforms.DefaultSpec().OS
+ 		}
+ 		if platform.OS == "" && platform.Arch == "" {
+ 			if targetPlatform, ok := options.Args["TARGETPLATFORM"]; ok {
+diff -ruN a/go.podman.io_buildah@v1.46.0/info.go b/go.podman.io_buildah@v1.46.0/info.go
+--- a/go.podman.io_buildah@v1.46.0/info.go
++++ b/go.podman.io_buildah@v1.46.0/info.go
+@@ -11,6 +11,7 @@
+ 	"strings"
+ 	"syscall"
+ 
++	"github.com/containerd/platforms"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/sirupsen/logrus"
+ 	internalUtil "go.podman.io/buildah/internal/util"
+@@ -57,7 +58,7 @@
+ 
+ func hostInfo() map[string]any {
+ 	info := map[string]any{}
+-	ps := internalUtil.NormalizePlatform(v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH})
++	ps := internalUtil.NormalizePlatform(v1.Platform{OS: platforms.DefaultSpec().OS, Architecture: runtime.GOARCH})
+ 	info["os"] = ps.OS
+ 	info["arch"] = ps.Architecture
+ 	info["variant"] = ps.Variant
+diff -ruN a/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go b/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
+--- a/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
++++ b/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || darwin
++//go:build linux || freebsd || darwin || radix
+ 
+ package open
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go b/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd && !darwin
++//go:build !linux && !freebsd && !darwin && !radix
+ 
+ package open
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd
++//go:build !linux && !freebsd && !radix
+ 
+ package chrootuser
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package chrootuser
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go b/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || darwin
++//go:build linux || freebsd || darwin || radix
+ 
+ package util //nolint:revive,nolintlint
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go b/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
+@@ -0,0 +1,29 @@
++//go:build radix
++
++package util //nolint:revive,nolintlint
++
++import (
++	"bytes"
++	"errors"
++	"os"
++	"strconv"
++	"time"
++)
++
++// ReadUptime returns the time since the kernel started, from the
++// uptime_ns line of /processes/uptime (radix-proc(5)).
++func ReadUptime() (time.Duration, error) {
++	buf, err := os.ReadFile("/processes/uptime")
++	if err != nil {
++		return 0, err
++	}
++	_, value, ok := bytes.Cut(bytes.TrimSpace(buf), []byte(":"))
++	if !ok {
++		return 0, errors.New("invalid uptime")
++	}
++	nanoseconds, err := strconv.ParseInt(string(bytes.TrimSpace(value)), 10, 64)
++	if err != nil {
++		return 0, err
++	}
++	return time.Duration(nanoseconds), nil
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/util/util_unix.go b/go.podman.io_buildah@v1.46.0/util/util_unix.go
+--- a/go.podman.io_buildah@v1.46.0/util/util_unix.go
++++ b/go.podman.io_buildah@v1.46.0/util/util_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd || netbsd
++//go:build linux || darwin || freebsd || netbsd || radix
+ 
+ package util //nolint:revive,nolintlint
+ 

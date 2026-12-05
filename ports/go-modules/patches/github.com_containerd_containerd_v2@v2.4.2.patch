@@ -1,0 +1,16 @@
+SPDX-FileCopyrightText: The containerd Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The content store reads a file's access time from the Atim of its Stat_t
+on Radix, as on Linux: store_unix.go takes radix.
+
+diff -ruN a/github.com_containerd_containerd_v2@v2.4.2/plugins/content/local/store_unix.go b/github.com_containerd_containerd_v2@v2.4.2/plugins/content/local/store_unix.go
+--- a/github.com_containerd_containerd_v2@v2.4.2/plugins/content/local/store_unix.go
++++ b/github.com_containerd_containerd_v2@v2.4.2/plugins/content/local/store_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || solaris
++//go:build linux || solaris || radix
+ 
+ /*
+    Copyright The containerd Authors.
