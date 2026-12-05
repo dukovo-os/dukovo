@@ -659,10 +659,10 @@ index ea473bf..421c937 100644
  
 diff --git a/pkg/specgen/generate/oci_radix.go b/pkg/specgen/generate/oci_radix.go
 new file mode 100644
-index 0000000..0adb402
+index 0000000..3fdb610
 --- /dev/null
 +++ b/pkg/specgen/generate/oci_radix.go
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,423 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -677,6 +677,7 @@ index 0000000..0adb402
 +	"strings"
 +	"sync"
 +
++	"github.com/docker/go-units"
 +	spec "github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/opencontainers/runtime-tools/generate"
 +	"github.com/sirupsen/logrus"
@@ -764,6 +765,30 @@ index 0000000..0adb402
 +	return ro
 +}
 +
++// sharedMemory is the container's /dev/shm: a memory filesystem, which
++// Hull makes the IPC filesystem of the container's IPC namespace, its own
++// or the one it joins, or the person's own with --ipc host. Podman on
++// Linux mounts a tmpfs of the container's own there from libpod; Radix
++// has no such mount for libpod to make, so the spec asks Hull for one,
++// as FreeBSD's does. A volume mounted at /dev/shm takes its place.
++func sharedMemory(s *specgen.SpecGenerator, rtc *config.Config) (spec.Mount, error) {
++	var size int64
++	if s.ShmSize != nil {
++		size = *s.ShmSize
++	} else {
++		configured, err := units.FromHumanSize(rtc.Containers.ShmSize)
++		if err != nil {
++			return spec.Mount{}, fmt.Errorf("converting containers.conf ShmSize %s to an int: %w", rtc.Containers.ShmSize, err)
++		}
++		size = configured
++	}
++	options := []string{"nosuid", "noexec", "nodev", "mode=1777"}
++	if size > 0 {
++		options = append(options, fmt.Sprintf("size=%d", size))
++	}
++	return spec.Mount{Destination: "/dev/shm", Type: define.TypeTmpfs, Source: "shm", Options: options}, nil
++}
++
 +// SpecGenToOCI returns the base configuration for the container.
 +func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtime, rtc *config.Config, newImage *libimage.Image, mounts []spec.Mount, pod *libpod.Pod, finalCmd []string, compatibleOptions *libpod.InfraInherit) (*spec.Spec, error) {
 +	cgroupPerm := getCgroupPermissions(s.Unmask)
@@ -774,6 +799,13 @@ index 0000000..0adb402
 +	}
 +	// Remove the default /dev/shm mount to ensure we overwrite it
 +	g.RemoveMount("/dev/shm")
++	if s.IpcNS.NSMode != specgen.None {
++		shm, err := sharedMemory(s, rtc)
++		if err != nil {
++			return nil, err
++		}
++		g.AddMount(shm)
++	}
 +	g.HostSpecific = true
 +	addCgroup := true
 +
