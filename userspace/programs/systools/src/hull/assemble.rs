@@ -723,8 +723,9 @@ fn apply_settings(sys: &mut dyn System, space: u32, settings: &[Setting]) -> Res
 }
 
 /// The container's network space, if it has one: the space of the process
-/// a path names, or one made for it, with a place on its segment, the
-/// plan's settings and its ports published. A container on the person's
+/// a path names, or one made for it, with a place on its segment (none
+/// for a space on no segment, which has its `lo` alone), the plan's
+/// settings and its ports published. A container on the person's
 /// own network has none: its parameters are recorded and not set.
 fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>, String> {
     let plan = input.plan;
@@ -737,7 +738,9 @@ fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>,
         }
         Network::Space { segment, publish } => {
             let space = sys.make_network_space()?;
-            join_named(sys, space, segment, input.prefixes, &[], &[])?;
+            if let Some(segment) = segment {
+                join_named(sys, space, segment, input.prefixes, &[], &[])?;
+            }
             apply_settings(sys, space, &plan.sysctl)?;
             publish_ports(sys, space, publish)?;
             Ok(Some(space))

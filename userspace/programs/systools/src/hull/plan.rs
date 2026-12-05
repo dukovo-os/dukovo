@@ -208,6 +208,10 @@ pub const PORTS_ANNOTATION: &str = "org.dukovo.hull.ports";
 /// The segment a container's space joins when its annotations name none.
 pub const DEFAULT_SEGMENT: &str = "default";
 
+/// The value of [`NETWORK_ANNOTATION`] for a container on no segment, as
+/// Docker and Podman name such a network. It is no name a segment can have.
+pub const NO_SEGMENT: &str = "none";
+
 /// The types of namespace a path can name for a container to join: the
 /// ones a process joins through `process join`, by a capability or, for
 /// `cgroup` and `ipc`, by the file `namespace_of` gives. A `mount`
@@ -390,8 +394,9 @@ pub enum Network {
     /// A `network` namespace without a path: a network space of its own,
     /// with a place on the named segment and the ports published.
     Space {
-        /// The segment's name.
-        segment: String,
+        /// The segment's name, or `None` for a space with its `lo` alone
+        /// that `hull network connect` can put on a segment later.
+        segment: Option<String>,
         /// The ports to publish.
         publish: Vec<Publish>,
     },
@@ -819,29 +824,36 @@ fn network(
 /// The longest name of a segment, in bytes.
 const SEGMENT_NAME_MAX: usize = 15;
 
-/// The segment a name in the annotation says, [`DEFAULT_SEGMENT`] when
-/// there is none.
+/// The segment a name in the annotation says: [`DEFAULT_SEGMENT`] when
+/// there is none, and `None` for [`NO_SEGMENT`].
 ///
 /// # Errors
 ///
 /// A name the kernel does not take: 1 to 15 letters, digits, `.`, `-` and
 /// `_`.
-pub fn segment(name: Option<&String>) -> Result<String, ConfigError> {
+pub fn segment(name: Option<&String>) -> Result<Option<String>, ConfigError> {
     let Some(name) = name.filter(|name| !name.is_empty()) else {
-        return Ok(DEFAULT_SEGMENT.into());
+        return Ok(Some(DEFAULT_SEGMENT.into()));
     };
+    if name == NO_SEGMENT {
+        return Ok(None);
+    }
     check_segment(name).map_err(|problem| {
         ConfigError(format!("config.json: 'annotations[\"{NETWORK_ANNOTATION}\"]' {problem}."))
     })?;
-    Ok(name.clone())
+    Ok(Some(name.clone()))
 }
 
-/// Whether `name` can name a segment.
+/// Whether `name` can name a segment. [`NO_SEGMENT`] cannot: it is the
+/// name of no segment.
 ///
 /// # Errors
 ///
 /// The problem, to follow the name's own words.
 pub fn check_segment(name: &str) -> Result<(), String> {
+    if name == NO_SEGMENT {
+        return Err(format!("is '{NO_SEGMENT}', which is kept for a container on no segment"));
+    }
     let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     if name.is_empty() || name.len() > SEGMENT_NAME_MAX || !name.chars().all(letters) {
         return Err(format!(
@@ -2228,7 +2240,7 @@ mod tests {
     }
 
     fn space(segment: &str) -> Network {
-        Network::Space { segment: segment.into(), publish: Vec::new() }
+        Network::Space { segment: Some(segment.into()), publish: Vec::new() }
     }
 
     #[test]
@@ -2461,7 +2473,7 @@ mod tests {
         assert_eq!(
             plan.network,
             Network::Space {
-                segment: "lab".into(),
+                segment: Some("lab".into()),
                 publish: vec![
                     port(8080, 80, Protocol::Tcp),
                     port(5353, 53, Protocol::Udp),
@@ -2473,8 +2485,31 @@ mod tests {
         assert_eq!(plan.annotations["org.dukovo.hull.network"], "lab");
         let plain = planned(&with_annotations(r#"{"org.dukovo.hull.network": ""}"#)).unwrap();
         assert_eq!(plain.network, space("default"));
-        let none = planned(&with_annotations(r#"{"org.dukovo.hull.ports": ""}"#)).unwrap();
-        assert_eq!(none.network, space("default"));
+        let no_ports = planned(&with_annotations(r#"{"org.dukovo.hull.ports": ""}"#)).unwrap();
+        assert_eq!(no_ports.network, space("default"));
+        let absent = planned(&with_annotations(r#"{"org.dukovo.hull.x": "y"}"#)).unwrap();
+        assert_eq!(absent.network, space("default"));
+    }
+
+    #[test]
+    fn the_annotation_none_is_a_space_on_no_segment() {
+        let alone = planned(&with_annotations(r#"{"org.dukovo.hull.network": "none"}"#)).unwrap();
+        assert_eq!(alone.network, Network::Space { segment: None, publish: Vec::new() });
+        let published = planned(&with_annotations(
+            r#"{"org.dukovo.hull.network": "none", "org.dukovo.hull.ports": "8080:80"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            published.network,
+            Network::Space { segment: None, publish: vec![port(8080, 80, Protocol::Tcp)] }
+        );
+        // Only the whole word: a name that starts with it names a segment.
+        let named = planned(&with_annotations(r#"{"org.dukovo.hull.network": "none2"}"#)).unwrap();
+        assert_eq!(named.network, space("none2"));
+        assert_eq!(
+            check_segment("none").unwrap_err(),
+            "is 'none', which is kept for a container on no segment"
+        );
     }
 
     #[test]

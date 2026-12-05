@@ -234,10 +234,12 @@ impl Context {
         // The segment's prefixes come from the network's file, so that a
         // network that was never made is refused before anything is.
         let prefixes = match &plan.network {
-            plan::Network::Space { segment, .. } => {
+            plan::Network::Space { segment: Some(segment), .. } => {
                 network::load(&self.root, segment)?.prefixes().map_err(fail)?
             }
-            plan::Network::Host | plan::Network::Join(_) => network::Prefixes::default(),
+            plan::Network::Space { segment: None, .. }
+            | plan::Network::Host
+            | plan::Network::Join(_) => network::Prefixes::default(),
         };
         check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
         if plan.process.terminal && !detached {

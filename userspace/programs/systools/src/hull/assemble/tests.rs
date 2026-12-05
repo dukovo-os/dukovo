@@ -959,6 +959,20 @@ fn a_network_space_on_the_default_segment_asks_for_no_prefix() {
 }
 
 #[test]
+fn a_network_space_on_no_segment_is_set_and_published_and_joins_none() {
+    let plan = networked(
+        r#"{"org.dukovo.hull.network": "none", "org.dukovo.hull.ports": "8080:80"}"#,
+        r#"{"net.ipv4.ip_forward": "1"}"#,
+    );
+    let (result, fake) = assembled(&plan, None);
+    result.unwrap();
+    let space = fake.made("make_network_space");
+    assert!(!fake.has("open_segment") && !fake.has("join_segment"), "{:#?}", fake.calls);
+    assert!(fake.has(&format!("set_setting {space} ip_forward 1")));
+    assert!(fake.has(&format!("publish {space} tcp 8080 80")));
+}
+
+#[test]
 fn a_network_joined_by_its_path_is_the_space_of_that_process_and_takes_its_settings() {
     let linux =
         ALL.replace(r#"{"type": "network"}"#, r#"{"type": "network", "path": "/proc/77/ns/net"}"#);

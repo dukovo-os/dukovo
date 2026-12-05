@@ -567,6 +567,7 @@ mod tests {
             ("", None, None, "no name of a segment"),
             ("sixteen-letters-x", None, None, "no name of a segment"),
             ("a b", None, None, "no name of a segment"),
+            ("none", None, None, "kept for a container on no segment"),
             ("lab", Some("10.89.0.0"), None, "ADDRESS/LENGTH"),
             ("lab", Some("10.89.0.0/0"), None, "from 1 to 30"),
             ("lab", Some("10.89.0.0/31"), None, "from 1 to 30"),
@@ -621,7 +622,7 @@ mod tests {
 
     #[test]
     fn only_a_space_the_container_made_is_its_to_change() {
-        let made = Network::Space { segment: "lab".into(), publish: Vec::new() };
+        let made = Network::Space { segment: Some("lab".into()), publish: Vec::new() };
         assert_eq!(changeable(&made), Ok(()));
         assert_eq!(
             changeable(&Network::Join(77)).unwrap_err(),
