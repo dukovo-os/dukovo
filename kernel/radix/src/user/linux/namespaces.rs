@@ -339,7 +339,8 @@ fn file_in(user: &UserRef, slot: u32) -> Option<(Namespace, u64, Space, Option<U
 ///   for an owner the caller has no id for; EINVAL for any other kind.
 /// - `NS_GET_USERNS` gives a new descriptor of the user namespace that
 ///   owns the namespace, if the caller is in it or in one it is below;
-///   EPERM if not. A user namespace's owner is its parent.
+///   EPERM if not. A user namespace's owner is its parent, and the
+///   machine's has none: EPERM for it whoever asks.
 /// - `NS_GET_PARENT` of a PID namespace is EPERM, as no process has its
 ///   parent for its own, and of a user namespace is `NS_GET_USERNS`'s;
 ///   EINVAL for any other kind.
@@ -363,10 +364,12 @@ pub fn ioctl(user: &UserRef, fd: u64, request: u32, argument: u64) -> Result<u64
             Ok(0)
         }
         NS_GET_USERNS | NS_GET_PARENT if request == NS_GET_USERNS || user_namespace => {
-            // The owner of a user namespace is its parent; of any other,
-            // the map that guards it.
+            // The owner of a user namespace is its parent, which the
+            // machine's has none of, as Linux's first has none; of any
+            // other, the map that guards it.
             let owner = match &space {
                 Space::Users(map) => map.parent.clone(),
+                _ if user_namespace => return fail(EPERM),
                 _ => guard,
             };
             // The caller must be in the owner or in a map the owner is below.
