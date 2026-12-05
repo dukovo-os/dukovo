@@ -26,7 +26,8 @@
 //! `plan.rs`'s tests. When a container fails after `start`, read
 //! `keeper.log` in its state folder.
 //!
-//! [`image`] unpacks and keeps the images' layers. [`monitor`] is
+//! [`image`] unpacks and keeps the images' layers, and [`flaws`] says which
+//! known flaws the packages in one have (ADR 0647). [`monitor`] is
 //! hull-monitor, which Podman starts as it starts conmon.
 
 pub(crate) mod assemble;
@@ -35,6 +36,7 @@ mod commands;
 mod config;
 mod exec;
 mod features;
+mod flaws;
 mod hooks;
 // `hull image` unpacks; the snapshot of a container is the image tool's,
 // which nothing outside the tests calls yet.

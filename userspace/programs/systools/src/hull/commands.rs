@@ -46,7 +46,7 @@ use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{exec, features, hooks, network, seccomp, spec, stats};
+use super::{exec, features, flaws, hooks, network, seccomp, spec, stats};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -194,6 +194,7 @@ impl Context {
             }
             Command::ImageUnpack { layout, directory } => image_unpack(layout, directory),
             Command::Layer(command) => layer(command),
+            Command::ImageFlaws(options) => flaws::run(options),
             Command::Network(command) => network::run(&self.root, command),
             Command::Keeper { linuxd, mounts, id } => {
                 let container = Container::new(&self.root, id)?;

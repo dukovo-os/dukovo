@@ -45,6 +45,7 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   run [create's options] ID
   events --stats [--interval DURATION] ID
   image unpack LAYOUT[:TAG] DIR
+  image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
   layer create DIR [--parent PARENT]
   layer apply DIR
   layer remove DIR
@@ -115,6 +116,19 @@ pub struct Global {
     pub systemd_cgroup: bool,
     /// `--rootless`.
     pub rootless: Rootless,
+}
+
+/// What `image flaws` takes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImageFlaws {
+    /// `IMAGE|FOLDER`: a folder if it starts with `/`, `./` or `../`.
+    pub target: String,
+    /// `--json`.
+    pub json: bool,
+    /// `--refresh`: fetch OSV's list even if a copy is under a day old.
+    pub refresh: bool,
+    /// `--osv`: OSV's zip to read, instead of the copy kept or fetched.
+    pub osv: Option<String>,
 }
 
 /// What `create` and `run` take.
@@ -355,6 +369,8 @@ pub enum Command {
     },
     /// `layer`: the layers of a container storage.
     Layer(LayerCommand),
+    /// `image flaws`: the known flaws of an image's packages.
+    ImageFlaws(ImageFlaws),
     /// `network`: the networks, and a container's place on one.
     Network(NetworkCommand),
     /// `keeper`, which `create` starts and no person types: it holds the
@@ -763,9 +779,12 @@ fn image(args: &mut Args) -> Result<Command, Fail> {
     let Some(word) = args.subcommand() else {
         return match args.next()? {
             Some(other) => Err(mistake(args, &other)),
-            None => Err(wrong("image needs a command: unpack")),
+            None => Err(wrong("image needs a command: unpack or flaws")),
         };
     };
+    if word == "flaws" {
+        return image_flaws(args).map(Command::ImageFlaws);
+    }
     if word != "unpack" {
         return Err(wrong(&format!("{} is no command of hull image", word.to_string_lossy())));
     }
@@ -811,6 +830,25 @@ fn layer(args: &mut Args) -> Result<LayerCommand, Fail> {
         "apply" => LayerCommand::Apply { directory },
         _ => LayerCommand::Remove { directory },
     })
+}
+
+/// `image flaws`'s options and its one operand.
+fn image_flaws(args: &mut Args) -> Result<ImageFlaws, Fail> {
+    let (mut json, mut refresh, mut osv) = (false, false, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(long) if long == "json" => json = true,
+            Arg::Long(long) if long == "refresh" => refresh = true,
+            Arg::Long(long) if long == "osv" => osv = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    match <[String; 1]>::try_from(operands) {
+        Ok([target]) => Ok(ImageFlaws { target, json, refresh, osv }),
+        Err(_) => Err(wrong("image flaws needs an IMAGE or a FOLDER")),
+    }
 }
 
 /// `network`'s command and its options.
@@ -1275,6 +1313,31 @@ mod tests {
         ] {
             assert!(parsed(items).is_err(), "{items:?}");
         }
+    }
+
+    #[test]
+    fn image_flaws_takes_a_target_and_three_options() {
+        assert_eq!(
+            command(&["image", "flaws", "alpine:3.22"]),
+            Command::ImageFlaws(ImageFlaws {
+                target: "alpine:3.22".into(),
+                json: false,
+                refresh: false,
+                osv: None,
+            })
+        );
+        assert_eq!(
+            command(&["image", "flaws", "--json", "./root", "--refresh", "--osv", "/t/a.zip"]),
+            Command::ImageFlaws(ImageFlaws {
+                target: "./root".into(),
+                json: true,
+                refresh: true,
+                osv: Some("/t/a.zip".into()),
+            })
+        );
+        assert!(parsed(&["image", "flaws"]).is_err());
+        assert!(parsed(&["image", "flaws", "a", "b"]).is_err());
+        assert!(parsed(&["image", "flaws", "--verbose", "a"]).is_err());
     }
 
     #[test]
