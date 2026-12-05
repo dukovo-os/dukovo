@@ -349,9 +349,13 @@ fn before_the_reboot(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Elevate is unlocked, and the bundle is not installed yet.
     run_script(vm, "run-service-early.sh", "containers-service-early", EARLY_SECONDS)?;
     install(vm, PODMAN_FILE, true)?;
-    first_run(vm, "elevate podman --version", "podman version 6.2.1")?;
-    // Alice runs Podman herself to load the image of the account's service.
+    // Podman runs with the access of whoever runs it, and through elevate
+    // with root's: each first run asks, with a warning, in her pane (ADR
+    // 0493), hers first, as the other bundles' cases ask. Alice runs
+    // Podman herself to load the image of the account's service.
     first_run(vm, "podman --version", "podman version 6.2.1")?;
+    unlock(vm)?;
+    first_run(vm, "elevate podman --version", "podman version 6.2.1")?;
     // The script's steps as root go through elevate, which the pane has
     // unlocked for another 15 minutes.
     unlock(vm)?;
