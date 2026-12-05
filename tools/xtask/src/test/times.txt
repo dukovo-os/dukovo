@@ -68,9 +68,13 @@ catalog-waves 70
 catalog-withdraw 120
 certificates 120
 consoles 38
+containers-compose 900
+containers-images 900
 containers-monitor 300
 containers-network 600
+containers-podman 600
 containers-runtime 600
+containers-service 300
 containers-validation 900
 copy 15
 crash-dump 140
