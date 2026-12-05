@@ -17,6 +17,12 @@
 //! sockets on it are bound to the member's own two addresses
 //! ([`own_on_segment`]), so that what is sent to an address reaches the
 //! sockets of that member and no other's.
+//!
+//! A segment may have a name server (ADR 0643): a space whose place there
+//! has the gateway's two addresses. What a member sends to the gateway's
+//! port 53 then stays on the segment and reaches the name server's
+//! sockets, and every other port of the gateway is still carried to the
+//! machine ([`gateway_way`]).
 
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
@@ -27,7 +33,8 @@ use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 pub const MEMBERS_MAX: usize = 1024;
 
 /// The port the gateway carries to the machine's resolver, whatever the
-/// protocol: DNS's. See [`carried`].
+/// protocol: DNS's, unless the segment has a name server, which takes it.
+/// See [`carried`] and [`gateway_way`].
 pub const RESOLVER_PORT: u16 = 53;
 
 /// The address the machine's resolver answers at (resolved(8), ADR 0193).
@@ -250,6 +257,30 @@ pub fn choose_v6(
             }
             Err(Choice::NoRoom)
         }
+    }
+}
+
+/// Which way what a member sends to its segment's gateway goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayWay {
+    /// On the segment, to its name server, which holds the gateway's
+    /// addresses there.
+    Segment,
+    /// To the machine, where [`carried`] says.
+    Carried,
+}
+
+/// Which way a TCP connection or a UDP datagram to the gateway's `port`,
+/// or a ping with port 0, goes (ADR 0643): what goes to port 53 of a
+/// segment with a name server stays on the segment, and everything else is
+/// carried to the machine. `has_name_server` says whether the segment has
+/// one, and is asked only for port 53, so that the way of every other port
+/// takes no lock of the segment's.
+pub fn gateway_way(port: u16, has_name_server: impl FnOnce() -> bool) -> GatewayWay {
+    if port == RESOLVER_PORT && has_name_server() {
+        GatewayWay::Segment
+    } else {
+        GatewayWay::Carried
     }
 }
 

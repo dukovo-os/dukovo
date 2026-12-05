@@ -28,6 +28,13 @@
 //! to every address or to the card answers, and one bound to 127.0.0.1
 //! alone does not.
 //!
+//! A segment may have a name server, as a Podman network has aardvark-dns
+//! at its gateway: a space that joined it with `serve_names`, whose place
+//! has the gateway's addresses. What the other spaces of the segment send
+//! to the gateway's port 53 then comes to the name server's sockets, and
+//! their answers come from the gateway's address, so that a program's
+//! resolver that asks the gateway finds the names the name server gives.
+//!
 //! `publish` has the machine's interfaces take what comes to a port of the
 //! machine and give it to a port of a socket of the space, which sees the
 //! real client's address. It needs the receive right for the port and no
@@ -46,8 +53,8 @@
 //!
 //! A segment is one too, as far as its capability goes: `open_segment`
 //! (radix-network(2)) gives a capability to the person's segment of a
-//! name, with every right, which only `join_segment` takes, and every
-//! method here fails with wrong_kind on.
+//! name, with every right, which only `join_segment` and `serve_names`
+//! take, and every method here fails with wrong_kind on.
 
 module network_space;
 
