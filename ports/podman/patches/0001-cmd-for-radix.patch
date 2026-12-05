@@ -1,0 +1,412 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The podman command on Radix (ADR 0641)
+
+Radix takes the place that FreeBSD has in the constraints of the command's
+files, and its own: the default socket of the API service
+(/system/live/podman/podman.sock for root), the machine commands left out
+(podman machine, farm and machine os, which run virtual machines on other
+systems; main_machine.go keeps their imports), and podman compose, which
+first makes sure the API service answers (compose_service_radix.go: a
+connection to the socket, else podman system service --time 120 as a
+detached child with its output in service.log, waiting 10 s, polling every
+50 ms) before it runs the compose provider.
+
+diff --git a/cmd/podman-testing/create.go b/cmd/podman-testing/create.go
+index 15c0295..72cf145 100644
+--- a/cmd/podman-testing/create.go
++++ b/cmd/podman-testing/create.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package main
+ 
+diff --git a/cmd/podman-testing/data.go b/cmd/podman-testing/data.go
+index 4fc01ec..d6c5950 100644
+--- a/cmd/podman-testing/data.go
++++ b/cmd/podman-testing/data.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package main
+ 
+diff --git a/cmd/podman-testing/layer.go b/cmd/podman-testing/layer.go
+index d24e522..eedb37b 100644
+--- a/cmd/podman-testing/layer.go
++++ b/cmd/podman-testing/layer.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package main
+ 
+diff --git a/cmd/podman-testing/remove.go b/cmd/podman-testing/remove.go
+index edbe600..00febfa 100644
+--- a/cmd/podman-testing/remove.go
++++ b/cmd/podman-testing/remove.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package main
+ 
+diff --git a/cmd/podman-testing/store_supported.go b/cmd/podman-testing/store_supported.go
+index 5cddc42..56cc2fd 100644
+--- a/cmd/podman-testing/store_supported.go
++++ b/cmd/podman-testing/store_supported.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package main
+ 
+diff --git a/cmd/podman-testing/store_unsupported.go b/cmd/podman-testing/store_unsupported.go
+index 80e40b8..171e6d7 100644
+--- a/cmd/podman-testing/store_unsupported.go
++++ b/cmd/podman-testing/store_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !(linux || freebsd) || remote
++//go:build !(linux || freebsd || radix) || remote
+ 
+ package main
+ 
+diff --git a/cmd/podman/client_supported.go b/cmd/podman/client_supported.go
+index f5a61d3..0be9613 100644
+--- a/cmd/podman/client_supported.go
++++ b/cmd/podman/client_supported.go
+@@ -1,4 +1,4 @@
+-//go:build amd64 || arm64
++//go:build (amd64 || arm64) && !radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/client_unsupported.go b/cmd/podman/client_unsupported.go
+index 7abc25b..3eb1f9c 100644
+--- a/cmd/podman/client_unsupported.go
++++ b/cmd/podman/client_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !amd64 && !arm64
++//go:build (!amd64 && !arm64) || radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/compose.go b/cmd/podman/compose.go
+index d8b3dad..03369da 100644
+--- a/cmd/podman/compose.go
++++ b/cmd/podman/compose.go
+@@ -115,7 +115,7 @@ func composeDockerHost() (string, error) {
+ 		// If no default connection is set on Linux or FreeBSD,
+ 		// we just use the local socket by default - just as
+ 		// the remote client does.
+-		case "linux", "freebsd":
++		case "linux", "freebsd", "radix":
+ 			return registry.DefaultAPIAddress(), nil
+ 		// If there is no default connection on Windows or Mac
+ 		// OS, we can safely assume that something went wrong.
+@@ -270,5 +270,8 @@ func composeMain(cmd *cobra.Command, args []string) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	if err := ensureAPIService(); err != nil {
++		return err
++	}
+ 	return composeProviderExec(cmd.Context(), args, nil, nil, shouldLog)
+ }
+diff --git a/cmd/podman/compose_machine.go b/cmd/podman/compose_machine.go
+index 8481bbe..ff3922e 100644
+--- a/cmd/podman/compose_machine.go
++++ b/cmd/podman/compose_machine.go
+@@ -1,4 +1,4 @@
+-//go:build amd64 || arm64
++//go:build (amd64 || arm64) && !radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/compose_machine_unix.go b/cmd/podman/compose_machine_unix.go
+index 383fd3f..9be9146 100644
+--- a/cmd/podman/compose_machine_unix.go
++++ b/cmd/podman/compose_machine_unix.go
+@@ -1,4 +1,4 @@
+-//go:build (amd64 || arm64) && !windows
++//go:build (amd64 || arm64) && !windows && !radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/compose_machine_unsupported.go b/cmd/podman/compose_machine_unsupported.go
+index f1ec7f6..04e916c 100644
+--- a/cmd/podman/compose_machine_unsupported.go
++++ b/cmd/podman/compose_machine_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !(amd64 || arm64)
++//go:build !(amd64 || arm64) || radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/compose_service_other.go b/cmd/podman/compose_service_other.go
+new file mode 100644
+index 0000000..84ec438
+--- /dev/null
++++ b/cmd/podman/compose_service_other.go
+@@ -0,0 +1,8 @@
++//go:build !radix
++
++package main
++
++// ensureAPIService does nothing: systemd or the person starts the service.
++func ensureAPIService() error {
++	return nil
++}
+diff --git a/cmd/podman/compose_service_radix.go b/cmd/podman/compose_service_radix.go
+new file mode 100644
+index 0000000..10f43bb
+--- /dev/null
++++ b/cmd/podman/compose_service_radix.go
+@@ -0,0 +1,106 @@
++//go:build radix
++
++package main
++
++import (
++	"fmt"
++	"net"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"syscall"
++	"time"
++
++	"github.com/sirupsen/logrus"
++	"go.podman.io/podman/v6/cmd/podman/registry"
++)
++
++const (
++	// apiServiceIdleSeconds is how long a service started by compose waits
++	// for a request before it ends, so that the next compose reuses it.
++	apiServiceIdleSeconds = 120
++	// apiServiceStartTimeout is how long compose waits for the socket of a
++	// service it started.
++	apiServiceStartTimeout = 10 * time.Second
++	// apiServicePollInterval is how often compose looks for the socket.
++	apiServicePollInterval = 50 * time.Millisecond
++	// nullDevice is the null device of Dukovo's device tree.
++	nullDevice = "/devices/null"
++)
++
++// ensureAPIService makes sure Podman's API service answers on the socket the
++// compose provider is given, starting `podman system service` when the
++// socket refuses a connection. Nothing starts the service on Dukovo before
++// it is needed. A DOCKER_HOST set by the person, or a remote connection, is
++// left as it is, and so is a service that already serves.
++func ensureAPIService() error {
++	if _, ok := os.LookupEnv("DOCKER_HOST"); ok || registry.IsRemote() {
++		return nil
++	}
++	address := registry.DefaultAPIAddress()
++	socket, ok := strings.CutPrefix(address, "unix://")
++	if !ok || apiServiceAnswers(socket) {
++		return nil
++	}
++
++	folder := filepath.Dir(socket)
++	if err := os.MkdirAll(folder, 0o700); err != nil {
++		return fmt.Errorf("making the folder of Podman's API socket: %w", err)
++	}
++	logPath := filepath.Join(folder, "service.log")
++	if err := startAPIService(address, logPath); err != nil {
++		return err
++	}
++
++	deadline := time.Now().Add(apiServiceStartTimeout)
++	for !apiServiceAnswers(socket) {
++		if time.Now().After(deadline) {
++			return fmt.Errorf("Podman's API service did not answer on %s within %s: its log is %s", socket, apiServiceStartTimeout, logPath)
++		}
++		time.Sleep(apiServicePollInterval)
++	}
++	return nil
++}
++
++// apiServiceAnswers reports whether something accepts connections on socket.
++func apiServiceAnswers(socket string) bool {
++	conn, err := net.DialTimeout("unix", socket, time.Second)
++	if err != nil {
++		return false
++	}
++	conn.Close()
++	return true
++}
++
++// startAPIService starts `podman system service` for address as a child of
++// no one: in a process group of its own, reading the null device, writing
++// its output to logPath.
++func startAPIService(address, logPath string) error {
++	executable, err := os.Executable()
++	if err != nil {
++		return fmt.Errorf("finding the podman program to start its API service: %w", err)
++	}
++	null, err := os.Open(nullDevice)
++	if err != nil {
++		return err
++	}
++	defer null.Close()
++	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
++	if err != nil {
++		return fmt.Errorf("opening the log of Podman's API service: %w", err)
++	}
++	defer logFile.Close()
++
++	cmd := exec.Command(executable, "system", "service", "--time", strconv.Itoa(apiServiceIdleSeconds), address)
++	cmd.Stdin = null
++	cmd.Stdout = logFile
++	cmd.Stderr = logFile
++	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
++	if err := cmd.Start(); err != nil {
++		return fmt.Errorf("starting Podman's API service: %w", err)
++	}
++	logrus.Debugf("Started Podman's API service for compose as process %d", cmd.Process.Pid)
++	return cmd.Process.Release()
++}
+diff --git a/cmd/podman/main.go b/cmd/podman/main.go
+index 5a2605e..54eb96e 100644
+--- a/cmd/podman/main.go
++++ b/cmd/podman/main.go
+@@ -12,13 +12,10 @@ import (
+ 	"github.com/spf13/cobra"
+ 	_ "go.podman.io/podman/v6/cmd/podman/artifact"
+ 	_ "go.podman.io/podman/v6/cmd/podman/completion"
+-	_ "go.podman.io/podman/v6/cmd/podman/farm"
+ 	_ "go.podman.io/podman/v6/cmd/podman/generate"
+ 	_ "go.podman.io/podman/v6/cmd/podman/healthcheck"
+ 	_ "go.podman.io/podman/v6/cmd/podman/images"
+ 	_ "go.podman.io/podman/v6/cmd/podman/kube"
+-	_ "go.podman.io/podman/v6/cmd/podman/machine"
+-	_ "go.podman.io/podman/v6/cmd/podman/machine/os"
+ 	_ "go.podman.io/podman/v6/cmd/podman/manifest"
+ 	_ "go.podman.io/podman/v6/cmd/podman/networks"
+ 	_ "go.podman.io/podman/v6/cmd/podman/pods"
+diff --git a/cmd/podman/main_machine.go b/cmd/podman/main_machine.go
+new file mode 100644
+index 0000000..5d5521b
+--- /dev/null
++++ b/cmd/podman/main_machine.go
+@@ -0,0 +1,9 @@
++//go:build !radix
++
++package main
++
++import (
++	_ "go.podman.io/podman/v6/cmd/podman/farm"
++	_ "go.podman.io/podman/v6/cmd/podman/machine"
++	_ "go.podman.io/podman/v6/cmd/podman/machine/os"
++)
+diff --git a/cmd/podman/registry/config.go b/cmd/podman/registry/config.go
+index 3bd8437..b9473c6 100644
+--- a/cmd/podman/registry/config.go
++++ b/cmd/podman/registry/config.go
+@@ -153,7 +153,7 @@ func newPodmanConfig() {
+ 	switch runtime.GOOS {
+ 	case "darwin", "windows":
+ 		mode = entities.TunnelMode
+-	case "linux", "freebsd":
++	case "linux", "freebsd", "radix":
+ 		// Some linux clients might only be compiled without ABI
+ 		// support (e.g., podman-remote).
+ 		if abiSupport && !remote {
+diff --git a/cmd/podman/registry/registry_common.go b/cmd/podman/registry/registry_common.go
+index 75a92cd..a9093b6 100644
+--- a/cmd/podman/registry/registry_common.go
++++ b/cmd/podman/registry/registry_common.go
+@@ -1,4 +1,4 @@
+-//go:build !freebsd
++//go:build !freebsd && !radix
+ 
+ package registry
+ 
+diff --git a/cmd/podman/registry/registry_radix.go b/cmd/podman/registry/registry_radix.go
+new file mode 100644
+index 0000000..b7e1962
+--- /dev/null
++++ b/cmd/podman/registry/registry_radix.go
+@@ -0,0 +1,6 @@
++//go:build radix
++
++package registry
++
++// DefaultRootAPIPath is the default path of the REST socket
++const DefaultRootAPIPath = "/system/live/podman/podman.sock"
+diff --git a/cmd/podman/syslog_common.go b/cmd/podman/syslog_common.go
+index e63399b..eab2014 100644
+--- a/cmd/podman/syslog_common.go
++++ b/cmd/podman/syslog_common.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/syslog_unsupported.go b/cmd/podman/syslog_unsupported.go
+index 4456255..957712a 100644
+--- a/cmd/podman/syslog_unsupported.go
++++ b/cmd/podman/syslog_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd
++//go:build !linux && !freebsd && !radix
+ 
+ package main
+ 
+diff --git a/cmd/podman/system/reset_machine.go b/cmd/podman/system/reset_machine.go
+index ccc5a96..2f4fb3c 100644
+--- a/cmd/podman/system/reset_machine.go
++++ b/cmd/podman/system/reset_machine.go
+@@ -1,4 +1,4 @@
+-//go:build (amd64 && !remote) || (arm64 && !remote)
++//go:build (amd64 && !remote && !radix) || (arm64 && !remote && !radix)
+ 
+ package system
+ 
+diff --git a/cmd/podman/system/reset_machine_unsupported.go b/cmd/podman/system/reset_machine_unsupported.go
+index 76b473c..0992be5 100644
+--- a/cmd/podman/system/reset_machine_unsupported.go
++++ b/cmd/podman/system/reset_machine_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !amd64 && !arm64
++//go:build (!amd64 && !arm64) || radix
+ 
+ package system
+ 
+diff --git a/cmd/podman/system/service.go b/cmd/podman/system/service.go
+index 0357317..a2858f2 100644
+--- a/cmd/podman/system/service.go
++++ b/cmd/podman/system/service.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package system
+ 
+diff --git a/cmd/podman/system/service_abi.go b/cmd/podman/system/service_abi.go
+index 004631a..41ec3ab 100644
+--- a/cmd/podman/system/service_abi.go
++++ b/cmd/podman/system/service_abi.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package system
+ 
+diff --git a/cmd/podman/system/service_abi_common.go b/cmd/podman/system/service_abi_common.go
+index 2fc2a83..5513dd0 100644
+--- a/cmd/podman/system/service_abi_common.go
++++ b/cmd/podman/system/service_abi_common.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd && !remote
++//go:build (freebsd || radix) && !remote
+ 
+ package system
+ 

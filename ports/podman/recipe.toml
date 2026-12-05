@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Podman, which runs containers from OCI images: a bundle of the Dukovo
+# catalog, not of the image (ADRs 0356 and 0641), built with Go for Radix
+# (ADR 0600). Podman stays upstream's: it drives Hull, which runs the
+# containers, and hull-monitor, which watches them, through the command
+# lines of runc and conmon that they keep; its networks are Hull's
+# (hull-network and hull-dns take the places of netavark and
+# aardvark-dns, ADR 0643), and it keeps image layers as subvolumes that
+# Hull makes (ADR 0642). Its database is SQLite, which cgo compiles into
+# the program, as Ollama's port does (ADR 0901). Its commands run with
+# the access of whoever runs them, as command-line tools do, and docker
+# is a link to podman (ADR 0644). Podman's machine commands, which run
+# virtual machines for other systems, are left out.
+name = "podman"
+version = "6.2.1"
+summary = "runs containers from OCI images"
+license = "Apache-2.0"
+homepage = "https://podman.io"
+depends = ["mlibc", "go", "go-modules"]
+
+[source]
+git = "https://github.com/containers/podman.git"
+commit = "3471162efb28760529d852706c493c29245def6d"
+tag = "v6.2.1"
+
+[bundle]
+id = "io.podman.podman"
+name = "Podman"
+description = "Podman and the docker command, which build, pull and run containers from OCI images on Hull, with Docker Compose through podman compose."
+commands = ["podman", "docker"]
+# The program is dynamic, and links the C library, through cgo.
+links = ["mlibc"]
+
+# The licenses of linked modules that their files do not state in words ob
+# reads (ob(1), PORTS), each with where it is stated.
+[go-licenses]
+# go-sqlite3 is MIT, and with cgo it compiles SQLite's amalgamation
+# (sqlite3-binding.c) into the program, whose files carry SQLite's blessing
+# in place of a license.
+"github.com/mattn/go-sqlite3" = "MIT AND blessing"

@@ -1,0 +1,1364 @@
+SPDX-FileCopyrightText: The Podman Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The API and the domain engines on Radix (ADR 0641)
+
+The compat API's container statistics, ping and the engines of the
+domain (containers, system) on Radix are FreeBSD's, with the platform an
+image's, linux; the files for Linux or FreeBSD that nothing in them is
+particular to take radix beside them.
+
+diff --git a/pkg/api/handlers/compat/auth.go b/pkg/api/handlers/compat/auth.go
+index e51fb8d..b8dfb70 100644
+--- a/pkg/api/handlers/compat/auth.go
++++ b/pkg/api/handlers/compat/auth.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/changes.go b/pkg/api/handlers/compat/changes.go
+index 9179d38..961ed35 100644
+--- a/pkg/api/handlers/compat/changes.go
++++ b/pkg/api/handlers/compat/changes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers.go b/pkg/api/handlers/compat/containers.go
+index b12d6e0..8b6c8d2 100644
+--- a/pkg/api/handlers/compat/containers.go
++++ b/pkg/api/handlers/compat/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_archive.go b/pkg/api/handlers/compat/containers_archive.go
+index 64c83b7..41b9be4 100644
+--- a/pkg/api/handlers/compat/containers_archive.go
++++ b/pkg/api/handlers/compat/containers_archive.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_attach.go b/pkg/api/handlers/compat/containers_attach.go
+index c870462..0da5b00 100644
+--- a/pkg/api/handlers/compat/containers_attach.go
++++ b/pkg/api/handlers/compat/containers_attach.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_create.go b/pkg/api/handlers/compat/containers_create.go
+index e305507..ad7f00d 100644
+--- a/pkg/api/handlers/compat/containers_create.go
++++ b/pkg/api/handlers/compat/containers_create.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_export.go b/pkg/api/handlers/compat/containers_export.go
+index 70f846b..83eb988 100644
+--- a/pkg/api/handlers/compat/containers_export.go
++++ b/pkg/api/handlers/compat/containers_export.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_logs.go b/pkg/api/handlers/compat/containers_logs.go
+index 3981759..46ca9bc 100644
+--- a/pkg/api/handlers/compat/containers_logs.go
++++ b/pkg/api/handlers/compat/containers_logs.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_pause.go b/pkg/api/handlers/compat/containers_pause.go
+index 43c4e39..847c872 100644
+--- a/pkg/api/handlers/compat/containers_pause.go
++++ b/pkg/api/handlers/compat/containers_pause.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_prune.go b/pkg/api/handlers/compat/containers_prune.go
+index a31a557..0b8b109 100644
+--- a/pkg/api/handlers/compat/containers_prune.go
++++ b/pkg/api/handlers/compat/containers_prune.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_restart.go b/pkg/api/handlers/compat/containers_restart.go
+index 5d6f715..be0e59d 100644
+--- a/pkg/api/handlers/compat/containers_restart.go
++++ b/pkg/api/handlers/compat/containers_restart.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_start.go b/pkg/api/handlers/compat/containers_start.go
+index d0e1c5a..3425673 100644
+--- a/pkg/api/handlers/compat/containers_start.go
++++ b/pkg/api/handlers/compat/containers_start.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_stats.go b/pkg/api/handlers/compat/containers_stats.go
+index d6f762e..9bc3ace 100644
+--- a/pkg/api/handlers/compat/containers_stats.go
++++ b/pkg/api/handlers/compat/containers_stats.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_stats_radix.go b/pkg/api/handlers/compat/containers_stats_radix.go
+new file mode 100644
+index 0000000..84256dc
+--- /dev/null
++++ b/pkg/api/handlers/compat/containers_stats_radix.go
+@@ -0,0 +1,42 @@
++//go:build !remote && radix
++
++package compat
++
++import (
++	"time"
++
++	"github.com/moby/moby/api/types/container"
++	"go.podman.io/podman/v6/libpod"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++func getPreCPUStats(stats *define.ContainerStats) (CPUStats, error) {
++	return CPUStats{
++		CPUUsage: container.CPUUsage{
++			TotalUsage: stats.CPUNano,
++		},
++		CPU:            stats.CPU,
++		OnlineCPUs:     0,
++		ThrottlingData: container.ThrottlingData{},
++	}, nil
++}
++
++func statsContainerJSON(_ *libpod.Container, stats *define.ContainerStats, preCPUStats CPUStats, onlineCPUs int) (StatsJSON, error) {
++	return StatsJSON{
++		Stats: Stats{
++			Read: time.Now(),
++			CPUStats: CPUStats{
++				CPUUsage: container.CPUUsage{
++					TotalUsage: stats.CPUNano,
++				},
++				CPU:            stats.CPU,
++				OnlineCPUs:     uint32(onlineCPUs),
++				ThrottlingData: container.ThrottlingData{},
++			},
++			PreCPUStats: preCPUStats,
++			MemoryStats: container.MemoryStats{},
++		},
++		Name: stats.Name,
++		ID:   stats.ContainerID,
++	}, nil
++}
+diff --git a/pkg/api/handlers/compat/containers_stop.go b/pkg/api/handlers/compat/containers_stop.go
+index 0e14596..b849c58 100644
+--- a/pkg/api/handlers/compat/containers_stop.go
++++ b/pkg/api/handlers/compat/containers_stop.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_top.go b/pkg/api/handlers/compat/containers_top.go
+index bb41776..8186a8c 100644
+--- a/pkg/api/handlers/compat/containers_top.go
++++ b/pkg/api/handlers/compat/containers_top.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/containers_unpause.go b/pkg/api/handlers/compat/containers_unpause.go
+index 55570cb..a2403a4 100644
+--- a/pkg/api/handlers/compat/containers_unpause.go
++++ b/pkg/api/handlers/compat/containers_unpause.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/distribution.go b/pkg/api/handlers/compat/distribution.go
+index a10e59e..1bfce4a 100644
+--- a/pkg/api/handlers/compat/distribution.go
++++ b/pkg/api/handlers/compat/distribution.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/events.go b/pkg/api/handlers/compat/events.go
+index d13b67d..86da757 100644
+--- a/pkg/api/handlers/compat/events.go
++++ b/pkg/api/handlers/compat/events.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/exec.go b/pkg/api/handlers/compat/exec.go
+index 24a918d..fe8364b 100644
+--- a/pkg/api/handlers/compat/exec.go
++++ b/pkg/api/handlers/compat/exec.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images.go b/pkg/api/handlers/compat/images.go
+index fefff21..8b35dc5 100644
+--- a/pkg/api/handlers/compat/images.go
++++ b/pkg/api/handlers/compat/images.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_build.go b/pkg/api/handlers/compat/images_build.go
+index c9692a2..6d50da5 100644
+--- a/pkg/api/handlers/compat/images_build.go
++++ b/pkg/api/handlers/compat/images_build.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_history.go b/pkg/api/handlers/compat/images_history.go
+index db89a7f..69861e6 100644
+--- a/pkg/api/handlers/compat/images_history.go
++++ b/pkg/api/handlers/compat/images_history.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_prune.go b/pkg/api/handlers/compat/images_prune.go
+index 459125c..6f41772 100644
+--- a/pkg/api/handlers/compat/images_prune.go
++++ b/pkg/api/handlers/compat/images_prune.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_push.go b/pkg/api/handlers/compat/images_push.go
+index f32dff4..e5f79a8 100644
+--- a/pkg/api/handlers/compat/images_push.go
++++ b/pkg/api/handlers/compat/images_push.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_remove.go b/pkg/api/handlers/compat/images_remove.go
+index 671da2b..bbc501c 100644
+--- a/pkg/api/handlers/compat/images_remove.go
++++ b/pkg/api/handlers/compat/images_remove.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_search.go b/pkg/api/handlers/compat/images_search.go
+index d0891ef..980a7c9 100644
+--- a/pkg/api/handlers/compat/images_search.go
++++ b/pkg/api/handlers/compat/images_search.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/images_tag.go b/pkg/api/handlers/compat/images_tag.go
+index de25fe6..a8fc688 100644
+--- a/pkg/api/handlers/compat/images_tag.go
++++ b/pkg/api/handlers/compat/images_tag.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/info.go b/pkg/api/handlers/compat/info.go
+index 1157ed5..4b41520 100644
+--- a/pkg/api/handlers/compat/info.go
++++ b/pkg/api/handlers/compat/info.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/networks.go b/pkg/api/handlers/compat/networks.go
+index 65de6dc..cd04324 100644
+--- a/pkg/api/handlers/compat/networks.go
++++ b/pkg/api/handlers/compat/networks.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/ping.go b/pkg/api/handlers/compat/ping.go
+index 3078d3b..2b189f3 100644
+--- a/pkg/api/handlers/compat/ping.go
++++ b/pkg/api/handlers/compat/ping.go
+@@ -5,8 +5,8 @@ package compat
+ import (
+ 	"fmt"
+ 	"net/http"
+-	"runtime"
+ 
++	"github.com/containerd/platforms"
+ 	"go.podman.io/buildah"
+ )
+ 
+@@ -22,7 +22,7 @@ func Ping(w http.ResponseWriter, r *http.Request) {
+ 	w.Header().Set("Builder-Version", "1")
+ 	w.Header().Set("Docker-Experimental", "true")
+ 	w.Header().Set("Cache-Control", "no-cache")
+-	w.Header().Set("OSType", runtime.GOOS)
++	w.Header().Set("OSType", platforms.DefaultSpec().OS)
+ 	w.Header().Set("Pragma", "no-cache")
+ 
+ 	w.Header().Set("Libpod-Buildah-Version", buildah.Version)
+diff --git a/pkg/api/handlers/compat/resize.go b/pkg/api/handlers/compat/resize.go
+index 0147e2c..ebb07b0 100644
+--- a/pkg/api/handlers/compat/resize.go
++++ b/pkg/api/handlers/compat/resize.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/secrets.go b/pkg/api/handlers/compat/secrets.go
+index eabbda5..32179ab 100644
+--- a/pkg/api/handlers/compat/secrets.go
++++ b/pkg/api/handlers/compat/secrets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/system.go b/pkg/api/handlers/compat/system.go
+index 93d021d..90c756a 100644
+--- a/pkg/api/handlers/compat/system.go
++++ b/pkg/api/handlers/compat/system.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/version.go b/pkg/api/handlers/compat/version.go
+index b71a88f..9bdf59c 100644
+--- a/pkg/api/handlers/compat/version.go
++++ b/pkg/api/handlers/compat/version.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/compat/volumes.go b/pkg/api/handlers/compat/volumes.go
+index 4135e87..8fed9a6 100644
+--- a/pkg/api/handlers/compat/volumes.go
++++ b/pkg/api/handlers/compat/volumes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package compat
+ 
+diff --git a/pkg/api/handlers/grpc/noop.go b/pkg/api/handlers/grpc/noop.go
+index c7e4514..bd2dbe1 100644
+--- a/pkg/api/handlers/grpc/noop.go
++++ b/pkg/api/handlers/grpc/noop.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package grpc
+ 
+diff --git a/pkg/api/handlers/libpod/artifacts.go b/pkg/api/handlers/libpod/artifacts.go
+index eb1091e..7980496 100644
+--- a/pkg/api/handlers/libpod/artifacts.go
++++ b/pkg/api/handlers/libpod/artifacts.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/autoupdate.go b/pkg/api/handlers/libpod/autoupdate.go
+index cff49f7..11aeac6 100644
+--- a/pkg/api/handlers/libpod/autoupdate.go
++++ b/pkg/api/handlers/libpod/autoupdate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/containers.go b/pkg/api/handlers/libpod/containers.go
+index 37cf197..3aa39ad 100644
+--- a/pkg/api/handlers/libpod/containers.go
++++ b/pkg/api/handlers/libpod/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/containers_create.go b/pkg/api/handlers/libpod/containers_create.go
+index f6f2c6b..ce52322 100644
+--- a/pkg/api/handlers/libpod/containers_create.go
++++ b/pkg/api/handlers/libpod/containers_create.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/containers_stats.go b/pkg/api/handlers/libpod/containers_stats.go
+index 4ffed9b..fb4ca0f 100644
+--- a/pkg/api/handlers/libpod/containers_stats.go
++++ b/pkg/api/handlers/libpod/containers_stats.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/generate.go b/pkg/api/handlers/libpod/generate.go
+index f361307..3958689 100644
+--- a/pkg/api/handlers/libpod/generate.go
++++ b/pkg/api/handlers/libpod/generate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/healthcheck.go b/pkg/api/handlers/libpod/healthcheck.go
+index 6596888..d944ec6 100644
+--- a/pkg/api/handlers/libpod/healthcheck.go
++++ b/pkg/api/handlers/libpod/healthcheck.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/images.go b/pkg/api/handlers/libpod/images.go
+index 872c3c9..6e5dccd 100644
+--- a/pkg/api/handlers/libpod/images.go
++++ b/pkg/api/handlers/libpod/images.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/images_pull.go b/pkg/api/handlers/libpod/images_pull.go
+index 2a04ed1..0610593 100644
+--- a/pkg/api/handlers/libpod/images_pull.go
++++ b/pkg/api/handlers/libpod/images_pull.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/images_push.go b/pkg/api/handlers/libpod/images_push.go
+index 9fb865b..3d010c6 100644
+--- a/pkg/api/handlers/libpod/images_push.go
++++ b/pkg/api/handlers/libpod/images_push.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/info.go b/pkg/api/handlers/libpod/info.go
+index 77db47e..4bc7788 100644
+--- a/pkg/api/handlers/libpod/info.go
++++ b/pkg/api/handlers/libpod/info.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/kube.go b/pkg/api/handlers/libpod/kube.go
+index 27ddc31..9bc6673 100644
+--- a/pkg/api/handlers/libpod/kube.go
++++ b/pkg/api/handlers/libpod/kube.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/manifests.go b/pkg/api/handlers/libpod/manifests.go
+index bbc1db4..c94e561 100644
+--- a/pkg/api/handlers/libpod/manifests.go
++++ b/pkg/api/handlers/libpod/manifests.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/networks.go b/pkg/api/handlers/libpod/networks.go
+index ea41a37..c74c6ee 100644
+--- a/pkg/api/handlers/libpod/networks.go
++++ b/pkg/api/handlers/libpod/networks.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/play.go b/pkg/api/handlers/libpod/play.go
+index 2314701..2dbb0fb 100644
+--- a/pkg/api/handlers/libpod/play.go
++++ b/pkg/api/handlers/libpod/play.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/pods.go b/pkg/api/handlers/libpod/pods.go
+index 0621128..3861516 100644
+--- a/pkg/api/handlers/libpod/pods.go
++++ b/pkg/api/handlers/libpod/pods.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/quadlets.go b/pkg/api/handlers/libpod/quadlets.go
+index c83e12f..74502dd 100644
+--- a/pkg/api/handlers/libpod/quadlets.go
++++ b/pkg/api/handlers/libpod/quadlets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/secrets.go b/pkg/api/handlers/libpod/secrets.go
+index 12b343a..89fc752 100644
+--- a/pkg/api/handlers/libpod/secrets.go
++++ b/pkg/api/handlers/libpod/secrets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/system.go b/pkg/api/handlers/libpod/system.go
+index 371e794..ca32bb4 100644
+--- a/pkg/api/handlers/libpod/system.go
++++ b/pkg/api/handlers/libpod/system.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/libpod/volumes.go b/pkg/api/handlers/libpod/volumes.go
+index cec2e3c..d59056b 100644
+--- a/pkg/api/handlers/libpod/volumes.go
++++ b/pkg/api/handlers/libpod/volumes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/pkg/api/handlers/utils/containers.go b/pkg/api/handlers/utils/containers.go
+index 24d20ea..8c1b1be 100644
+--- a/pkg/api/handlers/utils/containers.go
++++ b/pkg/api/handlers/utils/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package utils
+ 
+diff --git a/pkg/api/handlers/utils/images.go b/pkg/api/handlers/utils/images.go
+index 8c029a9..00a0d60 100644
+--- a/pkg/api/handlers/utils/images.go
++++ b/pkg/api/handlers/utils/images.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package utils
+ 
+diff --git a/pkg/api/server/handler_api.go b/pkg/api/server/handler_api.go
+index 805f3b9..bd336f8 100644
+--- a/pkg/api/server/handler_api.go
++++ b/pkg/api/server/handler_api.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/handler_logging.go b/pkg/api/server/handler_logging.go
+index 9d46bb9..087e29d 100644
+--- a/pkg/api/server/handler_logging.go
++++ b/pkg/api/server/handler_logging.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/handler_panic.go b/pkg/api/server/handler_panic.go
+index 92bdbfb..ffb6775 100644
+--- a/pkg/api/server/handler_panic.go
++++ b/pkg/api/server/handler_panic.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/handler_rid.go b/pkg/api/server/handler_rid.go
+index 120cef2..aa9469a 100644
+--- a/pkg/api/server/handler_rid.go
++++ b/pkg/api/server/handler_rid.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_archive.go b/pkg/api/server/register_archive.go
+index 20de259..611445d 100644
+--- a/pkg/api/server/register_archive.go
++++ b/pkg/api/server/register_archive.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_artifacts.go b/pkg/api/server/register_artifacts.go
+index dcd7c25..1e29e6d 100644
+--- a/pkg/api/server/register_artifacts.go
++++ b/pkg/api/server/register_artifacts.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_auth.go b/pkg/api/server/register_auth.go
+index 83fe70c..6bed5cf 100644
+--- a/pkg/api/server/register_auth.go
++++ b/pkg/api/server/register_auth.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_containers.go b/pkg/api/server/register_containers.go
+index 1cf2690..884b153 100644
+--- a/pkg/api/server/register_containers.go
++++ b/pkg/api/server/register_containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_distribution.go b/pkg/api/server/register_distribution.go
+index 959a6f9..84b7232 100644
+--- a/pkg/api/server/register_distribution.go
++++ b/pkg/api/server/register_distribution.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_events.go b/pkg/api/server/register_events.go
+index 46a801c..a9d604a 100644
+--- a/pkg/api/server/register_events.go
++++ b/pkg/api/server/register_events.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_exec.go b/pkg/api/server/register_exec.go
+index 1888840..de26d71 100644
+--- a/pkg/api/server/register_exec.go
++++ b/pkg/api/server/register_exec.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_generate.go b/pkg/api/server/register_generate.go
+index b56f17b..77ea174 100644
+--- a/pkg/api/server/register_generate.go
++++ b/pkg/api/server/register_generate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_healthcheck.go b/pkg/api/server/register_healthcheck.go
+index 2985f4e..766ceed 100644
+--- a/pkg/api/server/register_healthcheck.go
++++ b/pkg/api/server/register_healthcheck.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_images.go b/pkg/api/server/register_images.go
+index c38481c..ee4a096 100644
+--- a/pkg/api/server/register_images.go
++++ b/pkg/api/server/register_images.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_info.go b/pkg/api/server/register_info.go
+index a12ee11..698306a 100644
+--- a/pkg/api/server/register_info.go
++++ b/pkg/api/server/register_info.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_kube.go b/pkg/api/server/register_kube.go
+index 21f815a..cab2a1e 100644
+--- a/pkg/api/server/register_kube.go
++++ b/pkg/api/server/register_kube.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_manifest.go b/pkg/api/server/register_manifest.go
+index 2794a06..fb2c2bd 100644
+--- a/pkg/api/server/register_manifest.go
++++ b/pkg/api/server/register_manifest.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_monitor.go b/pkg/api/server/register_monitor.go
+index 7a44fca..bca1089 100644
+--- a/pkg/api/server/register_monitor.go
++++ b/pkg/api/server/register_monitor.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_networks.go b/pkg/api/server/register_networks.go
+index b9a31d2..d6e7c09 100644
+--- a/pkg/api/server/register_networks.go
++++ b/pkg/api/server/register_networks.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_ping.go b/pkg/api/server/register_ping.go
+index 601413a..3eb0b75 100644
+--- a/pkg/api/server/register_ping.go
++++ b/pkg/api/server/register_ping.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_plugins.go b/pkg/api/server/register_plugins.go
+index 50de3e0..4232c64 100644
+--- a/pkg/api/server/register_plugins.go
++++ b/pkg/api/server/register_plugins.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_pods.go b/pkg/api/server/register_pods.go
+index ed0cd53..f781b7a 100644
+--- a/pkg/api/server/register_pods.go
++++ b/pkg/api/server/register_pods.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_quadlets.go b/pkg/api/server/register_quadlets.go
+index d082f6e..e2d71de 100644
+--- a/pkg/api/server/register_quadlets.go
++++ b/pkg/api/server/register_quadlets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_secrets.go b/pkg/api/server/register_secrets.go
+index 4c8a291..3a6a2c6 100644
+--- a/pkg/api/server/register_secrets.go
++++ b/pkg/api/server/register_secrets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_swagger.go b/pkg/api/server/register_swagger.go
+index 725066f..543b625 100644
+--- a/pkg/api/server/register_swagger.go
++++ b/pkg/api/server/register_swagger.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_swarm.go b/pkg/api/server/register_swarm.go
+index 6091194..5263b98 100644
+--- a/pkg/api/server/register_swarm.go
++++ b/pkg/api/server/register_swarm.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_system.go b/pkg/api/server/register_system.go
+index 5abebf1..360827f 100644
+--- a/pkg/api/server/register_system.go
++++ b/pkg/api/server/register_system.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_version.go b/pkg/api/server/register_version.go
+index d3b38dc..e33e96e 100644
+--- a/pkg/api/server/register_version.go
++++ b/pkg/api/server/register_version.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/register_volumes.go b/pkg/api/server/register_volumes.go
+index a613e4d..bdc67f4 100644
+--- a/pkg/api/server/register_volumes.go
++++ b/pkg/api/server/register_volumes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/api/server/server.go b/pkg/api/server/server.go
+index 7f91585..3eb4be4 100644
+--- a/pkg/api/server/server.go
++++ b/pkg/api/server/server.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package server
+ 
+diff --git a/pkg/domain/filters/containers.go b/pkg/domain/filters/containers.go
+index 42a31dd..88b41c0 100644
+--- a/pkg/domain/filters/containers.go
++++ b/pkg/domain/filters/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package filters
+ 
+diff --git a/pkg/domain/filters/pods.go b/pkg/domain/filters/pods.go
+index 4cd9cc6..deb1f84 100644
+--- a/pkg/domain/filters/pods.go
++++ b/pkg/domain/filters/pods.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package filters
+ 
+diff --git a/pkg/domain/filters/volumes.go b/pkg/domain/filters/volumes.go
+index dc620d4..145774e 100644
+--- a/pkg/domain/filters/volumes.go
++++ b/pkg/domain/filters/volumes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package filters
+ 
+diff --git a/pkg/domain/infra/abi/apply.go b/pkg/domain/infra/abi/apply.go
+index 5899c2d..3fd8123 100644
+--- a/pkg/domain/infra/abi/apply.go
++++ b/pkg/domain/infra/abi/apply.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/archive.go b/pkg/domain/infra/abi/archive.go
+index e8b820d..6f83608 100644
+--- a/pkg/domain/infra/abi/archive.go
++++ b/pkg/domain/infra/abi/archive.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/artifact.go b/pkg/domain/infra/abi/artifact.go
+index d90c865..6dab441 100644
+--- a/pkg/domain/infra/abi/artifact.go
++++ b/pkg/domain/infra/abi/artifact.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/auto-update.go b/pkg/domain/infra/abi/auto-update.go
+index cc7f3fe..4cb3eda 100644
+--- a/pkg/domain/infra/abi/auto-update.go
++++ b/pkg/domain/infra/abi/auto-update.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/containers.go b/pkg/domain/infra/abi/containers.go
+index 62ce5fb..64bc386 100644
+--- a/pkg/domain/infra/abi/containers.go
++++ b/pkg/domain/infra/abi/containers.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/containers_radix.go b/pkg/domain/infra/abi/containers_radix.go
+new file mode 100644
+index 0000000..2da3f24
+--- /dev/null
++++ b/pkg/domain/infra/abi/containers_radix.go
+@@ -0,0 +1,5 @@
++//go:build !remote && radix
++
++package abi
++
++const processFileDescriptorsPath = "/dev/fd"
+diff --git a/pkg/domain/infra/abi/containers_runlabel.go b/pkg/domain/infra/abi/containers_runlabel.go
+index 658c2c8..1a8aea2 100644
+--- a/pkg/domain/infra/abi/containers_runlabel.go
++++ b/pkg/domain/infra/abi/containers_runlabel.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/containers_stat.go b/pkg/domain/infra/abi/containers_stat.go
+index 1bb3dba..c20f28a 100644
+--- a/pkg/domain/infra/abi/containers_stat.go
++++ b/pkg/domain/infra/abi/containers_stat.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/events.go b/pkg/domain/infra/abi/events.go
+index a7f342c..afe59a0 100644
+--- a/pkg/domain/infra/abi/events.go
++++ b/pkg/domain/infra/abi/events.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/farm.go b/pkg/domain/infra/abi/farm.go
+index 40c7b41..e5c426f 100644
+--- a/pkg/domain/infra/abi/farm.go
++++ b/pkg/domain/infra/abi/farm.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/generate.go b/pkg/domain/infra/abi/generate.go
+index 06e818b..71e7024 100644
+--- a/pkg/domain/infra/abi/generate.go
++++ b/pkg/domain/infra/abi/generate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/healthcheck.go b/pkg/domain/infra/abi/healthcheck.go
+index 8d5e160..da4a9ca 100644
+--- a/pkg/domain/infra/abi/healthcheck.go
++++ b/pkg/domain/infra/abi/healthcheck.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/images.go b/pkg/domain/infra/abi/images.go
+index c24fea0..1156870 100644
+--- a/pkg/domain/infra/abi/images.go
++++ b/pkg/domain/infra/abi/images.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/images_list.go b/pkg/domain/infra/abi/images_list.go
+index fe4a51c..ea40425 100644
+--- a/pkg/domain/infra/abi/images_list.go
++++ b/pkg/domain/infra/abi/images_list.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/manifest.go b/pkg/domain/infra/abi/manifest.go
+index c4faaac..54992d5 100644
+--- a/pkg/domain/infra/abi/manifest.go
++++ b/pkg/domain/infra/abi/manifest.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/network.go b/pkg/domain/infra/abi/network.go
+index 04b39cc..7b6d487 100644
+--- a/pkg/domain/infra/abi/network.go
++++ b/pkg/domain/infra/abi/network.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/parse/parse.go b/pkg/domain/infra/abi/parse/parse.go
+index 62c71c5..c7f2984 100644
+--- a/pkg/domain/infra/abi/parse/parse.go
++++ b/pkg/domain/infra/abi/parse/parse.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package parse
+ 
+diff --git a/pkg/domain/infra/abi/play.go b/pkg/domain/infra/abi/play.go
+index c841102..9571938 100644
+--- a/pkg/domain/infra/abi/play.go
++++ b/pkg/domain/infra/abi/play.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/play_unsupported.go b/pkg/domain/infra/abi/play_unsupported.go
+index 0bcad58..e6ae663 100644
+--- a/pkg/domain/infra/abi/play_unsupported.go
++++ b/pkg/domain/infra/abi/play_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd && !remote
++//go:build (freebsd || radix) && !remote
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/play_utils.go b/pkg/domain/infra/abi/play_utils.go
+index e9e75a3..f814dca 100644
+--- a/pkg/domain/infra/abi/play_utils.go
++++ b/pkg/domain/infra/abi/play_utils.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/pods.go b/pkg/domain/infra/abi/pods.go
+index 2eb17dc..4c553b4 100644
+--- a/pkg/domain/infra/abi/pods.go
++++ b/pkg/domain/infra/abi/pods.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/pods_stats.go b/pkg/domain/infra/abi/pods_stats.go
+index 24704de..b058a19 100644
+--- a/pkg/domain/infra/abi/pods_stats.go
++++ b/pkg/domain/infra/abi/pods_stats.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/quadlet.go b/pkg/domain/infra/abi/quadlet.go
+index 5c7235b..1c526ee 100644
+--- a/pkg/domain/infra/abi/quadlet.go
++++ b/pkg/domain/infra/abi/quadlet.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/quadlet_utils.go b/pkg/domain/infra/abi/quadlet_utils.go
+index fe4d6ef..57aa8b0 100644
+--- a/pkg/domain/infra/abi/quadlet_utils.go
++++ b/pkg/domain/infra/abi/quadlet_utils.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/runtime.go b/pkg/domain/infra/abi/runtime.go
+index 78b416b..df5970c 100644
+--- a/pkg/domain/infra/abi/runtime.go
++++ b/pkg/domain/infra/abi/runtime.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/secrets.go b/pkg/domain/infra/abi/secrets.go
+index 329a5fe..887b383 100644
+--- a/pkg/domain/infra/abi/secrets.go
++++ b/pkg/domain/infra/abi/secrets.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/system.go b/pkg/domain/infra/abi/system.go
+index 4c41cdb..1558614 100644
+--- a/pkg/domain/infra/abi/system.go
++++ b/pkg/domain/infra/abi/system.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/system_radix.go b/pkg/domain/infra/abi/system_radix.go
+new file mode 100644
+index 0000000..5865a38
+--- /dev/null
++++ b/pkg/domain/infra/abi/system_radix.go
+@@ -0,0 +1,15 @@
++//go:build !remote && radix
++
++package abi
++
++import (
++	"context"
++)
++
++// Default path for system runtime state
++const defaultRunPath = "/var/run"
++
++// SetupRootless in a NOP for freebsd as it only configures the rootless userns on linux.
++func (ic *ContainerEngine) SetupRootless(_ context.Context, _ bool, _ string) error {
++	return nil
++}
+diff --git a/pkg/domain/infra/abi/terminal/sigproxy_commn.go b/pkg/domain/infra/abi/terminal/sigproxy_commn.go
+index 17e37a5..729f15e 100644
+--- a/pkg/domain/infra/abi/terminal/sigproxy_commn.go
++++ b/pkg/domain/infra/abi/terminal/sigproxy_commn.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package terminal
+ 
+diff --git a/pkg/domain/infra/abi/terminal/terminal.go b/pkg/domain/infra/abi/terminal/terminal.go
+index f23382c..00efb70 100644
+--- a/pkg/domain/infra/abi/terminal/terminal.go
++++ b/pkg/domain/infra/abi/terminal/terminal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package terminal
+ 
+diff --git a/pkg/domain/infra/abi/terminal/terminal_common.go b/pkg/domain/infra/abi/terminal/terminal_common.go
+index 7fabc8f..ecf969e 100644
+--- a/pkg/domain/infra/abi/terminal/terminal_common.go
++++ b/pkg/domain/infra/abi/terminal/terminal_common.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && !remote
++//go:build (linux || freebsd || radix) && !remote
+ 
+ package terminal
+ 
+diff --git a/pkg/domain/infra/abi/trust.go b/pkg/domain/infra/abi/trust.go
+index 04ed1ee..abbedb7 100644
+--- a/pkg/domain/infra/abi/trust.go
++++ b/pkg/domain/infra/abi/trust.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/abi/volumes.go b/pkg/domain/infra/abi/volumes.go
+index 1e0c453..fb2e528 100644
+--- a/pkg/domain/infra/abi/volumes.go
++++ b/pkg/domain/infra/abi/volumes.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package abi
+ 
+diff --git a/pkg/domain/infra/runtime_abi.go b/pkg/domain/infra/runtime_abi.go
+index da0c75a..d861daf 100644
+--- a/pkg/domain/infra/runtime_abi.go
++++ b/pkg/domain/infra/runtime_abi.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package infra
+ 
+diff --git a/pkg/domain/infra/runtime_libpod.go b/pkg/domain/infra/runtime_libpod.go
+index 260eec2..7743b0e 100644
+--- a/pkg/domain/infra/runtime_libpod.go
++++ b/pkg/domain/infra/runtime_libpod.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package infra
+ 
+diff --git a/pkg/domain/infra/runtime_proxy.go b/pkg/domain/infra/runtime_proxy.go
+index 0a2fd52..6e6bcd7 100644
+--- a/pkg/domain/infra/runtime_proxy.go
++++ b/pkg/domain/infra/runtime_proxy.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package infra
+ 
+diff --git a/pkg/domain/infra/runtime_tunnel.go b/pkg/domain/infra/runtime_tunnel.go
+index 3a6397a..89d2193 100644
+--- a/pkg/domain/infra/runtime_tunnel.go
++++ b/pkg/domain/infra/runtime_tunnel.go
+@@ -1,4 +1,4 @@
+-//go:build remote || !(linux || freebsd)
++//go:build remote || !(linux || freebsd || radix)
+ 
+ package infra
+ 
