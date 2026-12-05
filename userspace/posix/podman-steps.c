@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// What the containers-monitor boot test runs in Podman's place (ADR
-// 0636): the steps of Podman's that use hull-monitor's pipes and sockets,
-// which a shell cannot make.
+// What the containers-monitor and containers-network boot tests run in
+// Podman's place (ADRs 0636 and 0643): the steps of Podman's that a shell
+// cannot make, those that use hull-monitor's pipes and sockets and a
+// network's name server.
 //
 //     podman-steps sync COUNT PROGRAM [ARGUMENT...]
 //
@@ -21,15 +22,34 @@
 // standard output (stream 2) holds EXPECT, prints `attach: EXPECT`, and
 // writes the line LAST, if it is given, before it hangs up.
 //
+//     podman-steps names SEGMENT NAME ADDRESS [SECONDS]
+//
+// does what aardvark-dns does for a network of Podman's: makes a network
+// space that serves the names of the person's segment SEGMENT at its
+// gateway (radix-network-space(2)'s `serve_names`), prints `names: serving
+// SEGMENT at GATEWAY`, the address its place has, and for SECONDS (60 if
+// not given) answers what the segment's other spaces send to the gateway's
+// port 53. A DNS question over UDP for the IPv4 address of NAME gets
+// ADDRESS, one of another type for NAME no answer, and one for another
+// name NXDOMAIN; a TCP connection gets the line `names PEER LOCAL`, its
+// socket's two addresses, as the containers' servers answer, and is closed
+// once the peer hangs up. It prints a line for each, `names: udp PEER asked
+// TYPE NAME: ANSWER` or `names: tcp PEER at LOCAL`.
+//
 // Each wait is bounded by 30 seconds; a step that does not finish in time
 // says why on the standard error and exits with 1.
 
+#include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <radix/radix.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -51,6 +71,29 @@
 
 // How much of the container's output `attach` keeps to look in.
 #define SEEN_MAX 65536
+
+// What `names` serves at: the port of DNS.
+#define DNS_PORT 53
+
+// DNS's numbers (RFC 1035): the length of a message's header, the types
+// and the class of a question, the codes of an answer, and the largest
+// message over UDP without EDNS, which is all a question here needs.
+#define DNS_HEADER 12
+#define DNS_A 1
+#define DNS_AAAA 28
+#define DNS_IN 1
+#define DNS_NXDOMAIN 3
+#define DNS_UDP_MAX 512
+
+// How long the address `names` gives may be kept, in seconds.
+#define NAMES_TTL 60
+
+// How long `names` waits for a TCP peer to hang up after its line, in
+// milliseconds.
+#define HANG_UP_MS 5000
+
+// How long `names` sleeps when nothing came, in milliseconds.
+#define IDLE_MS 20
 
 static long now_ms(void) {
 	struct timespec now;
@@ -206,12 +249,307 @@ static int run_attach(const char *path, const char *send, const char *expect, co
 	return 0;
 }
 
+// The errno a status of the kernel's or of a file maps to.
+static int status_errno(uint64_t status) {
+	if(RADIX_STATUS_DOMAIN(status) == RADIX_FILE_ERROR_DOMAIN)
+		return radix_file_errno(status);
+	return radix_kernel_errno(status);
+}
+
+// What a status says, for a line on the standard error.
+static const char *status_text(uint64_t status) {
+	return strerror(status_errno(status));
+}
+
+static void sleep_ms(long ms) {
+	struct timespec pause = {.tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000000L};
+	while(nanosleep(&pause, &pause) != 0 && errno == EINTR) {}
+}
+
+// Puts `count` empty slots in `slots`, at most 8: those of descriptors
+// that are free now, which nothing takes while `names` runs, as it opens
+// no file. -1 if there are not as many.
+static int spare(uint32_t *slots, int count) {
+	int fds[8], made = 0;
+	while(made < count && (fds[made] = dup(STDOUT_FILENO)) >= 0) {
+		slots[made] = RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[made];
+		made++;
+	}
+	for(int i = 0; i < made; i++)
+		close(fds[i]);
+	return made == count ? 0 : -1;
+}
+
+// Writes the address `address` holds, without its port, into `text`.
+static void address_text(const struct radix_address *address, char *text, size_t size) {
+	int family = address->family == RADIX_ADDRESS_FAMILY_IPV6 ? AF_INET6 : AF_INET;
+	if(!inet_ntop(family, address->ip, text, (socklen_t)size))
+		snprintf(text, size, "?");
+}
+
+// Makes a network space in slot `space` through the first network
+// capability that allows it, as Hull does, and opens the person's segment
+// `name` in slot `segment` through the same one: 0, or the status of the
+// last that refused.
+static uint64_t space_and_segment(uint32_t space, const char *name, uint32_t segment) {
+	uint64_t status = 0;
+	for(uint32_t i = 0; i < RADIX_STARTUP_NETWORK_SLOTS; i++) {
+		uint32_t slot = RADIX_STARTUP_SLOT_NETWORK + i;
+		status = radix_network_make_space(slot, space);
+		if(status == 0)
+			return radix_network_open_segment(slot, name, strlen(name), NULL, 0, NULL, 0, segment);
+	}
+	return status;
+}
+
+// Reads the question of the DNS message `query` of `size` bytes: its name
+// into `name`, dotted and in lower case, and its type into `type`; returns
+// where the question ends, or 0 for a message that is not a query of one
+// question with a name of labels alone.
+static size_t question_of(const uint8_t *query, size_t size, char *name, size_t name_size,
+		unsigned *type) {
+	// A response (QR) or another opcode than QUERY's, or not one question.
+	if(size < DNS_HEADER || (query[2] & 0xf8) != 0 || query[4] != 0 || query[5] != 1)
+		return 0;
+	size_t at = DNS_HEADER, length = 0;
+	while(at < size && query[at] != 0) {
+		size_t label = query[at];
+		// A pointer, or a label past the end or past what `name` holds.
+		if(label > 63 || at + 1 + label > size || length + label + 2 > name_size)
+			return 0;
+		if(length > 0)
+			name[length++] = '.';
+		for(size_t i = 0; i < label; i++)
+			name[length++] = (char)tolower(query[at + 1 + i]);
+		at += 1 + label;
+	}
+	// The root's zero byte, the type and the class.
+	if(at + 5 > size)
+		return 0;
+	name[length] = '\0';
+	*type = (unsigned)query[at + 1] << 8 | query[at + 2];
+	return at + 5;
+}
+
+// Writes into `reply` the answer to `query`, whose question ends at
+// `asked`: with `rcode`, and with `address`, an IPv4 address, as the answer
+// if it is not NULL. Returns its length, at most `asked` and 16 bytes.
+static size_t answer_of(const uint8_t *query, size_t asked, int rcode, const uint8_t *address,
+		uint8_t *reply) {
+	memcpy(reply, query, asked);
+	// A response (QR), authoritative (AA), with the query's opcode and RD.
+	reply[2] = (uint8_t)(0x80 | 0x04 | (query[2] & 0x79));
+	reply[3] = (uint8_t)rcode;
+	// One question, the answers, and no other records: the query's
+	// additional ones are left out.
+	memset(reply + 6, 0, 6);
+	reply[7] = address ? 1 : 0;
+	size_t at = asked;
+	if(address) {
+		// The question's name (a pointer to it), A, IN, the TTL, 4 bytes.
+		const uint8_t record[] = {0xc0, DNS_HEADER, 0, DNS_A, 0, DNS_IN, 0, 0, 0, NAMES_TTL, 0, 4};
+		memcpy(reply + at, record, sizeof(record));
+		memcpy(reply + at + sizeof(record), address, 4);
+		at += sizeof(record) + 4;
+	}
+	return at;
+}
+
+// Answers the next DNS question that waits on the UDP socket in slot
+// `udp`, if one does, through the space in `space`: `address` for an A
+// question for `name`, no answer for another type, and NXDOMAIN for
+// another name. Whether one waited.
+static int answer_question(uint32_t udp, uint32_t space, const char *name,
+		const uint8_t *address) {
+	uint8_t query[DNS_UDP_MAX];
+	struct radix_address from = {0};
+	struct radix_file_receive_from_results got;
+	uint64_t status = radix_file_receive_from(udp, query, sizeof(query), &from, sizeof(from),
+			RADIX_SOCKET_FLAGS_DONT_WAIT, &got);
+	if(status) {
+		if(status_errno(status) != EAGAIN)
+			fprintf(stderr, "podman-steps: receiving on port 53: %s\n", status_text(status));
+		return 0;
+	}
+	char peer[INET6_ADDRSTRLEN];
+	address_text(&from, peer, sizeof(peer));
+	size_t size = got.count < sizeof(query) ? (size_t)got.count : sizeof(query);
+	char asked[256];
+	unsigned type = 0;
+	size_t end = question_of(query, size, asked, sizeof(asked), &type);
+	if(end == 0) {
+		printf("names: udp %s sent %zu bytes that are no question\n", peer, size);
+		return 1;
+	}
+	char said[INET_ADDRSTRLEN + 16] = "no answer";
+	int rcode = 0;
+	const uint8_t *answer = NULL;
+	if(strcasecmp(asked, name) != 0) {
+		rcode = DNS_NXDOMAIN;
+		snprintf(said, sizeof(said), "NXDOMAIN");
+	} else if(type == DNS_A) {
+		answer = address;
+		inet_ntop(AF_INET, address, said, sizeof(said));
+	}
+	uint8_t reply[DNS_UDP_MAX + 16];
+	size_t length = answer_of(query, end, rcode, answer, reply);
+	struct radix_file_send_to_results sent;
+	status = radix_file_send_to(udp, space, &from, sizeof(from), reply, length, 0, &sent);
+	char kind[16];
+	if(type == DNS_A)
+		snprintf(kind, sizeof(kind), "A");
+	else if(type == DNS_AAAA)
+		snprintf(kind, sizeof(kind), "AAAA");
+	else
+		snprintf(kind, sizeof(kind), "TYPE%u", type);
+	if(status)
+		printf("names: udp %s asked %s %s: %s did not go: %s\n", peer, kind, asked, said,
+				status_text(status));
+	else
+		printf("names: udp %s asked %s %s: %s\n", peer, kind, asked, said);
+	return 1;
+}
+
+// Takes the next connection that waits at the listening socket in slot
+// `tcp`, if one does, into slot `connection`: writes it the line `names
+// PEER LOCAL`, waits for its peer to hang up, and closes it. Whether one
+// waited.
+static int take_connection(uint32_t tcp, uint32_t connection) {
+	uint64_t status = radix_file_accept(tcp, connection, RADIX_PIPE_FLAGS_NON_BLOCKING);
+	if(status) {
+		if(status_errno(status) != EAGAIN)
+			fprintf(stderr, "podman-steps: accepting on port 53: %s\n", status_text(status));
+		return 0;
+	}
+	struct radix_address ends[2] = {{0}, {0}};
+	struct radix_file_socket_name_results named;
+	char peer[INET6_ADDRSTRLEN] = "?", local[INET6_ADDRSTRLEN] = "?";
+	if(radix_file_socket_name(connection, true, &ends[0], sizeof(ends[0]), &named) == 0)
+		address_text(&ends[0], peer, sizeof(peer));
+	if(radix_file_socket_name(connection, false, &ends[1], sizeof(ends[1]), &named) == 0)
+		address_text(&ends[1], local, sizeof(local));
+	char line[2 * INET6_ADDRSTRLEN + 16];
+	int length = snprintf(line, sizeof(line), "names %s %s\n", peer, local);
+	struct radix_file_send_results sent;
+	status = radix_file_send(connection, line, (size_t)length, RADIX_SOCKET_FLAGS_NO_SIGNAL, &sent);
+	if(status)
+		printf("names: tcp %s at %s: the line did not go: %s\n", peer, local, status_text(status));
+	else
+		printf("names: tcp %s at %s\n", peer, local);
+	// The peer hangs up first, so that this end does not wait out
+	// TIME-WAIT, which would keep the space after the program is gone.
+	long began = now_ms();
+	while(now_ms() - began < HANG_UP_MS) {
+		char rest[256];
+		struct radix_file_receive_results got;
+		status = radix_file_receive(connection, rest, sizeof(rest), RADIX_SOCKET_FLAGS_DONT_WAIT,
+				&got);
+		if(status == 0 && got.count == 0)
+			break;
+		if(status && status_errno(status) != EAGAIN)
+			break;
+		if(status)
+			sleep_ms(IDLE_MS);
+	}
+	radix_capability_delete(connection);
+	return 1;
+}
+
+// Makes the space in slot `space` the name server of the segment `name`
+// and binds the sockets in slots `udp`, to any address, and `tcp`, to the
+// gateway's, at port 53: writes the gateway's address into `gateway`, or
+// says on the standard error which step failed and returns -1.
+static int serve(const char *name, uint32_t space, uint32_t segment, uint32_t udp, uint32_t tcp,
+		struct radix_address *gateway) {
+	uint64_t status = space_and_segment(space, name, segment);
+	if(status) {
+		fprintf(stderr, "podman-steps: a space on %s: %s\n", name, status_text(status));
+		return -1;
+	}
+	status = radix_network_space_serve_names(space, segment);
+	// The place keeps the segment.
+	radix_capability_delete(segment);
+	if(status) {
+		fprintf(stderr, "podman-steps: serving the names of %s: %s\n", name, status_text(status));
+		return -1;
+	}
+	struct radix_space_info info;
+	struct radix_network_space_info_results got;
+	status = radix_network_space_info(space, &info, sizeof(info), &got);
+	if(status || !got.has_place) {
+		fprintf(stderr, "podman-steps: the place on %s: %s\n", name,
+				status ? status_text(status) : "none");
+		return -1;
+	}
+	*gateway = (struct radix_address){.family = RADIX_ADDRESS_FAMILY_IPV4, .port = DNS_PORT};
+	memcpy(gateway->ip, info.v4, sizeof(info.v4));
+	struct radix_address any = {.family = RADIX_ADDRESS_FAMILY_IPV4, .port = DNS_PORT};
+	const struct {
+		uint32_t slot;
+		enum radix_socket_type kind;
+		const struct radix_address *at;
+	} sockets[] = {
+		{udp, RADIX_SOCKET_TYPE_DATAGRAM, &any},
+		{tcp, RADIX_SOCKET_TYPE_STREAM, gateway},
+	};
+	for(size_t i = 0; i < sizeof(sockets) / sizeof(sockets[0]); i++) {
+		status = radix_network_space_socket(space, sockets[i].slot, RADIX_ADDRESS_FAMILY_IPV4,
+				sockets[i].kind, RADIX_PIPE_FLAGS_NON_BLOCKING);
+		if(status == 0)
+			status = radix_file_bind_address(sockets[i].slot, space, sockets[i].at,
+					sizeof(*sockets[i].at));
+		if(status == 0 && sockets[i].kind == RADIX_SOCKET_TYPE_STREAM)
+			status = radix_file_listen(sockets[i].slot, 8);
+		if(status) {
+			fprintf(stderr, "podman-steps: the %s socket on port 53: %s\n",
+					sockets[i].kind == RADIX_SOCKET_TYPE_STREAM ? "TCP" : "UDP",
+					status_text(status));
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int run_names(const char *segment, const char *name, const char *address, long seconds) {
+	uint8_t answer[4];
+	if(inet_pton(AF_INET, address, answer) != 1 || seconds <= 0) {
+		fprintf(stderr, "podman-steps: names takes an IPv4 ADDRESS and SECONDS above 0\n");
+		return 2;
+	}
+	// Each line as it is printed: the test waits for them in a file.
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	uint32_t s[5];
+	if(spare(s, 5) < 0) {
+		fprintf(stderr, "podman-steps: no free descriptors: %s\n", strerror(errno));
+		return 1;
+	}
+	uint32_t space = s[0], udp = s[2], tcp = s[3], connection = s[4];
+	struct radix_address gateway;
+	if(serve(segment, space, s[1], udp, tcp, &gateway) < 0)
+		return 1;
+	char at[INET6_ADDRSTRLEN];
+	address_text(&gateway, at, sizeof(at));
+	printf("names: serving %s at %s\n", segment, at);
+	long until = now_ms() + seconds * 1000L;
+	while(now_ms() < until) {
+		int busy = answer_question(udp, space, name, answer);
+		busy |= take_connection(tcp, connection);
+		if(!busy)
+			sleep_ms(IDLE_MS);
+	}
+	printf("names: served %ld seconds\n", seconds);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if(argc >= 4 && strcmp(argv[1], "sync") == 0 && atoi(argv[2]) > 0)
 		return run_sync(atoi(argv[2]), argv + 3);
 	if((argc == 5 || argc == 6) && strcmp(argv[1], "attach") == 0)
 		return run_attach(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
+	if((argc == 5 || argc == 6) && strcmp(argv[1], "names") == 0)
+		return run_names(argv[2], argv[3], argv[4], argc == 6 ? atol(argv[5]) : 60);
 	fprintf(stderr, "usage: podman-steps sync COUNT PROGRAM [ARGUMENT...]\n"
-			"       podman-steps attach SOCKET SEND EXPECT [LAST]\n");
+			"       podman-steps attach SOCKET SEND EXPECT [LAST]\n"
+			"       podman-steps names SEGMENT NAME ADDRESS [SECONDS]\n");
 	return 2;
 }

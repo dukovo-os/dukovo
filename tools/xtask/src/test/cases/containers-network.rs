@@ -34,16 +34,24 @@
 //! made by `unshare --net` has lo alone, down, until `ip link set lo up`, and
 //! the container's `ip addr` shows lo and eth0 with its address. Ninth,
 //! /proc/net/tcp of each container lists its own listeners only. Tenth, a
-//! publish below the person's ports is refused. Last, a container that joined
-//! the network of one by the path /proc/PID/ns/net is refused `hull network
-//! connect`, `disconnect`, `publish` and `unpublish`, which are the maker's of
-//! that network to say.
+//! publish below the person's ports is refused. Eleventh, a program of the
+//! machine serves the names of the segment at its gateway, as aardvark-dns
+//! does for Podman (ADR 0643, podman-steps' `names`): one's nslookup of its
+//! name at the gateway is answered from the gateway's address, a name it does
+//! not have gets its NXDOMAIN, a TCP connection to the gateway's port 53
+//! reaches it, and another port of the gateway is still carried to the
+//! machine; once the program is gone, the machine's resolver answers at the
+//! gateway again. Last, a container that joined the network of one by the path
+//! /proc/PID/ns/net is refused `hull network connect`, `disconnect`, `publish`
+//! and `unpublish`, which are the maker's of that network to say.
 //!
 //! Each wait is bounded by 30 seconds, and each command that may not end by
-//! 30 as well. The script says a line for each step that failed, with what
-//! it measured, and then that every step passed or how many did not; every
-//! step's line is in /tmp/containers-network.txt, and what each command
-//! printed is in /tmp/containers-network.
+//! 30 as well; the eleventh step asks the machine's resolver at most ten
+//! times. The script says a line for each step that failed, with what it
+//! measured, and the eleventh step what it measured in any case, and then
+//! that every step passed or how many did not; every step's line is in
+//! /tmp/containers-network.txt, and what each command printed is in
+//! /tmp/containers-network.
 
 use super::super::console_client::elevated;
 use super::super::*;
@@ -150,6 +158,16 @@ written() {
 		i=$((i + 1))
 	done
 	return 1
+}
+# measured TEXT: what a step measured, whether it passed or not, in the
+# summary and on the screen in one line without dollar signs.
+measured() {
+	echo "containers-network: measured $1" >> "$summary"
+	echo "containers-network: measured $1" | tr -d '$' | cut -c 1-78
+}
+# answered FILE: the last IPv4 address busybox's nslookup gave in FILE.
+answered() {
+	sed -n 's/^Address.*[[:blank:]]\([0-9.]*\)$/\1/p' "$1" | tail -n 1
 }
 # step NAME COMMAND...: the command succeeds.
 step() {
@@ -403,6 +421,48 @@ rest)
 	# 10. A publish below the person's ports is refused.
 	if timeout -k 2 30 hull network publish one 80:80/tcp > "$out/10-low" 2>&1; then fail 10-low-refused "was accepted"; else check 10-low-refused "missing_rights" "$out/10-low"; fi
 
+	# 11. A program of the machine serves the names of the segment at its
+	# gateway, as aardvark-dns does for Podman (ADR 0643): its space's place
+	# has the gateway's address; one's nslookup of its name at the gateway
+	# is answered from that address, which nslookup's connected socket
+	# takes, and a name it does not have gets NXDOMAIN from it, not the
+	# machine's resolver; a TCP connection to the gateway's port 53 reaches
+	# it, from one's address to the gateway's; another port of the gateway
+	# is still carried to the machine. Once the program is gone, the
+	# machine's resolver answers at the gateway again, asked at most ten
+	# times.
+	/system/tests/posix/podman-steps names default named.test 192.0.2.53 120 > "$out/11-names" 2>&1 &
+	names=$!
+	if written "$out/11-names" "^names: serving default at $gateway\$"; then pass 11-serving; else fail 11-serving "$(tail -n 1 "$out/11-names")"; fi
+	( echo carried; sleep 4 ) | timeout -k 2 25 nc -nvl "$card" 7003 > /dev/null 2> "$out/11-server" &
+	card_server=$!
+	sleep 2
+	inside one sh -c "sleep 2 | nc -w 5 $gateway 7003" > "$out/11-card"
+	wait $card_server
+	inside one nslookup named.test "$gateway" > "$out/11-lookup"
+	inside one nslookup localhost "$gateway" > "$out/11-other"
+	inside one sh -c "sleep 1 | nc -w 3 $gateway 53" > "$out/11-tcp"
+	kill $names 2> /dev/null
+	wait $names
+	check 11-card-service "^carried\$" "$out/11-card"
+	check 11-answered "^Address.*192\\.0\\.2\\.53" "$out/11-lookup"
+	check 11-asked "^names: udp $one asked A named\\.test: 192\\.0\\.2\\.53\$" "$out/11-names"
+	if grep -q -e '^Address.*127\.0\.0\.1' "$out/11-other"; then fail 11-not-the-resolver "$(tr '\n' ' ' < "$out/11-other")"; else check 11-not-the-resolver "^names: udp $one asked A localhost: NXDOMAIN\$" "$out/11-names"; fi
+	check 11-tcp "^names $one $gateway\$" "$out/11-tcp"
+	check 11-tcp-seen "^names: tcp $one at $gateway\$" "$out/11-names"
+	asked=0
+	while [ $asked -lt 10 ]; do
+		asked=$((asked + 1))
+		inside one nslookup localhost "$gateway" > "$out/11-again"
+		grep -q -e '^Address.*127\.0\.0\.1' "$out/11-again" && break
+		sleep 1
+	done
+	check 11-resolver-again "^Address.*127\\.0\\.0\\.1" "$out/11-again"
+	measured "11 place $(sed -n 's/^names: serving default at //p' "$out/11-names")"
+	measured "11 named.test $(answered "$out/11-lookup")"
+	measured "11 tcp $(head -n 1 "$out/11-tcp")"
+	measured "11 resolver again $(answered "$out/11-again") at ask $asked of 10"
+
 	# A container that joined the network of one by its path may not change
 	# it: it is one's to change.
 	first=$(pid one)
@@ -484,7 +544,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-network",
-    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; and a container that joined a network by path may not connect, disconnect, publish or unpublish it",
+    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway from the gateway's address and takes TCP at its port 53 while its other ports are still carried, and once it is gone the machine's resolver answers there again; and a container that joined a network by path may not connect, disconnect, publish or unpublish it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -710,7 +770,7 @@ mod tests {
         let mut at = 0;
         let steps = [
             "# 1. ", "# 2. ", "# 3. ", "# 4. ", "# 5. ", "# 6. ", "# 7. ", "# 8. ", "# 9. ",
-            "# 10. ",
+            "# 10. ", "# 11. ",
         ];
         for step in steps {
             let found =
@@ -722,7 +782,21 @@ mod tests {
     #[test]
     fn each_wait_and_each_command_is_bounded() {
         assert_eq!(SCRIPT.matches("while [ $i -lt 30 ]").count(), 2);
+        assert_eq!(SCRIPT.matches("while [ $asked -lt 10 ]").count(), 1);
         assert!(SCRIPT.contains("timeout -k 2 30 hull exec"));
+    }
+
+    #[test]
+    fn the_name_server_is_podman_steps_and_ends_before_the_resolver_is_asked_again() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/posix/podman-steps.c");
+        let source = std::fs::read_to_string(&source).expect("userspace/posix/podman-steps.c");
+        assert!(source.contains("strcmp(argv[1], \"names\")"));
+        assert!(source.contains("printf(\"names: serving %s at %s\\n\", segment, at)"));
+        let serving = SCRIPT.find("podman-steps names default named.test 192.0.2.53 ").unwrap();
+        let gone = SCRIPT.find("kill $names").unwrap();
+        let again = SCRIPT.find("check 11-resolver-again").unwrap();
+        assert!(serving < gone && gone < again);
+        assert!(SCRIPT.contains("^names: serving default at $gateway\\$"));
     }
 
     #[test]
