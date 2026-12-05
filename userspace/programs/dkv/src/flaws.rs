@@ -10,15 +10,24 @@
 //! versions it affects as a list, or as ranges of events: `introduced`,
 //! `fixed` and `last_affected`. Ranges are read where versions order as
 //! semantic versioning orders them, which `SEMVER` ranges and the
-//! `crates.io` and `npm` ecosystems do; a list of versions is read in
-//! every ecosystem. An advisory that is withdrawn, or only informational
-//! (a crate that is unmaintained), is no flaw; one of malicious code
-//! (OSV's `MAL-` IDs) is critical.
+//! `crates.io` and `npm` ecosystems do, and where they order as Alpine's
+//! or Debian's package managers order them ([`crate::apk`] and
+//! [`crate::dpkg`], ADR 0647), which the `Alpine`, `Debian` and `Ubuntu`
+//! ecosystems do; a list of versions is read in every ecosystem. An
+//! ecosystem of a distribution names its release, as `Alpine:v3.22`,
+//! `Debian:13` and `Ubuntu:24.04:LTS` do, and a component matches only the
+//! advisories of its own release. An advisory that is withdrawn, or only
+//! informational (a crate that is unmaintained), is no flaw; one of
+//! malicious code (OSV's `MAL-` IDs) is critical.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde_json::{Value, json};
+
+use crate::zip::{Archive, Source};
+use crate::{apk, dpkg};
 
 /// The most flaws a catalog's list holds.
 pub const FLAWS_MAX: usize = 100_000;
@@ -348,6 +357,49 @@ pub fn cvss3(vector: &str) -> Option<f64> {
     })
 }
 
+/// How the versions of a range order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    /// Semantic versioning's.
+    Semantic,
+    /// Alpine's package manager's.
+    Apk,
+    /// Debian's package manager's, which Ubuntu's is too.
+    Dpkg,
+}
+
+impl Order {
+    /// The order the versions of `ecosystem` have in a range of type
+    /// `ECOSYSTEM`, if this reader knows it.
+    fn of_ecosystem(ecosystem: &str) -> Option<Order> {
+        match ecosystem.split(':').next().unwrap_or_default() {
+            "crates.io" | "npm" => Some(Order::Semantic),
+            "Alpine" => Some(Order::Apk),
+            "Debian" | "Ubuntu" => Some(Order::Dpkg),
+            _ => None,
+        }
+    }
+
+    fn compare(self, a: &str, b: &str) -> Ordering {
+        match self {
+            Order::Semantic => compare(a, b),
+            Order::Apk => apk::compare(a, b),
+            Order::Dpkg => dpkg::compare(a, b),
+        }
+    }
+}
+
+/// Whether the ecosystems `advisory` and `component` name are one: the
+/// same, a release of a distribution included, except that Ubuntu's long
+/// term support releases are named with or without `:LTS`.
+fn same_ecosystem(advisory: &str, component: &str) -> bool {
+    without_lts(advisory) == without_lts(component)
+}
+
+fn without_lts(ecosystem: &str) -> &str {
+    ecosystem.strip_suffix(":LTS").unwrap_or(ecosystem)
+}
+
 /// An event of a range of affected versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
@@ -370,8 +422,8 @@ struct Affected {
     ecosystem: String,
     name: String,
     versions: Vec<String>,
-    /// Ranges that order as semantic versioning does, each its events.
-    ranges: Vec<Vec<Event>>,
+    /// Ranges whose order is known, each with its events.
+    ranges: Vec<(Order, Vec<Event>)>,
 }
 
 /// An advisory, as much of it as a flaw needs.
@@ -388,9 +440,6 @@ pub struct Advisory {
     affected: Vec<Affected>,
 }
 
-/// Ecosystems whose versions order as semantic versioning does.
-const SEMANTIC: &[&str] = &["crates.io", "npm"];
-
 impl Advisory {
     /// Reads one advisory in the OSV format; none for one that is
     /// withdrawn or only informational.
@@ -406,8 +455,13 @@ impl Advisory {
         {
             return Ok(None);
         }
-        let aliases: Vec<String> =
-            entry["aliases"].as_array().into_iter().flatten().filter_map(text).take(4).collect();
+        // Alpine's advisories name the CVE they follow as `upstream`.
+        let aliases: Vec<String> = ["aliases", "upstream"]
+            .iter()
+            .flat_map(|key| entry[key].as_array().into_iter().flatten())
+            .filter_map(text)
+            .take(4)
+            .collect();
         let summary = text(&entry["summary"])
             .or_else(|| text(&entry["details"]))
             .map_or_else(String::new, |s| one_line(&s, 200));
@@ -436,18 +490,17 @@ impl Advisory {
             };
             let versions =
                 a["versions"].as_array().into_iter().flatten().filter_map(text).collect();
-            let semantic = SEMANTIC.contains(&ecosystem.as_str());
             let ranges = a["ranges"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|r| match r["type"].as_str() {
-                    Some("SEMVER") => true,
-                    Some("ECOSYSTEM") => semantic,
-                    _ => false,
-                })
-                .map(|r| {
-                    r["events"]
+                .filter_map(|r| {
+                    let order = match r["type"].as_str() {
+                        Some("SEMVER") => Some(Order::Semantic),
+                        Some("ECOSYSTEM") => Order::of_ecosystem(&ecosystem),
+                        _ => None,
+                    }?;
+                    let events = r["events"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -462,12 +515,21 @@ impl Advisory {
                                 _ => None,
                             }
                         })
-                        .collect()
+                        .collect();
+                    Some((order, events))
                 })
                 .collect();
             affected.push(Affected { ecosystem, name, versions, ranges });
         }
         Ok(Some(Advisory { id: one_line(&id, 64), aliases, summary, severity, affected }))
+    }
+
+    /// Drops what it says of other ecosystems than `ecosystem`, and of
+    /// packages not in `names`; whether anything is left.
+    fn keep_only(&mut self, ecosystem: &str, names: &BTreeSet<String>) -> bool {
+        self.affected
+            .retain(|a| same_ecosystem(&a.ecosystem, ecosystem) && names.contains(&a.name));
+        !self.affected.is_empty()
     }
 
     /// Whether it affects `component`: if so, the first version that
@@ -476,14 +538,14 @@ impl Advisory {
     pub fn affects(&self, component: &Component) -> Option<Option<String>> {
         let mut hit = None;
         for a in &self.affected {
-            if a.ecosystem != component.ecosystem || a.name != component.name {
+            if !same_ecosystem(&a.ecosystem, &component.ecosystem) || a.name != component.name {
                 continue;
             }
             if a.versions.contains(&component.version) {
                 hit = Some(hit.flatten());
             }
-            for events in &a.ranges {
-                if let Some(fixed) = in_range(events, &component.version) {
+            for (order, events) in &a.ranges {
+                if let Some(fixed) = in_range(*order, events, &component.version) {
                     hit = Some(hit.flatten().or(fixed));
                 }
             }
@@ -494,29 +556,31 @@ impl Advisory {
 
 /// Whether `version` is in the range `events` give: if so, the version
 /// that fixes it, if one does.
-fn in_range(events: &[Event], version: &str) -> Option<Option<String>> {
+fn in_range(order: Order, events: &[Event], version: &str) -> Option<Option<String>> {
     let zero = |v: &str| v == "0";
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by(|a, b| match (zero(a.version()), zero(b.version())) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
-        (false, false) => compare(a.version(), b.version()),
+        (false, false) => order.compare(a.version(), b.version()),
     });
     let mut affected = false;
     for event in &sorted {
         match event {
-            Event::Introduced(v) if zero(v) || compare(v, version) != Ordering::Greater => {
+            Event::Introduced(v) if zero(v) || order.compare(v, version) != Ordering::Greater => {
                 affected = true;
             }
-            Event::Fixed(v) if compare(v, version) != Ordering::Greater => affected = false,
-            Event::LastAffected(v) if compare(v, version) == Ordering::Less => affected = false,
+            Event::Fixed(v) if order.compare(v, version) != Ordering::Greater => affected = false,
+            Event::LastAffected(v) if order.compare(v, version) == Ordering::Less => {
+                affected = false
+            }
             _ => {}
         }
     }
     affected.then(|| {
         sorted.iter().find_map(|e| match e {
-            Event::Fixed(v) if compare(v, version) == Ordering::Greater => Some(v.clone()),
+            Event::Fixed(v) if order.compare(v, version) == Ordering::Greater => Some(v.clone()),
             _ => None,
         })
     })
@@ -552,6 +616,71 @@ pub fn read_osv(data: &[u8]) -> Result<Vec<Advisory>, String> {
             }
         }
         entry => found.extend(Advisory::read(&entry)?),
+    }
+    Ok(found)
+}
+
+/// The most an advisory in an export's zip may take unpacked.
+const ADVISORY_MAX: u64 = 16 << 20;
+
+/// What [`read_osv_for`] read from an export.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Osv {
+    /// How many advisories the export holds.
+    pub read: usize,
+    /// The advisories of the ecosystem's release that name one of the
+    /// packages asked for, each with only what it says of those.
+    pub advisories: Vec<Advisory>,
+    /// The files in the export that could not be read, each with why.
+    pub unreadable: Vec<String>,
+}
+
+/// Reads an OSV export's zip, such as `Alpine/all.zip`, and keeps the
+/// advisories that name one of `names` in `ecosystem`, as a person's
+/// machine needs of an export that may take a gigabyte unpacked: an
+/// advisory is parsed only if its text names the release.
+///
+/// # Errors
+///
+/// If the zip is damaged or holds more than it may (see
+/// [`Archive::read`]). A file in it that is no advisory, or is too large,
+/// is in [`Osv::unreadable`] and the rest are read.
+pub fn read_osv_for<S: Source + ?Sized>(
+    source: &S,
+    ecosystem: &str,
+    names: &BTreeSet<String>,
+) -> Result<Osv, String> {
+    let archive = Archive::read(source)?;
+    let needle = without_lts(ecosystem).as_bytes();
+    let mut found = Osv::default();
+    for entry in archive
+        .entries
+        .iter()
+        .filter(|e| !e.folder && e.path.to_ascii_lowercase().ends_with(".json"))
+    {
+        found.read += 1;
+        let bytes = match archive.read_small(entry, ADVISORY_MAX) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                found.unreadable.push(why);
+                continue;
+            }
+        };
+        if !bytes.windows(needle.len()).any(|window| window == needle) {
+            continue;
+        }
+        let advisory = serde_json::from_slice::<Value>(&bytes)
+            .map_err(|why| why.to_string())
+            .and_then(|value| Advisory::read(&value));
+        match advisory {
+            Ok(Some(mut advisory)) => {
+                if advisory.keep_only(ecosystem, names) {
+                    found.advisories.push(advisory);
+                }
+            }
+            Ok(None) => {}
+            Err(why) => found.unreadable.push(format!("{}: {why}", entry.path)),
+        }
     }
     Ok(found)
 }
@@ -802,6 +931,130 @@ mod tests {
             advisory(r#"{"id": "Y", "database_specific": {"informational": "unmaintained"}}"#),
             None
         );
+    }
+
+    fn distro(ecosystem: &str, name: &str, version: &str) -> Component {
+        Component { ecosystem: ecosystem.into(), name: name.into(), version: version.into() }
+    }
+
+    /// The shape of OSV's Alpine advisories: the origin package, one entry
+    /// for each release, `upstream` for the CVE.
+    const ALPINE_ADVISORY: &str = r#"{"id": "ALPINE-CVE-2026-0001", "upstream": ["CVE-2026-0001"],
+        "details": "Overflow in a header.",
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+        "affected": [
+          {"package": {"name": "curl", "ecosystem": "Alpine:v3.21"}, "ranges": [{"type": "ECOSYSTEM",
+            "events": [{"introduced": "0"}, {"fixed": "8.11.1-r0"}]}]},
+          {"package": {"name": "curl", "ecosystem": "Alpine:v3.22"}, "ranges": [{"type": "ECOSYSTEM",
+            "events": [{"introduced": "0"}, {"fixed": "8.14.1-r2"}]}]}]}"#;
+
+    #[test]
+    fn alpine_ranges_use_apks_order_and_the_images_release() {
+        let a = advisory(ALPINE_ADVISORY).unwrap();
+        assert_eq!(a.aliases, ["CVE-2026-0001"]);
+        let curl = |release: &str, v: &str| distro(&format!("Alpine:{release}"), "curl", v);
+        assert_eq!(a.affects(&curl("v3.22", "8.14.1-r1")), Some(Some("8.14.1-r2".into())));
+        assert_eq!(a.affects(&curl("v3.22", "8.14.1-r2")), None);
+        assert_eq!(a.affects(&curl("v3.22", "8.14.1_p1-r0")), None);
+        assert_eq!(a.affects(&curl("v3.22", "8.14.1_rc1-r0")), Some(Some("8.14.1-r2".into())));
+        assert_eq!(a.affects(&curl("v3.21", "8.14.1-r1")), None);
+        assert_eq!(a.affects(&curl("v3.20", "1.0-r0")), None);
+        assert_eq!(a.affects(&distro("Alpine:v3.22", "wget", "1.0-r0")), None);
+    }
+
+    #[test]
+    fn debian_and_ubuntu_ranges_use_dpkgs_order() {
+        let debian = advisory(
+            r#"{"id": "DEBIAN-CVE-2026-0002", "affected": [{"package":
+               {"name": "glibc", "ecosystem": "Debian:13"}, "ranges": [{"type": "ECOSYSTEM",
+               "events": [{"introduced": "0"}, {"fixed": "2.41-12"}]}]}]}"#,
+        )
+        .unwrap();
+        let glibc = |v: &str| distro("Debian:13", "glibc", v);
+        assert_eq!(debian.affects(&glibc("2.41-11")), Some(Some("2.41-12".into())));
+        assert_eq!(debian.affects(&glibc("2.41-12")), None);
+        assert_eq!(debian.affects(&glibc("1:2.41-1")), None);
+        assert_eq!(debian.affects(&glibc("2.41-12~bpo1")), Some(Some("2.41-12".into())));
+        assert_eq!(debian.affects(&distro("Debian:12", "glibc", "2.36-1")), None);
+        let ubuntu = advisory(
+            r#"{"id": "UBUNTU-CVE-2026-0003", "affected": [{"package":
+               {"name": "openssl", "ecosystem": "Ubuntu:24.04:LTS"}, "ranges": [{"type": "ECOSYSTEM",
+               "events": [{"introduced": "0"}, {"fixed": "3.0.13-0ubuntu3.6"}]}]}]}"#,
+        )
+        .unwrap();
+        let openssl = |e: &str, v: &str| distro(e, "openssl", v);
+        let fixed = Some(Some("3.0.13-0ubuntu3.6".into()));
+        assert_eq!(ubuntu.affects(&openssl("Ubuntu:24.04:LTS", "3.0.13-0ubuntu3.5")), fixed);
+        assert_eq!(ubuntu.affects(&openssl("Ubuntu:24.04", "3.0.13-0ubuntu3.5")), fixed);
+        assert_eq!(ubuntu.affects(&openssl("Ubuntu:24.04:LTS", "3.0.13-0ubuntu3.10")), None);
+        assert_eq!(ubuntu.affects(&openssl("Ubuntu:22.04:LTS", "3.0.2-0ubuntu1")), None);
+        assert_eq!(ubuntu.affects(&openssl("Ubuntu:Pro:24.04:LTS", "3.0.13-0ubuntu3.5")), None);
+        // An advisory with no fix yet affects every version.
+        let unfixed = advisory(
+            r#"{"id": "DEBIAN-CVE-2026-0004", "affected": [{"package":
+               {"name": "bash", "ecosystem": "Debian:13"}, "ranges": [{"type": "ECOSYSTEM",
+               "events": [{"introduced": "0"}]}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(unfixed.affects(&distro("Debian:13", "bash", "5.2.37-2")), Some(None));
+    }
+
+    fn export(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut writer = crate::zip::Writer::new(Vec::new());
+        for (path, text) in files {
+            let input = crate::zip::Input { path, executable: false, data: text.as_bytes() };
+            writer.add(&input).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn wanted(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_string()).collect()
+    }
+
+    #[test]
+    fn an_export_is_read_for_one_release_and_the_packages_asked_for() {
+        let zip = export(&[
+            ("ALPINE-CVE-2026-0001.json", ALPINE_ADVISORY),
+            (
+                "ALPINE-CVE-2026-0005.json",
+                r#"{"id": "ALPINE-CVE-2026-0005", "affected": [
+                {"package": {"name": "zlib", "ecosystem": "Alpine:v3.22"}, "ranges":
+                 [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.3.2-r0"}]}]}]}"#,
+            ),
+            (
+                "ALPINE-CVE-2026-0006.json",
+                r#"{"id": "ALPINE-CVE-2026-0006", "affected": [
+                {"package": {"name": "curl", "ecosystem": "Alpine:v3.19"}}]}"#,
+            ),
+            ("README.txt", "not an advisory"),
+        ]);
+        let osv = read_osv_for(zip.as_slice(), "Alpine:v3.22", &wanted(&["curl"])).unwrap();
+        assert_eq!(osv.read, 3);
+        assert!(osv.unreadable.is_empty());
+        let ids: Vec<&str> = osv.advisories.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["ALPINE-CVE-2026-0001"]);
+        // What it says of the other releases is dropped with them.
+        assert_eq!(osv.advisories[0].affected.len(), 1);
+    }
+
+    #[test]
+    fn a_file_in_an_export_that_is_no_advisory_is_named_and_the_rest_are_read() {
+        let zip =
+            export(&[("a.json", "{\"id\": \"Alpine:v3.22\", broken"), ("b.json", ALPINE_ADVISORY)]);
+        let osv = read_osv_for(zip.as_slice(), "Alpine:v3.22", &wanted(&["curl"])).unwrap();
+        assert_eq!(osv.advisories.len(), 1);
+        assert_eq!(osv.unreadable.len(), 1);
+        assert!(osv.unreadable[0].starts_with("a.json: "), "{:?}", osv.unreadable);
+    }
+
+    #[test]
+    fn a_truncated_export_is_refused() {
+        let zip = export(&[("b.json", ALPINE_ADVISORY)]);
+        for cut in [0, 10, zip.len() / 2, zip.len() - 1] {
+            let result = read_osv_for(&zip[..cut], "Alpine:v3.22", &wanted(&["curl"]));
+            assert!(result.is_err(), "cut at {cut}");
+        }
     }
 
     #[test]
