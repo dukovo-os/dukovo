@@ -27,9 +27,10 @@
 //! and by alias, while a container on `default` cannot find either. A
 //! memory limit of 64m shows in memory.max and refuses a hog that sorts 100
 //! MB, a limit of 16 processes shows in pids.max and holds 40 `sleep`s to
-//! 16. `podman build` of a Containerfile with a RUN and a COPY runs, `save`
-//! and `load` make a round trip, `commit` keeps a file, and `docker run`
-//! and `docker ps` do what Podman's do. A container with `--restart
+//! 16. `podman build` of a Containerfile with a RUN and a COPY runs and
+//! root owns what they wrote in the image, `save` and `load` make a round
+//! trip, `commit` keeps a file and its owner, and `docker run` and `docker
+//! ps` do what Podman's do. A container with `--restart
 //! on-failure:2` that fails runs three times.
 //!
 //! Then the test types, in her pane, `podman run -it` of a shell that reads
@@ -93,7 +94,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; a network made with podman network create resolves containers by name and by alias for two containers on it and not for one on default; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY; save and load round trip and commit keeps a file; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; a network made with podman network create resolves containers by name and by alias for two containers on it and not for one on default; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and commit keeps a file and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -381,14 +382,20 @@ seconds=180
 run built-run podman run --rm localhost/built1:latest
 check built-run '^hi$' "$out/built-run.out"
 check built-copy '^greeting from the build context$' "$out/built-run.out"
+# What the build wrote and copied is root's in the image, as the records
+# of the build's container keep it.
+run built-owners podman run --rm localhost/built1:latest stat -c '%n %u:%g %a' /x /greeting.txt
+check built-owner-run '^/x 0:0 644$' "$out/built-owners.out"
+check built-owner-copy '^/greeting\.txt 0:0 [0-7]+$' "$out/built-owners.out"
 
 # commit keeps a file the container made.
 run commit-make podman run --name cm1 $alpine sh -c 'echo committed > /c.txt'
 exits commit-make 0
 run commit podman commit cm1 committed1
 exits commit 0
-run commit-run podman run --rm localhost/committed1:latest cat /c.txt
+run commit-run podman run --rm localhost/committed1:latest sh -c 'cat /c.txt; stat -c "%n %u:%g %a" /c.txt'
 check commit-run '^committed$' "$out/commit-run.out"
+check commit-owner '^/c\.txt 0:0 644$' "$out/commit-run.out"
 run commit-rm podman rm -f cm1
 exits commit-rm 0
 
@@ -397,8 +404,9 @@ run docker-run docker run --rm $alpine true
 exits docker-run 0
 run docker-ps docker ps -a
 check docker-ps '^CONTAINER ID ' "$out/docker-ps.out"
+# Podman names itself by the name it runs by, as with a link on Linux.
 run docker-version docker --version
-check docker-version '^podman version ' "$out/docker-version.out"
+check docker-version '^docker version 6\.2\.1$' "$out/docker-version.out"
 
 # A restart policy: on-failure:2 runs the failing command three times.
 seconds=180
@@ -624,9 +632,10 @@ fn containers_podman(vm: &mut Vm, case: &Case) -> Result<(), String> {
     ready(vm, case)?;
     install(vm, PODMAN_FILE, false)?;
     first_run(vm, "podman --version", "podman version 6.2.1")?;
-    // docker is Podman under another name and prints the same version, which
-    // the step before leaves on the screen until `clear` runs: the sum's
-    // result is text only this step prints.
+    // docker is Podman under another name and prints its version as
+    // `docker version 6.2.1`, which the step before's line nearly is, left on
+    // the screen until `clear` runs: the sum's result is text only this step
+    // prints.
     first_run(vm, "docker --version; echo docker-ran-$((40+2))", "docker-ran-42")?;
     run_script(vm, "run-podman.sh", "containers-podman", RUN_SECONDS)?;
     terminal_echoes(vm)?;

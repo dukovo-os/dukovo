@@ -21,7 +21,11 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   namespace (runtime_userns_radix.go), as Hull gives a container its
   owners through the kernel's owner maps (ADR 0632), and the owners of a
   file it writes for a container are kept in the file's record, as
-  idtools keeps them (chownWritten).
+  idtools keeps them (chownWritten);
+- a volume takes the owners and mode its folder in the image shows, and
+  a file it writes is given the mode a container shows, through idtools'
+  ShownStat and SafeChmod, which read and write the record on Radix and
+  are stat and chmod elsewhere.
 
 diff --git a/libpod/boltdb_state.go b/libpod/boltdb_state.go
 index 25de91b..53497fb 100644
@@ -206,7 +210,7 @@ index 0000000..7fdd4c9
 +	return nil
 +}
 diff --git a/libpod/container_internal.go b/libpod/container_internal.go
-index c14be24..337cf40 100644
+index c14be24..e39a02e 100644
 --- a/libpod/container_internal.go
 +++ b/libpod/container_internal.go
 @@ -1,4 +1,4 @@
@@ -215,8 +219,17 @@ index c14be24..337cf40 100644
  
  package libpod
  
+@@ -2826,7 +2826,7 @@ func (c *Container) extractSecretToCtrStorage(secr *ContainerSecret) error {
+ 	if err := idtools.SafeLchown(secretFile, int(hostUID), int(hostGID)); err != nil {
+ 		return err
+ 	}
+-	if err := os.Chmod(secretFile, os.FileMode(secr.Mode)); err != nil {
++	if err := idtools.SafeChmod(secretFile, os.FileMode(secr.Mode)); err != nil {
+ 		return err
+ 	}
+ 	if err := c.relabel(secretFile, c.config.MountLabel, false); err != nil {
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index cfa2f64..479a73f 100644
+index cfa2f64..c564ebc 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
 @@ -1,4 +1,4 @@
@@ -225,6 +238,116 @@ index cfa2f64..479a73f 100644
  
  package libpod
  
+@@ -18,7 +18,6 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+-	"syscall"
+ 	"time"
+ 
+ 	metadata "github.com/checkpoint-restore/checkpointctl/lib"
+@@ -2979,7 +2978,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
+ 			if err != nil {
+ 				return "", "", fmt.Errorf("failed to create temporary passwd file: %w", err)
+ 			}
+-			if err := os.Chmod(passwdFile, 0o644); err != nil {
++			if err := idtools.SafeChmod(passwdFile, 0o644); err != nil {
+ 				return "", "", err
+ 			}
+ 			passwdPath = passwdFile
+@@ -3025,7 +3024,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
+ 			if err != nil {
+ 				return "", "", fmt.Errorf("failed to create temporary group file: %w", err)
+ 			}
+-			if err := os.Chmod(groupFile, 0o644); err != nil {
++			if err := idtools.SafeChmod(groupFile, 0o644); err != nil {
+ 				return "", "", err
+ 			}
+ 			groupPath = groupFile
+@@ -3180,38 +3179,42 @@ func (c *Container) fixVolumePermissionsUnlocked(v *ContainerNamedVolume, vol *V
+ 		}
+ 		st, err := os.Lstat(finalPath)
+ 		if err == nil {
+-			if stat, ok := st.Sys().(*syscall.Stat_t); ok {
+-				uid, gid := int(stat.Uid), int(stat.Gid)
+-
+-				// If the volume is idmapped then undo the conversion to obtain the desired UID/GID in the container
+-				if c.config.IDMappings.UIDMap != nil && idmapped {
+-					p := idtools.IDPair{
+-						UID: uid,
+-						GID: gid,
+-					}
+-					mappings := idtools.NewIDMappingsFromMaps(c.config.IDMappings.UIDMap, c.config.IDMappings.GIDMap)
+-					newUID, newGID, err := mappings.ToContainer(p)
+-					if err != nil {
+-						return fmt.Errorf("mapping user %d:%d: %w", uid, gid, err)
+-					}
+-					uid, gid = newUID, newGID
+-				}
++			// The owners and mode the container shows for its folder,
++			// which on Radix are kept in the folder's record.
++			shown, err := idtools.ShownStat(finalPath, st)
++			if err != nil {
++				return err
++			}
++			uid, gid := shown.IDs.UID, shown.IDs.GID
+ 
+-				if err := idtools.SafeLchown(mountPoint, uid, gid); err != nil {
+-					return err
++			// If the volume is idmapped then undo the conversion to obtain the desired UID/GID in the container
++			if c.config.IDMappings.UIDMap != nil && idmapped {
++				p := idtools.IDPair{
++					UID: uid,
++					GID: gid,
++				}
++				mappings := idtools.NewIDMappingsFromMaps(c.config.IDMappings.UIDMap, c.config.IDMappings.GIDMap)
++				newUID, newGID, err := mappings.ToContainer(p)
++				if err != nil {
++					return fmt.Errorf("mapping user %d:%d: %w", uid, gid, err)
+ 				}
++				uid, gid = newUID, newGID
++			}
+ 
+-				// UID/GID 0 are sticky - if we chown to root,
+-				// we stop chowning thereafter.
+-				if uid == 0 && gid == 0 && vol.state.NeedsChown {
+-					vol.state.NeedsChown = false
++			if err := idtools.SafeLchown(mountPoint, uid, gid); err != nil {
++				return err
++			}
+ 
+-					if err := vol.save(); err != nil {
+-						return fmt.Errorf("saving volume %q state to database: %w", vol.Name(), err)
+-					}
++			// UID/GID 0 are sticky - if we chown to root,
++			// we stop chowning thereafter.
++			if uid == 0 && gid == 0 && vol.state.NeedsChown {
++				vol.state.NeedsChown = false
++
++				if err := vol.save(); err != nil {
++					return fmt.Errorf("saving volume %q state to database: %w", vol.Name(), err)
+ 				}
+ 			}
+-			if err := os.Chmod(mountPoint, st.Mode()); err != nil {
++			if err := idtools.SafeChmod(mountPoint, shown.Mode); err != nil {
+ 				return err
+ 			}
+ 			if err := setVolumeAtime(mountPoint, st); err != nil {
+@@ -3258,9 +3261,13 @@ func (c *Container) ChangeHostPathOwnership(src string, recurse bool, uid, gid i
+ 		if err != nil {
+ 			return err
+ 		}
++		shown, err := idtools.ShownStat(src, st)
++		if err != nil {
++			return err
++		}
+ 
+ 		// If labels are different, might be on a tmpfs
+-		if int(st.Sys().(*syscall.Stat_t).Uid) == uid && int(st.Sys().(*syscall.Stat_t).Gid) == gid {
++		if shown.IDs.UID == uid && shown.IDs.GID == gid {
+ 			return nil
+ 		}
+ 	}
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
 index 0000000..c45645c
@@ -2332,7 +2455,7 @@ index 0000000..9d39b97
 +}
 diff --git a/libpod/util_radix.go b/libpod/util_radix.go
 new file mode 100644
-index 0000000..0f7c886
+index 0000000..1587f78
 --- /dev/null
 +++ b/libpod/util_radix.go
 @@ -0,0 +1,27 @@
@@ -2358,8 +2481,8 @@ index 0000000..0f7c886
 +}
 +
 +// chownWritten gives a file Podman wrote for a container the owners asked
-+// for. A person's Podman is in no user namespace, and keeps them in the
-+// file's record, which the container shows (ADR 0632), as idtools does.
++// for, in the file's record, which the container shows (ADR 0632), as
++// idtools keeps the owners of every file Podman gives a container.
 +func chownWritten(f *os.File, uid, gid int) error {
 +	return idtools.SafeChown(f.Name(), uid, gid)
 +}

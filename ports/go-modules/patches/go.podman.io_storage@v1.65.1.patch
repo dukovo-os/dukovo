@@ -8,10 +8,20 @@ extended attributes, stat, sync and memory information of package
 system, and the stat and xattr code beneath it. Mounting is not done by
 Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
 refuses it. Rootless is a user other than root, with no user namespace
-to enter and the identity mappings Hull gives (pkg/unshare); such a
-person's SafeChown and SafeLchown keep the owners asked for in the file's
-ContainersOverrideXattr record, as on macOS, which a container shows
-(Dukovo's ADR 0632), and leave the file the person's. The
+to enter and the identity mappings Hull gives (pkg/unshare).
+
+Hull keeps every layer's owners, modes and kinds in each file's
+ContainersOverrideXattr record, as storage's ForceMask does, and a
+container shows them (Dukovo's ADR 0632), so on Radix SafeChown and
+SafeLchown keep the owners asked for in the record, as on macOS. The new
+SafeChmod puts the mode in a file's record where it has one and gives
+the file force_mask's mode, 0700 or 0600; elsewhere it is os.Chmod. The
+new ShownStat gives the owners and mode a container shows for a file:
+its record's, or with none its own mode and the ids the container's user
+map shows for its own (ShownID: 0 for the caller's, 65534 for anyone
+else's). An archive of a layer takes its headers' owners, modes and
+kinds from the records, or ShownID's with none, and leaves the records
+out (pkg/archive/records_radix.go). The
 storage's default run and graph roots are /system/live/containers/storage
 and /system/state/containers/storage.
 
@@ -724,6 +734,19 @@ diff -ruN a/go.podman.io_storage@v1.65.1/internal/xattrs/xattrs_unsupported.go b
  
  package xattrs
  
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive.go
+--- a/go.podman.io_storage@v1.65.1/pkg/archive/archive.go
++++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive.go
+@@ -682,6 +682,9 @@
+ 	if err := ta.readUserXattrToTarHeader(xattrHandle, parentRoot, fsBasename, hdr); err != nil {
+ 		return nil, err
+ 	}
++	if err := ownersFromRecord(hdr); err != nil {
++		return nil, fmt.Errorf("%s: %w", tarName, err)
++	}
+ 	if err := readFileFlagsToTarHeader(fi, hdr); err != nil {
+ 		return nil, err
+ 	}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 --- a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go
@@ -733,6 +756,89 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/archive_bsd.go b/go.podman.
  
  package archive
  
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
+--- a/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
++++ b/go.podman.io_storage@v1.65.1/pkg/archive/records_other.go
+@@ -0,0 +1,11 @@
++//go:build !radix
++
++package archive
++
++import "archive/tar"
++
++// ownersFromRecord leaves the header as the file's status gave it: only a
++// person's storage on Radix keeps what a container shows in records.
++func ownersFromRecord(_ *tar.Header) error {
++	return nil
++}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/archive/records_radix.go b/go.podman.io_storage@v1.65.1/pkg/archive/records_radix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/archive/records_radix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/archive/records_radix.go
+@@ -0,0 +1,64 @@
++//go:build radix
++
++package archive
++
++import (
++	"archive/tar"
++	"os"
++
++	"go.podman.io/storage/pkg/idtools"
++)
++
++// ownersFromRecord gives the header of a file the owners, mode and kind a
++// container shows. On Radix the files of a storage are its owner's, as
++// Hull makes every layer's as storage's ForceMask does, and what a
++// container sees is kept in each file's ContainersOverrideXattr record
++// (Dukovo's ADR 0632), or, with none, the ids the container's user map
++// shows for the file's own (idtools.ShownID). The record does not go in
++// the archive.
++func ownersFromRecord(hdr *tar.Header) error {
++	key := PaxSchilyXattr + idtools.ContainersOverrideXattr
++	value, ok := hdr.PAXRecords[key]
++	if !ok {
++		hdr.Uid = idtools.ShownID(hdr.Uid, os.Geteuid())
++		hdr.Gid = idtools.ShownID(hdr.Gid, os.Getegid())
++		hdr.Uname, hdr.Gname = "", ""
++		return nil
++	}
++	delete(hdr.PAXRecords, key)
++	stat, err := idtools.ParseContainersOverrideXattr([]byte(value))
++	if err != nil {
++		return err
++	}
++	hdr.Uid, hdr.Gid = stat.IDs.UID, stat.IDs.GID
++	hdr.Uname, hdr.Gname = "", ""
++	mode := int64(stat.Mode.Perm())
++	if stat.Mode&os.ModeSetuid != 0 {
++		mode |= 0o4000
++	}
++	if stat.Mode&os.ModeSetgid != 0 {
++		mode |= 0o2000
++	}
++	if stat.Mode&os.ModeSticky != 0 {
++		mode |= 0o1000
++	}
++	hdr.Mode = hdr.Mode&^0o7777 | mode
++	// A device or a pipe is kept as an empty file that its record names.
++	if hdr.Typeflag == tar.TypeReg {
++		var kind byte = tar.TypeReg
++		switch {
++		case stat.Mode&os.ModeCharDevice != 0:
++			kind = tar.TypeChar
++		case stat.Mode&os.ModeDevice != 0:
++			kind = tar.TypeBlock
++		case stat.Mode&os.ModeNamedPipe != 0:
++			kind = tar.TypeFifo
++		}
++		if kind != tar.TypeReg {
++			hdr.Typeflag = kind
++			hdr.Size = 0
++			hdr.Devmajor, hdr.Devminor = int64(stat.Major), int64(stat.Minor)
++		}
++	}
++	return nil
++}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
 --- a/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/configfile/path.go
@@ -785,17 +891,29 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go b/go.podma
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
 --- a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
-@@ -524,8 +524,17 @@
+@@ -433,6 +433,11 @@
+ 	return parseOverrideXattr(xstat) // This will fail if (xstat, err) == (nil, nil), i.e. the xattr does not exist.
+ }
+ 
++// ParseContainersOverrideXattr decodes a ContainersOverrideXattr value.
++func ParseContainersOverrideXattr(xstat []byte) (Stat, error) {
++	return parseOverrideXattr(xstat)
++}
++
+ func parseOverrideXattr(xstat []byte) (Stat, error) {
+ 	var stat Stat
+ 	attrs := strings.Split(string(xstat), ":")
+@@ -524,8 +529,17 @@
  	return system.Lsetxattr(path, ContainersOverrideXattr, []byte(value), 0)
  }
  
 +// ownersInRecords says whether the owners asked for are kept in a file's
 +// ContainersOverrideXattr record, and the file stays its maker's: on macOS,
-+// and for a person on Radix, whose Podman is in no user namespace and
-+// whose containers show a file's owners from its record (Dukovo's ADR
-+// 0632).
++// and on Radix, where Hull keeps every layer's owners in records as
++// storage's ForceMask does and a container shows a file's owners from its
++// record (Dukovo's ADR 0632), for root and a person alike.
 +func ownersInRecords() bool {
-+	return runtime.GOOS == "darwin" || (runtime.GOOS == "radix" && os.Geteuid() != 0)
++	return runtime.GOOS == "darwin" || runtime.GOOS == "radix"
 +}
 +
  func SafeChown(name string, uid, gid int) error {
@@ -804,7 +922,7 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
-@@ -558,7 +567,7 @@
+@@ -558,7 +572,7 @@
  }
  
  func SafeLchown(name string, uid, gid int) error {
@@ -813,6 +931,117 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_s
  		stat := Stat{
  			Mode: os.FileMode(0o0700),
  		}
+@@ -590,6 +604,51 @@
+ 	return checkChownErr(os.Lchown(name, uid, gid), name, uid, gid)
+ }
+ 
++// SafeChmod changes the mode of name. Where owners are kept in records
++// (ownersInRecords) and name has a ContainersOverrideXattr record, the record
++// takes the mode, which is what a container shows, and the file keeps a mode
++// its maker can always read and write, as storage's force_mask does: 0700
++// for a directory, 0600 for a file, or 0700 if any execute bit is asked for.
++func SafeChmod(name string, mode os.FileMode) error {
++	if !ownersInRecords() {
++		return os.Chmod(name, mode)
++	}
++	info, err := os.Lstat(name)
++	if err != nil {
++		return err
++	}
++	if info.Mode()&os.ModeSymlink != 0 {
++		return os.Chmod(name, mode)
++	}
++	xstat, err := system.Lgetxattr(name, ContainersOverrideXattr)
++	if err != nil && !errors.Is(err, system.ENOTSUP) {
++		return err
++	}
++	if err != nil || xstat == nil {
++		// No record: the file's own mode is what shows.
++		return os.Chmod(name, mode)
++	}
++	stat, err := parseOverrideXattr(xstat)
++	if err != nil {
++		return err
++	}
++	bits := os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky
++	stat.Mode = stat.Mode&^bits | mode&bits
++	if err := SetContainersOverrideXattr(name, stat); err != nil {
++		return err
++	}
++	return os.Chmod(name, forcedMode(info.IsDir(), mode))
++}
++
++// forcedMode gives the mode a file whose owners are kept in its record
++// keeps, which its maker can always read and write.
++func forcedMode(dir bool, mode os.FileMode) os.FileMode {
++	if dir || mode&0o111 != 0 {
++		return 0o700
++	}
++	return 0o600
++}
++
+ // IsContiguous checks if the specified mapping is contiguous and doesn't
+ // have any hole.
+ func IsContiguous(mappings []IDMap) bool {
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools_unix.go b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools_unix.go
+--- a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools_unix.go
++++ b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools_unix.go
+@@ -4,10 +4,12 @@
+ 
+ import (
+ 	"bytes"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"sync"
+ 	"syscall"
+ 
+@@ -210,3 +212,42 @@
+ 	}
+ 	return bytes.NewReader(out), nil
+ }
++
++// ShownStat gives the owners and mode a container shows for name, which info
++// (from os.Lstat) describes. Where owners are kept in records
++// (ownersInRecords) and name has a ContainersOverrideXattr record, they are
++// the record's. Without one, on Radix, a container's user map shows the
++// person who runs it, the file's real owner, as the container's root, and
++// anyone else as 65534, the overflow id (Dukovo's ADR 0632); elsewhere a
++// file shows its own owners. A file without a record shows its own mode.
++func ShownStat(name string, info os.FileInfo) (Stat, error) {
++	if ownersInRecords() {
++		xstat, err := system.Lgetxattr(name, ContainersOverrideXattr)
++		if err != nil && !errors.Is(err, system.ENOTSUP) {
++			return Stat{}, err
++		}
++		if err == nil && xstat != nil {
++			return parseOverrideXattr(xstat)
++		}
++	}
++	sys, ok := info.Sys().(*syscall.Stat_t)
++	if !ok {
++		return Stat{}, fmt.Errorf("no owners known for %s", name)
++	}
++	stat := Stat{IDs: IDPair{UID: int(sys.Uid), GID: int(sys.Gid)}, Mode: info.Mode()}
++	if runtime.GOOS == "radix" {
++		stat.IDs.UID = ShownID(stat.IDs.UID, os.Geteuid())
++		stat.IDs.GID = ShownID(stat.IDs.GID, os.Getegid())
++	}
++	return stat, nil
++}
++
++// ShownID gives the id a container's user map shows on Radix for a file's
++// real owner or group, real, where the caller's own is own: 0 for the
++// caller's own, 65534 for anyone else's.
++func ShownID(real, own int) int {
++	if real == own {
++		return 0
++	}
++	return 65534
++}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 --- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go

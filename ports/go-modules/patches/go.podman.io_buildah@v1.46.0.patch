@@ -26,6 +26,42 @@ files of the systems that have the signal.
 The users of a root file system are read from its files through
 securejoin, with no chroot, which a person may not make
 (pkg/chrootuser).
+
+The owners and modes the copier gives the files it writes, and the files
+a step's container is given, go through storage's idtools (SafeChown,
+SafeLchown, SafeChmod), which on Radix keep them in each file's record
+as a container shows them (ADR 0632): a person cannot give a file to
+another owner.
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/copier.go b/go.podman.io_buildah@v1.46.0/copier/copier.go
+--- a/go.podman.io_buildah@v1.46.0/copier/copier.go
++++ b/go.podman.io_buildah@v1.46.0/copier/copier.go
+@@ -2514,7 +2514,7 @@
+ 				if !fi.IsDir() {
+ 					continue // The directory was replaced; whatever happened here, mode is no longer relevant.
+ 				}
+-				if err := os.Chmod(path, mode); err != nil {
++				if err := idtools.SafeChmod(path, mode); err != nil {
+ 					logrus.Debugf("error setting permissions of %q to 0%o: %v", directory, uint32(mode), err)
+ 				}
+ 			}
+@@ -2763,7 +2763,7 @@
+ 			// directories which we're not supposed to be able to
+ 			// write to, but which we'll need to create content in
+ 			if hdr.Typeflag != tar.TypeSymlink && hdr.Typeflag != tar.TypeDir {
+-				if err = os.Chmod(path, mode); err != nil {
++				if err = idtools.SafeChmod(path, mode); err != nil {
+ 					return fmt.Errorf("copier: put: error setting permissions on %q to 0%o: %w", path, mode, err)
+ 				}
+ 			}
+@@ -2783,7 +2783,7 @@
+ 					// directory, make sure to incorporate these bits, too
+ 					directoryModes[path] = mode
+ 				}
+-				if err = os.Chmod(path, mode); err != nil {
++				if err = idtools.SafeChmod(path, mode); err != nil {
+ 					return fmt.Errorf("copier: put: setting additional permissions on %q to 0%o: %w", path, mode, err)
+ 				}
+ 			}
 diff -ruN a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
 --- a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
 +++ b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
@@ -35,6 +71,43 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go b/go.podman.i
  
  package copier
  
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
+--- a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
++++ b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
+@@ -9,6 +9,7 @@
+ 	"syscall"
+ 	"time"
+ 
++	"go.podman.io/storage/pkg/idtools"
+ 	"golang.org/x/sys/unix"
+ )
+ 
+@@ -46,12 +47,14 @@
+ 	return unix.Mkfifo(path, mode)
+ }
+ 
++// chmod, chown and lchown go through idtools, which on Radix keeps the
++// owners and mode a container shows in the file's record.
+ func chmod(path string, mode os.FileMode) error {
+-	return os.Chmod(path, mode)
++	return idtools.SafeChmod(path, mode)
+ }
+ 
+ func chown(path string, uid, gid int) error {
+-	err := os.Chown(path, uid, gid)
++	err := idtools.SafeChown(path, uid, gid)
+ 	// if the kernel rejects the ID mapping, provide an actionable hint
+ 	if err != nil && errors.Is(err, syscall.EINVAL) {
+ 		return fmt.Errorf("%w: check that your subuid/subgid ranges are large enough to cover %d:%d", err, uid, gid)
+@@ -60,7 +63,7 @@
+ }
+ 
+ func lchown(path string, uid, gid int) error {
+-	err := os.Lchown(path, uid, gid)
++	err := idtools.SafeLchown(path, uid, gid)
+ 	// if the kernel rejects the ID mapping, provide an actionable hint
+ 	if err != nil && errors.Is(err, syscall.EINVAL) {
+ 		return fmt.Errorf("%w: check that your subuid/subgid ranges are large enough to cover %d:%d", err, uid, gid)
 diff -ruN a/go.podman.io_buildah@v1.46.0/copier/xattrs.go b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
 --- a/go.podman.io_buildah@v1.46.0/copier/xattrs.go
 +++ b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
@@ -282,6 +355,51 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/run_common.go b/go.podman.io_buildah@v1
  
  package buildah
  
+@@ -81,7 +81,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err = f.Chown(uid, gid); err != nil {
++	if err = idtools.SafeChown(f.Name(), uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 
+@@ -151,7 +151,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err := f.Chown(uid, gid); err != nil {
++	if err := idtools.SafeChown(f.Name(), uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 	if err := relabel(targetfile, b.MountLabel, false); err != nil {
+@@ -197,7 +197,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err := os.Chown(cfile, uid, gid); err != nil {
++	if err := idtools.SafeChown(cfile, uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 	if err := relabel(cfile, b.MountLabel, false); err != nil {
+@@ -1917,7 +1917,7 @@
+ 	if err != nil {
+ 		return secretMountOrEnv{}, err
+ 	}
+-	if err := os.Lchown(ctrFileOnHost, int(hostUID), int(hostGID)); err != nil {
++	if err := idtools.SafeLchown(ctrFileOnHost, int(hostUID), int(hostGID)); err != nil {
+ 		return secretMountOrEnv{}, err
+ 	}
+ 	if err := os.Chmod(ctrFileOnHost, os.FileMode(mode)); err != nil {
+@@ -2026,7 +2026,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if err := os.Lchown(hostSock, int(hostUID), int(hostGID)); err != nil {
++	if err := idtools.SafeLchown(hostSock, int(hostUID), int(hostGID)); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	if err := os.Chmod(hostSock, os.FileMode(mode)); err != nil {
 @@ -2077,16 +2077,6 @@
  	return nil
  }

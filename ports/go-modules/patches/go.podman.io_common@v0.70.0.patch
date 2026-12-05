@@ -39,6 +39,10 @@ to give, so pkg/capabilities takes every capability it knows, those of
 capabilities(7) up to CAP_CHECKPOINT_RESTORE that Hull grants, as the
 capabilities supported and the bounding set (capabilities_radix.go),
 where Linux reads the kernel's.
+
+A volume's U option (pkg/chown) compares and changes the owners a
+container shows, through storage's idtools (ShownStat, SafeLchown), so
+that on Radix they are kept in each file's record (ADR 0632).
 diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 --- a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
 +++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
@@ -530,6 +534,61 @@ diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go b
 +func readBoundingSet() ([]string, error) {
 +	return capStrList()
 +}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go b/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
+--- a/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
++++ b/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
+@@ -6,7 +6,8 @@
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+-	"syscall"
++
++	"go.podman.io/storage/pkg/idtools"
+ )
+ 
+ // ChangeHostPathOwnership changes the uid and gid ownership of a directory or file within the host.
+@@ -29,14 +30,14 @@
+ 				return err
+ 			}
+ 
+-			//nolint:errcheck
+-			stat := f.Sys().(*syscall.Stat_t)
+ 			// Get current ownership
+-			currentUID := int(stat.Uid)
+-			currentGID := int(stat.Gid)
++			stat, err := idtools.ShownStat(filePath, f)
++			if err != nil {
++				return err
++			}
+ 
+-			if uid != currentUID || gid != currentGID {
+-				return os.Lchown(filePath, uid, gid)
++			if uid != stat.IDs.UID || gid != stat.IDs.GID {
++				return idtools.SafeLchown(filePath, uid, gid)
+ 			}
+ 
+ 			return nil
+@@ -51,14 +52,14 @@
+ 			return fmt.Errorf("failed to get host path information: %w", err)
+ 		}
+ 
+-		//nolint:errcheck
+-		stat := f.Sys().(*syscall.Stat_t)
+ 		// Get current ownership
+-		currentUID := int(stat.Uid)
+-		currentGID := int(stat.Gid)
++		stat, err := idtools.ShownStat(path, f)
++		if err != nil {
++			return fmt.Errorf("failed to get host path information: %w", err)
++		}
+ 
+-		if uid != currentUID || gid != currentGID {
+-			if err := os.Lchown(path, uid, gid); err != nil {
++		if uid != stat.IDs.UID || gid != stat.IDs.GID {
++			if err := idtools.SafeLchown(path, uid, gid); err != nil {
+ 				return fmt.Errorf("failed to chown host path: %w", err)
+ 			}
+ 		}
 diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config.go b/go.podman.io_common@v0.70.0/pkg/config/config.go
 --- a/go.podman.io_common@v0.70.0/pkg/config/config.go
 +++ b/go.podman.io_common@v0.70.0/pkg/config/config.go
