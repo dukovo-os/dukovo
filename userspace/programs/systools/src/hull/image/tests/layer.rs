@@ -136,6 +136,45 @@ fn a_whiteout_and_an_opaque_folder_take_away_what_the_parent_had() {
 }
 
 #[test]
+fn an_opaque_folder_takes_away_what_was_below_whether_the_marker_comes_first_or_last() {
+    let home = Home::new("opaque-last");
+    let below = home.made("below");
+    let base = tar(&[
+        Entry::dir("d/", 0o755),
+        Entry::dir("d/x/", 0o755),
+        Entry::file("d/x/old", 0o644, "old"),
+        Entry::file("d/y", 0o644, "y"),
+        Entry::symlink("d/z", "x"),
+    ]);
+    home.applied("below", &base).unwrap();
+    let above = home.layer("above");
+    create_layer(&home.store, &above, Some(&below)).unwrap();
+    let diff = tar(&[
+        Entry::dir("d/", 0o755),
+        Entry::dir("d/x/", 0o755),
+        Entry::file("d/x/new", 0o644, "new"),
+        Entry::file("d/.wh..wh..opq", 0o644, ""),
+    ]);
+    home.applied("above", &diff).unwrap();
+    assert_eq!(fs::read_to_string(above.join("d/x/new")).unwrap(), "new");
+    assert!(!above.join("d/x/old").exists());
+    assert!(!above.join("d/y").exists() && fs::symlink_metadata(above.join("d/z")).is_err());
+    assert!(below.join("d/x/old").exists() && below.join("d/y").exists());
+}
+
+#[test]
+fn a_snapshot_of_a_layer_that_held_only_its_root_keeps_the_roots_record() {
+    let home = Home::new("root-only");
+    let below = home.made("below");
+    home.applied("below", &tar(&[Entry::dir("./", 0o700).owner(5, 6)])).unwrap();
+    assert!(fs::read_dir(&below).unwrap().next().is_none());
+    let above = home.layer("above");
+    create_layer(&home.store, &above, Some(&below)).unwrap();
+    home.applied("above", &tar(&[Entry::file("b", 0o644, "")])).unwrap();
+    assert_eq!(home.store.attribute(&above, OVERRIDE_STAT).as_deref(), Some("5:6:0700:dir"));
+}
+
+#[test]
 fn a_parents_root_record_stays_when_the_diff_has_no_entry_for_the_root() {
     let home = Home::new("root-record");
     let below = home.made("below");
@@ -180,20 +219,58 @@ fn a_hard_link_a_device_and_a_pipe_are_unpacked_as_the_image_rules_have_them() {
 }
 
 #[test]
-fn a_diff_that_leaves_the_layer_is_refused() {
-    for (name, entries) in [
-        ("dotdot", vec![Entry::file("../evil", 0o644, "x")]),
-        ("link", vec![Entry::symlink("up", "../.."), Entry::file("up/evil", 0o644, "x")]),
-        ("absolute", vec![Entry::symlink("abs", "/etc"), Entry::file("abs/passwd", 0o644, "x")]),
+fn a_name_that_leaves_the_layer_is_refused() {
+    let home = Home::new("dotdot");
+    home.made("l");
+    let diff = tar(&[Entry::file("../evil", 0o644, "x")]);
+    let why = home.applied("l", &diff).unwrap_err().to_string();
+    assert_eq!(why, "../evil is outside the layer's folder");
+    assert!(!home.scratch.path().join("evil").exists());
+}
+
+#[test]
+fn links_on_the_way_lead_where_they_would_if_the_layer_were_the_root() {
+    let home = Home::new("links");
+    let layer = home.made("l");
+    let diff = tar(&[
+        // `..` at the root stays at the root.
+        Entry::symlink("up", "../.."),
+        Entry::file("up/evil", 0o644, "x"),
+        // A link from `/` starts at the layer's root, as Debian's
+        // `var/lock` to `/run/lock` does.
+        Entry::symlink("abs", "/etc"),
+        Entry::file("abs/passwd", 0o644, "x"),
+    ]);
+    home.applied("l", &diff).unwrap();
+    assert_eq!(fs::read_to_string(layer.join("evil")).unwrap(), "x");
+    assert_eq!(fs::read_to_string(layer.join("etc/passwd")).unwrap(), "x");
+    let outside = home.scratch.path().parent().unwrap();
+    assert!(!outside.join("evil").exists() && !home.scratch.path().join("evil").exists());
+}
+
+#[test]
+fn a_folder_replaced_by_a_link_gives_its_time_to_nothing_beyond_it() {
+    // The folders' times are set when the archive ends. A folder that a
+    // later entry replaced with a link, or took away before a link came
+    // in its place, must not lend its time to what the link leads to.
+    for (name, replace) in [
+        ("replaced", vec![Entry::symlink("d", "../../../../../../outside")]),
+        (
+            "whited-out",
+            vec![Entry::file(".wh.d", 0o644, ""), Entry::symlink("d", "../../../../outside")],
+        ),
     ] {
         let home = Home::new(name);
-        home.made("l");
-        let why = home.applied("l", &tar(&entries)).unwrap_err().to_string();
-        assert!(
-            why.contains("outside") || why.contains("leads out") || why.contains("root"),
-            "{name}: {why}"
-        );
-        assert!(!home.scratch.path().join("evil").exists(), "{name}");
+        let layer = home.made("l");
+        let mut entries = vec![Entry::dir("d/", 0o755), Entry::dir("d/passwd/", 0o755)];
+        entries.extend(replace);
+        home.applied("l", &tar(&entries)).unwrap();
+        assert!(fs::symlink_metadata(layer.join("d")).unwrap().file_type().is_symlink());
+        // The link's own time is its entry's; nothing below it is timed.
+        let link = layer.join("d");
+        for timed in home.store.paths_timed() {
+            assert!(timed == link || !timed.starts_with(&link), "{name}: {}", timed.display());
+        }
     }
 }
 

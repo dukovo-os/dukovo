@@ -26,7 +26,11 @@ A pid namespace left out of _linux.namespaces_ is refused. A mount
 namespace left out is the maker's, a uts namespace left out gives the
 container the machine's name, an ipc one left out gives it your
 _/devices/shm_, and a network one left out gives it your own network. A
-*time* namespace is refused: the kernel has one clock. NAMESPACES AND
+*time* namespace is refused: the kernel has one clock. A _devpts_ mount is
+your _/devices/pts_ when the container has a terminal or can make one (you
+have _/devices/ptmx_), so the terminals it makes can be opened by name;
+otherwise it is an empty folder, and the container sees none of your
+terminals. NAMESPACES AND
 NETWORKS, below, says how a namespace with a path is joined and what a
 network namespace of its own is.
 

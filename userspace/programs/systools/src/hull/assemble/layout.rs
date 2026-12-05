@@ -200,6 +200,24 @@ fn read_only(options: &[String]) -> bool {
     options.iter().any(|option| option == "ro")
 }
 
+/// What a container's devpts mount is: the person's `/devices/pts` when
+/// the container has a terminal or can make one (the person has a
+/// `/devices/ptmx`, which its `/dev/ptmx` leads to), and the terminals it
+/// makes must be there to be opened by name. Otherwise an empty folder of
+/// its own: `/devices/pts` holds every pseudo-terminal of the person's,
+/// their sessions' among them, which a container that needs none has no
+/// reason to see. A container service is such a one (service.toml(5)).
+/// Linux gives each container a devpts of its own; Radix has one for the
+/// whole machine (docs/deferred.md).
+fn devpts(plan: &Plan, look: &dyn Look) -> (Source, &'static str, bool) {
+    let makes_terminals = look.kind(&Source::Person("/devices/ptmx".into())).is_some();
+    if plan.process.terminal || makes_terminals {
+        (Source::Person("/devices/pts".into()), "devpts", true)
+    } else {
+        (Source::Memory, "devpts", false)
+    }
+}
+
 /// Lays out the view of `plan`. `bundle` is the bundle's folder, which a
 /// relative bind source is in.
 ///
@@ -234,7 +252,7 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             MountKind::Tmpfs => (Source::Memory, "tmpfs", write),
             MountKind::Mqueue => (Source::Memory, "mqueue", write),
             MountKind::SharedMemory => (Source::Ipc, "tmpfs", write),
-            MountKind::Devpts => (Source::Person("/devices/pts".into()), "devpts", true),
+            MountKind::Devpts => devpts(plan, look),
             MountKind::Bind { source, read_only, .. } => {
                 let path = if source.starts_with('/') {
                     clean(source)
@@ -786,6 +804,24 @@ mod tests {
             (hosts.source.clone(), hosts.write, hosts.folder),
             (Source::Person("/home/alice/hosts".into()), false, false)
         );
+    }
+
+    #[test]
+    fn a_container_that_neither_has_nor_makes_a_terminal_sees_no_terminals() {
+        // A person without /devices/ptmx, as a container service is.
+        let mut table = table();
+        table.0.get_mut("person:/devices").unwrap().retain(|entry| entry.name != "ptmx");
+        let layout = layout(&plan(MOUNTS), "/b", &table).unwrap();
+        let pts = at(&layout, "/dev/pts").unwrap();
+        assert_eq!((pts.source.clone(), pts.write), (Source::Memory, false));
+        // With a terminal of its own, the terminal is in the person's.
+        let text = format!(
+            r#"{{"ociVersion": "1.3.0", "process": {{"terminal": true, "cwd": "/", "args": ["sh"]}},
+                "root": {{"path": "rootfs"}} {MOUNTS}}}"#
+        );
+        let terminal = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap();
+        let layout = super::layout(&terminal, "/b", &table).unwrap();
+        assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Person("/devices/pts".into()));
     }
 
     #[test]
