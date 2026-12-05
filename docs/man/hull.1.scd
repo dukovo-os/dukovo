@@ -97,6 +97,21 @@ network namespace of its own is.
 	Changes the container's limits, from _file_ (*-* for the standard
 	input), a _linux.resources_ object, or from the options.
 
+*events* *--stats* [*--interval* _duration_] _id_
+	Writes one line of JSON with the container's statistics, as runc's
+	*events --stats* does and Podman's *stats* reads: _type_ *stats*, the
+	_id_, and _data_ with _cpu.usage_ (_total_, _user_ and _kernel_
+	nanoseconds of the container's processes, without linuxd's),
+	_memory.usage_ (the bytes charged, the most charged at once and the
+	limit, which is the largest number when there is none), _pids_ (the
+	threads and their limit, 0 when there is none) and _blkio_ (the bytes
+	read and written, as _ioServiceBytesRecursive_ entries _read_ and
+	_write_). The line has no _network_interfaces_: a network space keeps
+	no counters, and Podman shows 0. It asks the keeper, so it works for
+	a container that is created or running. *--interval* is read and
+	ignored, with a line on the standard error, as the line is written
+	once. *events* without *--stats* fails, as *pause* does.
+
 *list* [*--format* *table*|*json*] [*--quiet*]
 	Lists the containers in the root.
 
@@ -121,6 +136,26 @@ network namespace of its own is.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
+*layer create* [*--parent* _parent_] _dir_
+	Makes the Btrfs subvolume _dir_, empty, or a writable snapshot of the
+	subvolume _parent_. It is what the storage driver of Podman (ADR
+	0642) calls to make a layer. It fails, as *image unpack* does, for a
+	folder that is not on Btrfs, and for a _dir_ that exists.
+
+*layer apply* _dir_
+	Unpacks the tar archive on the standard input, plain or compressed
+	with gzip or zstd, into the layer _dir_, with the rules of *image
+	unpack*: owners, modes and file types go in the attribute
+	_user.containers.override_stat_, whiteouts take away what the layer
+	below holds, and an entry that would leave _dir_ fails. It writes the
+	sum of the sizes of the archive's entries, which is the size the
+	storage library counts for the layer. A layer that fails is left as it
+	is, for the caller to remove.
+
+*layer remove* _dir_
+	Removes the subvolume _dir_ with all it holds. It fails while a
+	program has the folder open ("in use").
+
 *network create* [*--subnet* _cidr_] [*--subnet6* _prefix_] _name_
 	Makes a network, whose prefixes are kept in _networks/name.json_
 	beneath *--root*. A container's network space joins it when the
@@ -131,7 +166,8 @@ network namespace of its own is.
 	the address of its network, and one left out is the default's. It
 	fails if the network exists, and for the name *default*, which is
 	built in: 10.88.0.0/16 and fd00:88::/64, the gateway the first host of
-	each.
+	each. It fails for *none* too, the
+	name of a container on no segment.
 
 *network remove* _name_
 	Removes a network's file. It fails for *default*, which stays, and
@@ -222,10 +258,12 @@ new does.
 *A network of its own.* A _network_ namespace without a path is a network
 space (*radix-network-space*(2)) made for the container, on the segment
 that the annotation _org.dukovo.hull.network_ names, *default* if it is
-left out or empty. The annotation _org.dukovo.hull.ports_ lists ports to
+left out or empty. The value *none* makes the space with *lo* alone, on
+no segment: *network connect* puts it on one later. The annotation
+_org.dukovo.hull.ports_ lists ports to
 publish, _HOST:CONTAINER_ and _/udp_ for UDP (TCP otherwise), separated by
 commas, as _8080:80,8053:53/udp_; a machine port listed twice is refused.
-The container has *lo* and *eth0* with its address on the segment, reaches
+A container on a segment has *lo* and *eth0* with its address on it, reaches
 the other containers of the segment by theirs, and reaches the machine at
 the segment's gateway, the first host: its resolver at port 53 and any
 other port at the machine's own address. *hull network* changes it while
@@ -258,7 +296,7 @@ ends with the one that made it and *create* ends first. The other
 commands ask it, on a socket in the state folder that only you may use,
 to start process 1, to start *exec*'s
 processes and say when they end, to signal every process, to set new
-limits and to stop. It starts
+limits, to read the domain's figures and to stop. It starts
 linuxd again when linuxd ends, at most five times a minute, and when
 process 1 ends it ends the container's other processes, as Linux does
 when a namespace's init ends.
