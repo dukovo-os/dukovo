@@ -17,6 +17,9 @@ the pids limit of containers.conf is kept.
 
 A person's container is on the person's default network, as root's
 containers are on root's (container_create.go): Radix has no pasta.
+It has the person's own id map: a user namespace of its own (--userns
+private, auto, keep-id or nomap) is refused, since storage would give
+its layer owners that a person cannot set.
 diff --git a/pkg/rootless/rootless.go b/pkg/rootless/rootless.go
 index d39fa46..b7d662e 100644
 --- a/pkg/rootless/rootless.go
@@ -464,10 +467,10 @@ index cf8c33b..ea810f4 100644
  
 diff --git a/pkg/specgen/generate/namespaces_radix.go b/pkg/specgen/generate/namespaces_radix.go
 new file mode 100644
-index 0000000..0b698e7
+index 0000000..6a90ac8
 --- /dev/null
 +++ b/pkg/specgen/generate/namespaces_radix.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,176 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -481,6 +484,7 @@ index 0000000..0b698e7
 +	"github.com/sirupsen/logrus"
 +	"go.podman.io/podman/v6/libpod"
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
 +	"go.podman.io/podman/v6/pkg/specgen"
 +	"go.podman.io/storage/pkg/fileutils"
 +)
@@ -577,7 +581,13 @@ index 0000000..0b698e7
 +		g.AddProcessEnv("HOSTNAME", hostname)
 +	}
 +
-+	// User
++	// User. A person's container keeps the person's user namespace, which
++	// libpod gives the person's maps (addPersonsUserNamespace), or joins
++	// another's: a map of its own would have storage give its layer other
++	// owners, which a person cannot (ADR 0632).
++	if rootless.IsRootless() && (s.UserNS.IsPrivate() || s.UserNS.IsAuto() || s.UserNS.IsKeepID() || s.UserNS.IsNoMap()) {
++		return fmt.Errorf("--userns=%s is not supported on Dukovo: a person's container has the person's own id map", s.UserNS.NSMode)
++	}
 +	if _, err := specgen.SetupUserNS(s.IDMappings, s.UserNS, g); err != nil {
 +		return err
 +	}

@@ -54,7 +54,12 @@ pub const CASE: Case = Case {
 };
 
 /// The steps of this case.
-pub(super) const SCRIPT: &str = r#"seconds=900
+pub(super) const SCRIPT: &str = r#"# why STEP NAME: after a failed wait, the container's state and last lines.
+why() {
+	run "$1-why" sh -c "podman ps -a --filter name=^$2\$ --format '{{.Status}}'; podman logs --tail 6 $2"
+	shows "$out/$1-why.out"
+}
+seconds=900
 run load-debian podman load -i "$disk/debian.tar"
 check load-debian "^Loaded image: $debian\$" "$out/load-debian.out"
 run load-ubuntu podman load -i "$disk/ubuntu.tar"
@@ -85,7 +90,7 @@ check ubuntu-lsb '^DISTRIB_RELEASE=26\.04$' "$out/ubuntu-lsb.out"
 seconds=180
 run nginx podman run -d --name ngx -p 8080:80 $nginx
 exits nginx 0
-waits nginx-fetch 120 curl -s -m 5 http://127.0.0.1:8080/
+waits nginx-fetch 120 curl -s -m 5 http://127.0.0.1:8080/ || why nginx-fetch ngx
 check nginx-welcome '<title>Welcome to nginx!</title>' "$out/nginx-fetch.out"
 run nginx-env podman exec ngx printenv NGINX_VERSION
 check nginx-env '^1\.30\.8$' "$out/nginx-env.out"
@@ -99,8 +104,8 @@ exits nginx-rm 0
 seconds=300
 run postgres podman run -d --name pg -e POSTGRES_PASSWORD=secret $postgres
 exits postgres 0
-waits postgres-init 1500 sh -c "podman logs pg 2>&1 | grep -F 'PostgreSQL init process complete'"
-waits postgres-ready 600 podman exec pg pg_isready -h 127.0.0.1 -U postgres
+waits postgres-init 1500 sh -c "podman logs pg 2>&1 | grep -F 'PostgreSQL init process complete'" || why postgres-init pg
+waits postgres-ready 600 podman exec pg pg_isready -h 127.0.0.1 -U postgres || why postgres-ready pg
 check postgres-isready 'accepting connections' "$out/postgres-ready.out"
 run postgres-select podman exec -e PGPASSWORD=secret pg psql -h 127.0.0.1 -U postgres -tAc 'select 1'
 check postgres-select '^1$' "$out/postgres-select.out"
@@ -116,7 +121,7 @@ exits postgres-rm 0
 seconds=180
 run redis podman run -d --name rds $redis
 exits redis 0
-waits redis-ping 180 podman exec rds redis-cli ping
+waits redis-ping 180 podman exec rds redis-cli ping || why redis-ping rds
 check redis-pong '^PONG$' "$out/redis-ping.out"
 run redis-rm podman rm -f rds
 exits redis-rm 0

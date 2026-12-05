@@ -74,7 +74,8 @@ network namespace of its own is.
 	Sends _signal_, by default *TERM*, by name with or without *SIG*, or
 	by number, to process 1, or with *--all* to every process of the
 	container. A created container, whose process 1 has not run, ends
-	at any signal.
+	at any signal. *--all* to a stopped container does nothing and
+	succeeds; a signal to process 1 of one fails.
 
 *delete* [*--force*] _id_
 	Removes a stopped container's state, after its poststop hooks. A

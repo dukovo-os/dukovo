@@ -404,6 +404,10 @@ impl Context {
         let state = container.read()?;
         let no_keeper = |why: Option<String>| fail(why.unwrap_or_else(|| NOT_RUNNING.into()));
         match state.shown(running(&state)).status {
+            // An ended container has no process left for --all to signal,
+            // which runc takes as done: libpod's cleanup sends KILL to every
+            // process of a container that has ended.
+            Status::Stopped if all => Ok(()),
             Status::Stopped | Status::Creating => Err(fail(NOT_RUNNING.into())),
             // Process 1 has not run, so nothing takes a signal: the
             // container ends, as runc's init would at the signal.
@@ -1043,6 +1047,30 @@ mod tests {
         assert_eq!(disk.kind(&Source::Memory), None);
         assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kill_all_of_a_stopped_container_is_done_and_kill_is_refused() {
+        let root = folder("kill");
+        let context = Context {
+            root: root.clone(),
+            root_given: true,
+            log: Log { file: None, format: LogFormat::Text },
+            systemd_cgroup: false,
+        };
+        let container = Container::new(&root, "web").unwrap();
+        container.create().unwrap();
+        let state: State = serde_json::from_value(serde_json::json!({
+            "ociVersion": "1.3.0", "id": "web", "pid": 0, "status": "stopped",
+            "bundle": "/b", "rootfs": "/b/rootfs", "created": "2026-12-01T00:00:00Z",
+            "owner": "alice", "keeper": 0, "domain": "web", "configDigest": "sha256:00"
+        }))
+        .unwrap();
+        container.write(&container.lock().unwrap(), &state).unwrap();
+        assert!(context.kill("web", true, libc::SIGKILL).is_ok());
+        let refused = context.kill("web", false, libc::SIGTERM).unwrap_err();
+        assert_eq!(refused.message, NOT_RUNNING);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
