@@ -149,7 +149,9 @@ JSON, the files and the socket formats.
   with a terminal has one stream, 2. What a client sends is raw bytes,
   which go to the container's input as they come, with no framing. A
   client's end closes the input when `-i` was given and
-  `--leave-stdin-open` was not, but never a terminal's.
+  `--leave-stdin-open` was not, but never a terminal's. The client still
+  gets the output until it closes: Podman shuts its side for writing at
+  once when it attaches with no input, and conmon keeps writing to it.
 - **The fifo takes lines of three numbers.** `1 HEIGHT WIDTH` resizes the
   terminal (Podman writes the height first), and `2 0 0` reopens the log,
   where the height and width mean nothing but must be there, as conmon

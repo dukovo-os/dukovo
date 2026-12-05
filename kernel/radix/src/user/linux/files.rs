@@ -159,6 +159,13 @@ pub(super) fn status_at_place(
     })
 }
 
+/// The target of the symbolic link `place` names, in the kernel's memory,
+/// or none when it is not a link: the native `read_link`, for a walk of a
+/// chain of links ([`magic::through_links`]).
+pub(super) fn link_at(user: &UserRef, place: &Place) -> Result<Option<radix_vfs::KVec<u8>>> {
+    on_directory(user, place.slot, |found| crate::user::files::link_given(found, &place.path))
+}
+
 /// Runs `f` on the directory in `user`'s slot `slot`, found as a method
 /// call finds its capability; anything else is not a directory.
 pub(super) fn on_directory<T>(
@@ -327,6 +334,13 @@ fn outside(status: Status) -> bool {
     status == crate::fs::status(radix_vfs::Error::Outside)
 }
 
+/// Whether `failed` is a walk's that went through linuxd's link of a
+/// process's descriptor to an object with no path (a pipe, a socket, a
+/// file of the kernel's own), which linuxd answers with ENXIO.
+fn through_a_pathless_descriptor(failed: &Error) -> bool {
+    matches!(failed, Error::Native(status) if *status == crate::fs::status(radix_vfs::Error::NoDevice))
+}
+
 /// `openat`, and `open` and `creat` with AT_FDCWD: as Dukovo's C library
 /// opens (`open_path`), into the lowest free descriptor.
 pub fn openat(
@@ -380,6 +394,12 @@ pub(super) fn following<T>(
 }
 
 /// [`following`], given where `path` leads already ([`magic::lead`]).
+/// A path that is none of the kernel's links may end in a link to one,
+/// or in a chain of links that ends in one, as a program's log file that
+/// is a link to `/dev/stderr` does (ADR 0648). The walk follows the chain
+/// to linuxd's link of the descriptor: that of a file reaches the file by
+/// its path, and that of a pipe, a socket or another object with no path
+/// fails, and the chain then leads where the kernel's link does.
 #[allow(clippy::too_many_arguments)]
 fn following_lead<T>(
     user: &UserRef,
@@ -389,14 +409,27 @@ fn following_lead<T>(
     empty: bool,
     to_descriptor: impl FnOnce(u64) -> Result<T>,
     to_namespace: impl FnOnce(&Subject, Namespace) -> Result<T>,
-    f: impl FnMut(&Place) -> Result<T>,
+    mut f: impl FnMut(&Place) -> Result<T>,
 ) -> Result<T> {
-    match lead {
-        Some(Lead::Descriptor(fd)) => to_descriptor(fd),
-        Some(Lead::Namespace(subject, namespace)) => to_namespace(&subject, namespace),
-        Some(Lead::Path(to)) => at_path(user, dirfd, &to, empty, f),
+    let lead = match lead {
         // A map file other calls than `open` leave to linuxd.
-        Some(Lead::Map(..)) | None => at_path(user, dirfd, path, empty, f),
+        Some(Lead::Map(..)) | None => match at_path(user, dirfd, path, empty, &mut f) {
+            Err(failed) if through_a_pathless_descriptor(&failed) => {
+                match magic::through_links(user, dirfd, path)? {
+                    Some(lead) => lead,
+                    None => return Err(failed),
+                }
+            }
+            done => return done,
+        },
+        Some(lead) => lead,
+    };
+    match lead {
+        Lead::Descriptor(fd) => to_descriptor(fd),
+        Lead::Namespace(subject, namespace) => to_namespace(&subject, namespace),
+        Lead::Path(to) => at_path(user, dirfd, &to, empty, f),
+        // A chain of links gives no map file (`magic::through_links`).
+        Lead::Map(..) => at_path(user, dirfd, path, empty, f),
     }
 }
 

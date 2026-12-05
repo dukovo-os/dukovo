@@ -125,6 +125,13 @@ open asks for, which it must have (EACCES), sharing its description, as
 Linux shares a pipe's. Any other process's links, and these met part way
 through a path, are linuxd's _/proc_'s.
 
+A path that ends in a link to one of these, or in a chain of links that
+does, as a log file linked to _/dev/stderr_ does (ADR 0648), leads where
+that one does when the walk fails through linuxd's link of a descriptor
+with no path: linuxd answers ENXIO there, and the kernel then reads the
+chain itself, at most 40 links. A descriptor with a path is reached by
+its path through linuxd's link.
+
 The links of _/proc/self/ns_ (ADR 0634, 0638, 0639) read
 *kind:[*_id_*]*: *pid* gives the process's number space's id, and
 *pid_for_children* its children's, which an *unshare* of *CLONE_NEWPID*

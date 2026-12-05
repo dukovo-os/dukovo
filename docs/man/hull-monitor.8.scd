@@ -134,7 +134,9 @@ error, then up to 8192 bytes. A container with a terminal has one stream,
 2. A client that cannot take a record at once loses it, and the container
 goes on. What a client sends is raw bytes, which go to the container's
 input as they come; a client that ends closes the input when *-i* was
-given and *--leave-stdin-open* was not, but never a terminal's.
+given and *--leave-stdin-open* was not, but never a terminal's. A client
+that ends what it sends still gets the output until it closes, as Podman
+ends its side at once when it attaches with no input.
 
 The fifo takes lines of three numbers: *1* _height_ _width_ sets the
 terminal's size, and *2* 0 0 reopens the log, which a rotation tool asks

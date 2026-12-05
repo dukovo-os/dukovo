@@ -4513,6 +4513,30 @@ pub(super) fn status_given(
         .map_err(fs::status)
 }
 
+/// The target of the symbolic link `path` names beneath the directory
+/// `found` holds, in the kernel's memory, or none when `path` is not a
+/// link: radix-directory(2)'s `read_link`, with its checks, for the Linux
+/// table, which follows a chain of links to a process's own descriptor
+/// link with it (ADR 0648).
+pub(super) fn link_given(found: &Found, path: &[u8]) -> Result<Option<radix_vfs::KVec<u8>>> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::READ)?;
+    let mut taken = Path::Empty;
+    let path =
+        taken.take(UserBuffer { address: 0, len: path.len() as u64 }, Paths::Given(&[path]))?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    vfs()?
+        .look_at(&who, &dir.at, path.as_str()?, false, |_, node| {
+            if node.kind() == Kind::Symlink {
+                radix_vfs::link_target(&**node).map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .and_then(|target| target)
+        .map_err(fs::status)
+}
+
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
 /// the user map `map` shows it to the caller `me` ([`shown`]).
 fn status_bytes(

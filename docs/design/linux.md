@@ -56,7 +56,8 @@ kernel/radix/src/user/linux the table:
                             usage, scheduling, prctl, waitid
   forward.rs                the calls forwarded to linuxd, and the Linux
                             call object's methods (ADR 0618)
-  magic.rs                  a process's own /proc links (ADR 0620)
+  magic.rs                  a process's own /proc links, and chains of links to
+                            them (ADRs 0620, 0648)
   seccomp.rs                a thread's seccomp: its mode, its chain of
                             filters and the calls they always allow, the
                             check before each call, seccomp(2) (ADR 0623)

@@ -4,6 +4,7 @@
 // What a dynamically linked glibc program finds in the sandbox that linux(1)
 // builds for it (ADRs 0618 to 0622): a /proc and /sys in Linux's text, the
 // program's own path, a standard output that /proc/self/fd/1 leads back to,
+// a pipe that a chain of links to /dev/fd/<n> leads to,
 // a /proc/self/fd that lists the descriptors open, its own among them,
 // the network interfaces through a netlink route socket and through the
 // interface requests of ioctl, the accounts in
@@ -299,6 +300,39 @@ static void fd_one_case(void) {
 		return;
 	CHECK(write(fd, line, sizeof(line) - 1) == (ssize_t)(sizeof(line) - 1));
 	CHECK(close(fd) == 0);
+}
+
+// A link to /dev/fd/<n>, and a link to that link, lead to descriptor n
+// itself, a pipe's end here, which has no path: what is written through
+// them, opened as a program opens its log, comes out of the pipe, and stat
+// says it is a pipe, as on Linux (ADR 0648). nginx's official image has
+// its logs as such links, to /dev/stdout and /dev/stderr.
+static void fd_link_case(void) {
+	int ends[2];
+	CHECK(pipe(ends) == 0);
+	char first[80];
+	char second[80];
+	char target[32];
+	snprintf(first, sizeof(first), "/dev/shm/view-link-%ld", (long)getpid());
+	snprintf(second, sizeof(second), "/dev/shm/view-log-%ld", (long)getpid());
+	snprintf(target, sizeof(target), "/dev/fd/%d", ends[1]);
+	CHECK(symlink(target, first) == 0);
+	// Relative, as a link to a neighbour often is.
+	CHECK(symlink(strrchr(first, '/') + 1, second) == 0);
+	struct stat status;
+	CHECK(stat(second, &status) == 0 && S_ISFIFO(status.st_mode));
+	int log = open(second, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	CHECK(log >= 0);
+	if(log >= 0) {
+		CHECK(write(log, "through a link", 14) == 14);
+		CHECK(close(log) == 0);
+		char got[32] = {0};
+		CHECK(read(ends[0], got, sizeof(got) - 1) == 14);
+		CHECK(!strcmp(got, "through a link"));
+	}
+	CHECK(unlink(second) == 0);
+	CHECK(unlink(first) == 0);
+	CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
 }
 
 // getifaddrs, which glibc makes from netlink route dumps, lists the
@@ -628,6 +662,7 @@ static const struct test_case CASES[] = {
 	{"status", status_case},
 	{"exe", exe_case},
 	{"fd_one", fd_one_case},
+	{"fd_link", fd_link_case},
 	{"ifaddrs", ifaddrs_case},
 	{"interfaces", interfaces_case},
 	{"passwd", passwd_case},

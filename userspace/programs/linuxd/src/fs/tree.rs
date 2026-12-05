@@ -31,7 +31,7 @@ use super::cpu::Processor;
 use super::kernel::{Kernel, errno_of};
 use super::mounts;
 use super::node::{CpuEntry, Entry, Fixed, Generated, InterfaceEntry, Kind, Node, Target, What};
-use super::records::{Descriptor, Process, Thread};
+use super::records::{self, Descriptor, Process, Thread};
 use super::system::{self, Population};
 use super::task::{self, Task};
 use super::text::{decimal, number};
@@ -321,6 +321,15 @@ impl<K: Kernel> Tree<K> {
         let node = match name {
             "." => parent,
             ".." => parent.parent(),
+            // A walk followed the link of a descriptor that has no path,
+            // to a pipe or a socket: ENXIO, as Linux's open of a socket's
+            // link gives, from which the kernel goes to the descriptor
+            // itself (ADR 0648), as it does for the link named at once.
+            name if matches!(parent, Node::Process { entry: Entry::Fd, .. })
+                && records::pathless_target(name) =>
+            {
+                return Err(libc::ENXIO);
+            }
             name => self.child_node(parent, name)?,
         };
         self.attr(node, asker)
@@ -1284,6 +1293,18 @@ mod tests {
         assert_eq!(target("4"), (8, b"/tmp/a b".to_vec()));
         assert_eq!(target("7"), (18, b"anon_inode:[timer]".to_vec()));
         assert_eq!(tree.lookup(process(Entry::Fd), "5", 1), Err(libc::ENOENT));
+    }
+
+    #[test]
+    fn a_walk_through_the_link_of_a_descriptor_with_no_path_ends_in_enxio() {
+        let tree = tree();
+        // What a walk that follows the links of 3 and 7 looks up next.
+        for name in ["pipe:[9]", "socket:[12]", "anon_inode:[timer]"] {
+            assert_eq!(tree.lookup(process(Entry::Fd), name, 1), Err(libc::ENXIO), "{name}");
+        }
+        // Elsewhere such a name is only a name.
+        assert_eq!(tree.lookup(process(Entry::Dir), "pipe:[9]", 1), Err(libc::ENOENT));
+        assert_eq!(tree.lookup(process(Entry::Fd), "pipe", 1), Err(libc::ENOENT));
     }
 
     #[test]

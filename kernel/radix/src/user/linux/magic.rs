@@ -30,6 +30,7 @@ use radix_linux::magic::{Magic, MapFile, Namespace, parse};
 use radix_mm::Kmalloc;
 
 use super::namespaces::{self, Subject};
+use super::paths::{self, Place};
 use super::{Error, Result, fail, kmalloc};
 use crate::user::UserRef;
 use crate::user::objects::{self, Object};
@@ -71,6 +72,33 @@ pub fn lead(user: &UserRef, path: &[u8], opening: bool) -> Result<Option<Lead>> 
         Magic::Cwd => Lead::Path(directory(user)?),
         Magic::Root => Lead::Path(copied(b"/")?),
     }))
+}
+
+/// Where a call that follows the last link of `path`, from `dirfd`, goes
+/// when that link, or one of a chain of links it leads to, is to one of
+/// [`Magic`]'s (ADR 0648): a log file that is a link to `/dev/stderr`
+/// leads to descriptor 2. Each link of the chain is read where it is, a
+/// relative target from the link's directory, at most
+/// [`radix_vfs::MAX_LINKS`] of them. None when the chain ends elsewhere,
+/// a link of it cannot be read, or it leads to a map file, which only
+/// `open` of its own path reaches.
+pub fn through_links(user: &UserRef, dirfd: u64, path: &[u8]) -> Result<Option<Lead>> {
+    let Ok(mut place) = paths::place(user, dirfd, path, false) else { return Ok(None) };
+    for _ in 0..radix_vfs::MAX_LINKS {
+        let Ok(Some(target)) = super::files::link_at(user, &place) else { return Ok(None) };
+        match lead(user, &target, false)? {
+            Some(Lead::Map(..)) => return Ok(None),
+            Some(lead) => return Ok(Some(lead)),
+            None => {}
+        }
+        place = if target.first() == Some(&b'/') {
+            paths::place(user, paths::AT_FDCWD, &target, false)?
+        } else {
+            let at = place.path.iter().rposition(|&b| b == b'/').map_or(0, |slash| slash + 1);
+            Place { path: paths::joined(&place.path[..at], &target)?, ..place }
+        };
+    }
+    Ok(None)
 }
 
 /// What `readlink` gives for `path`, if it names one of [`Magic`]'s: the
