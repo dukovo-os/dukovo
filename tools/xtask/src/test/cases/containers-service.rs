@@ -9,9 +9,10 @@
 //! Alice installs Podman for everyone through elevate, which allows it to
 //! run with root's access at its first run in her pane. The script, as her
 //! with elevate, loads the nginx archive into the service's own storage,
-//! as `podman --root STATE/storage --runroot LIVE/storage load`, writes the
-//! service file `ctr-web.toml` (`pull = "never"`, port 8080 published and
-//! named in `network.listen`) and checks it with `service check`; a second
+//! with the folders Spark gives Podman (`--root STATE/storage --runroot
+//! LIVE/storage --tmpdir LIVE/libpod`), writes the service file
+//! `ctr-web.toml` (`pull = "never"`, port 8080 published and named in
+//! `network.listen`) and checks it with `service check`; a second
 //! file, whose `publish` names 9090, which `network.listen` does not, is
 //! refused with the setting, the port and what to add. `service ctr-web
 //! start` runs `podman run` in Spark's view: the container
@@ -110,9 +111,9 @@ file=/system/settings/spark/services/ctr-web.toml
 # The image goes into the service's own storage, as root, where the service
 # will look for it: --pull=never finds nothing else.
 seconds=900
-run load elevate podman --root $state/storage --runroot $live/storage load -i "$disk/nginx.tar"
+run load elevate podman --root $state/storage --runroot $live/storage --tmpdir $live/libpod load -i "$disk/nginx.tar"
 check load "^Loaded image: $nginx\$" "$out/load.out"
-run images elevate podman --root $state/storage --runroot $live/storage images --format '{{.Repository}}:{{.Tag}}'
+run images elevate podman --root $state/storage --runroot $live/storage --tmpdir $live/libpod images --format '{{.Repository}}:{{.Tag}}'
 check images "^$nginx\$" "$out/images.out"
 
 # The file is checked as it is put in place, and a file whose publish port
@@ -137,7 +138,7 @@ run status elevate service ctr-web status -n 0
 check status-active 'Active: active \(running\)' "$out/status.out"
 check status-runs 'service-ctr-web' "$out/status.out"
 seconds=120
-run ps elevate podman --root $state/storage --runroot $live/storage ps --format '{{.Names}}'
+run ps elevate podman --root $state/storage --runroot $live/storage --tmpdir $live/libpod ps --format '{{.Names}}'
 check ps '^service-ctr-web$' "$out/ps.out"
 waits log 60 sh -c "elevate service ctr-web logs 2>&1 | grep -E 'start worker process'"
 
@@ -255,7 +256,7 @@ mod tests {
         assert!(SCRIPT.contains(&format!("file=/system/settings/spark/services/{SERVICE}.toml\n")));
         assert_eq!(SERVICE_FILE, format!("{SERVICE}.toml"));
         assert!(SCRIPT.contains("^service-ctr-web$"));
-        assert!(SCRIPT.contains("--root $state/storage --runroot $live/storage load"));
+        assert!(SCRIPT.contains("--root $state/storage --runroot $live/storage --tmpdir $live/libpod load"));
     }
 
     #[test]
