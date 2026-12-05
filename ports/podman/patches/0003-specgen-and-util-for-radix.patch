@@ -7,17 +7,65 @@ The specification of a container is generated as it is for Linux (the
 namespaces, the security and the OCI configuration, copied to _radix.go),
 with FreeBSD's checks of storage and of what is valid, no ambient
 capabilities (Radix has no prctl), and the device lookup of pkg/util.
-Rootless is a user other than root, with no user namespace to enter. A
+Rootless is a user other than root, with no user namespace to enter, and
+the ids such a Podman may give a container are the kernel's owner map's
+(the person's own as 0, their subordinate range from 1, ADR 0632), not
+/proc/self/uid_map's and gid_map's, which Radix does not have. A
 container's network is always made after Hull has created it
 (needPostConfigureNetNS), and the resource limits are Linux's, so that
 the pids limit of containers.conf is kept.
 
+diff --git a/pkg/rootless/rootless.go b/pkg/rootless/rootless.go
+index d39fa46..b7d662e 100644
+--- a/pkg/rootless/rootless.go
++++ b/pkg/rootless/rootless.go
+@@ -90,7 +90,7 @@ var (
+ func GetAvailableUIDMap() ([]user.IDMap, error) {
+ 	uidMapOnce.Do(func() {
+ 		var err error
+-		uidMap, err = user.ParseIDMapFile("/proc/self/uid_map")
++		uidMap, err = readAvailableUIDMap()
+ 		if err != nil {
+ 			uidMapError = err
+ 			return
+@@ -104,7 +104,7 @@ func GetAvailableUIDMap() ([]user.IDMap, error) {
+ func GetAvailableGIDMap() ([]user.IDMap, error) {
+ 	gidMapOnce.Do(func() {
+ 		var err error
+-		gidMap, err = user.ParseIDMapFile("/proc/self/gid_map")
++		gidMap, err = readAvailableGIDMap()
+ 		if err != nil {
+ 			gidMapError = err
+ 			return
+diff --git a/pkg/rootless/rootless_procfs.go b/pkg/rootless/rootless_procfs.go
+new file mode 100644
+index 0000000..c6255cf
+--- /dev/null
++++ b/pkg/rootless/rootless_procfs.go
+@@ -0,0 +1,17 @@
++//go:build !radix
++
++package rootless
++
++import "github.com/moby/sys/user"
++
++// readAvailableUIDMap reads the user id mappings of the current user
++// namespace from the kernel.
++func readAvailableUIDMap() ([]user.IDMap, error) {
++	return user.ParseIDMapFile("/proc/self/uid_map")
++}
++
++// readAvailableGIDMap reads the group id mappings of the current user
++// namespace from the kernel.
++func readAvailableGIDMap() ([]user.IDMap, error) {
++	return user.ParseIDMapFile("/proc/self/gid_map")
++}
 diff --git a/pkg/rootless/rootless_radix.go b/pkg/rootless/rootless_radix.go
 new file mode 100644
-index 0000000..2e525b1
+index 0000000..e6ae904
 --- /dev/null
 +++ b/pkg/rootless/rootless_radix.go
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,99 @@
 +//go:build radix
 +
 +package rootless
@@ -25,6 +73,7 @@ index 0000000..2e525b1
 +import (
 +	"os"
 +
++	"github.com/moby/sys/user"
 +	"github.com/opencontainers/runtime-spec/specs-go"
 +	"go.podman.io/storage/pkg/idtools"
 +	"go.podman.io/storage/pkg/unshare"
@@ -79,6 +128,31 @@ index 0000000..2e525b1
 +	maps := make([]idtools.IDMap, 0, len(mappings))
 +	for _, m := range mappings {
 +		maps = append(maps, idtools.IDMap{ContainerID: int(m.ContainerID), HostID: int(m.HostID), Size: int(m.Size)})
++	}
++	return maps
++}
++
++// readAvailableUIDMap returns the user ids this Podman may give a
++// container, as Linux's /proc/self/uid_map shows them in a rootless
++// Podman's user namespace. Dukovo has no such namespace or file: the ids
++// are the person's own as 0 and their subordinate range from 1, and every
++// id for the administrator (ADR 0632).
++func readAvailableUIDMap() ([]user.IDMap, error) {
++	uids, _, err := unshare.GetHostIDMappings("")
++	return userIDMaps(uids), err
++}
++
++// readAvailableGIDMap returns the group ids this Podman may give a
++// container, as readAvailableUIDMap does the user ids.
++func readAvailableGIDMap() ([]user.IDMap, error) {
++	_, gids, err := unshare.GetHostIDMappings("")
++	return userIDMaps(gids), err
++}
++
++func userIDMaps(mappings []specs.LinuxIDMapping) []user.IDMap {
++	maps := make([]user.IDMap, 0, len(mappings))
++	for _, m := range mappings {
++		maps = append(maps, user.IDMap{ID: int64(m.ContainerID), ParentID: int64(m.HostID), Count: int64(m.Size)})
 +	}
 +	return maps
 +}
