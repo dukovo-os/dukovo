@@ -464,12 +464,20 @@ pub fn make_archives_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), Str
         ("run-podman.sh", script("containers-podman", SCRIPT)?),
         ("run-images.sh", script("containers-images", super::containers_images::SCRIPT)?),
         ("run-compose.sh", script("containers-compose", super::containers_compose::SCRIPT)?),
+        (
+            "run-service-early.sh",
+            script("containers-service-early", super::containers_service::EARLY_SCRIPT)?,
+        ),
         ("run-service.sh", script("containers-service", super::containers_service::SCRIPT)?),
     ] {
         write(&root.join(file), &text)?;
     }
     write(&root.join(super::containers_service::SERVICE_FILE), &super::containers_service::service()?)?;
     write(&root.join(super::containers_service::BAD_SERVICE_FILE), &super::containers_service::bad_service()?)?;
+    write(
+        &root.join(super::containers_service::ACCOUNT_SERVICE_FILE),
+        &super::containers_service::account_service()?,
+    )?;
     write(&build.join("Containerfile"), CONTAINERFILE)?;
     write(&build.join("greeting.txt"), GREETING)?;
     write(&compose.join("compose.yaml"), &super::containers_compose::compose_file()?)?;
