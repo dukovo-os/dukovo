@@ -175,7 +175,7 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go b/go.podman.
 diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
 --- a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
 +++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,22 @@
 +//go:build radix
 +
 +package netavark
@@ -186,13 +186,15 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go b/go.p
 +	"go.podman.io/storage/pkg/unshare"
 +)
 +
-+// lockFilePath is the lock of the networks' configuration. A person has
-+// no rootless network namespace on Radix, whose use is what picks the
-+// person's lock on Linux, yet must not take root's /run/lock: the lock is
-+// in the person's own configuration folder.
-+func lockFilePath(networkConfigDir string, _ bool) string {
++// lockFilePath is the lock of the networks' configuration. A person has no
++// rootless network namespace on Radix, whose use is what picks the person's
++// lock on Linux, yet must not take root's /run/lock. The lock is in the
++// folder of the person's address database, which every Podman instance of the
++// person shares as they share their segments, so the lock covers what it
++// guards.
++func lockFilePath(_, networkRunDir string, _ bool) string {
 +	if unshare.IsRootless() {
-+		return filepath.Join(networkConfigDir, "netavark.lock")
++		return filepath.Join(networkRunDir, "netavark.lock")
 +	}
 +	return defaultRootLockPath
 +}
@@ -208,7 +210,7 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_unix.go b/go.po
 +
 +// lockFilePath is the lock of the networks' configuration. Root needs a
 +// globally unique one because there is only one host netns.
-+func lockFilePath(networkConfigDir string, rootlessNetns bool) string {
++func lockFilePath(networkConfigDir, _ string, rootlessNetns bool) string {
 +	if rootlessNetns {
 +		return filepath.Join(networkConfigDir, "netavark.lock")
 +	}
@@ -234,7 +236,7 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go b/go.podm
 -	}
 -
 -	lock, err := lockfile.GetLockFile(lockPath)
-+	lock, err := lockfile.GetLockFile(lockFilePath(conf.NetworkConfigDir, useRootlessNetns))
++	lock, err := lockfile.GetLockFile(lockFilePath(conf.NetworkConfigDir, conf.NetworkRunDir, useRootlessNetns))
  	if err != nil {
  		return nil, err
  	}
@@ -270,6 +272,18 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface.go b/go.pod
  // NetworkBackend returns the network backend name and interface.
  // It returns the netavark backend. If no backend is set in the config,
  // it defaults to netavark. Any other backend value is an error.
+@@ -55,7 +48,10 @@
+ 	// so this is not a problem there.
+ 	runDir := netavarkRunDir
+ 	if unshare.IsRootless() {
+-		runDir = filepath.Join(store.RunRoot(), "networks")
++		runDir, err = rootlessNetavarkRunDir(store)
++		if err != nil {
++			return nil, err
++		}
+ 	}
+ 
+ 	netInt, err := netavark.NewNetworkInterface(&netavark.InitConfig{
 diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
 --- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
 +++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
@@ -321,6 +335,55 @@ diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go b/
 +	// aardvarkBinary is the name of the name server's command.
 +	aardvarkBinary = "hull-dns"
 +)
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
+@@ -0,0 +1,25 @@
++//go:build radix
++
++package network
++
++import (
++	"path/filepath"
++
++	"go.podman.io/storage"
++	"go.podman.io/storage/pkg/homedir"
++)
++
++// rootlessNetavarkRunDir is the folder of a person's address database. All
++// the Podman instances of one person share their segments, which are one
++// network namespace, so they must share one database too: with a database in
++// each store's run folder, two stores of one person (two container services
++// of one account, or --root and --runroot given) would give the same address
++// twice. A person who runs Podman with the defaults gets the folder that
++// RUNROOT gives, $XDG_RUNTIME_DIR/containers/networks, as on Linux.
++func rootlessNetavarkRunDir(_ storage.Store) (string, error) {
++	runtimeDir, err := homedir.GetRuntimeDir()
++	if err != nil {
++		return "", err
++	}
++	return filepath.Join(runtimeDir, "containers", "networks"), nil
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
+@@ -0,0 +1,16 @@
++//go:build (linux || freebsd) && !radix
++
++package network
++
++import (
++	"path/filepath"
++
++	"go.podman.io/storage"
++)
++
++// rootlessNetavarkRunDir is the folder of a person's address database: the
++// run folder of the store, because each Podman instance of a person has a
++// network namespace of its own.
++func rootlessNetavarkRunDir(store storage.Store) (string, error) {
++	return filepath.Join(store.RunRoot(), "networks"), nil
++}
 diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
 --- a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
 +++ b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
