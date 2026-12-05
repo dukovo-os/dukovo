@@ -177,6 +177,12 @@ impl Mount {
         self.view.as_ref().map(crate::view::View::id)
     }
 
+    /// The id of the user map that owns the view it is, if it is a view's
+    /// ([`crate::view`]): 0 for the machine's.
+    pub fn view_owner(&self) -> Option<u64> {
+        self.view.as_ref().map(crate::view::View::owner)
+    }
+
     /// Where it is in the tree, from the root: `""` for the root mount.
     pub fn path(&self) -> &str {
         core::str::from_utf8(&self.path).unwrap_or("?")
@@ -262,7 +268,7 @@ impl Location {
     }
 
     /// Whether it is a view's root.
-    fn is_view_root(&self) -> bool {
+    pub fn is_view_root(&self) -> bool {
         self.in_view() && address(&self.node) == address(&self.mount.root)
     }
 
@@ -1176,7 +1182,22 @@ impl Vfs {
         path: &str,
         out: &mut dyn crate::Out,
     ) -> Result<usize> {
-        self.walk(who, base, path, true, |chain, names| put_real_path(chain, names, out))
+        self.real_path_of(who, base, path, true, out)
+    }
+
+    /// [`Vfs::real_path`], leaving the last name as it is when it is a
+    /// symbolic link and `follow` is not set (unless a `/` follows it): the
+    /// path Linux's lookup of a name for `umount2` with `UMOUNT_NOFOLLOW`
+    /// takes.
+    pub fn real_path_of(
+        &self,
+        who: &Who,
+        base: &Location,
+        path: &str,
+        follow: bool,
+        out: &mut dyn crate::Out,
+    ) -> Result<usize> {
+        self.walk(who, base, path, follow, |chain, names| put_real_path(chain, names, out))
     }
 
     /// [`Vfs::real_path`] for `who` to go into the directory `path` leads

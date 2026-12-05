@@ -73,6 +73,7 @@ use super::{Result, cap_error, error};
 use crate::Arch;
 use crate::caps;
 use crate::fs::{FileObject, FileRef};
+use crate::net::space::{NetworkSpace, Segment, SegmentRef, SpaceRef as NetworkRef};
 use crate::percpu::{Own, PerCpu, Slot};
 use crate::sched::{Thread, ThreadRef};
 
@@ -129,6 +130,11 @@ pub enum Object {
     UserMap(UserMapRef),
     /// A host name (radix-host-name(2)).
     HostName(HostNameRef),
+    /// A network space (radix-network-space(2)).
+    NetworkSpace(NetworkRef),
+    /// A segment of a person's, which only a space can join
+    /// (radix-network(2)'s `open_segment`).
+    Segment(SegmentRef),
 }
 
 impl Object {
@@ -159,6 +165,7 @@ impl Object {
             Object::NumberSpace(_) => ObjectKind::NumberSpace,
             Object::UserMap(_) => ObjectKind::UserMap,
             Object::HostName(_) => ObjectKind::HostName,
+            Object::NetworkSpace(_) | Object::Segment(_) => ObjectKind::NetworkSpace,
         }
     }
 }
@@ -346,6 +353,8 @@ enum Kept {
     NumberSpace(Weak<NumberSpace, &'static Kmalloc>),
     UserMap(Weak<UserMap, Kmalloc>),
     HostName(Weak<HostName, &'static Kmalloc>),
+    NetworkSpace(Weak<NetworkSpace, Kmalloc>),
+    Segment(Weak<Segment, Kmalloc>),
 }
 
 impl Kept {
@@ -376,6 +385,8 @@ impl Kept {
             Object::NumberSpace(space) => Kept::NumberSpace(Arc::downgrade(space)),
             Object::UserMap(map) => Kept::UserMap(Arc::downgrade(map)),
             Object::HostName(host) => Kept::HostName(Arc::downgrade(host)),
+            Object::NetworkSpace(space) => Kept::NetworkSpace(Arc::downgrade(space)),
+            Object::Segment(segment) => Kept::Segment(Arc::downgrade(segment)),
         }
     }
 
@@ -407,6 +418,8 @@ impl Kept {
             Kept::NumberSpace(space) => Object::NumberSpace(space.upgrade()?),
             Kept::UserMap(map) => Object::UserMap(map.upgrade()?),
             Kept::HostName(host) => Object::HostName(host.upgrade()?),
+            Kept::NetworkSpace(space) => Object::NetworkSpace(space.upgrade()?),
+            Kept::Segment(segment) => Object::Segment(segment.upgrade()?),
         })
     }
 }
@@ -960,7 +973,11 @@ pub fn released(kept: Option<Recorded>, by: Option<&super::UserThread>) {
         | Object::KernelSettings
         | Object::Jit
         | Object::UserMap(_)
-        | Object::HostName(_) => {}
+        | Object::HostName(_)
+        // A space lasts while a process in it, a socket of it or a
+        // capability holds it; a segment while a member or a capability does.
+        | Object::NetworkSpace(_)
+        | Object::Segment(_) => {}
     }
     // What it was charged is given back once it has closed.
     match (charge, by) {

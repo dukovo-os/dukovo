@@ -33,7 +33,10 @@
 //! - `/processes/net/dev`, `route`, `tcp` and `udp`, and for IPv6
 //!   `if_inet6`, `ipv6_route`, `tcp6` and `udp6`: the network
 //!   interfaces' counts, their addresses and routes and the sockets, in
-//!   Linux's formats (ADR 0190 and 0331, `crate::net::proc`).
+//!   Linux's formats (ADR 0190 and 0331, `crate::net::proc`);
+//! - `/processes/<number>/net/` the same eight files for the network space
+//!   the process is in (ADR 0638): the machine's, if it is in none, else
+//!   the space's own `lo` and `eth0` and its own sockets.
 //!
 //! A newline or a backslash in a name or a path is written the same way,
 //! so that it cannot end its line early.
@@ -58,7 +61,7 @@ use radix_vfs::{Access, Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text,
 use super::FileRef;
 use crate::acpi::devices::{self, MAX_LIDS};
 use crate::domains::DomainRef;
-use crate::net;
+use crate::net::{self, space::NetworkSpace};
 use crate::sched::{self, Run, ThreadRef};
 use crate::user::UserRef;
 use crate::user::objects::{self, Object};
@@ -110,7 +113,10 @@ const PROCESS_FILES: [&str; 6] = ["cmdline", "files", "hostname", "maps", "statu
 /// process and per file of its directory above them.
 const ROOT_ID: u64 = 1;
 const PROCESS_ID_BASE: u64 = 32;
-const PER_PROCESS: u64 = 1 + PROCESS_FILES.len() as u64;
+/// A process's `net` directory comes after its files, and its own files
+/// after that.
+const PROCESS_NET_ID: u64 = 1 + PROCESS_FILES.len() as u64;
+const PER_PROCESS: u64 = PROCESS_NET_ID + 1 + NET_FILES.len() as u64;
 /// `/processes/acpi`, its `button` and `lid`, then each lid's directory
 /// and its `state`, between the root's files and the processes.
 const ACPI_ID: u64 = 8;
@@ -118,7 +124,7 @@ const _: () = assert!(ACPI_ID + 3 + 2 * MAX_LIDS as u64 <= NET_ID);
 
 /// `/processes/net`, then its files.
 const NET_ID: u64 = 16;
-const NET_FILES: [(&str, Generate); 8] = [
+const NET_FILES: [(&str, SpaceGenerate); 8] = [
     ("dev", net::proc::dev),
     ("route", net::proc::route),
     ("tcp", net::proc::tcp),
@@ -134,6 +140,10 @@ static NET: Once<KArc<FixedDir>> = Once::new();
 
 /// What writes a generated file's text.
 type Generate = fn(&mut Text) -> fmt::Result;
+
+/// What writes the text of a file of `net`, for the network space it is
+/// given, or for the machine's if it is given none.
+type SpaceGenerate = fn(&mut Text, Option<&NetworkSpace>) -> fmt::Result;
 
 static ACPI: Once<KArc<FixedDir>> = Once::new();
 
@@ -271,7 +281,8 @@ fn net_dir() -> Result<NodeRef> {
     }
     let dir = FixedDir::new(NET_ID)?;
     for (at, (name, generate)) in (NET_ID + 1..).zip(NET_FILES) {
-        dir.add(name, Generated::from_fn(at, generate)?)?;
+        let generate: Generator = mem::boxed(move |text: &mut Text| generate(text, None))?;
+        dir.add(name, Generated::make(at, generate)?)?;
     }
     // Another thread may have made it meanwhile; either will do.
     let dir: NodeRef = match NET.set(dir) {
@@ -300,9 +311,13 @@ impl Listing for ProcessDir {
                 return;
             }
         }
+        let _ = f("net", Kind::Directory);
     }
 
     fn lookup(&self, name: &str) -> Result<NodeRef> {
+        if name == "net" {
+            return self.net();
+        }
         let index = PROCESS_FILES.iter().position(|f| *f == name).ok_or(Error::NotFound)?;
         let write: fn(&ProcessRef, &mut Text) -> fmt::Result = match name {
             "cmdline" => cmdline,
@@ -325,6 +340,63 @@ impl Listing for ProcessDir {
         let mode = if matches!(name, "status" | "hostname") { 0o444 } else { 0o400 };
         let access = Access { owner: self.owner, group: self.group, mode };
         let id = PROCESS_ID_BASE + PER_PROCESS * number + 1 + index as u64;
+        Generated::with_access(id, generate, access)
+    }
+}
+
+impl ProcessDir {
+    /// `/processes/<number>/net`: the files of the network space the
+    /// process is in, which it is in when each is opened.
+    fn net(&self) -> Result<NodeRef> {
+        let listing: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(ProcessNet {
+            number: self.number,
+            owner: self.owner,
+            group: self.group,
+            scope: self.scope.clone(),
+        })?;
+        let id = PROCESS_ID_BASE + PER_PROCESS * self.number + PROCESS_NET_ID;
+        let access = Access { owner: self.owner, group: self.group, mode: 0o555 };
+        ListedDir::with_access(id, listing, access)
+    }
+}
+
+/// A process's `net` directory: the files of `/processes/net`, for the
+/// network space the process is in.
+struct ProcessNet {
+    number: u64,
+    owner: u32,
+    group: u32,
+    /// The root's scope, as [`ProcessDir`]'s.
+    scope: Option<DomainRef>,
+}
+
+impl Listing for ProcessNet {
+    fn list(&self, f: &mut dyn FnMut(&str, Kind) -> bool) {
+        for (name, _) in NET_FILES {
+            if !f(name, Kind::File) {
+                return;
+            }
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Result<NodeRef> {
+        let index = NET_FILES.iter().position(|(file, _)| *file == name).ok_or(Error::NotFound)?;
+        let write = NET_FILES[index].1;
+        let number = self.number;
+        let scope = self.scope.clone();
+        let generate: Generator = mem::boxed(move |text: &mut Text| {
+            match process_by_number(number).filter(|process| in_scope(scope.as_ref(), process)) {
+                // The space is held while the file is written, so that it
+                // stays the process's own if the process leaves it.
+                Some(process) => {
+                    let space = process.network();
+                    write(text, space.as_deref())
+                }
+                None => Ok(()),
+            }
+        })?;
+        let access = Access { owner: self.owner, group: self.group, mode: 0o400 };
+        let id = PROCESS_ID_BASE + PER_PROCESS * self.number + PROCESS_NET_ID + 1 + index as u64;
         Generated::with_access(id, generate, access)
     }
 }

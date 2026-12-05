@@ -101,11 +101,15 @@ pub enum ObjectKind {
     /// A host name: the name and domain a container's programs see, as
     /// Linux's UTS namespaces give them (ADR 0634).
     HostName = 30,
+    /// A network space: the loopback, the ports, the place on a segment
+    /// and the published ports of a container's network, as Linux's
+    /// network namespaces give them (ADR 0638).
+    NetworkSpace = 31,
 }
 
 /// One more than the highest kind's number: the size of a table with an
 /// entry for each kind, at its [`ObjectKind::index`].
-pub const KINDS: usize = 31;
+pub const KINDS: usize = 32;
 
 impl ObjectKind {
     /// Every kind, in the order of their numbers.
@@ -141,6 +145,7 @@ impl ObjectKind {
         ObjectKind::NumberSpace,
         ObjectKind::UserMap,
         ObjectKind::HostName,
+        ObjectKind::NetworkSpace,
     ];
 
     /// The kind numbered `n`, if one is.
@@ -234,6 +239,12 @@ impl ObjectKind {
             ObjectKind::UserMap => Rights::READ.union(Rights::WRITE),
             // Reading gives the names; writing changes them.
             ObjectKind::HostName => Rights::READ.union(Rights::WRITE),
+            // Sending and receiving make its sockets; reading asks what it
+            // is; control joins it to a segment, publishes its ports and
+            // sets its links, addresses and settings.
+            ObjectKind::NetworkSpace => {
+                Rights::SEND.union(Rights::RECEIVE).union(Rights::CONTROL).union(Rights::READ)
+            }
         };
         own.union(Rights::COPY).union(Rights::TRANSFER)
     }
@@ -305,6 +316,7 @@ impl ObjectKind {
             ObjectKind::NumberSpace => "number space",
             ObjectKind::UserMap => "user map",
             ObjectKind::HostName => "host name",
+            ObjectKind::NetworkSpace => "network space",
         }
     }
 }

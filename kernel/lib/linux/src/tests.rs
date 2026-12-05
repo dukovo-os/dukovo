@@ -17,7 +17,7 @@ use radix_abi::process::PipeFlags;
 use radix_abi::signal::{self, ActionFlags, MaskHow, StackFlags};
 use radix_abi::terminal::{self, Termios, WindowSize};
 
-use crate::clone::{self, CloneArgs, Kind, classify};
+use crate::clone::{self, CloneArgs, Kind, Unshare, classify, classify_unshare};
 use crate::errno::*;
 use crate::flags::*;
 use crate::records::*;
@@ -1334,7 +1334,7 @@ fn clearing_the_handlers_is_accepted_without_sharing_them() {
 }
 
 #[test]
-fn every_namespace_flag_is_eperm() {
+fn a_process_may_ask_for_every_kind_of_namespace_but_time() {
     for namespace in [
         clone::CLONE_NEWNS,
         clone::CLONE_NEWCGROUP,
@@ -1343,21 +1343,30 @@ fn every_namespace_flag_is_eperm() {
         clone::CLONE_NEWUSER,
         clone::CLONE_NEWPID,
         clone::CLONE_NEWNET,
-        clone::CLONE_NEWTIME,
     ] {
-        assert_eq!(classify(&request(namespace)), Err(EPERM), "{namespace:#x}");
-        assert_eq!(classify(&request(namespace | clone::CLONE_VFORK)), Err(EPERM));
+        assert_eq!(
+            classify(&request(namespace)),
+            Ok(Kind::Process { vfork: false }),
+            "{namespace:#x}"
+        );
+        let vfork = Kind::Process { vfork: true };
+        assert_eq!(classify(&request(namespace | clone::CLONE_VFORK)), Ok(vfork));
+        assert_eq!(clone::NEW_FLAGS & namespace, namespace);
     }
+    // The time namespace has no clock of its own here.
+    assert_eq!(classify(&request(clone::CLONE_NEWTIME)), Err(EINVAL));
+    assert_eq!(clone::NEW_FLAGS & clone::CLONE_NEWTIME, 0);
 }
 
 #[test]
-fn linuxs_rules_come_before_the_namespace_refusal() {
+fn linuxs_rules_apply_to_the_namespace_flags() {
     assert_eq!(classify(&request(clone::CLONE_NEWNS | clone::CLONE_FS)), Err(EINVAL));
     assert_eq!(classify(&request(clone::CLONE_NEWUSER | clone::CLONE_FS)), Err(EINVAL));
     assert_eq!(classify(&request(THREAD | clone::CLONE_NEWPID)), Err(EINVAL));
     assert_eq!(classify(&request(THREAD | clone::CLONE_NEWUSER)), Err(EINVAL));
-    // A thread in a namespace of the other kinds is Dukovo's refusal.
-    assert_eq!(classify(&request(THREAD | clone::CLONE_NEWNET)), Err(EPERM));
+    // A thread in a namespace of the other kinds is Linux's own EINVAL too:
+    // the namespaces belong to the process, not to a thread.
+    assert_eq!(classify(&request(THREAD | clone::CLONE_NEWNET)), Err(EINVAL));
 }
 
 #[test]
@@ -1410,7 +1419,101 @@ fn an_exit_signal_must_be_a_signal() {
     assert_eq!(classify(&with(u64::MAX)), Err(EINVAL));
 }
 
+#[test]
+fn an_unshare_of_nothing_asks_for_nothing() {
+    let nothing = Unshare { namespaces: 0, single_thread: false };
+    assert_eq!(classify_unshare(0), Ok(nothing));
+    // Sharing nothing already, a process has nothing more to unshare of
+    // these three.
+    for flag in [clone::CLONE_FILES, clone::CLONE_FS, clone::CLONE_SYSVSEM] {
+        assert_eq!(classify_unshare(flag), Ok(nothing), "{flag:#x}");
+    }
+}
+
+#[test]
+fn an_unshare_names_each_kind_of_namespace_but_time() {
+    for namespace in [
+        clone::CLONE_NEWNS,
+        clone::CLONE_NEWCGROUP,
+        clone::CLONE_NEWUTS,
+        clone::CLONE_NEWIPC,
+        clone::CLONE_NEWUSER,
+        clone::CLONE_NEWPID,
+        clone::CLONE_NEWNET,
+    ] {
+        let asked = classify_unshare(namespace | clone::CLONE_FILES).unwrap();
+        assert_eq!(asked.namespaces, namespace, "{namespace:#x}");
+    }
+    let all = classify_unshare(clone::NEW_FLAGS).unwrap();
+    assert_eq!(all.namespaces, clone::NEW_FLAGS);
+}
+
+#[test]
+fn an_unshare_with_a_bit_it_does_not_take_is_invalid() {
+    assert_eq!(classify_unshare(1 << 40), Err(EINVAL));
+    assert_eq!(classify_unshare(0x7f), Err(EINVAL));
+    // Flags of `clone` that `unshare` has no use for.
+    for flag in [
+        clone::CLONE_VFORK,
+        clone::CLONE_PARENT,
+        clone::CLONE_PIDFD,
+        clone::CLONE_SETTLS,
+        clone::CLONE_PARENT_SETTID,
+        clone::CLONE_CHILD_CLEARTID,
+        clone::CLONE_CLEAR_SIGHAND,
+        clone::CLONE_INTO_CGROUP,
+    ] {
+        assert_eq!(classify_unshare(flag), Err(EINVAL), "{flag:#x}");
+        assert_eq!(classify_unshare(clone::CLONE_NEWNET | flag), Err(EINVAL), "{flag:#x}");
+    }
+}
+
+#[test]
+fn an_unshare_of_time_is_invalid_for_there_is_one_clock() {
+    assert_eq!(classify_unshare(clone::CLONE_NEWTIME), Err(EINVAL));
+    assert_eq!(classify_unshare(clone::CLONE_NEWTIME | clone::CLONE_NEWNET), Err(EINVAL));
+}
+
+#[test]
+fn an_unshare_needs_one_thread_for_what_changes_the_whole_process() {
+    for flag in [
+        clone::CLONE_THREAD,
+        clone::CLONE_SIGHAND,
+        clone::CLONE_VM,
+        clone::CLONE_NEWUSER,
+        clone::CLONE_NEWNS,
+    ] {
+        let asked = classify_unshare(flag).unwrap();
+        assert!(asked.single_thread, "{flag:#x}");
+    }
+    for flag in [
+        clone::CLONE_NEWCGROUP,
+        clone::CLONE_NEWUTS,
+        clone::CLONE_NEWIPC,
+        clone::CLONE_NEWPID,
+        clone::CLONE_NEWNET,
+        clone::CLONE_FILES,
+        clone::CLONE_FS,
+        clone::CLONE_SYSVSEM,
+    ] {
+        let asked = classify_unshare(flag).unwrap();
+        assert!(!asked.single_thread, "{flag:#x}");
+    }
+}
+
 proptest! {
+    #[test]
+    fn unsharing_never_panics_and_asks_only_for_namespaces(flags in any::<u64>()) {
+        match classify_unshare(flags) {
+            Ok(asked) => {
+                prop_assert_eq!(asked.namespaces & !clone::NEW_FLAGS, 0);
+                prop_assert_eq!(asked.namespaces, flags & clone::NEW_FLAGS);
+                prop_assert_eq!(flags & clone::CLONE_NEWTIME, 0);
+            }
+            Err(errno) => prop_assert_eq!(errno, EINVAL),
+        }
+    }
+
     #[test]
     fn classifying_never_panics_and_what_it_accepts_shares_what_it_says(
         flags in any::<u64>(),
@@ -1430,13 +1533,14 @@ proptest! {
                 prop_assert_eq!(flags & (CLONE_THREAD | CLONE_FS | CLONE_FILES | CLONE_SIGHAND), 0);
                 prop_assert!(flags & CLONE_VM == 0 || vfork);
             }
-            Err(errno) => prop_assert!(errno == EINVAL || errno == EPERM),
+            Err(errno) => prop_assert_eq!(errno, EINVAL),
         }
         if result.is_ok() {
-            let later = CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC
-                | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWTIME
-                | CLONE_PARENT | CLONE_INTO_CGROUP;
+            let later = CLONE_NEWTIME | CLONE_PARENT | CLONE_INTO_CGROUP;
             prop_assert_eq!(flags & later, 0);
+            if flags & CLONE_THREAD != 0 {
+                prop_assert_eq!(flags & NEW_FLAGS, 0);
+            }
             prop_assert!(flags & CLONE_PIDFD == 0 || flags & CLONE_THREAD == 0);
             prop_assert!(exit_signal <= 64);
         }
@@ -1685,6 +1789,20 @@ fn ioctl_requests_the_table_answers_itself_are_linuxs() {
     assert_eq!(FIOCLEX, 0x5451);
     assert_eq!(FIONCLEX, 0x5450);
     assert_eq!(TCSBRK, 0x5409);
+}
+
+#[test]
+fn the_interface_requests_are_linuxs_and_the_other_ioctls_are_not_theirs() {
+    let requests = [SIOCGIFNAME, SIOCGIFFLAGS, SIOCSIFFLAGS, SIOCGIFINDEX, SIOCGIFTXQLEN];
+    assert_eq!(requests, [0x8910, 0x8913, 0x8914, 0x8933, 0x8942]);
+    for request in requests {
+        assert!(is_interface_request(request), "{request:#x}");
+    }
+    // SIOCGIFCONF, SIOCGIFADDR and SIOCGIFMTU, which linuxd does not
+    // answer, and the requests the table answers itself.
+    for request in [0x8912, 0x8915, 0x8921, FIONBIO, FIOCLEX, FIONCLEX, TCSBRK, 0] {
+        assert!(!is_interface_request(request), "{request:#x}");
+    }
 }
 
 #[test]
@@ -2065,4 +2183,161 @@ fn an_exec_filter_needs_no_new_privs_outside_a_user_map_alone() {
     // the filter's setter controls already.
     assert!(exec_filter_permitted(false, true));
     assert!(exec_filter_permitted(true, true));
+}
+
+#[test]
+fn mount_flags_pick_the_operation_as_path_mount_does() {
+    use crate::mounts::*;
+    // A plain call mounts a new filesystem, read-only if asked.
+    assert_eq!(classify_mount(0), Ok(Op::New { read_only: false }));
+    assert_eq!(classify_mount(MS_RDONLY | MS_NOSUID), Ok(Op::New { read_only: true }));
+    // The magic number is dropped; MS_NOUSER is refused with it or without.
+    assert_eq!(classify_mount(MS_MGC_VAL | MS_BIND), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_NOUSER), Err(EINVAL));
+    assert_eq!(classify_mount(MS_NOUSER | MS_BIND), Err(EINVAL));
+    // Binds, and the remount that changes one's flags.
+    assert_eq!(classify_mount(MS_BIND | MS_REC), Ok(Op::Bind { recursive: true }));
+    assert_eq!(classify_mount(MS_BIND | MS_RDONLY), Ok(Op::Bind { recursive: false }));
+    assert_eq!(
+        classify_mount(MS_REMOUNT | MS_BIND | MS_RDONLY),
+        Ok(Op::Reconfigure { read_only: true })
+    );
+    assert_eq!(classify_mount(MS_REMOUNT | MS_BIND), Ok(Op::Reconfigure { read_only: false }));
+    // A remount alone is of the filesystem, whatever else is asked.
+    assert_eq!(classify_mount(MS_REMOUNT | MS_RDONLY), Ok(Op::Remount));
+    assert_eq!(classify_mount(MS_REMOUNT | MS_MOVE), Ok(Op::Remount));
+    // A bind comes before a move and a propagation change.
+    assert_eq!(classify_mount(MS_BIND | MS_MOVE), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_BIND | MS_PRIVATE), Ok(Op::Bind { recursive: false }));
+    assert_eq!(classify_mount(MS_MOVE), Ok(Op::Move));
+    assert_eq!(classify_mount(MS_PRIVATE | MS_MOVE), Err(EINVAL));
+}
+
+#[test]
+fn mount_refuses_the_flag_no_program_has_before_it_asks_for_privilege() {
+    use crate::mounts::*;
+    assert_eq!(check_flags(0), Ok(()));
+    assert_eq!(check_flags(MS_BIND | MS_REC | MS_RDONLY), Ok(()));
+    // Which of the propagation flags are too many is the later check's.
+    assert_eq!(check_flags(MS_PRIVATE | MS_SHARED | MS_RDONLY), Ok(()));
+    assert_eq!(check_flags(MS_NOUSER), Err(EINVAL));
+    assert_eq!(check_flags(MS_NOUSER | MS_BIND), Err(EINVAL));
+    // The magic number's own high bits include that flag's, and go with it.
+    assert_eq!(check_flags(MS_MGC_VAL | MS_BIND), Ok(()));
+    assert_eq!(check_flags(MS_MGC_VAL | MS_NOUSER), Ok(()));
+}
+
+fn moved(cwd: &str, new: &str, put_old: Option<&str>) -> String {
+    let mut out = [0u8; 64];
+    let len = crate::mounts::directory_after(
+        cwd.as_bytes(),
+        new.as_bytes(),
+        put_old.map(str::as_bytes),
+        &mut out,
+    )
+    .unwrap();
+    String::from_utf8(out[..len].to_vec()).unwrap()
+}
+
+#[test]
+fn a_working_directory_beneath_the_new_root_loses_the_roots_path() {
+    assert_eq!(moved("/new", "new", None), "/");
+    assert_eq!(moved("/new/sub/deeper", "new", None), "/sub/deeper");
+    assert_eq!(moved("new/sub", "/new/", None), "/sub");
+    assert_eq!(moved("/a/b/c", "a/b", Some("old")), "/c");
+    // The root of the whole tree takes nothing off.
+    assert_eq!(moved("/x/y", "", None), "/x/y");
+    assert_eq!(moved("/", "", None), "/");
+    // A name that only starts as the new root's is not beneath it.
+    assert_eq!(moved("/newer", "new", None), "/");
+}
+
+#[test]
+fn a_working_directory_elsewhere_is_in_the_old_tree_where_the_old_root_is_attached() {
+    assert_eq!(moved("/other", "new", Some("old")), "/old/other");
+    assert_eq!(moved("/", "new", Some("old")), "/old");
+    assert_eq!(moved("/", "new", Some("a/old")), "/a/old");
+    assert_eq!(moved("/x/y", "new", Some("/old/")), "/old/x/y");
+    // Where no path leads to it: the root.
+    assert_eq!(moved("/other", "new", None), "/");
+    assert_eq!(moved("/", "new", None), "/");
+}
+
+#[test]
+fn a_moved_working_directory_that_does_not_fit_is_enametoolong() {
+    let mut out = [0u8; 4];
+    assert_eq!(
+        crate::mounts::directory_after(b"/new/sub/deeper", b"new", None, &mut out),
+        Err(ENAMETOOLONG)
+    );
+    assert_eq!(crate::mounts::directory_after(b"/new/sub", b"new", None, &mut out), Ok(4));
+}
+
+#[test]
+fn a_propagation_change_takes_one_flag_and_no_other_but_rec_and_silent() {
+    use crate::mounts::*;
+    for kind in [MS_SHARED, MS_PRIVATE, MS_SLAVE, MS_UNBINDABLE] {
+        assert_eq!(classify_mount(kind), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_REC), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_REC | MS_SILENT), Ok(Op::Propagation));
+        assert_eq!(classify_mount(kind | MS_RDONLY), Err(EINVAL));
+        assert_eq!(classify_mount(kind | MS_NOSUID | MS_REC), Err(EINVAL));
+    }
+    assert_eq!(classify_mount(MS_SHARED | MS_PRIVATE), Err(EINVAL));
+    assert_eq!(classify_mount(MS_SLAVE | MS_UNBINDABLE | MS_REC), Err(EINVAL));
+}
+
+#[test]
+fn mount_names_the_types_dukovo_mounts() {
+    use crate::mounts::{FsType, fs_type};
+    assert_eq!(fs_type(b"tmpfs"), FsType::Tmpfs);
+    assert_eq!(fs_type(b"proc"), FsType::Proc);
+    assert_eq!(fs_type(b"sysfs"), FsType::Sysfs);
+    assert_eq!(fs_type(b"cgroup2"), FsType::Cgroup2);
+    assert_eq!(fs_type(b"mqueue"), FsType::Mqueue);
+    for other in [&b"ext4"[..], b"overlay", b"devpts", b"cgroup", b"", b"TMPFS", b"tmpfs "] {
+        assert_eq!(fs_type(other), FsType::Other);
+    }
+}
+
+#[test]
+fn umount_flags_are_the_four_linux_has_and_expire_is_refused() {
+    use crate::mounts::*;
+    assert_eq!(classify_umount(0), Ok(Umount { detach: false, force: false, no_follow: false }));
+    assert_eq!(
+        classify_umount(MNT_DETACH | UMOUNT_NOFOLLOW),
+        Ok(Umount { detach: true, force: false, no_follow: true })
+    );
+    assert_eq!(
+        classify_umount(MNT_FORCE),
+        Ok(Umount { detach: false, force: true, no_follow: false })
+    );
+    // Anything else is EINVAL; so is MNT_EXPIRE, for which no list of
+    // expired mounts is kept.
+    assert_eq!(classify_umount(16), Err(EINVAL));
+    assert_eq!(classify_umount(MNT_EXPIRE), Err(EINVAL));
+    assert_eq!(classify_umount(MNT_EXPIRE | MNT_DETACH), Err(EINVAL));
+    assert_eq!(classify_umount(1 << 40), Err(EINVAL));
+}
+
+proptest! {
+    #[test]
+    fn no_mount_or_umount_flags_make_the_classifiers_panic(flags in any::<u64>()) {
+        let _ = crate::mounts::classify_mount(flags);
+        let _ = crate::mounts::classify_umount(flags);
+        let _ = crate::mounts::check_flags(flags);
+    }
+
+    #[test]
+    fn no_working_directory_makes_the_moved_one_panic(
+        cwd in proptest::collection::vec(any::<u8>(), 0..24),
+        new in proptest::collection::vec(any::<u8>(), 0..24),
+        old in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..24)),
+    ) {
+        let mut out = [0u8; 40];
+        if let Ok(len) = crate::mounts::directory_after(&cwd, &new, old.as_deref(), &mut out) {
+            prop_assert_eq!(out[0], b'/');
+            prop_assert!(len >= 1);
+        }
+    }
 }

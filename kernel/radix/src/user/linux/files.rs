@@ -27,7 +27,7 @@ use radix_linux::magic::Namespace;
 use radix_linux::records::{self, Stat, Time};
 
 use super::magic::{self, Lead};
-use super::namespaces;
+use super::namespaces::{self, Subject};
 use super::paths::{self, Place};
 use super::{Error, Result, fail, is, method, results};
 use crate::Arch;
@@ -339,13 +339,24 @@ pub fn openat(
 ) -> Result<u64> {
     let open = Opening::of(flags as u32)?;
     let mode = (mode as u32) & 0o7777;
-    following(
+    let path = paths::read(address)?;
+    let lead = magic::lead(user, &path, true)?;
+    if let Some(Lead::Map(process, file)) = lead {
+        // A map file, whose reads and writes the kernel answers.
+        let writable = !open.read_only;
+        return namespaces::open_map(user, &process, file, writable, open.native.close_on_exec)
+            .map(descriptor);
+    }
+    following_lead(
         user,
+        lead,
         dirfd,
-        &paths::read(address)?,
+        &path,
         false,
         |fd| open_descriptor(me, user, fd, &open),
-        |namespace| namespaces::open(user, namespace, open.read_only, open.native.close_on_exec),
+        |subject, namespace| {
+            namespaces::open(user, subject, namespace, open.read_only, open.native.close_on_exec)
+        },
         |place| into_free(user, 0, |slot| open_into(me, user, place, &open, mode, slot)),
     )
     .map(descriptor)
@@ -361,14 +372,31 @@ pub(super) fn following<T>(
     path: &[u8],
     empty: bool,
     to_descriptor: impl FnOnce(u64) -> Result<T>,
-    to_namespace: impl FnOnce(Namespace) -> Result<T>,
+    to_namespace: impl FnOnce(&Subject, Namespace) -> Result<T>,
     f: impl FnMut(&Place) -> Result<T>,
 ) -> Result<T> {
-    match magic::lead(user, path)? {
+    let lead = magic::lead(user, path, false)?;
+    following_lead(user, lead, dirfd, path, empty, to_descriptor, to_namespace, f)
+}
+
+/// [`following`], given where `path` leads already ([`magic::lead`]).
+#[allow(clippy::too_many_arguments)]
+fn following_lead<T>(
+    user: &UserRef,
+    lead: Option<Lead>,
+    dirfd: u64,
+    path: &[u8],
+    empty: bool,
+    to_descriptor: impl FnOnce(u64) -> Result<T>,
+    to_namespace: impl FnOnce(&Subject, Namespace) -> Result<T>,
+    f: impl FnMut(&Place) -> Result<T>,
+) -> Result<T> {
+    match lead {
         Some(Lead::Descriptor(fd)) => to_descriptor(fd),
-        Some(Lead::Namespace(namespace)) => to_namespace(namespace),
+        Some(Lead::Namespace(subject, namespace)) => to_namespace(&subject, namespace),
         Some(Lead::Path(to)) => at_path(user, dirfd, &to, empty, f),
-        None => at_path(user, dirfd, path, empty, f),
+        // A map file other calls than `open` leave to linuxd.
+        Some(Lead::Map(..)) | None => at_path(user, dirfd, path, empty, f),
     }
 }
 
@@ -432,7 +460,7 @@ pub fn open_path(
         false,
         |fd| open_descriptor(me, user, fd, &open),
         // A namespace's file is no program.
-        |_| fail(EACCES),
+        |_, _| fail(EACCES),
         |place| into_free(user, 0, |slot| open_into(me, user, place, &open, 0, slot)),
     )
 }
@@ -771,8 +799,10 @@ fn status_at(
         return at_path(user, dirfd, &path, empty, stat);
     }
     let descriptor = |fd| status_of(me, user, linked_slot(user, fd)?, buffer);
-    let namespace = |namespace| {
-        namespaces::with_file(me, user, namespace, |slot| status_of(me, user, slot, buffer))
+    let namespace = |subject: &Subject, namespace| {
+        namespaces::with_file(me, user, subject, namespace, |slot| {
+            status_of(me, user, slot, buffer)
+        })
     };
     following(user, dirfd, &path, empty, descriptor, namespace, stat)
 }

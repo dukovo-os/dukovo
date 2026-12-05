@@ -20,7 +20,7 @@
 //! its own copy of the memory. A flag combination between the two, such as
 //! processes that share memory or descriptors, is refused with EINVAL.
 
-use crate::errno::{E2BIG, EINVAL, EPERM};
+use crate::errno::{E2BIG, EINVAL};
 
 /// Share the address space.
 pub const CLONE_VM: u64 = 0x100;
@@ -87,15 +87,26 @@ const EXIT_SIGNAL_MASK: u64 = 0xff;
 /// A word with a bit outside it is not a request.
 const KNOWN_FLAGS: u64 = 0xffff_ff00 | CLONE_NEWTIME | CLONE_CLEAR_SIGHAND | CLONE_INTO_CGROUP;
 
-/// The namespaces a new task may ask for; Dukovo has none of them yet.
-const NAMESPACE_FLAGS: u64 = CLONE_NEWNS
+/// The namespaces a call may ask a new one of: every kind but time, whose
+/// clock Dukovo has one of.
+pub const NEW_FLAGS: u64 = CLONE_NEWNS
     | CLONE_NEWCGROUP
     | CLONE_NEWUTS
     | CLONE_NEWIPC
     | CLONE_NEWUSER
     | CLONE_NEWPID
-    | CLONE_NEWNET
-    | CLONE_NEWTIME;
+    | CLONE_NEWNET;
+
+/// Every flag `unshare` takes on Linux, which has more kinds of
+/// namespace than `NEW_FLAGS` names (`CLONE_NEWTIME`).
+pub const UNSHARE_FLAGS: u64 = NEW_FLAGS
+    | CLONE_NEWTIME
+    | CLONE_FILES
+    | CLONE_FS
+    | CLONE_SYSVSEM
+    | CLONE_THREAD
+    | CLONE_SIGHAND
+    | CLONE_VM;
 
 /// The sharing flags a process may not have: the kernel shares this state
 /// among the threads of one process only, and `classify` requires all three
@@ -276,8 +287,13 @@ impl CloneArgs {
 ///
 /// Then Dukovo's:
 ///
-/// - Any `CLONE_NEW*` flag: EPERM. Namespaces come in a later change, and
-///   until then no caller holds what they need.
+/// - `CLONE_NEWTIME`: EINVAL, as on a Linux built without time namespaces:
+///   the machine has one clock.
+/// - The other `CLONE_NEW*` flags pass for a process: whether the caller
+///   may have them (EPERM, and EINVAL for `CLONE_NEWIPC` with
+///   `CLONE_SYSVSEM`) is for the table, which knows the caller's
+///   capabilities. A thread with any of them is EINVAL: the namespaces
+///   belong to the process, where Linux gives each thread its own.
 /// - `CLONE_PARENT` and `CLONE_INTO_CGROUP`: EINVAL for now.
 /// - `CLONE_PIDFD` is Linux's: EINVAL with `CLONE_THREAD` (before Linux
 ///   6.9, which has `PIDFD_THREAD`) or `CLONE_DETACHED`, and with
@@ -308,7 +324,7 @@ impl CloneArgs {
 ///
 /// # Errors
 ///
-/// EINVAL or EPERM, as above.
+/// EINVAL, as above.
 pub fn classify(args: &CloneArgs) -> Result<Kind, i32> {
     let flags = args.flags;
     let has = |flag: u64| flags & flag != 0;
@@ -328,8 +344,8 @@ pub fn classify(args: &CloneArgs) -> Result<Kind, i32> {
     {
         return Err(EINVAL);
     }
-    if flags & NAMESPACE_FLAGS != 0 {
-        return Err(EPERM);
+    if has(CLONE_NEWTIME) {
+        return Err(EINVAL);
     }
     if has(CLONE_PARENT) || has(CLONE_INTO_CGROUP) {
         return Err(EINVAL);
@@ -344,7 +360,7 @@ pub fn classify(args: &CloneArgs) -> Result<Kind, i32> {
 /// A request with `CLONE_THREAD`, which already has `CLONE_SIGHAND` and
 /// `CLONE_VM`.
 fn classify_thread(flags: u64) -> Result<Kind, i32> {
-    if flags & SHARED_STATE != SHARED_STATE || flags & CLONE_VFORK != 0 {
+    if flags & SHARED_STATE != SHARED_STATE || flags & (CLONE_VFORK | NEW_FLAGS) != 0 {
         return Err(EINVAL);
     }
     Ok(Kind::Thread)
@@ -358,4 +374,38 @@ fn classify_process(flags: u64) -> Result<Kind, i32> {
         return Err(EINVAL);
     }
     Ok(Kind::Process { vfork })
+}
+
+/// What `unshare` asks for, as [`classify_unshare`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unshare {
+    /// The `CLONE_NEW*` flags asked for, a subset of [`NEW_FLAGS`].
+    pub namespaces: u64,
+    /// Whether the call is EINVAL in a process of more than one thread: it
+    /// names `CLONE_THREAD`, `CLONE_SIGHAND` or `CLONE_VM`, which Linux
+    /// refuses there, `CLONE_NEWUSER`, which Linux makes imply
+    /// `CLONE_THREAD`, or `CLONE_NEWNS`, which Dukovo refuses there because
+    /// the root belongs to the process and not to a thread.
+    pub single_thread: bool,
+}
+
+/// What an `unshare` of `flags` asks for, by Linux's `check_unshare_flags`
+/// and Dukovo's rules.
+///
+/// Linux makes `CLONE_NEWUSER` imply `CLONE_THREAD` and `CLONE_FS`,
+/// `CLONE_VM` imply `CLONE_SIGHAND`, `CLONE_SIGHAND` imply `CLONE_THREAD`,
+/// and `CLONE_NEWNS` imply `CLONE_FS`. `CLONE_FILES`, `CLONE_FS` and
+/// `CLONE_SYSVSEM` alone do nothing here, as a process shares none of
+/// them; the three flags that share between threads do nothing in a process
+/// of one thread.
+///
+/// # Errors
+///
+/// EINVAL for a flag `unshare` does not take, and for `CLONE_NEWTIME`.
+pub fn classify_unshare(flags: u64) -> Result<Unshare, i32> {
+    if flags & !UNSHARE_FLAGS != 0 || flags & CLONE_NEWTIME != 0 {
+        return Err(EINVAL);
+    }
+    let sharing = CLONE_THREAD | CLONE_SIGHAND | CLONE_VM | CLONE_NEWUSER | CLONE_NEWNS;
+    Ok(Unshare { namespaces: flags & NEW_FLAGS, single_thread: flags & sharing != 0 })
 }

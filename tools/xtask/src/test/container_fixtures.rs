@@ -489,13 +489,23 @@ mod tests {
     }
 
     #[test]
-    fn twenty_three_of_the_fifty_eight_tests_run_and_thirty_five_wait() {
+    fn twenty_seven_of_the_fifty_eight_tests_run_and_thirty_one_wait() {
         let tests = Tests::listed().unwrap();
-        assert_eq!((tests.run.len(), tests.wait.len()), (23, 35));
+        assert_eq!((tests.run.len(), tests.wait.len()), (27, 31));
         assert_eq!(tests.skips.len(), 4);
-        // linux_sysctl waits for 5b's network spaces.
-        assert!(tests.wait.iter().any(|(name, why)| name == "linux_sysctl" && why.contains("5b")));
-        assert!(!tests.run.iter().any(|name| name == "linux_sysctl"));
+        for name in [
+            "linux_ns_nopath",
+            "linux_ns_path_type",
+            "linux_sysctl",
+            "config_updates_without_affect",
+        ] {
+            assert!(tests.run.iter().any(|run| run == name), "{name} waits");
+        }
+        // linux_ns_path needs root, and linux_ns_itype takes out the
+        // namespaces that Hull always gives a container.
+        for name in ["linux_ns_path", "linux_ns_itype"] {
+            assert!(tests.wait.iter().any(|(waiting, _)| waiting == name), "{name} runs");
+        }
     }
 
     #[test]

@@ -228,7 +228,8 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "$",
         "clear; cat /tmp/served; cmp -s /tmp/before /tmp/after && echo 'same process'",
     )?;
-    vm.expect_screen(&["served 150 of 150", "same process"])?;
+    vm.expect_screen(&["served 150 of 150", "same process"])
+        .map_err(|err| format!("{err}; in the serial log: {}", not_served(&vm.log())))?;
     // Settings that do not read: php-fpm -t names the line. A reload reads
     // the settings again, and PHP-FPM stops with the line in its log, as
     // upstream's does; once the line is gone, a restart serves again.
@@ -274,4 +275,23 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// What the serial log says of the reloads' requests that were not served,
+/// from the first of them on: nginx's line for each, its errors, and
+/// PHP-FPM's warnings and errors, the first 12 of them.
+fn not_served(log: &str) -> String {
+    let from = log.find("info.php?n=").unwrap_or(log.len());
+    let lines: Vec<&str> = log[from..]
+        .lines()
+        .filter(|line| {
+            (line.contains("info.php?n=") && !line.contains("\" 200 "))
+                || ["[error]", "[crit]", "[alert]", "WARNING", "ERROR"]
+                    .iter()
+                    .any(|word| line.contains(word))
+        })
+        .take(12)
+        .map(|line| line.char_indices().nth(240).map_or(line, |(at, _)| &line[..at]))
+        .collect();
+    if lines.is_empty() { "nothing".into() } else { lines.join(" | ") }
 }

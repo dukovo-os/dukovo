@@ -41,6 +41,7 @@ use radix_ipc::info::Info;
 use super::{OWN_SLOTS, join, tree_error, with_tree};
 use crate::sched::ThreadRef;
 use crate::user::account::Account;
+use crate::user::memberships::{Memberships, MembershipsRef};
 use crate::user::process::{self, ProcessObject, ProcessRef, Start};
 use crate::user::{Result, UserRef, cap_error, error};
 use crate::{Arch, caps};
@@ -53,7 +54,8 @@ pub fn fork(user: &UserRef, label: u32) -> Result<u64> {
     let words = ForkResults { child: 0 }.encode();
     let reply = CapCallResults { badge: 0, info: Info::reply(label, ForkResults::WORDS), words };
     let returns = SyscallRegs { number: 0, args: reply.encode() };
-    fork_returning(user, &returns, None, &mut |_, _| Ok(()))
+    let memberships = Memberships::for_child(&user.process.memberships())?;
+    fork_returning(user, &returns, None, memberships.as_ref(), &mut |_, _| Ok(()))
 }
 
 /// [`fork`], whose child's thread comes back from the system call with
@@ -61,11 +63,14 @@ pub fn fork(user: &UserRef, label: u32) -> Result<u64> {
 /// if one is given, and which `prepare` sets up, given the child and its
 /// thread, before the thread starts: how the Linux table forks (ADR 0611),
 /// which returns 0 in rax alone, and may give the child a stack and its
-/// thread pointer and words.
+/// thread pointer and words. The child is a member of `memberships`, which
+/// [`Memberships::for_child`] makes of its parent's, with the spaces a
+/// `clone` with CLONE_NEW flags made for it.
 pub fn fork_returning(
     user: &UserRef,
     returns: &SyscallRegs,
     stack: Option<u64>,
+    memberships: Option<&MembershipsRef>,
     prepare: &mut dyn FnMut(&ProcessRef, &ThreadRef) -> Result<()>,
 ) -> Result<u64> {
     let parent = &user.process;
@@ -116,12 +121,14 @@ pub fn fork_returning(
         // changes them.
         child.set_credentials(parent.credentials());
         child.inherit_args(parent);
-        // In its parent's spaces, with its numbers in its number space
-        // before it runs; none if the space's process 1 has ended (ADR
-        // 0631).
-        if let Some(memberships) = parent.memberships() {
-            child.join_memberships(&memberships)?;
+        // In its parent's spaces, or those made for it, with its numbers in
+        // its number space before it runs; none if the space's process 1
+        // has ended (ADR 0631).
+        if let Some(memberships) = memberships {
+            child.join_memberships(memberships)?;
         }
+        // In its parent's network space (ADR 0638).
+        child.set_network(parent.network());
         with_tree(|tree| -> Result<()> {
             join(tree, parent)?;
             tree.insert_child(child.number(), parent.number(), child.clone()).map_err(tree_error)

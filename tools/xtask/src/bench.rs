@@ -324,6 +324,14 @@ const fn container(name: &'static str, what: &'static str) -> Row {
     }
 }
 
+/// A row of the container runtime's network: a TCP exchange between network
+/// namespaces on the runner's own Linux, as the rows of
+/// [`bench_containers`] time it, against Dukovo's between containers.
+/// Reported only until Radix measures it, and PR 6 gates it.
+const fn container_tcp(name: &'static str, what: &'static str, linux: &'static str) -> Row {
+    Row { radix: name, what, linux: Some((name, linux)), gate: Gate::Yet, host: true }
+}
+
 /// The report's rows, in order.
 const ROWS: &[Row] = &[
     row("syscall_null", "System call, entry and exit only", "getppid", "getppid(2)"),
@@ -612,6 +620,16 @@ const ROWS: &[Row] = &[
     container(
         crate::bench_containers::EXEC_ROW,
         "Container: `hull exec` of `true` in a running container",
+    ),
+    container_tcp(
+        crate::bench_containers::TCP_SEGMENT_ROW,
+        "Container: a 64-byte request and its response between two containers on a segment, on one TCP connection",
+        "two network namespaces joined by a veth pair, the same exchange",
+    ),
+    container_tcp(
+        crate::bench_containers::TCP_CARRIED_ROW,
+        "Container: a 64-byte request and its response from a container to a server on the machine, on one TCP connection",
+        "pasta's rootless path, or a veth pair to the server's namespace without it, the same exchange",
     ),
 ];
 
@@ -2356,7 +2374,7 @@ mod tests {
     fn the_container_rows_are_measured_by_ob_against_the_runners_runtime() {
         let rows: Vec<&Row> = ROWS.iter().filter(|row| row.host).collect();
         let names: Vec<&str> = rows.iter().map(|row| row.radix).collect();
-        assert_eq!(names, ["ct_start", "ct_exec"]);
+        assert_eq!(names, ["ct_start", "ct_exec", "ct_tcp_segment", "ct_tcp_carried"]);
         // Not gated until PR 6, which holds them once Hull measures them.
         assert!(rows.iter().all(|row| row.gate == Gate::Yet));
         let source = include_str!("bench_containers.rs");

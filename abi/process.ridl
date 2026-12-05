@@ -408,10 +408,25 @@ enum NamespaceKind: u32 {
     users = 1;
     /// A host name (radix-host-name(2)), as a UTS namespace.
     host = 2;
+    /// A network space (radix-network-space(2)), as a network namespace.
+    /// (Since version 16, ADR 0638.)
+    network = 3;
+    /// A memory filesystem for System V IPC (radix-directory(2)'s
+    /// `ipc_*`), as an IPC namespace. The result is a namespace file, as
+    /// opening `/proc/<n>/ns/ipc` gives. (Since version 16, ADR 0639.)
+    ipc = 4;
+    /// A view's mount namespace (radix-directory(2)'s `make_view`), as a
+    /// mount namespace. The result is a namespace file. (Since version 16,
+    /// ADR 0639.)
+    mount = 5;
+    /// A resource domain's cgroup namespace (radix-resource-domain(2)),
+    /// as a cgroup namespace. The result is a namespace file. (Since
+    /// version 16, ADR 0639.)
+    cgroup = 6;
 }
 
 /// A process.
-interface process = 0x000a version 15 {
+interface process = 0x000a version 16 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -957,8 +972,9 @@ interface process = 0x000a version 15 {
                 wrong_kind, no_memory];
     /// Puts the process in slot `child`, which the caller made and which
     /// has not run (invalid_argument once it has), in the number space,
-    /// user map or host name in slot `what`. A number space
-    /// (radix-number-space(2)), with the write right, must be the caller's
+    /// user map, host name, network space, or IPC or cgroup namespace in
+    /// slot `what`. A number space (radix-number-space(2)), with the
+    /// write right, must be the caller's
     /// own or below it, and the child is given its numbers there; a user
     /// map (radix-user-map(2)), with the write right, must be of the
     /// caller's user, and the child becomes the map's root with every
@@ -968,11 +984,23 @@ interface process = 0x000a version 15 {
     /// SLOT_HOST (radix-startup(2)) with the rights it has in `what`
     /// (occupied if that slot holds one), and its Linux programs change the
     /// name only if those include the write right and they have
-    /// CAP_SYS_ADMIN inside their user map. Fails with invalid_argument for a
-    /// space or map the child may not join, or one it is in already, and
-    /// with wrong_kind for anything else in `what`. Needs the control
-    /// right on the caller's own process and on `child`. (Since version
-    /// 15, ADR 0634.)
+    /// CAP_SYS_ADMIN inside their user map; a network space
+    /// (radix-network-space(2)), with the read right, becomes the child's
+    /// network: its sockets are made in it, and its SLOT_NETWORK holds a
+    /// capability to it with the rights it has in `what`, its other network
+    /// slots emptied, so that it holds no network capability of the
+    /// machine's (since version 16, ADR 0638), and a segment's
+    /// capability is wrong_kind; a namespace file of kind `ipc` or
+    /// `cgroup`, as `namespace_of` gives, held with the read right, puts
+    /// the child in that IPC or cgroup namespace, owned by the user map
+    /// the file guards, as a Linux program's `setns` does (since version
+    /// 16, ADR 0639): holding the file is the permission, as
+    /// `namespace_of` gives it only to the process's own user, and a file of
+    /// any other kind, a mount namespace's included, is wrong_kind. Fails
+    /// with invalid_argument for a space or map the child may not join, or
+    /// one it is in already, and with wrong_kind for anything else in
+    /// `what`. Needs the control right on the caller's own process and on
+    /// `child`. (Since version 15, ADR 0634.)
     method join = 70 (child: slot, what: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied,
                 invalid_argument, no_memory];
@@ -1037,15 +1065,21 @@ interface process = 0x000a version 15 {
     method make_host_name = 74 (name: in bytes, domain: in bytes, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
                 bad_address];
-    /// Puts in slot `to` a capability, with the read and write rights, to
-    /// the number space, user map or host name (`kind`) process `pid`, as
-    /// the caller numbers it, is in, as a container runtime joins a
-    /// running container. Fails with no_such_process if no process has
-    /// that number, with invalid_argument if it is in none of that kind
-    /// (the machine's), and with not_permitted unless the caller's user is
-    /// the process's real user, as Linux asks to open `/proc/<pid>/ns`.
-    /// Needs the control right on the caller's own process. (Since version
-    /// 15, ADR 0634.)
+    /// Puts in slot `to` a capability, with the read and write rights (a
+    /// network space's, all its own), to the number space, user map, host
+    /// name or network space (`kind`) process `pid`, as the caller numbers
+    /// it, is in, as a container runtime joins a running container. For
+    /// the kinds `ipc`, `mount` and `cgroup`, which no capability stands
+    /// for, `to` holds a read-only file that is the process's namespace of
+    /// that kind, as opening `/proc/<pid>/ns/<name>` gives, which a Linux
+    /// program joins with `setns`. Fails with no_such_process if no process
+    /// has that number, with invalid_argument if it is in none of that
+    /// kind (the machine's), and with not_permitted unless the caller's
+    /// user is the process's real user, as Linux asks to open
+    /// `/proc/<pid>/ns`. Needs the control right on the caller's own
+    /// process. (Since version 15, ADR 0634; the network space since
+    /// version 16, ADR 0638; `ipc`, `mount` and `cgroup` since version
+    /// 16, ADR 0639.)
     method namespace_of = 75 (pid: u64, kind: NamespaceKind, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_such_process,
                 not_permitted, no_memory];
@@ -1069,4 +1103,14 @@ interface process = 0x000a version 15 {
     /// right on the caller's own process. (Since version 15, ADR 0636.)
     method adopt_orphans = 77 (adopt: bool) -> (was: bool)
         raises [no_such_slot, missing_rights, invalid_argument];
+    /// Makes a user map of the caller's own user below the one the caller
+    /// is in (the machine's, if it is in none), with no ranges, as a Linux
+    /// program's `unshare(CLONE_NEWUSER)` makes one, and puts a capability
+    /// with every right to it in slot `to`. Its ranges are set once, by
+    /// radix-user-map(2)'s `set_ranges`; until they are, every id inside
+    /// it shows as OVERFLOW_ID. Fails with invalid_argument if the caller's
+    /// map is 32 deep already. Needs the control right on the caller's own
+    /// process. (Since version 16, ADR 0639.)
+    method user_map_pending = 78 (to: slot) -> ()
+        raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory];
 }

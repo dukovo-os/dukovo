@@ -23,26 +23,29 @@
 //! Phase 12 network sockets (`fs::inet`) are bound and connected through
 //! network capabilities, whose rights and ports allow it (ADR 0183).
 
+use alloc::sync::Arc;
 use core::mem::size_of;
 use core::ops::Range;
 
 use radix_abi::capability::SlotFlags;
 use radix_abi::directory::{
-    self, AttributeFlags, FileKind, FilesystemKind, LinkFlags, MountFlags, OpenFlags, PathFlags,
+    self, AttachOverFlags, AttributeFlags, FileKind, FilesystemKind, LinkFlags, MakeViewFlags,
+    MountFlags, OpenFlags, PathFlags,
 };
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::file::{DescriptionFlags, LockKind, LockOwner, SocketFlags, Whence};
 use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
-use radix_abi::startup::SLOT_FD_BASE;
+use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};
 use radix_abi::{UserBuffer, file, terminal};
-use radix_cap::{CapError, ObjectKind, Rights, SlotRef};
+use radix_cap::{CapError, ObjectKind, Rights, SlotRef, SpaceId};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
+use radix_vfs::view::AttachFlags;
 use radix_vfs::writes::Writer;
 use radix_vfs::{
     Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, SliceMut, Who, want,
@@ -58,8 +61,10 @@ use super::users::{Caller, UserMapRef};
 use super::{Result, UserRef, UserThread, cap_error, error};
 use crate::fs::{self, Description, FileObject, FileRef, inet, locks, notify, pipe, socket, tty};
 use crate::net::firewall::Owner;
+use crate::net::space::SpaceRef;
 use crate::net::{self, Reach};
 use crate::{Arch, caps};
+use radix_net::subnet::Route;
 
 /// The most bytes one read or write moves, as on Linux.
 pub const IO_MAX: u64 = 0x7fff_f000;
@@ -504,7 +509,7 @@ fn user_range(buffer: UserBuffer) -> Result<(u64, usize)> {
     Ok((buffer.address, len as usize))
 }
 
-fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
+pub(super) fn vfs() -> Result<&'static radix_vfs::mount::Vfs> {
     fs::vfs().ok_or(error(Kernel::Gone))
 }
 
@@ -753,6 +758,36 @@ pub fn directory_method(
     directory_call(user, found, label, args, Paths::Caller)
 }
 
+/// radix-directory(2)'s `rename`, for [`directory_call`]. Out of line: the
+/// two names it acts for are not in that frame (ADR 0058).
+#[inline(never)]
+fn rename(
+    me: &Caller,
+    cspace: SpaceId,
+    found: &Found,
+    args: &[u64; 8],
+    paths: Paths<'_>,
+) -> Result<()> {
+    let a = directory::RenameArgs::decode(args)?;
+    let dir = directory_of(found, Rights::WRITE)?;
+    let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
+    let (mut from, mut to) = (Path::Empty, Path::Empty);
+    let (from, to) = (from.take(a.from, paths)?, to.take(a.to, paths)?);
+    let (who, to_who) = (who(me, found.cap.rights(), dir)?, who(me, to_cap.rights(), &to_dir)?);
+    let (from, to) = (from.as_str()?, to.as_str()?);
+    let moving = if notify::watched() {
+        let sides = ((&who, &dir.at, from), (&to_who, &to_dir.at, to));
+        notices::before_rename(vfs()?, sides.0, sides.1)
+    } else {
+        None
+    };
+    vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to).map_err(fs::status)?;
+    if let Some(moving) = moving {
+        notices::renamed(moving);
+    }
+    Ok(())
+}
+
 /// The directory interface, with the paths where `paths` says: the
 /// caller's own, or the Linux table's (ADR 0611), for the methods in
 /// [`GIVEN_PATHS`]. Out of line: the interface's one copy, for both.
@@ -920,24 +955,7 @@ pub(super) fn directory_call(
             answer(label, 0, [0; 8])
         }
         directory::RENAME => {
-            let a = directory::RenameArgs::decode(args)?;
-            let dir = directory_of(found, Rights::WRITE)?;
-            let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
-            let (mut from, mut to) = (Path::Empty, Path::Empty);
-            let (from, to) = (from.take(a.from, paths)?, to.take(a.to, paths)?);
-            let (who, to_who) =
-                (who(&me, found.cap.rights(), dir)?, who(&me, to_cap.rights(), &to_dir)?);
-            let (from, to) = (from.as_str()?, to.as_str()?);
-            let moving = if notify::watched() {
-                let sides = ((&who, &dir.at, from), (&to_who, &to_dir.at, to));
-                notices::before_rename(vfs()?, sides.0, sides.1)
-            } else {
-                None
-            };
-            vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to).map_err(fs::status)?;
-            if let Some(moving) = moving {
-                notices::renamed(moving);
-            }
+            rename(&me, cspace, found, args, paths)?;
             answer(label, 0, [0; 8])
         }
         directory::LIST => {
@@ -960,7 +978,7 @@ pub(super) fn directory_call(
             let follow = !a.flags.contains(PathFlags::NO_FOLLOW);
             vfs()?
                 .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-                    put_status(dir.name.map.as_ref(), mount, node, a.buffer)
+                    put_status(&me, dir.name.map.as_ref(), mount, node, a.buffer)
                 })
                 .map_err(fs::status)??;
             answer(label, 0, [0; 8])
@@ -985,7 +1003,7 @@ pub(super) fn directory_call(
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
-            set_access(&who, &at, a.owner, a.group, a.mode)?;
+            set_access(&me, &who, &at, a.owner, a.group, a.mode)?;
             if notify::watched() {
                 notices::changed(vfs()?, &who, &dir.at, path.as_str()?, &at, IN_ATTRIB);
             }
@@ -1444,6 +1462,10 @@ pub(super) fn directory_call(
         | directory::ATTACH_LINK
         | directory::ATTACH_NAMES
         | directory::ATTACH_UNDER => view_method(user, found, label, args),
+        directory::COPY_VIEW
+        | directory::DETACH
+        | directory::ATTACH_OVER
+        | directory::MAKE_VIEW_AS => view_stack_method(user, found, label, args),
         file::LOCK | file::LOCK_HOLDER => {
             lock_method(user, found, ObjectKind::Directory, label, args)
         }
@@ -1515,6 +1537,34 @@ pub(super) fn ipc_given<T>(
         }
     }
     Err(none)
+}
+
+/// [`ipc_given`], for the System V objects `ipc` holds, a place of the
+/// process's own that `unshare` or `setns` gave it: who the call acts for
+/// is the directory `found` designates, with the rights `needs`.
+pub(super) fn ipc_given_to<T>(
+    found: &Found,
+    needs: Rights,
+    ipc: &crate::fs::shm::ipc::IpcRef,
+    f: impl FnOnce(&crate::fs::shm::ipc::IpcRef, &radix_posix::ipc::Caller<'_>) -> Result<T>,
+) -> Result<T> {
+    let me = Caller::new();
+    let dir = directory_of(found, needs)?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    f(ipc, &ipc_caller(&who))
+}
+
+/// The System V objects of the memory filesystem the first of `paths`
+/// leads to beneath `root`, a directory file, for the id a namespace link
+/// shows: found as the name `root` acts for walks, and none if no path
+/// leads to one.
+pub(crate) fn ipc_under(root: &FileObject, paths: &[&[u8]]) -> Option<crate::fs::shm::ipc::IpcRef> {
+    let who = root.name.who(false)?;
+    let vfs = vfs().ok()?;
+    paths.iter().find_map(|path| {
+        let at = vfs.resolve(&who, &root.at, core::str::from_utf8(path).ok()?).ok()?;
+        crate::fs::shm::ipc_of(&at.node)
+    })
 }
 
 /// `shmat`'s second half: maps the segment `attachment` holds in `space`
@@ -2133,21 +2183,9 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
     match label {
         directory::MAKE_VIEW => {
             let a = directory::MakeViewArgs::decode(args)?;
-            let dir = directory_of(found, Rights::NONE)?;
             // Its id is a Linux program's mount namespace's (ADR 0634).
             let id = super::memberships::next_id();
-            let at =
-                vfs()?.make_view(&who(&me, found.cap.rights(), dir)?, id).map_err(fs::status)?;
-            let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
-            let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
-            install_file(
-                user,
-                SlotRef::new(cspace, a.to),
-                ObjectKind::Directory,
-                rights,
-                object,
-                false,
-            )?;
+            make_view(user, found, a.to, id)?;
             answer(label, 0, [0; 8])
         }
         directory::ATTACH => {
@@ -2166,7 +2204,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
             answer(label, 0, [0; 8])
@@ -2197,7 +2235,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                     &names[..count],
                 )
                 .map_err(view_status)?;
@@ -2216,7 +2254,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
                     path.as_str()?,
                     &what.at,
                     &who(&me, what_cap.rights(), &what)?,
-                    read_only,
+                    AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
             answer(label, 0, [0; 8])
@@ -2229,6 +2267,107 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
             vfs()?
                 .attach_link(&dir.at, path.as_str()?, target.as_target()?)
                 .map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
+/// Makes a view of `found`'s name with id `id`, owned by the caller's
+/// user map, and puts its root in slot `to` with the rights `make_view`
+/// gives (ADR 0215).
+fn make_view(user: &UserRef, found: &Found, to: u32, id: u64) -> Result<()> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::NONE)?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    let at = vfs()?.make_view(&who, id, caller_map(user)).map_err(fs::status)?;
+    let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
+    let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+    install_file(user, SlotRef::new(user.cspace, to), ObjectKind::Directory, rights, object, false)
+}
+
+/// The id of the user map the caller's process is in: 0 for the machine's,
+/// which a process in none is in (ADR 0639).
+fn caller_map(user: &UserRef) -> u64 {
+    user.process.credentials().inside.as_ref().map_or(0, |inside| inside.map.id)
+}
+
+/// The id of the mount namespace the caller's own root shows: its view's,
+/// or the machine's if its root is no view's (ADR 0634).
+fn caller_mount_namespace(user: &UserRef) -> u64 {
+    let root = objects::directory(user.cspace, SLOT_ROOT, Rights::NONE).ok();
+    root.and_then(|(_, root)| root.at.mount.view_id())
+        .unwrap_or(radix_linux::magic::Namespace::Mnt.machine_id())
+}
+
+/// The methods that copy, narrow and make views as Phase 18's namespaces
+/// need them (ADR 0639), out of [`directory_method`] and [`view_method`]
+/// so as not to grow their frames.
+#[inline(never)]
+fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
+    let me = Caller::new();
+    let cspace = user.cspace;
+    match label {
+        directory::COPY_VIEW => {
+            let a = directory::CopyViewArgs::decode(args)?;
+            let dir = directory_of(found, Rights::READ)?;
+            let owner = dir
+                .at
+                .mount
+                .view_owner()
+                .ok_or_else(|| view_status(radix_vfs::Error::NotSupported))?;
+            // What a map does not own is copied locked, as Linux locks the
+            // mounts of a mount namespace copied into a new user namespace.
+            let caller = caller_map(user);
+            let id = super::memberships::next_id();
+            let at = vfs()?.copy_view(&dir.at, caller != owner, id, caller).map_err(view_status)?;
+            let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
+            let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+            let to = SlotRef::new(cspace, a.to);
+            install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::DETACH => {
+            let a = directory::DetachArgs::decode(args)?;
+            let dir = directory_of(found, Rights::CONTROL)?;
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            vfs()?.detach(&dir.at, path.as_str()?, a.lazy).map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::ATTACH_OVER => {
+            let a = directory::AttachOverArgs::decode(args)?;
+            let dir = directory_of(found, Rights::CONTROL)?;
+            let (what_cap, what) = match objects::find_object(cspace, a.what) {
+                Some(Object::File(_)) => objects::file(cspace, a.what, Rights::READ)?,
+                _ => objects::directory(cspace, a.what, Rights::READ)?,
+            };
+            let mut path = Path::Empty;
+            let path = path.copy(a.path)?;
+            let flags = AttachFlags {
+                read_only: a.flags.contains(AttachOverFlags::READ_ONLY)
+                    || !what_cap.rights().contains(Rights::WRITE),
+                locked: a.flags.contains(AttachOverFlags::LOCKED),
+            };
+            vfs()?
+                .attach_over(
+                    &dir.at,
+                    path.as_str()?,
+                    &what.at,
+                    &who(&me, what_cap.rights(), &what)?,
+                    flags,
+                )
+                .map_err(view_status)?;
+            answer(label, 0, [0; 8])
+        }
+        directory::MAKE_VIEW_AS => {
+            let a = directory::MakeViewAsArgs::decode(args)?;
+            let id = if a.flags.contains(MakeViewFlags::SHARED_NAMESPACE) {
+                caller_mount_namespace(user)
+            } else {
+                super::memberships::next_id()
+            };
+            make_view(user, found, a.to, id)?;
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
@@ -2626,7 +2765,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             // A view's folder shows the directory under it (ADR 0640).
             let below = file.at.under();
             let at = below.as_ref().unwrap_or(&file.at);
-            put_status(file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
+            put_status(&me, file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
             answer(label, 0, [0; 8])
         }
         file::SET_TIMES => {
@@ -2641,7 +2780,14 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::SET_ACCESS => {
             let a = file::SetAccessArgs::decode(args)?;
             let file = file_of(found, Rights::WRITE)?;
-            set_access(&who(&me, found.cap.rights(), file)?, &file.at, a.owner, a.group, a.mode)?;
+            set_access(
+                &me,
+                &who(&me, found.cap.rights(), file)?,
+                &file.at,
+                a.owner,
+                a.group,
+                a.mode,
+            )?;
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
             }
@@ -3286,7 +3432,8 @@ pub(super) fn bind_address_of(
     address: impl FnOnce() -> Result<inet::Given>,
 ) -> Result<()> {
     let (_, socket) = inet_of(found, Rights::WRITE)?;
-    let authority = network(user, network_slot, Rights::NONE)?;
+    let (authority, space) = network(user, network_slot, Rights::NONE)?;
+    same_space(socket, space.as_ref())?;
     if !authority.rights.contains(Rights::SEND)
         && !authority.rights.contains(Rights::LOCAL)
         && !authority.rights.contains(Rights::RECEIVE)
@@ -3309,7 +3456,7 @@ pub(super) fn connect_address_of(
 ) -> Result<()> {
     let (file, socket) = inet_of(found, Rights::WRITE)?;
     let to = to()?;
-    network_to(user, network_slot, &to)?;
+    network_to(user, network_slot, socket, &to)?;
     socket.connect(to, file.description().non_blocking)
 }
 
@@ -3379,7 +3526,7 @@ pub(super) fn send_to_of(
         inet::Kind::Stream => None,
         inet::Kind::Datagram | inet::Kind::Ping => {
             let to = to()?;
-            network_to(user, network_slot, &to)?;
+            network_to(user, network_slot, socket, &to)?;
             Some(to)
         }
     };
@@ -3505,10 +3652,34 @@ fn description_owner(
 /// reaches `to` (ADR 0337): the local right reaches the networks this
 /// machine is on, the send right those beyond them, and either the
 /// machine itself.
-fn network_to(user: &UserRef, slot: u32, to: &inet::Given) -> Result<inet::Authority> {
-    let authority = network(user, slot, Rights::NONE)?;
-    let rights = authority.rights;
-    let (reaches, needs) = match net::reach(to.ip()) {
+///
+/// A network space's capability reaches the space's own addresses and its
+/// segment's with the send right, and the machine and what lies beyond it,
+/// through the gateway or out, as the rights of the capability the space
+/// was made from do (ADR 0638).
+fn network_to(
+    user: &UserRef,
+    slot: u32,
+    socket: &inet::InetSocket,
+    to: &inet::Given,
+) -> Result<inet::Authority> {
+    let (authority, space) = network(user, slot, Rights::NONE)?;
+    same_space(socket, space.as_ref())?;
+    let (rights, reach) = match &space {
+        None => (authority.rights, net::reach(to.ip())),
+        Some(space) => {
+            if !authority.rights.contains(Rights::SEND) {
+                return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
+            }
+            match net::space::route(space, to.ip()) {
+                Route::Loopback | Route::Segment => return Ok(authority),
+                // The gateway carries it to the machine itself.
+                Route::Gateway => (space.authority().rights, Reach::Own),
+                Route::Outside => (space.authority().rights, net::reach(to.ip())),
+            }
+        }
+    };
+    let (reaches, needs) = match reach {
         Reach::Own => {
             (rights.contains(Rights::SEND) || rights.contains(Rights::LOCAL), Rights::SEND)
         }
@@ -3519,6 +3690,17 @@ fn network_to(user: &UserRef, slot: u32, to: &inet::Given) -> Result<inet::Autho
         return Err(Kernel::MissingRights.status(u32::from(needs.bits())));
     }
     Ok(authority)
+}
+
+/// Whether `space`, the network space of the capability a socket's call
+/// came through (none for a machine's), is the socket's own: wrong_kind
+/// if it is not (ADR 0638).
+fn same_space(socket: &inet::InetSocket, space: Option<&SpaceRef>) -> Result<()> {
+    match (socket.space(), space) {
+        (None, None) => Ok(()),
+        (Some(own), Some(given)) if Arc::ptr_eq(&own, given) => Ok(()),
+        _ => Err(error(Kernel::WrongKind)),
+    }
 }
 
 /// The count `receive_from` and `receive_message` return for `received`:
@@ -3597,12 +3779,24 @@ fn put_address(bytes: [u8; radix_abi::network::Address::SIZE], buffer: UserBuffe
 }
 
 /// What the network capability in the caller's slot `slot` allows, if it
-/// has the rights `needs`.
-fn network(user: &UserRef, slot: u32, needs: Rights) -> Result<inet::Authority> {
+/// has the rights `needs`, and for a network space's the space: its range
+/// of ports is all of them.
+fn network(
+    user: &UserRef,
+    slot: u32,
+    needs: Rights,
+) -> Result<(inet::Authority, Option<SpaceRef>)> {
     let cap = objects::capability(user.cspace, slot)?;
+    if cap.kind() == ObjectKind::NetworkSpace {
+        let object = objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, needs)?.1;
+        // A segment's capability is no network's.
+        let Object::NetworkSpace(space) = object else { return Err(error(Kernel::WrongKind)) };
+        let authority = inet::Authority { rights: cap.rights(), ports: (0, 65_536) };
+        return Ok((authority, Some(space)));
+    }
     cap.check(ObjectKind::Network, needs).map_err(cap_error)?;
     let ports = cap.range().ok_or(error(Kernel::WrongKind))?;
-    Ok(inet::Authority { rights: cap.rights(), ports })
+    Ok((inet::Authority { rights: cap.rights(), ports }, None))
 }
 
 /// The address, radix-network(2)'s Address, the caller's `buffer` holds.
@@ -4278,8 +4472,10 @@ fn refused_as_not_permitted(err: radix_vfs::Error) -> radix_abi::Status {
 }
 
 /// Writes what `node`, on `mount`, is to the caller's `buffer` as a
-/// FileStatus, as a capability with the user map `map` shows it.
+/// FileStatus, as a capability with the user map `map` shows it to the
+/// caller `me`.
 fn put_status(
+    me: &Caller,
     map: Option<&UserMapRef>,
     mount: &Mount,
     node: &NodeRef,
@@ -4289,7 +4485,7 @@ fn put_status(
     if len < directory::FileStatus::SIZE {
         return Err(error(Kernel::InvalidArgument));
     }
-    let bytes = status_bytes(map, mount, node);
+    let bytes = status_bytes(me, map, mount, node);
     UserOut { address, len }.put(0, &bytes).map_err(fs::status)
 }
 
@@ -4311,21 +4507,22 @@ pub(super) fn status_given(
     let map = dir.name.map.as_ref();
     vfs()?
         .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-            status_bytes(map, mount, node)
+            status_bytes(&me, map, mount, node)
         })
         .map_err(fs::status)
 }
 
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
-/// the user map `map` shows it ([`shown`]).
+/// the user map `map` shows it to the caller `me` ([`shown`]).
 fn status_bytes(
+    me: &Caller,
     map: Option<&UserMapRef>,
     mount: &Mount,
     node: &NodeRef,
 ) -> [u8; directory::FileStatus::SIZE] {
     use directory::FileStatus as S;
     let (mut stat, mount) = (node.stat(), mount.id);
-    let access = shown(map, node, &mut stat);
+    let access = shown(me, map, node, &mut stat);
     let mut bytes = [0u8; S::SIZE];
     for (at, value) in [
         (S::OFFSET_SIZE, stat.size),
@@ -4352,17 +4549,48 @@ fn status_bytes(
     bytes
 }
 
-/// What `node`, whose status is `stat`, shows through a capability with
-/// the user map `map` (ADR 0632): the owner, group and mode of its
-/// record, and the kind and device numbers it names, which go in `stat`;
-/// or with no record, its real owner and group as the map shows them and
-/// its real mode. Without a map, what it is. The node is never changed:
-/// only what is copied out.
-fn shown(map: Option<&UserMapRef>, node: &NodeRef, stat: &mut radix_vfs::Stat) -> Access {
-    let real = node.access();
-    let Some(map) = map else { return real };
-    let Some(record) = node.owner_record() else { return map.map.shown(real) };
-    if let Some(kind) = record.kind {
+/// What `node`, whose status is `stat`, shows the caller `me` through a
+/// capability with the user map `map` (ADR 0632): the owner, group and mode
+/// of its record, and the kind and device numbers it names, which go in
+/// `stat`; or with no record, its real owner and group as the map shows
+/// them and its real mode. A caller in a map made below `map` sees the
+/// owner and group by its own map's ids, 65534 for one it has none for
+/// ([`radix_vfs::owners::InsideWho::seen`]). Without a map, the real owner
+/// and group, which a caller in a map it made below the machine's sees by
+/// its own ids ([`radix_vfs::owners::lift_real`]).
+/// The node is never changed: only what is copied out.
+fn shown(
+    me: &Caller,
+    map: Option<&UserMapRef>,
+    node: &NodeRef,
+    stat: &mut radix_vfs::Stat,
+) -> Access {
+    let Some(map) = map else {
+        // No map on the capability: the real ids, as the caller's own map
+        // numbers them if it made one below the machine's. Inline: this is
+        // every `stat` of a program outside a container.
+        let real = node.access();
+        return match me.machine_map() {
+            None => real,
+            Some(own) => radix_vfs::owners::lift_real(own, real),
+        };
+    };
+    shown_through(me, map, node, stat)
+}
+
+/// [`shown`] through a capability with the user map `map`. Out of line:
+/// what the caller is inside the map is not in the frame of every `stat`
+/// (ADR 0058).
+#[inline(never)]
+fn shown_through(
+    me: &Caller,
+    map: &UserMapRef,
+    node: &NodeRef,
+    stat: &mut radix_vfs::Stat,
+) -> Access {
+    if let Some(record) = node.owner_record()
+        && let Some(kind) = record.kind
+    {
         stat.kind = kind;
         stat.device = match kind {
             Kind::BlockDevice | Kind::CharDevice => {
@@ -4371,7 +4599,7 @@ fn shown(map: Option<&UserMapRef>, node: &NodeRef, stat: &mut radix_vfs::Stat) -
             _ => 0,
         };
     }
-    record.access()
+    me.inside(map).seen(&**node)
 }
 
 /// Writes what Btrfs keeps of a subvolume to `out`, as a SubvolumeInfo
@@ -4462,7 +4690,7 @@ fn check_access(who: &Who, at: &Location, wanted: u16) -> Result<()> {
     Ok(())
 }
 
-fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
+pub(super) fn resolve(who: &Who, at: &Location, path: &str, flags: PathFlags) -> Result<Location> {
     let vfs = vfs()?;
     if flags.contains(PathFlags::NO_FOLLOW) {
         vfs.resolve_link(who, at, path)
@@ -4530,8 +4758,20 @@ fn making<'a>(user: &UserThread, who: Who<'a>) -> Who<'a> {
 /// Linux does; a new mode is set after that. `who` may make only what
 /// [`Who::may_change`] lets it. A filesystem that keeps no owners or modes
 /// refuses with not_permitted, as Linux's FAT does. A view's folder's
-/// are the directory's under it (ADR 0640).
-fn set_access(who: &Who, at: &Location, owner: u32, group: u32, mode: u32) -> Result<()> {
+/// are the directory's under it (ADR 0640). Through a capability with no
+/// map, a caller in a map it made below the machine's gives the ids of that
+/// map, which are made real before the gate sees them
+/// ([`radix_vfs::owners::lower_real`]): invalid_argument for one it holds
+/// none for.
+#[inline(never)]
+fn set_access(
+    me: &Caller,
+    who: &Who,
+    at: &Location,
+    owner: u32,
+    group: u32,
+    mode: u32,
+) -> Result<()> {
     let below = at.under();
     let at = below.as_ref().unwrap_or(at);
     let keep = |value: u32| (value != directory::KEEP).then_some(value);
@@ -4555,6 +4795,12 @@ fn set_access(who: &Who, at: &Location, owner: u32, group: u32, mode: u32) -> Re
         return radix_vfs::owners::set_access(who, inside, &**node, change)
             .map_err(refused_as_not_permitted);
     }
+    // Through a capability with no map, a caller in a map it made below the
+    // machine's names real ids by its own, and the real gate decides.
+    let change = match me.machine_map() {
+        Some(own) => radix_vfs::owners::lower_real(own, change).map_err(fs::status)?,
+        None => change,
+    };
     let change = who.may_change(node.access(), change).map_err(fs::status)?;
     node.set_access(&change).map_err(refused_as_not_permitted)?;
     // The access list's entries for the owner, the mask and the others

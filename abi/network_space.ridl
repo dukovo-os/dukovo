@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A network space (Phase 18, ADR 0638): the network a container's
+//! programs have, as Linux's network namespaces give it.
+//!
+//! A space has a loopback of its own, 127.0.0.1/8 and ::1, in a stack of
+//! its own, and tables of ports of its own: a port a socket of the space
+//! holds is free to every other space and to the machine. A space has at
+//! most one place on a segment, a small network of a person's own, named,
+//! which has the addresses of the spaces on it and its gateway's:
+//! members reach one another by those addresses, never through the
+//! machine's cards or its firewall. The default segment is 10.88.0.0/16
+//! and fd00:88::/64, its gateway the first host of each. A space on none
+//! has its loopback alone.
+//!
+//! A space is made from a network capability (radix-network(2)'s
+//! `make_space`), and keeps that capability's rights and ports as what its
+//! sockets may use of the machine. A socket of the space that connects or
+//! sends to an address that is not its own, another member's or the
+//! gateway's goes out through the machine's stacks, from a port the
+//! machine's tables give it, as a program's of the person does: the
+//! machine's address, routes, firewall rules and connections carry it, and
+//! its `socket_name` still shows the space's own address and the port of
+//! the space's table. What it sends to the gateway goes to the machine
+//! itself: to its resolver at 127.0.0.53 for port 53, and to its own
+//! address, the first card's, for any other port, so that a service bound
+//! to every address or to the card answers, and one bound to 127.0.0.1
+//! alone does not.
+//!
+//! `publish` has the machine's interfaces take what comes to a port of the
+//! machine and give it to a port of a socket of the space, which sees the
+//! real client's address. It needs the receive right for the port and no
+//! more: the machine reaches the port at once, and other machines as the
+//! firewall's rules allow, unless the authority the space was made with
+//! has the inbound right too (ADR 0334).
+//!
+//! A program finds its space in its SLOT_NETWORK (radix-startup(2)); a
+//! process `join`s one (radix-process(2)) before it runs, and `fork`
+//! copies it. Sockets are made, bound and connected through the capability
+//! as through a network capability's, and the socket methods of
+//! radix-file(2) refuse one of another space (wrong_kind). Its rights are
+//! send and receive, for its sockets; read, for `info` and `links`;
+//! control, for the rest; and copy and transfer. A space's ports are all
+//! 65,536 of them, `ip_unprivileged_port_start` aside (`setting`).
+//!
+//! A segment is one too, as far as its capability goes: `open_segment`
+//! (radix-network(2)) gives a capability to the person's segment of a
+//! name, with every right, which only `join_segment` takes, and every
+//! method here fails with wrong_kind on.
+
+module network_space;
+
+/// How many addresses a SpaceLink lists.
+const LINK_ADDRESSES: u32 = 4;
+/// The longest name of a segment, in bytes.
+const SEGMENT_NAME_MAX: u32 = 15;
+
+/// What a published port carries.
+enum SpaceProtocol: u32 {
+    /// TCP's.
+    tcp = 1;
+    /// UDP's.
+    udp = 2;
+}
+
+/// What `info` writes: the space's place on its segment, as it is. All of
+/// it is zero for a space on none.
+struct SpaceInfo {
+    /// Its IPv4 address on the segment, in network byte order.
+    v4: [u8; 4];
+    /// The gateway's.
+    v4_gateway: [u8; 4];
+    /// Its IPv6 address on the segment.
+    v6: [u8; 16];
+    /// The gateway's.
+    v6_gateway: [u8; 16];
+    /// The segment's name, `name_len` bytes of it, then zeros.
+    name: [u8; 16];
+    /// The length of the segment's IPv4 prefix.
+    v4_prefix: u8;
+    /// The length of its IPv6 prefix.
+    v6_prefix: u8;
+    /// The length of `name`.
+    name_len: u8;
+    /// Zero.
+    reserved: [u8; 5];
+}
+
+/// The flags of a SpaceLink.
+flags SpaceLinkFlags: u32 {
+    /// The link is up.
+    up = 0;
+    /// It is the space's loopback link, `lo`.
+    loopback = 1;
+}
+
+/// An address of a link, as SpaceLink lists it.
+struct SpaceAddress {
+    /// The address, in network byte order: an IPv4 one in the first 4
+    /// bytes, the rest zero.
+    ip: [u8; 16];
+    /// The length of its prefix.
+    prefix: u8;
+    /// Its version of IP: 4 or 6.
+    version: u8;
+    /// Zero.
+    reserved: [u8; 6];
+}
+
+/// What `links` writes for each of the space's links, `lo` and, for a
+/// space with a place on a segment, `eth0`: as `ip link` and `ip addr`
+/// show them.
+struct SpaceLink {
+    /// Its number, as Linux numbers them: 1 for `lo`, 2 for `eth0`.
+    index: u32;
+    /// SpaceLinkFlags.
+    flags: u32;
+    /// The longest packet it takes.
+    mtu: u32;
+    /// How many of its addresses it has, in order, from the first: at
+    /// most LINK_ADDRESSES.
+    address_count: u32;
+    /// Its name, 15 bytes at most, then zeros.
+    name: [u8; 16];
+    /// Its first address: `lo` has 127.0.0.1/8, ::1/128 and those given
+    /// it; `eth0` the place's two.
+    first: SpaceAddress;
+    /// Its second.
+    second: SpaceAddress;
+    /// Its third.
+    third: SpaceAddress;
+    /// Its fourth.
+    fourth: SpaceAddress;
+}
+
+/// A network space. `info` and `links` need the read right; `socket`
+/// the send or the receive right; joining and leaving a segment,
+/// publishing, and changing links, addresses and settings the control
+/// right.
+interface network_space = 0x003a version 1 {
+    kind = network_space;
+    /// Makes a socket of `family` and `kind` in slot `to`, with `flags`,
+    /// in this space: the same as radix-network(2)'s `socket`, which this
+    /// has the label of, so that a program that calls it on its
+    /// SLOT_NETWORK works with either. Needs the send or the receive
+    /// right; a ping socket, the send right. (Since Phase 18, ADR 0638.)
+    method socket = 1 (to: slot, family: AddressFamily, kind: SocketType, flags: PipeFlags) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
+                not_supported];
+    /// Puts in slot `to` a capability to this space with `rights`, of its
+    /// own. Needs the copy right. (Since Phase 18, ADR 0638.)
+    method restrict = 2 (to: slot, rights: Rights) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, too_deep,
+                revoking, no_memory];
+    /// The capability's range of ports, as radix-network(2)'s `ports`
+    /// gives it, so that the Linux table finds ports the kernel picks
+    /// among them: the first, 0, and how many, 65,536. (Since Phase 18,
+    /// ADR 0638.)
+    method ports = 3 () -> (first: u32, count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind];
+    /// Writes a SpaceInfo to `buffer` if it holds one, as much as fits,
+    /// and returns the space's id, which a Linux program's
+    /// `/proc/<n>/ns/net` shows; whether its loopback is up; and whether
+    /// it has a place on a segment. Needs the read right. (Since Phase 18,
+    /// ADR 0638.)
+    method info = 4 (buffer: out bytes) -> (id: u64, up: bool, has_place: bool)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Gives the space a place on the segment in slot `segment`, a
+    /// capability from radix-network(2)'s `open_segment`: `v4` is the IPv4
+    /// address it takes there, 4 bytes, and `v6` the IPv6 one, 16 bytes,
+    /// each the next free host of the segment's prefix if empty. A segment
+    /// holds at most 1024 spaces at once, as many as the ports of a Linux
+    /// bridge. Fails with exists if the space
+    /// has a place, occupied if an address is taken or is the gateway's,
+    /// invalid_argument for one that is not a host of the prefix or a
+    /// length that is neither 0 nor the address's, no_room if the segment
+    /// has no free host or 1024 spaces, and wrong_kind if `segment` is a
+    /// space and not a segment's capability. Needs the control right on
+    /// both. (Since Phase 18, ADR 0638.)
+    method join_segment = 5 (segment: slot, v4: in bytes, v6: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
+                invalid_argument, no_room, no_memory, bad_address];
+    /// Takes the space off its segment, and its place's addresses with
+    /// it: the sockets that were on the segment are of no use any more.
+    /// Does nothing for a space with no place. Needs the control right.
+    /// (Since Phase 18, ADR 0638.)
+    method leave_segment = 6 () -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Has the machine give the port `container_port` of this space's
+    /// sockets what comes to its own port `host_port`: a listening TCP
+    /// socket, or a UDP socket bound to the port, on `address` if it has
+    /// 17 bytes (the family, 4 or 6, then the address) or any if empty,
+    /// takes the connections and datagrams that other machines, and
+    /// programs on this one, send to `host_port` on any of the machine's
+    /// interfaces, `lo` too, and sees the real client's address. A publish
+    /// made before the socket listens takes effect when it does. Needs the
+    /// receive right for `host_port` in the authority the space was made
+    /// with (missing_rights), and without that authority's inbound right
+    /// other machines reach the port only as a firewall rule allows
+    /// (`firewall allow`), and the machine itself always, as for any
+    /// socket of a person's; fails with
+    /// occupied if the machine's port is taken, or this space published it
+    /// already, no_room if the space has published 64 ports or 8 for this
+    /// `container_port`, and invalid_argument for a port that is 0 or above
+    /// 65,535. Needs the control right. (Since Phase 18, ADR 0638.)
+    method publish = 7 (protocol: SpaceProtocol, host_port: u32, container_port: u32,
+                        address: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
+                no_room, no_memory, bad_address];
+    /// Takes the publication of the machine's `host_port` away: the
+    /// connections that were made through it go on, those that waited are
+    /// reset. Fails with not_found if the space has not published it.
+    /// Needs the control right. (Since Phase 18, ADR 0638.)
+    method unpublish = 8 (protocol: SpaceProtocol, host_port: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
+                invalid_argument];
+    /// Writes a SpaceLink for each of the space's links to `buffer`, as
+    /// many as it holds, and returns how many the space has. Needs the
+    /// read right. (Since Phase 18, ADR 0638.)
+    method links = 9 (buffer: out bytes) -> (count: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
+    /// Brings the link numbered `index` up or down: `lo` only, which
+    /// starts down in a space an `unshare` made, as Linux's does, and up in
+    /// one `make_space` made. Fails with no_device for another number
+    /// and not_supported for `eth0`, which the segment gives. Needs the
+    /// control right. (Since Phase 18, ADR 0638.)
+    method set_link = 10 (index: u32, up: bool) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device, not_supported];
+    /// Adds (`add`) or takes away an address of the link numbered
+    /// `index`, `address` 4 bytes for IPv4 or 16 for IPv6, with a prefix
+    /// of `prefix` bits: `lo` alone, at most LINK_ADDRESSES with its own
+    /// two. Fails with no_device for another number, not_supported for
+    /// `eth0`, whose addresses the segment gives, occupied for an address
+    /// it has, not_found for one it has not, invalid_argument for a prefix
+    /// that is too long or an address that is not a unicast one, and
+    /// no_room for more than it holds. Needs the control right. (Since
+    /// Phase 18, ADR 0638.)
+    method address = 11 (index: u32, add: bool, address: in bytes, prefix: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_device, not_supported,
+                occupied, not_found, invalid_argument, no_room, bad_address];
+    /// Reads, and with `set` changes to `value`, the setting `name`,
+    /// as Linux's files under /proc/sys/net/ipv4 and ip_forward take and
+    /// show it, each a line of text: `ip_forward` (0 or 1),
+    /// `ping_group_range` (two group numbers, the first and the last of
+    /// the groups whose programs may make ping sockets: 0 and 2147483647 at
+    /// first, every group, as the machine has no limit by group, and the
+    /// network capability's send right decides who makes a ping socket),
+    /// `ip_unprivileged_port_start` (the first port a capability without
+    /// the control right may bind in the space, 0 at first, so that every
+    /// one may) and `ip_local_port_range` (the first and last of the ports
+    /// the kernel picks, 49152 to 65535 at first). Writes the text the
+    /// setting has now to `text`, as much as fits, and returns its length. Fails with not_found for another name, and
+    /// invalid_argument for a value it does not take. Reading needs the
+    /// read right, changing the control right. (Since Phase 18, ADR
+    /// 0638.)
+    method setting = 12 (name: in bytes, value: in bytes, set: bool, text: out bytes)
+                        -> (len: u32)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
+                invalid_argument, bad_address];
+}

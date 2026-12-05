@@ -37,11 +37,13 @@ use radix_mm::Kmalloc;
 use radix_posix::exec::STRINGS_MAX;
 
 use super::{
-    Done, Error, Result, copy_in, copy_out, fail, files, kernel_files, kmalloc, paths, results,
-    state,
+    Done, Error, Result, copy_in, copy_out, fail, files, kernel_files, kmalloc, namespaces, paths,
+    results, state,
 };
 use crate::Arch;
 use crate::sched::{ThreadRef, wait};
+use crate::user::host::Names;
+use crate::user::memberships::Memberships;
 use crate::user::methods::Answer;
 use crate::user::posix::exec::{self, Strings};
 use crate::user::posix::fork::fork_returning;
@@ -145,7 +147,12 @@ fn new_task(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs, args: &CloneArgs
         Kind::Thread => thread(user, &returns, stack, tls, &words),
         Kind::Process { vfork } => {
             let clear_handlers = has(clone::CLONE_CLEAR_SIGHAND);
-            let child = process(me, user, &returns, stack, tls, &words, clear_handlers)?;
+            // The namespaces it is made in, made before it is (ADR 0639).
+            let news = args.flags & clone::NEW_FLAGS;
+            let spaces =
+                if news != 0 { Some(namespaces::new_spaces(user, news, true)?) } else { None };
+            let child =
+                process(me, user, &returns, stack, tls, &words, clear_handlers, spaces.as_ref())?;
             if vfork {
                 wait_for_exec(me, &child);
             }
@@ -200,7 +207,10 @@ fn thread(
 /// A child process that is a copy of the caller's (the kernel's `fork`),
 /// whose thread starts as [`thread`]'s does but with the caller's signal
 /// handlers and alternate signal stack, which `clear_handlers`
-/// (CLONE_CLEAR_SIGHAND) sets back to the default as `exec` does.
+/// (CLONE_CLEAR_SIGHAND) sets back to the default as `exec` does. It is in
+/// the namespaces `spaces` made for it, and process 1 of the number space
+/// among them, if any.
+#[allow(clippy::too_many_arguments)]
 fn process(
     me: &ThreadRef,
     user: &UserRef,
@@ -209,38 +219,51 @@ fn process(
     tls: Option<u64>,
     words: &Words,
     clear_handlers: bool,
+    spaces: Option<&namespaces::Spaces>,
 ) -> Result<ProcessRef> {
     let mut made = None;
-    // What failed in making the process file for CLONE_PIDFD, which ends the
-    // fork with the error Linux gives, and the slot of the one made, which a
-    // fork that fails after it closes.
+    // What failed in making the process file for CLONE_PIDFD or the spaces,
+    // which ends the fork with the error Linux gives, and the slot of the
+    // process file made, which a fork that fails after it closes.
     let mut pidfd_failed = None;
     let mut pidfd_slot = None;
-    let forked = fork_returning(user, returns, stack, &mut |child, thread| {
-        if let Some(tls) = tls {
-            thread.set_thread_pointer(tls);
-        }
-        if let Some(new) = thread.user() {
-            new.linux.set_child_tid.store(words.set, Ordering::Relaxed);
-            new.linux.clear_child_tid.store(words.clear, Ordering::Relaxed);
-        }
-        if clear_handlers {
-            child.posix.lock().actions.reset_for_exec();
-        }
-        // Last of the preparations: Linux makes it before the child runs,
-        // and fails the call if it cannot.
-        if words.pidfd != 0 {
-            match kernel_files::clone_pidfd(me, user, child.number(), words.pidfd) {
-                Ok(slot) => pidfd_slot = Some(slot),
-                Err(err) => {
-                    pidfd_failed = Some(err);
-                    return Err(error(Kernel::Gone));
+    let parent = user.process.memberships();
+    let memberships = match spaces {
+        Some(spaces) => spaces.child_record(user, &parent)?,
+        None => Memberships::for_child(&parent)?,
+    };
+    let forked =
+        fork_returning(user, returns, stack, memberships.as_ref(), &mut |child, thread| {
+            if let Some(tls) = tls {
+                thread.set_thread_pointer(tls);
+            }
+            if let Some(new) = thread.user() {
+                new.linux.set_child_tid.store(words.set, Ordering::Relaxed);
+                new.linux.clear_child_tid.store(words.clear, Ordering::Relaxed);
+            }
+            if clear_handlers {
+                child.posix.lock().actions.reset_for_exec();
+            }
+            if let Some(spaces) = spaces
+                && let Err(err) = spaces.put_in_child(user, child)
+            {
+                pidfd_failed = Some(err);
+                return Err(error(Kernel::Gone));
+            }
+            // Last of the preparations: Linux makes it before the child runs,
+            // and fails the call if it cannot.
+            if words.pidfd != 0 {
+                match kernel_files::clone_pidfd(me, user, child.number(), words.pidfd) {
+                    Ok(slot) => pidfd_slot = Some(slot),
+                    Err(err) => {
+                        pidfd_failed = Some(err);
+                        return Err(error(Kernel::Gone));
+                    }
                 }
             }
-        }
-        made = Some(child.clone());
-        Ok(())
-    });
+            made = Some(child.clone());
+            Ok(())
+        });
     if let Some(err) = pidfd_failed {
         return Err(err);
     }
@@ -604,20 +627,15 @@ const HOSTNAME_FILE: &[u8] = b"system/settings/hostname";
 /// The name a machine has until it is given one.
 const DEFAULT_HOSTNAME: &[u8] = b"dukovo";
 
-/// `uname`: "Linux", the release and version of `radix_linux::records`,
-/// "x86_64", and the name and domain of the host name the process holds
-/// (ADR 0634), or with none the machine's name as Dukovo's C library reads
-/// it and "(none)" (ADR 0610).
-pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
-    let (release, version) = (records::RELEASE.as_bytes(), records::VERSION.as_bytes());
-    let mut out = [0u8; records::UTSNAME_SIZE];
-    if let Some(host) = crate::user::host::held(&user.process) {
-        let names = host.names();
-        records::utsname(names.name(), release, version, names.domain(), &mut out);
-        return copy_out(buffer, &out).map(|()| 0);
+/// The names `process`'s programs see as their host's: those of the host
+/// name it holds (ADR 0634), or with none the machine's name as Dukovo's C
+/// library reads it, with "(none)" for the domain (ADR 0610).
+pub fn host_names(process: &ProcessObject) -> Names {
+    if let Some(host) = crate::user::host::held(process) {
+        return host.names();
     }
     let mut name = [0u8; 66];
-    let read = exec::read_from_root(&user.process, HOSTNAME_FILE, &mut name).unwrap_or(0);
+    let read = exec::read_from_root(process, HOSTNAME_FILE, &mut name).unwrap_or(0);
     let line = name[..read].split(|&b| b == b'\n').next().unwrap_or(&[]);
     let end = line.iter().rposition(|&b| !matches!(b, b' ' | b'\t' | b'\r')).map_or(0, |at| at + 1);
     // None, or one too long to be a name: the default.
@@ -625,7 +643,16 @@ pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
         name if name.is_empty() || name.len() > 64 || name.contains(&0) => DEFAULT_HOSTNAME,
         name => name,
     };
-    records::utsname(nodename, release, version, records::NO_DOMAIN, &mut out);
+    Names::of(nodename, records::NO_DOMAIN)
+}
+
+/// `uname`: "Linux", the release and version of `radix_linux::records`,
+/// "x86_64", and the name and domain of [`host_names`].
+pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
+    let (release, version) = (records::RELEASE.as_bytes(), records::VERSION.as_bytes());
+    let mut out = [0u8; records::UTSNAME_SIZE];
+    let names = host_names(&user.process);
+    records::utsname(names.name(), release, version, names.domain(), &mut out);
     copy_out(buffer, &out).map(|()| 0)
 }
 

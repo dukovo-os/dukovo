@@ -80,7 +80,7 @@ enum OomClass: u32 {
 /// A resource domain. `info`, `usage` and `io` need the read right;
 /// `create` and `create_process` the write right or control (since
 /// ADR 0630); the other methods need the control right.
-interface resource_domain = 0x000d version 4 {
+interface resource_domain = 0x000d version 5 {
     kind = resource_domain;
     /// Makes a domain named `name` below this one, with CPU weight
     /// `weight`, memory limit `limit_pages` (NO_LIMIT for none beyond this
@@ -165,4 +165,14 @@ interface resource_domain = 0x000d version 4 {
     method io = 11 ()
         -> (weight: u32, read_bps: u64, write_bps: u64, read_iops: u64, write_iops: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Makes the domain show the cgroup namespace of the domain in slot
+    /// `with`, as a container that has no cgroup namespace of its own
+    /// shows its maker's: its programs' `/proc/self/ns/cgroup` give that
+    /// domain's id, and those of the domains made below it afterwards too.
+    /// Fails with invalid_argument if `with` is not this domain's parent
+    /// or an ancestor of it, which a namespace of its own cannot be
+    /// replaced by. Needs the control right here and the read right on
+    /// `with`. (Since version 5, ADR 0639.)
+    method share_namespace = 12 (with: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument];
 }

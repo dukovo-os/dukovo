@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What `hull create` builds from a [`Plan`] (ADR 0635): the container's
-//! resource domain, number space, user map and host name, linuxd, the
-//! view of its root filesystem and the keeper, as kernel calls in the
-//! order [`build`] makes them, and process 1, which the keeper makes
+//! resource domain, number space, user map, host name and network space,
+//! linuxd, the view of its root filesystem and the keeper, as kernel calls
+//! in the order [`build`] makes them, and process 1, which the keeper makes
 //! ([`make_process`]).
 //!
 //! The calls go through [`System`], so that the host's tests check the
@@ -26,13 +26,31 @@
 //! it, so it passes to the nearest subreaper, which waits for it, as
 //! runc's init does.
 //!
-//! The order matters in three places:
+//! A namespace the bundle names by path (`/proc/<pid>/ns/<name>`) is
+//! that process's, found through `namespace_of`, and one it leaves out
+//! is its maker's: the domain's cgroup namespace, the person's network
+//! and IPC, the maker's own view. The IPC and cgroup namespaces of a
+//! process are files, which the keeper holds and each process of the
+//! container joins; `/dev/shm` of a container in another process's IPC
+//! namespace is a memory filesystem of its own, as a new namespace's,
+//! since it belongs to the mount table and not to the IPC namespace. The
+//! network space is made from the
+//! person's network capability, put on its segment and given its
+//! settings and published ports while Hull still holds it; the keeper
+//! keeps it for `connect`, `disconnect`, `publish` and `unpublish`, and
+//! the processes are joined with the right to use it but not to change
+//! it.
+//!
+//! The order matters in four places:
 //!
 //! - linuxd is serving before the view is built, as `proc` and `sys` are
 //!   opened from its filesystem.
 //! - process 1 joins the user map, which makes it the map's root with
 //!   every capability, before `set_credentials` narrows it to
 //!   `process.user` and `process.capabilities`.
+//! - the network space is made, put on its segment, set and published
+//!   before the keeper is given it, as the keeper's capability is the
+//!   only one with the control right that outlives `create`.
 //! - the keeper is started last, as it is given the view, the domain and
 //!   the spaces, and a process can be given capabilities only before it
 //!   runs.
@@ -45,15 +63,21 @@ pub mod layout;
 
 pub use kernel::Kernel;
 
+use std::net::IpAddr;
+
 use radix_abi::capability::Rights;
-use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind};
+use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
 use radix_abi::resource_domain::{
     IO_WEIGHT_DEFAULT, NAME_MAX, NO_LIMIT, NO_THREAD_LIMIT, WEIGHT_DEFAULT,
 };
 use radix_abi::startup;
 
 use self::layout::{Attach, Layout, Source};
-use super::plan::{CAPABILITIES, IdRange, Limits, Namespaces, Network, Plan, ProcessPlan, clean};
+use super::network::{Join, Place, Prefixes};
+use super::plan::{
+    CAPABILITIES, IdRange, Limits, Membership, Namespaces, Network, Plan, ProcessPlan, Protocol,
+    Publish, Setting, clean,
+};
 
 /// The flag of `exec_filter` that gives the process `no_new_privs` with
 /// its filter, as `process.noNewPrivileges` asks.
@@ -74,10 +98,26 @@ const PROGRAM_ENDPOINT: Rights = Rights(
     Rights::SEND.bits() | Rights::GRANT.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
 );
 
+/// To send and receive and read what is in a network space, and to copy
+/// and pass on; never to control it. What a container's processes are
+/// joined to, as Linux's `CAP_NET_ADMIN` is not theirs to take by holding
+/// the space: linuxd asks the kernel for each caller's rights (ADR 0638).
+const SPACE_GIVEN: Rights = Rights(
+    Rights::SEND.bits()
+        | Rights::RECEIVE.bits()
+        | Rights::READ.bits()
+        | Rights::COPY.bits()
+        | Rights::TRANSFER.bits(),
+);
+
 /// The keeper's slot for linuxd's endpoint, with every right, from which
 /// it gives linuxd the receive end each time it starts it. Free in
 /// radix-startup(2)'s table, after SLOT_HOST.
 pub const KEEPER_ENDPOINT: u32 = startup::SLOT_HOST + 1;
+/// The keeper's slot for the container's network space, with every right,
+/// which it joins each process to and changes for `hull network`. The
+/// last free slot before the descriptors' (SLOT_FD_BASE).
+pub const KEEPER_SPACE: u32 = startup::SLOT_HOST + 2;
 /// The keeper's descriptors: the FUSE connection and its filesystem's
 /// root, which it hands linuxd as linuxd's 3 and 4; the container's view;
 /// linuxd's root; and linuxd's program.
@@ -86,6 +126,11 @@ pub const KEEPER_FS_ROOT: u32 = 4;
 pub const KEEPER_VIEW: u32 = 5;
 pub const KEEPER_LINUXD_ROOT: u32 = 6;
 pub const KEEPER_LINUXD: u32 = 7;
+/// The keeper's descriptors for the files of the IPC and cgroup namespaces
+/// of another process that the container joins by path, each held only
+/// when the container has one.
+pub const KEEPER_IPC: u32 = 8;
+pub const KEEPER_CGROUP: u32 = 9;
 
 /// The program the keeper is: systools, by this name.
 pub const HULL: &str = "/system/commands/hull";
@@ -115,6 +160,9 @@ pub trait System {
     /// `resource_domain set_io`: the weight, and the rates read and
     /// written in bytes and in requests.
     fn set_io(&mut self, domain: u32, weight: u32, rates: [u64; 4]) -> Result<(), Failed>;
+    /// `resource_domain share_namespace`: the domain shows the cgroup
+    /// namespace of the domain in slot `with`, its parent's.
+    fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed>;
     /// `resource_domain processes`.
     fn processes(&mut self, domain: u32) -> Result<u32, Failed>;
     /// `process make_number_space`.
@@ -123,6 +171,35 @@ pub trait System {
     fn make_user_map(&mut self, users: &[u8], groups: &[u8]) -> Result<u32, Failed>;
     /// `process make_host_name`.
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed>;
+    /// `process namespace_of` the `kind` of process `pid`'s, as the
+    /// capability a process joins.
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed>;
+    /// `network make_space`, through the person's network capabilities.
+    fn make_network_space(&mut self) -> Result<u32, Failed>;
+    /// `network open_segment` of the person's segment `name`, which the
+    /// first member makes with `prefixes`.
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed>;
+    /// `network_space join_segment` of `space` on the segment in
+    /// `segment`, taking the address `v4` and `v6` give, or the next free
+    /// host where one is empty.
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed>;
+    /// `network_space leave_segment`.
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
+    /// `network_space setting` of `name`, changed to `value`.
+    fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed>;
+    /// `network_space publish`.
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
+    /// `network_space unpublish`.
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
+    /// `network_space info`: the space's place on its segment, or `None`
+    /// for a space on none.
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
     /// `capability derive` of `slot` with `rights`.
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed>;
     /// `directory map_owners` of `tree` through the user map.
@@ -141,6 +218,10 @@ pub trait System {
     fn serve_fuse(&mut self, connection: u32) -> Result<u32, Failed>;
     /// `directory make_view`, acting for `of`'s name.
     fn make_view(&mut self, of: u32) -> Result<u32, Failed>;
+    /// `directory make_view_as` with `shared_namespace`: the view of a
+    /// container with no mount namespace of its own, which shows its
+    /// maker's.
+    fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory attach` of `what` at `at`, a path in the view.
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
     /// `directory attach_under` of the folder `what` under the view's
@@ -229,6 +310,9 @@ pub struct Input<'a> {
     pub root: &'a str,
     /// The file of the container's mounts, which linuxd reads.
     pub mounts_file: &'a str,
+    /// The prefixes of the segment a network space of its own joins, as
+    /// the network's file gives them: empty for the default's.
+    pub prefixes: &'a Prefixes,
     pub held: &'a Held,
 }
 
@@ -243,28 +327,19 @@ pub struct Built {
 
 /// Refuses what Hull cannot leave out: a container without a `pid`
 /// namespace, which `--pid=host` asks for, would number its processes as
-/// the person's are, and one without a `mount` namespace would have no
-/// view.
+/// the person's are, and linuxd shows its processes by the numbers of the
+/// container's own number space. A type left out of the others shares its
+/// maker's.
 ///
 /// # Errors
 ///
 /// The namespace that is missing, named as `config.json` names it.
 pub fn check_namespaces(namespaces: Namespaces) -> Result<(), String> {
-    let missing = [
-        (
-            namespaces.pid,
-            "pid",
-            "a container's processes are numbered in a number space of its own",
-        ),
-        (namespaces.mount, "mount", "a container's files are a view of its own"),
-    ];
-    for (present, name, why) in missing {
-        if !present {
-            return Err(format!(
-                "config.json: 'linux.namespaces' has no {name} namespace, and Hull cannot run a \
-                 container without one: {why}."
-            ));
-        }
+    if namespaces.pid == Membership::Maker {
+        return Err("config.json: 'linux.namespaces' has no pid namespace, and Hull cannot run a \
+                    container without one: a container's processes are numbered in a number \
+                    space of its own."
+            .into());
     }
     Ok(())
 }
@@ -568,11 +643,138 @@ struct Objects {
     users: u32,
     /// The container's host name, or the machine's for linuxd alone.
     host: u32,
+    /// The container's network space, if it has one.
+    space: Option<u32>,
     base: u32,
     mapped: u32,
     ipc: u32,
+    /// The files of the IPC and cgroup namespaces of the processes the
+    /// bundle's paths name.
+    ipc_namespace: Option<u32>,
+    cgroup_namespace: Option<u32>,
     endpoint: u32,
     fs_root: u32,
+}
+
+/// The container's number space: that of the process a path names, or one
+/// of its own.
+fn number_space(sys: &mut dyn System, pid: Membership) -> Result<u32, String> {
+    match pid {
+        Membership::Of(pid) => sys.namespace_of(pid, NamespaceKind::Numbers),
+        Membership::New | Membership::Maker => sys.make_number_space(),
+    }
+}
+
+/// The file of the namespace of `kind` of the process a path names, for
+/// a container that joins one: its IPC and cgroup namespaces, which no
+/// capability stands for.
+fn namespace_file(
+    sys: &mut dyn System,
+    membership: Membership,
+    kind: NamespaceKind,
+) -> Result<Option<u32>, String> {
+    match membership {
+        Membership::Of(pid) => sys.namespace_of(pid, kind).map(Some),
+        Membership::New | Membership::Maker => Ok(None),
+    }
+}
+
+/// The container's user map: that of the process a path names, or one of
+/// its own from the plan's ranges. A container with no `user` namespace
+/// has one too, of the process's own ids, which `set_credentials` needs.
+fn user_map(sys: &mut dyn System, plan: &Plan) -> Result<u32, String> {
+    match plan.namespaces.user {
+        Membership::Of(pid) => sys.namespace_of(pid, NamespaceKind::Users),
+        Membership::New | Membership::Maker => {
+            sys.make_user_map(&triples(&plan.id_maps.users), &triples(&plan.id_maps.groups))
+        }
+    }
+}
+
+/// The container's host name: that of the process a path names, its own,
+/// or the machine's for a container with no `uts` namespace, which only
+/// linuxd shows (its processes are in none).
+fn host_name(sys: &mut dyn System, input: &Input<'_>) -> Result<u32, String> {
+    let plan = input.plan;
+    match plan.namespaces.uts {
+        Membership::Of(pid) => sys.namespace_of(pid, NamespaceKind::Host),
+        Membership::New => sys.make_host_name(
+            plan.hostname.as_deref().unwrap_or_default(),
+            plan.domainname.as_deref().unwrap_or_default(),
+        ),
+        Membership::Maker => sys.make_host_name(input.machine_name, ""),
+    }
+}
+
+/// Sets each of `settings` in `space`.
+fn apply_settings(sys: &mut dyn System, space: u32, settings: &[Setting]) -> Result<(), String> {
+    for setting in settings {
+        sys.set_setting(space, setting.name, &setting.value)?;
+    }
+    Ok(())
+}
+
+/// The container's network space, if it has one: the space of the process
+/// a path names, or one made for it, with a place on its segment, the
+/// plan's settings and its ports published. A container on the person's
+/// own network has none: its parameters are recorded and not set.
+fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>, String> {
+    let plan = input.plan;
+    match &plan.network {
+        Network::Host => Ok(None),
+        Network::Join(pid) => {
+            let space = sys.namespace_of(*pid, NamespaceKind::Network)?;
+            apply_settings(sys, space, &plan.sysctl)?;
+            Ok(Some(space))
+        }
+        Network::Space { segment, publish } => {
+            let space = sys.make_network_space()?;
+            let place = sys.open_segment(segment, input.prefixes)?;
+            // The place keeps the segment alive.
+            let joined = sys.join_segment(space, place, &[], &[]);
+            sys.close(place);
+            joined?;
+            apply_settings(sys, space, &plan.sysctl)?;
+            for port in publish {
+                sys.publish(space, port)?;
+            }
+            Ok(Some(space))
+        }
+    }
+}
+
+/// `hull network connect`: the space in `space` takes a place on the
+/// network `join` names, at the address it gives or the next free host.
+///
+/// # Errors
+///
+/// That the space is on a segment already, or the step that failed.
+pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), String> {
+    if let Some(place) = sys.place(space)? {
+        return Err(format!(
+            "the container is on the network {} already: disconnect it first",
+            place.segment
+        ));
+    }
+    let prefixes = join.network.prefixes()?;
+    let (v4, v6) = match join.ip {
+        Some(IpAddr::V4(address)) => (address.octets().to_vec(), Vec::new()),
+        Some(IpAddr::V6(address)) => (Vec::new(), address.octets().to_vec()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let segment = sys.open_segment(&join.network.name, &prefixes)?;
+    let joined = sys.join_segment(space, segment, &v4, &v6);
+    sys.close(segment);
+    joined
+}
+
+/// `hull network disconnect`: the space leaves its segment.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn disconnect(sys: &mut dyn System, space: u32) -> Result<(), String> {
+    sys.leave_segment(space)
 }
 
 fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Built, String> {
@@ -585,29 +787,46 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     if let Some((weight, rates)) = io {
         sys.set_io(domain, weight, rates)?;
     }
-    let numbers = sys.make_number_space()?;
-    let users = sys.make_user_map(&triples(&plan.id_maps.users), &triples(&plan.id_maps.groups))?;
-    let host = if plan.namespaces.uts {
-        sys.make_host_name(
-            plan.hostname.as_deref().unwrap_or_default(),
-            plan.domainname.as_deref().unwrap_or_default(),
-        )?
-    } else {
-        sys.make_host_name(input.machine_name, "")?
-    };
+    // Without a cgroup namespace of its own, the domain shows its
+    // maker's: the person's domain, which it was made below.
+    if plan.namespaces.cgroup == Membership::Maker {
+        sys.share_cgroup_namespace(domain, startup::SLOT_DOMAIN)?;
+    }
+    let numbers = number_space(sys, plan.namespaces.pid)?;
+    let users = user_map(sys, plan)?;
+    let host = host_name(sys, input)?;
+    let space = network_space(sys, input)?;
     // Without the bypass right or control: the views act for the person.
     let base = sys.narrow(startup::SLOT_ROOT, GIVEN)?;
     // The container's files of the person's are opened through the map,
     // so that owners show as the container's ids (ADR 0632).
     let mapped = sys.map_owners(base, users)?;
-    let ipc = if plan.namespaces.ipc {
-        sys.memory_filesystem(base)?
-    } else {
+    // The container's `/dev/shm` is its own memory filesystem in an IPC
+    // namespace of its own and in another process's: a mount of the mount
+    // table, which that namespace does not change.
+    let ipc_namespace = namespace_file(sys, plan.namespaces.ipc, NamespaceKind::Ipc)?;
+    let cgroup_namespace = namespace_file(sys, plan.namespaces.cgroup, NamespaceKind::Cgroup)?;
+    let ipc = if plan.namespaces.ipc == Membership::Maker {
         sys.open(mapped, "/devices/shm", true, true)?
+    } else {
+        sys.memory_filesystem(base)?
     };
     let endpoint = sys.make_endpoint()?;
     let fs_root = sys.serve_fuse(held.connection)?;
-    let o = Objects { domain, numbers, users, host, base, mapped, ipc, endpoint, fs_root };
+    let o = Objects {
+        domain,
+        numbers,
+        users,
+        host,
+        space,
+        base,
+        mapped,
+        ipc,
+        ipc_namespace,
+        cgroup_namespace,
+        endpoint,
+        fs_root,
+    };
     let processes = sys.processes(domain)?;
     let daemon_root = sys.make_view(base)?;
     let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
@@ -720,7 +939,12 @@ fn build_view(
     // name, so every call by path in the container shows owners through
     // the map and passes the mapped gate (ADR 0632), as a place attached
     // keeps no capability's map of its own.
-    let view = sys.make_view(o.mapped)?;
+    // Without a mount namespace of its own, its maker's.
+    let view = if input.plan.namespaces.mount.is_new() {
+        sys.make_view(o.mapped)?
+    } else {
+        sys.make_view_shared(o.mapped)?
+    };
     let rootfs = sys.open(o.mapped, input.rootfs, true, !input.plan.root_read_only)?;
     let sources = Sources {
         rootfs: Some(rootfs),
@@ -770,16 +994,25 @@ fn start_keeper(
         (daemon.root, fd(KEEPER_LINUXD_ROOT), Rights::ALL),
         (held.linuxd, fd(KEEPER_LINUXD), Rights::ALL),
     ];
+    if let Some(space) = o.space {
+        shares.push((space, KEEPER_SPACE, Rights::ALL));
+    }
+    if let Some(file) = o.ipc_namespace {
+        shares.push((file, fd(KEEPER_IPC), Rights::ALL));
+    }
+    if let Some(file) = o.cgroup_namespace {
+        shares.push((file, fd(KEEPER_CGROUP), Rights::ALL));
+    }
     for (n, &slot) in (0..).zip(&held.daemon_stdio) {
         shares.push((slot, fd(n), Rights::ALL));
     }
     for (from, to, rights) in shares {
         sys.share(child, from, to, rights)?;
     }
-    // What it passes on to the processes `exec` starts, as process 1 has.
-    if input.plan.network == Network::Host {
-        sys.give_network(child)?;
-    }
+    // What it passes on to the processes `exec` starts, as process 1 has,
+    // when the container is on the person's network; and what it opens
+    // segments through for `hull network connect`, when it is not.
+    sys.give_network(child)?;
     sys.give_jit(child)?;
     let args = keeper_args(input.root, input.id, linuxd, &daemon.mounts_file);
     let args: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
@@ -870,7 +1103,8 @@ pub fn exec_in_view(
 
 /// What the keeper puts each process of a container in, process 1 and
 /// those of `exec`, as it holds them: the domain, the view, the number
-/// space, user map and host name, and linuxd's endpoint.
+/// space, user map, host name, network space and the files of the IPC and
+/// cgroup namespaces it joined by path, and linuxd's endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct Joined {
     pub domain: u32,
@@ -879,6 +1113,15 @@ pub struct Joined {
     pub users: u32,
     /// The host name, for a container with a `uts` namespace.
     pub host: Option<u32>,
+    /// The network space, for a container with a `network` namespace; the
+    /// person's own network is given to a container without one.
+    pub network: Option<u32>,
+    /// The file of the IPC namespace of the process a path names, for a
+    /// container that joined one: a process of its own has the IPC
+    /// namespace its maker's, or one `unshare` makes.
+    pub ipc: Option<u32>,
+    /// The file of the cgroup namespace of the process a path names.
+    pub cgroup: Option<u32>,
     pub endpoint: u32,
 }
 
@@ -907,10 +1150,9 @@ pub fn make_process(
     process: &ProcessPlan,
     filter: Option<&[u8]>,
     descriptors: &[(u32, u32)],
-    network: Network,
 ) -> Result<Made, String> {
     let slot = sys.create_process_in(joined.domain)?;
-    match set_up(sys, slot, joined, process, filter, descriptors, network) {
+    match set_up(sys, slot, joined, process, filter, descriptors) {
         Ok((local, machine)) => Ok(Made { slot, local, machine }),
         Err(why) => {
             sys.close(slot);
@@ -927,12 +1169,23 @@ fn set_up(
     process: &ProcessPlan,
     filter: Option<&[u8]>,
     descriptors: &[(u32, u32)],
-    network: Network,
 ) -> Result<(u64, u64), String> {
     sys.join(child, joined.numbers)?;
     sys.join(child, joined.users)?;
     if let Some(host) = joined.host {
         sys.join(child, host)?;
+    }
+    for file in [joined.ipc, joined.cgroup].into_iter().flatten() {
+        sys.join(child, file)?;
+    }
+    if let Some(space) = joined.network {
+        // Without the control right, as Linux's CAP_NET_ADMIN is not had
+        // by holding the namespace: linuxd gives each caller what its
+        // capabilities allow.
+        let given = sys.narrow(space, SPACE_GIVEN)?;
+        let joined = sys.join(child, given);
+        sys.close(given);
+        joined?;
     }
     prepare(sys, child, process, filter)?;
     let mut shares = vec![
@@ -946,7 +1199,7 @@ fn set_up(
     for (from, to, rights) in shares {
         sys.share(child, from, to, rights)?;
     }
-    if network == Network::Host {
+    if joined.network.is_none() {
         sys.give_network(child)?;
     }
     sys.give_jit(child)?;
@@ -972,9 +1225,8 @@ pub fn exec_process(
     process: &ProcessPlan,
     filter: Option<&[u8]>,
     descriptors: &[(u32, u32)],
-    network: Network,
 ) -> Result<(u64, u64), String> {
-    let made = make_process(sys, joined, process, filter, descriptors, network)?;
+    let made = make_process(sys, joined, process, filter, descriptors)?;
     let started = exec_in_view(sys, joined.view, made.slot, &program_of(process));
     sys.close(made.slot);
     started.map(|()| (made.local, made.machine))

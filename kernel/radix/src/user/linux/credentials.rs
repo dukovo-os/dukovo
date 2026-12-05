@@ -15,6 +15,7 @@ use radix_linux::credentials::{Credentials, GROUPS_MAX, Sets};
 use radix_linux::errno::{EINVAL, ESRCH};
 use radix_linux::system::{self as lx, CapSets};
 use radix_vfs::mem::KArc;
+use radix_vfs::owners::OVERFLOW_ID;
 
 use super::{Result, copy_in, copy_out, fail};
 use crate::user::UserRef;
@@ -77,15 +78,28 @@ pub fn set_fs_id(process: &ProcessObject, id: u64, group: bool) -> Result<u64> {
     })
 }
 
+/// The id `id`, of a group if `group`, as a process in `inside`'s map sees
+/// it: Linux's overflow id for one the map holds none of, as
+/// `from_kuid_munged` gives it, which is every id until a map made by
+/// `unshare(CLONE_NEWUSER)` has its ranges.
+fn shown(inside: &Inside, group: bool, id: u32) -> u32 {
+    let held = if group { inside.map.map.has_group(id) } else { inside.map.map.has_user(id) };
+    if held { id } else { OVERFLOW_ID }
+}
+
 /// `getuid`, `geteuid`, `getgid` and `getegid`.
 pub fn get_id(inside: &Inside, group: bool, effective: bool) -> u64 {
     let now = &inside.credentials;
-    u64::from(match (group, effective) {
-        (false, false) => now.user,
-        (false, true) => now.effective_user,
-        (true, false) => now.group,
-        (true, true) => now.effective_group,
-    })
+    u64::from(shown(
+        inside,
+        group,
+        match (group, effective) {
+            (false, false) => now.user,
+            (false, true) => now.effective_user,
+            (true, false) => now.group,
+            (true, true) => now.effective_group,
+        },
+    ))
 }
 
 /// `getresuid(ruid, euid, suid)`, and `getresgid` with `group`.
@@ -97,7 +111,7 @@ pub fn get_res_ids(inside: &Inside, at: &[u64], group: bool) -> Result<u64> {
         [now.user, now.effective_user, now.saved_user]
     };
     for (&address, id) in at.iter().zip(ids) {
-        copy_out(address, &id.to_le_bytes())?;
+        copy_out(address, &shown(inside, group, id).to_le_bytes())?;
     }
     Ok(0)
 }
@@ -116,7 +130,7 @@ pub fn getgroups(inside: &Inside, size: u64, list: u64) -> Result<u64> {
     }
     let mut bytes = [0u8; GROUPS_MAX * 4];
     for (n, group) in groups.iter().enumerate() {
-        bytes[4 * n..4 * n + 4].copy_from_slice(&group.to_le_bytes());
+        bytes[4 * n..4 * n + 4].copy_from_slice(&shown(inside, true, *group).to_le_bytes());
     }
     copy_out(list, &bytes[..groups.len() * 4])?;
     Ok(groups.len() as u64)
@@ -137,7 +151,7 @@ pub fn setgroups(process: &ProcessObject, size: u64, list: u64) -> Result<u64> {
     }
     change(process, |now, inside| {
         let map = &*inside.map;
-        now.setgroups(map, &groups[..size], map.groups_set()).map(|new| (0, new))
+        now.setgroups(map, &groups[..size], map.may_setgroups()).map(|new| (0, new))
     })
 }
 

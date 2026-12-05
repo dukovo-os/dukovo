@@ -59,6 +59,10 @@
 //! [`Loopback`] is the link of the loopback interface, whose packets come
 //! back to it.
 //!
+//! Which ports sockets hold, in the machine's tables or a network space's
+//! own, is [`ports`] (ADR 0183, ADR 0638). Which way a network space's
+//! packets go and which addresses its segment gives are [`subnet`].
+//!
 //! The tests run two stacks on the host, joined by a simulated wire, and
 //! one on a loopback link.
 
@@ -72,10 +76,12 @@ pub mod filter;
 pub mod ipv6;
 pub mod layer2;
 mod loopback;
+pub mod ports;
 #[cfg(kani)]
 mod proofs;
 pub mod reports;
 mod sockets;
+pub mod subnet;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -87,7 +93,11 @@ mod tests_multicast;
 #[cfg(test)]
 mod tests_neighbours;
 #[cfg(test)]
+mod tests_ports;
+#[cfg(test)]
 mod tests_reports;
+#[cfg(test)]
+mod tests_subnet;
 #[cfg(test)]
 mod tests_tap;
 #[cfg(test)]
@@ -947,9 +957,18 @@ impl<L: Link> Stack<L> {
         self.sockets.iter().filter_map(|(_, socket)| Shown::of(socket))
     }
 
-    /// Whether `address` is one of the interface's own.
+    /// Whether `address` is one of the interface's own: every address if
+    /// [`set_any_ip`](Self::set_any_ip) is on.
     pub fn has_address(&self, address: impl Into<IpAddress>) -> bool {
         self.iface.has_ip_addr(address.into())
+    }
+
+    /// Has the interface take the packets of every address as its own, as
+    /// smoltcp's AnyIP does, so that a stack that stands for a network
+    /// of many hosts holds the addresses of none of them (ADR 0638): a
+    /// socket bound to an address takes the packets of that address alone.
+    pub fn set_any_ip(&mut self, on: bool) {
+        self.iface.set_any_ip(on);
     }
 
     /// Whether `to` is on one of the interface's networks: for IPv6, a

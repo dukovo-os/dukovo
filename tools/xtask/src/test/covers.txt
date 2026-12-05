@@ -350,6 +350,11 @@ containers-monitor tools/xtask/src/test/container_fixtures.rs tools/xtask/src/te
 containers-monitor tools/xtask/src/test/cases/containers-runtime.rs
 containers-monitor userspace/programs/systools/src/hull/ userspace/programs/linuxd/
 containers-monitor userspace/posix/podman-steps.c
+containers-network kernel/radix/src/net/ kernel/radix/src/fs/inet.rs kernel/radix/src/user/network_space.rs
+containers-network kernel/radix/src/user/network.rs kernel/radix/src/user/linux/ kernel/lib/linux/
+containers-network tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-network tools/xtask/src/test/cases/containers-runtime.rs userspace/programs/linuxd/
+containers-network userspace/programs/systools/src/hull/ userspace/programs/systools/src/firewall.rs
 containers-runtime kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
 containers-runtime tools/xtask/src/test/containers-fixtures.toml tools/xtask/src/test/cases/containers-monitor.rs
 containers-runtime userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/

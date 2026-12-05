@@ -58,6 +58,8 @@ const ROOT: i32 = 4;
 /// Linux's x86-64 call numbers that linuxd answers, from Linux's call
 /// table (`arch/x86/entry/syscalls/syscall_64.tbl`).
 pub mod nr {
+    /// `ioctl`.
+    pub const IOCTL: u64 = 16;
     /// `socket`.
     pub const SOCKET: u64 = 41;
     /// `connect`.
@@ -211,6 +213,7 @@ pub fn handle(
     netlinks: &Netlinks,
 ) -> Answer {
     match number {
+        nr::IOCTL => netlinks.interface_ioctl(process, args),
         nr::SOCKET if args[0] == AF_NETLINK => netlinks.socket(process, args),
         // Families the kernel does not know.
         nr::SOCKET => Err(libc::EAFNOSUPPORT),
@@ -263,5 +266,23 @@ mod tests {
             handle(&mut process, nr::SOCKET, &[2, 1, 0, 0, 0, 0], &netlinks),
             Err(libc::EAFNOSUPPORT)
         );
+    }
+
+    #[test]
+    fn an_ioctl_is_answered_as_an_interface_request_or_refused_as_none() {
+        let netlinks = Netlinks::new(Box::new(netlink::NoFiles));
+        let mut process = Fake::new(Who::default(), 0x1000, 64);
+        let socket = u64::try_from(process.open_socket().unwrap()).unwrap();
+        // FIONBIO is the kernel's to answer, and no request of linuxd's.
+        let others = [socket, 0x5421, 0x1000, 0, 0, 0];
+        assert_eq!(handle(&mut process, nr::IOCTL, &others, &netlinks), Err(libc::ENOTTY));
+        assert_eq!(
+            handle(&mut process, nr::IOCTL, &[9, 0x5421, 0x1000, 0, 0, 0], &netlinks),
+            Err(libc::EBADF)
+        );
+        // SIOCGIFFLAGS of a name no link has: the request got to its
+        // handler, which looked for the interface.
+        let flags = [socket, 0x8913, 0x1000, 0, 0, 0];
+        assert_eq!(handle(&mut process, nr::IOCTL, &flags, &netlinks), Err(libc::ENODEV));
     }
 }

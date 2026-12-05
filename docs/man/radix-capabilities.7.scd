@@ -216,6 +216,21 @@ rights listed, plus *copy* and *transfer*, which every kind has.
 	them with *get*; *write*, to change them with *set* or the Linux
 	table's *sethostname* and *setdomainname*.
 
+*network space*
+	The network a container's programs have, as a Linux network
+	namespace gives it: a loopback of its own, tables of ports of its
+	own, at most one place on a named segment, the ports it publishes and
+	four settings. A network capability's *make_space* makes one (see
+	*radix-network-space*(2), *radix-network*(2) and ADR 0638), keeping
+	that capability's rights and ports as what its sockets may use of the
+	machine; a program holds it in *SLOT_NETWORK* (*radix-startup*(2)).
+	Rights: *send* and *receive*, to make sockets in it, a ping socket
+	needing *send*; *read*, to read its links and its place with *links*
+	and *info*; *control*, to put it on a segment and take it off, publish
+	ports, and change its links, addresses and settings. A segment's
+	capability, from *open_segment*, is of this kind too, with every
+	right, and only *join_segment* takes it.
+
 # RIGHTS
 
 The fifteen rights are *read*, *write*, *execute*, *send*, *receive*,
@@ -359,7 +374,7 @@ Operations on capabilities fail with one of these, and change nothing:
 At boot the kernel reports its store:
 
 ```
-Capabilities: ready; 31 object kinds, 15 rights, spaces of up to 65536 slots, derivations up to 64 deep
+Capabilities: ready; 32 object kinds, 15 rights, spaces of up to 65536 slots, derivations up to 64 deep
 ```
 
 The *kdb* command *caps* counts the spaces, capabilities and objects by

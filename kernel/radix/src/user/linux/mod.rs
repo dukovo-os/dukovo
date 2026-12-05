@@ -49,8 +49,9 @@ mod ipc;
 mod kernel_files;
 mod magic;
 mod memory;
+mod mounts;
 mod names;
-mod namespaces;
+pub(crate) mod namespaces;
 mod notify;
 mod paths;
 mod poll;
@@ -67,8 +68,8 @@ use radix_abi::Status;
 use radix_abi::errors::Kernel;
 use radix_hal::{SyscallRegs, UserMode};
 use radix_ipc::info::Info;
-use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, EPERM};
-use radix_linux::nr;
+use radix_linux::errno::{self, EAFNOSUPPORT, EINTR, ENOSYS, ENOTSOCK, ENOTTY, EPERM};
+use radix_linux::{flags, nr};
 use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub use robust::ending;
@@ -236,6 +237,14 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::PWRITEV => descriptors::pwritev(me, user, a[0], a[1], a[2], a[3])?,
         nr::CLOSE_RANGE => descriptors::close_range(me, user, a[0], a[1], a[2])?,
         nr::LSEEK => descriptors::lseek(me, user, a[0], a[1], a[2])?,
+        // An interface request (SIOCGIFFLAGS and the others) has no answer
+        // of the kernel's: it goes to linuxd (`forward`), which lists the
+        // links as its netlink sockets do, so that the two agree. A program
+        // without linuxd gets what any descriptor that takes no such request
+        // does.
+        nr::IOCTL if flags::is_interface_request(a[1] as u32) => {
+            forward::forward(me, user, regs.number, a).unwrap_or(Err(Error::Errno(ENOTTY)))?
+        }
         nr::IOCTL => descriptors::ioctl(me, user, a[0], a[1], a[2])?,
         nr::ACCESS => names::faccessat(user, paths::AT_FDCWD, a[0], a[1], 0)?,
         nr::FACCESSAT => names::faccessat(user, a[0], a[1], a[2], 0)?,
@@ -438,6 +447,11 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::FUTEX => time::futex(user, a)?,
         nr::UNAME => process::uname(user, a[0])?,
         nr::SETNS => namespaces::setns(user, a[0], a[1])?,
+        nr::UNSHARE => namespaces::unshare(user, a[0])?,
+        nr::MOUNT => mounts::mount(user, a[0], a[1], a[2], a[3], a[4])?,
+        nr::UMOUNT2 => mounts::umount2(user, a[0], a[1])?,
+        nr::PIVOT_ROOT => mounts::pivot_root(user, a[0], a[1])?,
+        nr::CHROOT => mounts::chroot(user, a[0])?,
         nr::SETHOSTNAME => process::sethostname(user, a[0], a[1], false)?,
         nr::SETDOMAINNAME => process::sethostname(user, a[0], a[1], true)?,
         nr::GETUID => system::get_id(me, user, false, false)?,
@@ -490,14 +504,9 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         | nr::KEXEC_FILE_LOAD
         | nr::INIT_MODULE
         | nr::FINIT_MODULE => return fail(ENOSYS),
-        nr::REBOOT
-        | nr::MOUNT
-        | nr::UMOUNT2
-        | nr::PIVOT_ROOT
-        | nr::SWAPON
-        | nr::SWAPOFF
-        | nr::SETTIMEOFDAY
-        | nr::CLOCK_SETTIME => return fail(EPERM),
+        nr::REBOOT | nr::SWAPON | nr::SWAPOFF | nr::SETTIMEOFDAY | nr::CLOCK_SETTIME => {
+            return fail(EPERM);
+        }
         // Any other: linuxd's, if the program has it (ADR 0618).
         number => forward::forward(me, user, number, a).unwrap_or(Err(Error::Errno(ENOSYS)))?,
     };

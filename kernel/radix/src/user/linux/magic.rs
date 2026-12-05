@@ -5,7 +5,10 @@
 //! 0620): `/proc/self/exe`, `cwd`, `root`, `fd/<n>` and `ns/<name>` (ADR
 //! 0634, `super::namespaces`), the same beneath
 //! `/proc/thread-self` and `/proc/<its own number>`, and `/dev/fd/<n>`,
-//! `/dev/stdin`, `/dev/stdout` and `/dev/stderr`.
+//! `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. Of another process of
+//! the caller's real user, in the caller's number space or below, the
+//! `ns/<name>` links and `uid_map`, `gid_map` and `setgroups` (ADR 0639),
+//! whether or not linuxd serves `/proc`.
 //!
 //! linuxd serves `/proc` in a Linux view, with these as symbolic links to
 //! paths; but a descriptor's object need not have a path (a pipe, a
@@ -16,19 +19,21 @@
 //! last link (`open`, `stat`, `access`, `execve`) goes where it leads
 //! ([`lead`]): the program's file, the working directory or the root by
 //! their paths, and a descriptor as the descriptor itself, so that
-//! `/dev/stdin` and bash's `/dev/fd/63` reach a pipe. A link of another
-//! process's, and one met part-way through a walk, are linuxd's.
+//! `/dev/stdin` and bash's `/dev/fd/63` reach a pipe. The other links of
+//! another process's, and one met part-way through a walk, are linuxd's.
 
 use alloc::vec::Vec;
 
 use radix_abi::startup::SLOT_FD_BASE;
 use radix_linux::errno::{EFAULT, ENOENT, ENOMEM};
-use radix_linux::magic::{Magic, Namespace, parse};
+use radix_linux::magic::{Magic, MapFile, Namespace, parse};
 use radix_mm::Kmalloc;
 
+use super::namespaces::{self, Subject};
 use super::{Error, Result, fail, kmalloc};
 use crate::user::UserRef;
 use crate::user::objects::{self, Object};
+use crate::user::process::ProcessRef;
 
 /// Where a call that follows a last link goes for one of [`Magic`]'s.
 pub enum Lead {
@@ -36,18 +41,32 @@ pub enum Lead {
     Path(Vec<u8, Kmalloc>),
     /// To the descriptor itself.
     Descriptor(u64),
-    /// To a file of the namespace.
-    Namespace(Namespace),
+    /// To a file of the namespace of the caller's own process, or of
+    /// another's.
+    Namespace(Subject, Namespace),
+    /// To the file of a process, the caller's own or another's, that gives
+    /// or sets the ids of its user map: opened only, as the files
+    /// `/proc/<n>/uid_map`, `gid_map` and `setgroups` are linuxd's to stat.
+    Map(ProcessRef, MapFile),
 }
 
 /// Where `path` leads `user`'s call that follows a last link, if it names
 /// one of [`Magic`]'s: ENOENT for a program whose path is unknown, as for
-/// a descriptor that is not open, which the call finds out.
-pub fn lead(user: &UserRef, path: &[u8]) -> Result<Option<Lead>> {
+/// a descriptor that is not open, which the call finds out, and for a
+/// process that is not there; EACCES for another real user's. A map file is
+/// a lead only for an `open` (`opening`): the other calls leave it to linuxd.
+pub fn lead(user: &UserRef, path: &[u8], opening: bool) -> Result<Option<Lead>> {
     let Some(magic) = parse(path, user.process.local_number()) else { return Ok(None) };
     Ok(Some(match magic {
         Magic::Fd(fd) | Magic::Standard(fd) => Lead::Descriptor(u64::from(fd)),
-        Magic::Namespace(namespace) => Lead::Namespace(namespace),
+        Magic::Namespace(whose, namespace) => {
+            Lead::Namespace(namespaces::subject(user, whose)?, namespace)
+        }
+        Magic::Map(..) if !opening => return Ok(None),
+        Magic::Map(whose, file) => {
+            let process = namespaces::subject(user, whose)?.unwrap_or_else(|| user.process.clone());
+            Lead::Map(process, file)
+        }
         Magic::Exe => Lead::Path(program(user)?),
         Magic::Cwd => Lead::Path(directory(user)?),
         Magic::Root => Lead::Path(copied(b"/")?),
@@ -74,7 +93,11 @@ pub fn target(user: &UserRef, path: &[u8]) -> Result<Option<Vec<u8, Kmalloc>>> {
             1 => b"/proc/self/fd/1",
             _ => b"/proc/self/fd/2",
         })?,
-        Magic::Namespace(namespace) => super::namespaces::target(user, namespace)?,
+        Magic::Namespace(whose, namespace) => {
+            super::namespaces::target(user, &namespaces::subject(user, whose)?, namespace)?
+        }
+        // Not a link: linuxd's to read.
+        Magic::Map(..) => return Ok(None),
     }))
 }
 

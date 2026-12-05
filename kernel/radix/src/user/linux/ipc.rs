@@ -41,7 +41,7 @@ use crate::user::{UserRef, numbers};
 
 /// Where the memory filesystem is, from the root: Linux's place, then
 /// Dukovo's.
-const PATHS: [&[u8]; 2] = [b"dev/shm", b"devices/shm"];
+pub(super) const PATHS: [&[u8]; 2] = [b"dev/shm", b"devices/shm"];
 
 /// The read and write rights, which a call that changes an object needs
 /// on the root's capability.
@@ -55,20 +55,17 @@ fn with<T>(
     needs: Rights,
     f: impl FnOnce(&IpcRef, &Caller) -> core::result::Result<T, Status>,
 ) -> Result<T> {
-    let done = files::on_directory(user, SLOT_ROOT, |found| {
-        crate::user::files::ipc_given(found, needs, &PATHS, f)
+    // The place `unshare(CLONE_NEWIPC)` or `setns` gave the process, if it
+    // has one, comes first.
+    let own = user.process.ipc();
+    let done = files::on_directory(user, SLOT_ROOT, |found| match &own {
+        Some(ipc) => crate::user::files::ipc_given_to(found, needs, ipc, f),
+        None => crate::user::files::ipc_given(found, needs, &PATHS, f),
     });
     match done {
         Err(Error::Native(status)) if is(status, Kernel::NotSupported) => fail(ENOSYS),
         done => done,
     }
-}
-
-/// The id of the System V objects `user`'s calls reach, which its
-/// `/proc/self/ns/ipc` shows: a memory filesystem's of a view's own, and
-/// `None` for the machine's, or for none.
-pub fn namespace_id(user: &UserRef) -> Option<u64> {
-    with(user, Rights::READ, |ipc, _| Ok(ipc.id())).ok().flatten()
 }
 
 /// The object number `id` a program gave, which Linux takes as an int:

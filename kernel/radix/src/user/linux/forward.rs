@@ -7,8 +7,9 @@
 //!
 //! A program that `linux run` starts has, in its slot SLOT_LINUX, an
 //! endpoint linuxd receives on. A call the table does not know, a
-//! `socket` of a family the kernel does not have, and a socket call on a
-//! descriptor that is no socket of the kernel's go there as a call
+//! `socket` of a family the kernel does not have, a socket call on a
+//! descriptor that is no socket of the kernel's, and an interface `ioctl`
+//! (`radix_linux::flags::is_interface_request`) go there as a call
 //! ([`forward`], radix-linux-call(2)): the call's number and its six
 //! arguments, which linuxd answers with Linux's result. The thread that
 //! received it takes a capability to the call with its process's
@@ -35,7 +36,8 @@ use radix_abi::endpoint::MESSAGE_WORDS;
 use radix_abi::errors::{File, Kernel};
 use radix_abi::linux_call::{
     self as abi, COPY_MAX, FORWARDED, GiveArgs, GiveFlags, GiveResults, InfoArgs, InfoResults,
-    ReadArgs, ReadStringArgs, ReadStringResults, TakeArgs, TakeResults, WriteArgs,
+    NetworkSpaceArgs, ReadArgs, ReadStringArgs, ReadStringResults, TakeArgs, TakeResults,
+    WriteArgs,
 };
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_LINUX};
 use radix_cap::{CapError, Derivation, ObjectKind, Rights, SlotRef};
@@ -199,7 +201,7 @@ pub fn method(
         abi::INFO => Rights::NONE,
         abi::READ | abi::READ_STRING => Rights::READ,
         abi::WRITE => Rights::WRITE,
-        abi::GIVE | abi::TAKE => Rights::CONTROL,
+        abi::GIVE | abi::TAKE | abi::NETWORK_SPACE => Rights::CONTROL,
         _ => return Err(error(Kernel::NoSuchMethod)),
     };
     let (_, Object::LinuxCall(call)) =
@@ -251,8 +253,42 @@ pub fn method(
             let kind = take(user, &caller, a.descriptor, a.to)?;
             answer(label, TakeResults::WORDS, TakeResults { kind }.encode())
         }
+        abi::NETWORK_SPACE => {
+            let a = NetworkSpaceArgs::decode(args)?;
+            network_space(user, &caller, a.to)?;
+            answer(label, 0, [0; 8])
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
+}
+
+/// `network_space`: a capability to the network space the calling process's
+/// sockets are made in, in slot `to` of `user`, with the read right, and
+/// the control right too if the process has CAP_NET_ADMIN in its user map,
+/// as the netlink calls that change the space need it (ADR 0638).
+///
+/// # Errors
+///
+/// invalid_argument if the process is in the machine's space.
+fn network_space(user: &UserRef, caller: &UserThread, to: u32) -> super::super::Result<()> {
+    let space = caller.process.network().ok_or(error(Kernel::InvalidArgument))?;
+    let credentials = caller.process.credentials();
+    let own = credentials.inside.as_ref().map(|inside| inside.map.clone());
+    let admin = super::super::users::capable(
+        &credentials,
+        own.as_ref(),
+        radix_linux::credentials::CAP_NET_ADMIN,
+    );
+    let rights = if admin { Rights::READ.union(Rights::CONTROL) } else { Rights::READ };
+    let mut object = Some(Object::NetworkSpace(space));
+    objects::create(
+        SlotRef::new(user.cspace, to),
+        ObjectKind::NetworkSpace,
+        rights,
+        &mut object,
+        None,
+    )
+    .map(drop)
 }
 
 /// Checks a method's buffer in the calling program: at most COPY_MAX

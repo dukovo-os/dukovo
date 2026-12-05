@@ -18,8 +18,10 @@
 //! Linux's alone, the function says which.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use super::answer::{Dump, Reply, Sender};
+use super::space::Space;
 
 /// `net.core.rmem_default` and `wmem_default`, and `rmem_max` and
 /// `wmem_max`, on a stock Linux: what a socket starts with and what a
@@ -113,9 +115,26 @@ pub(super) struct NlAddress {
 /// it asks for none, and whether it may do what only root may.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Caller {
-    /// The process's number; 0 where it is not known.
+    /// The process's number in the container's space; 0 where it is not
+    /// known.
     pub process: u64,
+    /// The process's machine number, which names its files in
+    /// `/processes`; 0 where it is not known.
+    pub machine: u64,
     pub root: bool,
+}
+
+/// Where a socket was made: the network space of the process that made it,
+/// which the socket keeps as a Linux socket keeps its network namespace,
+/// and that process's machine number, by which its routes are found when a
+/// call names no process of its own.
+#[derive(Clone, Default)]
+pub(super) struct Origin {
+    /// The space, if the process was in one; none for the machine's
+    /// network.
+    pub space: Option<Arc<dyn Space>>,
+    /// The process's machine number.
+    pub process: u64,
 }
 
 /// One netlink socket.
@@ -142,11 +161,14 @@ struct Socket {
     max_receive: usize,
     /// Whether an answer was dropped for want of room.
     overrun: bool,
+    /// Where it was made.
+    origin: Origin,
 }
 
 impl Socket {
-    fn new(kind: i32) -> Socket {
+    fn new(kind: i32, origin: Origin) -> Socket {
         Socket {
+            origin,
             kind,
             portid: 0,
             bound: false,
@@ -315,6 +337,10 @@ fn buffer(requested: i32, minimum: i32) -> i32 {
 pub(super) struct Prepared {
     /// Who the answers go to.
     pub sender: Sender,
+    /// The machine number of the process whose `/processes/<n>/net` lists
+    /// the routes of the socket's space: the caller's, else the one that
+    /// made the socket.
+    pub process: u64,
     /// The largest datagram the socket may send, with Linux's 32 bytes
     /// of overhead left out.
     pub sndbuf: usize,
@@ -331,11 +357,11 @@ pub(super) struct Table {
 }
 
 impl Table {
-    /// Makes a socket of `kind` (SOCK_RAW or SOCK_DGRAM) and gives its
-    /// number, which is never used again.
-    pub fn create(&mut self, kind: i32) -> u64 {
+    /// Makes a socket of `kind` (SOCK_RAW or SOCK_DGRAM) that was made as
+    /// `origin` says, and gives its number, which is never used again.
+    pub fn create(&mut self, kind: i32, origin: Origin) -> u64 {
         self.last += 1;
-        self.sockets.insert(self.last, Socket::new(kind));
+        self.sockets.insert(self.last, Socket::new(kind, origin));
         self.last
     }
 
@@ -464,9 +490,11 @@ impl Table {
             sender: Sender {
                 pid: socket.portid,
                 root: caller.root,
+                space: socket.origin.space.clone(),
                 cap_ack: socket.has(NETLINK_CAP_ACK),
                 dump_running: socket.dump.is_some(),
             },
+            process: if caller.machine != 0 { caller.machine } else { socket.origin.process },
             // A buffer is never smaller than SNDBUF_MIN.
             sndbuf: socket.sndbuf.saturating_sub(32) as usize,
             delivers,
@@ -559,7 +587,7 @@ mod tests {
     use super::*;
 
     fn caller(process: u64) -> Caller {
-        Caller { process, root: false }
+        Caller { process, machine: 0, root: false }
     }
 
     fn kernel(groups: u32) -> NlAddress {
@@ -569,7 +597,7 @@ mod tests {
     #[test]
     fn a_socket_binds_to_its_process_number() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         table.bind(id, &caller(4242), kernel(0)).unwrap();
         assert_eq!(table.name(id), Ok(kernel_named(4242, 0)));
     }
@@ -581,9 +609,9 @@ mod tests {
     #[test]
     fn a_second_socket_of_a_process_takes_a_number_counting_down_from_minus_4096() {
         let mut table = Table::default();
-        let first = table.create(3);
-        let second = table.create(3);
-        let third = table.create(3);
+        let first = table.create(3, Origin::default());
+        let second = table.create(3, Origin::default());
+        let third = table.create(3, Origin::default());
         for id in [first, second, third] {
             table.bind(id, &caller(100), kernel(0)).unwrap();
         }
@@ -594,10 +622,10 @@ mod tests {
     #[test]
     fn a_number_is_free_again_when_its_socket_is_gone() {
         let mut table = Table::default();
-        let first = table.create(3);
+        let first = table.create(3, Origin::default());
         table.bind(first, &caller(100), kernel(0)).unwrap();
         table.remove(first);
-        let second = table.create(3);
+        let second = table.create(3, Origin::default());
         table.bind(second, &caller(100), kernel(0)).unwrap();
         assert_eq!(table.name(second).unwrap().pid, 100);
     }
@@ -605,8 +633,8 @@ mod tests {
     #[test]
     fn a_number_that_is_asked_for_and_taken_is_in_use() {
         let mut table = Table::default();
-        let first = table.create(3);
-        let second = table.create(3);
+        let first = table.create(3, Origin::default());
+        let second = table.create(3, Origin::default());
         table.bind(first, &caller(1), NlAddress { pid: 77, groups: 0 }).unwrap();
         let taken = table.bind(second, &caller(1), NlAddress { pid: 77, groups: 0 });
         assert_eq!(taken, Err(libc::EADDRINUSE));
@@ -616,7 +644,7 @@ mod tests {
     #[test]
     fn a_bound_socket_keeps_its_number_and_takes_new_groups() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         table.bind(id, &caller(5), kernel(0)).unwrap();
         assert_eq!(table.bind(id, &caller(5), NlAddress { pid: 6, groups: 0 }), Err(libc::EINVAL));
         // Binding with number 0 to a socket that has one is also a
@@ -629,12 +657,12 @@ mod tests {
     #[test]
     fn connecting_binds_and_only_the_kernel_is_there_to_connect_to() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         table.connect(id, &caller(9), kernel(0)).unwrap();
         assert_eq!(table.name(id).unwrap().pid, 9);
         let someone = NlAddress { pid: 5, groups: 0 };
         assert_eq!(table.connect(id, &caller(9), someone), Err(libc::EPERM));
-        let root = Caller { process: 9, root: true };
+        let root = Caller { process: 9, machine: 0, root: true };
         assert_eq!(table.connect(id, &root, someone), Err(libc::ECONNREFUSED));
         assert_eq!(table.connect(id, &root, kernel(1)), Ok(()));
     }
@@ -663,7 +691,7 @@ mod tests {
     #[test]
     fn socket_options_report_what_the_socket_is() {
         let mut table = Table::default();
-        let id = table.create(2);
+        let id = table.create(2, Origin::default());
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_TYPE, 4)), 2);
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_PROTOCOL, 4)), 0);
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_DOMAIN, 4)), 16);
@@ -675,7 +703,7 @@ mod tests {
     #[test]
     fn a_socket_option_is_cut_to_the_room_it_is_given() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 8), Ok(3i32.to_ne_bytes().to_vec()));
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 1), Ok(vec![3u8]));
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 0), Ok(Vec::new()));
@@ -684,9 +712,9 @@ mod tests {
     #[test]
     fn buffer_sizes_are_set_and_forced_by_whoever_may() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
-        let root = Caller { process: 1, root: true };
+        let root = Caller { process: 1, machine: 0, root: true };
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_RCVBUF, 4)), 2_304);
         assert_eq!(
@@ -702,7 +730,7 @@ mod tests {
     #[test]
     fn an_int_option_with_no_int_is_invalid_for_a_socket_and_off_for_netlink() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         assert_eq!(table.set_option(id, SOL_SOCKET, SO_PASSCRED, None, &user), Err(libc::EINVAL));
         assert_eq!(table.set_option(id, SOL_SOCKET, 999, None, &user), Err(libc::EINVAL));
@@ -713,7 +741,7 @@ mod tests {
     #[test]
     fn netlink_flags_are_remembered_and_the_rest_are_not_options() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         for name in NETLINK_FLAGS {
             assert_eq!(number(get(&mut table, id, SOL_NETLINK, name, 4)), 0);
@@ -732,7 +760,7 @@ mod tests {
     #[test]
     fn a_membership_is_a_group_from_one_to_the_last() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         table.bind(id, &user, kernel(0)).unwrap();
         for group in [0, GROUPS + 1, -1] {
@@ -752,7 +780,7 @@ mod tests {
     #[test]
     fn options_every_socket_takes_are_taken_and_read_as_zero() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         for name in IGNORED {
             table.set_option(id, SOL_SOCKET, name, Some(1), &caller(1)).unwrap();
             assert_eq!(number(get(&mut table, id, SOL_SOCKET, name, 4)), 0);
@@ -762,7 +790,7 @@ mod tests {
     #[test]
     fn what_cannot_be_queued_is_dropped_and_the_next_receive_fails_once() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         let datagram = vec![7u8; 1_500];
@@ -777,7 +805,7 @@ mod tests {
     #[test]
     fn a_socket_that_wants_no_enobufs_loses_the_answer_without_an_error() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         table.set_option(id, SOL_NETLINK, NETLINK_NO_ENOBUFS, Some(1), &user).unwrap();
@@ -788,7 +816,7 @@ mod tests {
     #[test]
     fn the_error_of_a_drop_is_read_and_cleared_by_so_error() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         table.deliver(id, datagrams(&[7u8; 1_500], 3)).unwrap();
@@ -799,7 +827,7 @@ mod tests {
     #[test]
     fn an_empty_queue_is_eagain_and_a_peek_leaves_the_datagram() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         assert_eq!(table.receive(id, 100, false), Err(libc::EAGAIN));
         table.deliver(id, vec![Reply::Datagram(vec![1, 2, 3])]).unwrap();
         assert_eq!(table.receive(id, 100, true), Ok(vec![1, 2, 3]));
@@ -811,7 +839,7 @@ mod tests {
     #[test]
     fn a_socket_that_is_not_there_is_not_a_socket() {
         let mut table = Table::default();
-        let id = table.create(3);
+        let id = table.create(3, Origin::default());
         assert!(table.contains(id));
         table.remove(id);
         assert!(!table.contains(id));

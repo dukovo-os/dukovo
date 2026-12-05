@@ -6,7 +6,10 @@
 //! with [`parse`] before any walk; what the link leads to is the
 //! kernel's to find. Among them are the namespace links of
 //! `/proc/self/ns` (ADR 0634), whose names, ids and `ioctl`s are
-//! [`Namespace`]'s.
+//! [`Namespace`]'s. The namespace links of another process, and its
+//! `uid_map`, `gid_map` and `setgroups` (ADR 0639), are the kernel's too,
+//! for the process's own and for any other: who may read them is for the
+//! table to say.
 
 /// A link of the calling process's own that the kernel answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +26,43 @@ pub enum Magic {
     /// number: a link to `/proc/self/fd/<n>`, as runtime-spec has a
     /// container's, which a call that follows it takes to the descriptor.
     Standard(u32),
-    /// One of its namespace links.
-    Namespace(Namespace),
+    /// One of the namespace links of a process.
+    Namespace(Whose, Namespace),
+    /// One of the files of a process that give or set the ids of its user
+    /// namespace.
+    Map(Whose, MapFile),
+}
+
+/// Whose `/proc/<n>` a path names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// The caller's: `self`, `thread-self` or its own number.
+    Own,
+    /// The process that has this number in the caller's number space.
+    Number(u32),
+}
+
+/// A file of `/proc/<n>` that gives or sets a user namespace's ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapFile {
+    /// `uid_map`.
+    Uid,
+    /// `gid_map`.
+    Gid,
+    /// `setgroups`.
+    Setgroups,
+}
+
+impl MapFile {
+    /// The file named `name` in `/proc/<n>`.
+    pub fn of(name: &[u8]) -> Option<MapFile> {
+        match name {
+            b"uid_map" => Some(MapFile::Uid),
+            b"gid_map" => Some(MapFile::Gid),
+            b"setgroups" => Some(MapFile::Setgroups),
+            _ => None,
+        }
+    }
 }
 
 /// A namespace link of `/proc/<n>/ns`, by its name there.
@@ -177,13 +215,14 @@ pub fn link(namespace: Namespace, id: u64, out: &mut [u8; LINK_MAX]) -> usize {
     at + 1
 }
 
-/// The link `path` names, if it is one of the calling process's own and
-/// `own` is its number: `/proc/self/`, `/proc/thread-self/` or
-/// `/proc/<own>/`, then `exe`, `cwd`, `root`, `fd/<n>` or `ns/<name>`; or
-/// `/dev/fd/<n>`
-/// and `/dev/std{in,out,err}`. Only an absolute path, with nothing after
-/// the link's name but, for `cwd` and `root`, slashes; a number is
-/// decimal, without leading zeros, as Linux's /proc reads it.
+/// The link or file `path` names, if it is one of the calling process's
+/// own and `own` is its number: `/proc/self/`, `/proc/thread-self/` or
+/// `/proc/<own>/`, then `exe`, `cwd`, `root`, `fd/<n>`, `ns/<name>`,
+/// `uid_map`, `gid_map` or `setgroups`; or `/dev/fd/<n>` and
+/// `/dev/std{in,out,err}`; or the `ns/<name>`, `uid_map`, `gid_map` or
+/// `setgroups` of `/proc/<n>/` for another number. Only an absolute path,
+/// with nothing after the link's name but, for `cwd` and `root`, slashes;
+/// a number is decimal, without leading zeros, as Linux's /proc reads it.
 pub fn parse(path: &[u8], own: u64) -> Option<Magic> {
     if path.first() != Some(&b'/') {
         return None;
@@ -192,20 +231,22 @@ pub fn parse(path: &[u8], own: u64) -> Option<Magic> {
     let mut parts = path.split(|&b| b == b'/').filter(|part| !part.is_empty());
     let found = match parts.next()? {
         b"proc" => {
-            let whose = parts.next()?;
-            let own_one = whose == b"self"
-                || whose == b"thread-self"
-                || number(whose).is_some_and(|n| u64::from(n) == own);
-            if !own_one {
-                return None;
-            }
-            match parts.next()? {
-                b"exe" => Magic::Exe,
-                b"cwd" => Magic::Cwd,
-                b"root" => Magic::Root,
-                b"fd" => Magic::Fd(number(parts.next()?)?),
-                b"ns" => Magic::Namespace(Namespace::of(parts.next()?)?),
-                _ => return None,
+            let named = parts.next()?;
+            let whose = if named == b"self" || named == b"thread-self" {
+                Whose::Own
+            } else {
+                match number(named)? {
+                    n if u64::from(n) == own => Whose::Own,
+                    n => Whose::Number(n),
+                }
+            };
+            match (parts.next()?, whose) {
+                (b"exe", Whose::Own) => Magic::Exe,
+                (b"cwd", Whose::Own) => Magic::Cwd,
+                (b"root", Whose::Own) => Magic::Root,
+                (b"fd", Whose::Own) => Magic::Fd(number(parts.next()?)?),
+                (b"ns", whose) => Magic::Namespace(whose, Namespace::of(parts.next()?)?),
+                (name, whose) => Magic::Map(whose, MapFile::of(name)?),
             }
         }
         b"dev" => match parts.next()? {
@@ -260,11 +301,43 @@ mod tests {
         assert_eq!(parse(b"/dev/stdout", 7), Some(Magic::Standard(1)));
         assert_eq!(parse(b"/dev/stderr", 7), Some(Magic::Standard(2)));
         assert_eq!(parse(b"/proc/self/fd/0", 7), Some(Magic::Fd(0)));
-        assert_eq!(parse(b"/proc/self/ns/pid", 7), Some(Magic::Namespace(Namespace::Pid)));
+        assert_eq!(
+            parse(b"/proc/self/ns/pid", 7),
+            Some(Magic::Namespace(Whose::Own, Namespace::Pid))
+        );
         assert_eq!(
             parse(b"/proc/7/ns/time_for_children", 7),
-            Some(Magic::Namespace(Namespace::TimeForChildren))
+            Some(Magic::Namespace(Whose::Own, Namespace::TimeForChildren))
         );
+        assert_eq!(parse(b"/proc/self/uid_map", 7), Some(Magic::Map(Whose::Own, MapFile::Uid)));
+        assert_eq!(parse(b"/proc/7/gid_map", 7), Some(Magic::Map(Whose::Own, MapFile::Gid)));
+        assert_eq!(
+            parse(b"/proc/thread-self/setgroups", 7),
+            Some(Magic::Map(Whose::Own, MapFile::Setgroups))
+        );
+    }
+
+    #[test]
+    fn other_processes_have_their_namespace_links_and_maps() {
+        assert_eq!(
+            parse(b"/proc/8/ns/net", 7),
+            Some(Magic::Namespace(Whose::Number(8), Namespace::Net))
+        );
+        assert_eq!(parse(b"/proc/8/uid_map", 7), Some(Magic::Map(Whose::Number(8), MapFile::Uid)));
+        assert_eq!(
+            parse(b"//proc//1//setgroups", 7),
+            Some(Magic::Map(Whose::Number(1), MapFile::Setgroups))
+        );
+        // Their executables, directories and descriptors are linuxd's.
+        assert_eq!(parse(b"/proc/8/exe", 7), None);
+        assert_eq!(parse(b"/proc/8/cwd", 7), None);
+        assert_eq!(parse(b"/proc/8/fd/0", 7), None);
+        assert_eq!(parse(b"/proc/8/ns", 7), None);
+        assert_eq!(parse(b"/proc/8/ns/pidns", 7), None);
+        assert_eq!(parse(b"/proc/08/uid_map", 7), None);
+        assert_eq!(parse(b"/proc/8/uid_map/", 7), None);
+        assert_eq!(parse(b"/proc/8/projid_map", 7), None);
+        assert_eq!(parse(b"/proc/thread-self/ns/net/", 7), None);
     }
 
     #[test]
@@ -306,7 +379,6 @@ mod tests {
     fn others_go_to_the_walk() {
         // Another process's, a relative path, more after the link, a
         // slash after a file's link, numbers Linux would not read.
-        assert_eq!(parse(b"/proc/8/exe", 7), None);
         assert_eq!(parse(b"proc/self/exe", 7), None);
         assert_eq!(parse(b"/proc/self/cwd/file", 7), None);
         assert_eq!(parse(b"/proc/self/exe/", 7), None);
@@ -318,7 +390,6 @@ mod tests {
         assert_eq!(parse(b"/proc/self/ns/pidns", 7), None);
         assert_eq!(parse(b"/proc/self/ns/pid/", 7), None);
         assert_eq!(parse(b"/proc/self/ns", 7), None);
-        assert_eq!(parse(b"/proc/8/ns/pid", 7), None);
         assert_eq!(parse(b"/proc/self", 7), None);
         assert_eq!(parse(b"/dev/null", 7), None);
         assert_eq!(parse(b"/dev/fd", 7), None);

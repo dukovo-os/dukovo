@@ -10,11 +10,16 @@
 //! handlers of the calls work through [`Process`], so that the host's
 //! tests run them against [`Fake`], a process in memory.
 
+use std::sync::Arc;
+
 use radix_abi::capability::{self, ObjectKind};
 use radix_abi::directory::FileStatus;
+use radix_abi::errors::Kernel;
+use radix_abi::file::{self, SocketOption};
 use radix_abi::linux_call::{self, GiveFlags};
-use radix_abi::{file, number_space, process, startup};
+use radix_abi::{number_space, process, startup};
 
+use crate::netlink::space::{KernelSpace, Space};
 use crate::sys::{SYS, errno_of};
 
 /// What a handler answers: Linux's result, or the errno it fails with.
@@ -75,6 +80,19 @@ pub trait Process {
     /// The node number (`st_ino`) of the file the caller's descriptor `fd`
     /// holds: EBADF if it is not open, ENOTSOCK if it is not a file.
     fn node_of(&mut self, fd: i32) -> Result<u64, i32>;
+
+    /// Whether the caller's descriptor `fd` is a socket of the kernel's, a
+    /// network socket or a Unix one: EBADF if it is not open. A netlink
+    /// socket is a file of linuxd's, which `node_of` finds, and no socket of
+    /// the kernel's.
+    fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32>;
+
+    /// The network space the caller's sockets are made in (ADR 0638), with
+    /// the control right only if the caller has CAP_NET_ADMIN in it; none
+    /// for a caller in the machine's. Each call holds a descriptor of its
+    /// own, which `Netlinks` closes at once for a space it holds already.
+    /// EMFILE if linuxd has no descriptor to hold it in.
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32>;
 }
 
 /// Reads a value of Linux's, laid out as the caller's memory holds it,
@@ -149,6 +167,23 @@ impl Drop for Call {
 /// The most bytes one method moves.
 const STEP: usize = linux_call::COPY_MAX as usize;
 
+/// Whether the object in `slot` is a socket of the kernel's, which is so if
+/// it answers radix-file(2)'s `socket_option` for the kind of socket it is:
+/// a network socket for `kind`, a Unix socket, which says that it has none,
+/// for `unix_kind`. The kernel's table asks the same to tell the two apart
+/// (`flavor` of sockets.rs); what refuses both, a file of linuxd's such as
+/// a netlink socket among them, is not one.
+fn answers_socket_kind(slot: u32) -> bool {
+    let ask = |option| file::socket_option(&SYS, slot, option, false, 0);
+    match ask(SocketOption::Kind) {
+        Ok(_) => true,
+        Err(status) if Kernel::from_status(status) == Some(Kernel::NotSupported) => {
+            ask(SocketOption::UnixKind).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
 impl Process for Call {
     fn who(&self) -> Who {
         self.who
@@ -212,6 +247,26 @@ impl Process for Call {
         let id = &status[FileStatus::OFFSET_ID..FileStatus::OFFSET_ID + 8];
         Ok(u64::from_le_bytes(id.try_into().expect("eight bytes")))
     }
+
+    fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32> {
+        self.take(fd, self.scratch)?;
+        let socket = answers_socket_kind(self.scratch);
+        let _ = capability::delete(&SYS, self.scratch);
+        Ok(socket)
+    }
+
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
+        let slot = self.slot;
+        // The descriptor holds the capability for as long as the socket
+        // does, and the space closes it.
+        match sysapi::kernel::new_descriptor(|to| linux_call::network_space(&SYS, slot, to)) {
+            Ok(fd) => Ok(Some(Arc::new(KernelSpace::new(fd)?))),
+            // The caller is in the machine's network, which has no space.
+            Err(status) if Kernel::from_status(status) == Some(Kernel::InvalidArgument) => Ok(None),
+            Err(status) if Kernel::from_status(status) == Some(Kernel::NoRoom) => Err(libc::EMFILE),
+            Err(status) => Err(errno_of(status)),
+        }
+    }
 }
 
 /// A process in memory, for the host's tests: its memory a list of
@@ -227,6 +282,12 @@ pub struct Fake {
     pub descriptors: std::collections::BTreeMap<i32, (ObjectKind, Option<u64>)>,
     /// What linuxd's slots hold, for `give`, as the descriptors do.
     pub slots: std::collections::BTreeMap<u32, (ObjectKind, Option<u64>)>,
+    /// The descriptors that hold a socket of the kernel's, which
+    /// `open_socket` makes.
+    pub sockets: std::collections::BTreeSet<i32>,
+    /// What `network_space` answers: the space its sockets are made in, if
+    /// it is in one, or the errno that fails the call.
+    pub space: Result<Option<Arc<dyn Space>>, i32>,
 }
 
 #[cfg(test)]
@@ -238,7 +299,18 @@ impl Fake {
             regions: vec![(address, vec![0; len])],
             descriptors: std::collections::BTreeMap::new(),
             slots: std::collections::BTreeMap::new(),
+            sockets: std::collections::BTreeSet::new(),
+            space: Ok(None),
         }
+    }
+
+    /// Opens a socket of the kernel's as the lowest free descriptor, and
+    /// gives its number, or EMFILE.
+    pub fn open_socket(&mut self) -> Result<i32, i32> {
+        let fd = (0..).find(|fd| !self.descriptors.contains_key(fd)).ok_or(libc::EMFILE)?;
+        self.descriptors.insert(fd, (ObjectKind::File, None));
+        self.sockets.insert(fd);
+        Ok(fd)
     }
 
     /// The region and the offset in it of `len` bytes at `address`.
@@ -309,6 +381,17 @@ impl Process for Fake {
             (ObjectKind::File, Some(node)) => Ok(node),
             _ => Err(libc::ENOTSOCK),
         }
+    }
+
+    fn is_kernel_socket(&mut self, fd: i32) -> Result<bool, i32> {
+        if !self.descriptors.contains_key(&fd) {
+            return Err(libc::EBADF);
+        }
+        Ok(self.sockets.contains(&fd))
+    }
+
+    fn network_space(&mut self) -> Result<Option<Arc<dyn Space>>, i32> {
+        self.space.clone()
     }
 }
 

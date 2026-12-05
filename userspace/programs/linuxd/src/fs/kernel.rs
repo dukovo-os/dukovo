@@ -3,10 +3,19 @@
 
 //! What the filesystem reads of the machine: the kernel's text files
 //! under `/processes`, `/kernel` and `/system`, the processor's CPUID,
-//! and random bytes. The filesystem works through [`Kernel`], so that
-//! the host's tests run it against [`Fake`], a machine in memory.
+//! random bytes, and the network space a process is in. The filesystem
+//! works through [`Kernel`], so that the host's tests run it against
+//! [`Fake`], a machine in memory.
 
 use std::io;
+use std::sync::Arc;
+
+use radix_abi::errors::Kernel as KernelError;
+use radix_abi::process::{self, NamespaceKind};
+use radix_abi::startup;
+
+use crate::netlink::space::{KernelSpace, Space};
+use crate::sys::{SYS, errno_of as errno_of_status};
 
 /// The machine the filesystem describes.
 pub trait Kernel: Send + Sync {
@@ -22,6 +31,13 @@ pub trait Kernel: Send + Sync {
 
     /// Fills `buffer` from the kernel's random number generator.
     fn random(&self, buffer: &mut [u8]) -> io::Result<()>;
+
+    /// The network space of process `pid`, by its machine number, which
+    /// is in the machine's network if it is in none (ADR 0638). The
+    /// capability can change the space, so that the settings under
+    /// `/proc/sys/net` can; what a reader may change is for the files'
+    /// permissions to say.
+    fn network_space(&self, pid: u64) -> io::Result<Option<Arc<dyn Space>>>;
 }
 
 /// The errno of a failed read, as the filesystem answers it.
@@ -63,15 +79,40 @@ impl Kernel for Machine {
         use std::io::Read;
         std::fs::File::open("/devices/random")?.read_exact(buffer)
     }
+
+    fn network_space(&self, pid: u64) -> io::Result<Option<Arc<dyn Space>>> {
+        let opened = sysapi::kernel::new_descriptor(|to| {
+            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, NamespaceKind::Network, to)
+        });
+        match opened {
+            Ok(fd) => {
+                let space = KernelSpace::new(fd).map_err(io::Error::from_raw_os_error)?;
+                Ok(Some(Arc::new(space)))
+            }
+            // The process is in the machine's network, which has no space.
+            Err(status)
+                if KernelError::from_status(status) == Some(KernelError::InvalidArgument) =>
+            {
+                Ok(None)
+            }
+            // No descriptor of linuxd's is free to hold it in.
+            Err(status) if KernelError::from_status(status) == Some(KernelError::NoRoom) => {
+                Err(io::Error::from_raw_os_error(libc::EMFILE))
+            }
+            Err(status) => Err(io::Error::from_raw_os_error(errno_of_status(status))),
+        }
+    }
 }
 
-/// A machine in memory, for the host's tests: its files, its CPUID and
-/// the bytes its random number generator gives.
+/// A machine in memory, for the host's tests: its files, its CPUID, the
+/// bytes its random number generator gives and the network spaces of its
+/// processes.
 #[cfg(test)]
 pub struct Fake {
     files: std::collections::BTreeMap<String, Vec<u8>>,
     cpuid: fn(u32, u32) -> [u32; 4],
     random: u8,
+    spaces: std::collections::BTreeMap<u64, Arc<dyn Space>>,
 }
 
 #[cfg(test)]
@@ -79,7 +120,20 @@ impl Fake {
     /// A machine with no files, whose CPUID is all zeros and whose
     /// random bytes are all 0x5a.
     pub fn new() -> Fake {
-        Fake { files: std::collections::BTreeMap::new(), cpuid: |_, _| [0; 4], random: 0x5a }
+        Fake {
+            files: std::collections::BTreeMap::new(),
+            cpuid: |_, _| [0; 4],
+            random: 0x5a,
+            spaces: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Puts process `pid` in `space`; the processes of a machine are in
+    /// none until then.
+    #[must_use]
+    pub fn with_space(mut self, pid: u64, space: Arc<dyn Space>) -> Fake {
+        self.spaces.insert(pid, space);
+        self
     }
 
     /// Adds the file `path` with `text`.
@@ -130,5 +184,9 @@ impl Kernel for Fake {
     fn random(&self, buffer: &mut [u8]) -> io::Result<()> {
         buffer.fill(self.random);
         Ok(())
+    }
+
+    fn network_space(&self, pid: u64) -> io::Result<Option<Arc<dyn Space>>> {
+        Ok(self.spaces.get(&pid).cloned())
     }
 }

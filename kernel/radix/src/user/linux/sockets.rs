@@ -30,6 +30,7 @@ use radix_abi::directory;
 use radix_abi::errors::{File, Kernel};
 use radix_abi::file::{self, SocketFlags, SocketOption};
 use radix_abi::network::{self, Address, SocketType};
+use radix_abi::network_space;
 use radix_abi::process::{self, PipeFlags};
 use radix_abi::startup::{NETWORK_SLOTS, SLOT_FD_BASE, SLOT_NETWORK, SLOT_PROCESS};
 use radix_abi::{Status, UserBuffer};
@@ -53,8 +54,8 @@ use super::{
 };
 use crate::fs::inet::given_of;
 use crate::sched::{self, ThreadRef};
-use crate::user::UserRef;
 use crate::user::files::{self as native, Buffers, SocketName, UnixReceived};
+use crate::user::{UserRef, objects};
 
 /// The most control bytes a send takes, as Linux's `optmem_max`.
 const CONTROL_MAX: u64 = 20480;
@@ -140,6 +141,17 @@ fn through_network<T>(mut call: impl FnMut(u32) -> Result<T>) -> Result<T> {
         }
     }
     fail(EACCES)
+}
+
+/// The label of a method on the capability in `slot`: `of_space` for a
+/// network space's (ADR 0638), `of_network` for a network capability's or
+/// anything else. A space's `socket` and `ports` take and give the words a
+/// network capability's do, under labels of its own interface.
+fn network_label(user: &UserRef, slot: u32, of_network: u32, of_space: u32) -> u32 {
+    match objects::capability(user.cspace, slot) {
+        Ok(cap) if cap.kind() == radix_cap::ObjectKind::NetworkSpace => of_space,
+        _ => of_network,
+    }
 }
 
 /// What kind of socket a descriptor is.
@@ -245,7 +257,8 @@ pub fn socket(
                 if ipv6 { network::AddressFamily::Ipv6 } else { network::AddressFamily::Ipv4 };
             through_network(|network| {
                 let args = network::SocketArgs { to: slot, family, kind, flags };
-                results(me, user, network, network::SOCKET, args.encode())
+                let label = network_label(user, network, network::SOCKET, network_space::SOCKET);
+                results(me, user, network, label, args.encode())
             })?;
             Ok(slot)
         }
@@ -406,7 +419,8 @@ fn bind_unix(user: &UserRef, slot: u32, address: &[u8]) -> Result<()> {
 /// port the kernel may pick, so that a socket bound through it to port 0
 /// may listen on whichever port it gets.
 fn receives_on_picked_ports(me: &ThreadRef, user: &UserRef, network: u32) -> bool {
-    let Ok(words) = results(me, user, network, network::PORTS, [0; 8]) else { return false };
+    let label = network_label(user, network, network::PORTS, network_space::PORTS);
+    let Ok(words) = results(me, user, network, label, [0; 8]) else { return false };
     let Ok(ports) = network::PortsResults::decode(&words) else { return false };
     u64::from(ports.first) <= network::EPHEMERAL_FIRST
         && u64::from(ports.first) + u64::from(ports.count) >= 65536
@@ -440,7 +454,9 @@ fn bind_receiving(
         let network = SLOT_NETWORK + i;
         let Ok(words) = results(me, user, network, capability::INFO, [0; 8]) else { continue };
         let Ok(info) = capability::InfoResults::decode(&words) else { continue };
-        if info.kind != ObjectKind::Network || !info.rights.contains(Rights::RECEIVE) {
+        if !matches!(info.kind, ObjectKind::Network | ObjectKind::NetworkSpace)
+            || !info.rights.contains(Rights::RECEIVE)
+        {
             continue;
         }
         if receives_on_picked_ports(me, user, network) {

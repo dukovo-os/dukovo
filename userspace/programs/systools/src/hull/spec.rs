@@ -210,7 +210,7 @@ mod tests {
     use super::*;
     use crate::hull::plan::{self, Network};
 
-    const OWN: Ids = Ids { uid: 1000, gid: 1001 };
+    const OWN: Ids = Ids { uid: 1000, gid: 1001, pid: 4242 };
 
     fn parsed(rootless: Option<Ids>) -> Value {
         serde_json::from_str(&document(rootless).unwrap()).unwrap()
@@ -321,10 +321,12 @@ mod tests {
             let plan = plan::from_json(text.as_bytes(), OWN).unwrap();
             assert!(plan.root_read_only);
             assert_eq!(plan.mounts.len(), 7);
-            assert!(plan.namespaces.cgroup);
-            assert_eq!(plan.namespaces.user, rootless.is_some());
-            // runc's file asks for a network of its own, which here is none.
-            let network = if rootless.is_some() { Network::Host } else { Network::None };
+            assert!(plan.namespaces.cgroup.is_new());
+            assert_eq!(plan.namespaces.user.is_new(), rootless.is_some());
+            // runc's file asks for a network of its own, which here is a
+            // space on the default segment.
+            let space = Network::Space { segment: "default".into(), publish: Vec::new() };
+            let network = if rootless.is_some() { Network::Host } else { space };
             assert_eq!(plan.network, network);
             assert!(plan.notes.is_empty(), "{:?}", plan.notes);
         }

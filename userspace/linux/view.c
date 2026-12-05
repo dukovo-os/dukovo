@@ -5,7 +5,8 @@
 // builds for it (ADRs 0618 to 0622): a /proc and /sys in Linux's text, the
 // program's own path, a standard output that /proc/self/fd/1 leads back to,
 // a /proc/self/fd that lists the descriptors open, its own among them,
-// the network interfaces through a netlink route socket, the accounts in
+// the network interfaces through a netlink route socket and through the
+// interface requests of ioctl, the accounts in
 // /etc, a resolver file, the kernel's name, and the person's own folders
 // kept out of sight, and a /dev/shm whose files two processes map and
 // share. A call that the Linux table does not handle is
@@ -44,13 +45,16 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <limits.h>
+#include <net/if.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/personality.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -310,6 +314,32 @@ static void ifaddrs_case(void) {
 			found = 1;
 	freeifaddrs(list);
 	CHECK(found);
+}
+
+// glibc's if_nametoindex and if_indextoname ask a socket with the interface
+// requests of ioctl, as busybox's ip does, which linuxd answers from the
+// links its netlink sockets list (ADR 0638): the loopback is found by its
+// name and named again by its number, and is up; a person who may not
+// change the network cannot set its flags.
+static void interfaces_case(void) {
+	unsigned index = if_nametoindex("lo");
+	CHECK(index > 0);
+	char name[IF_NAMESIZE];
+	CHECK(if_indextoname(index, name) == name && !strcmp(name, "lo"));
+	int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	CHECK(udp >= 0);
+	if(udp < 0)
+		return;
+	struct ifreq request;
+	memset(&request, 0, sizeof(request));
+	snprintf(request.ifr_name, sizeof(request.ifr_name), "lo");
+	CHECK(ioctl(udp, SIOCGIFFLAGS, &request) == 0);
+	CHECK((request.ifr_flags & (IFF_UP | IFF_LOOPBACK)) == (IFF_UP | IFF_LOOPBACK));
+	if(geteuid() != 0) {
+		errno = 0;
+		CHECK(ioctl(udp, SIOCSIFFLAGS, &request) == -1 && errno == EPERM);
+	}
+	close(udp);
 }
 
 // The account of the user the program runs as is in /etc/passwd, which the
@@ -599,6 +629,7 @@ static const struct test_case CASES[] = {
 	{"exe", exe_case},
 	{"fd_one", fd_one_case},
 	{"ifaddrs", ifaddrs_case},
+	{"interfaces", interfaces_case},
 	{"passwd", passwd_case},
 	{"resolv", resolv_case},
 	{"uname", uname_case},

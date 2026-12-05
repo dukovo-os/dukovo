@@ -38,6 +38,8 @@
 //! - [`descriptors`]: the owner of `F_SETOWN` and `F_SETOWN_EX`, the flags
 //!   of `preadv2` and `pwritev2`, and the record of `FICLONERANGE`.
 //! - [`futex`]: the command and flags in a futex call's `op`.
+//! - [`idmap`]: the text of `uid_map`, `gid_map` and `setgroups`, and
+//!   Linux's rules for writing it (ADR 0639).
 //! - [`ipc`]: the commands, flags and records of System V shared memory
 //!   and semaphores.
 //! - [`epoll`]: `struct epoll_event`, and the event queue change each
@@ -59,6 +61,8 @@
 //!   `fcntl`.
 //! - [`magic`]: which paths name a process's own links in /proc that the
 //!   kernel answers (`/proc/self/exe`, `/dev/fd/<n>` and the like).
+//! - [`mounts`]: the flags of `mount` and `umount2`, and which operation
+//!   Linux's checks make of them (ADR 0639).
 //! - [`seccomp`]: the operations, flags and modes of `seccomp(2)` and of
 //!   `prctl`'s seccomp options, and `struct sock_fprog`.
 
@@ -72,10 +76,12 @@ pub mod epoll;
 pub mod errno;
 pub mod flags;
 pub mod futex;
+pub mod idmap;
 pub mod ipc;
 pub mod kernel_files;
 pub mod magic;
 pub mod memfd;
+pub mod mounts;
 pub mod notify;
 pub mod nr;
 pub mod poll;

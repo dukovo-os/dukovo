@@ -5,7 +5,8 @@
 //! tells a caller such as Podman what `config.json` Hull accepts.
 //!
 //! Every list in it comes from the table the check of `config.json` reads
-//! ([`super::plan::NAMESPACES`], [`super::plan::MOUNT_OPTIONS`],
+//! ([`super::plan::NAMESPACES`], [`super::plan::JOINABLE`],
+//! [`super::plan::SYSCTLS`], [`super::plan::MOUNT_OPTIONS`],
 //! [`super::plan::CAPABILITIES`] and [`Hooks::kinds`]), so what Hull
 //! says it accepts is what it accepts. The seccomp names come from the
 //! seccomp compiler's own tables ([`seccomp::support`]).
@@ -15,6 +16,11 @@
 //! domain's own files; AppArmor, SELinux, Intel RDT and id mapped mounts
 //! are off, since Hull refuses the fields that use them (`plan.rs` names
 //! each), and memory policy is absent for the same reason.
+//!
+//! The specification's structure has no place for the namespaces a path
+//! can join or for the kernel parameters, so Hull lists them in
+//! `annotations`: `org.dukovo.hull.namespace-paths` and
+//! `org.dukovo.hull.sysctls`, comma-separated.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +29,7 @@ use serde_json::Serializer;
 use serde_json::ser::PrettyFormatter;
 
 use super::config::Hooks;
-use super::plan::{CAPABILITIES, MOUNT_OPTIONS, NAMESPACES};
+use super::plan::{CAPABILITIES, JOINABLE, MOUNT_OPTIONS, NAMESPACES, SYSCTLS};
 use super::seccomp;
 use crate::util::{Fail, fail};
 
@@ -128,10 +134,11 @@ pub fn features() -> Features {
             intel_rdt: Enabled { enabled: false },
             mount_extensions: MountExtensions { idmap: Enabled { enabled: false } },
         },
-        annotations: BTreeMap::from([(
-            "org.dukovo.hull.version".to_string(),
-            env!("CARGO_PKG_VERSION").to_string(),
-        )]),
+        annotations: BTreeMap::from([
+            ("org.dukovo.hull.version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
+            ("org.dukovo.hull.namespace-paths".to_string(), JOINABLE.join(",")),
+            ("org.dukovo.hull.sysctls".to_string(), SYSCTLS.map(|(key, _)| key).join(",")),
+        ]),
         potentially_unsafe_config_annotations: Vec::new(),
     }
 }
@@ -393,7 +400,7 @@ mod tests {
     }
 
     fn plan_of(text: &str) -> Result<Plan, plan::ConfigError> {
-        plan::from_json(text.as_bytes(), Ids { uid: 1, gid: 1 })
+        plan::from_json(text.as_bytes(), Ids { uid: 1, gid: 1, pid: 4242 })
     }
 
     #[test]
@@ -425,6 +432,48 @@ mod tests {
         );
         let plan = plan_of(&text).unwrap();
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+
+    #[test]
+    fn the_namespace_paths_and_sysctls_the_features_list_are_accepted() {
+        let document = document();
+        let listed = |name: &str| -> Vec<String> {
+            document["annotations"][name].as_str().unwrap().split(',').map(str::to_string).collect()
+        };
+        let joinable = listed("org.dukovo.hull.namespace-paths");
+        let types = strings(&document["linux"]["namespaces"]);
+        assert_eq!(joinable, JOINABLE);
+        // Every type but the mount namespace is joined by its path.
+        assert_eq!(joinable, ["cgroup", "ipc", "network", "pid", "user", "uts"]);
+        assert!(types.iter().any(|kind| kind == "mount"));
+        for kind in &types {
+            let name = match kind.as_str() {
+                "mount" => "mnt",
+                "network" => "net",
+                other => other,
+            };
+            let text = format!(
+                r#"{{"ociVersion": "1.3.0", "root": {{"path": "r"}},
+                    "process": {{"cwd": "/", "args": ["x"]}},
+                    "linux": {{"namespaces": [{{"type": "{kind}", "path": "/proc/77/ns/{name}"}}]}}}}"#
+            );
+            // A type the features list as joinable by path is accepted;
+            // one they do not is refused, with the reason.
+            assert_eq!(plan_of(&text).is_ok(), joinable.contains(kind), "{kind}");
+        }
+        let keys = listed("org.dukovo.hull.sysctls");
+        assert_eq!(keys, SYSCTLS.map(|(key, _)| key));
+        for key in keys {
+            let value = if key.ends_with("forward") { "1" } else { "1024 2048" };
+            let value = if key.ends_with("start") { "1024" } else { value };
+            let text = format!(
+                r#"{{"ociVersion": "1.3.0", "root": {{"path": "r"}},
+                    "process": {{"cwd": "/", "args": ["x"]}},
+                    "linux": {{"namespaces": [{{"type": "network"}}],
+                               "sysctl": {{"{key}": "{value}"}}}}}}"#
+            );
+            assert!(plan_of(&text).is_ok(), "{key}");
+        }
     }
 
     #[test]

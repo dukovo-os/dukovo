@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-network boot test's steps 1, 2, 4 and 6 on a QEMU machine
+# (ADR 0638): two containers of Hull's on the default network reach each
+# other by address, by TCP and by UDP, each seeing its own address, and
+# each answers on port 80, each its own; a server of the machine at the
+# card's address sees the machine's address as the peer of a container's
+# connection; and `hull network publish` gives the machine two ports,
+# which a program of the machine reaches at 127.0.0.1 and the lab PC
+# reaches through the port QEMU forwards to the card, once `firewall allow`
+# lets it in, the container's server seeing QEMU's 10.0.2.2 as the peer.
+# The lab PC copies busybox's image layout and the test's scripts as for
+# containers/run, and the script's phases `lab` and `publish` run them.
+#
+# QEMU's user networking alone gives the card the address 10.0.2.15 and
+# QEMU the address 10.0.2.2 that the steps name, so a real machine skips the
+# test. The other steps of the boot test, the loopback, the gateway, a
+# second person, `unshare --net` and the table of /proc/net/tcp, have no
+# more to learn from a lab machine, whose disk is the only difference.
+about = "Containers on the default network reach each other by address over TCP and UDP and each answers on port 80, a server of the machine sees the machine's address as the peer of a container's connection, and published ports are reached from the machine and, through the firewall, from the lab PC (ADR 0638). Needs a QEMU machine, whose user networking gives the card 10.0.2.15 and forwards the lab PC's ports to it"
+time = "10m"
+host_needs = ["nc", "scp", "ssh"]
+
+# QEMU's machine alone, whose user networking gives the addresses the
+# steps name.
+[[step]]
+run = "cat /kernel/class/dmi/id/sys_vendor"
+expect = "QEMU"
+or_skip = "needs a QEMU machine"
+
+[[step]]
+host = "sh {here}/copy-images.sh {machine} {machine-port:22}"
+expect = "copied: images"
+
+# Steps 1, 2 and 4, each with the value it measured if it fails.
+[[step]]
+run = "sh /users/lab/containers-disk/run-network.sh lab"
+expect = "containers-network: every step passed"
+expect_not = ["FAILED"]
+
+# Step 6: the machine's ports for one's port 80 and UDP 5300, and a program
+# of the machine at 127.0.0.1, where the container's server sees the
+# machine's own address as the peer.
+[[step]]
+run = "sh /users/lab/containers-disk/run-network.sh publish"
+expect = "containers-network: every step passed"
+expect_not = ["FAILED"]
+
+# The lab PC comes in through QEMU's forward to the card, as another
+# machine: the firewall lets nothing in until the rule.
+[[step]]
+host = "sh -c 'sleep 1 | nc -w 3 {machine} {machine-port:8080}'"
+expect_not = ["one 10.88.0.2"]
+[[step]]
+run = "sh -c 'firewall allow tcp 8080 && firewall allow udp 8053 && echo allowed'"
+root = true
+expect = "allowed"
+[[step]]
+host = "sh -c 'sleep 1 | nc -w 3 {machine} {machine-port:8080}'"
+expect = "one 10.88.0.2 10.0.2.2"
+# The UDP server says it is bound to any address: it cannot name the one a
+# datagram came to yet (no IP_PKTINFO, docs/deferred.md).
+[[step]]
+host = "sh -c 'echo hi | nc -u -w 3 {machine} {machine-udp-port:8053}'"
+expect = ["one ", " 10.0.2.2\n"]
+
+# The containers end, and the network is empty again.
+[[step]]
+run = "sh /users/lab/containers-disk/run-network.sh down"
+expect = "containers-network: every step passed"
+expect_not = ["FAILED"]

@@ -16,7 +16,16 @@
 //! passed the gate is checked again against what the file shows, with
 //! the caller's credentials inside the map ([`InsideWho`]), as Linux's
 //! `generic_permission` checks a process in a user namespace: the
-//! mapped gate, which only ever narrows.
+//! mapped gate, which only ever narrows. A caller in a map made below
+//! the capability's is who its own ids stand for in the capability's, by
+//! the machine ids both maps' ranges are in ([`InsideWho::nested`]): it
+//! owns what its ids stand for, its capabilities count only over files it
+//! has ids for, it sees owners and groups by its own ids
+//! ([`InsideWho::seen`]), and names the ids it asks `chown` for by them
+//! ([`InsideWho::lowered`]). A caller in a map it made below the machine's,
+//! through a capability that carries no map, sees the real ids by its own
+//! ([`lift_real`]) and names them by its own ([`lower_real`]), and the real
+//! gate decides what it may do.
 //!
 //! A change of owner, group or mode through such a capability
 //! ([`set_access`]) writes the record and never the real owner, and sets
@@ -36,7 +45,7 @@
 
 use core::fmt::{self, Write};
 
-use radix_sync::SpinLock;
+use radix_sync::{Once, SpinLock};
 
 use crate::mem::KVec;
 use crate::{Access, AccessChange, Error, Kind, Node, Result, Setting, Who, mode, want};
@@ -230,14 +239,67 @@ impl IdRange {
         let at = id.checked_sub(self.outside).filter(|&at| at < self.count)?;
         Some(self.inside + at)
     }
+
+    /// The outside id of inside id `id`, if it is one of its inside ids.
+    fn outside_of(&self, id: u32) -> Option<u32> {
+        let at = id.checked_sub(self.inside).filter(|&at| at < self.count)?;
+        Some(self.outside + at)
+    }
 }
+
+/// The ranges of one kind of id of a map: the ones it was made with, or,
+/// for a map made pending ([`IdMap::pending`]), those set once after.
+struct Ranges(Once<KVec<IdRange>>);
+
+impl Ranges {
+    /// Ranges not set yet.
+    const fn pending() -> Ranges {
+        Ranges(Once::new())
+    }
+
+    /// Ranges already set to `ranges`.
+    fn set_to(ranges: KVec<IdRange>) -> Ranges {
+        let made = Ranges::pending();
+        // A cell nobody has seen yet takes its value.
+        let _ = made.0.set(ranges);
+        made
+    }
+
+    /// The ranges, none until they are set.
+    fn get(&self) -> &[IdRange] {
+        self.0.get().map_or(&[][..], |ranges| &ranges[..])
+    }
+
+    /// Sets them, once, sorted and checked as [`IdMap::new`] says.
+    fn set(&self, mut ranges: KVec<IdRange>) -> Result<()> {
+        if ranges.is_empty() {
+            return Err(Error::InvalidArgument);
+        }
+        sort_ranges(&mut ranges)?;
+        self.0.set(ranges).map(drop).map_err(|_| Error::NotPermitted)
+    }
+}
+
+impl fmt::Debug for Ranges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.get()).finish()
+    }
+}
+
+impl PartialEq for Ranges {
+    fn eq(&self, other: &Ranges) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for Ranges {}
 
 /// The ranges of a user map (radix-user-map(2)): the user and group ids a
 /// container shows, all of which stand for the one real user who made it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IdMap {
-    users: KVec<IdRange>,
-    groups: KVec<IdRange>,
+    users: Ranges,
+    groups: Ranges,
     /// The real user who made it, whom every inside id is.
     pub owner: u32,
     /// That user's real group.
@@ -263,27 +325,61 @@ impl IdMap {
         }
         sort_ranges(&mut users)?;
         sort_ranges(&mut groups)?;
-        Ok(IdMap { users, groups, owner, owner_group })
+        Ok(IdMap {
+            users: Ranges::set_to(users),
+            groups: Ranges::set_to(groups),
+            owner,
+            owner_group,
+        })
     }
 
-    /// Its ranges of users, by their inside ids.
+    /// A map of no ranges yet, made by real user `owner` of group
+    /// `owner_group`, as a Linux program's `unshare(CLONE_NEWUSER)` makes
+    /// one: it holds no id, and every id shows as [`OVERFLOW_ID`], until
+    /// [`IdMap::set_users`] and [`IdMap::set_groups`] have set its ranges,
+    /// each once.
+    pub const fn pending(owner: u32, owner_group: u32) -> IdMap {
+        IdMap { users: Ranges::pending(), groups: Ranges::pending(), owner, owner_group }
+    }
+
+    /// Sets the ranges of users, which a pending map has none of.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for no range, or ranges [`IdMap::new`]
+    /// refuses; [`Error::NotPermitted`] if they are set already.
+    pub fn set_users(&self, users: KVec<IdRange>) -> Result<()> {
+        self.users.set(users)
+    }
+
+    /// Sets the ranges of groups, as [`IdMap::set_users`] sets the users'.
+    ///
+    /// # Errors
+    ///
+    /// As [`IdMap::set_users`].
+    pub fn set_groups(&self, groups: KVec<IdRange>) -> Result<()> {
+        self.groups.set(groups)
+    }
+
+    /// Its ranges of users, by their inside ids; none while a pending map
+    /// has none.
     pub fn users(&self) -> &[IdRange] {
-        &self.users
+        self.users.get()
     }
 
     /// Its ranges of groups, by their inside ids.
     pub fn groups(&self) -> &[IdRange] {
-        &self.groups
+        self.groups.get()
     }
 
     /// Whether `id` is one of its inside users.
     pub fn has_user(&self, id: u32) -> bool {
-        self.users.iter().any(|range| range.holds(id))
+        self.users().iter().any(|range| range.holds(id))
     }
 
     /// Whether `id` is one of its inside groups.
     pub fn has_group(&self, id: u32) -> bool {
-        self.groups.iter().any(|range| range.holds(id))
+        self.groups().iter().any(|range| range.holds(id))
     }
 
     /// The inside id of real user `real`: for the map's maker, the inside
@@ -293,7 +389,7 @@ impl IdMap {
         if real != self.owner {
             return None;
         }
-        self.users.iter().find_map(|range| range.inside_of(real))
+        self.users().iter().find_map(|range| range.inside_of(real))
     }
 
     /// The inside group of real group `real`, as [`IdMap::user_of`] for
@@ -302,7 +398,37 @@ impl IdMap {
         if real != self.owner_group {
             return None;
         }
-        self.groups.iter().find_map(|range| range.inside_of(real))
+        self.groups().iter().find_map(|range| range.inside_of(real))
+    }
+
+    /// The outside id of inside user `id`: for a map made below another,
+    /// the machine id it stands for, as the ranges are composed. `None` if
+    /// the map holds no such id, or if its outside id is another's too
+    /// ([`IdMap::lift_user`]).
+    pub fn outside_user(&self, id: u32) -> Option<u32> {
+        let outside = self.users().iter().find_map(|range| range.outside_of(id))?;
+        (self.lift_user(outside) == Some(id)).then_some(outside)
+    }
+
+    /// The outside id of inside group `id`, as [`IdMap::outside_user`].
+    pub fn outside_group(&self, id: u32) -> Option<u32> {
+        let outside = self.groups().iter().find_map(|range| range.outside_of(id))?;
+        (self.lift_group(outside) == Some(id)).then_some(outside)
+    }
+
+    /// The inside user that outside id `outside` is, whoever made the map
+    /// (unlike [`IdMap::user_of`]): the inside id of the one range that
+    /// holds it. `None` if no range does, or if more than one does, as
+    /// Linux's `from_kuid` has no id for what its lines give twice, which
+    /// it never lets a map do: no id is then taken for another.
+    pub fn lift_user(&self, outside: u32) -> Option<u32> {
+        lifted(self.users(), outside)
+    }
+
+    /// The inside group that outside id `outside` is, as
+    /// [`IdMap::lift_user`].
+    pub fn lift_group(&self, outside: u32) -> Option<u32> {
+        lifted(self.groups(), outside)
     }
 
     /// The inside id a file owned by real user `real` shows: its
@@ -338,6 +464,14 @@ impl IdMap {
     }
 }
 
+/// The inside id of the one of `ranges` that holds outside id `outside`:
+/// [`IdMap::lift_user`].
+fn lifted(ranges: &[IdRange], outside: u32) -> Option<u32> {
+    let mut holding = ranges.iter().filter_map(|range| range.inside_of(outside));
+    let id = holding.next()?;
+    if holding.next().is_some() { None } else { Some(id) }
+}
+
 /// How `id`, an owner or group the mapped gate holds, shows: [`UNMAPPED`]
 /// as [`OVERFLOW_ID`].
 fn shown_id(id: u32) -> u32 {
@@ -365,19 +499,28 @@ fn sort_ranges(ranges: &mut [IdRange]) -> Result<()> {
 /// Who a call through a mapped capability acts for inside its map: the
 /// caller's file-system user and group there, its other groups and its
 /// effective capabilities, copied for the call, and the map. A process in
-/// no map acts as [`InsideWho::outside`] has it.
+/// no map acts as [`InsideWho::outside`] has it, and one in a map made
+/// below the capability's as [`InsideWho::nested`] has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InsideWho<'a> {
     /// The map the capability carries.
     pub map: &'a IdMap,
-    /// The file-system user; [`UNMAPPED`] if the map gives it none.
+    /// The file-system user, as `map` numbers it; [`UNMAPPED`] if `map`
+    /// gives it none.
     pub user: u32,
-    /// The file-system group; [`UNMAPPED`] if the map gives it none.
+    /// The file-system group, as `map` numbers it; [`UNMAPPED`] if `map`
+    /// gives it none.
     pub group: u32,
-    /// The other groups.
+    /// The other groups: `map`'s ids, or, for a caller below it (`within`),
+    /// the ids of its own map, which [`InsideWho::in_group`] puts in
+    /// `map`'s before it compares.
     pub groups: &'a [u32],
     /// The effective capabilities, a bit for each of [`capability`]'s.
     pub capabilities: u64,
+    /// The caller's own map, if it lies below `map`: its capabilities count
+    /// only over what it has ids for, and the owners and groups it sees and
+    /// names are its.
+    pub within: Option<&'a IdMap>,
 }
 
 impl<'a> InsideWho<'a> {
@@ -393,6 +536,37 @@ impl<'a> InsideWho<'a> {
             group: map.group_of(group).unwrap_or(UNMAPPED),
             groups: &[],
             capabilities: 0,
+            within: None,
+        }
+    }
+
+    /// Who a caller in `within`, a map made below `map` (whose ranges are
+    /// in machine ids), acts for through a capability with `map`, as Linux
+    /// compares kernel ids: the file-system user `user` and group `group`
+    /// it has in `within` are made into machine ids by `within`'s ranges
+    /// and into `map`'s ids by `map`'s, [`UNMAPPED`] if either gives none.
+    /// Its other groups, `groups`, are its own ids, which
+    /// [`InsideWho::in_group`] has go the same way, and its effective
+    /// capabilities, `capabilities`, count only over files `within` has ids
+    /// for ([`InsideWho::capable_over`]).
+    pub fn nested(
+        map: &'a IdMap,
+        within: &'a IdMap,
+        user: u32,
+        group: u32,
+        groups: &'a [u32],
+        capabilities: u64,
+    ) -> InsideWho<'a> {
+        InsideWho {
+            map,
+            user: within.outside_user(user).and_then(|id| map.lift_user(id)).unwrap_or(UNMAPPED),
+            group: within
+                .outside_group(group)
+                .and_then(|id| map.lift_group(id))
+                .unwrap_or(UNMAPPED),
+            groups,
+            capabilities,
+            within: Some(within),
         }
     }
 
@@ -404,20 +578,54 @@ impl<'a> InsideWho<'a> {
         owner == self.user && owner != UNMAPPED
     }
 
-    /// Whether it is in `group`; never in [`UNMAPPED`], as
-    /// [`InsideWho::is_owner`] has it for owners.
+    /// Whether it is in `group`, an id of `map`; never in [`UNMAPPED`], as
+    /// [`InsideWho::is_owner`] has it for owners. One of the other groups of
+    /// a caller below `map` is the group it has in `map` if its own map and
+    /// `map` stand for it by the same machine id.
     pub fn in_group(&self, group: u32) -> bool {
-        group != UNMAPPED && (self.group == group || self.groups.contains(&group))
+        if group == UNMAPPED {
+            return false;
+        }
+        if self.group == group {
+            return true;
+        }
+        match self.within {
+            None => self.groups.contains(&group),
+            Some(within) => {
+                let own = self.seen_group(within, group);
+                own.is_some_and(|own| self.groups.contains(&own))
+            }
+        }
     }
 
     /// Whether it has capability `bit` over a node that shows `access`:
-    /// it has it, and the map holds the node's owner and group, as
-    /// Linux's `capable_wrt_inode_uidgid` has it. A file whose owner or
-    /// group the map gives no inside id is no one's to override.
+    /// it has it, and the map it has it in holds the node's owner and
+    /// group, as Linux's `capable_wrt_inode_uidgid` has it with the
+    /// capability in the caller's own user namespace. A caller in `map`
+    /// needs `map` to hold them; one below it, its own map to have ids for
+    /// what `map` gives them (`map` to machine ids, its own from them). A
+    /// file whose owner or group that map gives no id is no one's to
+    /// override.
     fn capable_over(&self, access: Access, bit: u32) -> bool {
         self.capabilities & (1 << bit) != 0
-            && self.map.has_user(access.owner)
-            && self.map.has_group(access.group)
+            && match self.within {
+                None => self.map.has_user(access.owner) && self.map.has_group(access.group),
+                Some(within) => {
+                    self.seen_user(within, access.owner).is_some()
+                        && self.seen_group(within, access.group).is_some()
+                }
+            }
+    }
+
+    /// The id user `id` of `map` is in `within`, a map made below it: `map`
+    /// makes it a machine id and `within` an id of its own.
+    fn seen_user(&self, within: &IdMap, id: u32) -> Option<u32> {
+        within.lift_user(self.map.outside_user(id)?)
+    }
+
+    /// The id group `id` of `map` is in `within`, as [`InsideWho::seen_user`].
+    fn seen_group(&self, within: &IdMap, id: u32) -> Option<u32> {
+        within.lift_group(self.map.outside_group(id)?)
     }
 
     /// What `node` shows through the map: its record's owner, group and
@@ -437,6 +645,51 @@ impl<'a> InsideWho<'a> {
             Some(record) => record.access(),
             None => self.map.checked(node.access()),
         }
+    }
+
+    /// What `stat` shows the caller of `node`: [`InsideWho::shown`], and
+    /// for a caller below `map`, its owner and group as the caller's own
+    /// map numbers them, [`OVERFLOW_ID`] for one it has no id for, as
+    /// Linux's `from_kuid_munged` in the caller's user namespace has it.
+    pub fn seen(&self, node: &dyn Node) -> Access {
+        let Some(within) = self.within else { return self.shown(node) };
+        let access = self.checked(node);
+        Access {
+            owner: self.seen_user(within, access.owner).unwrap_or(OVERFLOW_ID),
+            group: self.seen_group(within, access.group).unwrap_or(OVERFLOW_ID),
+            mode: access.mode,
+        }
+    }
+
+    /// `change`, which names ids as the caller's own map numbers them, as
+    /// `map` numbers them, which is what a record keeps: for a caller
+    /// below `map`, each id is made a machine id by its own map and an id
+    /// of `map` by `map`'s ranges, as Linux's `make_kuid` and the record's
+    /// ids have it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for an id that either map gives none, as
+    /// Linux's chown(2) has it for an id it cannot map.
+    pub fn lowered(&self, change: AccessChange) -> Result<AccessChange> {
+        let Some(within) = self.within else { return Ok(change) };
+        let user = |id: u32| {
+            within
+                .outside_user(id)
+                .and_then(|id| self.map.lift_user(id))
+                .ok_or(Error::InvalidArgument)
+        };
+        let group = |id: u32| {
+            within
+                .outside_group(id)
+                .and_then(|id| self.map.lift_group(id))
+                .ok_or(Error::InvalidArgument)
+        };
+        Ok(AccessChange {
+            owner: change.owner.map(user).transpose()?,
+            group: change.group.map(group).transpose()?,
+            ..change
+        })
     }
 
     /// Whether it may do `want` to a node of `kind` that shows `access`,
@@ -588,6 +841,40 @@ impl<'a> InsideWho<'a> {
     }
 }
 
+/// What a node with real access `real` shows a caller in `map`, a map the
+/// caller made below the machine's whose ranges are machine ids, through a
+/// capability that carries no map: its real owner and group are machine
+/// ids, and the map shows each as its own id, [`OVERFLOW_ID`] for one it
+/// has none for, as Linux's `from_kuid_munged` has it for a process in its
+/// own user namespace. The mode is as it is, and the checks of the call are
+/// the real gate's alone.
+pub fn lift_real(map: &IdMap, real: Access) -> Access {
+    Access {
+        owner: map.lift_user(real.owner).unwrap_or(OVERFLOW_ID),
+        group: map.lift_group(real.group).unwrap_or(OVERFLOW_ID),
+        mode: real.mode,
+    }
+}
+
+/// `change`, whose owner and group are ids of `map` (a map the caller made
+/// below the machine's, [`lift_real`]), as real ids: what the real gate
+/// then checks, and a node then keeps, through a capability that carries no
+/// map.
+///
+/// # Errors
+///
+/// [`Error::InvalidArgument`] for an id the map holds none for, as Linux's
+/// chown(2) has `make_kuid` refuse an id it cannot map.
+pub fn lower_real(map: &IdMap, change: AccessChange) -> Result<AccessChange> {
+    let user = |id: u32| map.outside_user(id).ok_or(Error::InvalidArgument);
+    let group = |id: u32| map.outside_group(id).ok_or(Error::InvalidArgument);
+    Ok(AccessChange {
+        owner: change.owner.map(user).transpose()?,
+        group: change.group.map(group).transpose()?,
+        ..change
+    })
+}
+
 /// The real mode a node of `kind` gets when made, or given mode `mode`,
 /// through a mapped capability, as containers/storage's force mask makes
 /// it: 0700 for a directory, 0600 for a file, 0700 if `mode` lets anyone
@@ -608,13 +895,18 @@ pub fn forced_mode(kind: Kind, mode: u16) -> u16 {
 /// which must be `who`'s user, as only a file's owner changes what is
 /// said of it, then against what it shows ([`InsideWho::may_change`]).
 /// It is written to the node's record, and a new mode sets the real mode
-/// to [`forced_mode`]'s. The real owner and group never change.
+/// to [`forced_mode`]'s. The real owner and group never change. A caller
+/// below the map names ids of its own map, which are made the map's first
+/// ([`InsideWho::lowered`]).
 pub fn set_access(
     who: &Who,
     inside: &InsideWho,
     node: &dyn Node,
     change: AccessChange,
 ) -> Result<()> {
+    // A caller below the map names ids of its own, which the record keeps
+    // as the map's (Linux makes them kernel ids before anything else).
+    let change = inside.lowered(change)?;
     let real = node.access();
     if real.owner != who.user {
         return Err(Error::NotPermitted);

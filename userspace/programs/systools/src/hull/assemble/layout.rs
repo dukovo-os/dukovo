@@ -731,7 +731,7 @@ mod tests {
             r#"{{"ociVersion": "1.3.0", "process": {{"cwd": "/", "args": ["sh"]}},
                 "root": {{"path": "rootfs"}} {extra}}}"#
         );
-        from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000 }).unwrap()
+        from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap()
     }
 
     fn at<'a>(layout: &'a Layout, path: &str) -> Option<&'a Attach> {
@@ -900,7 +900,7 @@ mod tests {
     fn a_read_only_root_lies_under_the_views_root_without_write() {
         let text = r#"{"ociVersion": "1.3.0", "process": {"cwd": "/", "args": ["sh"]},
             "root": {"path": "rootfs", "readonly": true}}"#;
-        let plan = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000 }).unwrap();
+        let plan = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap();
         let layout = layout(&plan, "/b", &table()).unwrap();
         let root = at(&layout, "/").unwrap();
         assert!(root.under && !root.write);

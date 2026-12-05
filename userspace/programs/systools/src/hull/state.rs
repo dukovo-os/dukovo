@@ -36,6 +36,7 @@ use ring::digest;
 use serde::{Deserialize, Serialize};
 use sysapi::fs::{self as sysfs, Lock as LockKind};
 
+use super::network::Place;
 use crate::util::{Fail, fail};
 
 /// What a command that finds no container says, as runc's standard error
@@ -53,6 +54,10 @@ const SYSTEM_ROOT: &str = "/system/state/hull";
 /// when the machine stops, as its containers do; runc's rootless default,
 /// `$XDG_RUNTIME_DIR/runc`, is the like.
 const PERSON_ROOT: &str = "/tmp/hull";
+
+/// The folder below `--root` that holds the networks' files
+/// (`network.rs`), which no container's ID may be.
+pub const NETWORKS: &str = "networks";
 
 /// The state file's name.
 const STATE_FILE: &str = "state.json";
@@ -142,6 +147,11 @@ pub struct Shown {
     pub annotations: BTreeMap<String, String>,
     /// The person who made the container.
     pub owner: String,
+    /// Where its network space is on its segment, which `state` asks the
+    /// keeper for: left out of `list`, and for a container with no space
+    /// of its own or that is on no segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<Place>,
 }
 
 impl State {
@@ -165,6 +175,7 @@ impl State {
             created: self.created.clone(),
             annotations: self.annotations.clone(),
             owner: self.owner.clone(),
+            network: None,
         }
     }
 }
@@ -224,7 +235,7 @@ pub fn config_digest(text: &[u8]) -> String {
 /// If the ID is not a safe folder name.
 pub fn check_id(id: &str) -> Result<(), Fail> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || "_+,-.".contains(c);
-    if id.is_empty() || id == "." || id == ".." || !id.chars().all(allowed) {
+    if id.is_empty() || id == "." || id == ".." || id == NETWORKS || !id.chars().all(allowed) {
         return Err(fail("invalid container ID format".into()));
     }
     Ok(())
@@ -400,6 +411,7 @@ pub fn list(
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != NETWORKS)
         .collect();
     names.sort();
     let mut listing = Listing::default();
@@ -733,6 +745,7 @@ mod tests {
             created: "2026-11-30T08:15:00Z".into(),
             annotations: BTreeMap::new(),
             owner: "alice".into(),
+            network: None,
         };
         let table = table(&[
             shown("web", 4242, Status::Running, "/b"),

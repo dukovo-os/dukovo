@@ -23,7 +23,9 @@
 //! The kernel's FUSE keeps one handle for each node it has open, so the
 //! snapshot a program reads is made when the handle is opened and again
 //! at each read of offset 0 after the first, which is what a new
-//! `open(2)` of the file reads on Linux.
+//! `open(2)` of the file reads on Linux. The settings of `/proc/sys/net`
+//! are the reading process's network space's (ADR 0638), so each read of
+//! one makes its text again, and a write changes the space.
 //!
 //! When a file shows something Linux's does not, find its node in
 //! [`node`], and follow it to the generator that makes its text.
@@ -126,6 +128,13 @@ impl LinuxFs {
     }
 }
 
+/// The bytes of `bytes` that a read of `size` bytes at `offset` gives.
+fn window(bytes: &[u8], offset: u64, size: u32) -> &[u8] {
+    let start = usize::try_from(offset).map_or(bytes.len(), |start| start.min(bytes.len()));
+    let end = start.saturating_add(size as usize).min(bytes.len());
+    &bytes[start..end]
+}
+
 impl Filesystem for LinuxFs {
     fn lookup(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         let found = Self::node(parent).and_then(|parent| {
@@ -148,23 +157,42 @@ impl Filesystem for LinuxFs {
     #[allow(clippy::too_many_arguments, reason = "the signature fuser's trait gives it")]
     fn setattr(
         &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        _mode: Option<u32>,
-        _uid: Option<u32>,
-        _gid: Option<u32>,
-        _size: Option<u64>,
-        _atime: Option<TimeOrNow>,
-        _mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
+        req: &Request<'_>,
+        ino: u64,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        ctime: Option<SystemTime>,
         _fh: Option<u64>,
-        _crtime: Option<SystemTime>,
-        _chgtime: Option<SystemTime>,
-        _bkuptime: Option<SystemTime>,
-        _flags: Option<u32>,
+        crtime: Option<SystemTime>,
+        chgtime: Option<SystemTime>,
+        bkuptime: Option<SystemTime>,
+        flags: Option<u32>,
         reply: ReplyAttr,
     ) {
-        reply.error(libc::EPERM);
+        // `echo 1 > /proc/sys/net/ipv4/ip_forward` opens with O_TRUNC,
+        // which a setting takes as Linux's sysctls do: it cuts nothing.
+        // Nothing else of a file here is set.
+        let only_cut = size == Some(0)
+            && mode.is_none()
+            && uid.is_none()
+            && gid.is_none()
+            && atime.is_none()
+            && mtime.is_none()
+            && ctime.is_none()
+            && crtime.is_none()
+            && chgtime.is_none()
+            && bkuptime.is_none()
+            && flags.is_none();
+        let node = Self::node(ino).ok().filter(|node| only_cut && node.setting().is_some());
+        match node.map(|node| self.tree.attr(node, u64::from(req.pid()))) {
+            Some(Ok(attr)) => reply.attr(&attr.node.timeout(), &self.file_attr(&attr)),
+            Some(Err(errno)) => reply.error(errno),
+            None => reply.error(libc::EPERM),
+        }
     }
 
     fn readlink(&mut self, req: &Request<'_>, ino: u64, reply: ReplyData) {
@@ -174,7 +202,7 @@ impl Filesystem for LinuxFs {
         }
     }
 
-    fn open(&mut self, _req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {
+    fn open(&mut self, req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {
         let node = match Self::node(ino) {
             Ok(node) => node,
             Err(errno) => return reply.error(errno),
@@ -182,7 +210,7 @@ impl Filesystem for LinuxFs {
         let snapshot = match node {
             Node::Socket(id) if self.netlinks.exists(id) => None,
             Node::Socket(_) => return reply.error(libc::ENOENT),
-            node => match self.tree.open(node) {
+            node => match self.tree.open(node, u64::from(req.pid())) {
                 Ok(bytes) => Some(bytes),
                 Err(errno) => return reply.error(errno),
             },
@@ -194,7 +222,7 @@ impl Filesystem for LinuxFs {
     #[allow(clippy::too_many_arguments, reason = "the signature fuser's trait gives it")]
     fn read(
         &mut self,
-        _req: &Request<'_>,
+        req: &Request<'_>,
         ino: u64,
         fh: u64,
         offset: i64,
@@ -215,13 +243,19 @@ impl Filesystem for LinuxFs {
             Err(errno) => return reply.error(errno),
         };
         let tree = &self.tree;
-        match self.handles.snapshot(fh, node, offset, || tree.open(node)) {
-            Ok(bytes) => {
-                let start =
-                    usize::try_from(offset).map_or(bytes.len(), |start| start.min(bytes.len()));
-                let end = start.saturating_add(size as usize).min(bytes.len());
-                reply.data(&bytes[start..end]);
-            }
+        let asker = u64::from(req.pid());
+        // A setting is the reader's space's, and the kernel shares one
+        // handle among every opener of a node, so each read makes its text
+        // again for the one that reads, rather than reading a snapshot of
+        // another reader's.
+        if node.setting().is_some() {
+            return match tree.open(node, asker) {
+                Ok(bytes) => reply.data(window(&bytes, offset, size)),
+                Err(errno) => reply.error(errno),
+            };
+        }
+        match self.handles.snapshot(fh, node, offset, || tree.open(node, asker)) {
+            Ok(bytes) => reply.data(window(bytes, offset, size)),
             Err(errno) => reply.error(errno),
         }
     }
@@ -229,7 +263,7 @@ impl Filesystem for LinuxFs {
     #[allow(clippy::too_many_arguments, reason = "the signature fuser's trait gives it")]
     fn write(
         &mut self,
-        _req: &Request<'_>,
+        req: &Request<'_>,
         ino: u64,
         _fh: u64,
         _offset: i64,
@@ -244,7 +278,14 @@ impl Filesystem for LinuxFs {
                 Ok(written) => reply.written(u32::try_from(written).unwrap_or(u32::MAX)),
                 Err(errno) => reply.error(errno),
             },
-            None => reply.error(libc::EACCES),
+            // The one file a program writes is a setting of its network
+            // space, whose text a write replaces whatever the offset.
+            None => match Self::node(ino)
+                .and_then(|node| self.tree.write(node, u64::from(req.pid()), data))
+            {
+                Ok(()) => reply.written(u32::try_from(data.len()).unwrap_or(u32::MAX)),
+                Err(errno) => reply.error(errno),
+            },
         }
     }
 

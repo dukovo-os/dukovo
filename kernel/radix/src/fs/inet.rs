@@ -69,9 +69,10 @@
 //! datagram and echo request goes with the hop limit the socket had when
 //! it was sent, for traceroute(8) and mtr(8).
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
+use core::iter;
 use core::ops::{Deref, DerefMut};
 use core::task::Waker;
 
@@ -81,14 +82,16 @@ use radix_abi::file::SocketOption;
 use radix_abi::network::{Address, AddressFamily, SocketError, SocketType};
 use radix_abi::process::PipeFlags;
 use radix_cap::{ObjectKind, Rights, SlotRef};
+use radix_klog::warn;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::Stack;
 use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::{icmp, tcp, udp};
 use radix_net::smoltcp::time::Duration;
 use radix_net::smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
+use radix_net::subnet::{self, Route};
 use radix_net::{Across, ConnectError, IpVersion, Ipv4Address, Ipv6Address, OtherEnd, TcpMemory};
-use radix_sync::{Mutex, MutexGuard};
+use radix_sync::{Mutex, MutexGuard, Once};
 use radix_vfs::mount::Location;
 use radix_vfs::{In, Kind as NodeKind, Node, NodeRef, Out, Stat, mem, next_id};
 
@@ -96,9 +99,10 @@ use super::{Description, FileObject, FileRef, pipe};
 use crate::net::errors::{self, Heard, Sink, Watch};
 use crate::net::firewall::{self, Listener, Listening, Owner};
 use crate::net::memory::{self, PingLeases, TcpLeases, UdpLeases};
-use crate::net::ports::{self, Held, Protocol, Versions};
+use crate::net::ports::{self, Held, Protocol, Tables, TablesRef, Versions};
+use crate::net::space::{self, Entry, SpaceRef};
 use crate::net::waiters::{Waiters, Wakers, Way};
-use crate::net::{self, Card, Interface, Orphan};
+use crate::net::{self, Card, Interface, InterfaceRef, Orphan};
 use crate::sched;
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
@@ -191,7 +195,7 @@ pub struct Authority {
 
 impl Authority {
     /// Whether it has the receive right for `port`.
-    fn receives_on(&self, port: u16) -> bool {
+    pub fn receives_on(&self, port: u16) -> bool {
         let (first, count) = self.ports;
         self.rights.contains(Rights::RECEIVE)
             && u64::from(port) >= first
@@ -329,12 +333,108 @@ enum Leases {
 
 /// One of smoltcp's sockets, of a network socket's, on one interface.
 struct Part {
-    interface: &'static Interface,
+    interface: InterfaceRef,
     handle: SocketHandle,
     leases: Leases,
     /// Where a connection's other end was last found on its interface,
     /// when it is a socket of the same one (ADR 0186).
     other: OtherEnd,
+    /// The port a part of a space's socket holds in the machine's tables,
+    /// when it is on a machine stack, for what goes out through it
+    /// (ADR 0638).
+    held: Option<Held>,
+    /// The gateway's address that a datagram that comes from the machine
+    /// to a part that serves the gateway shows as from.
+    shows: Option<IpAddress>,
+    /// The address the part's socket is bound to, when it is on a segment's
+    /// stack, where it holds one address of the space's two.
+    bound: Option<IpAddress>,
+    /// The pool it came from, if a pool's: its [`ListenPool::id`].
+    pool: u64,
+    /// The publication it serves, if one (ADR 0638): its [`Entry::id`].
+    publish: u64,
+}
+
+impl Part {
+    /// A part on `interface`, of the smoltcp socket `handle` with
+    /// `leases`.
+    fn new(interface: InterfaceRef, handle: SocketHandle, leases: Leases) -> Part {
+        Part {
+            interface,
+            handle,
+            leases,
+            other: OtherEnd::default(),
+            held: None,
+            shows: None,
+            bound: None,
+            pool: 0,
+            publish: 0,
+        }
+    }
+
+    /// Whether it carries what goes by `way`: on its stack, serving the
+    /// gateway if the way does, and for the address of the way's version
+    /// if it is bound to one.
+    fn serves(&self, way: &Egress) -> bool {
+        self.interface.is(&way.interface)
+            && self.shows == way.gateway
+            && self.bound.is_none_or(|bound| {
+                matches!(
+                    (bound, way.to.0),
+                    (IpAddress::Ipv4(_), IpAddress::Ipv4(_))
+                        | (IpAddress::Ipv6(_), IpAddress::Ipv6(_))
+                )
+            })
+    }
+
+    /// `from`, a datagram's sender, as the program sees it: the gateway for
+    /// the machine's addresses when the part serves the gateway.
+    fn seen(&self, from: Peer) -> Peer {
+        match self.shows {
+            Some(gateway) if carried_from(from.0) => (gateway, from.1),
+            _ => from,
+        }
+    }
+}
+
+/// Whether `address` is where the gateway carries what is sent to it: the
+/// resolver's, or the machine's own.
+fn carried_from(address: IpAddress) -> bool {
+    match address {
+        IpAddress::Ipv4(ip) => {
+            ip == net::RESOLVER || net::first_ipv4().is_some_and(|first| first == ip.octets())
+        }
+        IpAddress::Ipv6(ip) => net::first_ipv6() == Some(ip),
+    }
+}
+
+/// The ports a connection goes by (ADR 0638).
+struct Ports {
+    /// The socket's own, if it had none and took one now.
+    held: Option<Held>,
+    /// The socket's port.
+    port: u16,
+    /// The machine's, if the connection goes out through the machine.
+    machine: Option<Held>,
+    /// The port the connection is on: the machine's, or the socket's.
+    from: u16,
+}
+
+/// Where a packet of a socket goes (ADR 0638).
+struct Egress {
+    /// The stack the part it goes through is on.
+    interface: InterfaceRef,
+    /// Where it is addressed on that stack: what the program gave, or for
+    /// the gateway where it carries it.
+    to: Peer,
+    /// Whether it goes out through the machine's stack, for a socket of a
+    /// space.
+    outside: bool,
+    /// The gateway's address the program gave, if it carries the packet.
+    gateway: Option<IpAddress>,
+    /// The address of the space's on its segment that it goes from, when
+    /// the part there is bound to it or the program sees it so.
+    from: Option<IpAddress>,
 }
 
 /// A connection a listening socket took for [`accept`], with its ends.
@@ -475,8 +575,24 @@ struct Membership {
     interface: &'static Interface,
 }
 
+/// A publication a socket of a space serves, and its place among the
+/// firewall's listeners, which lets in what other machines start (ADR
+/// 0334).
+struct Served {
+    id: u64,
+    #[expect(dead_code, reason = "held to keep the listener noted")]
+    listening: Option<Listening>,
+}
+
 /// What a socket keeps under its lock.
 struct State {
+    /// The network space it is of (ADR 0638), if it is made in one.
+    space: Option<SpaceRef>,
+    /// What `socket_name` shows as its address and port when its part
+    /// goes out through the machine's stack, which has its own.
+    shown: Option<Endpoint>,
+    /// The publications it serves.
+    served: Vec<Served, Kmalloc>,
     phase: Phase,
     /// The address and port it is bound to, once it is.
     local: Option<Endpoint>,
@@ -586,16 +702,31 @@ impl State {
         Ok(((ip.or(bound).unwrap_or_else(own), port), scope))
     }
 
+    /// The tables of ports `protocol` takes its ports in: the space's, or
+    /// the machine's; an echo identifier is the machine's alone, which a
+    /// ping that goes out through it needs to be free there.
+    fn tables(&self, protocol: Protocol) -> TablesRef {
+        match &self.space {
+            Some(space) if protocol != Protocol::Ping => TablesRef::Space(space.clone()),
+            _ => TablesRef::machine(),
+        }
+    }
+
     /// Puts a UDP socket bound to `address` and `port` on each interface
     /// it is on, as its parts.
     fn datagram_parts(&mut self, address: Option<IpAddress>, port: u16) -> Result<(), Status> {
         self.parts.try_reserve_exact(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
         let version = self.version();
-        for interface in interfaces_for(address, self.options.device) {
-            let groups = self.memberships.iter().filter(|m| core::ptr::eq(m.interface, interface));
-            match udp_part(interface, address, port, version, &self.options, groups, &self.wakers) {
+        let stacks =
+            stacks_for(self.space.as_deref(), address, self.options.device, self.versions());
+        for (interface, bound) in stacks {
+            let target = core::ptr::from_ref::<Interface>(&interface);
+            let groups = self.memberships.iter().filter(|m| core::ptr::eq(m.interface, target));
+            let own = self.space.is_some().then_some(bound).flatten().filter(|_| address.is_none());
+            match udp_part(interface, bound, port, version, &self.options, groups, &self.wakers) {
                 // Room was reserved for every interface.
-                Ok(part) => {
+                Ok(mut part) => {
+                    part.bound = own;
                     let _ = self.parts.push_within_capacity(part);
                 }
                 Err(err) => {
@@ -605,6 +736,81 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// Where a packet to `to`, through the interface numbered `scope` if
+    /// it is link-local, goes: through the stack the routes give a
+    /// machine's socket, and a space's socket through its own `lo`, its
+    /// segment, the gateway, which carries it to the machine, or out
+    /// through the machine's stacks (ADR 0638).
+    fn way(&self, to: Peer, scope: u32) -> Result<Egress, Status> {
+        let unreachable = status(Kernel::Unreachable);
+        let Some(space) = &self.space else {
+            let interface = InterfaceRef::Machine(self.route(to.0, scope)?);
+            return Ok(Egress { interface, to, outside: false, gateway: None, from: None });
+        };
+        // A space has no multicast and no broadcast.
+        if to.0.is_multicast() || to.0.is_broadcast() || to.0.is_unspecified() {
+            return Err(unreachable);
+        }
+        let outside = |interface: Option<&'static Interface>, to, gateway, from| {
+            let interface = InterfaceRef::Machine(interface.ok_or(unreachable)?);
+            Ok(Egress { interface, to, outside: true, gateway, from })
+        };
+        let route = space::route(space, to.0);
+        if matches!(route, Route::Loopback)
+            && let Some(interface) = self.reply_to_machine(space, to)
+        {
+            return Ok(Egress { interface, to, outside: true, gateway: None, from: None });
+        }
+        match route {
+            Route::Loopback if space.is_up() => {
+                Ok(Egress { interface: space.lo(), to, outside: false, gateway: None, from: None })
+            }
+            Route::Loopback => Err(unreachable),
+            Route::Segment => {
+                let place = space.place().ok_or(unreachable)?;
+                let interface = InterfaceRef::Space(place.interface.clone());
+                let from = Some(place.address_for(to.0));
+                Ok(Egress { interface, to, outside: false, gateway: None, from })
+            }
+            Route::Gateway => {
+                let place = space.place().ok_or(unreachable)?;
+                let v6 = matches!(to.0, IpAddress::Ipv6(_));
+                let first = net::first_ipv4().map(Ipv4Address::from);
+                let carried =
+                    subnet::carried(to.1, v6, first, net::first_ipv6()).ok_or(unreachable)?;
+                let from = Some(place.address_for(to.0));
+                outside(net::route(carried), (carried, to.1), Some(to.0), from)
+            }
+            Route::Outside => {
+                let place = space.place().ok_or(unreachable)?;
+                let from = Some(place.address_for(to.0));
+                outside(net::route_scoped(to.0, scope), to, None, from)
+            }
+        }
+    }
+
+    /// The machine's `lo`, when a datagram of a space's socket to `to`, a
+    /// loopback address, answers a program of the machine that sent to a
+    /// port the space published (ADR 0638): the socket has a part on that
+    /// `lo` serving the publication, and no socket of the space holds
+    /// `to`'s port, as each of the space's own that sends holds its own.
+    fn reply_to_machine(&self, space: &SpaceRef, to: Peer) -> Option<InterfaceRef> {
+        let v6 = matches!(to.0, IpAddress::Ipv6(_));
+        if space.ports().held(Protocol::Udp, v6, to.1) {
+            return None;
+        }
+        let lo = net::route(to.0)?;
+        let serving = self.parts.iter().any(|part| part.publish != 0 && part.interface.is(lo));
+        serving.then_some(InterfaceRef::Machine(lo))
+    }
+
+    /// The address a datagram that goes by `way` is sent from, when the
+    /// socket is bound to any: the space's on its segment, or what the
+    /// interface picks.
+    fn source_of(way: &Egress) -> Option<IpAddress> {
+        way.from.or_else(|| way.interface.stack.lock().source_for(way.to.0))
     }
 
     /// The interface a packet to `to` goes out through: the one it is
@@ -642,12 +848,11 @@ impl State {
     /// its echo identifier `ident` (ADR 0336). Not inlined, as
     /// [`udp_part`] is not.
     #[inline(never)]
-    fn ping_part(&mut self, interface: &'static Interface, ident: u16) -> Result<usize, Status> {
-        if let Some(at) =
-            self.parts.iter().position(|part| core::ptr::eq(part.interface, interface))
-        {
+    fn ping_part(&mut self, way: &Egress, ident: u16) -> Result<usize, Status> {
+        if let Some(at) = self.parts.iter().position(|part| part.serves(way)) {
             return Ok(at);
         }
+        let interface = &way.interface;
         self.parts.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
         let (leases, ping_memory) = memory::lend_ping().ok_or(status(Kernel::NoMemory))?;
         let mut socket = ping_memory.socket();
@@ -668,39 +873,52 @@ impl State {
         stack.set_wakers(handle, &self.wakers.receive, &self.wakers.send);
         drop(stack);
         // Room was reserved above.
-        let _ = self.parts.push_within_capacity(Part {
-            interface,
-            handle,
-            leases: Leases::Ping(leases),
-            other: OtherEnd::default(),
-        });
+        let mut part = Part::new(interface.clone(), handle, Leases::Ping(leases));
+        part.shows = way.gateway;
+        let _ = self.parts.push_within_capacity(part);
         Ok(self.parts.len() - 1)
     }
 
-    /// Starts its connection to `to`, through the interface numbered
-    /// `scope` if it is link-local, under its lock. Not inlined: the TCP
-    /// socket it makes is large for connect's stack (ADR 0058).
+    /// Takes the ports a connection that goes by `way` needs: the socket's
+    /// own, if it has none, and the machine's, which a connection that goes
+    /// out through the machine is on too (ADR 0638). Not inlined, for
+    /// [`start_connection`](Self::start_connection)'s frame's budget (ADR
+    /// 0058).
     #[inline(never)]
-    fn start_connection(&mut self, to: Peer, scope: u32) -> Result<(), Status> {
-        let interface = self.route(to.0, scope)?;
-        let bound = self.local;
-        if let Some((Some(address), _)) = bound
-            && !interface.stack.lock().has_address(address)
-        {
-            // Bound to an address the way to `to` does not go from.
-            return Err(status(Kernel::Unreachable));
-        }
-        let (held, from) = match bound {
+    fn connection_ports(&self, way: &Egress) -> Result<Ports, Status> {
+        let versions = self.versions();
+        let (held, port) = match self.local {
             Some((_, port)) => (None, port),
             None => {
-                let versions = self.versions();
-                let held = ports::take_any(Protocol::Tcp, versions, ports::Reuse::NONE)
-                    .ok_or(status(Kernel::AddressInUse))?;
+                let held = Tables::take_any(
+                    self.tables(Protocol::Tcp),
+                    Protocol::Tcp,
+                    versions,
+                    ports::Reuse::NONE,
+                )
+                .ok_or(status(Kernel::AddressInUse))?;
                 let port = held.port();
                 (Some(held), port)
             }
         };
-        self.parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
+        let (machine, from) = if way.outside {
+            let held =
+                Tables::take_any(TablesRef::machine(), Protocol::Tcp, versions, ports::Reuse::NONE)
+                    .ok_or(status(Kernel::AddressInUse))?;
+            let from = held.port();
+            (Some(held), from)
+        } else {
+            (None, port)
+        };
+        Ok(Ports { held, port, machine, from })
+    }
+
+    /// Makes the TCP socket of a connection that goes by `way`, from port
+    /// `from`, on the way's interface and has it connect. Not inlined: the
+    /// socket is large for connect's stack (ADR 0058).
+    #[inline(never)]
+    fn connect_socket(&self, way: &Egress, from: u16) -> Result<(SocketHandle, TcpLeases), Status> {
+        let interface = &way.interface;
         let (leases, tcp_memory) = memory::lend_tcp().ok_or(status(Kernel::NoMemory))?;
         let mut socket = tcp_socket(tcp_memory);
         self.options.apply(&mut socket, false);
@@ -714,27 +932,58 @@ impl State {
             }
         };
         stack.set_wakers(handle, &self.wakers.receive, &self.wakers.send);
-        let local = bound.and_then(|(address, _)| address);
-        if let Err(err) = stack.connect(handle, to, local, from) {
+        let local =
+            self.local.and_then(|(address, _)| address).or(way.from.filter(|_| !way.outside));
+        if let Err(err) = stack.connect(handle, way.to, local, from) {
             memory::end_tcp(&mut stack, handle, leases, interface.name.as_str());
             return Err(match err {
                 ConnectError::Unaddressable => status(Kernel::Unreachable),
                 ConnectError::NotHere | ConnectError::Open => status(Kernel::Busy),
             });
         }
-        drop(stack);
+        Ok((handle, leases))
+    }
+
+    /// Starts its connection to `to`, through the interface numbered
+    /// `scope` if it is link-local, under its lock. Not inlined: the TCP
+    /// socket it makes is large for connect's stack (ADR 0058).
+    #[inline(never)]
+    fn start_connection(&mut self, to: Peer, scope: u32) -> Result<(), Status> {
+        let way = self.way(to, scope)?;
+        let interface = way.interface.clone();
+        let bound = self.local;
+        if !way.outside
+            && let Some((Some(address), _)) = bound
+        {
+            let goes_from = match way.from {
+                // A segment's stack takes the packets of every address, so
+                // that what it holds says nothing: a socket of a space goes
+                // from the space's own address there and from no other
+                // member's.
+                Some(own) => own == address,
+                None => interface.stack.lock().has_address(address),
+            };
+            if !goes_from {
+                // Bound to an address the way to `to` does not go from.
+                return Err(status(Kernel::Unreachable));
+            }
+        }
+        let Ports { held, port, machine, from } = self.connection_ports(&way)?;
+        self.parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
+        let (handle, leases) = self.connect_socket(&way, from)?;
         // Room was reserved above.
-        let _ = self.parts.push_within_capacity(Part {
-            interface,
-            handle,
-            leases: Leases::Tcp(leases),
-            other: OtherEnd::default(),
-        });
+        let mut part = Part::new(interface.clone(), handle, Leases::Tcp(leases));
+        part.held = machine;
+        part.shows = way.gateway;
+        let _ = self.parts.push_within_capacity(part);
         if held.is_some() {
             self.held = held;
             self.picked = true;
-            self.local = Some((None, from));
+            self.local = Some((None, port));
         }
+        // A part on the machine's stack is on its own address and port: the
+        // program sees the space's.
+        self.shown = way.outside.then_some((way.from, port));
         self.peer = Some(to);
         self.scope = interface.index();
         self.phase = Phase::Connecting;
@@ -744,16 +993,51 @@ impl State {
         Ok(())
     }
 
+    /// Gives a datagram socket of a space a part on the machine's stack
+    /// that `way` goes out through, if it has none: bound to a port of the
+    /// machine's tables, which it holds as long as the part lives (ADR
+    /// 0638). Not inlined, as [`udp_part`] is not.
+    #[inline(never)]
+    fn outside_part(&mut self, way: &Egress) -> Result<(), Status> {
+        if self.parts.iter().any(|part| part.serves(way)) {
+            return Ok(());
+        }
+        self.parts.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
+        let held = Tables::take_any(
+            TablesRef::machine(),
+            Protocol::Udp,
+            self.versions(),
+            ports::Reuse::NONE,
+        )
+        .ok_or(status(Kernel::AddressInUse))?;
+        let (version, port) = (self.version(), held.port());
+        let none = iter::empty();
+        let mut part = udp_part(
+            way.interface.clone(),
+            None,
+            port,
+            version,
+            &self.options,
+            none,
+            &self.wakers,
+        )?;
+        part.held = Some(held);
+        part.shows = way.gateway;
+        // Room was reserved above.
+        let _ = self.parts.push_within_capacity(part);
+        Ok(())
+    }
+
     /// Whether its connection, being made, has been made, under its lock:
     /// it is connected then; one that failed fails, and the socket can
     /// connect again.
     fn settle(&mut self) -> Result<bool, Status> {
-        let Some(&Part { interface, handle, .. }) = self.parts.first() else {
+        let Some(part) = self.parts.first() else {
             self.phase = Phase::Fresh;
             return Err(status(Kernel::Refused));
         };
-        let mut stack = interface.stack.lock();
-        let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(handle) else {
+        let mut stack = part.interface.stack.lock();
+        let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
             return Err(status(Kernel::Refused));
         };
         match socket.state() {
@@ -770,11 +1054,14 @@ impl State {
                     self.held = None;
                     self.local = None;
                 }
+                self.shown = None;
                 Err(failure)
             }
             _ => {
                 self.options.apply(socket, true);
-                if let Some(local) = socket.local_endpoint() {
+                if self.shown.is_none()
+                    && let Some(local) = socket.local_endpoint()
+                {
                     self.local = Some((Some(local.addr), local.port));
                 }
                 self.phase = Phase::Connected;
@@ -811,6 +1098,12 @@ pub struct InetSocket {
     /// Who waits on it and polls it, whom its smoltcp sockets wake (ADR
     /// 0550), and what it was last found ready for (ADR 0771).
     waiters: Arc<Waiters, Kmalloc>,
+    /// A weak reference to itself, set when it is made a node, for a
+    /// socket of a space: its space notes it, to give it what it publishes
+    /// (ADR 0638).
+    me: Once<Weak<InetSocket, Kmalloc>>,
+    /// Whether it is of a space.
+    in_space: bool,
 }
 
 /// A socket's state, taken by one of its calls ([`InetSocket::locked`]).
@@ -871,17 +1164,28 @@ fn keep<T: TryFrom<u64>>(value: u64, max: u64) -> Result<T, Status> {
         .ok_or(status(Kernel::InvalidArgument))
 }
 
-/// The interfaces a socket bound to `address`, and to the interface
-/// numbered `device` if not 0, is on: every one for any address, else
-/// those that have it; only `device`, when it is bound to one.
-fn interfaces_for(
+/// The stacks a socket bound to `address` (any if none), and to the
+/// interface numbered `device` if not 0, is on, each with the address its
+/// part there is bound to: for a machine's socket, every interface for any
+/// address, else those that have it, only `device` when it is bound to
+/// one; for a space's, its `lo` and its place on its segment, the latter
+/// for any address at its own addresses, never at another member's
+/// (ADR 0638).
+fn stacks_for(
+    space: Option<&space::NetworkSpace>,
     address: Option<IpAddress>,
     device: u32,
-) -> impl Iterator<Item = &'static Interface> {
-    net::interfaces().filter(move |interface| {
-        (device == 0 || interface.index() == device)
-            && address.is_none_or(|address| interface.stack.lock().has_address(address))
-    })
+    versions: Versions,
+) -> impl Iterator<Item = (InterfaceRef, Option<IpAddress>)> {
+    let machine = net::interfaces()
+        .filter(move |interface| {
+            space.is_none()
+                && (device == 0 || interface.index() == device)
+                && address.is_none_or(|address| interface.stack.lock().has_address(address))
+        })
+        .map(move |interface| (InterfaceRef::Machine(interface), address));
+    let own = space.into_iter().flat_map(move |space| space.stacks(address, device, versions));
+    machine.chain(own)
 }
 
 /// The status a failed connection gives: timed out if it was given all
@@ -895,7 +1199,7 @@ fn connect_failure(started_ns: u64) -> Status {
 }
 
 impl InetSocket {
-    fn new(kind: Kind, v6: bool) -> Result<InetSocket, Status> {
+    fn new(kind: Kind, v6: bool, space: Option<SpaceRef>) -> Result<InetSocket, Status> {
         let mut parts = Vec::new_in(kmalloc());
         parts.try_reserve_exact(1).map_err(|_| status(Kernel::NoMemory))?;
         let waiters = Waiters::new().ok_or(status(Kernel::NoMemory))?;
@@ -910,7 +1214,12 @@ impl InetSocket {
             id: next_id(),
             kind,
             waiters,
+            me: Once::new(),
+            in_space: space.is_some(),
             state: Mutex::new(State {
+                space,
+                shown: None,
+                served: Vec::new_in(kmalloc()),
                 phase: Phase::Fresh,
                 local: None,
                 held: None,
@@ -941,6 +1250,11 @@ impl InetSocket {
     /// What it carries.
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// The network space it is of, if it was made in one.
+    pub fn space(&self) -> Option<SpaceRef> {
+        self.locked().space.clone()
     }
 
     /// Its state, for one of its calls: what the call changes in it, as
@@ -1003,13 +1317,44 @@ impl InetSocket {
     /// Binds it to `given` through `authority` (radix-file(2)'s
     /// `bind_address`), for `owner`.
     pub fn bind(&self, given: Given, authority: Authority, owner: Owner) -> Result<(), Status> {
-        let mut state = self.locked();
-        if state.local.is_some() || state.phase != Phase::Fresh {
-            return Err(status(Kernel::InvalidArgument));
+        {
+            let mut state = self.locked();
+            if state.local.is_some() || state.phase != Phase::Fresh {
+                return Err(status(Kernel::InvalidArgument));
+            }
+            let (endpoint, _) = state.endpoint(given)?;
+            state.owner = owner;
+            self.bind_locked(&mut state, endpoint, Some(authority))?;
         }
-        let (endpoint, _) = state.endpoint(given)?;
-        state.owner = owner;
-        self.bind_locked(&mut state, endpoint, Some(authority))
+        // A datagram socket of a space serves what is published to its port.
+        self.hosted();
+        Ok(())
+    }
+
+    /// Notes a socket of a space that serves a port to the space, and has
+    /// it serve what the space published to that port (ADR 0638): a
+    /// listening stream socket, or a datagram socket bound to one. Called
+    /// with no lock of the socket's held.
+    fn hosted(&self) {
+        let (space, port) = {
+            let state = self.locked();
+            let serves = match self.kind {
+                Kind::Stream => state.phase == Phase::Listening,
+                Kind::Datagram => true,
+                Kind::Ping => false,
+            };
+            let Some(space) = state.space.clone().filter(|_| serves) else { return };
+            let Some((_, port)) = state.local else { return };
+            (space, port)
+        };
+        // Noted before the list of what is published is read: a publish made
+        // meanwhile finds it, or this finds the publish, or both.
+        if let Some(me) = self.me.get() {
+            space.host(me.clone());
+        }
+        for entry in space.entries_for(self.kind.protocol(), port).into_iter().flatten() {
+            self.publish(&entry);
+        }
     }
 
     /// Binds it, under its lock, to `endpoint`: with a port of its own
@@ -1023,7 +1368,7 @@ impl InetSocket {
     ) -> Result<(), Status> {
         let (address, port) = endpoint;
         if let Some(address) = address
-            && interfaces_for(Some(address), 0).next().is_none()
+            && stacks_for(state.space.as_deref(), Some(address), 0, Versions::Both).next().is_none()
         {
             return Err(status(Kernel::AddressNotAvailable));
         }
@@ -1039,12 +1384,15 @@ impl InetSocket {
         // Datagram sockets that reuse a port share it (ADR 0336).
         let reuse =
             if self.kind == Kind::Datagram { state.options.reuses() } else { ports::Reuse::NONE };
+        let protocol = self.kind.protocol();
+        let tables = state.tables(protocol);
         let held = if port == 0 {
-            ports::take_any(self.kind.protocol(), versions, reuse)
+            Tables::take_any(tables, protocol, versions, reuse)
                 .ok_or(status(Kernel::AddressInUse))?
         } else if self.kind == Kind::Ping {
             // An echo identifier is no port: any free one is the socket's.
-            ports::take(Protocol::Ping, versions, port).ok_or(status(Kernel::AddressInUse))?
+            Tables::take(tables, Protocol::Ping, versions, port)
+                .ok_or(status(Kernel::AddressInUse))?
         } else {
             let authority = authority.ok_or(status(Kernel::InvalidArgument))?;
             if !authority.rights.contains(Rights::RECEIVE) {
@@ -1053,8 +1401,16 @@ impl InetSocket {
             if !authority.receives_on(port) {
                 return Err(status(Kernel::OutOfRange));
             }
+            // A port below the space's first unprivileged one is the
+            // control right's alone, as Linux's is CAP_NET_BIND_SERVICE's.
+            if let Some(space) = &state.space
+                && u32::from(port) < space.settings().unprivileged_start
+                && !authority.rights.contains(Rights::CONTROL)
+            {
+                return Err(Kernel::MissingRights.status(u32::from(Rights::CONTROL.bits())));
+            }
             // Sockets on other interfaces may hold it too (ADR 0191).
-            ports::take_on(self.kind.protocol(), versions, port, state.options.device, reuse)
+            Tables::take_on(tables, protocol, versions, port, state.options.device, reuse)
                 .ok_or(status(Kernel::AddressInUse))?
         };
         let port = held.port();
@@ -1071,7 +1427,9 @@ impl InetSocket {
             && authority.is_some_and(|authority| authority.rights.contains(Rights::INBOUND));
         state.local = Some((address, port));
         state.held = Some(held);
-        if self.kind == Kind::Datagram && state.may_listen {
+        // The machine's firewall knows the machine's sockets: a space's are
+        // reached through what it published.
+        if self.kind == Kind::Datagram && state.may_listen && state.space.is_none() {
             state.listening = firewall::listen(listener(state, Protocol::Udp, versions, port));
         }
         if self.kind != Kind::Stream && state.options.receive_errors {
@@ -1160,9 +1518,12 @@ impl InetSocket {
         };
         let mut pools = Vec::new_in(kmalloc());
         pools.try_reserve_exact(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
-        let shape = Shape { address, port, version: state.version(), options: state.options };
-        for interface in interfaces_for(address, state.options.device) {
-            match ListenPool::start(interface, shape, backlog, &state.wakers) {
+        let version = state.version();
+        let stacks =
+            stacks_for(state.space.as_deref(), address, state.options.device, state.versions());
+        for (interface, bound) in stacks {
+            let shape = Shape { address: bound, port, version, options: state.options };
+            match ListenPool::start(&interface, shape, backlog, &state.wakers, None) {
                 // Room was reserved for every interface's.
                 Ok(pool) => {
                     let _ = pools.push_within_capacity(pool);
@@ -1185,12 +1546,19 @@ impl InetSocket {
             Some(IpAddress::Ipv4(_)) => Versions::Ipv4,
             Some(IpAddress::Ipv6(_)) => Versions::Ipv6,
         };
-        state.listening = firewall::listen(listener(&state, Protocol::Tcp, versions, port));
+        if state.space.is_none() {
+            state.listening = firewall::listen(listener(&state, Protocol::Tcp, versions, port));
+        }
+        drop(state);
+        // A socket of a space serves what is published to its port.
+        self.hosted();
         Ok(())
     }
 
     /// Takes a connection made to it, waiting for one unless
-    /// `non_blocking`, for [`accept`].
+    /// `non_blocking`, for [`accept`]. Never inlined, for `accept`'s frame's
+    /// budget (ADR 0058).
+    #[inline(never)]
     fn take(&self, non_blocking: bool) -> Result<Taken, Status> {
         let timeout = self.locked().options.receive_timeout_ns;
         self.wait(Way::Receive, non_blocking, timeout, Kernel::WouldBlock, "accept", |state| {
@@ -1210,9 +1578,21 @@ impl InetSocket {
                 ends.unwrap_or((None, None))
             };
             part.interface.kick();
+            // A connection a publication took shows the space's address
+            // and the container's port as its own end, and the real
+            // client's as its peer.
+            let container = state
+                .pools
+                .iter()
+                .find(|pool| pool.id == part.pool)
+                .and_then(|pool| pool.container);
+            let shown = container
+                .zip(state.space.as_ref())
+                .zip(peer)
+                .map(|((port, space), peer)| (Some(space.shown_for(peer.addr)), port));
             Ok(Some(Taken {
                 part,
-                local: local.map(|ip| (Some(ip.addr), ip.port)),
+                local: shown.or(local.map(|ip| (Some(ip.addr), ip.port))),
                 peer: peer.map(|ip| (ip.addr, ip.port)),
                 options: state.options,
                 v6: state.v6,
@@ -1255,7 +1635,7 @@ impl InetSocket {
     /// memory for it, is reset.
     fn give_back(&self, part: Part) {
         let state = self.locked();
-        let pool = state.pools.iter().find(|pool| core::ptr::eq(pool.interface, part.interface));
+        let pool = state.pools.iter().find(|pool| pool.id == part.pool);
         match pool {
             Some(pool) if state.phase == Phase::Listening => pool.give_back(part),
             _ => {
@@ -1353,7 +1733,7 @@ impl InetSocket {
                     }
                     let Some(index) = state.connection()? else { return Ok(None) };
                     let part = &mut state.parts[index];
-                    let interface = part.interface;
+                    let interface = &part.interface;
                     let mut stack = interface.stack.lock();
                     let Some(socket) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
                         return Err(status(Kernel::Gone));
@@ -1429,7 +1809,7 @@ impl InetSocket {
         to: Option<(Peer, u32)>,
         non_blocking: bool,
     ) -> Result<usize, Status> {
-        let (to, interface, timeout) = {
+        let (way, timeout) = {
             let mut state = self.locked();
             if state.shut_write {
                 return pipe::broken(0, false);
@@ -1443,7 +1823,8 @@ impl InetSocket {
                 return Err(status(Kernel::InvalidArgument));
             }
             self.bind_if_not(&mut state)?;
-            let interface = state.route(to.0, scope)?;
+            let way = state.way(to, scope)?;
+            let interface = way.interface.clone();
             let (room, broadcast) = {
                 let stack = interface.stack.lock();
                 let (headers, broadcast) = match to.0 {
@@ -1467,9 +1848,14 @@ impl InetSocket {
             if to.0.is_multicast() && state.options.multicast_hops == 0 {
                 return Ok(data.len());
             }
-            (to, interface, state.options.send_timeout_ns)
+            // What goes out through the machine's stack has a part there.
+            if way.outside {
+                state.outside_part(&way)?;
+            }
+            (way, state.options.send_timeout_ns)
         };
-        let endpoint = IpEndpoint::new(to.0, to.1);
+        let endpoint = IpEndpoint::new(way.to.0, way.to.1);
+        let interface = &way.interface;
         let len = data.len();
         self.wait(Way::Send, non_blocking, timeout, Kernel::WouldBlock, "send", |state| {
             // The datagram is copied in first, with only the socket's lock
@@ -1486,7 +1872,7 @@ impl InetSocket {
             let part = state
                 .parts
                 .iter()
-                .find(|part| core::ptr::eq(part.interface, interface))
+                .find(|part| part.serves(&way))
                 .ok_or(status(Kernel::Unreachable))?;
             let bounce = state.bounce.as_ref().map_or(&[][..], |bounce| &bounce[..len]);
             let bound_to_any = state.local.is_some_and(|(address, _)| address.is_none());
@@ -1496,6 +1882,9 @@ impl InetSocket {
             // the address the interface picks, as smoltcp's own picking
             // knows nothing of temporary addresses.
             let from = match endpoint.addr {
+                // On a segment, from the space's address there, not another
+                // member's.
+                _ if way.from.is_some() && !way.outside => way.from,
                 IpAddress::Ipv4(_) if bound_to_any && stack.ipv4().is_none() => {
                     Some(IpAddress::Ipv4(Ipv4Address::UNSPECIFIED))
                 }
@@ -1576,7 +1965,7 @@ impl InetSocket {
         to: Option<(IpAddress, u32)>,
         non_blocking: bool,
     ) -> Result<usize, Status> {
-        let (to, interface, ident, timeout) = {
+        let (way, ident, timeout) = {
             let mut state = self.locked();
             if state.shut_write {
                 return pipe::broken(0, false);
@@ -1592,7 +1981,8 @@ impl InetSocket {
             }
             self.bind_if_not(&mut state)?;
             let ident = state.local.map_or(0, |(_, ident)| ident);
-            let interface = state.route(to, scope)?;
+            let way = state.way((to, 0), scope)?;
+            let interface = way.interface.clone();
             let (room, broadcast) = {
                 let stack = interface.stack.lock();
                 let (header, broadcast) = match to {
@@ -1612,9 +2002,10 @@ impl InetSocket {
             if data.len() > room.min(memory::PING_MAX) {
                 return Err(status(Kernel::MessageTooLong));
             }
-            state.ping_part(interface, ident)?;
-            (to, interface, ident, state.options.send_timeout_ns)
+            state.ping_part(&way, ident)?;
+            (way, ident, state.options.send_timeout_ns)
         };
+        let (to, interface) = (way.to.0, &way.interface);
         let len = data.len();
         self.wait(Way::Send, non_blocking, timeout, Kernel::WouldBlock, "send", |state| {
             if state.bounce.as_ref().is_none_or(|bounce| bounce.len() < len) {
@@ -1633,7 +2024,7 @@ impl InetSocket {
             let part = state
                 .parts
                 .iter()
-                .find(|part| core::ptr::eq(part.interface, interface))
+                .find(|part| part.serves(&way))
                 .ok_or(status(Kernel::Unreachable))?;
             let bounce = state.bounce.as_ref().map_or(&[][..], |bounce| &bounce[..len]);
             let mut stack = interface.stack.lock();
@@ -1706,13 +2097,17 @@ impl InetSocket {
         let endpoint = if peer {
             let peer = state.peer.filter(|_| state.phase == Phase::Connected);
             peer.map(|(ip, port)| (Some(ip), port)).ok_or(status(Kernel::NotConnected))?
+        } else if let Some(shown) = state.shown {
+            // Its part is on the machine's stack, at an address and port of
+            // the machine's: the program's are its space's.
+            shown
         } else {
             match (state.local.unwrap_or((None, 0)), state.peer) {
                 // A datagram socket connected from any address is at the
                 // one it sends to its peer from, as on Linux.
                 ((None, port), Some(to)) if state.phase == Phase::Connected => {
-                    let interface = state.route(to.0, state.scope).ok();
-                    (interface.and_then(|interface| interface.stack.lock().source_for(to.0)), port)
+                    let way = state.way(to, state.scope).ok();
+                    (way.and_then(|way| State::source_of(&way)), port)
                 }
                 (local, _) => local,
             }
@@ -1918,6 +2313,10 @@ impl InetSocket {
             return Err(status(Kernel::NotSupported));
         }
         let mut state = self.locked();
+        // A space has no multicast.
+        if state.space.is_some() {
+            return Err(status(Kernel::NotSupported));
+        }
         let group = match state.endpoint(given)? {
             ((Some(group), _), _) if group.is_multicast() => group,
             _ => return Err(status(Kernel::InvalidArgument)),
@@ -1946,7 +2345,7 @@ impl InetSocket {
             let Some(at) = at else { return Err(status(Kernel::AddressNotAvailable)) };
             state.memberships.swap_remove(at);
             let mut stack = interface.stack.lock();
-            for part in state.parts.iter().filter(|part| core::ptr::eq(part.interface, interface)) {
+            for part in state.parts.iter().filter(|part| part.interface.is(interface)) {
                 joining(&mut stack, part.handle);
             }
             stack.leave(group);
@@ -1963,7 +2362,7 @@ impl InetSocket {
         state.memberships.try_reserve(1).map_err(|_| status(Kernel::NoMemory))?;
         let mut stack = interface.stack.lock();
         stack.join(group).map_err(|_| status(Kernel::NoBuffers))?;
-        for part in state.parts.iter().filter(|part| core::ptr::eq(part.interface, interface)) {
+        for part in state.parts.iter().filter(|part| part.interface.is(interface)) {
             joining(&mut stack, part.handle);
         }
         drop(stack);
@@ -1983,7 +2382,11 @@ impl InetSocket {
     fn bind_to_device(&self, state: &mut State, device: u64) -> Result<(), Status> {
         let no_device = File::NoDevice.status(0);
         let device = u32::try_from(device).map_err(|_| no_device)?;
-        if device != 0 && net::by_index(device).is_none() {
+        let known = match &state.space {
+            Some(space) => device == 1 || (device == 2 && space.place().is_some()),
+            None => net::by_index(device).is_some(),
+        };
+        if device != 0 && !known {
             return Err(no_device);
         }
         if self.kind == Kind::Stream && state.phase != Phase::Fresh {
@@ -2113,7 +2516,7 @@ fn release_parts(parts: &mut Vec<Part, Kmalloc>, connected: bool, mut port: Opti
 /// Takes `part` out of its stack, as [`release_parts`] does: a
 /// connection left to finish takes `port`.
 fn release_part(part: Part, connected: bool, port: &mut Option<Held>) {
-    let Part { interface, handle, leases, .. } = part;
+    let Part { interface, handle, leases, held, .. } = part;
     let mut stack = interface.stack.lock();
     match leases {
         Leases::Udp(leases) => {
@@ -2159,10 +2562,12 @@ fn release_part(part: Part, connected: bool, port: &mut Option<Held>) {
                 }
             });
             if open {
+                // A connection out through the machine's stack holds its port
+                // there; the space's own goes at once.
                 let orphan = Orphan {
                     handle,
                     leases: Some(leases),
-                    port: port.take(),
+                    port: held.or_else(|| port.take()),
                     deadline_ns: sched::now_ns().saturating_add(net::ORPHAN_NS),
                 };
                 interface.adopt(&mut stack, orphan);
@@ -2181,7 +2586,7 @@ fn release_part(part: Part, connected: bool, port: &mut Option<Held>) {
 /// it makes, with its groups, is large for its callers' stacks (ADR 0058).
 #[inline(never)]
 fn udp_part<'a>(
-    interface: &'static Interface,
+    interface: InterfaceRef,
     address: Option<IpAddress>,
     port: u16,
     version: Option<IpVersion>,
@@ -2206,7 +2611,8 @@ fn udp_part<'a>(
     match interface.add_socket(&mut stack, socket) {
         Ok(handle) => {
             stack.set_wakers(handle, &wakers.receive, &wakers.send);
-            Ok(Part { interface, handle, leases: Leases::Udp(leases), other: OtherEnd::default() })
+            drop(stack);
+            Ok(Part::new(interface, handle, Leases::Udp(leases)))
         }
         Err(socket) => {
             drop(stack);
@@ -2239,8 +2645,16 @@ struct Shape {
 /// every poller. It counts the connections made after each poll instead,
 /// and wakes one thread for each new one (ADR 0651).
 struct ListenPool {
-    interface: &'static Interface,
+    /// Which pool it is, which the connections it made carry
+    /// ([`Part::pool`]).
+    id: u64,
+    interface: InterfaceRef,
     shape: Shape,
+    /// The publication it serves (ADR 0638), as its [`Entry::id`], or 0.
+    publish: u64,
+    /// The port of the space's socket that listens, which a connection
+    /// made through the publication shows as its own.
+    container: Option<u16>,
     members: Mutex<Members>,
     /// The listening socket's wakers, whose receive waker it wakes once
     /// for each connection made: one thread in `accept` looks, and its
@@ -2268,15 +2682,24 @@ impl ListenPool {
     /// Makes a pool on `interface` with as many sockets listening as it
     /// keeps, and has the interface refill it.
     fn start(
-        interface: &'static Interface,
+        interface: &InterfaceRef,
         shape: Shape,
         backlog: usize,
         wakers: &Wakers,
+        publication: Option<&Entry>,
     ) -> Result<Arc<ListenPool, Kmalloc>, Status> {
         let mut parts = Vec::new_in(kmalloc());
         parts.try_reserve(POOL).map_err(|_| status(Kernel::NoMemory))?;
         let members = Mutex::new(Members { parts, backlog, held_until_ns: 0, made: 0 });
-        let pool = ListenPool { interface, shape, members, wakers: wakers.clone() };
+        let pool = ListenPool {
+            id: next_id(),
+            interface: interface.clone(),
+            shape,
+            publish: publication.map_or(0, |entry| entry.id),
+            container: publication.map(|entry| entry.container),
+            members,
+            wakers: wakers.clone(),
+        };
         let pool = Arc::try_new_in(pool, kmalloc()).map_err(|_| status(Kernel::NoMemory))?;
         let made = {
             let mut stack = interface.stack.lock();
@@ -2318,8 +2741,9 @@ impl ListenPool {
         match self.interface.add_socket(stack, socket) {
             Ok(handle) => {
                 let leases = Leases::Tcp(leases);
-                let part =
-                    Part { interface: self.interface, handle, leases, other: OtherEnd::default() };
+                let mut part = Part::new(self.interface.clone(), handle, leases);
+                part.pool = self.id;
+                part.publish = self.publish;
                 // Room was reserved above.
                 let _ = members.parts.push_within_capacity(part);
                 Ok(())
@@ -2448,10 +2872,15 @@ fn was_made(socket: &tcp::Socket<'static>) -> bool {
 /// connection that was not taken reset.
 fn release_pools(pools: &mut Vec<Arc<ListenPool, Kmalloc>, Kmalloc>) {
     while let Some(pool) = pools.pop() {
-        pool.interface.forget_pool(&pool);
-        let mut parts = core::mem::replace(&mut pool.members.lock().parts, Vec::new_in(kmalloc()));
-        release_parts(&mut parts, false, None);
+        release_pool(&pool);
     }
+}
+
+/// Takes `pool` away, as [`release_pools`] does each.
+fn release_pool(pool: &Arc<ListenPool, Kmalloc>) {
+    pool.interface.forget_pool(pool);
+    let mut parts = core::mem::replace(&mut pool.members.lock().parts, Vec::new_in(kmalloc()));
+    release_parts(&mut parts, false, None);
 }
 
 /// What a stream socket's connection is ready for.
@@ -2491,7 +2920,7 @@ fn receive_stream(state: &mut State, out: &mut dyn Out) -> Result<Option<Receive
         let Some(index) = state.connection()? else { return Ok(None) };
         let (peer, scope) = (state.peer, state.scope);
         let part = &mut state.parts[index];
-        let interface = part.interface;
+        let interface = &part.interface;
         let mut stack = interface.stack.lock();
         let Some(connection) = stack.socket_mut::<tcp::Socket<'static>>(part.handle) else {
             return Err(status(Kernel::Reset));
@@ -2629,7 +3058,7 @@ fn receive_datagram(
             index += 1;
             continue;
         };
-        let from = (meta.endpoint.addr, meta.endpoint.port);
+        let from = part.seen((meta.endpoint.addr, meta.endpoint.port));
         let scope = part.interface.index();
         if peer.is_some_and(|peer| peer != from) {
             let _ = socket.recv();
@@ -2679,6 +3108,7 @@ fn receive_ping(
             index += 1;
             continue;
         };
+        let from = part.seen((from, 0)).0;
         let scope = part.interface.index();
         if data.first() != Some(&reply) || peer.is_some_and(|(ip, _)| ip != from) {
             let _ = socket.recv();
@@ -2726,6 +3156,7 @@ impl Drop for InetSocket {
         let port = state.held.take_if(|_| connected && self.kind == Kind::Stream);
         release_parts(&mut state.parts, connected, port);
         release_pools(&mut state.pools);
+        state.served.clear();
         if state.watched {
             errors::unwatch(self.id);
         }
@@ -2783,7 +3214,13 @@ pub fn file(
     flags: PipeFlags,
 ) -> Result<FileRef, Status> {
     let mount = pipe::mount().map_err(super::status)?;
-    let node: NodeRef = mem::arc(socket).map_err(|_| status(Kernel::NoMemory))?;
+    let in_space = socket.in_space;
+    let socket = mem::arc(socket).map_err(|_| status(Kernel::NoMemory))?;
+    if in_space {
+        // Its space finds it through this, to give it what it publishes.
+        let _ = socket.me.set(Arc::downgrade(&socket));
+    }
+    let node: NodeRef = socket;
     let description = Description {
         non_blocking: flags.contains(PipeFlags::NON_BLOCKING),
         ..Description::default()
@@ -2802,8 +3239,9 @@ fn new_file(
     kind: Kind,
     v6: bool,
     flags: PipeFlags,
+    space: Option<SpaceRef>,
 ) -> Result<FileRef, Status> {
-    InetSocket::new(kind, v6).and_then(|socket| file(user, socket, flags))
+    InetSocket::new(kind, v6, space).and_then(|socket| file(user, socket, flags))
 }
 
 /// Makes a network socket of `kind`, IPv6's if `v6`, for `user`'s
@@ -2814,8 +3252,9 @@ pub fn make(
     kind: Kind,
     v6: bool,
     flags: PipeFlags,
+    space: Option<SpaceRef>,
 ) -> Result<(), Status> {
-    install(user, to, new_file(user, kind, v6, flags)?, flags)
+    install(user, to, new_file(user, kind, v6, flags, space)?, flags)
 }
 
 /// Takes a connection made to `listener`, waiting for one unless
@@ -2833,7 +3272,7 @@ pub fn accept(
 ) -> Result<(), Status> {
     let taken = listener.take(non_blocking)?;
     let v6 = listener.is_ipv6();
-    let made = match new_file(user, Kind::Stream, v6, flags) {
+    let made = match new_file(user, Kind::Stream, v6, flags, listener.space()) {
         Ok(made) => made,
         Err(err) => {
             listener.give_back(taken.part);
@@ -2884,5 +3323,121 @@ impl InetSocket {
     /// (ADR 0550).
     pub fn polled(&self, each: &mut dyn FnMut(&Polled)) {
         each(self.waiters.polled());
+    }
+}
+
+impl InetSocket {
+    /// Has it serve `entry`, a publication of its space (ADR 0638): a
+    /// listening stream socket makes pools on the machine's interfaces, at
+    /// the host port, and a datagram socket bound to the container's port
+    /// makes parts there, which the machine's firewall lets what comes
+    /// from other machines reach only when the space's authority has the
+    /// inbound right (the machine itself reaches them always). One that is
+    /// not listening yet does when
+    /// it listens. Serving what it serves already changes nothing.
+    pub fn publish(&self, entry: &Entry) {
+        let mut state = self.locked();
+        let Some((_, port)) = state.local else { return };
+        if state.space.is_none()
+            || entry.protocol != self.kind.protocol()
+            || port != entry.container
+            || state.served.iter().any(|served| served.id == entry.id)
+            || state.served.try_reserve(1).is_err()
+        {
+            return;
+        }
+        let versions = match entry.address {
+            None => Versions::Both,
+            Some(IpAddress::Ipv4(_)) => Versions::Ipv4,
+            Some(IpAddress::Ipv6(_)) => Versions::Ipv6,
+        };
+        let made = match self.kind {
+            Kind::Stream if state.phase == Phase::Listening => {
+                Self::publish_pools(&mut state, entry, versions)
+            }
+            Kind::Datagram => Self::publish_parts(&mut state, entry, versions),
+            Kind::Stream | Kind::Ping => return,
+        };
+        if let Err(err) = made {
+            warn!("Net: a socket could not serve port {}: {err:?}", entry.host);
+            Self::unserve(&mut state, entry.id);
+            return;
+        }
+        let owner = state.owner;
+        // Other machines reach the port only where the firewall's rules
+        // allow, unless the space was made with the inbound right, as for
+        // a socket `bind` makes through the same capability.
+        let inbound = state
+            .space
+            .as_ref()
+            .is_some_and(|space| space.authority().rights.contains(Rights::INBOUND));
+        let listening = firewall::listen(Listener {
+            protocol: entry.protocol,
+            port: entry.host,
+            versions,
+            device: 0,
+            owner,
+            inbound,
+        });
+        // Room was reserved above.
+        let _ = state.served.push_within_capacity(Served { id: entry.id, listening });
+    }
+
+    /// Makes the pools of `entry`, on each machine interface it is for.
+    fn publish_pools(state: &mut State, entry: &Entry, versions: Versions) -> Result<(), Status> {
+        let backlog = state.pools.first().map_or(1, |pool| pool.members.lock().backlog);
+        state.pools.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
+        let version = state.version();
+        for (interface, bound) in stacks_for(None, entry.address, 0, versions) {
+            let shape = Shape { address: bound, port: entry.host, version, options: state.options };
+            let pool = ListenPool::start(&interface, shape, backlog, &state.wakers, Some(entry))?;
+            // Room was reserved above.
+            let _ = state.pools.push_within_capacity(pool);
+        }
+        Ok(())
+    }
+
+    /// Makes the parts of `entry`, on each machine interface it is for.
+    fn publish_parts(state: &mut State, entry: &Entry, versions: Versions) -> Result<(), Status> {
+        state.parts.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
+        let version = state.version();
+        for (interface, bound) in stacks_for(None, entry.address, 0, versions) {
+            let none = iter::empty();
+            let mut part = udp_part(
+                interface,
+                bound,
+                entry.host,
+                version,
+                &state.options,
+                none,
+                &state.wakers,
+            )?;
+            part.publish = entry.id;
+            // Replies to a client go out of the port it sent to: this part
+            // is found before another on the same stack.
+            let _ = state.parts.push_within_capacity(part);
+            state.parts.rotate_right(1);
+        }
+        Ok(())
+    }
+
+    /// Takes what `id` made away: its pools and parts.
+    fn unserve(state: &mut State, id: u64) {
+        while let Some(at) = state.pools.iter().position(|pool| pool.publish == id) {
+            let pool = state.pools.swap_remove(at);
+            release_pool(&pool);
+        }
+        while let Some(at) = state.parts.iter().position(|part| part.publish == id) {
+            let part = state.parts.remove(at);
+            release_part(part, false, &mut None);
+        }
+        state.served.retain(|served| served.id != id);
+    }
+
+    /// Stops serving the publication `id`: the connections already made
+    /// through it go on, those that waited are reset.
+    pub fn unpublish(&self, id: u64) {
+        let mut state = self.locked();
+        Self::unserve(&mut state, id);
     }
 }

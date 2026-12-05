@@ -5,7 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0632. A user map shows a container's owners and modes from the records its files keep
 
-- Status: Accepted
+- Status: Accepted; a user map may be made below another, with its ranges
+  set once, since
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
 - Date: 2026-11-30
 
 ## Context

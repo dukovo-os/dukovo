@@ -1278,7 +1278,7 @@ pub(crate) mod sandbox {
             let flags = OpenFlags(flags.bits() | OpenFlags::NO_FOLLOW.bits());
             directory::open(&SYS, s.base, at.as_bytes(), flags, rights, s.scratch, 0)
                 .map_err(failed(format!("opening {path}")))?;
-            let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch);
+            let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false);
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {path}")))
         };
@@ -1337,7 +1337,7 @@ pub(crate) mod sandbox {
             capability::derive(&SYS, folder, s.scratch, READ_ONLY, 0)
                 .map_err(failed(plan.sealed.path.clone()))?;
             let at = plan.sealed.path.trim_start_matches('/');
-            let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch);
+            let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false);
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {}", plan.sealed.path)))?;
         }
@@ -1350,7 +1350,7 @@ pub(crate) mod sandbox {
         let flags = OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits());
         directory::open(&SYS, s.base, tmp.as_bytes(), flags, GIVEN, s.scratch, 0)
             .map_err(failed(format!("opening {}", plan.tmp)))?;
-        let attached = directory::attach(&SYS, s.view, b"tmp", s.scratch);
+        let attached = directory::attach(&SYS, s.view, b"tmp", s.scratch, false);
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed("attaching /tmp".into()))?;
         // Its keyring, which the runner serves, where authd is: to reach,
@@ -1360,7 +1360,7 @@ pub(crate) mod sandbox {
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
                 .map_err(failed(format!("opening {folder}")))?;
             let at = keyring::AT.as_bytes();
-            let attached = directory::attach(&SYS, s.view, at, s.scratch);
+            let attached = directory::attach(&SYS, s.view, at, s.scratch, false);
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {folder}")))?;
         }

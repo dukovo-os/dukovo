@@ -9,7 +9,11 @@
 //! methods are free of the FUSE protocol so that the host's tests walk the
 //! tree on a [`super::kernel::Fake`] machine. A process's files are the
 //! kernel's `/processes/<n>` read afresh at each call: a process that has
-//! ended is a node that fails with ENOENT, as Linux's does.
+//! ended is a node that fails with ENOENT, as Linux's does. What depends on
+//! the network a process is in is made for the process that asks: its
+//! `net` files are those of `/processes/<n>/net`, and the settings of
+//! `/proc/sys/net/ipv4` are its network space's (ADR 0638), which a write
+//! changes.
 //!
 //! When a path under `/proc` or `/sys` answers wrongly, find the node in
 //! [`super::node`]'s table, then the generator in [`super::task`],
@@ -32,6 +36,7 @@ use super::system::{self, Population};
 use super::task::{self, Task};
 use super::text::{decimal, number};
 use crate::netlink::Netlinks;
+use crate::netlink::space::Space;
 
 /// What a failed call answers: an errno.
 pub type Errno = i32;
@@ -79,7 +84,9 @@ pub struct Tree<K: Kernel> {
     netlinks: Arc<Netlinks>,
     /// The file the launcher wrote the sandbox's mounts to.
     mounts: Option<String>,
-    /// The user and group of linuxd, who owns the socket files.
+    /// The user and group of linuxd, who owns the socket files: its own
+    /// ids, in a container too, as the kernel checks linuxd's own opening
+    /// of them against those.
     owner: (u32, u32),
     /// The container linuxd serves, if it serves one: its processes by
     /// their numbers there, its owners, its host name and its limits.
@@ -117,11 +124,11 @@ impl<K: Kernel> Tree<K> {
 
     /// The tree of a container: only the processes that have a number in
     /// its space, shown by those numbers, with the owners its user map
-    /// gives, and its host name and limits.
+    /// gives, and its host name and limits. The socket files keep
+    /// linuxd's own owner: linuxd opens them through its own root, as
+    /// itself, and no view of the container's reaches them.
     #[must_use]
     pub fn in_container(mut self, container: Box<dyn Container>) -> Tree<K> {
-        let users = container.users();
-        self.owner = (users.user(self.owner.0), users.group(self.owner.1));
         self.container = Some(container);
         self
     }
@@ -528,8 +535,10 @@ impl<K: Kernel> Tree<K> {
     }
 
     /// The bytes of file `node` as they are now, which a program that
-    /// opens it reads from: its snapshot.
-    pub fn open(&self, node: Node) -> Result<Vec<u8>, Errno> {
+    /// opens it reads from: its snapshot. `asker` is the machine number of
+    /// the process that reads, whose network space the settings of
+    /// `/proc/sys/net` are, or 0 where it is not known.
+    pub fn open(&self, node: Node, asker: u64) -> Result<Vec<u8>, Errno> {
         match node.kind() {
             Kind::Directory => return Err(libc::EISDIR),
             Kind::Link => return Err(libc::ELOOP),
@@ -543,7 +552,9 @@ impl<K: Kernel> Tree<K> {
             Node::Fixed(fixed) => match fixed.what() {
                 What::Constant(text) => Ok(text.as_bytes().to_vec()),
                 What::Copy(path) => self.read(path),
-                What::Generated(generated) => self.generate(generated).map(String::into_bytes),
+                What::Generated(generated) => {
+                    self.generate(generated, asker).map(String::into_bytes)
+                }
                 What::Directory | What::Link(_) => Err(libc::EINVAL),
             },
             Node::Process { pid, entry } => self.process_file(pid, None, entry),
@@ -585,8 +596,13 @@ impl<K: Kernel> Tree<K> {
             Entry::Comm | Entry::Status | Entry::Stat | Entry::Statm => {
                 self.task_file(pid, tid, entry).map(String::into_bytes)
             }
-            entry => match entry.net_path() {
-                Some(path) => self.read(path),
+            // The files of the network the process is in: the space's own
+            // for a process in one, else the machine's.
+            entry => match entry.net_file() {
+                Some(file) => {
+                    let machine = self.machine_of(u64::from(pid))?;
+                    self.read(&format!("/processes/{machine}/net/{file}"))
+                }
                 None => Err(libc::EINVAL),
             },
         }
@@ -624,8 +640,9 @@ impl<K: Kernel> Tree<K> {
         }
     }
 
-    /// The text of a fixed file that is made when it is opened.
-    fn generate(&self, generated: Generated) -> Result<String, Errno> {
+    /// The text of a fixed file that is made when it is opened, for the
+    /// process `asker` (a machine number, or 0).
+    fn generate(&self, generated: Generated, asker: u64) -> Result<String, Errno> {
         Ok(match generated {
             Generated::Cpuinfo => self.processor().cpuinfo(self.cpus()?),
             Generated::Meminfo => system::meminfo(&self.read("/processes/meminfo")?),
@@ -669,10 +686,56 @@ impl<K: Kernel> Tree<K> {
             }
             Generated::NgroupsMax => format!("{}\n", names::GROUPS_MAX),
             Generated::Somaxconn => format!("{}\n", file::BACKLOG_MAX),
-            Generated::PortRange => format!("{}\t65535\n", network::EPHEMERAL_FIRST),
+            Generated::PortRange => self.setting("ip_local_port_range", asker)?,
+            Generated::IpForward => self.setting("ip_forward", asker)?,
+            Generated::PingGroupRange => self.setting("ping_group_range", asker)?,
+            Generated::UnprivilegedPortStart => {
+                self.setting("ip_unprivileged_port_start", asker)?
+            }
             Generated::MemoryCurrent => system::memory_current(&self.read("/processes/meminfo")?),
             Generated::Cgroup(file) => self.cgroup(file)?,
         })
+    }
+
+    /// The network space of the process `asker`, by its machine number;
+    /// none for one in the machine's network, and for 0, where the reader
+    /// is not known.
+    fn space_of(&self, asker: u64) -> Result<Option<Arc<dyn Space>>, Errno> {
+        if asker == 0 {
+            return Ok(None);
+        }
+        self.kernel.network_space(asker).map_err(|error| errno_of(&error))
+    }
+
+    /// The text of the setting `name` (`ip_forward` and the others of
+    /// `/proc/sys/net/ipv4`) for the process `asker`: its network space's,
+    /// or for a process in the machine's network what Linux shows a
+    /// machine that does not forward and puts no limit on its callers.
+    fn setting(&self, name: &str, asker: u64) -> Result<String, Errno> {
+        match self.space_of(asker)? {
+            Some(space) => space.setting(name, None),
+            None => Ok(match name {
+                "ip_forward" => "0\n".to_string(),
+                "ping_group_range" => "0\t2147483647\n".to_string(),
+                "ip_unprivileged_port_start" => "1024\n".to_string(),
+                _ => format!("{}\t65535\n", network::EPHEMERAL_FIRST),
+            }),
+        }
+    }
+
+    /// Writes `data`, a line of text, to the setting file `node`: the
+    /// setting of the network space of the process `asker`. EACCES for a
+    /// file that is no setting, and for a process in the machine's
+    /// network, whose settings are the kernel's; EINVAL for a value the
+    /// setting does not take.
+    pub fn write(&self, node: Node, asker: u64, data: &[u8]) -> Result<(), Errno> {
+        let name = node.setting().ok_or(libc::EACCES)?;
+        let space = self.space_of(asker)?.ok_or(libc::EACCES)?;
+        let text = std::str::from_utf8(data).map_err(|_| libc::EINVAL)?.trim();
+        if text.is_empty() {
+            return Err(libc::EINVAL);
+        }
+        space.setting(name, Some(text)).map(drop)
     }
 
     /// The container linuxd serves: EINVAL for a file that only a
@@ -784,11 +847,14 @@ fn process_link(process: &Process, entry: Entry) -> Result<Vec<u8>, Errno> {
 
 /// The permission bits of `node`: as Linux's: 0555 for directories, 0444
 /// for files and 0777 for links, and 0600 for a socket's file, which only
-/// linuxd uses. A process's environment would be 0400.
+/// linuxd uses. A process's environment would be 0400, and the settings of
+/// a network space 0644, as Linux's sysctls.
 fn mode_of(node: Node, kind: Kind) -> u16 {
     match (node, kind) {
         (Node::Socket(_), _) => 0o600,
         (Node::Fixed(Fixed::Netlink), _) => 0o500,
+        // The settings of a network space, which its root may change.
+        (node, Kind::File) if node.setting().is_some() => 0o644,
         (
             Node::Process { entry: Entry::Environ, .. }
             | Node::Thread { entry: Entry::Environ, .. },
@@ -811,6 +877,7 @@ mod tests {
     use super::super::node::{Entry, Fixed};
     use super::*;
     use crate::netlink::NoFiles;
+    use crate::netlink::space::FakeSpace;
 
     const STAT: &str = "cpu0: user_ns=1000000000 system_ns=500000000 idle_ns=9000000000 \
         switches=7\ncpus: 1\nuser_ns: 1000000000\nsystem_ns: 500000000\n\
@@ -835,8 +902,9 @@ mod tests {
             .with("/processes/meminfo", "total: 4194304 KiB\nfree: 2097152 KiB\n")
             .with("/processes/loadavg", "load_1: 0.05\nload_5: 0.10\nload_15: 1.25\n")
             .with("/processes/uptime", "uptime_ns: 123456789012\n")
-            .with("/processes/net/dev", "Inter-|   Receive\n")
-            .with("/processes/net/route", "Iface\tDestination\n")
+            .with("/processes/4242/net/dev", "Inter-|   Receive\n")
+            .with("/processes/4242/net/route", "Iface\tDestination\n")
+            .with("/processes/4300/net/route", "Iface\tDestination\teth0\n")
             .with("/processes/4242/status", STATUS)
             .with("/processes/4242/cmdline", "shell\0-l\0")
             .with("/processes/4242/maps", "00400000-00401000 r-xp 00000000 00:00 0 /bin/sh\n")
@@ -871,7 +939,7 @@ mod tests {
     }
 
     fn text(tree: &Tree<Fake>, node: Node) -> String {
-        String::from_utf8(tree.open(node).unwrap()).unwrap()
+        String::from_utf8(tree.open(node, 0).unwrap()).unwrap()
     }
 
     fn process(entry: Entry) -> Node {
@@ -969,7 +1037,7 @@ mod tests {
         let mut tree = tree();
         tree.kernel.remove("/processes/4242/status");
         assert_eq!(tree.attr(process(Entry::Dir), 1), Err(libc::ENOENT));
-        assert_eq!(tree.open(process(Entry::Status)), Err(libc::ENOENT));
+        assert_eq!(tree.open(process(Entry::Status), 0), Err(libc::ENOENT));
         assert_eq!(tree.readlink(process(Entry::Exe), 1), Err(libc::ENOENT));
     }
 
@@ -1012,14 +1080,135 @@ mod tests {
         assert_eq!(text(&tree, process(Entry::NetDev)), "Inter-|   Receive\n");
         assert_eq!(text(&tree, process(Entry::NetRoute)), "Iface\tDestination\n");
         // A file the kernel has not is that error.
-        assert_eq!(tree.open(process(Entry::NetTcp)), Err(libc::ENOENT));
+        assert_eq!(tree.open(process(Entry::NetTcp), 0), Err(libc::ENOENT));
+    }
+
+    #[test]
+    fn the_net_files_of_a_process_are_those_of_the_network_it_is_in() {
+        let tree = tree();
+        // Each process's own folder, not the machine's: the one the
+        // kernel keeps for the space the process is in.
+        let other = Node::process(4300, Entry::NetRoute).unwrap();
+        assert_eq!(text(&tree, other), "Iface\tDestination\teth0\n");
+        assert_eq!(text(&tree, process(Entry::NetRoute)), "Iface\tDestination\n");
+        // A process that has gone has no files.
+        let gone = Node::process(4400, Entry::NetRoute).unwrap();
+        assert_eq!(tree.open(gone, 0), Err(libc::ENOENT));
+    }
+
+    /// A network space that may be changed, for the process `pid` of the
+    /// machine, on a tree that has no other.
+    fn tree_in_space(pid: u64, control: bool) -> (Tree<Fake>, Arc<FakeSpace>) {
+        let space = Arc::new(FakeSpace::new(control));
+        let shared: Arc<dyn Space> = space.clone();
+        let tree = Tree::new(
+            machine().with_space(pid, shared),
+            Arc::new(Netlinks::new(Box::new(NoFiles))),
+            None,
+            (1000, 100),
+        );
+        (tree, space)
+    }
+
+    /// The text of the setting file `fixed` as process `asker` reads it.
+    fn setting_of(tree: &Tree<Fake>, fixed: Fixed, asker: u64) -> String {
+        String::from_utf8(tree.open(Node::Fixed(fixed), asker).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_settings_of_a_reader_in_a_space_are_the_spaces() {
+        let (tree, space) = tree_in_space(4242, true);
+        assert_eq!(setting_of(&tree, Fixed::Ipv4Forward, 4242), "0\n");
+        assert_eq!(setting_of(&tree, Fixed::Ipv4PingGroupRange, 4242), "0\t2147483647\n");
+        assert_eq!(setting_of(&tree, Fixed::Ipv4UnprivilegedPortStart, 4242), "0\n");
+        assert_eq!(setting_of(&tree, Fixed::Ipv4PortRange, 4242), "49152\t65535\n");
+        // A write by that reader is what the next read shows.
+        tree.write(Node::Fixed(Fixed::Ipv4Forward), 4242, b"1\n").unwrap();
+        tree.write(Node::Fixed(Fixed::Ipv4PortRange), 4242, b"32768 60999").unwrap();
+        tree.write(Node::Fixed(Fixed::Ipv4UnprivilegedPortStart), 4242, b" 1024 ").unwrap();
+        assert_eq!(setting_of(&tree, Fixed::Ipv4Forward, 4242), "1\n");
+        assert_eq!(setting_of(&tree, Fixed::Ipv4PortRange, 4242), "32768\t60999\n");
+        assert_eq!(setting_of(&tree, Fixed::Ipv4UnprivilegedPortStart, 4242), "1024\n");
+        assert_eq!(
+            space.calls(),
+            [
+                "setting ip_forward 1",
+                "setting ip_local_port_range 32768 60999",
+                "setting ip_unprivileged_port_start 1024"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reader_in_another_space_or_none_does_not_see_the_spaces() {
+        let (tree, space) = tree_in_space(4242, true);
+        tree.write(Node::Fixed(Fixed::Ipv4Forward), 4242, b"1").unwrap();
+        // Another process of the machine's network, and a reader that is
+        // not known, have the machine's own.
+        for asker in [4300, 0] {
+            assert_eq!(setting_of(&tree, Fixed::Ipv4Forward, asker), "0\n");
+            assert_eq!(setting_of(&tree, Fixed::Ipv4PingGroupRange, asker), "0\t2147483647\n");
+            assert_eq!(setting_of(&tree, Fixed::Ipv4UnprivilegedPortStart, asker), "1024\n");
+            assert_eq!(setting_of(&tree, Fixed::Ipv4PortRange, asker), "49152\t65535\n");
+        }
+        assert_eq!(space.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_reader_in_the_machines_network_cannot_write_a_setting() {
+        let (tree, space) = tree_in_space(4242, true);
+        for asker in [4300, 0] {
+            let node = Node::Fixed(Fixed::Ipv4Forward);
+            assert_eq!(tree.write(node, asker, b"1"), Err(libc::EACCES));
+        }
+        assert!(space.calls().is_empty());
+    }
+
+    #[test]
+    fn a_value_the_space_does_not_take_is_invalid_and_is_not_kept() {
+        let (tree, space) = tree_in_space(4242, true);
+        let forward = Node::Fixed(Fixed::Ipv4Forward);
+        assert_eq!(tree.write(forward, 4242, b"2"), Err(libc::EINVAL));
+        assert_eq!(tree.write(forward, 4242, b"yes"), Err(libc::EINVAL));
+        assert_eq!(tree.write(forward, 4242, b"\n"), Err(libc::EINVAL));
+        assert_eq!(tree.write(forward, 4242, &[0xff, 0xfe]), Err(libc::EINVAL));
+        // Nothing the space refused was kept.
+        assert_eq!(setting_of(&tree, Fixed::Ipv4Forward, 4242), "0\n");
+        assert!(space.calls().is_empty());
+    }
+
+    #[test]
+    fn the_settings_are_files_a_root_may_write() {
+        let tree = tree();
+        for fixed in [
+            Fixed::Ipv4Forward,
+            Fixed::Ipv4PingGroupRange,
+            Fixed::Ipv4UnprivilegedPortStart,
+            Fixed::Ipv4PortRange,
+        ] {
+            let attr = tree.attr(Node::Fixed(fixed), 1).unwrap();
+            assert_eq!((attr.kind, attr.user, attr.mode), (Kind::File, 0, 0o644), "{fixed:?}");
+            assert!(Node::Fixed(fixed).setting().is_some());
+        }
+        // Another file of the folder keeps its mode, and is no setting.
+        let attr = tree.attr(Node::Fixed(Fixed::CoreSomaxconn), 1).unwrap();
+        assert_eq!(attr.mode, 0o444);
+        assert_eq!(tree.write(Node::Fixed(Fixed::CoreSomaxconn), 4242, b"1"), Err(libc::EACCES));
+        let names = names(&tree.children(Node::Fixed(Fixed::NetIpv4)).unwrap())
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            ["ip_local_port_range", "ip_forward", "ping_group_range", "ip_unprivileged_port_start"]
+        );
     }
 
     #[test]
     fn files_of_a_process_are_the_kernels_or_fixed() {
         let tree = tree();
-        assert_eq!(tree.open(process(Entry::Cmdline)).unwrap(), b"shell\0-l\0");
-        assert_eq!(tree.open(process(Entry::Environ)).unwrap(), b"");
+        assert_eq!(tree.open(process(Entry::Cmdline), 0).unwrap(), b"shell\0-l\0");
+        assert_eq!(tree.open(process(Entry::Environ), 0).unwrap(), b"");
         assert_eq!(text(&tree, process(Entry::Cgroup)), "0::/\n");
         assert_eq!(text(&tree, process(Entry::OomScoreAdj)), "0\n");
         // A container's is the one Hull gives.
@@ -1045,7 +1234,7 @@ mod tests {
             (0, 0),
         );
         let maps = Node::process(4300, Entry::Maps).unwrap();
-        assert_eq!(tree.open(maps), Err(libc::ENOENT));
+        assert_eq!(tree.open(maps, 0), Err(libc::ENOENT));
     }
 
     #[test]
@@ -1155,8 +1344,8 @@ mod tests {
             format!("{}\n", 2_097_152u64 * 1024)
         );
         assert_eq!(text(&tree, Node::Fixed(Fixed::ThpEnabled)), "always [madvise] never\n");
-        assert_eq!(tree.open(Node::Fixed(Fixed::Proc)), Err(libc::EISDIR));
-        assert_eq!(tree.open(Node::Fixed(Fixed::ProcSelf)), Err(libc::ELOOP));
+        assert_eq!(tree.open(Node::Fixed(Fixed::Proc), 0), Err(libc::EISDIR));
+        assert_eq!(tree.open(Node::Fixed(Fixed::ProcSelf), 0), Err(libc::ELOOP));
     }
 
     #[test]
@@ -1214,7 +1403,7 @@ mod tests {
         assert_eq!((dir.user, dir.group, dir.mode), (1000, 100, 0o500));
         assert!(tree.children(Node::Fixed(Fixed::Netlink)).unwrap().is_empty());
         assert_eq!(tree.attr(Node::Socket(3), 1), Err(libc::ENOENT));
-        assert_eq!(tree.open(Node::Socket(3)), Err(libc::EINVAL));
+        assert_eq!(tree.open(Node::Socket(3), 0), Err(libc::EINVAL));
     }
 
     #[test]

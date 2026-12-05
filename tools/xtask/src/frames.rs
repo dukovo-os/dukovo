@@ -101,8 +101,13 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "radix::net::new_stack",
         "builds an interface's stack onto the heap for radix::net::start_loopback, \
-         radix::net::add_interface and radix::net::add_link, on the 48 KiB or 64 KiB stacks \
-         they run on",
+         radix::net::add_interface, radix::net::add_link and radix::net::build_on_thread, on \
+         the 48 KiB or 64 KiB stacks they run on",
+    ),
+    (
+        "radix::net::build_on_thread",
+        "builds a network space's or a segment's stack on a thread made for it, whose stack is \
+         64 KiB (radix::net::BUILDER_STACK_PAGES), as radix::net::add_link does",
     ),
     (
         "radix::fs::disk::nvme::bind",

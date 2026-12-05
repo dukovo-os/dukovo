@@ -52,6 +52,12 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
 managed = { version = "0.8.0", default-features = false, features = ["map"] }
 # Stable IPv6 addresses' interface identifiers (RFC 7217).
 sha2 = { version = "0.10.9", default-features = false }
+# The first port the kernel picks for a program, and the locks and random
+# numbers that [`ports`] takes ports with, which the kernel's host tests
+# run as they are.
+radix-abi = { path = "../abi" }
+radix-random = { path = "../lib/random" }
+radix-sync = { path = "../lib/sync" }
 
 [lints]
 workspace = true

@@ -80,7 +80,7 @@ use radix_sync::{Mutex, SpinLock};
 use super::account::{Account, AccountRef, Charge};
 use super::credentials::{Credentials, CredentialsRef};
 use super::ipc::{self, Endpoint};
-use super::memberships::MembershipsRef;
+use super::memberships::{Memberships, MembershipsRef, MountSpace, Owner};
 use super::memory::{SpaceObject, SpaceRef};
 use super::methods::{Answer, answer};
 use super::names::Identity;
@@ -96,7 +96,9 @@ use super::{
 use crate::Arch;
 use crate::caps;
 use crate::domains::DomainRef;
+use crate::fs::shm::ipc::IpcRef;
 use crate::fs::trace::TraceRef;
+use crate::net::space::SpaceRef as NetworkRef;
 use crate::sched::{self, Name, Options, SpawnError, ThreadRef, wait};
 
 /// A process, shared.
@@ -141,6 +143,12 @@ pub struct ProcessObject {
     /// changes before it starts (radix-names(2)), and its place in a user
     /// map, with its Linux credentials there (ADR 0632).
     credentials: SpinLock<CredentialsRef>,
+    /// Whether its credentials put it in a user map whose ids are the
+    /// machine's (`UserMap::of_machine`), set with them each time they are
+    /// replaced: the calls that show and take real ids read it without the
+    /// credentials' lock (`Caller::machine_map`), so that a process in no
+    /// such map, as nearly all are, pays nothing more on each `stat`.
+    in_machine_map: AtomicBool,
     /// The capability space its threads use.
     cspace: SpaceId,
     /// The hidden capability space: its address space's original
@@ -175,6 +183,11 @@ pub struct ProcessObject {
     made: SpinLock<Option<Vec<Weak<ProcessObject, Kmalloc>, Kmalloc>>>,
     /// The slots `grow` added, charged to its account.
     grown: Mutex<Option<Charge>>,
+    /// The network space it is in, `None` for the machine's: its sockets
+    /// are made in it, and its SLOT_NETWORK holds a capability to it
+    /// (ADR 0638). A process made by another and a child `fork` makes are
+    /// in the maker's and the parent's.
+    network: Mutex<Option<NetworkRef>>,
     /// The CPU time of its threads that have exited, in nanoseconds.
     exited_ns: AtomicU64,
     /// Theirs: the timer's samples of them in user mode and in the
@@ -360,6 +373,7 @@ pub fn create(
             if let Some(memberships) = maker.memberships() {
                 process.join_memberships(&memberships)?;
             }
+            process.set_network(maker.network());
         }
         let at = at.unwrap_or(SlotRef::new(cspace, startup::SLOT_PROCESS));
         let kind = ObjectKind::Process;
@@ -420,6 +434,7 @@ fn object(
         number: if FIRST_MADE.swap(true, Ordering::Relaxed) { sched::take_number() } else { 1 },
         numbered: AtomicBool::new(false),
         name: SpinLock::new(Name::new(name)),
+        in_machine_map: AtomicBool::new(of_machine_map(&credentials)),
         credentials: SpinLock::new(credentials),
         cspace,
         keep,
@@ -440,6 +455,7 @@ fn object(
         pending: SpinLock::new(None),
         made: SpinLock::new(Some(Vec::new_in(HEAP.with(Flags::ATOMIC)))),
         grown: Mutex::new(None),
+        network: Mutex::new(None),
         exited_ns: AtomicU64::new(0),
         exited_ticks: [const { AtomicU64::new(0) }; 2],
         exited_switches: [const { AtomicU64::new(0) }; 2],
@@ -468,6 +484,12 @@ fn object(
         linux: super::linux::LinuxProcess::new(),
         local: AtomicU32::new(0),
     }
+}
+
+/// Whether `credentials` put a process in a user map whose ids are the
+/// machine's (`UserMap::of_machine`), which holds for the map's life.
+fn of_machine_map(credentials: &Credentials) -> bool {
+    credentials.inside.as_ref().is_some_and(|inside| inside.map.of_machine())
 }
 
 impl Drop for ProcessObject {
@@ -535,6 +557,101 @@ impl ProcessObject {
         self.state.lock().memberships.as_ref()?.numbers.clone()
     }
 
+    /// The number space its children are made in, when `unshare` made one
+    /// (Linux's `pid_for_children`): `None` for its own.
+    pub fn children_numbers(&self) -> Option<NumbersRef> {
+        self.state.lock().memberships.as_ref()?.children.clone()
+    }
+
+    /// The place of the System V objects its calls reach, when `unshare` or
+    /// `setns` gave it one of its own (ADR 0639): `None` for the memory
+    /// filesystem of its root's `/dev/shm`.
+    pub fn ipc(&self) -> Option<IpcRef> {
+        self.state.lock().memberships.as_ref()?.ipc.clone()
+    }
+
+    /// Its mount namespace, when it is not the one its root is in.
+    pub fn mount_space(&self) -> Option<MountSpace> {
+        self.state.lock().memberships.as_ref()?.mount.clone()
+    }
+
+    /// Its cgroup namespace, when it is not its domain's own: the domain it
+    /// is rooted at and its id.
+    pub fn cgroup_space(&self) -> Option<(DomainRef, u64)> {
+        self.state.lock().memberships.as_ref()?.cgroup.clone()
+    }
+
+    /// Puts in place of its memberships the record `change` makes of them,
+    /// whole, as a running process's `unshare` and `setns` change what it
+    /// is in but its number space, which `change` leaves as it finds it:
+    /// the new record is made with no lock held, and put in place only if
+    /// no other change came first, or `change` is called again with what
+    /// that left.
+    ///
+    /// # Errors
+    ///
+    /// What `change` fails with.
+    pub fn change_memberships(
+        &self,
+        change: impl Fn(&Memberships) -> Result<Memberships>,
+    ) -> Result<()> {
+        loop {
+            let now = self.memberships();
+            let new = match &now {
+                Some(now) => change(now)?,
+                None => change(&Memberships::none())?,
+            };
+            let new = if new.is_none() { None } else { Some(new.record()?) };
+            let mut state = self.state.lock();
+            let same = match (&state.memberships, &now) {
+                (Some(held), Some(read)) => Arc::ptr_eq(held, read),
+                (held, read) => held.is_none() && read.is_none(),
+            };
+            if same {
+                let replaced = core::mem::replace(&mut state.memberships, new);
+                drop(state);
+                drop(replaced);
+                return Ok(());
+            }
+        }
+    }
+
+    /// Puts `new` in place of its memberships if they are still `old`, as
+    /// [`ProcessObject::memberships`] gave them, and says whether it did:
+    /// `unshare` and `setns` make the new record first, so that nothing can
+    /// fail once they change what the process is in.
+    pub fn swap_memberships(
+        &self,
+        old: &Option<MembershipsRef>,
+        new: Option<MembershipsRef>,
+    ) -> bool {
+        let mut state = self.state.lock();
+        let same = match (&state.memberships, old) {
+            (Some(held), Some(read)) => Arc::ptr_eq(held, read),
+            (held, read) => held.is_none() && read.is_none(),
+        };
+        if !same {
+            return false;
+        }
+        let replaced = core::mem::replace(&mut state.memberships, new);
+        drop(state);
+        drop(replaced);
+        true
+    }
+
+    /// The network space it is in, `None` for the machine's (ADR 0638).
+    pub fn network(&self) -> Option<NetworkRef> {
+        self.network.lock().clone()
+    }
+
+    /// Puts it in the network space `space`, `None` for the machine's, in
+    /// place of the one it was in: a process before it runs, which
+    /// radix-process(2)'s `join` and `fork` and `create` do.
+    pub fn set_network(&self, space: Option<NetworkRef>) {
+        let old = core::mem::replace(&mut *self.network.lock(), space);
+        drop(old);
+    }
+
     /// Whether it is the process 1 of a number space other than the
     /// machine's, which takes signals as Linux's init of a PID namespace
     /// does (`posix::signal`).
@@ -561,6 +678,37 @@ impl ProcessObject {
     /// invalid_argument if a thread of it has started; no_memory as
     /// `NumberSpace::give` fails.
     pub fn join_memberships(&self, memberships: &MembershipsRef) -> Result<()> {
+        self.join_with(|_| Ok(memberships.clone()))
+    }
+
+    /// Puts it in number space `space` before it has run, as
+    /// [`Self::join_memberships`] does, and keeps the rest of its
+    /// memberships: radix-process(2)'s `join` of a number space changes
+    /// that one alone, whichever kinds it was put in first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::join_memberships`].
+    pub fn join_numbers(&self, space: &NumbersRef) -> Result<()> {
+        self.join_with(|old| {
+            let mut record = old.map_or_else(Memberships::none, Clone::clone);
+            record.numbers = Some(space.clone());
+            // Its children are numbered in its own space, as a process
+            // made in that space is.
+            record.children = None;
+            record.owners.numbers = Owner::Initial;
+            record.owners.children = Owner::Initial;
+            record.record()
+        })
+    }
+
+    /// The part of [`Self::join_memberships`] and [`Self::join_numbers`]
+    /// they share: `make` gives the new record from the one it has now,
+    /// which stays its own only if no other call changed it meanwhile.
+    fn join_with(
+        &self,
+        make: impl FnOnce(Option<&Memberships>) -> Result<MembershipsRef>,
+    ) -> Result<()> {
         let unstarted = |state: &State| {
             state.phase == ProcessState::Created && !self.numbered.load(Ordering::Relaxed)
         };
@@ -571,6 +719,8 @@ impl ProcessObject {
             }
             state.memberships.clone()
         };
+        let made = make(old.as_deref())?;
+        let memberships = &made;
         let old_numbers = old.as_ref().and_then(|old| old.numbers.as_deref());
         // A space it is in already is not joined again (radix-process(2)).
         if let (Some(now), Some(new)) = (old_numbers, memberships.numbers.as_deref())
@@ -670,6 +820,15 @@ impl ProcessObject {
         self.credentials.lock().inside.is_some()
     }
 
+    /// Whether its credentials put it in a user map whose ids are the
+    /// machine's, read without their lock: a change of the credentials may
+    /// overtake it at once, as it may a copy of them.
+    pub fn in_machine_map(&self) -> bool {
+        // Relaxed: it is set under the credentials' lock, and a caller that
+        // finds it set reads the credentials themselves under that lock.
+        self.in_machine_map.load(Ordering::Relaxed)
+    }
+
     /// Puts `new` in place of its credentials if they are still `old`, the
     /// ones `new` was made from; if another change came first, gives `new`
     /// back, for the caller to let go of with no lock held.
@@ -682,6 +841,7 @@ impl ProcessObject {
         if !Arc::ptr_eq(&held, old) {
             return Err(new);
         }
+        self.in_machine_map.store(of_machine_map(&new), Ordering::Relaxed);
         let before = core::mem::replace(&mut *held, new);
         drop(held);
         drop(before);
@@ -692,7 +852,10 @@ impl ProcessObject {
     /// gives a child its parent's, and `exec` the ones its program runs
     /// with.
     pub fn set_credentials(&self, new: CredentialsRef) {
-        let before = core::mem::replace(&mut *self.credentials.lock(), new);
+        let mut held = self.credentials.lock();
+        self.in_machine_map.store(of_machine_map(&new), Ordering::Relaxed);
+        let before = core::mem::replace(&mut *held, new);
+        drop(held);
         drop(before);
     }
 
@@ -1694,6 +1857,9 @@ pub fn method(
             Ok(super::linux::exec_filter(user, label, args)?)
         }
         process::MAKE_USER_MAP => super::users::make_user_map(user, label, args),
+        process::USER_MAP_PENDING if ProcessRef::ptr_eq(target, &user.process) => {
+            super::users::user_map_pending(user, label, args)
+        }
         process::NAMESPACE_OF if ProcessRef::ptr_eq(target, &user.process) => {
             super::memberships::namespace_of(user, label, args)
         }

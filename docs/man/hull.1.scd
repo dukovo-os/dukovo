@@ -16,15 +16,19 @@ hull - run OCI containers from a bundle, as runc does
 hull is Dukovo's OCI runtime (ADR 0635). It reads a bundle, a folder that
 holds _config.json_ and the root filesystem it names, as runc 1.3 reads
 one, and runs the container it describes without root: a resource domain
-below yours, a number space of its own, a user map, a host name and a
-view that is its mount table, with the Linux program served by the
-kernel and by *linuxd*(8). Its commands, options and the words of its
+below yours, a number space of its own, a user map, a host name, a
+network space and a view that is its mount table, with the Linux program
+served by the kernel and by *linuxd*(8). Its commands, options and the words of its
 failures are runc's, so that Podman, which drives a runtime by its
 command line and through *hull-monitor*(8), can name it as its runtime.
 
-A pid or mount namespace left out of _linux.namespaces_ is refused. A uts
-namespace left out gives the container the machine's name, and an ipc one
-left out gives it your _/devices/shm_.
+A pid namespace left out of _linux.namespaces_ is refused. A mount
+namespace left out is the maker's, a uts namespace left out gives the
+container the machine's name, an ipc one left out gives it your
+_/devices/shm_, and a network one left out gives it your own network. A
+*time* namespace is refused: the kernel has one clock. NAMESPACES AND
+NETWORKS, below, says how a namespace with a path is joined and what a
+network namespace of its own is.
 
 # COMMANDS
 
@@ -33,6 +37,8 @@ left out gives it your _/devices/shm_.
 	runs in, and leaves its process unstarted. The steps, in order: the
 	domain with the limits of _linux.resources_; the number space, the
 	user map of _uidMappings_ and _gidMappings_, and the host name; the
+	network space, put on its segment, given the _linux.sysctl_ settings
+	and the published ports; the
 	root filesystem shown through the map; *linuxd*; the view, from the
 	root filesystem, _mounts_, the devices, _maskedPaths_ and
 	_readonlyPaths_; the keeper (below); and process 1, which the keeper
@@ -53,7 +59,10 @@ left out gives it your _/devices/shm_.
 
 *state* _id_
 	Writes the container's state, in the OCI's JSON, with runc's
-	_rootfs_, _created_ and _owner_.
+	_rootfs_, _created_ and _owner_. A created or running container with a
+	network space of its own that has a place on a segment has a _network_
+	object too, with the _segment_ and the _ipv4_ and _ipv6_ addresses it
+	holds there, which the keeper gives. *list* does not show it.
 
 *kill* [*--all*] _id_ [_signal_]
 	Sends _signal_, by default *TERM*, by name with or without *SIG*, or
@@ -100,12 +109,79 @@ left out gives it your _/devices/shm_.
 	Writes runc's example _config.json_ in the bundle.
 
 *features*
-	Writes what hull supports, in the OCI's JSON.
+	Writes what hull supports, in the OCI's JSON, with the annotations
+	_org.dukovo.hull.version_, _org.dukovo.hull.namespace-paths_, the types
+	a namespace's path may name (*cgroup,ipc,network,pid,user,uts*), and
+	_org.dukovo.hull.sysctls_, the _linux.sysctl_ keys hull takes
+	(*net.ipv4.ip_forward*, *net.ipv4.ip_local_port_range*,
+	*net.ipv4.ip_unprivileged_port_start* and *net.ipv4.ping_group_range*).
 
 *image unpack* _layout_[:_tag_] _dir_
 	Unpacks an image from an OCI image layout into _dir_/_layers_, a
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
+
+*network create* [*--subnet* _cidr_] [*--subnet6* _prefix_] _name_
+	Makes a network, whose prefixes are kept in _networks/name.json_
+	beneath *--root*. A container's network space joins it when the
+	_org.dukovo.hull.network_ annotation names it. The name is 1 to 15
+	letters, digits, *.*, *-* and *\_*. *--subnet* is an IPv4 prefix as
+	_10.89.0.0/24_, with a length from 1 to 30, and *--subnet6* an IPv6
+	one as _fd00:89::/64_, with a length from 1 to 120; each is kept as
+	the address of its network, and one left out is the default's. It
+	fails if the network exists, and for the name *default*, which is
+	built in: 10.88.0.0/16 and fd00:88::/64, the gateway the first host of
+	each.
+
+*network remove* _name_
+	Removes a network's file. It fails for *default*, which stays, and
+	for a network a container is on ("network NAME is in use by container
+	ID").
+
+*network list*
+	Lists the networks, *default* first, in a table of NAME, SUBNET and
+	SUBNET6.
+
+*network inspect* _name_
+	Writes the network as JSON: its _name_, _subnet_ and _subnet6_, and the
+	_containers_ on it, each with its _id_, _ipv4_ and _ipv6_.
+
+*network connect* [*--ip* _address_] _name_ _id_
+	Puts the network space of a container on a network, with the next free
+	host of each prefix, or with the IPv4 or IPv6 address of *--ip* and
+	the next free host of the other. It fails if the container is on a
+	network already ("disconnect it first"), for an address that is not a
+	free host of the prefix, and for one that is the gateway's.
+
+*network disconnect* _name_ _id_
+	Takes the container's space off the network, which is the one it is on
+	("container ID is on the network X, not NAME", or on no network). Its
+	sockets on the segment are of no use after.
+
+*network publish* _id_ _host_:_container_[/_proto_]
+	Has the machine's port _host_, TCP or with */udp* UDP, take what
+	comes to it and give it to the container's port _container_, which
+	sees the real client's address. The ports are 1 to 65535. It needs the
+	receive right for the port, so that a port below your port range is
+	refused. The machine itself reaches the port at once; other machines
+	reach it as the firewall's rules allow (*firewall*(8)), and
+	*elevate firewall allow tcp* _host_ opens it to them.
+
+*network publish* _id_ [_address_:]_host_ _container_[/_proto_]
+	The same, taking what comes to the machine's _address_ alone, as
+	_127.0.0.1_ or _[::1]_.
+
+*network unpublish* _id_ _host_[/_proto_]
+	Stops publishing the machine's port _host_, TCP unless */udp* is
+	given. Connections made through it go on.
+
+*connect*, *disconnect*, *publish* and *unpublish* act on a container
+that is running or created, which holds its network space, and are
+refused ("container not running") for one that is not. They are refused
+for a container on your own network ("the container is on the person's
+own network, and has no network space of its own to change") and for one
+that joined another process's network by a path ("the container shares the
+network of process N; change that one's").
 
 *pause*, *resume*, *checkpoint*, *restore* and *ps* fail with "Hull
 cannot pause or checkpoint a container yet".
@@ -124,6 +200,54 @@ cannot pause or checkpoint a container yet".
 *--debug*, *--systemd-cgroup*, *--rootless*
 	Read as runc reads them. A container's cgroup path is not used: its
 	domain is named for its ID.
+
+# NAMESPACES AND NETWORKS
+
+*A namespace with a path.* A namespace of _linux.namespaces_ whose _path_
+is _/proc/PID/ns/NAME_ or _/proc/self/ns/NAME_ puts the container in
+that process's namespace of the type, found through
+*radix-process*(2)'s *namespace_of*, as runc joins it. The types are
+*network* (_net_), *pid*, *user*, *uts*, *ipc* and *cgroup*, and the link's
+name must be the type's, as the specification asks. The process must be
+one of yours, as the kernel gives a process's namespaces to its own person
+alone, and _self_ is hull's own. A path of any other form is refused, and
+so is a _mount_ path: hull builds the container's root in the mount
+namespace it has, and cannot do that inside another process's. A user
+namespace joined by a path has its own map, so _uidMappings_ and
+_gidMappings_ are refused with it, and a uts namespace joined has the
+names it has, so _hostname_ and _domainname_ are refused. A joined ipc
+namespace gives the container a _/dev/shm_ of its own, as a namespace made
+new does.
+
+*A network of its own.* A _network_ namespace without a path is a network
+space (*radix-network-space*(2)) made for the container, on the segment
+that the annotation _org.dukovo.hull.network_ names, *default* if it is
+left out or empty. The annotation _org.dukovo.hull.ports_ lists ports to
+publish, _HOST:CONTAINER_ and _/udp_ for UDP (TCP otherwise), separated by
+commas, as _8080:80,8053:53/udp_; a machine port listed twice is refused.
+The container has *lo* and *eth0* with its address on the segment, reaches
+the other containers of the segment by theirs, and reaches the machine at
+the segment's gateway, the first host: its resolver at port 53 and any
+other port at the machine's own address. *hull network* changes it while
+the container lives. Both annotations are refused for a container that
+joined another process's network or has none of its own. A _network_
+namespace left out is your own network: the container shares the
+machine's addresses and ports, and none of the *network* commands applies.
+
+The network of a path is that process's space, and it is the process's to
+change, so *network connect*, *disconnect*, *publish* and *unpublish*
+refuse it.
+
+*Sysctls.* _linux.sysctl_ takes the four settings a network space has:
+*net.ipv4.ip_forward* (0 or 1), *net.ipv4.ip_local_port_range* (two
+ports from 1 to 65535, the first not above the last),
+*net.ipv4.ip_unprivileged_port_start* (a port from 0 to 65535) and
+*net.ipv4.ping_group_range* (two group numbers). They are set in the
+container's space, or in the one it joined, before the program runs. A
+container on your own network takes *net.ipv4.ping_group_range*, which
+Podman sets for every container, and records it, and refuses the other
+three; every other key is refused, with the ones hull takes named. The
+_/proc/sys/net/ipv4_ files of the container show them (*linuxd*(8)).
 
 # THE KEEPER
 
@@ -163,6 +287,10 @@ _keeper_, _keeper.log_
 	The keeper's socket, and what the keeper says when something fails
 	after *create*.
 
+The folder _<root>/networks/_ beside the containers' holds _name.json_,
+the prefixes of each network that *network create* made. No container's ID
+may be *networks*.
+
 # EXIT STATUS
 
 0 when the command did what was asked; *run* and *exec* without
@@ -179,7 +307,23 @@ $ sed -i "s|\"rootfs\"|\"$HOME/containers/layers/$top\"|" config.json
 $ hull run demo
 ```
 
+The same bundle on a network of its own, with the container's port 80 at
+the machine's port 8080, shown by *state*. _hull spec --rootless_ names a
+*network* namespace, so the container is on *default* when it is made;
+*create* needs no terminal without *--console-socket*:
+
+```
+$ sed -i 's/"terminal": true/"terminal": false/' config.json
+$ hull network create --subnet 10.89.0.0/24 lab
+$ hull create demo
+$ hull network disconnect default demo
+$ hull network connect --ip 10.89.0.10 lab demo
+$ hull network publish demo 8080:80
+$ hull state demo
+```
+
 # SEE ALSO
 
-*hull-monitor*(8), *linux*(1), *linuxd*(8), *radix-linux*(7),
+*hull-monitor*(8), *firewall*(8), *linux*(1), *linuxd*(8),
+*radix-containers*(7), *radix-linux*(7), *radix-network-space*(2),
 *systools*(1)

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The real [`System`]: each method one call of radix-process(2),
-//! radix-directory(2), radix-capability(2) or
-//! radix-resource-domain(2), through `radix_abi`'s wrappers.
+//! radix-directory(2), radix-capability(2), radix-resource-domain(2),
+//! radix-network(2) or radix-network-space(2), through `radix_abi`'s
+//! wrappers. Every place Hull attaches is locked, so that no process of
+//! the container, privileged or not, detaches a mask or a read-only
+//! place (ADR 0639).
 //!
 //! Every object made is put in the slot of a new descriptor
 //! (`sysapi::kernel::new_descriptor`), owned here until [`System::close`]
@@ -18,13 +21,18 @@ use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
-use radix_abi::directory::{self, OpenFlags};
-use radix_abi::process::{self, ExecFilterFlags, LimitKind, PipeFlags};
+use radix_abi::directory::{self, MakeViewFlags, OpenFlags};
+use radix_abi::network;
+use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
+use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, System};
+use crate::hull::network::{Place, Prefixes};
+use crate::hull::plan::{Protocol, Publish};
+use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
 use crate::util::strip_os_error;
@@ -33,6 +41,14 @@ use crate::util::strip_os_error;
 #[derive(Debug, Default)]
 pub struct Kernel {
     held: BTreeMap<u32, OwnedFd>,
+}
+
+/// What a published port carries, as the kernel names it.
+fn protocol(kind: Protocol) -> SpaceProtocol {
+    match kind {
+        Protocol::Tcp => SpaceProtocol::Tcp,
+        Protocol::Udp => SpaceProtocol::Udp,
+    }
 }
 
 /// `what` failed with `status`, in the kernel's name for it.
@@ -138,6 +154,11 @@ impl System for Kernel {
             .map_err(failed("its disk weight and rates"))
     }
 
+    fn share_cgroup_namespace(&mut self, domain: u32, with: u32) -> Result<(), Failed> {
+        resource_domain::share_namespace(&SYS, domain, with)
+            .map_err(failed("sharing its maker's cgroup namespace"))
+    }
+
     fn processes(&mut self, domain: u32) -> Result<u32, Failed> {
         self.make("its processes", |to| resource_domain::processes(&SYS, domain, to))
     }
@@ -164,6 +185,105 @@ impl System for Kernel {
                 to,
             )
         })
+    }
+
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
+        let name = match kind {
+            NamespaceKind::Numbers => "pid",
+            NamespaceKind::Users => "user",
+            NamespaceKind::Host => "uts",
+            NamespaceKind::Network => "network",
+            NamespaceKind::Ipc => "ipc",
+            NamespaceKind::Mount => "mount",
+            NamespaceKind::Cgroup => "cgroup",
+        };
+        self.make(&format!("joining the {name} namespace of process {pid}"), |to| {
+            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, kind, to)
+        })
+    }
+
+    fn make_network_space(&mut self) -> Result<u32, Failed> {
+        self.make("making its network space", |to| {
+            through_slots(|slot| network::make_space(&SYS, slot, to))
+        })
+    }
+
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
+        self.make(&format!("opening the network {name}"), |to| {
+            through_slots(|slot| {
+                network::open_segment(&SYS, slot, name.as_bytes(), &prefixes.v4, &prefixes.v6, to)
+            })
+        })
+    }
+
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed> {
+        network_space::join_segment(&SYS, space, segment, v4, v6)
+            .map_err(failed("joining its network"))
+    }
+
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
+        network_space::leave_segment(&SYS, space).map_err(failed("leaving its network"))
+    }
+
+    fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed> {
+        let mut shown = [0u8; 64];
+        network_space::setting(&SYS, space, name.as_bytes(), value.as_bytes(), true, &mut shown)
+            .map(drop)
+            .map_err(failed(&format!("setting {name}")))
+    }
+
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
+        // The family, 4 or 6, then 16 bytes of the address; empty for all.
+        let address: Vec<u8> = match port.address {
+            None => Vec::new(),
+            Some(std::net::IpAddr::V4(ip)) => {
+                [4].into_iter().chain(ip.octets()).chain([0; 12]).collect()
+            }
+            Some(std::net::IpAddr::V6(ip)) => [6].into_iter().chain(ip.octets()).collect(),
+        };
+        network_space::publish(
+            &SYS,
+            space,
+            protocol(port.protocol),
+            u32::from(port.host),
+            u32::from(port.container),
+            &address,
+        )
+        .map_err(failed(&format!(
+            "publishing {} port {}",
+            port.protocol.name(),
+            port.host
+        )))
+    }
+
+    fn unpublish(&mut self, space: u32, kind: Protocol, host: u16) -> Result<(), Failed> {
+        network_space::unpublish(&SYS, space, protocol(kind), u32::from(host))
+            .map_err(failed(&format!("unpublishing {} port {host}", kind.name())))
+    }
+
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
+        let mut bytes = [0u8; SpaceInfo::SIZE];
+        let info = network_space::info(&SYS, space, &mut bytes)
+            .map_err(failed("its place on its network"))?;
+        if !info.has_place {
+            return Ok(None);
+        }
+        let octets = |at: usize| -> [u8; 16] { bytes[at..at + 16].try_into().unwrap_or_default() };
+        let v4 = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+        let v6 = std::net::Ipv6Addr::from(octets(SpaceInfo::OFFSET_V6));
+        let length = usize::from(bytes[SpaceInfo::OFFSET_NAME_LEN]).min(16);
+        let name = &bytes[SpaceInfo::OFFSET_NAME..SpaceInfo::OFFSET_NAME + length];
+        Ok(Some(Place {
+            segment: String::from_utf8_lossy(name).into_owned(),
+            ipv4: Some(v4).filter(|ip| !ip.is_unspecified()),
+            ipv6: Some(v6).filter(|ip| !ip.is_unspecified()),
+        }))
     }
 
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed> {
@@ -235,14 +355,20 @@ impl System for Kernel {
         self.make("making a view", |to| directory::make_view(&SYS, of, to))
     }
 
+    fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed> {
+        self.make("making a view in its maker's mount namespace", |to| {
+            directory::make_view_as(&SYS, of, to, MakeViewFlags::SHARED_NAMESPACE)
+        })
+    }
+
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
-        directory::attach(&SYS, view, at.as_bytes(), what)
+        directory::attach(&SYS, view, at.as_bytes(), what, true)
             .map_err(failed(&format!("attaching /{at}")))
     }
 
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         let shown = if at == "." { "" } else { at };
-        directory::attach_under(&SYS, view, at.as_bytes(), what)
+        directory::attach_under(&SYS, view, at.as_bytes(), what, true)
             .map_err(failed(&format!("putting a folder under /{shown}")))
     }
 
@@ -255,7 +381,7 @@ impl System for Kernel {
     ) -> Result<(), Failed> {
         let list: Vec<u8> =
             names.iter().flat_map(|name| name.as_bytes().iter().copied().chain([0])).collect();
-        directory::attach_names(&SYS, view, at.as_bytes(), what, &list)
+        directory::attach_names(&SYS, view, at.as_bytes(), what, &list, true)
             .map_err(failed(&format!("attaching /{at}")))
     }
 

@@ -15,11 +15,13 @@
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use super::machine::{Address, Link, Machine, Route};
+use super::space::Space;
 use super::wire::{
-    self, Action, Builder, Lookup, NLM_F_ACK, NLM_F_MULTI, RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE,
-    Table,
+    self, Action, Builder, Change, IFA_ADDRESS, IFA_LOCAL, Lookup, NLM_F_ACK, NLM_F_MULTI,
+    RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, Table,
 };
 
 /// AF_UNSPEC, AF_INET and AF_INET6.
@@ -39,10 +41,8 @@ const IFLA_TXQLEN: u16 = 13;
 const IFLA_OPERSTATE: u16 = 16;
 const IFLA_STATS64: u16 = 23;
 
-/// The attributes of an address: IFA_ADDRESS, IFA_LOCAL, IFA_LABEL,
-/// IFA_BROADCAST, IFA_CACHEINFO and IFA_FLAGS.
-const IFA_ADDRESS: u16 = 1;
-const IFA_LOCAL: u16 = 2;
+/// The attributes of an address besides IFA_ADDRESS and IFA_LOCAL, which
+/// `wire` has: IFA_LABEL, IFA_BROADCAST, IFA_CACHEINFO and IFA_FLAGS.
 const IFA_LABEL: u16 = 3;
 const IFA_BROADCAST: u16 = 4;
 const IFA_CACHEINFO: u16 = 6;
@@ -63,8 +63,8 @@ const RT_TABLE_MAIN: u8 = 254;
 const RTN_UNICAST: u8 = 1;
 
 /// The length of an interface's send queue, which Linux gives `lo` and a
-/// card alike.
-const TX_QUEUE_LEN: u32 = 1000;
+/// card alike. IFLA_TXQLEN and `SIOCGIFTXQLEN` both say it.
+pub(super) const TX_QUEUE_LEN: u32 = 1000;
 
 /// The RTM_NEWLINK for `link`: `flags` is NLM_F_MULTI in a list, 0 for
 /// the one interface a request asked about.
@@ -247,7 +247,7 @@ fn dump(table: Table, family: u8, machine: &dyn Machine, seq: u32, pid: u32) -> 
 }
 
 /// The interface a request names.
-fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
+pub(super) fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
     links.into_iter().find(|link| match lookup {
         Lookup::Index(index) => link.index == index,
         Lookup::Name(name) => link.name.as_bytes() == name,
@@ -259,12 +259,30 @@ fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
 pub(super) struct Sender {
     /// The socket's own number, which its answers come addressed to.
     pub pid: u32,
-    /// Whether the caller may change the network.
+    /// Whether the caller is root, which decides the errno of a request
+    /// to change the machine's network. It means nothing for a socket in
+    /// a network space, where the space's control right decides.
     pub root: bool,
+    /// The network space the socket was made in, if it was made in one.
+    pub space: Option<Arc<dyn Space>>,
     /// Whether the socket asked for NETLINK_CAP_ACK.
     pub cap_ack: bool,
     /// Whether a list is already being given out on the socket.
     pub dump_running: bool,
+}
+
+impl Sender {
+    /// What the sender may change: a space as far as its capability says,
+    /// and the machine's network not at all, with the errno the machine
+    /// gives a root caller or another.
+    fn change(&self) -> Change {
+        match &self.space {
+            Some(space) if space.control() => Change::Allowed,
+            Some(_) => Change::Denied,
+            None if self.root => Change::Unsupported,
+            None => Change::Denied,
+        }
+    }
 }
 
 /// One answer to a request.
@@ -276,11 +294,19 @@ pub(super) enum Reply {
     Dump { dump: Dump, busy: Vec<u8> },
 }
 
+/// Brings the interface `lookup` names up or down in the sender's space:
+/// ENODEV for one that is none of its interfaces.
+fn bring(sender: &Sender, machine: &dyn Machine, lookup: Lookup<'_>, up: bool) -> Result<(), i32> {
+    let space = sender.space.as_deref().ok_or(libc::EPERM)?;
+    let link = find(machine.links(), lookup).ok_or(libc::ENODEV)?;
+    space.set_link(link.index, up)
+}
+
 /// The answers to the requests in `datagram`, in order.
 pub(super) fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -> Vec<Reply> {
     let mut replies = Vec::new();
     let mut dumping = sender.dump_running;
-    for (message, action) in wire::requests(datagram, sender.root) {
+    for (message, action) in wire::requests(datagram, sender.change()) {
         let fail = |errno| wire::error(errno, &message, sender.pid, sender.cap_ack);
         match action {
             Action::Ignore => {}
@@ -297,6 +323,23 @@ pub(super) fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -
                     continue;
                 }
             },
+            Action::Address { add, index, address, prefix } => {
+                let done = sender
+                    .space
+                    .as_deref()
+                    .ok_or(libc::EPERM)
+                    .and_then(|space| space.address(index, add, address, prefix));
+                if let Err(errno) = done {
+                    replies.push(Reply::Datagram(fail(errno)));
+                    continue;
+                }
+            }
+            Action::LinkState { lookup, up } => {
+                if let Err(errno) = bring(sender, machine, lookup, up) {
+                    replies.push(Reply::Datagram(fail(errno)));
+                    continue;
+                }
+            }
             // Linux takes a second list on a socket only after the first
             // is finished, and does not acknowledge a list at all.
             Action::Dump { .. } if dumping => {
@@ -320,13 +363,14 @@ pub(super) fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -
 #[cfg(test)]
 mod tests {
     use super::super::machine::Fixed;
+    use super::super::space::{FakeSpace, SpaceMachine};
     use super::*;
 
     const SEQ: u32 = 1;
     const PID: u32 = 4242;
 
     fn sender() -> Sender {
-        Sender { pid: PID, root: false, cap_ack: false, dump_running: false }
+        Sender { pid: PID, root: false, space: None, cap_ack: false, dump_running: false }
     }
 
     #[test]
@@ -652,5 +696,144 @@ mod tests {
         let done = dump.chunk(10_000).unwrap();
         let message = wire::messages(&done).next().unwrap();
         assert_eq!((message.kind, message.flags, message.seq, message.pid), (3, 2, 77, PID));
+    }
+
+    /// The error code an answer carries: minus the errno, or 0.
+    fn errno_in(reply: &Reply) -> i32 {
+        let Reply::Datagram(answer) = reply else { panic!("a list was started") };
+        i32::from_ne_bytes(answer[16..20].try_into().unwrap())
+    }
+
+    /// A sender whose socket was made in `space`.
+    fn in_space(space: &Arc<FakeSpace>) -> Sender {
+        let space: Arc<dyn Space> = space.clone();
+        Sender { space: Some(space), ..sender() }
+    }
+
+    /// An RTM_NEWADDR (20) or RTM_DELADDR (21) of IPv4 `ip`/`prefix` on
+    /// interface `index`, with `flags` besides NLM_F_REQUEST.
+    fn address_request(kind: u16, flags: u16, index: u32, ip: [u8; 4], prefix: u8) -> Vec<u8> {
+        let mut body = vec![2, prefix, 0, 0];
+        body.extend_from_slice(&index.to_ne_bytes());
+        body.extend_from_slice(&[8, 0, 2, 0]);
+        body.extend_from_slice(&ip);
+        request(kind, 1 | flags, 7, &body)
+    }
+
+    /// An RTM_NEWLINK (16) that sets IFF_UP of interface `index` as `up`.
+    fn state_request(index: u32, up: bool, flags: u16) -> Vec<u8> {
+        let mut body = vec![0u8; 16];
+        body[4..8].copy_from_slice(&index.to_ne_bytes());
+        body[8..12].copy_from_slice(&u32::from(up).to_ne_bytes());
+        body[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        request(16, 1 | flags, 8, &body)
+    }
+
+    #[test]
+    fn a_space_that_may_be_changed_takes_an_address_and_answers_only_when_asked() {
+        let space = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        let bytes = address_request(20, 0, 1, [127, 0, 0, 2], 8);
+        assert!(replies(&bytes, &sender, &machine).is_empty());
+        assert_eq!(space.calls(), ["address 1 true 127.0.0.2/8"]);
+
+        let acknowledged = address_request(21, NLM_F_ACK, 1, [127, 0, 0, 2], 8);
+        let found = replies(&acknowledged, &sender, &machine);
+        assert_eq!(errno_in(&only_reply(found)), 0);
+        assert_eq!(space.calls()[1], "address 1 false 127.0.0.2/8");
+    }
+
+    #[test]
+    fn a_space_without_the_control_right_is_refused_and_nothing_is_called() {
+        let space = Arc::new(FakeSpace::new(false));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        for bytes in
+            [address_request(20, 0, 1, [127, 0, 0, 2], 8), state_request(1, false, NLM_F_ACK)]
+        {
+            let found = replies(&bytes, &sender, &machine);
+            assert_eq!(errno_in(&only_reply(found)), -libc::EPERM);
+        }
+        assert!(space.calls().is_empty());
+        // What reads is served all the same.
+        let found = replies(&request(18, 0x301, 1, &[0; 16]), &sender, &machine);
+        assert!(matches!(only_reply(found), Reply::Dump { .. }));
+    }
+
+    #[test]
+    fn an_address_that_the_space_refuses_is_the_errno_it_gives() {
+        let space = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        let cases = [
+            // Present already, a link there is not, a card whose addresses
+            // the segment gives, and an address that is not there.
+            (address_request(20, 0, 1, [127, 0, 0, 1], 8), libc::EEXIST),
+            (address_request(20, 0, 9, [127, 0, 0, 2], 8), libc::ENODEV),
+            (address_request(20, 0, 2, [10, 88, 0, 9], 16), libc::EOPNOTSUPP),
+            (address_request(21, 0, 1, [127, 0, 0, 9], 8), libc::EADDRNOTAVAIL),
+        ];
+        for (bytes, errno) in cases {
+            let found = replies(&bytes, &sender, &machine);
+            assert_eq!(errno_in(&only_reply(found)), -errno);
+        }
+        assert!(space.calls().is_empty());
+    }
+
+    #[test]
+    fn an_interface_is_brought_up_and_down_through_the_space() {
+        let space = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        assert!(replies(&state_request(1, false, 0), &sender, &machine).is_empty());
+        assert_eq!(space.calls(), ["set_link 1 false"]);
+        let found = replies(&state_request(1, true, NLM_F_ACK), &sender, &machine);
+        assert_eq!(errno_in(&only_reply(found)), 0);
+        assert_eq!(space.calls()[1], "set_link 1 true");
+        // By its name, as `ip link set lo down` names it.
+        let mut body = vec![0u8; 16];
+        body[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        body.extend_from_slice(&[7, 0, 3, 0, b'l', b'o', 0, 0]);
+        assert!(replies(&request(16, 1, 9, &body), &sender, &machine).is_empty());
+        assert_eq!(space.calls()[2], "set_link 1 false");
+    }
+
+    #[test]
+    fn a_link_that_is_not_there_or_cannot_be_changed_is_the_errno_it_gives() {
+        let space = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        let found = replies(&state_request(9, true, 0), &sender, &machine);
+        assert_eq!(errno_in(&only_reply(found)), -libc::ENODEV);
+        let found = replies(&state_request(2, false, 0), &sender, &machine);
+        assert_eq!(errno_in(&only_reply(found)), -libc::EOPNOTSUPP);
+        assert!(space.calls().is_empty());
+    }
+
+    #[test]
+    fn a_dump_after_a_change_in_the_same_datagram_lists_the_change() {
+        let space = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let sender = in_space(&space);
+        let mut bytes = address_request(20, 0, 1, [127, 0, 0, 2], 8);
+        bytes.extend_from_slice(&request(22, 0x301, 8, &[2]));
+        let found = replies(&bytes, &sender, &machine);
+        let Reply::Dump { mut dump, .. } = only_reply(found) else { panic!("no list") };
+        let first = dump.chunk(10_000).unwrap();
+        let listed = wire::messages(&first).count();
+        // 127.0.0.1, 127.0.0.2 and eth0's 10.88.0.2.
+        assert_eq!(listed, 3);
+    }
+
+    #[test]
+    fn a_socket_in_no_space_is_refused_a_change_by_who_it_is() {
+        let machine = Fixed::qemu();
+        let bytes = address_request(20, 0, 1, [127, 0, 0, 2], 8);
+        let found = replies(&bytes, &sender(), &machine);
+        assert_eq!(errno_in(&only_reply(found)), -libc::EPERM);
+        let root = Sender { root: true, ..sender() };
+        let found = replies(&bytes, &root, &machine);
+        assert_eq!(errno_in(&only_reply(found)), -libc::EOPNOTSUPP);
     }
 }

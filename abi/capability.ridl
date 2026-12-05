@@ -94,6 +94,11 @@ enum ObjectKind: u8 {
     /// Linux's UTS namespaces give them (radix-host-name(2); since Phase
     /// 18, ADR 0634).
     host_name = 30;
+    /// A network space: the loopback, ports, place on a segment and
+    /// published ports of a container's network, as Linux's network
+    /// namespaces give them (radix-network-space(2); since Phase 18, ADR
+    /// 0638).
+    network_space = 31;
 }
 
 /// What a capability lets its holder do.

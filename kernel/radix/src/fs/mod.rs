@@ -53,6 +53,7 @@ pub mod ipmi;
 pub mod keyboard;
 pub mod kmsg;
 pub mod locks;
+pub mod map_file;
 pub mod mouse;
 pub mod namespace_file;
 pub mod notify;

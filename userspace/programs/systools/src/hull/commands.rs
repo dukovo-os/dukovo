@@ -46,7 +46,7 @@ use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{exec, features, hooks, seccomp, spec};
+use super::{exec, features, hooks, network, seccomp, spec};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -192,6 +192,7 @@ impl Context {
                 Ok(0)
             }
             Command::ImageUnpack { layout, directory } => image_unpack(layout, directory),
+            Command::Network(command) => network::run(&self.root, command),
             Command::Keeper { linuxd, mounts, id } => {
                 let container = Container::new(&self.root, id)?;
                 keeper::run(container.dir(), *linuxd, mounts)
@@ -230,6 +231,14 @@ impl Context {
             .map_err(|error| fail(format!("{bundle}/{CONFIG}: {}", strip_os_error(&error))))?;
         let plan = plan::from_json(&text, own_ids()).map_err(|error| fail(error.to_string()))?;
         assemble::check_namespaces(plan.namespaces).map_err(fail)?;
+        // The segment's prefixes come from the network's file, so that a
+        // network that was never made is refused before anything is.
+        let prefixes = match &plan.network {
+            plan::Network::Space { segment, .. } => {
+                network::load(&self.root, segment)?.prefixes().map_err(fail)?
+            }
+            plan::Network::Host | plan::Network::Join(_) => network::Prefixes::default(),
+        };
         check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
         if plan.process.terminal && !detached {
             return Err(fail(
@@ -296,6 +305,7 @@ impl Context {
             machine_name: &util::hostname(),
             root: &root,
             mounts_file: &mounts_text,
+            prefixes: &prefixes,
             held: &held,
         };
         let built = assemble::build(&mut Kernel::new(), &input).map_err(fail)?;
@@ -369,8 +379,14 @@ impl Context {
     }
 
     fn state(&self, id: &str) -> Result<(), Fail> {
-        let state = Container::new(&self.root, id)?.read()?;
-        print!("{}", state::state_json(&state.shown(running(&state)))?);
+        let container = Container::new(&self.root, id)?;
+        let state = container.read()?;
+        let mut shown = state.shown(running(&state));
+        // A container that runs has a keeper that knows where its space is.
+        if matches!(shown.status, Status::Created | Status::Running) {
+            shown.network = network::place_of(container.dir());
+        }
+        print!("{}", state::state_json(&shown)?);
         Ok(())
     }
 
@@ -554,9 +570,14 @@ fn running(state: &State) -> bool {
 }
 
 /// The person's own user and group, for a container with no user
-/// namespace and for `spec --rootless`.
-fn own_ids() -> Ids {
-    Ids { uid: sysapi::process::uid(), gid: sysapi::process::gid() }
+/// namespace and for `spec --rootless`, and this process's number, which
+/// `/proc/self` in a namespace's path names.
+pub(super) fn own_ids() -> Ids {
+    Ids {
+        uid: sysapi::process::uid(),
+        gid: sysapi::process::gid(),
+        pid: u64::from(std::process::id()),
+    }
 }
 
 /// `what: error`, as a failure.

@@ -66,7 +66,7 @@ pub struct Names {
 impl Names {
     /// Names of `name` and `domain`, which the caller has checked are at
     /// most LENGTH_MAX bytes each.
-    fn of(name: &[u8], domain: &[u8]) -> Names {
+    pub(crate) fn of(name: &[u8], domain: &[u8]) -> Names {
         let mut names =
             Names { name: [0; LENGTH], name_len: 0, domain: [0; LENGTH], domain_len: 0 };
         names.set_name(name);
@@ -119,11 +119,31 @@ impl HostName {
     }
 }
 
+/// A host name of its own with the names `names`, as a Linux
+/// `unshare(CLONE_NEWUTS)` copies the names it leaves.
+///
+/// # Errors
+///
+/// no_memory.
+pub fn copy(names: Names) -> Result<HostNameRef> {
+    let host = HostName { names: SpinLock::new(names), id: super::memberships::next_id() };
+    Arc::try_new_in(host, &RECORDS).map_err(|_| error(Kernel::NoMemory))
+}
+
 /// The host name `process` holds in its SLOT_HOST, whatever the slot's
 /// rights: what its programs' `uname` gives. `None` if the slot holds none.
 pub fn held(process: &ProcessObject) -> Option<HostNameRef> {
     match objects::lookup(process.cspace(), SLOT_HOST, ObjectKind::HostName, Rights::NONE) {
         Ok((_, Object::HostName(host))) => Some(host),
+        _ => None,
+    }
+}
+
+/// The host name `process` holds in its SLOT_HOST with the rights of the
+/// capability that holds it.
+pub fn held_rights(process: &ProcessObject) -> Option<(HostNameRef, Rights)> {
+    match objects::lookup(process.cspace(), SLOT_HOST, ObjectKind::HostName, Rights::NONE) {
+        Ok((cap, Object::HostName(host))) => Some((host, cap.rights())),
         _ => None,
     }
 }
