@@ -8,7 +8,7 @@ and hull-monitor for conmon, whose command lines they keep (PR 5a). Files
 for FreeBSD are copied to _radix.go with the changes Radix needs:
 - a container's network is Hull's (annotation org.dukovo.hull.network
   none), so Podman enters and sets up no network namespace here and
-  refuses --network container:ID;
+  refuses --network container:ID and pasta;
 - statistics come from hull events --stats ID, whose JSON is runc's;
   libpod/runtimestats reads it, in a package that builds on every system
   so that its test runs where Podman is built;
@@ -350,10 +350,10 @@ index cfa2f64..c564ebc 100644
  	}
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
-index 0000000..c45645c
+index 0000000..3d55503
 --- /dev/null
 +++ b/libpod/container_internal_radix.go
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,384 @@
 +//go:build !remote && radix
 +
 +package libpod
@@ -555,8 +555,13 @@ index 0000000..c45645c
 +
 +// addNetworkNamespace gives the container a network namespace of its own
 +// with no path, as Linux does when the runtime makes it, and tells Hull that
-+// the container is on no segment until hull-network puts it on one.
++// the container is on no segment until hull-network puts it on one. Pasta is
++// refused: Dukovo has none, and a person's containers are on the person's
++// own networks (ADR 0638).
 +func (c *Container) addNetworkNamespace(g *generate.Generator) error {
++	if c.config.NetMode.IsPasta() {
++		return errors.New("the pasta network is not supported on Dukovo: a person's containers are on their own networks (podman network ls)")
++	}
 +	if c.config.CreateNetNS {
 +		if err := g.AddOrReplaceLinuxNamespace(string(spec.NetworkNamespace), ""); err != nil {
 +			return err

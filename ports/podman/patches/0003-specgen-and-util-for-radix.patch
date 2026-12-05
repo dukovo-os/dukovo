@@ -15,6 +15,12 @@ container's network is always made after Hull has created it
 (needPostConfigureNetNS), and the resource limits are Linux's, so that
 the pids limit of containers.conf is kept.
 
+A person's container that keeps the person's user namespace, as a
+rootless container on Linux keeps the one its Podman runs in, gets a
+user namespace with those maps (namespaces_radix.go): Radix has no
+namespace of the person's to keep, and Hull makes the map from the
+specification. Its network is the person's default network, as root's
+containers' is (container_create.go): Radix has no pasta.
 diff --git a/pkg/rootless/rootless.go b/pkg/rootless/rootless.go
 index d39fa46..b7d662e 100644
 --- a/pkg/rootless/rootless.go
@@ -391,7 +397,7 @@ index 2a8e6bd..32fb1de 100644
  package generate
  
 diff --git a/pkg/specgen/generate/container_create.go b/pkg/specgen/generate/container_create.go
-index c27f649..74c4a48 100644
+index c27f649..4fc8a80 100644
 --- a/pkg/specgen/generate/container_create.go
 +++ b/pkg/specgen/generate/container_create.go
 @@ -1,4 +1,4 @@
@@ -400,6 +406,26 @@ index c27f649..74c4a48 100644
  
  package generate
  
+@@ -9,6 +9,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"strings"
+ 
+ 	"github.com/jinzhu/copier"
+@@ -208,7 +209,10 @@ func MakeContainer(ctx context.Context, rt *libpod.Runtime, s *specgen.SpecGener
+ 
+ 	// Set defaults if network info is not provided
+ 	if s.NetNS.IsPrivate() || s.NetNS.IsDefault() {
+-		if rootless.IsRootless() {
++		// On Radix a person's containers are on the person's own default
++		// network as root's are on root's (Dukovo's ADR 0638), and there is
++		// no pasta.
++		if rootless.IsRootless() && runtime.GOOS != "radix" {
+ 			// when we are rootless we default to default_rootless_network_cmd from containers.conf
+ 			conf, err := rt.GetConfigNoCopy()
+ 			if err != nil {
 diff --git a/pkg/specgen/generate/kube/kube.go b/pkg/specgen/generate/kube/kube.go
 index 6c0abad..48a5798 100644
 --- a/pkg/specgen/generate/kube/kube.go
@@ -442,10 +468,10 @@ index cf8c33b..ea810f4 100644
  
 diff --git a/pkg/specgen/generate/namespaces_radix.go b/pkg/specgen/generate/namespaces_radix.go
 new file mode 100644
-index 0000000..0b698e7
+index 0000000..5a464ea
 --- /dev/null
 +++ b/pkg/specgen/generate/namespaces_radix.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,185 @@
 +//go:build !remote && radix
 +
 +package generate
@@ -459,8 +485,10 @@ index 0000000..0b698e7
 +	"github.com/sirupsen/logrus"
 +	"go.podman.io/podman/v6/libpod"
 +	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
 +	"go.podman.io/podman/v6/pkg/specgen"
 +	"go.podman.io/storage/pkg/fileutils"
++	storageTypes "go.podman.io/storage/types"
 +)
 +
 +func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt *libpod.Runtime, pod *libpod.Pod) error {
@@ -555,8 +583,22 @@ index 0000000..0b698e7
 +		g.AddProcessEnv("HOSTNAME", hostname)
 +	}
 +
-+	// User
-+	if _, err := specgen.SetupUserNS(s.IDMappings, s.UserNS, g); err != nil {
++	// User. A person's container that keeps the person's user namespace, as
++	// a rootless container on Linux keeps the one its Podman runs in, gets a
++	// namespace with the person's maps, the person as 0 and the subordinate
++	// range from 1 (ADR 0641): Radix has no namespace of the person's to
++	// keep, and Hull makes the map (ADR 0632), whose ids a container's files
++	// are given in and shown by.
++	userNS, idMappings := s.UserNS, s.IDMappings
++	if rootless.IsRootless() && (userNS.IsHost() || userNS.IsDefault()) {
++		uids, gids, err := rootless.GetConfiguredMappings(false)
++		if err != nil {
++			return err
++		}
++		userNS = specgen.Namespace{NSMode: specgen.Private}
++		idMappings = &storageTypes.IDMappingOptions{UIDMap: uids, GIDMap: gids}
++	}
++	if _, err := specgen.SetupUserNS(idMappings, userNS, g); err != nil {
 +		return err
 +	}
 +

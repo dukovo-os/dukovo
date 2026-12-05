@@ -32,6 +32,9 @@ a step's container is given, go through storage's idtools (SafeChown,
 SafeLchown, SafeChmod), which on Radix keep them in each file's record
 as a container shows them (ADR 0632): a person cannot give a file to
 another owner.
+
+Hull binds every mount of a step, so the files Buildah binds itself on
+Linux carry no bind.NoBindOption mark (runSetupBoundFiles).
 diff -ruN a/go.podman.io_buildah@v1.46.0/copier/copier.go b/go.podman.io_buildah@v1.46.0/copier/copier.go
 --- a/go.podman.io_buildah@v1.46.0/copier/copier.go
 +++ b/go.podman.io_buildah@v1.46.0/copier/copier.go
@@ -442,7 +445,7 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/run_pdeathsig.go b/go.podman.io_buildah
 diff -ruN a/go.podman.io_buildah@v1.46.0/run_radix.go b/go.podman.io_buildah@v1.46.0/run_radix.go
 --- a/go.podman.io_buildah@v1.46.0/run_radix.go
 +++ b/go.podman.io_buildah@v1.46.0/run_radix.go
-@@ -0,0 +1,790 @@
+@@ -0,0 +1,788 @@
 +//go:build radix
 +
 +package buildah
@@ -464,7 +467,6 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/run_radix.go b/go.podman.io_buildah@v1.
 +	"github.com/opencontainers/runtime-spec/specs-go"
 +	"github.com/opencontainers/runtime-tools/generate"
 +	"github.com/sirupsen/logrus"
-+	"go.podman.io/buildah/bind"
 +	"go.podman.io/buildah/copier"
 +	"go.podman.io/buildah/define"
 +	"go.podman.io/buildah/internal"
@@ -1195,17 +1197,16 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/run_radix.go b/go.podman.io_buildah@v1.
 +	})
 +}
 +
-+func runSetupBoundFiles(bundlePath string, bindFiles map[string]string) (mounts []specs.Mount) {
++// runSetupBoundFiles binds each of bindFiles. Hull binds every mount, so
++// none carries bind.NoBindOption, the mark of a file in the bundle that
++// Buildah binds itself on Linux.
++func runSetupBoundFiles(_ string, bindFiles map[string]string) (mounts []specs.Mount) {
 +	for dest, src := range bindFiles {
-+		options := []string{"rbind"}
-+		if strings.HasPrefix(src, bundlePath) {
-+			options = append(options, bind.NoBindOption)
-+		}
 +		mounts = append(mounts, specs.Mount{
 +			Source:      src,
 +			Destination: dest,
 +			Type:        "bind",
-+			Options:     options,
++			Options:     []string{"rbind"},
 +		})
 +	}
 +	return mounts
