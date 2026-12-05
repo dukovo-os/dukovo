@@ -848,11 +848,14 @@ fn a_file_needs_its_version_and_program() {
         "it has no service_version: add `service_version = 2`"
     );
     assert_eq!(
-        error("service_version = 3\nprogram = \"/x\""),
-        "line 1: this file is for service_version 3, and this Dukovo reads version 2 and \
+        error("service_version = 4\nprogram = \"/x\""),
+        "line 1: this file is for service_version 4, and this Dukovo reads version 3 and \
          earlier: update Dukovo to use it"
     );
-    assert_eq!(error("service_version = 0\nprogram = \"/x\""), "line 1: service_version is 1 or 2");
+    assert_eq!(
+        error("service_version = 0\nprogram = \"/x\""),
+        "line 1: service_version is 1, 2 or 3"
+    );
     assert_eq!(
         error("service_version = 1\nprogram = \"bin/logd\""),
         "line 2: program is an absolute path, such as /system/commands/logd, not `bin/logd`"
@@ -1931,4 +1934,351 @@ fn an_override_changes_the_stop_timeout_alone() {
     assert_eq!((stop.signal, stop.timeout), (service::Signal::Int, 2));
     let bad = Override::from_toml("[stop]\ntimeout = 0\n").unwrap();
     assert!(service::from_toml_over(&text, Some(&bad)).unwrap_err().in_override);
+}
+
+/// The service file of the design (ADR 0646): a web server in a container.
+const WEBSITE: &str = r#"service_version = 3
+description = "Website"
+account = "web"
+
+[container]
+image = "docker.io/library/nginx:1.29.3"
+command = ["nginx", "-g", "daemon off;"]
+publish = ["8080:80"]
+volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+environment = { NGINX_PORT = "80" }
+network = "default"
+pull = "missing"
+
+[permissions]
+network.listen = [8080]
+files.read = ["/shared/www"]
+network.outbound = true
+"#;
+
+/// A version 3 file whose `[container]` holds `container`, with the
+/// permissions of [`WEBSITE`] and one place to change.
+fn container_file(container: &str) -> String {
+    format!(
+        "service_version = 3\n[container]\nimage = \"docker.io/library/nginx:1.29.3\"\n\
+         {container}\n[permissions]\nnetwork.listen = [8080, \"9000-9001\"]\n\
+         files.read = [\"/shared/www\"]\nfiles.read-write = [\"/shared/data\"]\n"
+    )
+}
+
+#[test]
+fn a_container_service_runs_podman_with_the_arguments_of_its_file() {
+    let service = service::from_toml(WEBSITE).unwrap();
+    assert_eq!(service.program, service::PODMAN);
+    assert!(service.arguments.is_empty());
+    let container = service.container.as_ref().unwrap();
+    assert_eq!(container.image, "docker.io/library/nginx:1.29.3");
+    assert_eq!(container.command, ["nginx", "-g", "daemon off;"]);
+    assert_eq!(container.publish.len(), 1);
+    assert_eq!(container.volumes[0].source, "/shared/www");
+    assert_eq!(container.environment, [("NGINX_PORT".to_string(), "80".to_string())]);
+    assert_eq!((container.network.as_deref(), container.pull), (None, service::Pull::Missing));
+    let line = service::arguments("website", &service).unwrap().join(" ");
+    assert_eq!(
+        line,
+        "--root /system/state/services/website/storage \
+         --runroot /system/live/services/web/storage run --name service-website --replace --rm \
+         --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 \
+         -p 8080:80 -v /shared/www:/usr/share/nginx/html:ro -e NGINX_PORT=80 \
+         docker.io/library/nginx:1.29.3 nginx -g daemon off;"
+    );
+}
+
+#[test]
+fn a_container_service_without_an_account_has_the_live_folder_of_its_name() {
+    let service = service::from_toml(&container_file("")).unwrap();
+    let words = service::arguments("site", &service).unwrap();
+    assert_eq!(
+        words[..4],
+        ["--root", "/system/state/services/site/storage", "--runroot", "/system/live/site/storage"]
+    );
+    assert_eq!(words.last().unwrap(), "docker.io/library/nginx:1.29.3");
+    assert_eq!(service::live_folder("site", Some("web")), "/system/live/services/web");
+    assert_eq!(service::state_folder("site"), "/system/state/services/site");
+    assert_eq!(service::container_name("site"), "service-site");
+    assert_eq!(service::arguments("true", &service::from_toml(&file("")).unwrap()), None);
+}
+
+#[test]
+fn what_a_container_adds_to_its_command_line_is_in_the_order_of_the_design() {
+    let text = container_file(
+        "publish = [\"8080:80\", \"127.0.0.1:9000:90/tcp\", \"[::1]:9001:91/udp\"]\n\
+         volumes = [\"/shared/data:/data\", \"cache:/cache\"]\n\
+         environment = { B = \"2\", A = \"1\" }\nnetwork = \"backend\"\npull = \"always\"\n\
+         command = [\"serve\", \"--port\", \"80\"]\n[stop]\ntimeout = 30",
+    );
+    let service = service::from_toml(&text).unwrap();
+    let words = service::arguments("web", &service).unwrap();
+    assert_eq!(
+        words[9..],
+        [
+            "--pull=always",
+            "--sdnotify=ignore",
+            "--log-driver=passthrough",
+            "--stop-timeout=30",
+            "-p",
+            "8080:80",
+            "-p",
+            "127.0.0.1:9000:90",
+            "-p",
+            "[::1]:9001:91/udp",
+            "-v",
+            "/shared/data:/data",
+            "-v",
+            "cache:/cache",
+            "-e",
+            "A=1",
+            "-e",
+            "B=2",
+            "--network",
+            "backend",
+            "docker.io/library/nginx:1.29.3",
+            "serve",
+            "--port",
+            "80",
+        ]
+    );
+    let none = service::from_toml(&container_file("network = \"none\"")).unwrap();
+    let words = service::arguments("web", &none).unwrap();
+    assert_eq!(words[words.len() - 3..], ["--network", "none", "docker.io/library/nginx:1.29.3"]);
+}
+
+#[test]
+fn a_container_belongs_to_version_3() {
+    let text = container_file("").replace("service_version = 3", "service_version = 2");
+    assert_eq!(
+        error(&text),
+        "container needs service_version = 3: change the file's service_version to 3"
+    );
+    let text = container_file("").replace("service_version = 3\n", "");
+    assert_eq!(error(&text), "it has no service_version: add `service_version = 3`");
+    assert!(service::from_toml(&file("")).unwrap().container.is_none());
+}
+
+#[test]
+fn a_container_service_leaves_out_program_and_arguments() {
+    let text = format!("program = \"/x\"\n{}", container_file(""));
+    assert_eq!(error(&text), "a container service runs Podman: leave `program` out");
+    let text = format!("arguments = [\"-v\"]\n{}", container_file(""));
+    assert_eq!(
+        error(&text),
+        "a container service runs Podman: leave `arguments` out: the container's command is \
+         container.command"
+    );
+}
+
+#[test]
+fn an_image_is_a_full_reference() {
+    let image = |image: &str| {
+        let text = container_file("").replace("docker.io/library/nginx:1.29.3", image);
+        service::from_toml(&text).map(|service| service.container.unwrap().image)
+    };
+    let digest = "sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b";
+    assert!(image(&format!("ghcr.io/owner/app@{digest}")).is_ok());
+    assert_eq!(image("localhost:5000/app").unwrap(), "localhost:5000/app");
+    assert_eq!(
+        image("nginx").unwrap_err().to_string(),
+        "container.image `nginx` is a short name, and a service names its image in \
+         full: a short name's resolution can ask a question, and Spark cannot answer one: \
+         write the registry too, such as `docker.io/library/nginx`"
+    );
+    assert!(
+        image("owner/app:1").unwrap_err().to_string().ends_with("such as `docker.io/owner/app:1`")
+    );
+    assert_eq!(
+        image("docker.io/Library/nginx").unwrap_err().to_string(),
+        "container.image `docker.io/Library/nginx` is not an image reference: \
+         `Library` in its path is not a name: lowercase letters and digits, joined by `.`, \
+         `_`, `__` or `-`, never at its start or end: write it as REGISTRY/PATH:TAG, with \
+         @sha256:DIGEST to pin it"
+    );
+    assert!(image("docker.io/library/nginx:").is_err());
+    assert!(image("").is_err());
+}
+
+#[test]
+fn a_published_port_is_one_the_service_may_listen_on() {
+    let publish = |items: &str| {
+        service::from_toml(&container_file(&format!("publish = {items}")))
+            .map(|service| service.container.unwrap().publish)
+    };
+    let two = publish("[\"8080:80\", \"9001:53/udp\"]").unwrap();
+    assert_eq!(two[0].to_string(), "8080:80");
+    assert_eq!(
+        (two[1].host, two[1].container, two[1].protocol),
+        (9001, 53, service::Protocol::Udp)
+    );
+    assert_eq!(publish("[\"0.0.0.0:8080:80/tcp\"]").unwrap()[0].to_string(), "0.0.0.0:8080:80");
+    assert_eq!(
+        publish("[\"8081:80\"]").unwrap_err().to_string(),
+        "container.publish `8081:80` publishes port 8081, which network.listen does \
+         not name: add 8081 to network.listen"
+    );
+    assert!(
+        publish("[\"8080:80\", \"8080:81\"]")
+            .unwrap_err()
+            .to_string()
+            .contains("names port 8080 twice")
+    );
+    assert!(publish("[\"8080:80\", \"8080:80/udp\"]").is_ok());
+    assert!(publish("[\"127.0.0.1:8080:80\", \"::1:8080:80\"]").is_err());
+    let network = container_file("publish = [\"8080:80\"]\nnetwork = \"none\"");
+    assert_eq!(
+        error(&network),
+        "container.publish needs a network, and container.network is \"none\": leave \
+         container.network out"
+    );
+}
+
+#[test]
+fn a_published_port_is_in_podman_s_forms_and_no_others() {
+    let forms = "write HOST:CONTAINER or ADDRESS:HOST:CONTAINER, each with /udp for UDP";
+    for (item, why) in [
+        ("8080", "has no colon between the host's port and the container's"),
+        ("8080:80:81:82", "has more colons than ADDRESS:HOST:CONTAINER"),
+        ("8080-8081:80-81", "holds a range of ports, which is not taken: name each port"),
+        ("8080:80-81", "holds a range of ports, which is not taken: name each port"),
+        ("8080:80/sctp", "ends in /sctp, and a protocol is /tcp or /udp"),
+        (":80", "has `` for the host's port, which is a number from 1 to 65535"),
+        ("8080:", "has `` for the container's port, which is a number from 1 to 65535"),
+        ("0:80", "has `0` for the host's port, which is a number from 1 to 65535"),
+        ("8080:65536", "has `65536` for the container's port, which is a number from 1 to 65535"),
+        ("8080:+80", "has `+80` for the container's port, which is a number from 1 to 65535"),
+        ("host:8080:80", "has `host` where an IPv4 address goes"),
+        ("[::1:8080:80", "opens a `[` that no `]:` closes"),
+        ("[nope]:8080:80", "has `nope` in brackets, which is no IPv6 address"),
+    ] {
+        let text = container_file(&format!("publish = [\"{item}\"]"));
+        assert_eq!(error(&text), format!("container.publish `{item}` {why}: {forms}"), "{item}");
+    }
+}
+
+#[test]
+fn a_mount_s_source_is_a_place_of_the_view_or_a_volume() {
+    let volumes = |items: &str| {
+        service::from_toml(&container_file(&format!("volumes = {items}")))
+            .map(|service| service.container.unwrap().volumes)
+    };
+    let read = volumes("[\"/shared/www:/www:ro\", \"/shared/www/site:/site:ro\"]").unwrap();
+    assert!(read.iter().all(|volume| volume.read_only));
+    let write =
+        volumes("[\"/shared/data:/data\", \"/shared/data/x:/x:ro\", \"cache:/cache\"]").unwrap();
+    assert_eq!(write[0].to_string(), "/shared/data:/data");
+    assert_eq!((write[2].source.as_str(), write[2].read_only), ("cache", false));
+    assert_eq!(
+        volumes("[\"/shared/www:/www\"]").unwrap_err().to_string(),
+        "container.volumes `/shared/www:/www` mounts /shared/www, which the service may \
+         only read (files.read), so the container may not change it: add :ro, or move \
+         /shared/www to files.read-write"
+    );
+    assert_eq!(
+        volumes("[\"/shared/other:/o:ro\"]").unwrap_err().to_string(),
+        "container.volumes `/shared/other:/o:ro` mounts /shared/other, which is in \
+         neither files.read nor files.read-write: add /shared/other to files.read, with :ro on \
+         the volume, or to files.read-write"
+    );
+    assert!(volumes("[\"/shared/database:/d\"]").is_err());
+    let everything = "service_version = 3\n[container]\nimage = \"docker.io/library/nginx\"\n\
+                      volumes = [\"/anywhere:/x\"]\n[permissions]\nruns-with-your-access = true\n";
+    assert!(service::from_toml(everything).is_ok());
+}
+
+#[test]
+fn a_mount_is_source_destination_and_ro_alone() {
+    let forms = "write SOURCE:DESTINATION or SOURCE:DESTINATION:ro";
+    for (item, why) in [
+        ("/shared/data", "is not SOURCE:DESTINATION, with no other colon"),
+        ("/shared/data:/d:ro:x", "is not SOURCE:DESTINATION, with no other colon"),
+        ("/shared/data:/d:rw", "has the option `rw`, and only `ro` is taken"),
+        ("/shared/data:/d:z", "has the option `z`, and only `ro` is taken"),
+        (
+            "./data:/d",
+            "has `./data` for a source, which is neither an absolute path nor the name of a volume",
+        ),
+        (
+            "../data:/d",
+            "has `../data` for a source, which is neither an absolute path nor the name of a volume",
+        ),
+        (":/d", "has `` for a source, which is neither an absolute path nor the name of a volume"),
+        (
+            "-x:/d",
+            "has `-x` for a source, which is neither an absolute path nor the name of a volume",
+        ),
+        ("/shared/data/../www:/d", "has a source with `.` or `..` in it, or a NUL"),
+        (
+            "/shared/data:data",
+            "has `data` for a destination, which is an absolute path in the container",
+        ),
+        ("/shared/data:", "has `` for a destination, which is an absolute path in the container"),
+        (
+            "/shared/data:/a/../b",
+            "has `/a/../b` for a destination, which is an absolute path in the container",
+        ),
+    ] {
+        let text = container_file(&format!("volumes = [\"{item}\"]"));
+        assert_eq!(error(&text), format!("container.volumes `{item}` {why}: {forms}"), "{item}");
+    }
+}
+
+#[test]
+fn a_container_s_network_and_pull_are_words_podman_takes() {
+    let network = |word: &str| {
+        service::from_toml(&container_file(&format!("network = \"{word}\"")))
+            .map(|service| service.container.unwrap().network)
+    };
+    assert_eq!(network("default").unwrap(), None);
+    assert_eq!(network("none").unwrap().as_deref(), Some("none"));
+    assert_eq!(network("backend-2").unwrap().as_deref(), Some("backend-2"));
+    assert_eq!(
+        network("host").unwrap_err().to_string(),
+        "container.network `host` is one of Podman's network modes, which a service does \
+         not take: name \"default\", \"none\" or a network made by `podman network create`"
+    );
+    for word in ["container:web", "ns:/x", "bridge", "pasta", "a b", "", "-x"] {
+        assert!(network(word).is_err(), "{word}");
+    }
+    let pull = |word: &str| {
+        service::from_toml(&container_file(&format!("pull = \"{word}\"")))
+            .map(|s| s.container.unwrap().pull)
+    };
+    assert_eq!(pull("always").unwrap(), service::Pull::Always);
+    assert_eq!(pull("never").unwrap().name(), "never");
+    assert_eq!(
+        pull("newer").unwrap_err().to_string(),
+        "line 4: container.pull must be missing, always or never, not `newer`"
+    );
+}
+
+#[test]
+fn a_container_s_other_settings_are_checked_as_the_file_s_are() {
+    assert_eq!(
+        error(&container_file("command = [\"a\\u0000b\"]")),
+        "the word `a\\0b` of container.command holds a NUL"
+    );
+    assert!(
+        error(&container_file("environment = { \"A=B\" = \"1\" }"))
+            .contains("cannot be a variable's name")
+    );
+    assert!(error(&container_file("environment = { A = \"1\\u0000\" }")).contains("holds a NUL"));
+    assert!(error(&container_file("colour = \"red\"")).contains("`colour` is not a setting here"));
+    assert!(error("service_version = 3\n[container]\n").contains("image"));
+    let ready = container_file("") + "[ready]\nwhen = \"listening\"\nport = 9000\n";
+    assert!(service::from_toml(&ready).is_ok());
+}
+
+#[test]
+fn a_container_view_adds_podman_s_folder_and_fuse() {
+    use service::{ALWAYS, CONTAINER_ALWAYS};
+    assert_eq!(
+        CONTAINER_ALWAYS,
+        [("/applications/io.podman.podman", false), ("/devices/fuse", true)]
+    );
+    for (path, _) in CONTAINER_ALWAYS {
+        assert!(ALWAYS.iter().all(|(always, _)| always != path), "{path}");
+    }
 }
