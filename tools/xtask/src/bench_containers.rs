@@ -36,14 +36,27 @@
 //! user namespaces, gives no numbers and says why: the rows then show only
 //! Dukovo's. The same goes for the TCP rows on a runner that cannot make
 //! network namespaces and a veth pair without root.
+//!
+//! The two Podman rows run the command a person types, with crun as
+//! Podman's runtime and its own folders for the images and state, from
+//! the same OCI archives the boot tests load (`containers-fixtures.toml`).
+//! `ct_podman_run` is `podman run --rm busybox true` from the command to
+//! its exit, averaged over [`ROUNDS`] runs after one that is not counted.
+//! `ct_nginx` is the nanoseconds of one request, the reciprocal of the
+//! requests a second, that `serverbench --http` (the HTTP driver of the
+//! server rows, `userspace/posix/serverbench.c`) measures against nginx's
+//! image in a container, through a published port at 127.0.0.1. A runner
+//! without Podman and crun, or one that cannot run a rootless container,
+//! gives no number for them and says why.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use crate::bench::Measurement;
 use crate::process::{self, step};
-use crate::{Context as _, Ctx, Result};
+use crate::test::container_fixtures::Fixture;
+use crate::{Context as _, Ctx, Error, Result};
 
 /// The names of the rows, which `ob bench` reports and the Radix side
 /// measures by the same names.
@@ -51,6 +64,8 @@ pub const START_ROW: &str = "ct_start";
 pub const EXEC_ROW: &str = "ct_exec";
 pub const TCP_SEGMENT_ROW: &str = "ct_tcp_segment";
 pub const TCP_CARRIED_ROW: &str = "ct_tcp_carried";
+pub const PODMAN_RUN_ROW: &str = "ct_podman_run";
+pub const NGINX_ROW: &str = "ct_nginx";
 
 /// How many request and response pairs the TCP rows send on a connection,
 /// and the size of each: an exchange takes tens of microseconds.
@@ -73,15 +88,45 @@ const BUSYBOX: &str = "/bin/busybox";
 /// The container runtimes, in the order `ob bench` prefers them.
 const RUNTIMES: [&str; 2] = ["runc", "crun"];
 
-/// The container rows' numbers on the runner: the runtime's, and the TCP
-/// exchanges'.
+/// The program of `ct_podman_run`, from busybox's image.
+const PODMAN_PROGRAM: &str = "true";
+
+/// The name of the container of `ct_nginx`, and the port of the machine it
+/// is published at: not serverbench's own nginx port, 18080.
+const NGINX_CONTAINER: &str = "ob-bench-nginx";
+const NGINX_PORT: &str = "18090";
+
+/// The page `ct_nginx` asks for: the one the image's nginx serves.
+const NGINX_PAGE: &str = "index.html";
+
+/// How long nginx's container may take to say it started, in seconds.
+const NGINX_START_SECONDS: u64 = 60;
+
+/// The settings of nginx in the container, in the place of the image's
+/// default server, which has the same page. The image closes a connection
+/// after 1000 requests, which serverbench's driver takes for a failure, and
+/// logs each request to the container's output, which would measure the
+/// logger. Dukovo's side of the row gives the container the same file.
+const NGINX_CONF: &str = "keepalive_requests 1000000;
+access_log off;
+server {
+    listen 80;
+    location / {
+        root /usr/share/nginx/html;
+    }
+}
+";
+
+/// The container rows' numbers on the runner: the runtime's, the TCP
+/// exchanges' and Podman's.
 ///
 /// # Errors
 ///
-/// What [`runtime_numbers`] and [`tcp_numbers`] say.
+/// What [`runtime_numbers`], [`tcp_numbers`] and [`podman_numbers`] say.
 pub fn host_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     let mut numbers = runtime_numbers(ctx, work)?;
     numbers.extend(tcp_numbers(ctx, work)?);
+    numbers.extend(podman_numbers(ctx, work)?);
     Ok(numbers)
 }
 
@@ -357,6 +402,203 @@ fn pasta(program: &Path) -> Option<f64> {
     said.status.success().then(|| exchange_ns(&String::from_utf8_lossy(&said.stdout)))?
 }
 
+/// Podman as the Podman rows run it: the program, the runtime it is told to
+/// use and the folder its images and state are kept in, so that a run of
+/// `ob bench` leaves nothing in the runner's own.
+struct Podman {
+    program: PathBuf,
+    runtime: PathBuf,
+    state: PathBuf,
+}
+
+impl Podman {
+    /// The command with Podman's own options: its folders, `crun`, and
+    /// the cgroup manager and the event log that need no login session,
+    /// which a runner has none of.
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.arg("--root").arg(self.state.join("storage"));
+        cmd.arg("--runroot").arg(self.state.join("run"));
+        cmd.arg("--runtime").arg(&self.runtime);
+        cmd.args(["--cgroup-manager", "cgroupfs", "--events-logger", "file"]);
+        cmd.stdin(Stdio::null());
+        cmd
+    }
+
+    /// Runs `args` and gives what it printed, to its output and then to
+    /// its error, which is where a container's log of nginx's notices
+    /// comes out. If it fails, the error is the last line of its error.
+    fn say(&self, args: &[&str]) -> std::result::Result<String, String> {
+        let said = self.command().args(args).output().map_err(|err| err.to_string())?;
+        let error = String::from_utf8_lossy(&said.stderr);
+        if said.status.success() {
+            return Ok(format!("{}{error}", String::from_utf8_lossy(&said.stdout)));
+        }
+        Err(error.lines().last().unwrap_or("it printed nothing").trim().to_string())
+    }
+
+    /// Empties the state. Its files belong to the user ids of Podman's
+    /// user namespace, which only a process in it may remove.
+    fn clear(&self) {
+        if self.state.exists() {
+            let mut unshare = self.command();
+            unshare.args(["unshare", "rm", "-rf"]).arg(&self.state);
+            // A failure leaves files that the next run's `clear` tries
+            // again, and that a run of `rm -rf` outside the namespace
+            // reports; there is nothing more to do here.
+            let _ = unshare.output();
+            let _ = std::fs::remove_dir_all(&self.state);
+        }
+    }
+}
+
+/// Measures `ct_podman_run` and `ct_nginx` with the Podman and crun of the
+/// runner, on the busybox and nginx images of the fixtures, loaded from
+/// their archives.
+///
+/// # Errors
+///
+/// If the fixtures' archives cannot be made or `serverbench` cannot be
+/// built. A runner without Podman or crun, or one whose Podman cannot run
+/// the images, gives no numbers and is not an error.
+fn podman_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
+    let (Some(program), Some(runtime)) =
+        (process::find_program("podman"), process::find_program("crun"))
+    else {
+        eprintln!("    No podman and crun on this machine, so no Podman rows on Linux.");
+        return Ok(Vec::new());
+    };
+    step(&format!("Measuring Podman with {}", runtime.display()));
+    let fixtures = crate::test::container_fixtures::fixtures().map_err(Error::new)?;
+    let archives = ctx.target.join("containers-podman").join("archives");
+    let podman = Podman { program, runtime, state: work.join("podman-state") };
+    podman.clear();
+    process::create_dir(&podman.state)?;
+    let numbers = podman_rows(ctx, work, &podman, &fixtures, &archives);
+    podman.clear();
+    numbers
+}
+
+/// The rows of [`podman_numbers`], with the state of `podman` in place.
+fn podman_rows(
+    ctx: &Ctx,
+    work: &Path,
+    podman: &Podman,
+    fixtures: &std::collections::BTreeMap<String, Fixture>,
+    archives: &Path,
+) -> Result<Vec<Measurement>> {
+    let mut numbers = Vec::new();
+    let busybox = &fixtures["busybox"];
+    let archive =
+        crate::test::container_fixtures::cached_archive(ctx, "busybox", busybox, archives)?;
+    let image = busybox.reference();
+    let run = ["run", "--rm", &image, PODMAN_PROGRAM];
+    // One run that is not counted makes the state the rows run on and shows
+    // whether the runner can run a container at all.
+    let ran =
+        podman.say(&["load", "-i", &archive.to_string_lossy()]).and_then(|_| podman.say(&run));
+    if let Err(reason) = ran {
+        eprintln!("    Podman could not run busybox ({reason}), so no Podman rows on Linux.");
+        return Ok(numbers);
+    }
+    let started = measure(ROUNDS, |_| {
+        let mut cmd = podman.command();
+        cmd.args(run).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd
+    });
+    if let Some(ns) = started {
+        numbers.push(Measurement { name: PODMAN_RUN_ROW.into(), ns, iterations: ROUNDS });
+    } else {
+        eprintln!("    A podman run of busybox failed while measuring, so no ct_podman_run.");
+    }
+    let nginx = nginx_requests(ctx, work, podman, fixtures, archives)?;
+    numbers.extend(nginx);
+    Ok(numbers)
+}
+
+/// The nanoseconds of a request to nginx's page through a published port,
+/// as `serverbench --http` measures them, from the image of the fixtures
+/// in a container that is removed at the end.
+///
+/// # Errors
+///
+/// If `serverbench` cannot be built or the image's archive made. A container
+/// that does not start, or a driver that fails, gives no number and is not
+/// an error.
+fn nginx_requests(
+    ctx: &Ctx,
+    work: &Path,
+    podman: &Podman,
+    fixtures: &std::collections::BTreeMap<String, Fixture>,
+    archives: &Path,
+) -> Result<Option<Measurement>> {
+    let nginx = &fixtures["nginx"];
+    let archive = crate::test::container_fixtures::cached_archive(ctx, "nginx", nginx, archives)?;
+    let driver = work.join("serverbench");
+    let mut cc = Command::new("cc");
+    cc.args(["-std=c11", "-D_GNU_SOURCE", "-O2", "-pthread", "-o"])
+        .arg(&driver)
+        .arg(ctx.root.join("userspace/posix/serverbench.c"));
+    process::run(ctx, &mut cc)?;
+    let conf = work.join("nginx-conf");
+    process::create_dir(&conf)?;
+    let file = conf.join("default.conf");
+    std::fs::write(&file, NGINX_CONF).context(|| format!("writing {}", file.display()))?;
+    let container = start_nginx(podman, &archive, &nginx.reference(), &conf);
+    let measured = container.and_then(|()| {
+        let said = Command::new(&driver)
+            .args(["--http", NGINX_PORT, NGINX_PAGE, NGINX_ROW])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| format!("{}: {err}", driver.display()))?;
+        let text = String::from_utf8_lossy(&said.stdout).into_owned();
+        crate::bench::parse(&text)
+            .into_iter()
+            .filter(|row| row.name == NGINX_ROW)
+            .min_by(|a, b| a.ns.total_cmp(&b.ns))
+            .ok_or_else(|| text.lines().last().unwrap_or("serverbench printed nothing").to_string())
+    });
+    // A container that never started is not there to remove.
+    let _ = podman.say(&["rm", "--force", NGINX_CONTAINER]);
+    if let Err(reason) = &measured {
+        eprintln!("    nginx in a container could not be measured ({reason}), so no ct_nginx.");
+    }
+    Ok(measured.ok())
+}
+
+/// Loads the archive and starts nginx's container with `conf` for its
+/// settings, published at [`NGINX_PORT`], and waits until nginx says its
+/// workers started.
+fn start_nginx(
+    podman: &Podman,
+    archive: &Path,
+    image: &str,
+    conf: &Path,
+) -> std::result::Result<(), String> {
+    podman.say(&["load", "-i", &archive.to_string_lossy()])?;
+    let volume = format!("{}:/etc/nginx/conf.d:ro", conf.display());
+    let publish = format!("{NGINX_PORT}:80");
+    podman.say(&[
+        "run",
+        "--detach",
+        "--name",
+        NGINX_CONTAINER,
+        "-p",
+        &publish,
+        "-v",
+        &volume,
+        image,
+    ])?;
+    for _ in 0..NGINX_START_SECONDS {
+        let log = podman.say(&["logs", NGINX_CONTAINER])?;
+        if log.contains("start worker process") {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err(format!("nginx did not start in {NGINX_START_SECONDS} s"))
+}
+
 /// The number `pingpong`'s client printed, `ns_per_exchange N`.
 fn exchange_ns(output: &str) -> Option<f64> {
     output
@@ -488,6 +730,41 @@ mod tests {
     fn the_rows_are_the_ones_the_report_lists() {
         assert_eq!((START_ROW, EXEC_ROW), ("ct_start", "ct_exec"));
         assert_eq!((TCP_SEGMENT_ROW, TCP_CARRIED_ROW), ("ct_tcp_segment", "ct_tcp_carried"));
+        assert_eq!((PODMAN_RUN_ROW, NGINX_ROW), ("ct_podman_run", "ct_nginx"));
+    }
+
+    #[test]
+    fn podman_keeps_its_files_in_the_state_and_runs_containers_with_crun() {
+        let podman = Podman {
+            program: PathBuf::from("/usr/bin/podman"),
+            runtime: PathBuf::from("/usr/bin/crun"),
+            state: PathBuf::from("/work/podman-state"),
+        };
+        let cmd = podman.command();
+        let args: Vec<String> =
+            cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let joined = args.join(" ");
+        assert!(
+            joined
+                .starts_with("--root /work/podman-state/storage --runroot /work/podman-state/run ")
+        );
+        assert!(joined.contains("--runtime /usr/bin/crun"));
+        assert!(joined.contains("--cgroup-manager cgroupfs --events-logger file"));
+    }
+
+    #[test]
+    fn nginx_in_the_container_keeps_connections_and_logs_nothing() {
+        assert!(NGINX_CONF.contains("keepalive_requests 1000000;"));
+        assert!(NGINX_CONF.contains("access_log off;"));
+        // The page is the one the image serves, from the folder it serves.
+        assert!(NGINX_CONF.contains("root /usr/share/nginx/html;"));
+    }
+
+    #[test]
+    fn the_requests_are_driven_by_serverbench_which_prints_the_rows_name() {
+        let driver = include_str!("../../../userspace/posix/serverbench.c");
+        assert!(driver.contains("!strcmp(argv[1], \"--http\")"));
+        assert_eq!(NGINX_PORT.parse::<u16>().ok().filter(|port| *port != 18080), Some(18090));
     }
 
     #[test]

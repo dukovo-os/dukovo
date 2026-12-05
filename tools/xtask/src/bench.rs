@@ -332,6 +332,14 @@ const fn container_tcp(name: &'static str, what: &'static str, linux: &'static s
     Row { radix: name, what, linux: Some((name, linux)), gate: Gate::Yet, host: true }
 }
 
+/// A row of Podman: Podman with Hull on Dukovo against Podman with crun on
+/// the runner's own Linux, from the same OCI archive of the image
+/// ([`bench_containers`]). Reported only until CI's numbers say the ratio
+/// Radix can be held to.
+const fn container_podman(name: &'static str, what: &'static str, linux: &'static str) -> Row {
+    Row { radix: name, what, linux: Some((name, linux)), gate: Gate::Yet, host: true }
+}
+
 /// The report's rows, in order.
 const ROWS: &[Row] = &[
     row("syscall_null", "System call, entry and exit only", "getppid", "getppid(2)"),
@@ -630,6 +638,16 @@ const ROWS: &[Row] = &[
         crate::bench_containers::TCP_CARRIED_ROW,
         "Container: a 64-byte request and its response from a container to a server on the machine, on one TCP connection",
         "pasta's rootless path, or a veth pair to the server's namespace without it, the same exchange",
+    ),
+    container_podman(
+        crate::bench_containers::PODMAN_RUN_ROW,
+        "Container: `podman run --rm busybox true`, from the command to its exit",
+        "Podman with crun on the runner's Linux, the same image from the same OCI archive",
+    ),
+    container_podman(
+        crate::bench_containers::NGINX_ROW,
+        "Container: one request for nginx's page, on one of 8 keep-alive connections, through a published port",
+        "nginx in a container under Podman with crun on the runner's Linux, the same image, settings and client",
     ),
 ];
 
@@ -2374,8 +2392,18 @@ mod tests {
     fn the_container_rows_are_measured_by_ob_against_the_runners_runtime() {
         let rows: Vec<&Row> = ROWS.iter().filter(|row| row.host).collect();
         let names: Vec<&str> = rows.iter().map(|row| row.radix).collect();
-        assert_eq!(names, ["ct_start", "ct_exec", "ct_tcp_segment", "ct_tcp_carried"]);
-        // Not gated until PR 6, which holds them once Hull measures them.
+        assert_eq!(
+            names,
+            [
+                "ct_start",
+                "ct_exec",
+                "ct_tcp_segment",
+                "ct_tcp_carried",
+                "ct_podman_run",
+                "ct_nginx"
+            ]
+        );
+        // Not gated until CI's numbers say which ratio each is held to.
         assert!(rows.iter().all(|row| row.gate == Gate::Yet));
         let source = include_str!("bench_containers.rs");
         for name in names {

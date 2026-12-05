@@ -59,6 +59,12 @@
 // failed: <why>", and exits 1.
 //
 //     serverbench [--applications DIR] nginx|php|valkey|postgresql...
+//     serverbench --http PORT PATH ROW
+//
+// The second form drives the web server that something else started, such
+// as a container, at 127.0.0.1:PORT, with the first nginx row's driver, one
+// pass of GETs of /PATH over keep-alive connections, and prints the pass
+// as ROW. It starts no server and needs no account of its own.
 //
 // The configurations are written by this program, the same text for each
 // system. nginx and PHP-FPM wait for events as their own system gives
@@ -104,6 +110,7 @@
 #define NGINX_SMALL_REQUESTS 100000
 #define NGINX_CONNECT_REQUESTS 5000
 #define NGINX_LARGE_REQUESTS 3000
+#define SERVER_HTTP_REQUESTS 50000
 #define PHP_FPM_REQUESTS 30000
 #define PHP_COMPUTE_PASSES 2000
 #define VALKEY_REQUESTS 200000
@@ -721,6 +728,10 @@ static struct child *start_fpm(void) {
 // The HTTP row being measured, which a failure names.
 static const char *http_row_now = "http";
 
+// The port the HTTP rows connect to: nginx's own, unless --http names
+// another.
+static int http_port = NGINX_PORT;
+
 // One HTTP request in flight, or none.
 struct connection {
 	int fd;
@@ -751,7 +762,7 @@ static void issue(struct connection *connection, const char *request, size_t len
 	connection->fd = socket(AF_INET, SOCK_STREAM, 0);
 	if(connection->fd < 0 || fcntl(connection->fd, F_SETFL, O_NONBLOCK) != 0)
 		fail(http_row_now, "cannot make a socket: %s", strerror(errno));
-	struct sockaddr_in address = loopback(NGINX_PORT);
+	struct sockaddr_in address = loopback(http_port);
 	if(connect(connection->fd, (struct sockaddr *)&address, sizeof(address)) == 0)
 		send_request(connection, request, length);
 	else if(errno == EINPROGRESS)
@@ -901,6 +912,23 @@ static void http_row(const char *row, const char *path, int keep_alive, uint64_t
 		print_counts(row, before, after, requests);
 		print_client(row, user_after - user_before, system_after - system_before, requests);
 	}
+}
+
+// The --http form: the rows of a server somebody else runs, for which
+// the answer's length is not known.
+static int http_only(const char *port, const char *path, const char *row) {
+	char *end;
+	long number = strtol(port, &end, 10);
+	if(*port == 0 || *end != 0 || number < 1 || number > 65535) {
+		printf("serverbench: %s is not a port\n", port);
+		return 2;
+	}
+	http_port = (int)number;
+	signal(SIGPIPE, SIG_IGN);
+	http_row(row, path, 1, SERVER_HTTP_REQUESTS, 0);
+	printf("serverbench: done\n");
+	fflush(stdout);
+	return 0;
 }
 
 static void nginx_rows(void) {
@@ -1292,13 +1320,15 @@ static void require_all(const char *const (*programs)[2], size_t count) {
 #define REQUIRE_ALL(programs) require_all(programs, sizeof(programs) / sizeof(programs[0]))
 
 int main(int argc, char **argv) {
+	if(argc == 5 && !strcmp(argv[1], "--http"))
+		return http_only(argv[2], argv[3], argv[4]);
 	int first = 1;
 	if(argc > 2 && !strcmp(argv[1], "--applications")) {
 		applications = argv[2];
 		first = 3;
 	}
 	if(first >= argc) {
-		printf("serverbench: usage: serverbench [--applications DIR] nginx|php|valkey|postgresql...\n");
+		printf("serverbench: usage: serverbench [--applications DIR] nginx|php|valkey|postgresql... | --http PORT PATH ROW\n");
 		return 2;
 	}
 	for(int i = first; i < argc; i++) {
