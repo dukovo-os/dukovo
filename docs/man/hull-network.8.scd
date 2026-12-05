@@ -21,8 +21,9 @@ _folder_, which may be given more than once.
 
 # DESCRIPTION
 
-hull-network is the program Podman 6.2.1 starts as netavark, the network
-backend it runs for *podman network* and for each container's network.
+hull-network is the program Podman 6.2.1 starts, by the name *hull-network* in
+*/system/commands*, as its network
+backend, the place of netavark, for *podman network* and for each container's network.
 It takes netavark's command line and speaks the protocol Podman speaks to
 netavark, so that Podman needs no change to give its containers networks
 on *hull*(1). It is not a command for a person to run.
@@ -39,8 +40,9 @@ Podman writes a JSON document on the standard input of *create*, *setup*
 and *teardown*, and reads one from the standard output of *create* and
 *setup*. A command that fails ends with status 1 and writes
 *{"error": "TEXT"}* on the standard output, and nothing else there:
-Podman shows the text after *netavark:*. What else the program has to say
-goes to its standard error.
+Podman shows the text after *netavark:*. Nothing is written to the
+standard error for a failure that is reported so; the error is written
+there only if the standard output cannot take it.
 
 The options before the command are netavark's, as Podman writes them:
 *--rootless* and *--plugin-directory* are read and have no effect, since a
@@ -75,15 +77,20 @@ network on Dukovo is the person's own and no plugin is run.
 
 	It then writes the network's *StatusBlock*: the interface, with the
 	container's address and the gateway of each subnet, its MAC address,
-	the gateways as the name servers (with DNS) and *dns.podman* as the
-	search domain. Without DNS, the servers the container asked for are
-	the answer.
+	the gateways as the name servers (with DNS, and also without DNS when
+	the container asked for no servers) and *dns.podman* as the search
+	domain, with DNS only. Without DNS, the servers the container asked for
+	are the answer. A container that publishes more than 64 ports is refused,
+	for a space publishes 64 and each port of a range counts.
 
 *teardown* _netns_
 	Unpublishes the container's ports, takes it off its segment, and
-	removes its line from the name server's file, which is read again. A
-	space that is gone (the container ended) is no failure: its places went
-	with it, and only the names are removed. Each step is tried whatever
+	removes its line from the name server's file, which is read again. The
+	places are taken off only for the place that *setup* made: the same
+	segment and an address Podman gives, so that a space that has another
+	place (a process number that was reused) is left alone. A space that is
+	gone (the container ended) is no failure: its places went with it, and
+	only the names are removed. Each step is tried whatever
 	the one before it did, and the first failure is the answer.
 
 *update* _network_ *--network-dns-servers* _list_
@@ -131,8 +138,11 @@ The program keeps no files of its own. Podman keeps the networks' JSON
 files and the address assignment's database. The name server's files are
 in *aardvark-dns* in the folder *--config* names, in the format of
 aardvark-dns, written whole under a lock and renamed, as *hull-dns*(8)
-describes; the program starts *hull-dns* from *--aardvark-binary* when no
-process of the pid file in that folder is running. Where the binary named
+describes; the program starts *hull-dns* from *--aardvark-binary* (Podman names
+*/system/commands/hull-dns*) when no process holds the lock on the pid
+file in that folder. A request file and its reply file, *.reload-*_pid_
+and *.reply-*_pid_, are how the name server tells *setup* that it could not
+serve the network; *.segments* has the network's segment and prefixes. Where the binary named
 does not exist, or is empty, the names are not served: the container's
 resolver is then the gateway, which carries port 53 to the machine's.
 
@@ -176,7 +186,8 @@ for a container
 
 A network that is up with other subnets than Podman holds for it
 	The kernel refuses to open it. The error names the subnets Podman
-	asked for; the segment's own are shown by *hull network list*.
+	asked for only; the kernel does not tell a live segment's, which
+	*hull network list* shows.
 
 A name server that is told to ask its own gateway
 	A DNS server of a network or of a container that is the gateway of the

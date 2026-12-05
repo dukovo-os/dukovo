@@ -16,6 +16,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use super::types::{Cidr, CreateConfig, Network, Pool, Subnet, Used};
 use crate::hull::network::{prefix_v4, prefix_v6};
 use crate::hull::plan::check_segment;
+use crate::hull_dns::files::check_network_name;
 
 /// The bridge option of Docker's that names the interface, which Podman
 /// passes on as it was given.
@@ -64,15 +65,7 @@ pub fn create(
 
 fn name_and_id(network: &Network, used: &Used) -> Result<(), String> {
     let name = &network.name;
-    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
-    if name.is_empty() {
-        return Err("Network name must be supplied".into());
-    }
-    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(word) {
-        return Err(format!(
-            "Invalid characters in network name {name:?}: must match [a-zA-Z0-9][a-zA-Z0-9_.-]*"
-        ));
-    }
+    check_network_name(name)?;
     // Podman looks for these words in the error to say the network
     // exists (`types.ErrNetworkExists`).
     if used.names.contains_key(name) {

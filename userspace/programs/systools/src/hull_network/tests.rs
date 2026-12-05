@@ -38,6 +38,8 @@ struct Fake {
     segment: Option<String>,
     give: Ipv4Addr,
     next: u32,
+    /// What `namespace_of` fails with when it is in `fail`.
+    namespace_error: &'static str,
 }
 
 impl Fake {
@@ -50,6 +52,7 @@ impl Fake {
             segment: None,
             give: Ipv4Addr::new(10, 89, 1, 2),
             next: 10,
+            namespace_error: "namespace_of refused",
         }
     }
 
@@ -67,7 +70,8 @@ impl Fake {
 impl Spaces for Fake {
     fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
         assert!(matches!(kind, NamespaceKind::Network));
-        self.call(format!("namespace_of {pid}"), "namespace_of")?;
+        self.call(format!("namespace_of {pid}"), "namespace_of")
+            .map_err(|_| self.namespace_error.to_owned())?;
         Ok(self.slot())
     }
 
@@ -140,13 +144,15 @@ impl Names for FakeNames {
         &mut self,
         network: &str,
         segment: &str,
+        subnets: &[String],
         gateways: &[IpAddr],
         servers: &[IpAddr],
         entry: Entry,
     ) -> Result<(), String> {
-        self.log
-            .borrow_mut()
-            .push(format!("names add {network} {segment} {gateways:?} {servers:?} {}", entry.id));
+        self.log.borrow_mut().push(format!(
+            "names add {network} {segment} {subnets:?} {gateways:?} {servers:?} {}",
+            entry.id
+        ));
         if self.fail_add {
             return Err("the folder is read-only".into());
         }
@@ -164,8 +170,8 @@ impl Names for FakeNames {
         Ok(true)
     }
 
-    fn refresh(&mut self, start: bool) -> Result<(), String> {
-        self.log.borrow_mut().push(format!("names refresh {start}"));
+    fn refresh(&mut self, network: &str, start: bool) -> Result<(), String> {
+        self.log.borrow_mut().push(format!("names refresh {network} {start}"));
         if self.fail_refresh { Err("it would not start".into()) } else { Ok(()) }
     }
 }
@@ -451,8 +457,8 @@ fn setup_puts_the_container_on_its_segment_and_answers_as_netavark_does() {
             "publish tcp 8080",
             "publish tcp 8081",
             "publish udp 5353",
-            "names add lab podman1 [10.89.1.1] [] abcdef0123456789",
-            "names refresh true",
+            "names add lab podman1 [\"10.89.1.0/24\"] [10.89.1.1] [] abcdef0123456789",
+            "names refresh lab true",
             "close",
         ]
     );
@@ -556,7 +562,7 @@ fn a_name_server_that_cannot_be_written_takes_the_ports_and_the_place_back_in_re
     assert_eq!(
         lines(&log)[7..],
         [
-            "names add lab podman1 [10.89.1.1] [] abcdef0123456789",
+            "names add lab podman1 [\"10.89.1.0/24\"] [10.89.1.1] [] abcdef0123456789",
             "unpublish udp 5353",
             "unpublish tcp 8081",
             "unpublish tcp 8080",
@@ -582,8 +588,8 @@ fn a_name_server_that_cannot_start_loses_the_line_just_written_then_the_rest() {
     assert_eq!(
         lines(&log)[7..],
         [
-            "names add lab podman1 [10.89.1.1] [] abcdef0123456789",
-            "names refresh true",
+            "names add lab podman1 [\"10.89.1.0/24\"] [10.89.1.1] [] abcdef0123456789",
+            "names refresh lab true",
             "names remove lab ABCDEF0123456789",
             "unpublish udp 5353",
             "unpublish tcp 8081",
@@ -613,7 +619,9 @@ fn a_space_that_cannot_be_opened_touches_nothing_else() {
     let (log, mut sys, _) = rig();
     let plan = options(&setup_input(&json!({})));
     assert!(
-        setup::setup(&mut sys, None, "/tmp/net", 5, &plan).unwrap_err().contains("none Hull joins")
+        setup::setup(&mut sys, None, "/tmp/net", 5, &plan)
+            .unwrap_err()
+            .contains("is not a path Hull can join")
     );
     let why = setup::setup(&mut sys, None, "/proc/9/ns/pid", 5, &plan).unwrap_err();
     assert!(why.contains("'pid' namespace, not its network's"), "{why}");
@@ -665,6 +673,64 @@ fn what_the_options_ask_that_a_segment_cannot_give_is_refused_before_the_kernel_
 }
 
 #[test]
+fn more_ports_than_a_space_publishes_are_refused_with_the_limit_named() {
+    let (log, mut sys, _) = rig();
+    let refused = |sys: &mut Fake, mappings: Value| {
+        let input = setup_input(&json!({ "port_mappings": mappings }));
+        setup::setup(sys, None, "/proc/9/ns/net", 5, &options(&input))
+    };
+    // Each mapping is within the limit, and all of them are not: 20 ports
+    // and 13 more, in two protocols each, are 66.
+    let two = json!([
+        {"host_ip": "", "container_port": 100, "host_port": 8000, "range": 20, "protocol": "tcp,udp"},
+        {"host_ip": "", "container_port": 200, "host_port": 9000, "range": 13, "protocol": "tcp,udp"}
+    ]);
+    let why = refused(&mut sys, two).unwrap_err();
+    assert!(why.contains("more than 64 ports"), "{why}");
+    // A range that would be 131070 publications is refused before it is
+    // spread.
+    let wide = json!([{"host_ip": "", "container_port": 1, "host_port": 1, "range": 65535, "protocol": "tcp,udp"}]);
+    assert!(refused(&mut sys, wide).unwrap_err().contains("more than 64 ports"));
+    assert!(lines(&log).is_empty(), "{:?}", lines(&log));
+    // Exactly 64 are published.
+    let exact = json!([
+        {"host_ip": "", "container_port": 100, "host_port": 8000, "range": 20, "protocol": "tcp,udp"},
+        {"host_ip": "", "container_port": 200, "host_port": 9000, "range": 24, "protocol": "tcp"}
+    ]);
+    refused(&mut sys, exact).unwrap();
+    assert_eq!(lines(&log).iter().filter(|line| line.starts_with("publish ")).count(), 64);
+}
+
+#[test]
+fn a_name_that_could_be_a_path_or_a_line_of_the_name_servers_file_is_never_used() {
+    let (log, mut sys, mut names) = rig();
+    for bad in ["../escape", ".segments", "a/b", ""] {
+        let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+        value["networks"][0]["name"] = json!(bad);
+        value["network_info"][bad] = value["network_info"]["lab"].clone();
+        let input = value.to_string();
+        let plan = options(&input);
+        let why = setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &plan).unwrap_err();
+        assert!(why.to_lowercase().contains("network name"), "{bad}: {why}");
+        // The same name takes nothing off in a teardown, and changes no
+        // servers in an update.
+        let why =
+            setup::teardown(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &plan).unwrap_err();
+        assert!(why.to_lowercase().contains("network name"), "{bad}: {why}");
+        assert!(setup::update(&mut names, bad, &[]).is_err(), "{bad}");
+    }
+    assert!(lines(&log).is_empty(), "{:?}", lines(&log));
+    // The ID is a line's first column: no space, comma or newline in it.
+    for id in ["", "a b", "a,b", "a\nb"] {
+        let input = setup_input(&json!({ "container_id": id }));
+        let why = setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&input))
+            .unwrap_err();
+        assert!(why.contains("cannot be a line of the name server's file"), "{id:?}: {why}");
+    }
+    assert!(lines(&log).is_empty(), "{:?}", lines(&log));
+}
+
+#[test]
 fn a_network_with_no_dns_gives_the_containers_own_servers_and_no_file() {
     let (log, mut sys, mut names) = rig();
     let mut value: Value =
@@ -677,6 +743,24 @@ fn a_network_with_no_dns_gives_the_containers_own_servers_and_no_file() {
     assert_eq!(status["lab"]["dns_server_ips"], json!(["9.9.9.9"]));
     assert!(status["lab"].get("dns_search_domains").is_none());
     assert!(!lines(&log).iter().any(|line| line.starts_with("names ")), "{:?}", lines(&log));
+}
+
+#[test]
+fn a_network_with_no_dns_and_no_servers_asked_for_gives_the_gateways_and_no_search_domain() {
+    // The default network: the gateway carries port 53 to the machine's
+    // resolver, so that is where the container asks.
+    let (log, mut sys, mut names) = rig();
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["network_info"]["lab"]["dns_enabled"] = json!(false);
+    value["network_info"]["lab"]["subnets"] =
+        json!([{"subnet": "10.89.1.0/24"}, {"subnet": "fd00:89::/64"}]);
+    let got =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&value.to_string()))
+            .unwrap();
+    let status = serde_json::to_value(&got).unwrap();
+    assert_eq!(status["lab"]["dns_server_ips"], json!(["10.89.1.1", "fd00:89::1"]));
+    assert!(status["lab"].get("dns_search_domains").is_none());
+    assert!(!lines(&log).iter().any(|line| line.starts_with("names ")));
 }
 
 #[test]
@@ -693,18 +777,23 @@ fn an_address_the_kernel_did_not_give_is_a_failure_that_takes_the_place_back() {
     assert!(lines(&log).contains(&"leave_segment".to_owned()));
 }
 
+/// The place `setup_input`'s container has: on its segment, at the address
+/// Podman gave it.
+fn its_place() -> Place {
+    Place { segment: "podman1".into(), ipv4: Some(Ipv4Addr::new(10, 89, 1, 7)), ipv6: None }
+}
+
+const GONE: &str = "joining the network namespace of process 9: no_such_process";
+
+fn teardown(sys: &mut Fake, names: &mut FakeNames, input: &str) -> Result<(), String> {
+    setup::teardown(sys, Some(names), "/proc/9/ns/net", 5, &options(input))
+}
+
 #[test]
 fn teardown_unpublishes_leaves_and_removes_the_names() {
     let (log, mut sys, mut names) = rig();
-    sys.place = Some(Place { segment: "podman1".into(), ipv4: None, ipv6: None });
-    setup::teardown(
-        &mut sys,
-        Some(&mut names),
-        "/proc/9/ns/net",
-        5,
-        &options(&setup_input(&json!({}))),
-    )
-    .unwrap();
+    sys.place = Some(its_place());
+    teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
     assert_eq!(
         lines(&log),
         [
@@ -715,40 +804,139 @@ fn teardown_unpublishes_leaves_and_removes_the_names() {
             "leave_segment",
             "close",
             "names remove lab ABCDEF0123456789",
-            "names refresh false",
+            "names refresh lab false",
         ]
     );
 }
 
 #[test]
+fn teardown_after_the_networks_dns_servers_were_changed_still_takes_everything_off() {
+    // `podman network update --dns-add 10.89.1.1` puts the gateway among
+    // the network's servers: a setup of that container is refused, and its
+    // teardown, which Podman runs for a container set up before, is not.
+    let (log, mut sys, mut names) = rig();
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["network_info"]["lab"]["network_dns_servers"] = json!(["10.89.1.1"]);
+    let refused =
+        setup::setup(&mut sys, Some(&mut names), "/proc/9/ns/net", 5, &options(&value.to_string()));
+    assert!(refused.unwrap_err().contains("forward queries to itself"));
+    assert!(lines(&log).is_empty());
+    sys.place = Some(its_place());
+    teardown(&mut sys, &mut names, &value.to_string()).unwrap();
+    assert_eq!(
+        lines(&log),
+        [
+            "namespace_of 9",
+            "unpublish udp 5353",
+            "unpublish tcp 8081",
+            "unpublish tcp 8080",
+            "leave_segment",
+            "close",
+            "names remove lab ABCDEF0123456789",
+            "names refresh lab false",
+        ]
+    );
+    // What setup refuses for other reasons is no reason to keep a
+    // container on its network either.
+    let (log, mut sys, mut names) = rig();
+    sys.place = Some(its_place());
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["networks"][0]["options"] = json!({"mtu": "9000"});
+    value["port_mappings"] = json!([{"host_ip": "", "container_port": 1, "host_port": 1, "range": 1, "protocol": "sctp"}]);
+    teardown(&mut sys, &mut names, &value.to_string()).unwrap();
+    assert!(lines(&log).contains(&"leave_segment".to_owned()), "{:?}", lines(&log));
+}
+
+#[test]
+fn teardown_of_a_process_number_that_was_reused_leaves_the_other_container_alone() {
+    // Another container's space is on another segment, or at another
+    // address of the same one: what Podman gave this container is not
+    // what the space has.
+    for other in [
+        Place { segment: "podman2".into(), ..its_place() },
+        Place { ipv4: Some(Ipv4Addr::new(10, 89, 1, 8)), ..its_place() },
+        Place { ipv4: None, ..its_place() },
+    ] {
+        let (log, mut sys, mut names) = rig();
+        sys.place = Some(other.clone());
+        teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
+        assert_eq!(
+            lines(&log),
+            [
+                "namespace_of 9",
+                "close",
+                "names remove lab ABCDEF0123456789",
+                "names refresh lab false"
+            ],
+            "{other:?}"
+        );
+        assert_eq!(sys.place, Some(other));
+    }
+    // The IPv6 address Podman gave is as good a sign as the IPv4 one.
+    let (log, mut sys, mut names) = rig();
+    sys.place =
+        Some(Place { ipv4: None, ipv6: Some("fd00:89::7".parse().unwrap()), ..its_place() });
+    let mut value: Value = serde_json::from_str(&setup_input(&json!({}))).unwrap();
+    value["networks"][0]["static_ips"] = json!(["fd00:89::7"]);
+    value["network_info"]["lab"]["subnets"] =
+        json!([{"subnet": "10.89.1.0/24"}, {"subnet": "fd00:89::/64"}]);
+    teardown(&mut sys, &mut names, &value.to_string()).unwrap();
+    assert!(lines(&log).contains(&"leave_segment".to_owned()));
+}
+
+#[test]
 fn teardown_of_a_space_that_is_gone_only_takes_the_names() {
+    // The process ended (no_such_process), or its number is another
+    // program's with no network space of its own (invalid_argument).
+    for why in [GONE, "joining the network namespace of process 9: invalid_argument"] {
+        let (log, mut sys, mut names) = rig();
+        sys.fail = vec!["namespace_of"];
+        sys.namespace_error = why;
+        teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
+        assert_eq!(
+            lines(&log),
+            ["namespace_of 9", "names remove lab ABCDEF0123456789", "names refresh lab false"]
+        );
+    }
+}
+
+#[test]
+fn teardown_reports_what_else_the_path_gives_after_it_has_removed_the_names() {
     let (log, mut sys, mut names) = rig();
     sys.fail = vec!["namespace_of"];
-    setup::teardown(
+    sys.namespace_error = "joining the network namespace of process 9: not_permitted";
+    let why = teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap_err();
+    assert!(why.ends_with("not_permitted"), "{why}");
+    assert_eq!(
+        lines(&log),
+        ["namespace_of 9", "names remove lab ABCDEF0123456789", "names refresh lab false"]
+    );
+    // A path that is none, or of another kind of namespace, is told too.
+    let (_, mut sys, mut names) = rig();
+    let why = setup::teardown(
         &mut sys,
         Some(&mut names),
-        "/proc/9/ns/net",
+        "/tmp/net",
         5,
         &options(&setup_input(&json!({}))),
     )
-    .unwrap();
-    assert_eq!(
-        lines(&log),
-        ["namespace_of 9", "names remove lab ABCDEF0123456789", "names refresh false"]
-    );
+    .unwrap_err();
+    assert!(why.contains("is not a path Hull can join"), "{why}");
+    let why = setup::teardown(
+        &mut sys,
+        Some(&mut names),
+        "/proc/9/ns/pid",
+        5,
+        &options(&setup_input(&json!({}))),
+    )
+    .unwrap_err();
+    assert!(why.contains("'pid' namespace"), "{why}");
 }
 
 #[test]
 fn teardown_of_a_space_with_no_place_unpublishes_nothing() {
     let (log, mut sys, mut names) = rig();
-    setup::teardown(
-        &mut sys,
-        Some(&mut names),
-        "/proc/9/ns/net",
-        5,
-        &options(&setup_input(&json!({}))),
-    )
-    .unwrap();
+    teardown(&mut sys, &mut names, &setup_input(&json!({}))).unwrap();
     assert_eq!(lines(&log)[..2], ["namespace_of 9", "close"]);
 }
 
@@ -757,7 +945,7 @@ fn update_changes_the_servers_and_has_the_name_server_read_them() {
     let (log, _, mut names) = rig();
     let servers: Vec<IpAddr> = vec!["1.1.1.1".parse().unwrap(), "9.9.9.9".parse().unwrap()];
     setup::update(&mut names, "lab", &servers).unwrap();
-    assert_eq!(lines(&log), ["names servers lab [1.1.1.1, 9.9.9.9]", "names refresh false"]);
+    assert_eq!(lines(&log), ["names servers lab [1.1.1.1, 9.9.9.9]", "names refresh lab false"]);
 }
 
 // ---- the command line and the error protocol ----

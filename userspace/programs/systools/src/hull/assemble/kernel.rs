@@ -85,6 +85,13 @@ impl Kernel {
         slot
     }
 
+    /// Takes the capability in `slot` out of what the kernel holds, as a
+    /// descriptor that closes it when it is dropped: for a program that
+    /// keeps a space as long as its sockets.
+    pub fn take(&mut self, slot: u32) -> Option<OwnedFd> {
+        self.held.remove(&slot)
+    }
+
     /// `process process_file` of process `pid`: a descriptor that is
     /// readable once it has ended.
     ///

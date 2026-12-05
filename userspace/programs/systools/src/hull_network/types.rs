@@ -22,6 +22,8 @@ use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use crate::hull::network::{network_v4, network_v6};
+
 /// A network address with the length of its prefix, `ADDRESS/LENGTH`: Go's
 /// `types.IPNet`, which keeps the address as it was given (a host's, in a
 /// container's `ipnet`), and netavark's `IpNet`.
@@ -43,14 +45,8 @@ impl Cidr {
     #[must_use]
     pub fn network(&self) -> IpAddr {
         match self.address {
-            IpAddr::V4(address) => {
-                let mask = u32::MAX.checked_shl(32 - u32::from(self.length)).unwrap_or(0);
-                IpAddr::V4(Ipv4Addr::from(u32::from(address) & mask))
-            }
-            IpAddr::V6(address) => {
-                let mask = u128::MAX.checked_shl(128 - u32::from(self.length)).unwrap_or(0);
-                IpAddr::V6(Ipv6Addr::from(u128::from(address) & mask))
-            }
+            IpAddr::V4(address) => IpAddr::V4(network_v4(address, self.length)),
+            IpAddr::V6(address) => IpAddr::V6(network_v6(address, self.length)),
         }
     }
 
