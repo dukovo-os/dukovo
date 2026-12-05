@@ -90,7 +90,7 @@ check ubuntu-lsb '^DISTRIB_RELEASE=26\.04$' "$out/ubuntu-lsb.out"
 seconds=180
 run nginx podman run -d --name ngx -p 8080:80 $nginx
 exits nginx 0
-waits nginx-fetch 120 curl -s -m 5 http://127.0.0.1:8080/ || why nginx-fetch ngx
+waits_on ngx nginx-fetch 120 curl -s -m 5 http://127.0.0.1:8080/ || why nginx-fetch ngx
 check nginx-welcome '<title>Welcome to nginx!</title>' "$out/nginx-fetch.out"
 run nginx-env podman exec ngx printenv NGINX_VERSION
 check nginx-env '^1\.30\.8$' "$out/nginx-env.out"
@@ -104,8 +104,8 @@ exits nginx-rm 0
 seconds=300
 run postgres podman run -d --name pg -e POSTGRES_PASSWORD=secret $postgres
 exits postgres 0
-waits postgres-init 1500 sh -c "podman logs pg 2>&1 | grep -F 'PostgreSQL init process complete'" || why postgres-init pg
-waits postgres-ready 600 podman exec pg pg_isready -h 127.0.0.1 -U postgres || why postgres-ready pg
+waits_on pg postgres-init 1500 sh -c "podman logs pg 2>&1 | grep -F 'PostgreSQL init process complete'" || why postgres-init pg
+waits_on pg postgres-ready 600 podman exec pg pg_isready -h 127.0.0.1 -U postgres || why postgres-ready pg
 check postgres-isready 'accepting connections' "$out/postgres-ready.out"
 run postgres-select podman exec -e PGPASSWORD=secret pg psql -h 127.0.0.1 -U postgres -tAc 'select 1'
 check postgres-select '^1$' "$out/postgres-select.out"
@@ -121,7 +121,7 @@ exits postgres-rm 0
 seconds=180
 run redis podman run -d --name rds $redis
 exits redis 0
-waits redis-ping 180 podman exec rds redis-cli ping || why redis-ping rds
+waits_on rds redis-ping 180 podman exec rds redis-cli ping || why redis-ping rds
 check redis-pong '^PONG$' "$out/redis-ping.out"
 run redis-rm podman rm -f rds
 exits redis-rm 0
@@ -206,10 +206,14 @@ mod tests {
 
     #[test]
     fn the_postgres_waits_have_room_and_every_wait_names_its_seconds() {
-        assert!(SCRIPT.contains("waits postgres-init 1500 "));
-        assert!(SCRIPT.contains("waits postgres-ready 600 "));
-        for wait in SCRIPT.lines().filter(|line| line.starts_with("waits ")) {
-            let seconds: u64 = wait.split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(SCRIPT.contains("waits_on pg postgres-init 1500 "));
+        assert!(SCRIPT.contains("waits_on pg postgres-ready 600 "));
+        for wait in SCRIPT.lines() {
+            let seconds = match wait.split(' ').collect::<Vec<_>>()[..] {
+                ["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..] => seconds,
+                _ => continue,
+            };
+            let seconds: u64 = seconds.parse().unwrap();
             assert!((1..=1500).contains(&seconds), "{wait}");
         }
         const { assert!(RUN_SECONDS < 5400) };

@@ -191,6 +191,7 @@ exits() {
 # waits STEP SECONDS COMMAND...: within SECONDS of the clock the command
 # succeeds, tried every two seconds, each try for at most 60; what it
 # printed last is the measure.
+wait_container=
 waits() {
 	wait_name=$1
 	wait_seconds=$2
@@ -202,11 +203,26 @@ waits() {
 			return 0
 		fi
 		if [ $(($(date +%s) - started)) -ge "$wait_seconds" ]; then break; fi
+		if [ -n "$wait_container" ] && [ "$(timeout -k 2 60 podman inspect --format '{{.State.Running}}' "$wait_container" 2>&1)" != true ]; then
+			fail "$wait_name" "$wait_container ended after $(($(date +%s) - started)) s: $(tail -n 2 "$out/$wait_name.out" | tr '\n' ' ')"
+			shows "$out/$wait_name.out"
+			return 1
+		fi
 		sleep 2
 	done
 	fail "$wait_name" "not within $wait_seconds s: $(tail -n 2 "$out/$wait_name.out" | tr '\n' ' ')"
 	shows "$out/$wait_name.out"
 	return 1
+}
+# waits_on CONTAINER STEP SECONDS COMMAND...: waits, which stops at once
+# when CONTAINER has ended, as nothing it waits for can come then.
+waits_on() {
+	wait_container=$1
+	shift
+	waits "$@"
+	wait_status=$?
+	wait_container=
+	return $wait_status
 }
 # finish: the last line, which the test reads.
 finish() {
@@ -338,9 +354,9 @@ ip1=$(timeout -k 2 60 podman inspect n1 --format '{{(index .NetworkSettings.Netw
 matches n1-address '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$ip1"
 # BusyBox's ping opens a raw socket only, which needs CAP_NET_RAW, not in
 # Podman's default set on Linux either; its wget reaches n1's httpd.
-waits reach-name 60 podman exec n2 wget -q -T 5 -O - http://n1:8080/
+waits_on n1 reach-name 60 podman exec n2 wget -q -T 5 -O - http://n1:8080/
 check reach-name '^from-n1$' "$out/reach-name.out"
-waits reach-alias 60 podman exec n2 wget -q -T 5 -O - http://n1alias:8080/
+waits_on n1 reach-alias 60 podman exec n2 wget -q -T 5 -O - http://n1alias:8080/
 check reach-alias '^from-n1$' "$out/reach-alias.out"
 run lookup-name podman exec n2 nslookup n1
 check lookup-name "Address.*$ip1" "$out/lookup-name.out"
@@ -712,7 +728,7 @@ mod tests {
     /// The lines of `script` that call podman, docker or hull outside `run`
     /// and `waits`, or inside a `$(...)`, without `timeout` before the call.
     fn unbounded_calls(script: &str) -> Vec<String> {
-        let helpers = ["run ", "waits ", "check ", "lacks ", "matches ", "equals ", "exits "];
+        let helpers = ["run ", "waits ", "waits_on ", "check ", "lacks ", "matches ", "equals ", "exits "];
         let calls = |text: &str| ["podman ", "docker ", "hull "].iter().any(|call| text.contains(call));
         script
             .lines()

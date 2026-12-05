@@ -126,8 +126,8 @@ check up-tiny '^demo-tiny-1$' "$out/ps-up.out"
 run volumes-up podman volume ls --format '{{.Name}}'
 exits volumes-up 0
 check up-volume '^demo_dbdata$' "$out/volumes-up.out"
-waits db-healthy 1500 sh -c "podman inspect demo-db-1 --format '{{.State.Health.Status}}' | grep -x healthy"
-waits web-healthy 300 sh -c "podman inspect demo-web-1 --format '{{.State.Health.Status}}' | grep -x healthy"
+waits_on demo-db-1 db-healthy 1500 sh -c "podman inspect demo-db-1 --format '{{.State.Health.Status}}' | grep -x healthy"
+waits_on demo-web-1 web-healthy 300 sh -c "podman inspect demo-web-1 --format '{{.State.Health.Status}}' | grep -x healthy"
 
 # web reaches db by its name, and the host reaches web at the published
 # port.
@@ -219,10 +219,14 @@ mod tests {
 
     #[test]
     fn the_script_waits_for_both_health_checks_and_every_wait_is_bounded() {
-        assert!(SCRIPT.contains("waits db-healthy 1500 "));
-        assert!(SCRIPT.contains("waits web-healthy 300 "));
-        for wait in SCRIPT.lines().filter(|line| line.starts_with("waits ")) {
-            let seconds: u64 = wait.split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(SCRIPT.contains("waits_on demo-db-1 db-healthy 1500 "));
+        assert!(SCRIPT.contains("waits_on demo-web-1 web-healthy 300 "));
+        for wait in SCRIPT.lines() {
+            let seconds = match wait.split(' ').collect::<Vec<_>>()[..] {
+                ["waits", _, seconds, ..] | ["waits_on", _, _, seconds, ..] => seconds,
+                _ => continue,
+            };
+            let seconds: u64 = seconds.parse().unwrap();
             assert!((1..=1500).contains(&seconds), "{wait}");
         }
         const { assert!(RUN_SECONDS < 5400) };
