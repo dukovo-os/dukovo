@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-compose boot test's first steps on the machine's real
+# disk, with nginx and postgres pulled from Docker Hub in place of loaded
+# archives (ADR 0644). Docker Compose runs a web server with its database
+# under Podman: `podman compose up -d` starts Podman's API service on
+# demand, builds `tiny` from a Containerfile through Podman's build
+# endpoint and makes the three containers on a network of the project's own.
+# The test waits for both health checks, asks `web` for `db` by name,
+# fetches nginx's page through the published port, lists and logs the
+# project, and takes it down with its volume. `docker compose` then does the
+# same under the other name. The lab PC copies the project, a Compose file
+# and a Containerfile, as for containers/run it copies images; the machine
+# needs the network for Docker Hub.
+about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub: podman compose up -d starts Podman's API service on demand, builds a third service from a Containerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose does the same (ADR 0644)"
+time = "60m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh com.docker.compose {machine} {machine-port:22}"
+expect = "copied: com.docker.compose"
+[[step]]
+host = "sh {here}/copy-compose.sh {machine} {machine-port:22}"
+expect = "copied: the compose project"
+# From nothing: a run before may have left them installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge com.docker.compose > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/com.docker.compose.dkv | tail -1'"
+root = true
+expect = "installed com.docker.compose"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman --version"
+expect = "podman version 6.2.1"
+[[step]]
+run = "/applications/com.docker.compose/bin/docker-compose --version"
+expect = "Docker Compose version v5.8.1"
+# What a run before left of the project goes first.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down --volumes > /dev/null 2>&1; echo cleared: $((40 + 2))' '''
+expect = "cleared: 42"
+
+# The images come from Docker Hub by the project's tags, and tiny is built.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose up -d > ~/demo/up.log 2>&1; echo "up exit $?"; tail -n 3 ~/demo/up.log' '''
+expect = "up exit 0"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman ps --format '{{.Names}}'"
+expect = ["demo-web-1", "demo-db-1", "demo-tiny-1"]
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 300 ] && [ "$(/applications/io.podman.podman/bin/podman inspect demo-db-1 --format "{{.State.Health.Status}}")" != healthy ]; do sleep 5; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman inspect demo-db-1 --format "db: {{.State.Health.Status}}"' '''
+expect = "db: healthy"
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 60 ] && [ "$(/applications/io.podman.podman/bin/podman inspect demo-web-1 --format "{{.State.Health.Status}}")" != healthy ]; do sleep 5; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman inspect demo-web-1 --format "web: {{.State.Health.Status}}"' '''
+expect = "web: healthy"
+
+# web reaches db by its name, and the machine reaches web at the published
+# port.
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec demo-web-1 getent hosts db"
+expect = " db"
+[[step]]
+run = "curl -s -m 10 http://127.0.0.1:8081/"
+expect = "<title>Welcome to nginx!</title>"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec -e PGPASSWORD=secret demo-db-1 psql -h 127.0.0.1 -U postgres -tAc 'select 1'"
+expect = "1"
+
+# ps and logs.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose ps' '''
+expect = ["demo-web-1", "demo-db-1", "demo-tiny-1"]
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose logs tiny' '''
+expect = "tiny-up"
+
+# down -v: no container and no volume of the project is left.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down -v > /dev/null 2>&1; echo "down exit $?"' '''
+expect = "down exit 0"
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman ps --all --format \"{{.Names}}\"; /applications/io.podman.podman/bin/podman volume ls --format \"{{.Name}}\"; echo listed'"
+expect = "listed"
+expect_not = ["demo-", "demo_dbdata"]
+
+# The same commands as docker, once.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
+expect = "docker up exit 0"
+[[step]]
+run = "/applications/io.podman.podman/bin/docker ps --format '{{.Names}}'"
+expect = "demo-web-1"
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
+expect = "docker down exit 0"
+
+# The project, the account's images and storage, and the bundles go.
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman system reset --force > /dev/null 2>&1; rm -rf ~/demo; /applications/io.podman.podman/bin/podman images --format \"{{.Repository}}\" | wc -l'"
+expect = "0"
+[[step]]
+run = "bundle remove --for-everyone --purge com.docker.compose"
+root = true
+expect = "removed com.docker.compose"
+[[step]]
+run = "bundle remove --for-everyone --purge io.podman.podman"
+root = true
+expect = "removed io.podman.podman"

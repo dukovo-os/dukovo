@@ -1933,9 +1933,20 @@ _target/userspace/_).
 	which is the report's Linux (host) column: the virtual machine has no
 	container runtime. They are not gated yet; a machine with no runtime,
 	or one that cannot run a container, gives no number for them, and says
-	so. Use KVM: without it QEMU emulates every instruction, the
-	Radix numbers measure the emulator, the Linux virtual machine does not
-	run, and the boot takes minutes. CI runs *ob bench --gate* on every
+	so. The *ct_podman_run* and *ct_nginx* rows are Podman's: *podman run
+	--rm busybox true* from the command to its exit, and one request
+	for the page of nginx in a container through a published port, which
+	*serverbench --http* (_userspace/posix/serverbench.c_, the HTTP driver
+	of the server benchmarks) drives on 8 keep-alive connections. They run
+	on Linux under Podman with *crun*, in folders of their own, from the
+	same OCI archives of busybox's and nginx's images, and nginx has the
+	same settings (the image's page, no access log, no limit on the
+	requests of a connection); a machine with no *podman* and *crun*, or
+	one whose Podman cannot run a container without root, gives no number
+	for them and says so. They are not gated yet either. Use KVM: without
+	it QEMU emulates every instruction, the Radix numbers measure the
+	emulator, the Linux virtual machine does not run, and the boot takes
+	minutes. CI runs *ob bench --gate* on every
 	pull request and every merge, and shows the report in the job's
 	summary.
 

@@ -90,7 +90,7 @@ const DOCKER_HUB_NAME: &str = "docker.io";
 /// One image of `containers-fixtures.toml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     /// The image's release.
     pub version: String,
     /// What the image's files are under, for people.
@@ -107,7 +107,7 @@ impl Fixture {
     /// The image's full reference, such as `docker.io/library/alpine:3.24.4`,
     /// which names it in an archive: Podman takes the name of a loaded image
     /// from it.
-    pub(super) fn reference(&self) -> String {
+    pub(crate) fn reference(&self) -> String {
         let registry = match self.source.registry.as_str() {
             DOCKER_HUB_REGISTRY => DOCKER_HUB_NAME,
             other => other,
@@ -129,7 +129,7 @@ impl Fixture {
 ///
 /// If the file does not parse, an image's layers or config are not pinned as
 /// a port's are, or an image lacks a diff ID for a layer.
-pub(super) fn fixtures() -> std::result::Result<BTreeMap<String, Fixture>, String> {
+pub(crate) fn fixtures() -> std::result::Result<BTreeMap<String, Fixture>, String> {
     parse_fixtures(FIXTURES)
 }
 
@@ -223,7 +223,7 @@ pub(super) fn write_archive(ctx: &Ctx, name: &str, fixture: &Fixture, file: &Pat
 /// # Errors
 ///
 /// As [`write_archive`].
-pub(super) fn cached_archive(
+pub(crate) fn cached_archive(
     ctx: &Ctx,
     name: &str,
     fixture: &Fixture,

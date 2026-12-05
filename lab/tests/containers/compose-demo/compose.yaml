@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The project of the containers/compose lab test: the compose file of the
+# containers-compose boot test, whose images are pulled from Docker Hub by
+# these tags, and whose `tiny` is built from alpine in place of busybox.
+name: demo
+services:
+  web:
+    image: docker.io/library/nginx:1.30.8-alpine
+    ports:
+      - "8081:80"
+    depends_on:
+      - db
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+  db:
+    image: docker.io/library/postgres:19.0-alpine3.24
+    environment:
+      POSTGRES_PASSWORD: secret
+    volumes:
+      - dbdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 120
+  tiny:
+    build: ./tiny
+volumes:
+  dbdata: {}

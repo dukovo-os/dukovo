@@ -133,4 +133,4 @@ about = "Long stories of an owner's life with a new server, told on one install:
 [[category]]
 name = "containers"
 title = "Containers"
-about = "OCI containers that Hull runs from images in a person's Btrfs home, and hull-monitor watching them as conmon watches Podman's"
+about = "OCI containers that Hull runs from images in a person's Btrfs home, hull-monitor watching them as conmon watches Podman's, and Podman, Docker Compose and container services driving them"
