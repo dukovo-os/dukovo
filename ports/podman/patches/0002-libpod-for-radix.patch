@@ -19,7 +19,9 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   platform OS libpod reports is the image platform's;
 - a person's Podman opens its storage without moving into a user
   namespace (runtime_userns_radix.go), as Hull gives a container its
-  owners through the kernel's owner maps (ADR 0632).
+  owners through the kernel's owner maps (ADR 0632), and the owners of a
+  file it writes for a container are kept in the file's record, as
+  idtools keeps them (chownWritten).
 
 diff --git a/libpod/boltdb_state.go b/libpod/boltdb_state.go
 index 25de91b..53497fb 100644
@@ -2293,7 +2295,7 @@ index 145bcdd..f7086b1 100644
  package libpod
  
 diff --git a/libpod/util.go b/libpod/util.go
-index baac42f..daaae21 100644
+index baac42f..77e1577 100644
 --- a/libpod/util.go
 +++ b/libpod/util.go
 @@ -1,4 +1,4 @@
@@ -2302,18 +2304,47 @@ index baac42f..daaae21 100644
  
  package libpod
  
+@@ -247,7 +247,7 @@ func writeStringToPath(path, contents, mountLabel string, uid, gid int) error {
+ 		return fmt.Errorf("unable to create %s: %w", path, err)
+ 	}
+ 	defer f.Close()
+-	if err := f.Chown(uid, gid); err != nil {
++	if err := chownWritten(f, uid, gid); err != nil {
+ 		return err
+ 	}
+ 
+diff --git a/libpod/util_chown_kernel.go b/libpod/util_chown_kernel.go
+new file mode 100644
+index 0000000..9d39b97
+--- /dev/null
++++ b/libpod/util_chown_kernel.go
+@@ -0,0 +1,11 @@
++//go:build !remote && (linux || freebsd)
++
++package libpod
++
++import "os"
++
++// chownWritten gives a file Podman wrote for a container the owners asked
++// for.
++func chownWritten(f *os.File, uid, gid int) error {
++	return f.Chown(uid, gid)
++}
 diff --git a/libpod/util_radix.go b/libpod/util_radix.go
 new file mode 100644
-index 0000000..ae5f5a3
+index 0000000..0f7c886
 --- /dev/null
 +++ b/libpod/util_radix.go
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,27 @@
 +//go:build !remote && radix
 +
 +package libpod
 +
 +import (
++	"os"
++
 +	"github.com/sirupsen/logrus"
++	"go.podman.io/storage/pkg/idtools"
 +)
 +
 +func LabelVolumePath(_, _ string) error {
@@ -2324,6 +2355,13 @@ index 0000000..ae5f5a3
 +// each view.
 +func Unmount(mount string) {
 +	logrus.Debugf("not unmounting %s: Podman mounts nothing on Dukovo", mount)
++}
++
++// chownWritten gives a file Podman wrote for a container the owners asked
++// for. A person's Podman is in no user namespace, and keeps them in the
++// file's record, which the container shows (ADR 0632), as idtools does.
++func chownWritten(f *os.File, uid, gid int) error {
++	return idtools.SafeChown(f.Name(), uid, gid)
 +}
 diff --git a/libpod/volume.go b/libpod/volume.go
 index 9063288..7b4a918 100644

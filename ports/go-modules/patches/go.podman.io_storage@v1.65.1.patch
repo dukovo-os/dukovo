@@ -8,7 +8,10 @@ extended attributes, stat, sync and memory information of package
 system, and the stat and xattr code beneath it. Mounting is not done by
 Podman on Dukovo, as Hull builds each view of a layer, so pkg/mount
 refuses it. Rootless is a user other than root, with no user namespace
-to enter and the identity mappings Hull gives (pkg/unshare). The
+to enter and the identity mappings Hull gives (pkg/unshare); such a
+person's SafeChown and SafeLchown keep the owners asked for in the file's
+ContainersOverrideXattr record, as on macOS, which a container shows
+(Dukovo's ADR 0632), and leave the file the person's. The
 storage's default run and graph roots are /system/live/containers/storage
 and /system/state/containers/storage.
 
@@ -779,6 +782,37 @@ diff -ruN a/go.podman.io_storage@v1.65.1/pkg/configfile/path_radix.go b/go.podma
 +func getAdminOverrideConfigPath() string {
 +	return builtinAdminOverrideConfigPath
 +}
+diff -ruN a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
+--- a/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
++++ b/go.podman.io_storage@v1.65.1/pkg/idtools/idtools.go
+@@ -524,8 +524,17 @@
+ 	return system.Lsetxattr(path, ContainersOverrideXattr, []byte(value), 0)
+ }
+ 
++// ownersInRecords says whether the owners asked for are kept in a file's
++// ContainersOverrideXattr record, and the file stays its maker's: on macOS,
++// and for a person on Radix, whose Podman is in no user namespace and
++// whose containers show a file's owners from its record (Dukovo's ADR
++// 0632).
++func ownersInRecords() bool {
++	return runtime.GOOS == "darwin" || (runtime.GOOS == "radix" && os.Geteuid() != 0)
++}
++
+ func SafeChown(name string, uid, gid int) error {
+-	if runtime.GOOS == "darwin" {
++	if ownersInRecords() {
+ 		stat := Stat{
+ 			Mode: os.FileMode(0o0700),
+ 		}
+@@ -558,7 +567,7 @@
+ }
+ 
+ func SafeLchown(name string, uid, gid int) error {
+-	if runtime.GOOS == "darwin" {
++	if ownersInRecords() {
+ 		stat := Stat{
+ 			Mode: os.FileMode(0o0700),
+ 		}
 diff -ruN a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 --- a/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
 +++ b/go.podman.io_storage@v1.65.1/pkg/mount/mounter_radix.go
