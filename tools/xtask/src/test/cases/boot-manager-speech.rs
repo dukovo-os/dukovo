@@ -13,15 +13,17 @@
 //! full scale, 16 times the floor, and the shortest thing the case
 //! listens for takes about two seconds.
 //!
-//! With speech off nothing is played: the boot manager has not opened the
-//! sound card, and the recording of two seconds of the screen is silent.
-//! Ctrl+Alt+S turns speech on, and the serial port says speech: playing
-//! through the codec's vendor and device. The next three seconds hold
-//! sound. Down, Up and Enter each have a stretch of their own that holds
-//! sound too, after the case has waited for 700 ms of silence, which is
-//! the end of what the boot manager was saying: the countdown is held
-//! until the screen has been said, and begins then, so the key comes
-//! before any more is said. Enter's stretch runs to the start of slot A.
+//! The test image's timeout is 0, so the screen counts down from 1 second
+//! (ADR 0501): Down and Up stop the countdown first, as in
+//! *boot-manager-menu*, and leave the first choice chosen. With speech
+//! off nothing is played: the boot manager has not opened the sound card,
+//! and the recording of two seconds of the screen is silent. Ctrl+Alt+S
+//! turns speech on, and the serial port says speech: playing through the
+//! codec's vendor and device. The next three seconds hold sound. Down, Up
+//! and Enter each have a stretch of their own that holds sound too, after
+//! the case has waited for 700 ms of silence, which is the end of what the
+//! boot manager was saying: with the countdown stopped, nothing more is
+//! said until a key. Enter's stretch runs to the start of slot A.
 //! The system starts, and the kernel's own HD Audio driver finds the
 //! controller as the firmware left it: its log lines of this start name
 //! the codec, and *audio test* plays its tones on the right channels, as
@@ -33,8 +35,8 @@
 //! cannot tell that a new sentence cut off the one before, because the
 //! stretch after a key is told from the one before only by a silence in
 //! between, and under emulation a gap inside a sentence can be longer
-//! than the 700 ms it waits for. It does not hear the countdown's "5
-//! seconds" either: any key stops the countdown before it is said, and
+//! than the 700 ms it waits for. It does not hear a countdown's "5
+//! seconds" either: the countdown is stopped before speech is on, and
 //! *boot-manager-speech-kept* lets a countdown run, but a recording tells
 //! that word from the others no better.
 
@@ -182,6 +184,10 @@ fn after_key(vm: &mut Vm, name: &str, key: &str) -> Result<Heard, String> {
 /// listens throughout.
 fn boot_manager_speech(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     cut_short(vm)?;
+    // Within the screen's second, before the listening below: the
+    // countdown would start Dukovo while the case listened.
+    vm.press(&["down"])?;
+    vm.press(&["up"])?;
 
     // The screen is up and speech is off: the sound card is not opened.
     let quiet = listening(vm, "speech-before", |_| {

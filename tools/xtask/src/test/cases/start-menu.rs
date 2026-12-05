@@ -37,8 +37,10 @@ pub const CASE: Case = Case {
 /// A health check that never ends, so that no start is seen through.
 const NEVER_HEALTHY: &str = "[[check]]\\nname = \"wait\"\\ncommand = [\"sleep\", \"600\"]\\nrequired = true\\ntimeout = 600\\n";
 
-/// How long the screen is left up after a key, in seconds: more than the
-/// 10 seconds the start-trouble screen's countdown takes.
+/// How long the screen is left up after a key, in seconds: far more than
+/// the 1 second the start-trouble screen counts down from on the test
+/// image, whose timeout is 0 (ADR 0501), and than the 10 seconds it takes
+/// on a machine.
 const HELD_SECONDS: u64 = 15;
 
 /// An installed system started and seen through, then started again and
