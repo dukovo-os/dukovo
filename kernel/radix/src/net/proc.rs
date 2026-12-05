@@ -353,7 +353,8 @@ fn sockets(
             let any = (None, socket.local.1);
             let seen = once
                 && shown.iter().any(|other: &Shown| {
-                    let same = other.local == socket.local || (mine.is_some() && other.local == any);
+                    let same =
+                        other.local == socket.local || (mine.is_some() && other.local == any);
                     same && other.state == socket.state
                 });
             if !seen && shown.push_within_capacity(socket).is_err() {

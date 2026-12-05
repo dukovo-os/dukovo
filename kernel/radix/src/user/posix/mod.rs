@@ -345,8 +345,7 @@ pub(crate) fn find_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
 ///
 /// no_such_process if no process has the number.
 pub(crate) fn find_any_process(me: &ProcessRef, pid: u64) -> Result<ProcessRef> {
-    find_process(me, pid)
-        .or_else(|err| crate::user::objects::process_by_number(pid).ok_or(err))
+    find_process(me, pid).or_else(|err| crate::user::objects::process_by_number(pid).ok_or(err))
 }
 
 /// Where process `pid` is in the tree, for `/processes`: its parent, process
