@@ -11,20 +11,8 @@
 
 use std::fmt::{self, Write};
 
-/// The value of the line `key: value` of `text`, a file of such lines.
-/// The key is matched whole, so `user` finds `user: 0` and not
-/// `user_ns: 5`.
-pub fn value<'a>(text: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    text.split(|&byte| byte == b'\n')
-        .find_map(|line| line.strip_prefix(key.as_bytes())?.strip_prefix(b": "))
-}
-
-/// The number that starts the value of `key`: 1024 for `total: 1024 KiB`.
-pub fn number(text: &[u8], key: &str) -> Option<u64> {
-    let value = value(text, key)?;
-    let digits = value.split(|&byte| byte == b' ').next()?;
-    std::str::from_utf8(digits).ok()?.parse().ok()
-}
+// The lines of `/processes` are read by sysapi, as Hull reads them too.
+pub use sysapi::domain::{number, value};
 
 /// The value of `key` as text, where it is text.
 pub fn word<'a>(text: &'a [u8], key: &str) -> Option<&'a str> {
@@ -121,18 +109,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_key_is_matched_whole() {
-        let text = b"user_ns: 5\nuser: 7\nname: a b\n";
-        assert_eq!(value(text, "user"), Some(&b"7"[..]));
-        assert_eq!(number(text, "user_ns"), Some(5));
-        assert_eq!(word(text, "name"), Some("a b"));
-        assert_eq!(value(text, "use"), None);
-    }
-
-    #[test]
-    fn a_number_stops_at_its_unit() {
-        assert_eq!(number(b"total: 1024 KiB\n", "total"), Some(1024));
-        assert_eq!(number(b"total: many\n", "total"), None);
+    fn a_word_is_the_text_of_its_value() {
+        assert_eq!(word(b"user_ns: 5\nname: a b\n", "name"), Some("a b"));
+        assert_eq!(word(b"name: a b\n", "nam"), None);
     }
 
     #[test]

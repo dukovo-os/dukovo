@@ -27,11 +27,13 @@ use radix_abi::network_space::{self, SpaceInfo, SpaceProtocol};
 use radix_abi::process::{self, ExecFilterFlags, LimitKind, NamespaceKind, PipeFlags};
 use radix_abi::resource_domain::{self, OomClass};
 use radix_abi::{Status, number_space, startup};
+use sysapi::domain::CpuTime;
 use sysapi::kernel::{io_error, new_descriptor, slot_of};
 
 use super::{Failed, GIVEN, READ_ONLY, Spaces, System};
 use crate::hull::network::{Place, Prefixes};
 use crate::hull::plan::{Protocol, Publish};
+use crate::hull::stats::Figures;
 use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
@@ -42,6 +44,9 @@ use crate::util::strip_os_error;
 pub struct Kernel {
     held: BTreeMap<u32, OwnedFd>,
 }
+
+/// The most bytes of a process's `status` file that `domain_figures` reads.
+const STATUS_MAX: u64 = 1 << 16;
 
 /// What a published port carries, as the kernel names it.
 fn protocol(kind: Protocol) -> SpaceProtocol {
@@ -115,6 +120,45 @@ impl Kernel {
             .names()
             .map_err(|error| format!("the domain's processes: {}", strip_os_error(&error)))?;
         Ok(names.iter().filter_map(|name| name.parse().ok()).collect())
+    }
+
+    /// What `domain` keeps: its memory, threads and disk use, and the CPU
+    /// time of the processes in its `/processes` but the one numbered
+    /// `skip` (linuxd, which `cpu.stat` leaves out as well).
+    ///
+    /// # Errors
+    ///
+    /// When a call fails or the folder cannot be had or read.
+    pub fn domain_figures(domain: u32, skip: u64) -> Result<Figures, Failed> {
+        let info = resource_domain::info(&SYS, domain).map_err(failed("the domain"))?;
+        let usage = resource_domain::usage(&SYS, domain).map_err(failed("the domain's usage"))?;
+        let folder = new_descriptor(|to| resource_domain::processes(&SYS, domain, to))
+            .map_err(failed("the domain's processes"))?;
+        let processes = sysapi::dir::Dir::from(folder);
+        let ours =
+            |error: std::io::Error| format!("the domain's processes: {}", strip_os_error(&error));
+        let mut cpu = CpuTime::default();
+        for name in processes.names().map_err(ours)? {
+            if name.parse() == Ok(skip) {
+                continue;
+            }
+            // A process that ended since the list was read has no file.
+            let Ok(process) = processes.dir_at(&name) else { continue };
+            if let Ok((status, _)) = process.read("status", STATUS_MAX) {
+                cpu.add_status(&status);
+            }
+        }
+        Ok(Figures {
+            user_ns: cpu.user_ns,
+            system_ns: cpu.system_ns,
+            usage_pages: info.usage_pages,
+            peak_pages: info.peak_pages,
+            limit_pages: info.limit_pages,
+            threads: usage.threads,
+            thread_limit: usage.thread_limit,
+            read_bytes: usage.read_bytes,
+            written_bytes: usage.written_bytes,
+        })
     }
 }
 

@@ -43,6 +43,7 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   list [--format table|json] [--quiet]
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
+  events --stats [--interval DURATION] ID
   image unpack LAYOUT[:TAG] DIR
   layer create DIR [--parent PARENT]
   layer apply DIR
@@ -59,6 +60,9 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
 
 /// Why `pause`, `resume`, `checkpoint`, `restore` and `ps` fail.
 pub const NOT_YET: &str = "Hull cannot pause or checkpoint a container yet";
+
+/// Why `events` without `--stats` fails.
+pub const STATS_ONLY: &str = "Hull gives a container's statistics only: use events --stats";
 
 /// The commands that parse and are refused, with the reason in
 /// [`NOT_YET`].
@@ -317,6 +321,14 @@ pub enum Command {
     Exec(Exec),
     /// `features`.
     Features,
+    /// `events --stats`: one line of the container's statistics.
+    Stats {
+        /// The container's ID.
+        id: String,
+        /// `--interval`, which is taken and ignored: the line is printed
+        /// once.
+        interval: Option<String>,
+    },
     /// `update`.
     Update(Update),
     /// `list`.
@@ -418,6 +430,7 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
             no_arguments(args)?;
             Ok(Command::Features)
         }
+        "events" => events(args),
         "update" => update(args),
         "list" => list(args),
         "spec" => spec(args),
@@ -658,6 +671,26 @@ fn exec_user(value: &str) -> Result<ExecUser, Fail> {
         Some((uid, gid)) => Ok(ExecUser { uid: number(uid)?, gid: Some(number(gid)?) }),
         None => Ok(ExecUser { uid: number(value)?, gid: None }),
     }
+}
+
+/// `events`' options and its ID. Without `--stats` it is refused as
+/// `pause` is.
+fn events(args: &mut Args) -> Result<Command, Fail> {
+    let (mut stats, mut interval) = (false, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(long) if long == "stats" => stats = true,
+            Arg::Long(long) if long == "interval" => interval = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    let id = one_id(operands)?;
+    if !stats {
+        return Ok(Command::Refused { command: "events".into(), reason: STATS_ONLY });
+    }
+    Ok(Command::Stats { id, interval })
 }
 
 /// `update`'s options and its ID.
@@ -1175,6 +1208,30 @@ mod tests {
         assert!(parsed(&["image", "unpack", "/only-one"]).is_err());
         assert!(parsed(&["image", "list"]).is_err());
         assert!(parsed(&["image"]).is_err());
+    }
+
+    #[test]
+    fn events_stats_takes_an_id_and_an_interval_it_ignores() {
+        assert_eq!(
+            command(&["events", "--stats", "web"]),
+            Command::Stats { id: "web".into(), interval: None }
+        );
+        assert_eq!(
+            command(&["events", "--stats", "--interval", "5s", "web"]),
+            Command::Stats { id: "web".into(), interval: Some("5s".into()) }
+        );
+        assert_eq!(
+            command(&["events", "web"]),
+            Command::Refused { command: "events".into(), reason: STATS_ONLY }
+        );
+        for items in [
+            ["events", "--stats"].as_slice(),
+            &["events", "--stats", "a", "b"],
+            &["events", "--stats", "--interval"],
+            &["events", "--filter", "x", "web"],
+        ] {
+            assert!(parsed(items).is_err(), "{items:?}");
+        }
     }
 
     #[test]

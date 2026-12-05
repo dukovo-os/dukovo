@@ -757,15 +757,13 @@ impl<K: Kernel> Tree<K> {
     /// left out.
     fn members(&self) -> Result<Members, Errno> {
         let mut members = Members::default();
-        for (pid, _) in self.processes()? {
+        for (pid, machine) in self.processes()? {
             let Ok(pid32) = u32::try_from(pid) else { continue };
-            let (Ok(process), Ok(threads)) = (self.process(pid32), self.threads(pid32)) else {
-                continue;
-            };
+            let status = self.read(&format!("/processes/{machine}/status"));
+            let (Ok(status), Ok(threads)) = (status, self.threads(pid32)) else { continue };
             members.processes.push(pid);
             members.threads.extend(threads.iter().map(|thread| thread.number));
-            members.user_ns += process.user_ns;
-            members.system_ns += process.system_ns;
+            members.cpu.add_status(&status);
         }
         members.threads.sort_unstable();
         Ok(members)

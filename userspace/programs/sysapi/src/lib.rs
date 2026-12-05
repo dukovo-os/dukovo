@@ -29,6 +29,7 @@
 
 pub mod device;
 pub mod dir;
+pub mod domain;
 pub mod fd;
 pub mod fs;
 pub mod ipmi;

@@ -46,7 +46,7 @@ use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{exec, features, hooks, network, seccomp, spec};
+use super::{exec, features, hooks, network, seccomp, spec, stats};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -185,6 +185,7 @@ impl Context {
                 print!("{}", features::json(&features::features())?);
                 Ok(0)
             }
+            Command::Stats { id, interval } => self.stats(id, interval.as_deref()).map(|()| 0),
             Command::Update(options) => self.update(options).map(|()| 0),
             Command::List { format, quiet } => self.list(*format, *quiet).map(|()| 0),
             Command::Spec { bundle, rootless } => {
@@ -524,6 +525,26 @@ impl Context {
         for note in &notes {
             self.log.warn(note);
         }
+        Ok(())
+    }
+
+    /// `events --stats`: the line of the container's statistics, from the
+    /// keeper, which holds the domain. A container that has not started
+    /// has figures too, as runc's cgroup does.
+    fn stats(&self, id: &str, interval: Option<&str>) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let state = container.read()?;
+        if matches!(state.shown(running(&state)).status, Status::Stopped | Status::Creating) {
+            return Err(fail(NOT_RUNNING.into()));
+        }
+        if interval.is_some() {
+            self.log.warn("events --interval is ignored: --stats prints the statistics once");
+        }
+        let said = keeper::ask_for(container.dir(), &Request::Stats)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        let figures: stats::Figures = serde_json::from_str(&said)
+            .map_err(|error| fail(format!("the keeper's figures: {error}")))?;
+        println!("{}", stats::event(id, &figures).map_err(|error| fail(error.to_string()))?);
         Ok(())
     }
 
