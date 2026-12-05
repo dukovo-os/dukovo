@@ -24,3 +24,11 @@ id = "com.docker.compose"
 name = "Docker Compose"
 description = "Docker Compose, the docker-compose command, which podman compose runs against Podman's API service."
 commands = ["docker-compose"]
+
+# The licenses of linked modules that their files do not state in words ob
+# reads (ob(1), PORTS), each with where it is stated.
+[go-licenses]
+# go-digest's code is under the Apache License 2.0 (LICENSE); its
+# LICENSE.docs puts its documentation, which no program links, under
+# CC BY-SA 4.0.
+"github.com/opencontainers/go-digest" = "Apache-2.0"
