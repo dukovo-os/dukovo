@@ -90,7 +90,9 @@ changed nothing.
   ports and that push's first boot shard saving its build.
 - A pull request into a phase branch restores main's build: whatever the
   branch changed since main is built again.
-- Each job downloads the build after the ports. A refused download is
-  not tried again: the job builds from nothing.
+- Main's build is about 470 MB compressed (472 MB on its first save),
+  so the two kept hold under 1 GB of the cache, and each job downloads
+  it after the ports' 3 GB. A refused download is not tried again: the
+  job builds from nothing.
 - The cache's paths are written twice in the action, for the restore
   and the save; a unit test checks they are the same.
