@@ -647,7 +647,11 @@ fn podman_numbers(ctx: &Ctx, work: &Path) -> Result<Vec<Measurement>> {
     step(&format!("Measuring Podman with {}", runtime.display()));
     let fixtures = crate::test::container_fixtures::fixtures().map_err(Error::new)?;
     let archives = crate::test::container_fixtures::archive_cache(ctx);
-    let podman = Podman { program, runtime, state: work.join("podman-state") };
+    // Podman refuses a run root longer than 50 characters, which a folder
+    // under a CI runner's checkout is, so the state is in the temporary
+    // folder, named for this process so that two runs do not share it.
+    let state = std::env::temp_dir().join(format!("ob-podman-{}", std::process::id()));
+    let podman = Podman { program, runtime, state };
     podman.clear();
     process::create_dir(&podman.state)?;
     let numbers = podman_rows(ctx, work, &podman, &fixtures, &archives);

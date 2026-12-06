@@ -58,7 +58,7 @@ const DISKS: &[Disk] = &[
 ];
 
 /// The machine.
-const LINUX_BENCH: Case = Case {
+pub(super) const LINUX_BENCH: Case = Case {
     name: "linux-bench",
     about: "linux-bench --only linux run under linux run on Dukovo for ob bench's lx_ rows",
     firmware: Firmware::Uefi,
@@ -75,20 +75,18 @@ const LINUX_BENCH: Case = Case {
     second: None,
 };
 
-/// Boots Dukovo, runs `linux-bench --only linux` under `linux run` and
-/// returns its measurements.
+/// Boots Dukovo from what `ob bench` built, with the bundles
+/// [`super::ready_bench_machines`] packed, runs `linux-bench --only linux`
+/// under `linux run` and returns its measurements.
 ///
 /// # Errors
 ///
 /// If the machine does not boot, the base does not install or the program
 /// ends without saying a number.
-pub(crate) fn radix_numbers(
-    ctx: &Ctx,
-    profile: crate::config::Profile,
-) -> Result<Vec<Measurement>> {
+pub(crate) fn radix_numbers(ctx: &Ctx, built: &Built) -> Result<Vec<Measurement>> {
     let saved = ctx.out.join("test").join(RESULT_FILE);
     let _ = std::fs::remove_file(&saved);
-    boot_tests_of(ctx, profile, &[&LINUX_BENCH], TIMEOUT, false)?;
+    boot_tests(ctx, built, &[&LINUX_BENCH], TIMEOUT, false)?;
     let text =
         std::fs::read_to_string(&saved).context(|| format!("reading {}", saved.display()))?;
     let numbers = bench::parse(&text);

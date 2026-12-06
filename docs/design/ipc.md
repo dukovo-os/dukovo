@@ -521,14 +521,17 @@ times in turn and keeps each row's fastest run on each side (ADR 0046):
 the host only ever adds time, and rarely to the same row in every run.
 `ob bench --gate` fails if a row is missing or Radix takes longer than
 Linux in the virtual machine (ADR 0107); while a row is over, it boots
-both systems in turn again, up to six more times, each side keeping its
-fastest run, so the noise of a run is set aside and a real difference
-stays. A host can slow one side of a row in every run on one machine,
+again, up to four more times, the machine that measures the row on
+Radix's side and Linux's virtual machine, each side keeping its fastest
+run, so the noise of a run is set aside and a real difference stays.
+The other machines' rows keep the runs they had on both sides (ADR
+0926). A host can slow one side of a row in every run on one machine,
 so in CI a gate over only by a little, within 1.10 times Linux's time
 on every row over, is run again on another runner, whose verdict counts
 (ADR 0559). CI's `bench` job runs
-it on every pull request and every merge to main and shows the report in
-the job's summary, with the numbers as an artifact (`results.json`).
+it on every merge to main, and on every pull request whose changes reach
+what it measures (ADR 0926), and shows the report in the job's summary,
+with the numbers as an artifact (`results.json`).
 Without KVM nothing is comparable: the Linux virtual machine does not
 run, the report says so, and `--gate` fails.
 

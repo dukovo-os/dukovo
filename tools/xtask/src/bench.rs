@@ -23,12 +23,13 @@
 //! CI appends the Markdown to its job summary. With `--gate`, `ob bench`
 //! fails if Radix is slower than Linux in the virtual machine at any
 //! operation ([`GATE_RATIO`], parity): the performance gate of the plan.
-//! While an operation is over it, both systems are measured again, up to
-//! [`MORE_RUNS`] more times (ADR 0107). With `--defer-close` too, a gate
-//! that fails only at rows close to parity ([`CLOSE_RATIO`]) names them
-//! in `out/bench/close.txt` ([`CLOSE_LIST`]) and passes, for CI to run the
-//! whole gate again on another runner, whose verdict is the gate's (ADR
-//! 0559).
+//! While an operation is over it, the machine that measures it on Radix's
+//! side and Linux's virtual machine are measured again, up to
+//! [`MORE_RUNS`] more times (ADRs 0107 and 0926). With `--defer-close`
+//! too, a gate that fails only at rows close to parity ([`CLOSE_RATIO`])
+//! names them in `out/bench/close.txt` ([`CLOSE_LIST`]) and passes, for CI
+//! to run the whole gate again on another runner, whose verdict is the
+//! gate's (ADR 0559).
 //!
 //! With `--instructions` it boots Radix under QEMU's instruction counting
 //! instead, where every instruction takes one nanosecond of the guest's
@@ -128,8 +129,11 @@ pub(crate) const RUNS: u32 = 3;
 /// Linux in turn while an operation is over the gate after the first
 /// runs. Each run can only lower each side's fastest time: a run the host
 /// slowed is set aside on whichever side it fell, while what the kernel
-/// costs is in every run, so a real difference stays (ADR 0107).
-pub const MORE_RUNS: u32 = 6;
+/// costs is in every run, so a real difference stays (ADR 0107). A row
+/// still over after four more runs almost never came under in more on the
+/// same runner, so one still close to the gate then is measured again on
+/// another ([`CLOSE_RATIO`], ADR 0926).
+pub const MORE_RUNS: u32 = 4;
 
 /// The most time Radix may take for an operation, as a share of Linux's,
 /// for a row over the gate to count as close to it, under
@@ -649,6 +653,11 @@ const ROWS: &[Row] = &[
 
 /// `ob bench`.
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    if let Some(commit) = args.value("--affected")? {
+        args.finish()
+            .map_err(|err| err.hint("--affected measures nothing, so it takes no other option"))?;
+        return affected_by(ctx, &commit);
+    }
     let linux = !args.flag("--no-linux");
     let instructions = args.flag("--instructions");
     let gate = args.flag("--gate");
@@ -761,6 +770,16 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         }
         None => None,
     };
+    test::ready_bench_machines(ctx)?;
+    let timing = Timing {
+        ctx,
+        built: &built,
+        dir: &dir,
+        image: &image,
+        btrfs: &btrfs,
+        kvm,
+        vm: vm_kernel.as_ref(),
+    };
     let mut numbers = Numbers {
         vm_release: match &vm_kernel {
             Some((kernel, _)) => Some(release_of(kernel)?),
@@ -769,62 +788,15 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         runs: 0,
         more: 0,
         radix: Vec::new(),
+        machines: Vec::new(),
         counts: Vec::new(),
         linux_vm: Vec::new(),
         linux_host: Vec::new(),
     };
-    // One run: Radix, then Linux in the virtual machine; each operation
-    // keeps its fastest so far on each side.
-    let measure = |numbers: &mut Numbers, of: &str| -> Result<()> {
-        step(&format!(
-            "Booting Radix with selftest=bench on 2 CPUs ({}{of})",
-            if kvm { "KVM" } else { "no KVM, which takes minutes" }
-        ));
-        let (mut radix, counts) = radix_numbers(ctx, &dir, &image, Accel::of(kvm))?;
-        per_switch(&mut radix, &counts);
-        keep_best(&mut numbers.radix, radix);
-        step(&format!("Booting Radix with the POSIX benchmarks on 2 CPUs{of}"));
-        let (posix, posix_counts) = radix_posix_numbers(ctx, &dir, &image, &btrfs, Accel::of(kvm))?;
-        keep_best(&mut numbers.radix, posix);
-        step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
-        keep_best(&mut numbers.radix, test::linux_bench::radix_numbers(ctx, profile)?);
-        if kvm && numbers.runs == 0 {
-            step(&format!("Booting Dukovo with Podman installed for the container rows{of}"));
-            // The rows are not gated yet, so a machine that fails leaves them
-            // with Linux's number alone, as a row Dukovo cannot measure is.
-            // The runs after the first are for the gated rows, and this
-            // machine's image and bundle take minutes to make each time.
-            match test::container_bench::radix_numbers(ctx, profile) {
-                Ok(containers) => keep_best(&mut numbers.radix, containers),
-                Err(err) => eprintln!("    No container rows on Dukovo this time: {err}"),
-            }
-        } else if !kvm {
-            eprintln!(
-                "    No KVM: the container rows on Dukovo, which take Podman minutes to run, are left out."
-            );
-        }
-        if numbers.counts.is_empty() {
-            numbers.counts = counts;
-            numbers.counts.extend(posix_counts);
-        }
-        if let Some((kernel, initrd)) = &vm_kernel {
-            step(&format!(
-                "Measuring the same operations on Linux ({}) in a virtual machine like \
-                 Radix's{of}",
-                ctx.display(kernel)
-            ));
-            let (linux, linux_counts) = linux_vm_numbers(ctx, &dir, kernel, initrd, &btrfs)?;
-            keep_best(&mut numbers.linux_vm, linux);
-            if numbers.runs == 0 {
-                numbers.counts.extend(linux_counts);
-            }
-        }
-        numbers.runs += 1;
-        Ok(())
-    };
     for run in 1..=runs {
         let of = if runs > 1 { format!(", run {run} of {runs}") } else { String::new() };
-        measure(&mut numbers, &of)?;
+        let boots: &[Boot] = if run == 1 { &Boot::FIRST_RUN } else { &Boot::EVERY_RUN };
+        timing.run(&mut numbers, boots, &of)?;
     }
     if gate && kvm && !numbers.linux_vm.is_empty() {
         while numbers.more < MORE_RUNS {
@@ -832,14 +804,17 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             if over.is_empty() {
                 break;
             }
+            let boots = boots_again(&numbers, &over);
             numbers.more += 1;
             step(&format!(
-                "Over the gate after {} runs: {}. Measuring both again",
+                "Over the gate after {} runs: {}. Measuring {} and Linux in its virtual machine \
+                 again",
                 numbers.runs,
-                listed(&over)
+                listed(&over),
+                boots.iter().map(|boot| boot.what()).collect::<Vec<_>>().join(", ")
             ));
             let of = format!(", run {} of at most {}", numbers.runs + 1, runs + MORE_RUNS);
-            measure(&mut numbers, &of)?;
+            timing.run(&mut numbers, &boots, &of)?;
         }
     }
     if let Some(posix) = &posix_linux {
@@ -869,6 +844,171 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `--affected`: whether the changes since `commit` reach what CI's
+/// benchmark jobs measure, as `bench=true` or `bench=false` for
+/// $GITHUB_OUTPUT, with what each changed file adds on the standard error
+/// (ADR 0926).
+fn affected_by(ctx: &Ctx, commit: &str) -> Result<()> {
+    let changed = test::affected::changed_files(ctx, commit)?;
+    let bench = test::affected::bench(&changed);
+    eprintln!(
+        "{} files changed since {commit}; whether each reaches what the benchmarks measure \
+         (ADR 0926):",
+        changed.len()
+    );
+    for reason in &bench.reasons {
+        eprintln!("  {reason}");
+    }
+    println!("bench={}", bench.runs);
+    Ok(())
+}
+
+/// A machine that a run of `ob bench` boots on Radix's side, each of which
+/// prints rows of its own. Their order is the order a run boots them in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Boot {
+    /// `selftest=bench`: the benchmark programs of `userspace/usertests`.
+    Selftest,
+    /// Spark running the POSIX benchmarks, `userspace/posix/bench.c`.
+    Posix,
+    /// `linux-bench --only linux` under `linux run` ([`test::linux_bench`]).
+    LinuxProgram,
+    /// Dukovo with Podman installed, for the container rows
+    /// ([`test::container_bench`]).
+    Containers,
+}
+
+impl Boot {
+    /// The machines of the first run.
+    const FIRST_RUN: [Boot; 4] =
+        [Boot::Selftest, Boot::Posix, Boot::LinuxProgram, Boot::Containers];
+
+    /// The machines of each run after the first: Podman's machine takes
+    /// minutes to make each time, and no row it measures is gated, so the
+    /// first run alone boots it.
+    const EVERY_RUN: [Boot; 3] = [Boot::Selftest, Boot::Posix, Boot::LinuxProgram];
+
+    /// The machine, as a step names it.
+    const fn what(self) -> &'static str {
+        match self {
+            Boot::Selftest => "selftest=bench",
+            Boot::Posix => "the POSIX benchmarks",
+            Boot::LinuxProgram => "linux-bench under linux run",
+            Boot::Containers => "the container rows",
+        }
+    }
+}
+
+/// What the runs of `ob bench` boot, and from what.
+struct Timing<'a> {
+    ctx: &'a Ctx,
+    built: &'a Built,
+    dir: &'a Path,
+    image: &'a [u8],
+    btrfs: &'a Path,
+    kvm: bool,
+    /// Linux's kernel and initramfs, when its virtual machine runs.
+    vm: Option<&'a (PathBuf, PathBuf)>,
+}
+
+impl Timing<'_> {
+    /// One run: the machines `boots` on Radix's side, then Linux in its
+    /// virtual machine, each operation keeping its fastest so far on each
+    /// side. A row's Linux number counts only from a run that booted the
+    /// row's machine on Radix's side too, so both sides of a row have had
+    /// as many runs (ADR 0926).
+    fn run(&self, numbers: &mut Numbers, boots: &[Boot], of: &str) -> Result<()> {
+        let mut counts = Vec::new();
+        for &boot in boots {
+            let measured = self.radix(boot, &mut counts, of)?;
+            numbers.keep_radix(boot, measured);
+        }
+        if let Some((kernel, initrd)) = self.vm {
+            step(&format!(
+                "Measuring the same operations on Linux ({}) in a virtual machine like \
+                 Radix's{of}",
+                self.ctx.display(kernel)
+            ));
+            let (mut linux, linux_counts) =
+                linux_vm_numbers(self.ctx, self.dir, kernel, initrd, self.btrfs)?;
+            linux.retain(|measured| numbers.measured_in(&measured.name, boots));
+            keep_best(&mut numbers.linux_vm, linux);
+            counts.extend(linux_counts);
+        }
+        if numbers.runs == 0 {
+            numbers.counts = counts;
+        }
+        numbers.runs += 1;
+        Ok(())
+    }
+
+    /// Boots `boot` and returns what it measured, adding the kernel's
+    /// events it counted to `counts`.
+    fn radix(&self, boot: Boot, counts: &mut Vec<Counts>, of: &str) -> Result<Vec<Measurement>> {
+        let accel = Accel::of(self.kvm);
+        match boot {
+            Boot::Selftest => {
+                step(&format!(
+                    "Booting Radix with selftest=bench on 2 CPUs ({}{of})",
+                    if self.kvm { "KVM" } else { "no KVM, which takes minutes" }
+                ));
+                let (mut radix, selftest_counts) =
+                    radix_numbers(self.ctx, self.dir, self.image, accel)?;
+                per_switch(&mut radix, &selftest_counts);
+                counts.extend(selftest_counts);
+                Ok(radix)
+            }
+            Boot::Posix => {
+                step(&format!("Booting Radix with the POSIX benchmarks on 2 CPUs{of}"));
+                let (posix, posix_counts) =
+                    radix_posix_numbers(self.ctx, self.dir, self.image, self.btrfs, accel)?;
+                counts.extend(posix_counts);
+                Ok(posix)
+            }
+            Boot::LinuxProgram => {
+                step(&format!("Running linux-bench --only linux under linux run on Dukovo{of}"));
+                test::linux_bench::radix_numbers(self.ctx, self.built)
+            }
+            Boot::Containers => Ok(self.containers(of)),
+        }
+    }
+
+    /// The container rows on Dukovo. They are not gated yet, so a machine
+    /// that fails leaves them with Linux's number alone, as a row Dukovo
+    /// cannot measure is.
+    fn containers(&self, of: &str) -> Vec<Measurement> {
+        if !self.kvm {
+            eprintln!(
+                "    No KVM: the container rows on Dukovo, which take Podman minutes to run, are \
+                 left out."
+            );
+            return Vec::new();
+        }
+        step(&format!("Booting Dukovo with Podman installed for the container rows{of}"));
+        test::container_bench::radix_numbers(self.ctx, self.built).unwrap_or_else(|err| {
+            eprintln!("    No container rows on Dukovo this time: {err}");
+            Vec::new()
+        })
+    }
+}
+
+/// The machines to boot again for the rows `over`: the one that measures
+/// each on Radix's side, in the order a run boots them, or every run's
+/// when a row has no number on Radix's side to tell which (ADR 0926).
+fn boots_again(numbers: &Numbers, over: &[Over]) -> Vec<Boot> {
+    let mut boots = Vec::new();
+    for row in over {
+        let Some(boot) = numbers.machine_of(row.radix) else {
+            return Boot::EVERY_RUN.to_vec();
+        };
+        if !boots.contains(&boot) {
+            boots.push(boot);
+        }
+    }
+    boots.sort_unstable();
+    boots
 }
 
 /// Adds the measurements of one run to `best`, keeping the fastest of
@@ -1007,12 +1147,42 @@ struct Numbers {
     /// How many of those runs were more, for operations over the gate.
     more: u32,
     radix: Vec<Measurement>,
+    /// The machine that measures each of Radix's operations, by name.
+    machines: Vec<(String, Boot)>,
     /// What the kernel did, in the first run, and Linux's TLB interrupts.
     counts: Vec<Counts>,
     /// Linux in a virtual machine like Radix's: the baseline that counts.
     linux_vm: Vec<Measurement>,
     /// Linux on the host, outside any virtual machine, for reference.
     linux_host: Vec<Measurement>,
+}
+
+impl Numbers {
+    /// Keeps the fastest of each operation `boot` measured on Radix's side,
+    /// and notes which machine measures it.
+    fn keep_radix(&mut self, boot: Boot, measured: Vec<Measurement>) {
+        for measurement in &measured {
+            if self.machine_of(&measurement.name).is_none() {
+                self.machines.push((measurement.name.clone(), boot));
+            }
+        }
+        keep_best(&mut self.radix, measured);
+    }
+
+    /// The machine that measures Radix's operation `radix`, once a run has.
+    fn machine_of(&self, radix: &str) -> Option<Boot> {
+        self.machines.iter().find(|(name, _)| name == radix).map(|&(_, boot)| boot)
+    }
+
+    /// Whether a run that booted `boots` measured Radix's side of the row
+    /// whose Linux operation in the virtual machine is `linux`, or no run
+    /// has measured Radix's side yet to say which machine does.
+    fn measured_in(&self, linux: &str, boots: &[Boot]) -> bool {
+        ROWS.iter()
+            .find(|row| !row.host && row.linux.is_some_and(|(name, _)| name == linux))
+            .and_then(|row| self.machine_of(row.radix))
+            .is_none_or(|boot| boots.contains(&boot))
+    }
 }
 
 /// Radix's time for a row as a share of Linux's in the virtual machine, or
@@ -1026,6 +1196,8 @@ fn ratio(numbers: &Numbers, row: &Row) -> Option<f64> {
 
 /// A row over the gate.
 struct Over {
+    /// The row's operation on Radix's side.
+    radix: &'static str,
     what: &'static str,
     /// Radix's time as a share of Linux's, or `None` when a side has no
     /// number for it.
@@ -1055,7 +1227,7 @@ fn over_gate(numbers: &Numbers) -> Vec<Over> {
         .filter(|row| row.linux.is_some() && row.gated())
         .filter_map(|row| match ratio(numbers, row) {
             Some(ratio) if ratio <= GATE_RATIO => None,
-            ratio => Some(Over { what: row.what, ratio }),
+            ratio => Some(Over { radix: row.radix, what: row.what, ratio }),
         })
         .collect()
 }
@@ -1190,6 +1362,7 @@ fn machine_numbers(text: &str) -> (Numbers, Vec<String>) {
         runs: 1,
         more: 0,
         radix,
+        machines: Vec::new(),
         counts,
         linux_vm: parse(&linux),
         linux_host: Vec::new(),
@@ -2068,8 +2241,8 @@ fn report(ctx: &Ctx, numbers: &Numbers, kvm: bool) -> String {
                 format!(", in the fastest of {runs} runs (Radix and Linux (VM) measured in turn)")
             }
             (runs, more) => format!(
-                ", in the fastest of {runs} runs (Radix and Linux (VM) measured in turn; {more} \
-                 of them because an operation was over the gate after the first {})",
+                ", in the fastest of {} runs (Radix and Linux (VM) measured in turn), or of up to \
+                 {runs} for the operations measured again because one of them was over the gate",
                 runs - more
             ),
         },
@@ -2430,6 +2603,7 @@ mod tests {
             runs: 1,
             more: 0,
             radix: vec![measurement("ct_start", 30e6)],
+            machines: Vec::new(),
             counts: Vec::new(),
             linux_vm: vec![measurement("ct_start", 1.0)],
             linux_host: vec![measurement("ct_start", 20e6)],
@@ -2472,6 +2646,7 @@ mod tests {
             runs: 1,
             more: 0,
             radix: Vec::new(),
+            machines: Vec::new(),
             counts: Vec::new(),
             linux_vm: Vec::new(),
             linux_host: Vec::new(),
@@ -2481,6 +2656,96 @@ mod tests {
             numbers.linux_vm.push(measurement(row.linux.expect("a Linux row").0, linux_ns));
         }
         numbers
+    }
+
+    /// [`numbers`] at parity, each row's Radix side measured by the machine
+    /// its name says: `posix_` by the POSIX benchmarks', `lx_` by the Linux
+    /// program's, `ct_` by Podman's and the rest by selftest=bench.
+    fn numbers_by_machine() -> Numbers {
+        let mut numbers = numbers(100.0, 100.0);
+        numbers.machines = ROWS
+            .iter()
+            .map(|row| {
+                let boot = match row.radix.split('_').next() {
+                    Some("posix") => Boot::Posix,
+                    Some("lx") => Boot::LinuxProgram,
+                    Some("ct") => Boot::Containers,
+                    _ => Boot::Selftest,
+                };
+                (row.radix.to_string(), boot)
+            })
+            .collect();
+        numbers
+    }
+
+    fn over(numbers: &Numbers, radix: &str) -> Over {
+        let row = ROWS.iter().find(|row| row.radix == radix).expect("a row");
+        Over { radix: row.radix, what: row.what, ratio: ratio(numbers, row) }
+    }
+
+    #[test]
+    fn a_row_over_the_gate_boots_again_only_the_machine_that_measures_it() {
+        let numbers = numbers_by_machine();
+        let disk = over(&numbers, "posix_disk_write_mib");
+        let btrfs = over(&numbers, "posix_btrfs_fsync");
+        let copy = over(&numbers, "memory_copy");
+        assert_eq!(boots_again(&numbers, &[disk]), [Boot::Posix]);
+        // Each machine once, in the order a run boots them.
+        assert_eq!(
+            boots_again(&numbers, &[btrfs, copy, over(&numbers, "posix_disk_write_mib")]),
+            [Boot::Selftest, Boot::Posix]
+        );
+    }
+
+    #[test]
+    fn a_row_no_machine_measured_boots_every_runs_machines_again() {
+        let mut numbers = numbers_by_machine();
+        numbers.machines.retain(|(name, _)| name != "posix_btrfs_fsync");
+        let btrfs = over(&numbers, "posix_btrfs_fsync");
+        assert_eq!(boots_again(&numbers, &[btrfs]), Boot::EVERY_RUN);
+    }
+
+    #[test]
+    fn linux_counts_a_run_only_for_rows_whose_radix_machine_it_booted() {
+        let numbers = numbers_by_machine();
+        let posix_only = [Boot::Posix];
+        // getppid is Linux's side of selftest=bench's syscall_null.
+        assert!(!numbers.measured_in("getppid", &posix_only));
+        assert!(numbers.measured_in("posix_btrfs_fsync", &posix_only));
+        assert!(!numbers.measured_in("lx_syscall_null", &posix_only));
+        assert!(numbers.measured_in("getppid", &Boot::EVERY_RUN));
+        // An operation no row compares, or a row no run has measured on
+        // Radix's side, is kept as before.
+        assert!(numbers.measured_in("linux-only operation", &posix_only));
+        let mut unmeasured = numbers_by_machine();
+        unmeasured.machines.clear();
+        assert!(unmeasured.measured_in("getppid", &posix_only));
+    }
+
+    #[test]
+    fn each_linux_operation_in_the_virtual_machine_is_the_baseline_of_one_row() {
+        // A run that boots one of Radix's machines keeps Linux's numbers for
+        // that machine's rows alone, by the Linux operation's name, so no
+        // two rows may share one.
+        let names: Vec<&str> = ROWS
+            .iter()
+            .filter(|row| !row.host)
+            .filter_map(|row| row.linux.map(|(name, _)| name))
+            .collect();
+        for name in &names {
+            assert_eq!(names.iter().filter(|other| *other == name).count(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn keeping_radix_numbers_notes_the_machine_of_each_row_once() {
+        let mut numbers = numbers(100.0, 100.0);
+        numbers.radix.clear();
+        numbers.keep_radix(Boot::Posix, vec![measurement("posix_poll", 90.0)]);
+        numbers.keep_radix(Boot::Selftest, vec![measurement("posix_poll", 80.0)]);
+        assert_eq!(numbers.machine_of("posix_poll"), Some(Boot::Posix));
+        assert_eq!(numbers.machine_of("syscall_null"), None);
+        assert_eq!(find(&numbers.radix, "posix_poll").map(|m| m.ns), Some(80.0));
     }
 
     #[test]

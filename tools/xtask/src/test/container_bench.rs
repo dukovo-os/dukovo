@@ -69,7 +69,7 @@ const DISKS: &[Disk] = &[
 ];
 
 /// The machine.
-const CONTAINER_BENCH: Case = Case {
+pub(super) const CONTAINER_BENCH: Case = Case {
     name: "container-bench",
     about: "Podman and Hull on Dukovo run the container rows of ob bench",
     firmware: Firmware::Uefi,
@@ -87,21 +87,20 @@ const CONTAINER_BENCH: Case = Case {
     second: None,
 };
 
-/// Boots Dukovo, runs the container rows and returns their measurements,
-/// each as far as the machine got: the reasons the program gave for rows it
-/// could not measure are said on the standard error.
+/// Boots Dukovo from what `ob bench` built, with the bundles
+/// [`super::ready_bench_machines`] packed, runs the container rows and
+/// returns their measurements, each as far as the machine got: the reasons
+/// the program gave for rows it could not measure are said on the standard
+/// error.
 ///
 /// # Errors
 ///
 /// If the machine does not boot, Podman does not install, or the program
 /// ends without saying a number.
-pub(crate) fn radix_numbers(
-    ctx: &Ctx,
-    profile: crate::config::Profile,
-) -> Result<Vec<Measurement>> {
+pub(crate) fn radix_numbers(ctx: &Ctx, built: &Built) -> Result<Vec<Measurement>> {
     let saved = ctx.out.join("test").join(RESULT_FILE);
     let _ = std::fs::remove_file(&saved);
-    let outcome = boot_tests_of(ctx, profile, &[&CONTAINER_BENCH], TIMEOUT, false);
+    let outcome = boot_tests(ctx, built, &[&CONTAINER_BENCH], TIMEOUT, false);
     let text = std::fs::read_to_string(&saved).unwrap_or_default();
     for reason in text.lines().filter(|line| !line.contains("BENCH name=")) {
         eprintln!("    {reason}");

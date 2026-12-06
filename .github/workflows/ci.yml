@@ -712,7 +712,7 @@ jobs:
   bench:
     name: Benchmarks
     needs: [scope, ports]
-    if: github.event_name != 'schedule' && needs.scope.outputs.code == 'true'
+    if: github.event_name != 'schedule' && needs.scope.outputs.bench == 'true'
     uses: ./.github/workflows/bench.yml
     with:
       ports-key: ${{ needs.ports.outputs.key }}
@@ -754,7 +754,7 @@ jobs:
   instructions:
     name: Instruction budgets
     needs: [scope, ports]
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.bench == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -835,6 +835,7 @@ jobs:
       linux: ${{ steps.scope.outputs.linux }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
+      bench: ${{ steps.bench.outputs.bench }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -928,6 +929,23 @@ jobs:
             ./ob test boot --affected HEAD^1 --plan | tee -a "$GITHUB_OUTPUT"
           else
             printf 'parts=20\nshards=[%s]\n' "$(seq -s, 1 20)" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+      # A pull request runs the benchmarks when its changes reach what
+      # they measure: the core every boot stands on, the programs that
+      # print their rows, or a file no boot test names (ADR 0926); ob lists
+      # each changed file and whether it does. Everything else runs them.
+      - name: Choose whether the benchmarks run
+        id: bench
+        env:
+          CODE: ${{ steps.scope.outputs.code }}
+        run: |
+          if [ "$CODE" = false ]; then
+            echo bench=false | tee -a "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            ./ob bench --affected HEAD^1 | tee -a "$GITHUB_OUTPUT"
+          else
+            echo bench=true | tee -a "$GITHUB_OUTPUT"
           fi
 
   kani:

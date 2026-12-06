@@ -127,10 +127,12 @@ virtual machine set up the same way, and writes a report to
 one pinned release of Ubuntu's kernel, which it fetches once into
 `.cache/linux-baseline` (ADR 0290); `--linux-kernel` boots another. It
 measures both systems three times in turn and keeps each operation's
-fastest run (ADR 0046). CI runs it with `--gate` on every pull request
-and merge, and every night on main, and fails if Radix is slower than
-Linux at any operation, after measuring both again, up to six more
-times, while one is (ADR 0107). When the only operations still over are
+fastest run (ADR 0046). CI runs it with `--gate` on every merge, every
+night on main and on every pull request whose changes reach what it
+measures (`./ob bench --affected`), and fails if Radix is slower than
+Linux at any operation. While one is over, it measures that operation's
+machine on Radix's side and Linux again, up to four more times (ADRs
+0107 and 0926). When the only operations still over are
 within 1.10 times Linux's time, CI runs the whole gate once more on
 another runner, and that run decides (ADR 0559). Each virtual CPU of a
 benchmark boot is pinned to a host core of its own (ADR 0554).

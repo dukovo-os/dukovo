@@ -1867,7 +1867,7 @@ _target/userspace/_).
 	*--lab-password* _file_
 		The lab's password, as *image --lab* takes it.
 
-*bench* [*--gate* [*--defer-close*]] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*]
+*bench* [*--gate* [*--defer-close*]] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*] | *--affected* _commit_
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files and POSIX calls cost on
 	Radix, next to Linux.
@@ -1959,16 +1959,19 @@ _target/userspace/_).
 	shows the other side alone. They are not gated yet. Use KVM: without
 	it QEMU emulates every instruction, the Radix numbers measure the
 	emulator, the Linux virtual machine does not run, and the boot takes
-	minutes. CI runs *ob bench --gate* on every
-	pull request and every merge, and shows the report in the job's
-	summary.
+	minutes. CI runs *ob bench --gate* on every merge, and on every
+	pull request whose changes reach what it measures (*--affected*),
+	and shows the report in the job's summary.
 
 	*--gate*
 		Fail if any operation was not measured on both systems, or Radix
 		takes longer than Linux in the virtual machine at any of them:
 		the performance gate of the plan. While an operation is over,
-		measure Radix and the Linux virtual machine in turn again, up to
-		six more times, each operation keeping its fastest run.
+		boot again the machine that measures it on Radix's side, and
+		then the Linux virtual machine, up to four more times, each
+		operation keeping its fastest run. The other machines' operations
+		keep the runs they had on both sides, so every operation has as
+		many runs on Radix as on Linux.
 
 	*--defer-close*
 		With *--gate*: when every operation still over the gate is within
@@ -1979,6 +1982,20 @@ _target/userspace/_).
 		request, and a loss of a few percent, which is on every machine,
 		still does. An operation further over, or not measured, fails at
 		once.
+
+	*--affected* _commit_
+		Measure nothing: print whether the changes since _commit_ reach
+		what CI's benchmark jobs measure, as _bench=true_ or
+		_bench=false_ for _$GITHUB_OUTPUT_, and on the standard error
+		each changed file and why it does or does not (ADR 0926). A
+		file the kernel, the C library, Spark, the harness or CI holds
+		reaches them, and so do the benchmark programs, the Linux layer,
+		ports and container runtime of their rows, the parts of *ob*
+		only the benchmark jobs run, and a file no boot test names.
+		Writing, the lab's tests, a boot test's own file and a file only
+		the boot tests that name it read do not. The changes are those
+		*test boot --affected* takes. CI runs the benchmarks for a pull
+		request when they reach them.
 
 	*--linux-kernel* _file_
 		The Linux kernel to boot instead of the baseline. Without it,
