@@ -1,0 +1,1577 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The container specification on Radix (ADR 0641)
+
+The specification of a container is generated as it is for Linux (the
+namespaces, the security and the OCI configuration, copied to _radix.go),
+with FreeBSD's checks of storage and of what is valid, no ambient
+capabilities (Radix has no prctl), and the device lookup of pkg/util.
+Rootless is a user other than root, with no user namespace to enter, and
+the ids such a Podman may give a container are the kernel's owner map's
+(the person's own as 0, their subordinate range from 1, ADR 0632), not
+/proc/self/uid_map's and gid_map's, which Radix does not have. A
+container's network is always made after Hull has created it
+(needPostConfigureNetNS), and the resource limits are Linux's, so that
+the pids limit of containers.conf is kept.
+
+A person's container is on the person's default network, as root's
+containers are on root's (container_create.go): Radix has no pasta.
+It has the person's own id map: a user namespace of its own (--userns
+private, auto, keep-id or nomap) is refused, since storage would give
+its layer owners that a person cannot set.
+diff --git a/pkg/rootless/rootless.go b/pkg/rootless/rootless.go
+index d39fa46..b7d662e 100644
+--- a/pkg/rootless/rootless.go
++++ b/pkg/rootless/rootless.go
+@@ -90,7 +90,7 @@ var (
+ func GetAvailableUIDMap() ([]user.IDMap, error) {
+ 	uidMapOnce.Do(func() {
+ 		var err error
+-		uidMap, err = user.ParseIDMapFile("/proc/self/uid_map")
++		uidMap, err = readAvailableUIDMap()
+ 		if err != nil {
+ 			uidMapError = err
+ 			return
+@@ -104,7 +104,7 @@ func GetAvailableUIDMap() ([]user.IDMap, error) {
+ func GetAvailableGIDMap() ([]user.IDMap, error) {
+ 	gidMapOnce.Do(func() {
+ 		var err error
+-		gidMap, err = user.ParseIDMapFile("/proc/self/gid_map")
++		gidMap, err = readAvailableGIDMap()
+ 		if err != nil {
+ 			gidMapError = err
+ 			return
+diff --git a/pkg/rootless/rootless_procfs.go b/pkg/rootless/rootless_procfs.go
+new file mode 100644
+index 0000000..c6255cf
+--- /dev/null
++++ b/pkg/rootless/rootless_procfs.go
+@@ -0,0 +1,17 @@
++//go:build !radix
++
++package rootless
++
++import "github.com/moby/sys/user"
++
++// readAvailableUIDMap reads the user id mappings of the current user
++// namespace from the kernel.
++func readAvailableUIDMap() ([]user.IDMap, error) {
++	return user.ParseIDMapFile("/proc/self/uid_map")
++}
++
++// readAvailableGIDMap reads the group id mappings of the current user
++// namespace from the kernel.
++func readAvailableGIDMap() ([]user.IDMap, error) {
++	return user.ParseIDMapFile("/proc/self/gid_map")
++}
+diff --git a/pkg/rootless/rootless_radix.go b/pkg/rootless/rootless_radix.go
+new file mode 100644
+index 0000000..e6ae904
+--- /dev/null
++++ b/pkg/rootless/rootless_radix.go
+@@ -0,0 +1,99 @@
++//go:build radix
++
++package rootless
++
++import (
++	"os"
++
++	"github.com/moby/sys/user"
++	"github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/storage/pkg/idtools"
++	"go.podman.io/storage/pkg/unshare"
++	"golang.org/x/sys/unix"
++)
++
++// IsRootless returns whether the user is rootless. A person's programs are
++// not re-executed in a user namespace on Dukovo, so this is their id alone.
++func IsRootless() bool {
++	return os.Geteuid() != 0
++}
++
++// BecomeRootInUserNS does nothing on Dukovo: no program is re-executed in a
++// user namespace, and Hull maps the ids of a container (ADR 0632).
++func BecomeRootInUserNS(_ string) (bool, int, error) {
++	return false, 0, nil
++}
++
++// GetRootlessUID returns the UID of the user.
++func GetRootlessUID() int {
++	return os.Getuid()
++}
++
++// GetRootlessGID returns the GID of the user.
++func GetRootlessGID() int {
++	return os.Getgid()
++}
++
++// TryJoinFromFilePaths does nothing: there is no user namespace to join.
++func TryJoinFromFilePaths(_ string, _ []string) (bool, int, error) {
++	return false, 0, nil
++}
++
++// ConfigurationMatches checks whether the additional uids/gids configured for the user
++// match the current user namespace.
++func ConfigurationMatches() (bool, error) {
++	return true, nil
++}
++
++// GetConfiguredMappings returns the person's own id as 0 and the
++// subordinate range from 1, which storage's unshare package gives: nothing
++// is read from /etc/subuid (ADR 0632).
++func GetConfiguredMappings(_ bool) ([]idtools.IDMap, []idtools.IDMap, error) {
++	uids, gids, err := unshare.GetHostIDMappings("")
++	if err != nil {
++		return nil, nil, err
++	}
++	return idMaps(uids), idMaps(gids), nil
++}
++
++func idMaps(mappings []specs.LinuxIDMapping) []idtools.IDMap {
++	maps := make([]idtools.IDMap, 0, len(mappings))
++	for _, m := range mappings {
++		maps = append(maps, idtools.IDMap{ContainerID: int(m.ContainerID), HostID: int(m.HostID), Size: int(m.Size)})
++	}
++	return maps
++}
++
++// readAvailableUIDMap returns the user ids this Podman may give a
++// container, as Linux's /proc/self/uid_map shows them in a rootless
++// Podman's user namespace. Dukovo has no such namespace or file: the ids
++// are the person's own as 0 and their subordinate range from 1, and every
++// id for the administrator (ADR 0632).
++func readAvailableUIDMap() ([]user.IDMap, error) {
++	uids, _, err := unshare.GetHostIDMappings("")
++	return userIDMaps(uids), err
++}
++
++// readAvailableGIDMap returns the group ids this Podman may give a
++// container, as readAvailableUIDMap does the user ids.
++func readAvailableGIDMap() ([]user.IDMap, error) {
++	_, gids, err := unshare.GetHostIDMappings("")
++	return userIDMaps(gids), err
++}
++
++func userIDMaps(mappings []specs.LinuxIDMapping) []user.IDMap {
++	maps := make([]user.IDMap, 0, len(mappings))
++	for _, m := range mappings {
++		maps = append(maps, user.IDMap{ID: int64(m.ContainerID), ParentID: int64(m.HostID), Count: int64(m.Size)})
++	}
++	return maps
++}
++
++// IsFdInherited checks whether the fd is open.
++func IsFdInherited(fd int) bool {
++	if fd < 0 {
++		return false
++	}
++	_, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
++	return err == nil
++}
+diff --git a/pkg/rootless/rootless_unsupported.go b/pkg/rootless/rootless_unsupported.go
+index 3297343..d3c5125 100644
+--- a/pkg/rootless/rootless_unsupported.go
++++ b/pkg/rootless/rootless_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !(linux || freebsd) || !cgo
++//go:build !(linux || freebsd || radix) || (!cgo && !radix)
+ 
+ package rootless
+ 
+diff --git a/pkg/specgen/generate/config_linux_seccomp.go b/pkg/specgen/generate/config_linux_seccomp.go
+index 8328cfe..ebbcb8f 100644
+--- a/pkg/specgen/generate/config_linux_seccomp.go
++++ b/pkg/specgen/generate/config_linux_seccomp.go
+@@ -1,4 +1,4 @@
+-//go:build linux && !remote
++//go:build (linux || radix) && !remote
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/config_radix.go b/pkg/specgen/generate/config_radix.go
+new file mode 100644
+index 0000000..0c7fcd6
+--- /dev/null
++++ b/pkg/specgen/generate/config_radix.go
+@@ -0,0 +1,189 @@
++//go:build !remote && radix
++
++package generate
++
++import (
++	"fmt"
++	"io/fs"
++	"os"
++	"path"
++	"path/filepath"
++	"strings"
++
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
++	"go.podman.io/podman/v6/pkg/util"
++	"go.podman.io/storage/pkg/fileutils"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
++	"golang.org/x/sys/unix"
++	"tags.cncf.io/container-device-interface/pkg/cdi"
++)
++
++// DevicesFromPath computes a list of devices
++func DevicesFromPath(g *generate.Generator, devicePath string, config *config.Config) error {
++	if isCDIDevice(devicePath) {
++		registry, err := cdi.NewCache(
++			cdi.WithSpecDirs(config.Engine.CdiSpecDirs.Get()...),
++			cdi.WithAutoRefresh(false),
++		)
++		if err != nil {
++			return fmt.Errorf("creating CDI registry: %w", err)
++		}
++		if err := registry.Refresh(); err != nil {
++			logrus.Debugf("The following error was triggered when refreshing the CDI registry: %v", err)
++		}
++		if _, err := registry.InjectDevices(g.Config, devicePath); err != nil {
++			return fmt.Errorf("setting up CDI devices: %w", err)
++		}
++		return nil
++	}
++	devs := strings.Split(devicePath, ":")
++	resolvedDevicePath := devs[0]
++	// check if it is a symbolic link
++	if src, err := os.Lstat(resolvedDevicePath); err == nil && src.Mode()&os.ModeSymlink == os.ModeSymlink {
++		if linkedPathOnHost, err := filepath.EvalSymlinks(resolvedDevicePath); err == nil {
++			resolvedDevicePath = linkedPathOnHost
++		}
++	}
++	st, err := os.Stat(resolvedDevicePath)
++	if err != nil {
++		return err
++	}
++	if st.IsDir() {
++		found := false
++		src := resolvedDevicePath
++		dest := src
++		var devmode string
++		if len(devs) > 1 {
++			if len(devs[1]) > 0 && devs[1][0] == '/' {
++				dest = devs[1]
++			} else {
++				devmode = devs[1]
++			}
++		}
++		if len(devs) > 2 {
++			if devmode != "" {
++				return fmt.Errorf("invalid device specification %s: %w", devicePath, unix.EINVAL)
++			}
++			devmode = devs[2]
++		}
++
++		// mount the internal devices recursively
++		if err := filepath.WalkDir(resolvedDevicePath, func(dpath string, d fs.DirEntry, _ error) error {
++			if d.Type()&os.ModeDevice == os.ModeDevice {
++				found = true
++				device := fmt.Sprintf("%s:%s", dpath, filepath.Join(dest, strings.TrimPrefix(dpath, src)))
++				if devmode != "" {
++					device = fmt.Sprintf("%s:%s", device, devmode)
++				}
++				if err := addDevice(g, device); err != nil {
++					return fmt.Errorf("failed to add %s device: %w", dpath, err)
++				}
++			}
++			return nil
++		}); err != nil {
++			return err
++		}
++		if !found {
++			return fmt.Errorf("no devices found in %s: %w", devicePath, unix.EINVAL)
++		}
++		return nil
++	}
++	return addDevice(g, strings.Join(append([]string{resolvedDevicePath}, devs[1:]...), ":"))
++}
++
++func BlockAccessToKernelFilesystems(privileged, pidModeIsHost bool, mask, unmask []string, g *generate.Generator) {
++	if !privileged {
++		for _, mp := range config.DefaultMaskedPaths() {
++			// check that the path to mask is not in the list of paths to unmask
++			if shouldMask(mp, unmask) {
++				g.AddLinuxMaskedPaths(mp)
++			}
++		}
++		for _, rp := range config.DefaultReadOnlyPaths {
++			if shouldMask(rp, unmask) {
++				g.AddLinuxReadonlyPaths(rp)
++			}
++		}
++
++		if pidModeIsHost && rootless.IsRootless() {
++			return
++		}
++	}
++
++	// mask the paths provided by the user
++	for _, mp := range mask {
++		if !path.IsAbs(mp) && mp != "" {
++			logrus.Errorf("Path %q is not an absolute path, skipping...", mp)
++			continue
++		}
++		g.AddLinuxMaskedPaths(mp)
++	}
++}
++
++func addDevice(g *generate.Generator, device string) error {
++	src, dst, permissions, err := ParseDevice(device)
++	if err != nil {
++		return err
++	}
++	dev, err := util.DeviceFromPath(src)
++	if err != nil {
++		return fmt.Errorf("%s is not a valid device: %w", src, err)
++	}
++	if rootless.IsRootless() {
++		if err := fileutils.Exists(src); err != nil {
++			return err
++		}
++		perm := "ro"
++		if strings.Contains(permissions, "w") {
++			perm = "rw"
++		}
++		devMnt := spec.Mount{
++			Destination: dst,
++			Type:        define.TypeBind,
++			Source:      src,
++			Options:     []string{"slave", "nosuid", "noexec", perm, "rbind"},
++		}
++		g.Config.Mounts = append(g.Config.Mounts, devMnt)
++		return nil
++	} else if src == "/dev/fuse" {
++		// if the user is asking for fuse inside the container
++		// make sure the module is loaded.
++		f, err := unix.Open(src, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++		if err == nil {
++			unix.Close(f)
++		}
++	}
++	dev.Path = dst
++	g.AddDevice(*dev)
++	g.AddLinuxResourcesDevice(true, dev.Type, &dev.Major, &dev.Minor, permissions)
++	return nil
++}
++
++// supportAmbientCapabilities is false: Radix's C library has no prctl(2) to
++// ask, and Hull is given no ambient capabilities.
++func supportAmbientCapabilities() bool {
++	return false
++}
++
++func shouldMask(mask string, unmask []string) bool {
++	for _, m := range unmask {
++		if strings.EqualFold(m, "all") {
++			return false
++		}
++		for m1 := range strings.SplitSeq(m, ":") {
++			match, err := filepath.Match(m1, mask)
++			if err != nil {
++				logrus.Error(err.Error())
++			}
++			if match {
++				return false
++			}
++		}
++	}
++	return true
++}
+diff --git a/pkg/specgen/generate/container.go b/pkg/specgen/generate/container.go
+index 2a8e6bd..32fb1de 100644
+--- a/pkg/specgen/generate/container.go
++++ b/pkg/specgen/generate/container.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/container_create.go b/pkg/specgen/generate/container_create.go
+index c27f649..4fc8a80 100644
+--- a/pkg/specgen/generate/container_create.go
++++ b/pkg/specgen/generate/container_create.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+@@ -9,6 +9,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"strings"
+ 
+ 	"github.com/jinzhu/copier"
+@@ -208,7 +209,10 @@ func MakeContainer(ctx context.Context, rt *libpod.Runtime, s *specgen.SpecGener
+ 
+ 	// Set defaults if network info is not provided
+ 	if s.NetNS.IsPrivate() || s.NetNS.IsDefault() {
+-		if rootless.IsRootless() {
++		// On Radix a person's containers are on the person's own default
++		// network as root's are on root's (Dukovo's ADR 0638), and there is
++		// no pasta.
++		if rootless.IsRootless() && runtime.GOOS != "radix" {
+ 			// when we are rootless we default to default_rootless_network_cmd from containers.conf
+ 			conf, err := rt.GetConfigNoCopy()
+ 			if err != nil {
+diff --git a/pkg/specgen/generate/kube/kube.go b/pkg/specgen/generate/kube/kube.go
+index 6c0abad..48a5798 100644
+--- a/pkg/specgen/generate/kube/kube.go
++++ b/pkg/specgen/generate/kube/kube.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package kube
+ 
+diff --git a/pkg/specgen/generate/kube/seccomp.go b/pkg/specgen/generate/kube/seccomp.go
+index 8e91e75..fd623ea 100644
+--- a/pkg/specgen/generate/kube/seccomp.go
++++ b/pkg/specgen/generate/kube/seccomp.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package kube
+ 
+diff --git a/pkg/specgen/generate/kube/volume.go b/pkg/specgen/generate/kube/volume.go
+index d6e410e..1cb57b1 100644
+--- a/pkg/specgen/generate/kube/volume.go
++++ b/pkg/specgen/generate/kube/volume.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package kube
+ 
+diff --git a/pkg/specgen/generate/namespaces.go b/pkg/specgen/generate/namespaces.go
+index cf8c33b..ea810f4 100644
+--- a/pkg/specgen/generate/namespaces.go
++++ b/pkg/specgen/generate/namespaces.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/namespaces_radix.go b/pkg/specgen/generate/namespaces_radix.go
+new file mode 100644
+index 0000000..6a90ac8
+--- /dev/null
++++ b/pkg/specgen/generate/namespaces_radix.go
+@@ -0,0 +1,176 @@
++//go:build !remote && radix
++
++package generate
++
++import (
++	"fmt"
++	"os"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/podman/v6/libpod"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
++	"go.podman.io/podman/v6/pkg/specgen"
++	"go.podman.io/storage/pkg/fileutils"
++)
++
++func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt *libpod.Runtime, pod *libpod.Pod) error {
++	// PID
++	switch s.PidNS.NSMode {
++	case specgen.Path:
++		if err := fileutils.Exists(s.PidNS.Value); err != nil {
++			return fmt.Errorf("cannot find specified PID namespace path: %w", err)
++		}
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.PIDNamespace), s.PidNS.Value); err != nil {
++			return err
++		}
++	case specgen.Host:
++		if err := g.RemoveLinuxNamespace(string(spec.PIDNamespace)); err != nil {
++			return err
++		}
++	case specgen.Private:
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.PIDNamespace), ""); err != nil {
++			return err
++		}
++	}
++
++	// IPC
++	switch s.IpcNS.NSMode {
++	case specgen.Path:
++		if err := fileutils.Exists(s.IpcNS.Value); err != nil {
++			return fmt.Errorf("cannot find specified IPC namespace path: %w", err)
++		}
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.IPCNamespace), s.IpcNS.Value); err != nil {
++			return err
++		}
++	case specgen.Host:
++		if err := g.RemoveLinuxNamespace(string(spec.IPCNamespace)); err != nil {
++			return err
++		}
++	case specgen.Private:
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.IPCNamespace), ""); err != nil {
++			return err
++		}
++	}
++
++	// UTS
++	switch s.UtsNS.NSMode {
++	case specgen.Path:
++		if err := fileutils.Exists(s.UtsNS.Value); err != nil {
++			return fmt.Errorf("cannot find specified UTS namespace path: %w", err)
++		}
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.UTSNamespace), s.UtsNS.Value); err != nil {
++			return err
++		}
++	case specgen.Host:
++		if err := g.RemoveLinuxNamespace(string(spec.UTSNamespace)); err != nil {
++			return err
++		}
++	case specgen.Private:
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.UTSNamespace), ""); err != nil {
++			return err
++		}
++	}
++
++	hostname := s.Hostname
++	if hostname == "" {
++		switch {
++		case s.UtsNS.NSMode == specgen.FromPod:
++			hostname = pod.Hostname()
++		case s.UtsNS.NSMode == specgen.FromContainer:
++			utsCtr, err := rt.LookupContainer(s.UtsNS.Value)
++			if err != nil {
++				return fmt.Errorf("looking up container to share uts namespace with: %w", err)
++			}
++			hostname = utsCtr.Hostname()
++		case (s.NetNS.NSMode == specgen.Host && hostname == "") || s.UtsNS.NSMode == specgen.Host:
++			tmpHostname, err := os.Hostname()
++			if err != nil {
++				return fmt.Errorf("unable to retrieve hostname of the host: %w", err)
++			}
++			hostname = tmpHostname
++		default:
++			logrus.Debug("No hostname set; container's hostname will default to runtime default")
++		}
++	}
++
++	g.RemoveHostname()
++	if s.Hostname != "" || s.UtsNS.NSMode != specgen.Host {
++		// Set the hostname in the OCI configuration only if specified by
++		// the user or if we are creating a new UTS namespace.
++		// TODO: Should we be doing this for pod or container shared
++		// namespaces?
++		g.SetHostname(hostname)
++	}
++	if _, ok := s.Env["HOSTNAME"]; !ok && s.Hostname != "" {
++		g.AddProcessEnv("HOSTNAME", hostname)
++	}
++
++	// User. A person's container keeps the person's user namespace, which
++	// libpod gives the person's maps (addPersonsUserNamespace), or joins
++	// another's: a map of its own would have storage give its layer other
++	// owners, which a person cannot (ADR 0632).
++	if rootless.IsRootless() && (s.UserNS.IsPrivate() || s.UserNS.IsAuto() || s.UserNS.IsKeepID() || s.UserNS.IsNoMap()) {
++		return fmt.Errorf("--userns=%s is not supported on Dukovo: a person's container has the person's own id map", s.UserNS.NSMode)
++	}
++	if _, err := specgen.SetupUserNS(s.IDMappings, s.UserNS, g); err != nil {
++		return err
++	}
++
++	// Cgroup
++	switch s.CgroupNS.NSMode {
++	case specgen.Path:
++		if err := fileutils.Exists(s.CgroupNS.Value); err != nil {
++			return fmt.Errorf("cannot find specified cgroup namespace path: %w", err)
++		}
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.CgroupNamespace), s.CgroupNS.Value); err != nil {
++			return err
++		}
++	case specgen.Host:
++		if err := g.RemoveLinuxNamespace(string(spec.CgroupNamespace)); err != nil {
++			return err
++		}
++	case specgen.Private:
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.CgroupNamespace), ""); err != nil {
++			return err
++		}
++	}
++
++	// Net
++	switch s.NetNS.NSMode {
++	case specgen.Path:
++		if err := fileutils.Exists(s.NetNS.Value); err != nil {
++			return fmt.Errorf("cannot find specified network namespace path: %w", err)
++		}
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.NetworkNamespace), s.NetNS.Value); err != nil {
++			return err
++		}
++	case specgen.Host:
++		if err := g.RemoveLinuxNamespace(string(spec.NetworkNamespace)); err != nil {
++			return err
++		}
++	case specgen.Private, specgen.NoNetwork:
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.NetworkNamespace), ""); err != nil {
++			return err
++		}
++	}
++
++	if g.Config.Annotations == nil {
++		g.Config.Annotations = make(map[string]string)
++	}
++	if s.PublishExposedPorts != nil && *s.PublishExposedPorts {
++		g.Config.Annotations[define.InspectAnnotationPublishAll] = define.InspectResponseTrue
++	}
++
++	return nil
++}
++
++// needPostConfigureNetNS is true always: a container's network is made
++// after Hull has created the container, by hull-network on the network
++// space of its process (libpod's setupNetNS), never before in a namespace
++// that Podman made and the runtime joins.
++func needPostConfigureNetNS(_ *specgen.SpecGenerator) bool {
++	return true
++}
+diff --git a/pkg/specgen/generate/oci.go b/pkg/specgen/generate/oci.go
+index ea473bf..421c937 100644
+--- a/pkg/specgen/generate/oci.go
++++ b/pkg/specgen/generate/oci.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/oci_radix.go b/pkg/specgen/generate/oci_radix.go
+new file mode 100644
+index 0000000..3fdb610
+--- /dev/null
++++ b/pkg/specgen/generate/oci_radix.go
+@@ -0,0 +1,423 @@
++//go:build !remote && radix
++
++package generate
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path"
++	"strings"
++	"sync"
++
++	"github.com/docker/go-units"
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/common/libimage"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/podman/v6/libpod"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
++	"go.podman.io/podman/v6/pkg/specgen"
++	"golang.org/x/sys/unix"
++)
++
++const devMqueue = "/dev/mqueue"
++
++var isMqueueSupported = sync.OnceValue(func() bool {
++	f, err := os.Open("/proc/filesystems")
++	if err != nil {
++		return false
++	}
++	defer f.Close()
++	scanner := bufio.NewScanner(f)
++	for scanner.Scan() {
++		fields := strings.Fields(scanner.Text())
++		if len(fields) > 0 && fields[len(fields)-1] == "mqueue" {
++			return true
++		}
++	}
++	if err := scanner.Err(); err != nil {
++		logrus.Warnf("Failed to read /proc/filesystems: %v, assuming mqueue is not supported", err)
++	}
++	return false
++})
++
++func setProcOpts(s *specgen.SpecGenerator, g *generate.Generator) {
++	if s.ProcOpts == nil {
++		return
++	}
++	for i := range g.Config.Mounts {
++		if g.Config.Mounts[i].Destination == "/proc" {
++			g.Config.Mounts[i].Options = s.ProcOpts
++			return
++		}
++	}
++}
++
++func setDevOptsReadOnly(g *generate.Generator) {
++	for i := range g.Config.Mounts {
++		if g.Config.Mounts[i].Destination == "/dev" {
++			g.Config.Mounts[i].Options = append(g.Config.Mounts[i].Options, "ro")
++			return
++		}
++	}
++}
++
++// canMountSys is a best-effort heuristic to detect whether mounting a new sysfs is permitted in the container
++func canMountSys(isRootless, isNewUserns bool, s *specgen.SpecGenerator) bool {
++	if s.NetNS.IsHost() && (isRootless || isNewUserns) {
++		return false
++	}
++	if isNewUserns {
++		switch s.NetNS.NSMode {
++		case specgen.Pasta, specgen.Private, specgen.NoNetwork, specgen.Bridge:
++			return true
++		default:
++			return false
++		}
++	}
++	return true
++}
++
++func getCgroupPermissions(unmask []string) string {
++	ro := "ro"
++	rw := "rw"
++	cgroup := "/sys/fs/cgroup"
++
++	if len(unmask) != 0 && unmask[0] == "ALL" {
++		return rw
++	}
++
++	for _, p := range unmask {
++		if path.Clean(p) == cgroup {
++			return rw
++		}
++	}
++	return ro
++}
++
++// sharedMemory is the container's /dev/shm: a memory filesystem, which
++// Hull makes the IPC filesystem of the container's IPC namespace, its own
++// or the one it joins, or the person's own with --ipc host. Podman on
++// Linux mounts a tmpfs of the container's own there from libpod; Radix
++// has no such mount for libpod to make, so the spec asks Hull for one,
++// as FreeBSD's does. A volume mounted at /dev/shm takes its place.
++func sharedMemory(s *specgen.SpecGenerator, rtc *config.Config) (spec.Mount, error) {
++	var size int64
++	if s.ShmSize != nil {
++		size = *s.ShmSize
++	} else {
++		configured, err := units.FromHumanSize(rtc.Containers.ShmSize)
++		if err != nil {
++			return spec.Mount{}, fmt.Errorf("converting containers.conf ShmSize %s to an int: %w", rtc.Containers.ShmSize, err)
++		}
++		size = configured
++	}
++	options := []string{"nosuid", "noexec", "nodev", "mode=1777"}
++	if size > 0 {
++		options = append(options, fmt.Sprintf("size=%d", size))
++	}
++	return spec.Mount{Destination: "/dev/shm", Type: define.TypeTmpfs, Source: "shm", Options: options}, nil
++}
++
++// SpecGenToOCI returns the base configuration for the container.
++func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtime, rtc *config.Config, newImage *libimage.Image, mounts []spec.Mount, pod *libpod.Pod, finalCmd []string, compatibleOptions *libpod.InfraInherit) (*spec.Spec, error) {
++	cgroupPerm := getCgroupPermissions(s.Unmask)
++
++	g, err := generate.New("linux")
++	if err != nil {
++		return nil, err
++	}
++	// Remove the default /dev/shm mount to ensure we overwrite it
++	g.RemoveMount("/dev/shm")
++	if s.IpcNS.NSMode != specgen.None {
++		shm, err := sharedMemory(s, rtc)
++		if err != nil {
++			return nil, err
++		}
++		g.AddMount(shm)
++	}
++	g.HostSpecific = true
++	addCgroup := true
++
++	isRootless := rootless.IsRootless()
++	isNewUserns := s.UserNS.IsContainer() || s.UserNS.IsPath() || s.UserNS.IsPrivate() || s.UserNS.IsPod() || s.UserNS.IsAuto()
++
++	canMountSys := canMountSys(isRootless, isNewUserns, s)
++
++	if s.IsPrivileged() && canMountSys {
++		cgroupPerm = "rw"
++		g.RemoveMount("/sys")
++		sysMnt := spec.Mount{
++			Destination: "/sys",
++			Type:        "sysfs",
++			Source:      "sysfs",
++			Options:     []string{"rprivate", "nosuid", "noexec", "nodev", "rw"},
++		}
++		g.AddMount(sysMnt)
++	}
++	if !canMountSys {
++		addCgroup = false
++		g.RemoveMount("/sys")
++		r := "ro"
++		if s.IsPrivileged() {
++			r = "rw"
++		}
++		sysMnt := spec.Mount{
++			Destination: "/sys",
++			Type:        define.TypeBind,
++			Source:      "/sys",
++			Options:     []string{"rprivate", "nosuid", "noexec", "nodev", r, "rbind"},
++		}
++		g.AddMount(sysMnt)
++		g.RemoveMount("/sys/fs/cgroup")
++
++		sysFsCgroupMnt := spec.Mount{
++			Destination: "/sys/fs/cgroup",
++			Type:        "cgroup",
++			Source:      "/sys/fs/cgroup",
++			Options:     []string{"rprivate", "nosuid", "noexec", "nodev", r},
++		}
++		g.AddMount(sysFsCgroupMnt)
++		if !s.IsPrivileged() && isRootless {
++			g.AddLinuxMaskedPaths("/sys/kernel")
++		}
++	}
++	gid5Available := true
++	if isRootless {
++		nGids, err := rootless.GetAvailableGids()
++		if err != nil {
++			return nil, err
++		}
++		gid5Available = nGids >= 5
++	}
++	// When using a different user namespace, check that the GID 5 is mapped inside
++	// the container.
++	if gid5Available && (s.IDMappings != nil && len(s.IDMappings.GIDMap) > 0) {
++		mappingFound := false
++		for _, r := range s.IDMappings.GIDMap {
++			if r.ContainerID <= 5 && 5 < r.ContainerID+r.Size {
++				mappingFound = true
++				break
++			}
++		}
++		if !mappingFound {
++			gid5Available = false
++		}
++	}
++	if !gid5Available {
++		// If we have no GID mappings, the gid=5 default option would fail, so drop it.
++		g.RemoveMount("/dev/pts")
++		devPts := spec.Mount{
++			Destination: "/dev/pts",
++			Type:        define.TypeDevpts,
++			Source:      define.TypeDevpts,
++			Options:     []string{"rprivate", "nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620"},
++		}
++		g.AddMount(devPts)
++	}
++
++	inUserNS := isRootless || isNewUserns
++
++	// Check /proc/filesystems to see if the kernel supports mqueue.
++	if !isMqueueSupported() {
++		g.RemoveMount(devMqueue)
++	} else if inUserNS && s.IpcNS.IsHost() {
++		g.RemoveMount(devMqueue)
++		devMqueue := spec.Mount{
++			Destination: devMqueue,
++			Type:        define.TypeBind,
++			Source:      devMqueue,
++			Options:     []string{define.TypeBind, "nosuid", "noexec", "nodev"},
++		}
++		g.AddMount(devMqueue)
++	}
++	if inUserNS && s.PidNS.IsHost() {
++		g.RemoveMount("/proc")
++		procMount := spec.Mount{
++			Destination: "/proc",
++			Type:        define.TypeBind,
++			Source:      "/proc",
++			Options:     []string{"rbind", "nosuid", "noexec", "nodev"},
++		}
++		g.AddMount(procMount)
++	}
++
++	if addCgroup {
++		cgroupMnt := spec.Mount{
++			Destination: "/sys/fs/cgroup",
++			Type:        "cgroup",
++			Source:      "cgroup",
++			Options:     []string{"rprivate", "nosuid", "noexec", "nodev", "relatime", cgroupPerm},
++		}
++		g.AddMount(cgroupMnt)
++	}
++
++	g.Config.Linux.Personality = s.Personality
++
++	g.SetProcessCwd(s.WorkDir)
++
++	g.SetProcessArgs(finalCmd)
++
++	if s.Terminal != nil {
++		g.SetProcessTerminal(*s.Terminal)
++	}
++
++	for key, val := range s.Annotations {
++		g.AddAnnotation(key, val)
++	}
++
++	if s.IntelRdt != nil {
++		if s.IntelRdt.ClosID != "" {
++			g.SetLinuxIntelRdtClosID(s.IntelRdt.ClosID)
++		}
++	}
++
++	if s.ResourceLimits != nil {
++		out, err := json.Marshal(s.ResourceLimits)
++		if err != nil {
++			return nil, err
++		}
++		err = json.Unmarshal(out, g.Config.Linux.Resources)
++		if err != nil {
++			return nil, err
++		}
++		g.Config.Linux.Resources = s.ResourceLimits
++	}
++
++	weightDevices, err := WeightDevices(s.WeightDevice)
++	if err != nil {
++		return nil, err
++	}
++	if len(weightDevices) > 0 {
++		for _, dev := range weightDevices {
++			g.AddLinuxResourcesBlockIOWeightDevice(dev.Major, dev.Minor, *dev.Weight)
++		}
++	}
++
++	// Devices
++	// set the default rule at the beginning of device configuration
++	if !inUserNS && !s.IsPrivileged() {
++		g.AddLinuxResourcesDevice(false, "", nil, nil, "rwm")
++	}
++
++	var userDevices []spec.LinuxDevice
++	// add default devices from containers.conf
++	for _, device := range rtc.Containers.Devices.Get() {
++		if err = DevicesFromPath(&g, device, rtc); err != nil {
++			return nil, err
++		}
++	}
++	if len(compatibleOptions.HostDeviceList) > 0 && len(s.Devices) == 0 {
++		userDevices = compatibleOptions.HostDeviceList
++	} else {
++		userDevices = s.Devices
++	}
++	// add default devices specified by caller
++	for _, device := range userDevices {
++		if err = DevicesFromPath(&g, device.Path, rtc); err != nil {
++			return nil, err
++		}
++	}
++	s.HostDeviceList = userDevices
++
++	// set the devices cgroup when not running in a user namespace
++	if isRootless && len(s.DeviceCgroupRule) > 0 {
++		return nil, fmt.Errorf("device cgroup rules are not supported in rootless mode or in a user namespace")
++	}
++	if !isRootless && !s.IsPrivileged() {
++		for _, dev := range s.DeviceCgroupRule {
++			g.AddLinuxResourcesDevice(true, dev.Type, dev.Major, dev.Minor, dev.Access)
++		}
++	}
++
++	BlockAccessToKernelFilesystems(s.IsPrivileged(), s.PidNS.IsHost(), s.Mask, s.Unmask, &g)
++
++	g.ClearProcessEnv()
++	for name, val := range s.Env {
++		g.AddProcessEnv(name, val)
++	}
++
++	addRlimits(s, &g)
++
++	// NAMESPACES
++	if err := specConfigureNamespaces(s, &g, rt, pod); err != nil {
++		return nil, err
++	}
++	configSpec := g.Config
++
++	if err := securityConfigureGenerator(s, &g, newImage, rtc); err != nil {
++		return nil, err
++	}
++
++	// BIND MOUNTS
++	configSpec.Mounts = SupersedeUserMounts(mounts, configSpec.Mounts)
++	// Process mounts to ensure correct options
++	if err := InitFSMounts(configSpec.Mounts); err != nil {
++		return nil, err
++	}
++
++	// Add annotations
++	if configSpec.Annotations == nil {
++		configSpec.Annotations = make(map[string]string)
++	}
++
++	if s.Remove != nil && *s.Remove {
++		configSpec.Annotations[define.InspectAnnotationAutoremove] = define.InspectResponseTrue
++	}
++
++	if s.RemoveImage != nil && *s.RemoveImage {
++		configSpec.Annotations[define.InspectAnnotationAutoremoveImage] = define.InspectResponseTrue
++	}
++
++	if len(s.VolumesFrom) > 0 {
++		configSpec.Annotations[define.VolumesFromAnnotation] = strings.Join(s.VolumesFrom, ";")
++	}
++
++	if s.IsPrivileged() {
++		configSpec.Annotations[define.InspectAnnotationPrivileged] = define.InspectResponseTrue
++	}
++
++	if s.Init != nil && *s.Init {
++		configSpec.Annotations[define.InspectAnnotationInit] = define.InspectResponseTrue
++	}
++
++	if s.OOMScoreAdj != nil {
++		g.SetProcessOOMScoreAdj(*s.OOMScoreAdj)
++	}
++
++	setProcOpts(s, &g)
++	roFS := false
++	if s.ReadOnlyFilesystem != nil {
++		roFS = *s.ReadOnlyFilesystem
++	}
++	rwTmpfs := false
++	if s.ReadWriteTmpfs != nil {
++		rwTmpfs = *s.ReadWriteTmpfs
++	}
++	if roFS && !rwTmpfs {
++		setDevOptsReadOnly(&g)
++	}
++
++	return configSpec, nil
++}
++
++func WeightDevices(wtDevices map[string]spec.LinuxWeightDevice) ([]spec.LinuxWeightDevice, error) {
++	devs := []spec.LinuxWeightDevice{}
++	for k, v := range wtDevices {
++		statT := unix.Stat_t{}
++		if err := unix.Stat(k, &statT); err != nil {
++			return nil, fmt.Errorf("failed to inspect '%s' in --blkio-weight-device: %w", k, err)
++		}
++		dev := new(spec.LinuxWeightDevice)
++		dev.Major = int64(unix.Major(uint64(statT.Rdev))) //nolint: unconvert
++		dev.Minor = int64(unix.Minor(uint64(statT.Rdev))) //nolint: unconvert
++		dev.Weight = v.Weight
++		devs = append(devs, *dev)
++	}
++	return devs, nil
++}
+diff --git a/pkg/specgen/generate/pause_image.go b/pkg/specgen/generate/pause_image.go
+index ffd5bc6..70e6530 100644
+--- a/pkg/specgen/generate/pause_image.go
++++ b/pkg/specgen/generate/pause_image.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/pod_create.go b/pkg/specgen/generate/pod_create.go
+index 778dda3..4fd27c3 100644
+--- a/pkg/specgen/generate/pod_create.go
++++ b/pkg/specgen/generate/pod_create.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/ports.go b/pkg/specgen/generate/ports.go
+index e251aeb..b4c99f7 100644
+--- a/pkg/specgen/generate/ports.go
++++ b/pkg/specgen/generate/ports.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/security_radix.go b/pkg/specgen/generate/security_radix.go
+new file mode 100644
+index 0000000..e589937
+--- /dev/null
++++ b/pkg/specgen/generate/security_radix.go
+@@ -0,0 +1,273 @@
++//go:build !remote && radix
++
++package generate
++
++import (
++	"fmt"
++	"slices"
++	"strings"
++
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/opencontainers/selinux/go-selinux"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/common/libimage"
++	"go.podman.io/common/pkg/apparmor"
++	"go.podman.io/common/pkg/capabilities"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/podman/v6/libpod"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/specgen"
++	"go.podman.io/podman/v6/pkg/util"
++)
++
++// setLabelOpts sets the label options of the SecurityConfig according to the
++// input.
++func setLabelOpts(s *specgen.SpecGenerator, runtime *libpod.Runtime, pidConfig specgen.Namespace, ipcConfig specgen.Namespace) error {
++	if !runtime.EnableLabeling() || s.IsPrivileged() {
++		s.SelinuxOpts = selinux.DisableSecOpt()
++		return nil
++	}
++
++	var labelOpts []string
++	if pidConfig.IsHost() {
++		labelOpts = append(labelOpts, selinux.DisableSecOpt()...)
++	} else if pidConfig.IsContainer() {
++		ctr, err := runtime.LookupContainer(pidConfig.Value)
++		if err != nil {
++			return fmt.Errorf("container %q not found: %w", pidConfig.Value, err)
++		}
++		secopts, err := selinux.DupSecOpt(ctr.ProcessLabel())
++		if err != nil {
++			return fmt.Errorf("failed to duplicate label %q : %w", ctr.ProcessLabel(), err)
++		}
++		labelOpts = append(labelOpts, secopts...)
++	}
++
++	if ipcConfig.IsHost() {
++		labelOpts = append(labelOpts, selinux.DisableSecOpt()...)
++	} else if ipcConfig.IsContainer() {
++		ctr, err := runtime.LookupContainer(ipcConfig.Value)
++		if err != nil {
++			return fmt.Errorf("container %q not found: %w", ipcConfig.Value, err)
++		}
++		secopts, err := selinux.DupSecOpt(ctr.ProcessLabel())
++		if err != nil {
++			return fmt.Errorf("failed to duplicate label %q : %w", ctr.ProcessLabel(), err)
++		}
++		labelOpts = append(labelOpts, secopts...)
++	}
++
++	s.SelinuxOpts = append(s.SelinuxOpts, labelOpts...)
++	return nil
++}
++
++func setupApparmor(s *specgen.SpecGenerator, rtc *config.Config, g *generate.Generator) error {
++	hasProfile := len(s.ApparmorProfile) > 0
++	if !apparmor.IsEnabled() {
++		if hasProfile && s.ApparmorProfile != "unconfined" {
++			return fmt.Errorf("apparmor profile %q specified, but Apparmor is not enabled on this system", s.ApparmorProfile)
++		}
++		return nil
++	}
++	// If privileged and caller did not specify apparmor profiles return
++	if s.IsPrivileged() && !hasProfile {
++		return nil
++	}
++	if !hasProfile {
++		s.ApparmorProfile = rtc.Containers.ApparmorProfile
++	}
++	if len(s.ApparmorProfile) > 0 {
++		g.SetProcessApparmorProfile(s.ApparmorProfile)
++	}
++
++	return nil
++}
++
++func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator, newImage *libimage.Image, rtc *config.Config) error {
++	var (
++		caplist []string
++		err     error
++	)
++	// HANDLE CAPABILITIES
++	// NOTE: Must happen before SECCOMP
++	if s.IsPrivileged() {
++		g.SetupPrivileged(true)
++		caplist, err = capabilities.BoundingSet()
++		if err != nil {
++			return err
++		}
++	} else {
++		mergedCaps, err := capabilities.MergeCapabilities(rtc.Containers.DefaultCapabilities.Get(), s.CapAdd, s.CapDrop)
++		if err != nil {
++			return err
++		}
++		boundingSet, err := capabilities.BoundingSet()
++		if err != nil {
++			return err
++		}
++		boundingCaps := make(map[string]any)
++		for _, b := range boundingSet {
++			boundingCaps[b] = b
++		}
++		for _, c := range mergedCaps {
++			if _, ok := boundingCaps[c]; ok {
++				caplist = append(caplist, c)
++			}
++		}
++
++		privCapsRequired := []string{}
++
++		// If the container image specifies a label with a
++		// capabilities.ContainerImageLabel then split the comma separated list
++		// of capabilities and record them.  This list indicates the only
++		// capabilities, required to run the container.
++		var capsRequiredRequested []string
++		for key, val := range s.Labels {
++			if slices.Contains(capabilities.ContainerImageLabels, key) {
++				capsRequiredRequested = strings.Split(val, ",")
++			}
++		}
++		if !s.IsPrivileged() && len(capsRequiredRequested) == 1 && capsRequiredRequested[0] == "" {
++			caplist = []string{}
++		} else if !s.IsPrivileged() && len(capsRequiredRequested) > 0 {
++			// Pass capRequiredRequested in CapAdd field to normalize capabilities names
++			capsRequired, err := capabilities.MergeCapabilities(nil, capsRequiredRequested, nil)
++			if err != nil {
++				return fmt.Errorf("capabilities requested by user or image are not valid: %q: %w", strings.Join(capsRequired, ","), err)
++			}
++			// Verify all capRequired are in the capList
++			for _, cap := range capsRequired {
++				if !slices.Contains(caplist, cap) {
++					privCapsRequired = append(privCapsRequired, cap)
++				}
++			}
++			if len(privCapsRequired) == 0 {
++				caplist = capsRequired
++			} else {
++				logrus.Errorf("Capabilities requested by user or image are not allowed by default: %q", strings.Join(privCapsRequired, ","))
++			}
++		}
++	}
++
++	configSpec := g.Config
++	configSpec.Process.Capabilities.Ambient = []string{}
++
++	// Always unset the inheritable capabilities similarly to what the Linux kernel does
++	// They are used only when using capabilities with uid != 0.
++	configSpec.Process.Capabilities.Inheritable = []string{}
++	configSpec.Process.Capabilities.Bounding = caplist
++
++	user, _, _ := strings.Cut(s.User, ":")
++
++	if (user == "" && s.UserNS.NSMode != specgen.KeepID) || user == "root" || user == "0" {
++		configSpec.Process.Capabilities.Effective = caplist
++		configSpec.Process.Capabilities.Permitted = caplist
++	} else {
++		mergedCaps, err := capabilities.MergeCapabilities(nil, s.CapAdd, nil)
++		if err != nil {
++			return fmt.Errorf("capabilities requested by user are not valid: %q: %w", strings.Join(s.CapAdd, ","), err)
++		}
++		boundingSet, err := capabilities.BoundingSet()
++		if err != nil {
++			return err
++		}
++		boundingCaps := make(map[string]any)
++		for _, b := range boundingSet {
++			boundingCaps[b] = b
++		}
++		var userCaps []string
++		for _, c := range mergedCaps {
++			if _, ok := boundingCaps[c]; ok {
++				userCaps = append(userCaps, c)
++			}
++		}
++		configSpec.Process.Capabilities.Effective = userCaps
++		configSpec.Process.Capabilities.Permitted = userCaps
++
++		// Ambient capabilities were added to Linux 4.3.  Set ambient
++		// capabilities only when the kernel supports them.
++		if supportAmbientCapabilities() {
++			configSpec.Process.Capabilities.Ambient = userCaps
++			configSpec.Process.Capabilities.Inheritable = userCaps
++		}
++	}
++
++	if s.NoNewPrivileges != nil {
++		g.SetProcessNoNewPrivileges(*s.NoNewPrivileges)
++	}
++
++	if err := setupApparmor(s, rtc, g); err != nil {
++		return err
++	}
++
++	// HANDLE SECCOMP
++	if s.SeccompProfilePath != "unconfined" {
++		seccompConfig, err := getSeccompConfig(s, configSpec, newImage)
++		if err != nil {
++			return err
++		}
++		configSpec.Linux.Seccomp = seccompConfig
++	}
++
++	// Clear default Seccomp profile from Generator for unconfined containers
++	// and privileged containers which do not specify a seccomp profile.
++	if s.SeccompProfilePath == "unconfined" || (s.IsPrivileged() && s.SeccompProfile == "" && (s.SeccompProfilePath == "" || s.SeccompProfilePath == config.SeccompOverridePath || s.SeccompProfilePath == config.SeccompDefaultPath)) {
++		configSpec.Linux.Seccomp = nil
++	}
++
++	if s.ReadOnlyFilesystem != nil {
++		g.SetRootReadonly(*s.ReadOnlyFilesystem)
++	}
++
++	noUseIPC := s.IpcNS.NSMode == specgen.FromContainer || s.IpcNS.NSMode == specgen.FromPod || s.IpcNS.NSMode == specgen.Host
++	noUseNet := s.NetNS.NSMode == specgen.FromContainer || s.NetNS.NSMode == specgen.FromPod || s.NetNS.NSMode == specgen.Host
++	noUseUTS := s.UtsNS.NSMode == specgen.FromContainer || s.UtsNS.NSMode == specgen.FromPod || s.UtsNS.NSMode == specgen.Host
++
++	// Add default sysctls
++	defaultSysctls, err := util.ValidateSysctls(rtc.Sysctls())
++	if err != nil {
++		return err
++	}
++	for sysctlKey, sysctlVal := range defaultSysctls {
++		// Ignore mqueue sysctls if --ipc=host
++		if noUseIPC && strings.HasPrefix(sysctlKey, "fs.mqueue.") {
++			logrus.Infof("Sysctl %s=%s ignored in containers.conf, since IPC Namespace set to %q", sysctlKey, sysctlVal, s.IpcNS.NSMode)
++
++			continue
++		}
++
++		// Ignore net sysctls if --net=host
++		if noUseNet && strings.HasPrefix(sysctlKey, "net.") {
++			logrus.Infof("Sysctl %s=%s ignored in containers.conf, since Network Namespace set to host", sysctlKey, sysctlVal)
++			continue
++		}
++
++		// Ignore uts sysctls if --uts=host
++		if noUseUTS && (strings.HasPrefix(sysctlKey, "kernel.domainname") || strings.HasPrefix(sysctlKey, "kernel.hostname")) {
++			logrus.Infof("Sysctl %s=%s ignored in containers.conf, since UTS Namespace set to host", sysctlKey, sysctlVal)
++			continue
++		}
++
++		g.AddLinuxSysctl(sysctlKey, sysctlVal)
++	}
++
++	for sysctlKey, sysctlVal := range s.Sysctl {
++		if s.IpcNS.IsHost() && strings.HasPrefix(sysctlKey, "fs.mqueue.") {
++			return fmt.Errorf("sysctl %s=%s can't be set since IPC Namespace set to host: %w", sysctlKey, sysctlVal, define.ErrInvalidArg)
++		}
++
++		// Ignore net sysctls if --net=host
++		if s.NetNS.IsHost() && strings.HasPrefix(sysctlKey, "net.") {
++			return fmt.Errorf("sysctl %s=%s can't be set since Network Namespace set to host: %w", sysctlKey, sysctlVal, define.ErrInvalidArg)
++		}
++
++		// Ignore uts sysctls if --uts=host
++		if s.UtsNS.IsHost() && (strings.HasPrefix(sysctlKey, "kernel.domainname") || strings.HasPrefix(sysctlKey, "kernel.hostname")) {
++			return fmt.Errorf("sysctl %s=%s can't be set since UTS Namespace set to host: %w", sysctlKey, sysctlVal, define.ErrInvalidArg)
++		}
++
++		g.AddLinuxSysctl(sysctlKey, sysctlVal)
++	}
++
++	return nil
++}
+diff --git a/pkg/specgen/generate/storage.go b/pkg/specgen/generate/storage.go
+index 3f01f62..ad52152 100644
+--- a/pkg/specgen/generate/storage.go
++++ b/pkg/specgen/generate/storage.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package generate
+ 
+diff --git a/pkg/specgen/generate/storage_radix.go b/pkg/specgen/generate/storage_radix.go
+new file mode 100644
+index 0000000..e84b336
+--- /dev/null
++++ b/pkg/specgen/generate/storage_radix.go
+@@ -0,0 +1,14 @@
++//go:build !remote && radix
++
++package generate
++
++import (
++	"context"
++
++	"go.podman.io/common/libimage"
++)
++
++func imageRunPath(_ context.Context, _ *libimage.Image) (string, error) {
++	// The images of Radix are Linux's, whose run folder is /run.
++	return "/run", nil
++}
+diff --git a/pkg/specgen/generate/validate_radix.go b/pkg/specgen/generate/validate_radix.go
+new file mode 100644
+index 0000000..c9ef396
+--- /dev/null
++++ b/pkg/specgen/generate/validate_radix.go
+@@ -0,0 +1,11 @@
++//go:build !remote && radix
++
++package generate
++
++import "go.podman.io/podman/v6/pkg/specgen"
++
++// verifyContainerResources does nothing: Hull takes the resource limits from
++// the specification, and Podman has no cgroups to check them against.
++func verifyContainerResources(_ *specgen.SpecGenerator) ([]string, error) {
++	return nil, nil
++}
+diff --git a/pkg/specgen/resources_radix.go b/pkg/specgen/resources_radix.go
+new file mode 100644
+index 0000000..3a9cb3b
+--- /dev/null
++++ b/pkg/specgen/resources_radix.go
+@@ -0,0 +1,33 @@
++//go:build radix
++
++package specgen
++
++import (
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/storage/pkg/unshare"
++)
++
++func (s *SpecGenerator) InitResourceLimits(rtc *config.Config) {
++	if s.ResourceLimits == nil || s.ResourceLimits.Pids == nil {
++		if s.CgroupsMode != "disabled" {
++			limit := rtc.PidsLimit()
++			if limit != 0 {
++				if s.ResourceLimits == nil {
++					s.ResourceLimits = &spec.LinuxResources{}
++				}
++				s.ResourceLimits.Pids = &spec.LinuxPids{
++					Limit: &limit,
++				}
++			}
++		}
++		return
++	}
++
++	// Rootless with cgroupfs the pids controller is often not delegated, and a
++	// new cgroup has no pids limit anyway, so do not ask the runtime to set one.
++	if limit := s.ResourceLimits.Pids.Limit; (limit == nil || *limit <= 0) &&
++		unshare.IsRootless() && rtc.Engine.CgroupManager != config.SystemdCgroupsManager {
++		s.ResourceLimits.Pids = nil
++	}
++}
+diff --git a/pkg/util/utils_radix.go b/pkg/util/utils_radix.go
+new file mode 100644
+index 0000000..ec5d74d
+--- /dev/null
++++ b/pkg/util/utils_radix.go
+@@ -0,0 +1,78 @@
++//go:build radix
++
++package util
++
++import (
++	"errors"
++	"os"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"golang.org/x/sys/unix"
++)
++
++var errNotADevice = errors.New("not a device node")
++
++// GetContainerPidInformationDescriptors returns the format descriptors of
++// podman top, which runs the ps of the container's image: the AIX format
++// descriptors that Linux's ps supports.
++func GetContainerPidInformationDescriptors() ([]string, error) {
++	return []string{
++		"args",
++		"comm",
++		"etime",
++		"group",
++		"nice",
++		"pcpu",
++		"pgid",
++		"pid",
++		"ppid",
++		"rgroup",
++		"ruser",
++		"time",
++		"tty",
++		"user",
++		"vsz",
++	}, nil
++}
++
++func AddPrivilegedDevices(_ *generate.Generator, _ bool) error {
++	return nil
++}
++
++// DeviceFromPath makes the spec's device of a device node of the machine, as
++// Linux does with the same numbers.
++func DeviceFromPath(path string) (*spec.LinuxDevice, error) {
++	var stat unix.Stat_t
++	err := unix.Lstat(path, &stat)
++	if err != nil {
++		return nil, err
++	}
++	var (
++		devType   string
++		mode      = stat.Mode
++		devNumber = uint64(stat.Rdev) //nolint: unconvert
++		m         = os.FileMode(mode)
++	)
++
++	switch {
++	case mode&unix.S_IFBLK == unix.S_IFBLK:
++		devType = "b"
++	case mode&unix.S_IFCHR == unix.S_IFCHR:
++		devType = "c"
++	case mode&unix.S_IFIFO == unix.S_IFIFO:
++		devType = "p"
++	default:
++		return nil, errNotADevice
++	}
++
++	return &spec.LinuxDevice{
++		Type:     devType,
++		Path:     path,
++		FileMode: &m,
++		UID:      &stat.Uid,
++		GID:      &stat.Gid,
++		Major:    int64(unix.Major(devNumber)),
++		Minor:    int64(unix.Minor(devNumber)),
++	}, nil
++}
+diff --git a/pkg/util/utils_unsupported.go b/pkg/util/utils_unsupported.go
+index fb3329a..e9f2372 100644
+--- a/pkg/util/utils_unsupported.go
++++ b/pkg/util/utils_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || windows || freebsd
++//go:build darwin || windows || freebsd || radix
+ 
+ package util
+ 

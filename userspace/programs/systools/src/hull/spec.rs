@@ -325,7 +325,7 @@ mod tests {
             assert_eq!(plan.namespaces.user.is_new(), rootless.is_some());
             // runc's file asks for a network of its own, which here is a
             // space on the default segment.
-            let space = Network::Space { segment: "default".into(), publish: Vec::new() };
+            let space = Network::Space { segment: Some("default".into()), publish: Vec::new() };
             let network = if rootless.is_some() { Network::Host } else { space };
             assert_eq!(plan.network, network);
             assert!(plan.notes.is_empty(), "{:?}", plan.notes);

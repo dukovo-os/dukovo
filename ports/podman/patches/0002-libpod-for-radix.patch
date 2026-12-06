@@ -1,0 +1,2771 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Libpod on Radix (ADR 0641)
+
+Libpod on Radix is what it is on FreeBSD, with Hull for the OCI runtime
+and hull-monitor for conmon, whose command lines they keep (PR 5a). Files
+for FreeBSD are copied to _radix.go with the changes Radix needs:
+- a container's network is Hull's (annotation org.dukovo.hull.network
+  none), so Podman enters and sets up no network namespace here and
+  refuses --network container:ID and pasta; and no socket reserves a
+  published port before the monitor starts, as hull-network's
+  publication holds the machine's port in the kernel and would find it
+  taken (oci_conmon_common.go);
+- statistics come from hull events --stats ID, whose JSON is runc's;
+  libpod/runtimestats reads it, in a package that builds on every system
+  so that its test runs where Podman is built;
+- podman top and pod top run ps in the container;
+- the container's monitor keeps its health check timer, which systemd
+  keeps on Linux (healthcheck_radix.go): Podman names the command that
+  runs one check on the monitor's command line, and sets, starts and
+  stops the timer with lines on the ctl fifo;
+- a container's oom_score_adj is its own, as Hull keeps it, and is not
+  clamped to a value Podman reads from /proc/self, which Radix has not;
+- the host's memory, uptime and processors come from /processes (info);
+- the disk usage of the graph root is read with statvfs;
+- the files named for FreeBSD alone take radix beside it, and the
+  platform OS libpod reports is the image platform's;
+- a person's Podman opens its storage without moving into a user
+  namespace (runtime_userns_radix.go), as Hull gives a container its
+  owners through the kernel's owner maps (ADR 0632), and the owners of a
+  file it writes for a container are kept in the file's record, as
+  idtools keeps them (chownWritten);
+- a person's container that keeps the person's user namespace, as a
+  rootless container on Linux keeps the one its Podman runs in, gets a
+  namespace with the person's maps in the runtime's specification
+  (addPersonsUserNamespace): Radix has no namespace of the person's to
+  keep, and Hull makes the map; the container's storage keeps the ids the
+  container shows in records, so its layer is never given other owners;
+- a volume takes the owners and mode its folder in the image shows, and
+  a file it writes is given the mode a container shows, through idtools'
+  ShownStat and SafeChmod, which read and write the record on Radix and
+  are stat and chmod elsewhere.
+
+diff --git a/libpod/boltdb_state.go b/libpod/boltdb_state.go
+index 25de91b..53497fb 100644
+--- a/libpod/boltdb_state.go
++++ b/libpod/boltdb_state.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/boltdb_state_internal.go b/libpod/boltdb_state_internal.go
+index 5170845..dd05b3f 100644
+--- a/libpod/boltdb_state_internal.go
++++ b/libpod/boltdb_state_internal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container.go b/libpod/container.go
+index 618c863..0c887a8 100644
+--- a/libpod/container.go
++++ b/libpod/container.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_api.go b/libpod/container_api.go
+index 9371c6e..968b935 100644
+--- a/libpod/container_api.go
++++ b/libpod/container_api.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_commit.go b/libpod/container_commit.go
+index eb937e9..9731266 100644
+--- a/libpod/container_commit.go
++++ b/libpod/container_commit.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_config.go b/libpod/container_config.go
+index 28f33ba..62dd6fc 100644
+--- a/libpod/container_config.go
++++ b/libpod/container_config.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_copy_common.go b/libpod/container_copy_common.go
+index 78bbf39..e636e89 100644
+--- a/libpod/container_copy_common.go
++++ b/libpod/container_copy_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_copy_radix.go b/libpod/container_copy_radix.go
+new file mode 100644
+index 0000000..0c659a8
+--- /dev/null
++++ b/libpod/container_copy_radix.go
+@@ -0,0 +1,18 @@
++//go:build !remote && radix
++
++package libpod
++
++import "context"
++
++// joinMountAndExec runs f directly: Hull attaches the container's mounts in
++// the view of its own, and the root Podman reads is the layer's folder, which
++// the host reaches as it is.
++func (c *Container) joinMountAndExec(f func() error) error {
++	return f()
++}
++
++// resolveCopyTarget uses resolvePath for both running and stopped containers,
++// for the reason joinMountAndExec runs f directly.
++func (c *Container) resolveCopyTarget(ctx context.Context, mountPoint string, containerPath string) (pathResolution, error) {
++	return c.resolvePath(ctx, mountPoint, containerPath)
++}
+diff --git a/libpod/container_exec.go b/libpod/container_exec.go
+index 9f15f97..339f6d5 100644
+--- a/libpod/container_exec.go
++++ b/libpod/container_exec.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_graph.go b/libpod/container_graph.go
+index edbb783..9705a96 100644
+--- a/libpod/container_graph.go
++++ b/libpod/container_graph.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_inspect.go b/libpod/container_inspect.go
+index c9c1f6d..3cfed65 100644
+--- a/libpod/container_inspect.go
++++ b/libpod/container_inspect.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_inspect_radix.go b/libpod/container_inspect_radix.go
+new file mode 100644
+index 0000000..7fdd4c9
+--- /dev/null
++++ b/libpod/container_inspect_radix.go
+@@ -0,0 +1,52 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"fmt"
++
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++func (c *Container) platformInspectContainerHostConfig(ctrSpec *spec.Spec, hostConfig *define.InspectContainerHostConfig) error {
++	// PID namespace mode: each container has its own process numbers
++	// (ADR 0631), so the mode is Linux's.
++	pidMode := ""
++	if c.config.PIDNsCtr != "" {
++		pidMode = fmt.Sprintf("container:%s", c.config.PIDNsCtr)
++	} else if ctrSpec.Linux != nil {
++		for _, ns := range ctrSpec.Linux.Namespaces {
++			if ns.Type == spec.PIDNamespace {
++				if ns.Path != "" {
++					pidMode = fmt.Sprintf("ns:%s", ns.Path)
++				} else {
++					pidMode = "private"
++				}
++				break
++			}
++		}
++		if pidMode == "" {
++			pidMode = "host"
++		}
++	}
++	hostConfig.PidMode = pidMode
++
++	// UTS namespace mode
++	hostConfig.UTSMode = c.NamespaceMode(spec.UTSNamespace, ctrSpec)
++
++	// Devices
++	// Do not include if privileged - assumed that all devices will be
++	// included.
++	var err error
++	hostConfig.Devices, err = c.GetDevices(hostConfig.Privileged, *ctrSpec, map[string]string{})
++	if err != nil {
++		return err
++	}
++
++	// The size of the container's terminal is not read: {0, 0} is what
++	// Linux's answers where it cannot read it.
++	hostConfig.ConsoleSize = []uint{0, 0}
++
++	return nil
++}
+diff --git a/libpod/container_internal.go b/libpod/container_internal.go
+index c14be24..e39a02e 100644
+--- a/libpod/container_internal.go
++++ b/libpod/container_internal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -2826,7 +2826,7 @@ func (c *Container) extractSecretToCtrStorage(secr *ContainerSecret) error {
+ 	if err := idtools.SafeLchown(secretFile, int(hostUID), int(hostGID)); err != nil {
+ 		return err
+ 	}
+-	if err := os.Chmod(secretFile, os.FileMode(secr.Mode)); err != nil {
++	if err := idtools.SafeChmod(secretFile, os.FileMode(secr.Mode)); err != nil {
+ 		return err
+ 	}
+ 	if err := c.relabel(secretFile, c.config.MountLabel, false); err != nil {
+diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
+index cfa2f64..177fc0b 100644
+--- a/libpod/container_internal_common.go
++++ b/libpod/container_internal_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -18,7 +18,6 @@ import (
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+-	"syscall"
+ 	"time"
+ 
+ 	metadata "github.com/checkpoint-restore/checkpointctl/lib"
+@@ -2979,7 +2978,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
+ 			if err != nil {
+ 				return "", "", fmt.Errorf("failed to create temporary passwd file: %w", err)
+ 			}
+-			if err := os.Chmod(passwdFile, 0o644); err != nil {
++			if err := idtools.SafeChmod(passwdFile, 0o644); err != nil {
+ 				return "", "", err
+ 			}
+ 			passwdPath = passwdFile
+@@ -3025,7 +3024,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
+ 			if err != nil {
+ 				return "", "", fmt.Errorf("failed to create temporary group file: %w", err)
+ 			}
+-			if err := os.Chmod(groupFile, 0o644); err != nil {
++			if err := idtools.SafeChmod(groupFile, 0o644); err != nil {
+ 				return "", "", err
+ 			}
+ 			groupPath = groupFile
+@@ -3180,38 +3179,42 @@ func (c *Container) fixVolumePermissionsUnlocked(v *ContainerNamedVolume, vol *V
+ 		}
+ 		st, err := os.Lstat(finalPath)
+ 		if err == nil {
+-			if stat, ok := st.Sys().(*syscall.Stat_t); ok {
+-				uid, gid := int(stat.Uid), int(stat.Gid)
+-
+-				// If the volume is idmapped then undo the conversion to obtain the desired UID/GID in the container
+-				if c.config.IDMappings.UIDMap != nil && idmapped {
+-					p := idtools.IDPair{
+-						UID: uid,
+-						GID: gid,
+-					}
+-					mappings := idtools.NewIDMappingsFromMaps(c.config.IDMappings.UIDMap, c.config.IDMappings.GIDMap)
+-					newUID, newGID, err := mappings.ToContainer(p)
+-					if err != nil {
+-						return fmt.Errorf("mapping user %d:%d: %w", uid, gid, err)
+-					}
+-					uid, gid = newUID, newGID
+-				}
++			// The owners and mode the container shows for its folder,
++			// which on Radix are kept in the folder's record.
++			shown, err := idtools.ShownStat(finalPath, st)
++			if err != nil {
++				return err
++			}
++			uid, gid := shown.IDs.UID, shown.IDs.GID
+ 
+-				if err := idtools.SafeLchown(mountPoint, uid, gid); err != nil {
+-					return err
++			// If the volume is idmapped then undo the conversion to obtain the desired UID/GID in the container
++			if c.config.IDMappings.UIDMap != nil && idmapped {
++				p := idtools.IDPair{
++					UID: uid,
++					GID: gid,
++				}
++				mappings := idtools.NewIDMappingsFromMaps(c.config.IDMappings.UIDMap, c.config.IDMappings.GIDMap)
++				newUID, newGID, err := mappings.ToContainer(p)
++				if err != nil {
++					return fmt.Errorf("mapping user %d:%d: %w", uid, gid, err)
+ 				}
++				uid, gid = newUID, newGID
++			}
+ 
+-				// UID/GID 0 are sticky - if we chown to root,
+-				// we stop chowning thereafter.
+-				if uid == 0 && gid == 0 && vol.state.NeedsChown {
+-					vol.state.NeedsChown = false
++			if err := idtools.SafeLchown(mountPoint, uid, gid); err != nil {
++				return err
++			}
+ 
+-					if err := vol.save(); err != nil {
+-						return fmt.Errorf("saving volume %q state to database: %w", vol.Name(), err)
+-					}
++			// UID/GID 0 are sticky - if we chown to root,
++			// we stop chowning thereafter.
++			if uid == 0 && gid == 0 && vol.state.NeedsChown {
++				vol.state.NeedsChown = false
++
++				if err := vol.save(); err != nil {
++					return fmt.Errorf("saving volume %q state to database: %w", vol.Name(), err)
+ 				}
+ 			}
+-			if err := os.Chmod(mountPoint, st.Mode()); err != nil {
++			if err := idtools.SafeChmod(mountPoint, shown.Mode); err != nil {
+ 				return err
+ 			}
+ 			if err := setVolumeAtime(mountPoint, st); err != nil {
+@@ -3258,9 +3261,13 @@ func (c *Container) ChangeHostPathOwnership(src string, recurse bool, uid, gid i
+ 		if err != nil {
+ 			return err
+ 		}
++		shown, err := idtools.ShownStat(src, st)
++		if err != nil {
++			return err
++		}
+ 
+ 		// If labels are different, might be on a tmpfs
+-		if int(st.Sys().(*syscall.Stat_t).Uid) == uid && int(st.Sys().(*syscall.Stat_t).Gid) == gid {
++		if shown.IDs.UID == uid && shown.IDs.GID == gid {
+ 			return nil
+ 		}
+ 	}
+@@ -3276,6 +3283,11 @@ func (c *Container) umask() (uint32, error) {
+ }
+ 
+ func maybeClampOOMScoreAdj(oomScoreValue int) (int, error) {
++	// On Radix a container's score is its own: Hull keeps it and linuxd
++	// shows it, and nothing Podman inherits bounds it.
++	if runtime.GOOS == "radix" {
++		return oomScoreValue, nil
++	}
+ 	v, err := os.ReadFile("/proc/self/oom_score_adj")
+ 	if err != nil {
+ 		return oomScoreValue, err
+diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
+new file mode 100644
+index 0000000..e686639
+--- /dev/null
++++ b/libpod/container_internal_radix.go
+@@ -0,0 +1,421 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"syscall"
++	"time"
++
++	securejoin "github.com/cyphar/filepath-securejoin"
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/common/libnetwork/types"
++	"go.podman.io/common/pkg/umask"
++	"go.podman.io/podman/v6/pkg/rootless"
++	"golang.org/x/sys/unix"
++)
++
++var bindOptions = []string{}
++
++func (c *Container) mountSHM(_ string) error {
++	return nil
++}
++
++func (c *Container) unmountSHM(_ string) error {
++	return nil
++}
++
++// prepare mounts the container and sets up other required resources like net
++// namespaces
++func (c *Container) prepare(ctx context.Context) error {
++	var (
++		wg                              sync.WaitGroup
++		ctrNS                           string
++		networkStatus                   map[string]types.StatusBlock
++		createNetNSErr, mountStorageErr error
++		mountPoint                      string
++		tmpStateLock                    sync.Mutex
++	)
++
++	wg.Add(2)
++
++	go func() {
++		defer wg.Done()
++		// Set up network namespace if not already set up
++		noNetNS := c.state.NetNS == ""
++		if c.config.CreateNetNS && noNetNS && !c.config.PostConfigureNetNS {
++			c.reservedPorts, createNetNSErr = c.bindPorts()
++			if createNetNSErr != nil {
++				return
++			}
++			ctrNS, networkStatus, createNetNSErr = c.runtime.createNetNS(c)
++			if createNetNSErr != nil {
++				return
++			}
++
++			tmpStateLock.Lock()
++			defer tmpStateLock.Unlock()
++
++			// Assign NetNS attributes to container
++			c.state.NetNS = ctrNS
++			c.state.NetworkStatus = networkStatus
++		}
++	}()
++	// Mount storage if not mounted
++	go func() {
++		defer wg.Done()
++		mountPoint, mountStorageErr = c.mountStorage(ctx)
++
++		if mountStorageErr != nil {
++			return
++		}
++
++		tmpStateLock.Lock()
++		defer tmpStateLock.Unlock()
++
++		// Finish up mountStorage
++		c.state.Mounted = true
++		c.state.Mountpoint = mountPoint
++
++		logrus.Debugf("Created root filesystem for container %s at %s", c.ID(), c.state.Mountpoint)
++	}()
++
++	wg.Wait()
++
++	var createErr error
++	if createNetNSErr != nil {
++		createErr = createNetNSErr
++	}
++	if mountStorageErr != nil {
++		if createErr != nil {
++			logrus.Errorf("Preparing container %s: %v", c.ID(), createErr)
++		}
++		createErr = mountStorageErr
++	}
++
++	// Only trigger storage cleanup if mountStorage was successful.
++	// Otherwise, we may mess up mount counters.
++	if createErr != nil {
++		if mountStorageErr == nil {
++			if err := c.cleanupStorage(); err != nil {
++				// createErr is guaranteed non-nil, so print
++				// unconditionally
++				logrus.Errorf("Preparing container %s: %v", c.ID(), createErr)
++				createErr = fmt.Errorf("unmounting storage for container %s after network create failure: %w", c.ID(), err)
++			}
++		}
++		// It's OK to unconditionally trigger network cleanup. If the network
++		// isn't ready it will do nothing.
++		if err := c.cleanupNetwork(); err != nil {
++			logrus.Errorf("Preparing container %s: %v", c.ID(), createErr)
++			createErr = fmt.Errorf("cleaning up container %s network after setup failure: %w", c.ID(), err)
++		}
++		for _, f := range c.reservedPorts {
++			// make sure to close all ports again on errors
++			f.Close()
++		}
++		c.reservedPorts = nil
++		return createErr
++	}
++
++	// Save changes to container state
++	if err := c.save(); err != nil {
++		return err
++	}
++
++	return nil
++}
++
++// cleanupNetwork unmounts and cleans up the container's network
++func (c *Container) cleanupNetwork() error {
++	if c.config.NetNsCtr != "" {
++		return nil
++	}
++	netDisabled, err := c.NetworkDisabled()
++	if err != nil {
++		return err
++	}
++	if netDisabled {
++		return nil
++	}
++
++	// Stop the container's network namespace (if it has one)
++	neterr := c.runtime.teardownNetNS(c)
++
++	// always save even when there was an error
++	err = c.save()
++	if err != nil {
++		if neterr != nil {
++			logrus.Errorf("Unable to clean up network for container %s: %q", c.ID(), neterr)
++		}
++		return err
++	}
++
++	return neterr
++}
++
++// reloadNetwork reloads the network for the given container, recreating
++// firewall rules.
++func (c *Container) reloadNetwork() error {
++	result, err := c.runtime.reloadContainerNetwork(c)
++	if err != nil {
++		return err
++	}
++
++	c.state.NetworkStatus = result
++
++	return c.save()
++}
++
++// addNetworkContainer refuses to join another container's network: a
++// network space has one place on a segment (ADR 0638) and Hull gives each
++// container a space of its own.
++func (c *Container) addNetworkContainer(_ *generate.Generator, ctr string) error {
++	return fmt.Errorf("joining the network of container %s is not supported on Dukovo", ctr)
++}
++
++func isRootlessCgroupSet(_ string) bool {
++	return false
++}
++
++func (c *Container) expectPodCgroup() (bool, error) {
++	return false, nil
++}
++
++func (c *Container) getOCICgroupPath() (string, error) {
++	return "", nil
++}
++
++func openDirectory(path string) (fd int, err error) {
++	return unix.Open(path, unix.O_RDONLY|unix.O_PATH|unix.O_CLOEXEC, 0)
++}
++
++// addNetworkNamespace gives the container a network namespace of its own
++// with no path, as Linux does when the runtime makes it, and tells Hull that
++// the container is on no segment until hull-network puts it on one. Pasta is
++// refused: Dukovo has none, and a person's containers are on the person's
++// own networks (ADR 0638).
++func (c *Container) addNetworkNamespace(g *generate.Generator) error {
++	if c.config.NetMode.IsPasta() {
++		return errors.New("the pasta network is not supported on Dukovo: a person's containers are on their own networks (podman network ls)")
++	}
++	if c.config.CreateNetNS {
++		if err := g.AddOrReplaceLinuxNamespace(string(spec.NetworkNamespace), ""); err != nil {
++			return err
++		}
++		g.AddAnnotation("org.dukovo.hull.network", "none")
++	}
++	return nil
++}
++
++func (c *Container) addSystemdMounts(_ *generate.Generator) error {
++	return nil
++}
++
++func (c *Container) addSharedNamespaces(g *generate.Generator) error {
++	if c.config.NetNsCtr != "" {
++		if err := c.addNetworkContainer(g, c.config.NetNsCtr); err != nil {
++			return err
++		}
++	}
++	if err := c.addPersonsUserNamespace(g); err != nil {
++		return err
++	}
++
++	// The hostname is the spec's, and HOSTNAME is set to it unless the
++	// environment of the container has it already.
++	hostname := c.Hostname()
++	g.SetHostname(hostname)
++	needEnv := true
++	for _, checkEnv := range g.Config.Process.Env {
++		if strings.HasPrefix(checkEnv, "HOSTNAME=") {
++			needEnv = false
++			break
++		}
++	}
++	if needEnv {
++		g.AddProcessEnv("HOSTNAME", hostname)
++	}
++	return nil
++}
++
++func (c *Container) addRootPropagation(_ *generate.Generator, _ []spec.Mount) error {
++	return nil
++}
++
++func (c *Container) setProcessLabel(_ *generate.Generator) {
++}
++
++func (c *Container) setMountLabel(_ *generate.Generator) {
++}
++
++func (c *Container) setCgroupsPath(_ *generate.Generator) error {
++	return nil
++}
++
++func (c *Container) addSpecialDNS(nameservers []string) []string {
++	return nameservers
++}
++
++// check for net=none
++func (c *Container) hasNetNone() bool {
++	return c.state.NetNS == ""
++}
++
++func setVolumeAtime(mountPoint string, st os.FileInfo) error {
++	stat := st.Sys().(*syscall.Stat_t)
++	atime := time.Unix(int64(stat.Atim.Sec), int64(stat.Atim.Nsec)) //nolint: unconvert
++	if err := os.Chtimes(mountPoint, atime, st.ModTime()); err != nil {
++		return err
++	}
++	return nil
++}
++
++func (c *Container) makeHostnameBindMount() error {
++	return nil
++}
++
++func (c *Container) getConmonPidFd() int {
++	// No pidfd is kept for the monitor: WaitForExit polls its pid.
++	return -1
++}
++
++type safeMountInfo struct {
++	// mountPoint is the mount point.
++	mountPoint string
++}
++
++// Close releases the resources allocated with the safe mount info.
++func (s *safeMountInfo) Close() {
++}
++
++// safeMountSubPath securely mounts a subpath inside a volume to a new temporary location.
++// The function checks that the subpath is a valid subpath within the volume and that it
++// does not escape the boundaries of the mount point (volume).
++//
++// The caller is responsible for closing the file descriptor and unmounting the subpath
++// when it's no longer needed.
++func (c *Container) safeMountSubPath(mountPoint, subpath string) (s *safeMountInfo, err error) {
++	path, err := securejoin.SecureJoin(mountPoint, subpath)
++	if err != nil {
++		return nil, err
++	}
++	return &safeMountInfo{mountPoint: path}, nil
++}
++
++func (c *Container) makePlatformMtabLink(etcInTheContainerFd, rootUID, rootGID int) error {
++	// If /etc/mtab does not exist in container image, then we need to
++	// create it, so that mount command within the container will work.
++	err := unix.Symlinkat("/proc/mounts", etcInTheContainerFd, "mtab")
++	if err != nil && !errors.Is(err, os.ErrExist) {
++		return fmt.Errorf("creating /etc/mtab symlink: %w", err)
++	}
++	// If the symlink was created, then also chown it to root in the container
++	if err == nil && (rootUID != 0 || rootGID != 0) {
++		err = unix.Fchownat(etcInTheContainerFd, "mtab", rootUID, rootGID, unix.AT_SYMLINK_NOFOLLOW)
++		if err != nil {
++			return fmt.Errorf("chown /etc/mtab: %w", err)
++		}
++	}
++	return nil
++}
++
++// getPlatformRunPath is /run: the programs of every image Podman runs on
++// Dukovo are Linux's.
++func (c *Container) getPlatformRunPath() (string, error) {
++	return "/run", nil
++}
++
++func (c *Container) addMaskedPaths(g *generate.Generator) {
++	if !c.config.Privileged && g.Config != nil && g.Config.Linux != nil && len(g.Config.Linux.MaskedPaths) > 0 {
++		g.AddLinuxMaskedPaths("/sys/devices/virtual/powercap")
++	}
++}
++
++func (c *Container) hasPrivateUTS() bool {
++	// Hull gives each container a UTS namespace of its own.
++	return true
++}
++
++// hasCapSysResource returns whether the current process has CAP_SYS_RESOURCE.
++func hasCapSysResource() (bool, error) {
++	return true, nil
++}
++
++// containerPathIsFile returns true if the given containerPath is a file
++func containerPathIsFile(unsafeRoot string, containerPath string) (bool, error) {
++	// SecureJoin is enough, since this is only called before the container
++	// is started and so is not subject to races with its process.
++	path, err := securejoin.SecureJoin(unsafeRoot, containerPath)
++	if err != nil {
++		return false, err
++	}
++
++	st, err := os.Lstat(path)
++	if err == nil && !st.IsDir() {
++		return true, nil
++	}
++	return false, err
++}
++
++// createSecretMountPoint creates the mount point of a secret in the directory
++// mounted on /run/secrets, as the OCI runtime cannot create it when that
++// directory is read-only.
++func (c *Container) createSecretMountPoint(srcDir, name string) error {
++	if srcDir == "" {
++		return nil
++	}
++	path, err := securejoin.SecureJoin(srcDir, name)
++	if err != nil {
++		return err
++	}
++	if err := umask.MkdirAllIgnoreUmask(filepath.Dir(path), os.FileMode(0o755)); err != nil {
++		return err
++	}
++	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
++	if err != nil {
++		return err
++	}
++	return f.Close()
++}
++
++// addPersonsUserNamespace gives a person's container that keeps the
++// person's user namespace, as a rootless container on Linux keeps the one
++// its Podman runs in, a namespace with the person's maps: the person as 0
++// and the subordinate range from 1 (ADR 0641). Radix has no namespace of
++// the person's to keep, and Hull makes the map (ADR 0632). The maps go in
++// the runtime's specification alone: the container's storage keeps the
++// ids the container shows in each file's record, so its layer is never
++// given other owners.
++func (c *Container) addPersonsUserNamespace(g *generate.Generator) error {
++	if !rootless.IsRootless() || c.config.UserNsCtr != "" {
++		return nil
++	}
++	for _, ns := range g.Config.Linux.Namespaces {
++		if ns.Type == spec.UserNamespace {
++			return nil
++		}
++	}
++	uids, gids, err := rootless.GetConfiguredMappings(false)
++	if err != nil {
++		return err
++	}
++	if err := g.AddOrReplaceLinuxNamespace(string(spec.UserNamespace), ""); err != nil {
++		return err
++	}
++	for _, m := range uids {
++		g.AddLinuxUIDMapping(uint32(m.HostID), uint32(m.ContainerID), uint32(m.Size))
++	}
++	for _, m := range gids {
++		g.AddLinuxGIDMapping(uint32(m.HostID), uint32(m.ContainerID), uint32(m.Size))
++	}
++	return nil
++}
+diff --git a/libpod/container_log.go b/libpod/container_log.go
+index 75ef55b..5cc039b 100644
+--- a/libpod/container_log.go
++++ b/libpod/container_log.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_log_unsupported.go b/libpod/container_log_unsupported.go
+index a531ac0..23ab9b2 100644
+--- a/libpod/container_log_unsupported.go
++++ b/libpod/container_log_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && ((linux && !systemd) || freebsd)
++//go:build !remote && ((linux && !systemd) || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_path_resolution.go b/libpod/container_path_resolution.go
+index f4d56eb..30e6d84 100644
+--- a/libpod/container_path_resolution.go
++++ b/libpod/container_path_resolution.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_radix.go b/libpod/container_radix.go
+new file mode 100644
+index 0000000..88e056e
+--- /dev/null
++++ b/libpod/container_radix.go
+@@ -0,0 +1,13 @@
++//go:build !remote && radix
++
++package libpod
++
++func networkDisabled(c *Container) (bool, error) {
++	if c.config.CreateNetNS {
++		return false, nil
++	}
++	if !c.config.PostConfigureNetNS {
++		return c.state.NetNS != "", nil
++	}
++	return false, nil
++}
+diff --git a/libpod/container_stat_common.go b/libpod/container_stat_common.go
+index 5cc9b3c..bfc23bc 100644
+--- a/libpod/container_stat_common.go
++++ b/libpod/container_stat_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/container_stat_radix.go b/libpod/container_stat_radix.go
+new file mode 100644
+index 0000000..d0438bb
+--- /dev/null
++++ b/libpod/container_stat_radix.go
+@@ -0,0 +1,15 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"context"
++
++	"go.podman.io/buildah/copier"
++)
++
++// statInContainer uses statOnHost whether the container is running or not,
++// for the reason joinMountAndExec runs f directly (container_copy_radix.go).
++func (c *Container) statInContainer(ctx context.Context, mountPoint string, containerPath string) (*copier.StatForItem, pathResolution, error) {
++	return c.statOnHost(ctx, mountPoint, containerPath)
++}
+diff --git a/libpod/container_top_radix.go b/libpod/container_top_radix.go
+new file mode 100644
+index 0000000..baed0ba
+--- /dev/null
++++ b/libpod/container_top_radix.go
+@@ -0,0 +1,130 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"bufio"
++	"bytes"
++	"errors"
++	"fmt"
++	"os"
++	"strings"
++
++	"github.com/google/shlex"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/util"
++)
++
++var isDescriptor = map[string]bool{}
++
++func init() {
++	allDescriptors, err := util.GetContainerPidInformationDescriptors()
++	if err != nil {
++		// Should never happen
++		logrus.Debugf("failed call to util.GetContainerPidInformationDescriptors()")
++		return
++	}
++	for _, d := range allDescriptors {
++		isDescriptor[d] = true
++	}
++}
++
++// Top gathers statistics about the running processes in a container. It returns a
++// []string for output
++func (c *Container) Top(descriptors []string) ([]string, error) {
++	conStat, err := c.State()
++	if err != nil {
++		return nil, fmt.Errorf("unable to look up state for %s: %w", c.ID(), err)
++	}
++	if conStat != define.ContainerStateRunning {
++		return nil, errors.New("top can only be used on running containers")
++	}
++
++	// Default to 'ps -ef' compatible descriptors, less pcpu: the image's
++	// own ps prints them here, and BusyBox's, which Alpine has, takes
++	// every other one of them but refuses pcpu.
++	if len(strings.Join(descriptors, "")) == 0 {
++		descriptors = []string{"user", "pid", "ppid", "etime", "tty", "time", "args"}
++	}
++
++	// If everything in descriptors is a supported AIX format
++	// descriptor, we use 'ps -ao <descriptors>', otherwise we pass
++	// everything straight through to ps.
++	supportedDescriptors := true
++	for _, d := range descriptors {
++		if _, ok := isDescriptor[d]; !ok {
++			supportedDescriptors = false
++			break
++		}
++	}
++	if supportedDescriptors {
++		descriptors = []string{"-o", strings.Join(descriptors, ",")}
++	}
++
++	// Note that the descriptors to ps(1) must be shlexed (see #12452).
++	psDescriptors := []string{}
++	for _, d := range descriptors {
++		shSplit, err := shlex.Split(d)
++		if err != nil {
++			return nil, fmt.Errorf("parsing ps args: %w", err)
++		}
++		for _, s := range shSplit {
++			if s != "" {
++				psDescriptors = append(psDescriptors, s)
++			}
++		}
++	}
++
++	output, err := c.execPSinContainer(psDescriptors)
++	if err != nil {
++		return nil, fmt.Errorf("executing ps(1) in container: %w", err)
++	}
++
++	return output, nil
++}
++
++// execPSinContainer runs ps(1) of the container's image in the container,
++// as the container's processes are in a view of their own on Dukovo.
++func (c *Container) execPSinContainer(args []string) ([]string, error) {
++	rPipe, wPipe, err := os.Pipe()
++	if err != nil {
++		return nil, err
++	}
++	defer rPipe.Close()
++
++	var errBuf bytes.Buffer
++	streams := new(define.AttachStreams)
++	streams.OutputStream = wPipe
++	streams.ErrorStream = &errBuf
++	streams.AttachOutput = true
++	streams.AttachError = true
++
++	outErrChan := make(chan error)
++	stdout := []string{}
++	go func() {
++		defer close(outErrChan)
++		scanner := bufio.NewScanner(rPipe)
++		for scanner.Scan() {
++			stdout = append(stdout, scanner.Text())
++		}
++		if err := scanner.Err(); err != nil {
++			outErrChan <- err
++		}
++	}()
++
++	config := new(ExecConfig)
++	config.Command = append([]string{"ps"}, args...)
++	ec, err := c.Exec(config, streams, nil, nil)
++	wPipe.Close()
++	if err != nil {
++		return nil, err
++	} else if ec != 0 {
++		return nil, fmt.Errorf("runtime failed with exit status: %d and output: %s", ec, errBuf.String())
++	}
++
++	if err := <-outErrChan; err != nil {
++		return nil, fmt.Errorf("failed to read ps stdout: %w", err)
++	}
++	return stdout, nil
++}
+diff --git a/libpod/container_validate.go b/libpod/container_validate.go
+index 2e264a0..864ab4d 100644
+--- a/libpod/container_validate.go
++++ b/libpod/container_validate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/define/mount_radix.go b/libpod/define/mount_radix.go
+new file mode 100644
+index 0000000..593e261
+--- /dev/null
++++ b/libpod/define/mount_radix.go
+@@ -0,0 +1,11 @@
++//go:build radix
++
++package define
++
++const (
++	// TypeBind is the type for mounting host dir
++	TypeBind = "bind"
++)
++
++// Mount potions for bind
++var BindOptions = []string{TypeBind}
+diff --git a/libpod/define/mount_unsupported.go b/libpod/define/mount_unsupported.go
+index cb8642f..79a1c44 100644
+--- a/libpod/define/mount_unsupported.go
++++ b/libpod/define/mount_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd
++//go:build !linux && !freebsd && !radix
+ 
+ package define
+ 
+diff --git a/libpod/define/version.go b/libpod/define/version.go
+index c38c260..2e5f487 100644
+--- a/libpod/define/version.go
++++ b/libpod/define/version.go
+@@ -5,6 +5,7 @@ import (
+ 	"strconv"
+ 	"time"
+ 
++	"github.com/containerd/platforms"
+ 	"go.podman.io/podman/v6/version"
+ )
+ 
+@@ -55,7 +56,7 @@ func GetVersion() (Version, error) {
+ 		BuiltTime:   time.Unix(buildTime, 0).Format(time.ANSIC),
+ 		Built:       buildTime,
+ 		BuildOrigin: buildOrigin,
+-		OsArch:      runtime.GOOS + "/" + runtime.GOARCH,
+-		Os:          runtime.GOOS,
++		OsArch:      platforms.DefaultSpec().OS + "/" + runtime.GOARCH,
++		Os:          platforms.DefaultSpec().OS,
+ 	}, nil
+ }
+diff --git a/libpod/diff.go b/libpod/diff.go
+index 1974d37..592ba1c 100644
+--- a/libpod/diff.go
++++ b/libpod/diff.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/events.go b/libpod/events.go
+index 96b4d8d..a5e65b8 100644
+--- a/libpod/events.go
++++ b/libpod/events.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/events/events_supported.go b/libpod/events/events_supported.go
+index 825c80a..34e58bd 100644
+--- a/libpod/events/events_supported.go
++++ b/libpod/events/events_supported.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package events
+ 
+diff --git a/libpod/events/events_unsupported.go b/libpod/events/events_unsupported.go
+index a8afd9e..fe93980 100644
+--- a/libpod/events/events_unsupported.go
++++ b/libpod/events/events_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd
++//go:build !linux && !freebsd && !radix
+ 
+ package events
+ 
+diff --git a/libpod/events/filters.go b/libpod/events/filters.go
+index beae9da..5d3e3d7 100644
+--- a/libpod/events/filters.go
++++ b/libpod/events/filters.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package events
+ 
+diff --git a/libpod/events/journal_unsupported.go b/libpod/events/journal_unsupported.go
+index 91be97a..7e18de7 100644
+--- a/libpod/events/journal_unsupported.go
++++ b/libpod/events/journal_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build (linux && !systemd) || freebsd
++//go:build (linux && !systemd) || freebsd || radix
+ 
+ package events
+ 
+diff --git a/libpod/events/logfile.go b/libpod/events/logfile.go
+index 8a9d671..0148630 100644
+--- a/libpod/events/logfile.go
++++ b/libpod/events/logfile.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package events
+ 
+diff --git a/libpod/healthcheck.go b/libpod/healthcheck.go
+index a3d3a68..2c8a087 100644
+--- a/libpod/healthcheck.go
++++ b/libpod/healthcheck.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/healthcheck_config.go b/libpod/healthcheck_config.go
+index c71f9bf..6c9f7cf 100644
+--- a/libpod/healthcheck_config.go
++++ b/libpod/healthcheck_config.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/healthcheck_radix.go b/libpod/healthcheck_radix.go
+new file mode 100644
+index 0000000..ec3de13
+--- /dev/null
++++ b/libpod/healthcheck_radix.go
+@@ -0,0 +1,120 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"math"
++	"os"
++	"path/filepath"
++	"time"
++
++	"github.com/sirupsen/logrus"
++	"golang.org/x/sys/unix"
++)
++
++// No systemd runs a container's health check timers on Radix: the
++// container's monitor, hull-monitor, which lives as long as the container
++// does, keeps the timer. Podman names the command that runs one check on
++// the monitor's command line (createOCIContainer), and these calls set,
++// start and stop the timer with lines of hull-monitor's own on the ctl
++// fifo, where systemd-run's transient timer would be made, restarted and
++// stopped. The timer goes with the monitor when the container ends.
++const (
++	// "11 MILLISECONDS STARTUP": run a check so long after the last one
++	// ended, as --on-unit-inactive does, in place of any timer before.
++	hcMonitorSetTimer = 11
++	// "12 0 0": run a check now, and on the timer after it.
++	hcMonitorStartTimer = 12
++	// "13 STARTUP 0": stop the startup check's timer, or the regular one.
++	hcMonitorStopTimer = 13
++)
++
++// createTimer sets the monitor's timer for the container's health checks.
++func (c *Container) createTimer(interval string, isStartup bool) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	every, err := time.ParseDuration(interval)
++	if err != nil {
++		return fmt.Errorf("health check interval %q of container %s: %w", interval, c.ID(), err)
++	}
++	if every <= 0 {
++		return nil
++	}
++	milliseconds := min(every.Milliseconds(), math.MaxInt32)
++	if err := c.tellMonitor(hcMonitorSetTimer, max(milliseconds, 1), startupFlag(isStartup)); err != nil {
++		return err
++	}
++	c.state.HCUnitName = c.hcUnitName(isStartup)
++	if err := c.save(); err != nil {
++		return fmt.Errorf("saving container %s healthcheck unit name: %w", c.ID(), err)
++	}
++	return nil
++}
++
++// startTimer has the monitor run a check now and then on the timer.
++func (c *Container) startTimer(isStartup bool) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	return c.tellMonitor(hcMonitorStartTimer, 0, 0)
++}
++
++// removeTransientFiles stops the monitor's timer if it is the one
++// isStartup names, the startup check's or the regular one.
++func (c *Container) removeTransientFiles(_ context.Context, isStartup bool, _ string) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	return c.tellMonitor(hcMonitorStopTimer, startupFlag(isStartup), 0)
++}
++
++// healthCheckTimerOff is true where a zero interval asks for no timer, as
++// disableHealthCheckSystemd says on Linux.
++func (c *Container) healthCheckTimerOff(isStartup bool) bool {
++	if c.config.HealthCheckConfig == nil || c.config.HealthCheckConfig.Interval == 0 {
++		return true
++	}
++	return isStartup && (c.config.StartupHealthCheckConfig == nil || c.config.StartupHealthCheckConfig.Interval == 0)
++}
++
++// hcUnitName names the container's timer, as systemd's unit is named, for
++// the state that says a timer is set.
++func (c *Container) hcUnitName(isStartup bool) string {
++	unitName := "libpod-healthcheck-" + c.ID()
++	if isStartup {
++		unitName += "-startup"
++	}
++	return unitName
++}
++
++func startupFlag(isStartup bool) int64 {
++	if isStartup {
++		return 1
++	}
++	return 0
++}
++
++// tellMonitor writes one line to the container's ctl fifo. A container
++// whose monitor has ended has no timer left to set or stop: the fifo then
++// has no reader (ENXIO) or is gone with the bundle (ENOENT), which is not
++// a failure.
++func (c *Container) tellMonitor(kind, first, second int64) error {
++	controlPath := filepath.Join(c.bundlePath(), "ctl")
++	controlFile, err := os.OpenFile(controlPath, unix.O_WRONLY|unix.O_NONBLOCK, 0)
++	if errors.Is(err, unix.ENXIO) || errors.Is(err, unix.ENOENT) {
++		logrus.Debugf("No monitor reads %s for container %s's health check timer", controlPath, c.ID())
++		return nil
++	}
++	if err != nil {
++		return fmt.Errorf("opening %s for container %s's health check timer: %w", controlPath, c.ID(), err)
++	}
++	defer controlFile.Close()
++	if _, err := fmt.Fprintf(controlFile, "%d %d %d\n", kind, first, second); err != nil {
++		return fmt.Errorf("writing to %s for container %s's health check timer: %w", controlPath, c.ID(), err)
++	}
++	return nil
++}
+diff --git a/libpod/info.go b/libpod/info.go
+index a9dec06..dd82b21 100644
+--- a/libpod/info.go
++++ b/libpod/info.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -11,7 +11,6 @@ import (
+ 	"os"
+ 	"runtime"
+ 	"strings"
+-	"syscall"
+ 	"time"
+ 
+ 	"github.com/sirupsen/logrus"
+@@ -253,19 +252,17 @@ func (r *Runtime) storeInfo() (*define.StoreInfo, error) {
+ 	}
+ 	imageInfo := define.ImageStore{Number: len(images)}
+ 
+-	var grStats syscall.Statfs_t
+-	if err := syscall.Statfs(r.store.GraphRoot(), &grStats); err != nil {
++	allocated, used, err := graphRootUsage(r.store.GraphRoot())
++	if err != nil {
+ 		return nil, fmt.Errorf("unable to collect graph root usage for %q: %w", r.store.GraphRoot(), err)
+ 	}
+-	bsize := uint64(grStats.Bsize) //nolint:unconvert,nolintlint // Bsize is not always uint64 on Linux.
+-	allocated := bsize * grStats.Blocks
+ 	info := define.StoreInfo{
+ 		ImageStore:         imageInfo,
+ 		ImageCopyTmpDir:    os.Getenv("TMPDIR"),
+ 		ContainerStore:     conInfo,
+ 		GraphRoot:          r.store.GraphRoot(),
+ 		GraphRootAllocated: allocated,
+-		GraphRootUsed:      allocated - (bsize * grStats.Bfree),
++		GraphRootUsed:      used,
+ 		RunRoot:            r.store.RunRoot(),
+ 		GraphDriverName:    r.store.GraphDriverName(),
+ 		GraphOptions:       nil,
+diff --git a/libpod/info_radix.go b/libpod/info_radix.go
+new file mode 100644
+index 0000000..6de0f52
+--- /dev/null
++++ b/libpod/info_radix.go
+@@ -0,0 +1,104 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"bufio"
++	"fmt"
++	"math"
++	"os"
++	"strconv"
++	"strings"
++
++	"github.com/sirupsen/logrus"
++	"go.podman.io/common/pkg/seccomp"
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/pkg/rootless"
++	"go.podman.io/podman/v6/pkg/util"
++	"go.podman.io/storage/pkg/unshare"
++)
++
++// statsFile lists the kernel's counters, one key a line (radix-proc(5)).
++const statsFile = "/processes/stat"
++
++func (r *Runtime) setPlatformHostInfo(info *define.HostInfo) error {
++	seccompProfilePath, err := DefaultSeccompPath()
++	if err != nil {
++		return fmt.Errorf("getting Seccomp profile path: %w", err)
++	}
++
++	info.CgroupManager = r.config.Engine.CgroupManager
++	info.IDMappings = define.IDMappings{}
++	info.Security = define.SecurityInfo{
++		DefaultCapabilities: strings.Join(r.config.Containers.DefaultCapabilities.Get(), ","),
++		Rootless:            rootless.IsRootless(),
++		SECCOMPEnabled:      seccomp.IsEnabled(),
++		SECCOMPProfilePath:  seccompProfilePath,
++	}
++
++	info.CgroupsVersion = "v2"
++	info.OS = "dukovo"
++
++	if rootless.IsRootless() {
++		uidmappings, gidmappings, err := unshare.GetHostIDMappings("")
++		if err != nil {
++			return fmt.Errorf("reading id mappings: %w", err)
++		}
++		info.IDMappings = define.IDMappings{
++			GIDMap: util.RuntimeSpecToIDtools(gidmappings),
++			UIDMap: util.RuntimeSpecToIDtools(uidmappings),
++		}
++	}
++
++	return nil
++}
++
++// getCPUUtilization Returns a CPUUsage object that summarizes CPU
++// usage for userspace, system, and idle time, from the sums of every CPU's
++// times in /processes/stat.
++func getCPUUtilization() (*define.CPUUsage, error) {
++	f, err := os.Open(statsFile)
++	if err != nil {
++		return nil, err
++	}
++	defer f.Close()
++
++	var userTotal, systemTotal, idleTotal float64
++	found := 0
++	scanner := bufio.NewScanner(f)
++	for scanner.Scan() {
++		key, value, ok := strings.Cut(scanner.Text(), ":")
++		if !ok {
++			continue
++		}
++		var total *float64
++		switch strings.TrimSpace(key) {
++		case "user_ns":
++			total = &userTotal
++		case "system_ns":
++			total = &systemTotal
++		case "idle_ns":
++			total = &idleTotal
++		default:
++			continue
++		}
++		*total, err = strconv.ParseFloat(strings.TrimSpace(value), 64)
++		if err != nil {
++			return nil, fmt.Errorf("unable to parse %s value %q: %w", strings.TrimSpace(key), value, err)
++		}
++		found++
++	}
++	if err := scanner.Err(); err != nil {
++		return nil, err
++	}
++	if found != 3 {
++		logrus.Debugf("%s does not hold the sums of the CPUs' times", statsFile)
++		return nil, fmt.Errorf("reading CPU times from %s", statsFile)
++	}
++	total := userTotal + systemTotal + idleTotal
++	return &define.CPUUsage{
++		UserPercent:   math.Round((userTotal/total*100)*100) / 100,
++		SystemPercent: math.Round((systemTotal/total*100)*100) / 100,
++		IdlePercent:   math.Round((idleTotal/total*100)*100) / 100,
++	}, nil
++}
+diff --git a/libpod/info_statfs.go b/libpod/info_statfs.go
+new file mode 100644
+index 0000000..133cee5
+--- /dev/null
++++ b/libpod/info_statfs.go
+@@ -0,0 +1,17 @@
++//go:build !remote && (linux || freebsd)
++
++package libpod
++
++import "syscall"
++
++// graphRootUsage returns the bytes the file system of path holds and the
++// bytes in use.
++func graphRootUsage(path string) (allocated, used uint64, err error) {
++	var stats syscall.Statfs_t
++	if err := syscall.Statfs(path, &stats); err != nil {
++		return 0, 0, err
++	}
++	bsize := uint64(stats.Bsize) //nolint:unconvert,nolintlint // Bsize is not always uint64 on Linux.
++	allocated = bsize * stats.Blocks
++	return allocated, allocated - (bsize * stats.Bfree), nil
++}
+diff --git a/libpod/info_statvfs_radix.go b/libpod/info_statvfs_radix.go
+new file mode 100644
+index 0000000..a465d2c
+--- /dev/null
++++ b/libpod/info_statvfs_radix.go
+@@ -0,0 +1,16 @@
++//go:build !remote && radix
++
++package libpod
++
++import "golang.org/x/sys/unix"
++
++// graphRootUsage returns the bytes the file system of path holds and the
++// bytes in use. Radix's C library answers statvfs(3) alone.
++func graphRootUsage(path string) (allocated, used uint64, err error) {
++	var stats unix.Statvfs_t
++	if err := unix.Statvfs(path, &stats); err != nil {
++		return 0, 0, err
++	}
++	allocated = stats.Frsize * stats.Blocks
++	return allocated, allocated - (stats.Frsize * stats.Bfree), nil
++}
+diff --git a/libpod/kube.go b/libpod/kube.go
+index 3d15ed8..69cfef6 100644
+--- a/libpod/kube.go
++++ b/libpod/kube.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/lock/shm/shm_lock.go b/libpod/lock/shm/shm_lock.go
+index fcb3374..b09dcf5 100644
+--- a/libpod/lock/shm/shm_lock.go
++++ b/libpod/lock/shm/shm_lock.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || freebsd) && cgo
++//go:build (linux || freebsd || radix) && cgo
+ 
+ package shm
+ 
+diff --git a/libpod/networking_common.go b/libpod/networking_common.go
+index d7c2afd..57a9e9e 100644
+--- a/libpod/networking_common.go
++++ b/libpod/networking_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/networking_machine.go b/libpod/networking_machine.go
+index 1212b03..50f568f 100644
+--- a/libpod/networking_machine.go
++++ b/libpod/networking_machine.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/networking_radix.go b/libpod/networking_radix.go
+new file mode 100644
+index 0000000..afb60d1
+--- /dev/null
++++ b/libpod/networking_radix.go
+@@ -0,0 +1,98 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"errors"
++	"fmt"
++
++	"github.com/sirupsen/logrus"
++	"go.podman.io/common/libnetwork/types"
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++// setupNetNS configures the network of a container once Hull has created
++// it. The container's network namespace is the one its process holds, which
++// hull-network is given by its path, as on Linux with a user namespace
++// (PostConfigureNetNS).
++func (r *Runtime) setupNetNS(ctr *Container) error {
++	nsPath := fmt.Sprintf("/proc/%d/ns/net", ctr.state.PID)
++	networkStatus, err := r.configureNetNS(ctr, nsPath, false)
++	ctr.state.NetNS = nsPath
++	ctr.state.NetworkStatus = networkStatus
++	return err
++}
++
++// Create and configure a new network namespace for a container
++func (r *Runtime) configureNetNS(ctr *Container, ctrNS string, _ bool) (status map[string]types.StatusBlock, rerr error) {
++	if err := r.exposeMachinePorts(ctr.config.PortMappings); err != nil {
++		return nil, err
++	}
++	defer func() {
++		// make sure to unexpose the gvproxy ports when an error happens
++		if rerr != nil {
++			if err := r.unexposeMachinePorts(ctr.config.PortMappings); err != nil {
++				logrus.Errorf("failed to free gvproxy machine ports: %v", err)
++			}
++		}
++	}()
++	networks, err := ctr.networks()
++	if err != nil {
++		return nil, err
++	}
++	// All networks have been removed from the container.
++	// This is effectively forcing net=none.
++	if len(networks) == 0 {
++		return nil, nil
++	}
++
++	netOpts := ctr.getNetworkOptions(networks)
++	netStatus, err := r.setUpNetwork(ctrNS, netOpts)
++	if err != nil {
++		return nil, err
++	}
++
++	return netStatus, err
++}
++
++// createNetNS is never reached on Dukovo: every container sets its network
++// up after Hull has created it (PostConfigureNetNS).
++func (r *Runtime) createNetNS(ctr *Container) (n string, q map[string]types.StatusBlock, retErr error) {
++	return "", nil, errors.New("network namespaces are made by Hull on Dukovo, after the container is created")
++}
++
++// teardownNetNS tears down the network of a container. Its namespace goes
++// with its process, so the process may be gone and its /proc/PID/ns/net with
++// it: the options carry the container's addresses, the network status that
++// setupNetNS kept (getNetworkOptions), as on Linux, for hull-network to check
++// the namespace it finds against.
++func (r *Runtime) teardownNetNS(ctr *Container) error {
++	if err := r.unexposeMachinePorts(ctr.config.PortMappings); err != nil {
++		// do not return an error otherwise we would prevent network cleanup
++		logrus.Errorf("failed to free gvproxy machine ports: %v", err)
++	}
++	if err := r.teardownNetwork(ctr); err != nil {
++		return err
++	}
++
++	ctr.state.NetNS = ""
++	return nil
++}
++
++// getContainerNetIO has nothing to read: the counters of a container's
++// interfaces come with the rest of its statistics (stats_radix.go).
++func getContainerNetIO(ctr *Container) (map[string]define.ContainerNetworkStats, error) {
++	return nil, nil
++}
++
++func (c *Container) joinedNetworkNSPath() (string, bool) {
++	return c.state.NetNS, false
++}
++
++func (c *Container) inspectJoinedNetworkNS(_ string) (q types.StatusBlock, retErr error) {
++	return types.StatusBlock{}, nil
++}
++
++func (c *Container) reloadRootlessRLKPortMapping() error {
++	return errors.New("unsupported (*Container).reloadRootlessRLKPortMapping")
++}
+diff --git a/libpod/oci.go b/libpod/oci.go
+index 39ec9d8..1a2e318 100644
+--- a/libpod/oci.go
++++ b/libpod/oci.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/oci_conmon.go b/libpod/oci_conmon.go
+index 8014661..a999813 100644
+--- a/libpod/oci_conmon.go
++++ b/libpod/oci_conmon.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/oci_conmon_attach_common.go b/libpod/oci_conmon_attach_common.go
+index 68ce358..405dfe9 100644
+--- a/libpod/oci_conmon_attach_common.go
++++ b/libpod/oci_conmon_attach_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/oci_conmon_attach_radix.go b/libpod/oci_conmon_attach_radix.go
+new file mode 100644
+index 0000000..55d83d9
+--- /dev/null
++++ b/libpod/oci_conmon_attach_radix.go
+@@ -0,0 +1,23 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"net"
++	"os"
++	"path/filepath"
++)
++
++func openUnixSocket(path string) (*net.UnixConn, error) {
++	// socket paths can be too long to fit into a sockaddr_un so we create a shorter symlink.
++	tmpdir, err := os.MkdirTemp("", "podman")
++	if err != nil {
++		return nil, err
++	}
++	defer os.RemoveAll(tmpdir)
++	tmpsockpath := filepath.Join(tmpdir, "sock")
++	if err := os.Symlink(path, tmpsockpath); err != nil {
++		return nil, err
++	}
++	return net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: tmpsockpath, Net: "unixpacket"})
++}
+diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
+index d80f986..732b46f 100644
+--- a/libpod/oci_conmon_common.go
++++ b/libpod/oci_conmon_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -14,6 +14,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -1094,6 +1095,18 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+ 		args = append(args, []string{"--exit-command-arg", arg}...)
+ 	}
+ 
++	if runtime.GOOS == "radix" && ctr.HasHealthCheck() {
++		// No systemd runs health check timers on Radix: the monitor
++		// keeps the timer (healthcheck_radix.go) and runs this command
++		// for each check, as the timer's unit does on Linux.
++		healthCheck := append([]string{exitCommand[0]}, specgenutil.GlobalPodmanArgs(ctr.runtime.storageConfig, ctr.runtime.config, logrus.IsLevelEnabled(logrus.DebugLevel))...)
++		healthCheck = append(healthCheck, "healthcheck", "run", "--ignore-result", ctr.config.ID)
++		args = append(args, "--healthcheck-command", healthCheck[0])
++		for _, arg := range healthCheck[1:] {
++			args = append(args, "--healthcheck-command-arg", arg)
++		}
++	}
++
+ 	preserveFDs := ctr.config.PreserveFDs
+ 
+ 	// Pass down the LISTEN_* environment (see #10443).
+@@ -1186,7 +1199,10 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+ 	cmd.Env = append(cmd.Env, conmonEnv...)
+ 	cmd.ExtraFiles = append(cmd.ExtraFiles, childSyncPipe, childStartPipe)
+ 
+-	if ctr.config.PostConfigureNetNS {
++	// On Radix hull-network's publication holds the machine's port in the
++	// kernel for as long as the container publishes it, so no socket
++	// reserves it beforehand: the publication would find it taken.
++	if ctr.config.PostConfigureNetNS && runtime.GOOS != "radix" {
+ 		// netns was not setup yet but we have to bind ports now so we can leak the fd to conmon
+ 		ports, err := ctr.bindPorts()
+ 		if err != nil {
+diff --git a/libpod/oci_conmon_exec_common.go b/libpod/oci_conmon_exec_common.go
+index 63fe7b1..2312412 100644
+--- a/libpod/oci_conmon_exec_common.go
++++ b/libpod/oci_conmon_exec_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/oci_conmon_exec_radix.go b/libpod/oci_conmon_exec_radix.go
+new file mode 100644
+index 0000000..d03f69e
+--- /dev/null
++++ b/libpod/oci_conmon_exec_radix.go
+@@ -0,0 +1,12 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"github.com/moby/sys/user"
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++)
++
++func (c *Container) setProcessCapabilitiesExec(_ *ExecOptions, _ string, _ *user.ExecUser, _ *spec.Process) error {
++	return nil
++}
+diff --git a/libpod/oci_conmon_radix.go b/libpod/oci_conmon_radix.go
+new file mode 100644
+index 0000000..e333a31
+--- /dev/null
++++ b/libpod/oci_conmon_radix.go
+@@ -0,0 +1,33 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"errors"
++	"os"
++	"os/exec"
++)
++
++func (r *ConmonOCIRuntime) createRootlessContainer(_ *Container, _ *ContainerCheckpointOptions, _ bool) (int64, error) {
++	return -1, errors.New("unsupported (*ConmonOCIRuntime) createRootlessContainer")
++}
++
++// Run the closure with the container's socket label set
++func (r *ConmonOCIRuntime) withContainerSocketLabel(_ *Container, closure func() error) error {
++	// No label support yet
++	return closure()
++}
++
++// moveConmonToCgroupAndSignal gets a container's cgroupParent and moves the conmon process to that cgroup
++// it then signals for conmon to start by sending nonce data down the start fd
++func (r *ConmonOCIRuntime) moveConmonToCgroupAndSignal(_ *Container, _ *exec.Cmd, startFd *os.File) error {
++	// Hull makes the container's resource domain, so there is no cgroup to move to: just signal the monitor to start
++	if err := writeConmonPipeData(startFd); err != nil {
++		return err
++	}
++	return nil
++}
++
++func moveToRuntimeCgroup() error {
++	return errors.New("moveToRuntimeCgroup not supported on Dukovo")
++}
+diff --git a/libpod/oci_missing.go b/libpod/oci_missing.go
+index 0e3c35f..188f139 100644
+--- a/libpod/oci_missing.go
++++ b/libpod/oci_missing.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/oci_util.go b/libpod/oci_util.go
+index 8b36892..bc85670 100644
+--- a/libpod/oci_util.go
++++ b/libpod/oci_util.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/options.go b/libpod/options.go
+index dba9e5d..1928bb8 100644
+--- a/libpod/options.go
++++ b/libpod/options.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/pod.go b/libpod/pod.go
+index 32ef3cc..731d049 100644
+--- a/libpod/pod.go
++++ b/libpod/pod.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/pod_api.go b/libpod/pod_api.go
+index 97015d3..5143ebe 100644
+--- a/libpod/pod_api.go
++++ b/libpod/pod_api.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/pod_internal.go b/libpod/pod_internal.go
+index 3111ec0..82fde8d 100644
+--- a/libpod/pod_internal.go
++++ b/libpod/pod_internal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/pod_internal_radix.go b/libpod/pod_internal_radix.go
+new file mode 100644
+index 0000000..f9d71b8
+--- /dev/null
++++ b/libpod/pod_internal_radix.go
+@@ -0,0 +1,7 @@
++//go:build !remote && radix
++
++package libpod
++
++func (p *Pod) platformRefresh() error {
++	return nil
++}
+diff --git a/libpod/pod_status.go b/libpod/pod_status.go
+index 78660c0..d99fa60 100644
+--- a/libpod/pod_status.go
++++ b/libpod/pod_status.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/pod_top_radix.go b/libpod/pod_top_radix.go
+new file mode 100644
+index 0000000..5dca32f
+--- /dev/null
++++ b/libpod/pod_top_radix.go
+@@ -0,0 +1,77 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"fmt"
++	"strings"
++
++	"go.podman.io/podman/v6/libpod/define"
++)
++
++// GetPodPidInformation returns process-related data of all processes in
++// the pod.  The output data can be controlled via the `descriptors`
++// argument which expects format descriptors and supports all AIXformat
++// descriptors of ps (1) plus some additional ones to for instance inspect the
++// set of effective capabilities.  Each element in the returned string slice
++// is a tab-separated string.
++//
++// For more details, please refer to github.com/containers/psgo.
++func (p *Pod) GetPodPidInformation(descriptors []string) ([]string, error) {
++	// Default to 'ps -ef' compatible descriptors
++	if len(strings.Join(descriptors, "")) == 0 {
++		descriptors = []string{"user", "pid", "ppid", "pcpu", "etime", "tty", "time", "args"}
++	}
++
++	running := make([]*Container, 0)
++	ctrsInPod, err := p.AllContainers()
++	if err != nil {
++		return nil, err
++	}
++	for _, c := range ctrsInPod {
++		c.lock.Lock()
++		err := c.syncContainer()
++		c.lock.Unlock()
++		if err != nil {
++			return nil, err
++		}
++
++		if c.state.State == define.ContainerStateRunning {
++			running = append(running, c)
++		}
++	}
++
++	// Also support comma-separated input.
++	psDescriptors := []string{}
++	for _, d := range descriptors {
++		for s := range strings.SplitSeq(d, ",") {
++			if s != "" {
++				psDescriptors = append(psDescriptors, s)
++			}
++		}
++	}
++
++	// For consistency with pod_top_linux.go, only allow descriptor names
++	for _, d := range psDescriptors {
++		if _, ok := isDescriptor[d]; !ok {
++			return nil, fmt.Errorf("unknown descriptor: %s", d)
++		}
++	}
++
++	args := []string{"-o", strings.Join(psDescriptors, ",")}
++
++	// Each container's ps(1) prints a header line; only the first is kept.
++	var output []string
++	for _, c := range running {
++		lines, err := c.execPSinContainer(args)
++		if err != nil {
++			return nil, fmt.Errorf("executing ps(1) in container %s: %w", c.ID(), err)
++		}
++		if len(output) > 0 && len(lines) > 0 {
++			lines = lines[1:]
++		}
++		output = append(output, lines...)
++	}
++
++	return output, nil
++}
+diff --git a/libpod/reset.go b/libpod/reset.go
+index deae7e7..52c6e2d 100644
+--- a/libpod/reset.go
++++ b/libpod/reset.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/rlimit_uint64.go b/libpod/rlimit_uint64.go
+index 585cec2..a8fa473 100644
+--- a/libpod/rlimit_uint64.go
++++ b/libpod/rlimit_uint64.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && linux
++//go:build !remote && (linux || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime.go b/libpod/runtime.go
+index 4f2b962..7106f0f 100644
+--- a/libpod/runtime.go
++++ b/libpod/runtime.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -43,7 +43,6 @@ import (
+ 	"go.podman.io/storage"
+ 	"go.podman.io/storage/pkg/fileutils"
+ 	"go.podman.io/storage/pkg/lockfile"
+-	"go.podman.io/storage/pkg/unshare"
+ 	stypes "go.podman.io/storage/types"
+ )
+ 
+@@ -464,13 +463,9 @@ func makeRuntime(ctx context.Context, runtime *Runtime) (retErr error) {
+ 	}
+ 	runtime.eventer = eventer
+ 
+-	needsUserns := os.Geteuid() != 0
+-	if !needsUserns {
+-		hasCapSysAdmin, err := unshare.HasCapSysAdmin()
+-		if err != nil {
+-			return err
+-		}
+-		needsUserns = !hasCapSysAdmin
++	needsUserns, err := needsUserNamespace()
++	if err != nil {
++		return err
+ 	}
+ 	// Set up containers/storage
+ 	if needsUserns {
+diff --git a/libpod/runtime_cstorage.go b/libpod/runtime_cstorage.go
+index 0ee1030..4cac97c 100644
+--- a/libpod/runtime_cstorage.go
++++ b/libpod/runtime_cstorage.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_ctr.go b/libpod/runtime_ctr.go
+index 837dd8d..bf819b3 100644
+--- a/libpod/runtime_ctr.go
++++ b/libpod/runtime_ctr.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_ctr_radix.go b/libpod/runtime_ctr_radix.go
+new file mode 100644
+index 0000000..5f3054e
+--- /dev/null
++++ b/libpod/runtime_ctr_radix.go
+@@ -0,0 +1,7 @@
++//go:build !remote && radix
++
++package libpod
++
++const (
++	useDevShm = false
++)
+diff --git a/libpod/runtime_img.go b/libpod/runtime_img.go
+index 3d907bf..f02aa90 100644
+--- a/libpod/runtime_img.go
++++ b/libpod/runtime_img.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_migrate.go b/libpod/runtime_migrate.go
+index ec050f9..9b705b2 100644
+--- a/libpod/runtime_migrate.go
++++ b/libpod/runtime_migrate.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_migrate_radix.go b/libpod/runtime_migrate_radix.go
+new file mode 100644
+index 0000000..a756cba
+--- /dev/null
++++ b/libpod/runtime_migrate_radix.go
+@@ -0,0 +1,7 @@
++//go:build !remote && radix
++
++package libpod
++
++func (r *Runtime) stopPauseProcess() error {
++	return nil
++}
+diff --git a/libpod/runtime_pod.go b/libpod/runtime_pod.go
+index 87dad7f..afc6e10 100644
+--- a/libpod/runtime_pod.go
++++ b/libpod/runtime_pod.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_pod_common.go b/libpod/runtime_pod_common.go
+index 251436c..17cf561 100644
+--- a/libpod/runtime_pod_common.go
++++ b/libpod/runtime_pod_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_pod_radix.go b/libpod/runtime_pod_radix.go
+new file mode 100644
+index 0000000..8612349
+--- /dev/null
++++ b/libpod/runtime_pod_radix.go
+@@ -0,0 +1,15 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	spec "github.com/opencontainers/runtime-spec/specs-go"
++)
++
++func (r *Runtime) platformMakePod(_ *Pod, _ *spec.LinuxResources) (string, error) {
++	return "", nil
++}
++
++func (p *Pod) removePodCgroup() error {
++	return nil
++}
+diff --git a/libpod/runtime_radix.go b/libpod/runtime_radix.go
+new file mode 100644
+index 0000000..996ef3b
+--- /dev/null
++++ b/libpod/runtime_radix.go
+@@ -0,0 +1,10 @@
++//go:build !remote && radix
++
++package libpod
++
++func checkCgroups2UnifiedMode(_ *Runtime) {
++}
++
++func (r *Runtime) checkBootID(_ string) error {
++	return nil
++}
+diff --git a/libpod/runtime_renumber.go b/libpod/runtime_renumber.go
+index 97e494c..94fff31 100644
+--- a/libpod/runtime_renumber.go
++++ b/libpod/runtime_renumber.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_userns_radix.go b/libpod/runtime_userns_radix.go
+new file mode 100644
+index 0000000..7a1d1ba
+--- /dev/null
++++ b/libpod/runtime_userns_radix.go
+@@ -0,0 +1,15 @@
++//go:build radix
++
++package libpod
++
++// needsUserNamespace says whether this Podman must first move into a user
++// namespace of its own before it opens its storage. On Radix it never
++// does: a person's Podman opens its storage as the person, and Hull gives
++// each container the person's own user and their subordinate ones through
++// the kernel's owner maps (ADR 0632), with no Podman process in a user
++// namespace. Linux's rule, a user that is not root, would leave a
++// person's storage unopened on every run but the first after the machine
++// starts, the one that refreshes the state.
++func needsUserNamespace() (bool, error) {
++	return false, nil
++}
+diff --git a/libpod/runtime_userns_unix.go b/libpod/runtime_userns_unix.go
+new file mode 100644
+index 0000000..1e34b0a
+--- /dev/null
++++ b/libpod/runtime_userns_unix.go
+@@ -0,0 +1,23 @@
++//go:build (linux || freebsd) && !radix
++
++package libpod
++
++import (
++	"os"
++
++	"go.podman.io/storage/pkg/unshare"
++)
++
++// needsUserNamespace says whether this Podman must first move into a user
++// namespace of its own before it opens its storage: when it is not root,
++// or is root without CAP_SYS_ADMIN.
++func needsUserNamespace() (bool, error) {
++	if os.Geteuid() != 0 {
++		return true, nil
++	}
++	hasCapSysAdmin, err := unshare.HasCapSysAdmin()
++	if err != nil {
++		return false, err
++	}
++	return !hasCapSysAdmin, nil
++}
+diff --git a/libpod/runtime_volume.go b/libpod/runtime_volume.go
+index 02cb4cf..1c428a1 100644
+--- a/libpod/runtime_volume.go
++++ b/libpod/runtime_volume.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_volume_common.go b/libpod/runtime_volume_common.go
+index 14758a9..2f63fab 100644
+--- a/libpod/runtime_volume_common.go
++++ b/libpod/runtime_volume_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtime_worker.go b/libpod/runtime_worker.go
+index 7806a31..c3290bd 100644
+--- a/libpod/runtime_worker.go
++++ b/libpod/runtime_worker.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/runtimestats/runtimestats.go b/libpod/runtimestats/runtimestats.go
+new file mode 100644
+index 0000000..e1d4685
+--- /dev/null
++++ b/libpod/runtimestats/runtimestats.go
+@@ -0,0 +1,93 @@
++// Package runtimestats reads the statistics that an OCI runtime prints for a
++// running container with `events --stats ID`: runc's event of type "stats",
++// as Hull prints it (hull(1)). It builds on every system, so that its
++// test runs on the machine that builds Podman for Radix.
++package runtimestats
++
++import (
++	"bytes"
++	jsonenc "encoding/json"
++	"fmt"
++)
++
++// statsEvent is the line `hull events --stats ID` prints: runc's
++// event of type "stats", whose data is runc's statistics of a container's
++// cgroups (the fields Hull fills are named in ADR 0642) and the counters of
++// its network interfaces.
++type statsEvent struct {
++	Type string `json:"type"`
++	ID   string `json:"id"`
++	Data Stats  `json:"data"`
++}
++
++// Stats holds the fields of runc's statistics that Podman reads.
++type Stats struct {
++	CPU               CPUStats           `json:"cpu"`
++	Memory            MemoryStats        `json:"memory"`
++	Pids              PidsStats          `json:"pids"`
++	Blkio             BlkioStats         `json:"blkio"`
++	NetworkInterfaces []NetworkInterface `json:"network_interfaces"`
++}
++
++// CPUStats is the processor time the container used, in nanoseconds.
++type CPUStats struct {
++	Usage struct {
++		Total  uint64 `json:"total"`
++		User   uint64 `json:"user"`
++		Kernel uint64 `json:"kernel"`
++	} `json:"usage"`
++}
++
++// MemoryStats is the memory the container holds, its peak and its limit, in bytes.
++type MemoryStats struct {
++	Usage struct {
++		Usage uint64 `json:"usage"`
++		Max   uint64 `json:"max"`
++		Limit uint64 `json:"limit"`
++	} `json:"usage"`
++}
++
++// PidsStats is the number of threads the container holds and may hold.
++type PidsStats struct {
++	Current uint64 `json:"current"`
++	Limit   uint64 `json:"limit"`
++}
++
++// BlkioStats is the bytes the container read and wrote, by operation.
++type BlkioStats struct {
++	IoServiceBytesRecursive []struct {
++		Op    string `json:"op"`
++		Value uint64 `json:"value"`
++	} `json:"ioServiceBytesRecursive"`
++}
++
++// NetworkInterface holds the counters of a network interface. The keys are
++// Hull's own, which `hull events --stats` does not print yet: a network space
++// keeps no counters, so Podman shows 0 for the network.
++type NetworkInterface struct {
++	Name      string `json:"name"`
++	RxBytes   uint64 `json:"rx_bytes"`
++	RxPackets uint64 `json:"rx_packets"`
++	RxErrors  uint64 `json:"rx_errors"`
++	RxDropped uint64 `json:"rx_dropped"`
++	TxBytes   uint64 `json:"tx_bytes"`
++	TxPackets uint64 `json:"tx_packets"`
++	TxErrors  uint64 `json:"tx_errors"`
++	TxDropped uint64 `json:"tx_dropped"`
++}
++
++// Parse reads the one line of JSON that `events --stats` prints
++// for the container id.
++func Parse(id string, line []byte) (*Stats, error) {
++	var event statsEvent
++	if err := jsonenc.Unmarshal(bytes.TrimSpace(line), &event); err != nil {
++		return nil, fmt.Errorf("parsing the statistics of container %s: %w", id, err)
++	}
++	if event.Type != "stats" {
++		return nil, fmt.Errorf("the runtime sent an event of type %q for container %s, not its statistics", event.Type, id)
++	}
++	if event.ID != id {
++		return nil, fmt.Errorf("the runtime sent the statistics of container %s for container %s", event.ID, id)
++	}
++	return &event.Data, nil
++}
+diff --git a/libpod/runtimestats/runtimestats_test.go b/libpod/runtimestats/runtimestats_test.go
+new file mode 100644
+index 0000000..8d487f2
+--- /dev/null
++++ b/libpod/runtimestats/runtimestats_test.go
+@@ -0,0 +1,58 @@
++package runtimestats
++
++import "testing"
++
++// statsFixture is the line `hull events --stats web` prints. The test of
++// event() in userspace/programs/systools/src/hull/stats.rs expects this very
++// text, so a field renamed on one side fails a test on the other.
++const statsFixture = `{"type":"stats","id":"web","data":{"cpu":{"usage":{"total":3001500000,"user":3000000000,"kernel":1500000}},"memory":{"usage":{"usage":1228800,"max":2097152,"limit":134217728},"raw":{}},"pids":{"current":5,"limit":64},"blkio":{"ioServiceBytesRecursive":[{"op":"read","value":4096},{"op":"write","value":8192}]}}}`
++
++// networkFixture is a line with the network counters in the keys Hull will use
++// when it prints them; Hull's line has none yet.
++const networkFixture = `{"type":"stats","id":"web","data":{"network_interfaces":[{"name":"eth0","rx_bytes":111,"tx_bytes":222}]}}`
++
++func TestParse(t *testing.T) {
++	s, err := Parse("web", []byte(statsFixture+"\n"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if s.CPU.Usage.Total != 3001500000 || s.CPU.Usage.User != 3000000000 || s.CPU.Usage.Kernel != 1500000 {
++		t.Errorf("cpu: %+v", s.CPU)
++	}
++	if s.Memory.Usage.Usage != 1228800 || s.Memory.Usage.Max != 2097152 || s.Memory.Usage.Limit != 134217728 {
++		t.Errorf("memory: %+v", s.Memory)
++	}
++	if s.Pids.Current != 5 || s.Pids.Limit != 64 {
++		t.Errorf("pids: %+v", s.Pids)
++	}
++	b := s.Blkio.IoServiceBytesRecursive
++	if len(b) != 2 || b[0].Op != "read" || b[0].Value != 4096 || b[1].Op != "write" || b[1].Value != 8192 {
++		t.Errorf("blkio: %+v", b)
++	}
++	if len(s.NetworkInterfaces) != 0 {
++		t.Errorf("network: %+v", s.NetworkInterfaces)
++	}
++}
++
++func TestParseNetwork(t *testing.T) {
++	s, err := Parse("web", []byte(networkFixture))
++	if err != nil {
++		t.Fatal(err)
++	}
++	n := s.NetworkInterfaces
++	if len(n) != 1 || n[0].Name != "eth0" || n[0].RxBytes != 111 || n[0].TxBytes != 222 {
++		t.Errorf("network: %+v", n)
++	}
++}
++
++func TestParseRefuses(t *testing.T) {
++	if _, err := Parse("other", []byte(statsFixture)); err == nil {
++		t.Error("a line for another container was accepted")
++	}
++	if _, err := Parse("web", []byte(`{"type":"oom","id":"web"}`)); err == nil {
++		t.Error("an event that is not stats was accepted")
++	}
++	if _, err := Parse("web", []byte("not json")); err == nil {
++		t.Error("bad JSON was accepted")
++	}
++}
+diff --git a/libpod/service.go b/libpod/service.go
+index c4b0164..fdf4769 100644
+--- a/libpod/service.go
++++ b/libpod/service.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/sqlite_constraint_cgo.go b/libpod/sqlite_constraint_cgo.go
+index e694f13..c9963e0 100644
+--- a/libpod/sqlite_constraint_cgo.go
++++ b/libpod/sqlite_constraint_cgo.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd) && cgo
++//go:build !remote && (linux || freebsd || radix) && cgo
+ 
+ package libpod
+ 
+diff --git a/libpod/sqlite_constraint_nocgo.go b/libpod/sqlite_constraint_nocgo.go
+index b7b5197..bdf494b 100644
+--- a/libpod/sqlite_constraint_nocgo.go
++++ b/libpod/sqlite_constraint_nocgo.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd) && !cgo
++//go:build !remote && (linux || freebsd || radix) && !cgo
+ 
+ package libpod
+ 
+diff --git a/libpod/sqlite_state.go b/libpod/sqlite_state.go
+index 24fb7aa..c70ae74 100644
+--- a/libpod/sqlite_state.go
++++ b/libpod/sqlite_state.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/sqlite_state_internal.go b/libpod/sqlite_state_internal.go
+index d9bcd61..7042b46 100644
+--- a/libpod/sqlite_state_internal.go
++++ b/libpod/sqlite_state_internal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/state.go b/libpod/state.go
+index 61a149c..d26eed4 100644
+--- a/libpod/state.go
++++ b/libpod/state.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/stats_common.go b/libpod/stats_common.go
+index 1faac57..820c6e9 100644
+--- a/libpod/stats_common.go
++++ b/libpod/stats_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/stats_radix.go b/libpod/stats_radix.go
+new file mode 100644
+index 0000000..c1bc991
+--- /dev/null
++++ b/libpod/stats_radix.go
+@@ -0,0 +1,152 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"bytes"
++	"fmt"
++	"os/exec"
++	"runtime"
++	"strings"
++	"time"
++
++	"go.podman.io/podman/v6/libpod/define"
++	"go.podman.io/podman/v6/libpod/runtimestats"
++	"go.podman.io/storage/pkg/system"
++)
++
++// runtimeStats asks the OCI runtime for the statistics of a running
++// container.
++func (r *ConmonOCIRuntime) runtimeStats(id string) (*runtimestats.Stats, error) {
++	cmd := exec.Command(r.path, append(r.runtimeFlags, "events", "--stats", id)...)
++	var stdout, stderr bytes.Buffer
++	cmd.Stdout = &stdout
++	cmd.Stderr = &stderr
++	if err := cmd.Run(); err != nil {
++		return nil, fmt.Errorf("reading the statistics of container %s from %s: %w: %s", id, r.name, err, strings.TrimSpace(stderr.String()))
++	}
++	return runtimestats.Parse(id, stdout.Bytes())
++}
++
++// getPlatformContainerStats gets the platform-specific running stats
++// for a given container.  The previousStats is used to correctly
++// calculate cpu percentages. You should pass nil if there is no
++// previous stat for this container.
++func (c *Container) getPlatformContainerStats(stats *define.ContainerStats, previousStats *define.ContainerStats) error {
++	runtimeConmon, ok := c.ociRuntime.(*ConmonOCIRuntime)
++	if !ok {
++		return fmt.Errorf("the OCI runtime of container %s keeps no statistics", c.ID())
++	}
++	runtimeStats, err := runtimeConmon.runtimeStats(c.ID())
++	if err != nil {
++		return err
++	}
++
++	// If the current total usage is less than what was previously recorded
++	// then the container was restarted and runs in a new domain.
++	if previousStats.Duration > runtimeStats.CPU.Usage.Total {
++		previousStats = &define.ContainerStats{}
++	}
++
++	previousCPU := previousStats.CPUNano
++	now := uint64(time.Now().UnixNano())
++	stats.Duration = runtimeStats.CPU.Usage.Total
++	stats.UpTime = time.Duration(stats.Duration)
++	stats.CPU = calculateCPUPercent(runtimeStats, previousCPU, now, previousStats.SystemNano)
++	// calc the average cpu usage for the time the container is running
++	stats.AvgCPU = calculateCPUPercent(runtimeStats, 0, now, uint64(c.state.StartedTime.UnixNano()))
++	stats.MemUsage = runtimeStats.Memory.Usage.Usage
++	stats.MemLimit = c.getMemLimit(runtimeStats.Memory.Usage.Limit)
++	stats.MemPerc = (float64(stats.MemUsage) / float64(stats.MemLimit)) * 100
++	stats.PIDs = runtimeStats.Pids.Current
++	stats.BlockInput, stats.BlockOutput = calculateBlockIO(runtimeStats)
++	stats.CPUNano = runtimeStats.CPU.Usage.Total
++	stats.CPUSystemNano = runtimeStats.CPU.Usage.Kernel
++	stats.SystemNano = now
++	stats.Network = networkStats(runtimeStats.NetworkInterfaces)
++
++	return nil
++}
++
++// networkStats names each interface's counters by the interface, as the
++// Linux code does. A container that has no interfaces has no entries, and
++// Podman shows 0.
++func networkStats(interfaces []runtimestats.NetworkInterface) map[string]define.ContainerNetworkStats {
++	if len(interfaces) == 0 {
++		return nil
++	}
++	result := make(map[string]define.ContainerNetworkStats, len(interfaces))
++	for _, iface := range interfaces {
++		result[iface.Name] = define.ContainerNetworkStats{
++			RxBytes:   iface.RxBytes,
++			RxDropped: iface.RxDropped,
++			RxErrors:  iface.RxErrors,
++			RxPackets: iface.RxPackets,
++			TxBytes:   iface.TxBytes,
++			TxDropped: iface.TxDropped,
++			TxErrors:  iface.TxErrors,
++			TxPackets: iface.TxPackets,
++		}
++	}
++	return result
++}
++
++// getMemLimit returns the memory limit for a container, which is the
++// machine's memory when the domain has no limit or one above it.
++func (c *Container) getMemLimit(memLimit uint64) uint64 {
++	mi, err := system.ReadMemInfo()
++	if err != nil {
++		return memLimit
++	}
++	physicalLimit := uint64(mi.MemTotal)
++
++	if memLimit <= 0 || memLimit > physicalLimit {
++		return physicalLimit
++	}
++
++	return memLimit
++}
++
++// calculateCPUPercent calculates the cpu usage using the latest measurement in stats.
++// previousCPU is the last value of stats.CPU.Usage.Total measured at the time previousSystem.
++//
++//	(now - previousSystem) is the time delta in nanoseconds, between the measurement in previousCPU
++//
++// and the updated value in stats.
++func calculateCPUPercent(stats *runtimestats.Stats, previousCPU, now, previousSystem uint64) float64 {
++	var (
++		cpuPercent  = 0.0
++		cpuDelta    = float64(stats.CPU.Usage.Total - previousCPU)
++		systemDelta = float64(now - previousSystem)
++	)
++	if systemDelta > 0.0 && cpuDelta > 0.0 {
++		// gets a ratio of container cpu usage total, and multiplies that by 100 to get a percentage
++		cpuPercent = (cpuDelta / systemDelta) * 100
++	}
++	return cpuPercent
++}
++
++func calculateBlockIO(stats *runtimestats.Stats) (read uint64, write uint64) {
++	for _, blkIOEntry := range stats.Blkio.IoServiceBytesRecursive {
++		switch strings.ToLower(blkIOEntry.Op) {
++		case "read":
++			read += blkIOEntry.Value
++		case "write":
++			write += blkIOEntry.Value
++		}
++	}
++	return read, write
++}
++
++// getOnlineCPUs returns the machine's CPUs: a container has no CPU set on
++// Dukovo.
++func getOnlineCPUs(container *Container) (int, error) {
++	ctrPID, err := container.PID()
++	if err != nil {
++		return -1, fmt.Errorf("failed to obtain Container %s PID: %w", container.Name(), err)
++	}
++	if ctrPID == 0 {
++		return ctrPID, define.ErrCtrStopped
++	}
++	return runtime.NumCPU(), nil
++}
+diff --git a/libpod/storage.go b/libpod/storage.go
+index 145bcdd..f7086b1 100644
+--- a/libpod/storage.go
++++ b/libpod/storage.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/util.go b/libpod/util.go
+index baac42f..77e1577 100644
+--- a/libpod/util.go
++++ b/libpod/util.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+@@ -247,7 +247,7 @@ func writeStringToPath(path, contents, mountLabel string, uid, gid int) error {
+ 		return fmt.Errorf("unable to create %s: %w", path, err)
+ 	}
+ 	defer f.Close()
+-	if err := f.Chown(uid, gid); err != nil {
++	if err := chownWritten(f, uid, gid); err != nil {
+ 		return err
+ 	}
+ 
+diff --git a/libpod/util_chown_kernel.go b/libpod/util_chown_kernel.go
+new file mode 100644
+index 0000000..9d39b97
+--- /dev/null
++++ b/libpod/util_chown_kernel.go
+@@ -0,0 +1,11 @@
++//go:build !remote && (linux || freebsd)
++
++package libpod
++
++import "os"
++
++// chownWritten gives a file Podman wrote for a container the owners asked
++// for.
++func chownWritten(f *os.File, uid, gid int) error {
++	return f.Chown(uid, gid)
++}
+diff --git a/libpod/util_radix.go b/libpod/util_radix.go
+new file mode 100644
+index 0000000..1587f78
+--- /dev/null
++++ b/libpod/util_radix.go
+@@ -0,0 +1,27 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"os"
++
++	"github.com/sirupsen/logrus"
++	"go.podman.io/storage/pkg/idtools"
++)
++
++func LabelVolumePath(_, _ string) error {
++	return nil
++}
++
++// Unmount does nothing: Podman mounts nothing on Dukovo, where Hull builds
++// each view.
++func Unmount(mount string) {
++	logrus.Debugf("not unmounting %s: Podman mounts nothing on Dukovo", mount)
++}
++
++// chownWritten gives a file Podman wrote for a container the owners asked
++// for, in the file's record, which the container shows (ADR 0632), as
++// idtools keeps the owners of every file Podman gives a container.
++func chownWritten(f *os.File, uid, gid int) error {
++	return idtools.SafeChown(f.Name(), uid, gid)
++}
+diff --git a/libpod/volume.go b/libpod/volume.go
+index 9063288..7b4a918 100644
+--- a/libpod/volume.go
++++ b/libpod/volume.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/volume_inspect.go b/libpod/volume_inspect.go
+index 6db9a46..cff8045 100644
+--- a/libpod/volume_inspect.go
++++ b/libpod/volume_inspect.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/volume_internal.go b/libpod/volume_internal.go
+index de229fa..39322a0 100644
+--- a/libpod/volume_internal.go
++++ b/libpod/volume_internal.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/volume_internal_common.go b/libpod/volume_internal_common.go
+index 403d7e8..fe11d31 100644
+--- a/libpod/volume_internal_common.go
++++ b/libpod/volume_internal_common.go
+@@ -1,4 +1,4 @@
+-//go:build !remote && (linux || freebsd)
++//go:build !remote && (linux || freebsd || radix)
+ 
+ package libpod
+ 
+diff --git a/libpod/volume_internal_radix.go b/libpod/volume_internal_radix.go
+new file mode 100644
+index 0000000..790ce9f
+--- /dev/null
++++ b/libpod/volume_internal_radix.go
+@@ -0,0 +1,11 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"errors"
++)
++
++func detachUnmount(mountPoint string) error {
++	return errors.New("unmounting is not done by Podman on Dukovo: Hull builds each view")
++}

@@ -10,7 +10,7 @@ use std::vec::Vec;
 
 use radix_abi::network::EPHEMERAL_FIRST;
 
-use crate::ports::{Held, Protocol, Reuse, Tables, Versions};
+use crate::ports::{Held, Protocol, RANGES_MAX, Ranges, Reuse, Tables, Versions};
 
 type Owner = Arc<Tables>;
 
@@ -234,5 +234,47 @@ fn sockets_bound_to_two_interfaces_share_a_port_in_each_table() {
         drop(first);
         assert!(take_on(owner, 68, 3, Reuse::NONE).is_none());
         assert!(take_on(owner, 68, 2, Reuse::NONE).is_some());
+    }
+}
+
+#[test]
+fn a_holder_of_two_ranges_receives_on_each_and_on_no_port_beside_them() {
+    // A service given port 80 and the ports from 8000 to 8099.
+    let mut ranges = Ranges::of(80, 1);
+    ranges.add(8000, 100);
+    for port in [80, 8000, 8050, 8099] {
+        assert!(ranges.has(port), "port {port}");
+    }
+    for port in [0, 79, 81, 443, 7999, 8100, u16::MAX] {
+        assert!(!ranges.has(port), "port {port}");
+    }
+}
+
+#[test]
+fn every_port_is_one_range_and_an_empty_range_is_none() {
+    let every = Ranges::of(0, 65_536);
+    assert!(every.has(0) && every.has(u16::MAX));
+    let none = Ranges::of(80, 0);
+    assert_eq!(none, Ranges::NONE);
+    assert!(!none.has(80));
+    // A range that starts past the last port holds none.
+    assert_eq!(Ranges::of(65_536, 1), Ranges::NONE);
+}
+
+#[test]
+fn a_range_given_twice_is_kept_once_and_no_more_are_kept_than_a_program_has_slots() {
+    let mut ranges = Ranges::of(80, 1);
+    ranges.add(80, 1);
+    let ports: Vec<u16> = (0..=RANGES_MAX as u16).map(|at| 1000 + at).collect();
+    for &port in &ports {
+        ranges.add(u64::from(port), 1);
+    }
+    // Port 80 and the first RANGES_MAX - 1 of the others.
+    assert!(ranges.has(80));
+    for &port in &ports[..RANGES_MAX - 1] {
+        assert!(ranges.has(port), "port {port}");
+    }
+    for &port in &ports[RANGES_MAX - 1..] {
+        assert!(!ranges.has(port), "port {port}");
     }
 }

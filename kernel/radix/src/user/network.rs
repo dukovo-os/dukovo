@@ -22,6 +22,7 @@ use radix_abi::network::{
 use radix_abi::startup;
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
+use radix_net::ports::Ranges;
 use radix_net::{Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, ipv6};
 
 use super::memory::cap_rights;
@@ -35,37 +36,36 @@ use crate::net::links::{self, LinkError, Role};
 use crate::net::space;
 use crate::net::{self, ConfigureError};
 
-/// Calls the method `label` on `cap`, a network capability in `user`'s
-/// slot `slot`, kept out of line, as [`super::methods::call`] says.
-#[inline(never)]
 /// What a network space `user` makes may use of the machine: the rights
 /// of `first`, the network capability it is made through, and of every
 /// other network capability in the caller's network slots, and the ports
-/// of the first of them with the receive right (or of `first`'s, if none
-/// has it), which listening and publishing check (ADR 0638). A person's
-/// session holds the send right and the receive right in two
-/// capabilities, the second from port 1024 (signin(8)'s `give_network`),
-/// and a space of theirs both connects out and publishes; it may do no
-/// more than the caller's own capabilities let the caller do.
+/// of each of them with the receive right, which publishing checks (ADR
+/// 0638). A person's session holds the send right and the receive right in
+/// two capabilities, the second from port 1024 (signin(8)'s
+/// `give_network`), and a space of theirs both connects out and publishes;
+/// a service is given a capability for each port it listens on, and a
+/// space it makes publishes each of them. It may do no more than the
+/// caller's own capabilities let the caller do.
 pub fn held_authority(user: &UserRef, first: Option<&Capability>) -> inet::Authority {
     let mut rights = Rights::NONE;
-    let mut ports = None;
-    let mut receives = None;
+    let mut ports = Ranges::NONE;
     let slots = startup::SLOT_NETWORK..startup::SLOT_NETWORK + startup::NETWORK_SLOTS;
     let held = slots.filter_map(|slot| objects::capability(user.cspace, slot).ok());
     for cap in first.cloned().into_iter().chain(held) {
-        let Some(range) = cap.range().filter(|_| cap.kind() == ObjectKind::Network) else {
+        let Some((start, count)) = cap.range().filter(|_| cap.kind() == ObjectKind::Network) else {
             continue;
         };
         rights = rights.union(cap.rights());
-        ports.get_or_insert(range);
         if cap.rights().contains(Rights::RECEIVE) {
-            receives.get_or_insert(range);
+            ports.add(start, count);
         }
     }
-    inet::Authority { rights, ports: receives.or(ports).unwrap_or((0, 0)) }
+    inet::Authority { rights, ports }
 }
 
+/// Calls the method `label` on `cap`, a network capability in `user`'s
+/// slot `slot`, kept out of line, as [`super::methods::call`] says.
+#[inline(never)]
 pub fn method(
     user: &UserRef,
     slot: u32,

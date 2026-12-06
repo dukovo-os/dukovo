@@ -723,7 +723,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(&staged)
         .map_err(|err| format!("making {}: {err}", staged.display()))?;
-    for (name, fixture) in container_fixtures::fixtures()? {
+    for (name, fixture) in container_fixtures::hull_fixtures()? {
         container_fixtures::write_layout(ctx, &name, &fixture, &staged.join(&name))
             .map_err(|err| err.to_string())?;
     }

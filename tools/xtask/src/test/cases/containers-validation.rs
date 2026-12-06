@@ -262,7 +262,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
         UNSHARE,
         &staged.join(RUNTIME_TOOLS).join(UNSHARE_FILE),
     )?;
-    for (name, fixture) in container_fixtures::fixtures()? {
+    for (name, fixture) in container_fixtures::hull_fixtures()? {
         container_fixtures::write_layout(ctx, &name, &fixture, &staged.join(&name))
             .map_err(|err| err.to_string())?;
     }

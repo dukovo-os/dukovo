@@ -36,6 +36,7 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::network::EPHEMERAL_FIRST;
+use radix_abi::startup::NETWORK_SLOTS;
 use radix_random as random;
 use radix_sync::Mutex;
 
@@ -347,6 +348,58 @@ impl Shared {
     /// bound to two interfaces.
     fn beside(&self, device: u32, reuse: Reuse) -> bool {
         reuse.with(self.reuse) || (device != 0 && self.device != 0 && self.device != device)
+    }
+}
+
+/// How many ranges of ports [`Ranges`] holds: one for each of a program's
+/// network capabilities (radix-startup(2)'s NETWORK_SLOTS).
+pub const RANGES_MAX: usize = NETWORK_SLOTS as usize;
+
+/// The ranges of ports a holder of network capabilities receives on, one
+/// for each capability with the receive right, up to [`RANGES_MAX`]: a
+/// service that listens on ports 80 and 443 is given a capability for
+/// each, and a network space it makes publishes both (ADR 0638). Each is
+/// kept as its first and its last port, so that all of them take 32 bytes,
+/// which each call that binds, connects or sends through a capability
+/// copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ranges {
+    /// The first `count` of them, each its first and last port.
+    ranges: [(u16, u16); RANGES_MAX],
+    count: u8,
+}
+
+impl Ranges {
+    /// No port.
+    pub const NONE: Ranges = Ranges { ranges: [(0, 0); RANGES_MAX], count: 0 };
+
+    /// The `count` ports from `first`: a network capability's range.
+    pub fn of(first: u64, count: u64) -> Ranges {
+        let mut ranges = Ranges::NONE;
+        ranges.add(first, count);
+        ranges
+    }
+
+    /// Adds the `count` ports from `first`, unless it has that range
+    /// already or has [`RANGES_MAX`]. Ports past 65,535 are none.
+    pub fn add(&mut self, first: u64, count: u64) {
+        let Ok(start) = u16::try_from(first) else { return };
+        if count == 0 {
+            return;
+        }
+        let last = u16::try_from(first.saturating_add(count - 1)).unwrap_or(u16::MAX);
+        let held = usize::from(self.count);
+        if held == RANGES_MAX || self.ranges[..held].contains(&(start, last)) {
+            return;
+        }
+        self.ranges[held] = (start, last);
+        self.count += 1;
+    }
+
+    /// Whether `port` is in one of them.
+    pub fn has(&self, port: u16) -> bool {
+        let held = &self.ranges[..usize::from(self.count)];
+        held.iter().any(|&(first, last)| (first..=last).contains(&port))
     }
 }
 

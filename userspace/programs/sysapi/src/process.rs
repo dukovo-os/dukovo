@@ -21,6 +21,7 @@ use std::io;
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::{Pid, checked};
@@ -546,6 +547,41 @@ pub fn umask(mask: libc::mode_t) -> libc::mode_t {
     unsafe { libc::umask(mask) }
 }
 
+/// Held while [`with_umask`] or [`current_umask`] has the mask changed.
+/// Without it two threads that set a mask and put back the one they found
+/// can leave the other's mask set for good: the second finds the first's.
+static MASK_CHANGE: Mutex<()> = Mutex::new(());
+
+/// Puts the mask back when the work ends, even by a panic.
+struct MaskBack(libc::mode_t);
+
+impl Drop for MaskBack {
+    fn drop(&mut self) {
+        let _ = umask(self.0);
+    }
+}
+
+/// Runs `work` with this process's file mode creation mask set to `mask`,
+/// and puts back the mask it had. The mask is the whole process's, so
+/// another thread's files made meanwhile take it too; two threads that
+/// both change it through here, or read it with [`current_umask`], wait
+/// for each other.
+pub fn with_umask<T>(mask: libc::mode_t, work: impl FnOnce() -> T) -> T {
+    let _held = MASK_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _back = MaskBack(umask(mask));
+    work()
+}
+
+/// This process's file mode creation mask. It can only be read by setting
+/// it, so it is put back at once.
+#[must_use]
+pub fn current_umask() -> libc::mode_t {
+    let _held = MASK_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mask = umask(0o022);
+    let _ = umask(mask);
+    mask
+}
+
 /// Sets environment variable `name` to `value` in this process's own
 /// environment, which its children inherit.
 ///
@@ -646,8 +682,9 @@ pub fn fault() -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        UsageOf, Who, euid, fork, kill, limit, priority, set_env, set_limit, set_priority,
-        set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with,
+        UsageOf, Who, current_umask, euid, fork, kill, limit, priority, set_env, set_limit,
+        set_priority, set_thread_name, thread_count, thread_name, try_wait, uid, usage, wait_with,
+        with_umask,
     };
     use std::ffi::OsStr;
     use std::os::unix::process::ExitStatusExt;
@@ -774,5 +811,33 @@ mod tests {
             let error = set_env(OsStr::new(name), OsStr::new("1")).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
         }
+    }
+
+    #[test]
+    fn threads_that_change_the_mask_at_once_leave_the_one_the_process_had() {
+        let mask = current_umask();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        assert_eq!(with_umask(0o077, current_umask_unlocked), 0o077);
+                        let _ = current_umask();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(current_umask(), mask);
+        assert_eq!(with_umask(0o027, || 7), 7);
+        assert_eq!(current_umask(), mask);
+    }
+
+    /// The mask read without the lock [`with_umask`] already holds.
+    fn current_umask_unlocked() -> libc::mode_t {
+        let mask = super::umask(0o022);
+        let _ = super::umask(mask);
+        mask
     }
 }

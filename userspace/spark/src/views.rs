@@ -35,6 +35,14 @@
 //! names the file gives in it; so is a device that each open makes anew,
 //! such as `/devices/ptmx`, which an opened one would not stand for.
 //!
+//! A container service's (ADR 0646) holds what Podman and Hull need
+//! beside: the places of manifest's `container_places`, its state and
+//! live folders among them, which Spark makes first with the folders of
+//! `container_folders`, each its account's if it has one. Without an
+//! account, `/system/state/hull`, where Hull keeps root's state, is the
+//! service's own folder in its live folder (`hull_state`), not the
+//! machine's.
+//!
 //! A file with `runs-with-your-access` gets Spark's own root instead, the
 //! whole tree with the bypass right, as consoled needs to start root's
 //! shells until sign-in (13b.5).
@@ -156,6 +164,23 @@ pub fn build(
     spec: &Spec,
     domain: Option<u32>,
 ) -> Result<View, String> {
+    // A container service's folders, the state folder before the one in
+    // it: Podman needs them made and its own, and the run folder of root's
+    // networks is deeper in /system/live than a place is made. The folder
+    // of the states is root's and open to search whoever made it.
+    if !spec.folders.is_empty() {
+        let states = &service::STATES[1..];
+        services::make_dirs(root, states)?;
+        root.set_access(states, Some(0), Some(0), Some(service::STATES_MODE))
+            .map_err(|err| format!("cannot open /{states} to search: {err}"))?;
+    }
+    for folder in &spec.folders {
+        let path = &folder[1..];
+        if root.stat(path).is_err() {
+            services::make_dirs(root, path)?;
+            own(root, account, path)?;
+        }
+    }
     if spec.whole_tree {
         return Ok(View { root: Root::Spark, mounts: Vec::new() });
     }
@@ -276,6 +301,15 @@ pub fn build(
     own(root, account, &tmp)?;
     let opened = base.open_dir(&tmp, GIVEN).map_err(|err| format!("/{tmp}: {err}"))?;
     view.attach("tmp", opened.slot()).map_err(|err| format!("cannot attach /tmp: {err}"))?;
+
+    // Hull keeps root's state in /system/state/hull, the folder of every
+    // root container, with the sockets of their keepers. A container
+    // service without an account holds a folder of its own there instead,
+    // so Hull keeps the service's containers in it, and Podman's cleanup,
+    // which passes Hull no `--root`, finds them, as /tmp is its own above.
+    if let Some(folder) = &spec.hull_state {
+        attach_as(&base, &view, &folder[1..], &service::HULL_STATE[1..], true)?;
+    }
 
     copy_links(root, &view, "");
     if let Ok(system) = root.open_dir(SYSTEM, Rights::READ) {

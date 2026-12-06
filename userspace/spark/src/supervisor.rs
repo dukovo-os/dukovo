@@ -408,14 +408,22 @@ fn grant_jit(jit: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
 
 /// Gives `child` a capability to its own domain, `domain`, in SLOT_DOMAIN
 /// if `spec` asks for the domain permission, with the read and control
-/// rights, and the copy and transfer rights so that it lasts through
-/// `fork` (ADR 0540).
+/// rights (ADR 0540), or runs a container, with the read and write rights,
+/// which make domains below it, as a person's session's has (ADR 0630):
+/// Hull makes each container's there. Either has the copy and transfer
+/// rights so that it lasts through `fork`.
 fn grant_domain(domain: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
-    if !spec.domain {
+    if !spec.domain && !spec.container {
         return Ok(());
     }
     let domain = domain.ok_or("Spark made it no domain to give")?;
-    let rights = Rights::READ.union(Rights::CONTROL).union(Rights::COPY).union(Rights::TRANSFER);
+    let mut rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
+    if spec.domain {
+        rights = rights.union(Rights::CONTROL);
+    }
+    if spec.container {
+        rights = rights.union(Rights::WRITE);
+    }
     process::share(&SYS, child, domain, SLOT_DOMAIN, rights, 0)
         .map_err(|status| format!("giving it its domain failed: {:#x}", status.0))
 }
@@ -1447,6 +1455,18 @@ impl Supervisor {
             let service = &mut self.services[index];
             service.leave_off(why);
             service.set(State::Stopped);
+            self.stop_dependents(index);
+            return;
+        }
+        if spec.container && self.root.stat(&manifest::service::PODMAN[1..]).is_err() {
+            // Not to be tried again until the bundle is installed and
+            // someone starts it: each try would fail as this one did.
+            let why = String::from(manifest::service::PODMAN_MISSING);
+            say(&mut self.told, index, format!("could not start {}: {why}", spec.name));
+            let service = &mut self.services[index];
+            service.set_why(Some(why), None);
+            service.set(State::Failed);
+            self.close_sockets(index);
             self.stop_dependents(index);
             return;
         }

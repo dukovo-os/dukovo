@@ -14,8 +14,8 @@
 
 lseek11 looks for holes: "`lseek` with `SEEK_DATA` or `SEEK_HOLE` is two seeks"
 
-fcntl31 uses signal-driven I/O: "signal-driven I/O, `fcntl`'s `F_SETSIG` and `O_ASYNC`, is EINVAL"
-fcntl31_64 uses signal-driven I/O: "signal-driven I/O, `fcntl`'s `F_SETSIG` and `O_ASYNC`, is EINVAL"
+fcntl31 uses signal-driven I/O: "`fcntl`'s `F_SETSIG` is EINVAL, and `O_ASYNC` in `F_SETFL` and the `ioctl` FIOASYNC are taken and send nothing"
+fcntl31_64 uses signal-driven I/O: "`fcntl`'s `F_SETSIG` is EINVAL, and `O_ASYNC` in `F_SETFL` and the `ioctl` FIOASYNC are taken and send nothing"
 
 pipe2_01 makes a pipe of packets: "`pipe2` with `O_DIRECT` (a pipe of packets)"
 
@@ -291,9 +291,9 @@ pwritev202_64 reads or writes a pipe at an offset: "`pread`, `pwrite`, `preadv` 
 creat07 runs a program's file open to write: "a program's file can be opened to write while it runs"
 execve04 runs a program's file open to write: "a program's file can be opened to write while it runs"
 
-fallocate02 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
-fallocate03 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
-mremap06 reserves room with fallocate: "`fallocate` in the run's `/tmp`"
+fallocate02 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
+fallocate03 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
+mremap06 reserves room with fallocate: "`fallocate` takes no room ahead of writes"
 
 inotify02 renames the folder it works in: "a working folder renamed while a program is in it"
 

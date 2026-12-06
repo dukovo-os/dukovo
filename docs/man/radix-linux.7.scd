@@ -76,6 +76,20 @@ sockets, *poll*, *select* and *epoll*, the kernel's own files, file watches, ide
 *seccomp* (below), and *getrandom*. A number it does not know is ENOSYS, as on
 a Linux too old for the call, unless the program has linuxd (below).
 
+*sendfile* copies a file to any descriptor through the kernel's memory, 64
+KiB at a time, as the program's own reads and writes would, from the
+offset it is given or from the file's; a source that is no file (a pipe, a
+socket) and a destination that appends are EINVAL. *splice*, *tee*,
+*vmsplice* and *copy_file_range* are ENOSYS.
+
+*fallocate* with mode 0 makes a file at least as long as the range, and
+with *FALLOC_FL_KEEP_SIZE* leaves it as it is; no filesystem of Dukovo
+keeps room ahead of writes, so a later write into the range can still run
+out of space. Its other modes, holes and zeroed, collapsed, inserted and
+unshared ranges, are EOPNOTSUPP, as a filesystem without them answers, so
+musl's *posix_fallocate*, which has no fallback of its own, works as
+glibc's does.
+
 Some calls are refused for good, as Linux refuses a program without the
 privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
 *kexec_load* and the module calls are ENOSYS; *reboot*, *swapon*,
@@ -124,6 +138,13 @@ itself: an *open* of one is a copy of its capability with the access the
 open asks for, which it must have (EACCES), sharing its description, as
 Linux shares a pipe's. Any other process's links, and these met part way
 through a path, are linuxd's _/proc_'s.
+
+A path that ends in a link to one of these, or in a chain of links that
+does, as a log file linked to _/dev/stderr_ does (ADR 0648), leads where
+that one does when the walk fails through linuxd's link of a descriptor
+with no path: linuxd answers ENXIO there, and the kernel then reads the
+chain itself, at most 40 links. A descriptor with a path is reached by
+its path through linuxd's link.
 
 The links of _/proc/self/ns_ (ADR 0634, 0638, 0639) read
 *kind:[*_id_*]*: *pid* gives the process's number space's id, and

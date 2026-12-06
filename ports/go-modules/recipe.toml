@@ -131,3 +131,105 @@ path = "github.com/sirupsen/logrus"
 version = "v1.10.2"
 sha256 = "73a40737da86682dd536ec2c87dff0f589eeeed81873362b08ed009818747b52"
 license = "MIT"
+
+[[module]]
+path = "github.com/moby/sys/user"
+version = "v0.4.1"
+sha256 = "acfdb68bda18ee112adacf55e0b20752a1f5633c55fb020f2a10a9b2eeaec46a"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/pkg/sftp"
+version = "v1.13.11"
+sha256 = "f22fb06ecb083adb09981b0a4554fa370f2cb5accc4837cdd038312008a384b5"
+license = "BSD-2-Clause"
+
+[[module]]
+path = "github.com/vbauerster/cupwriter"
+version = "v0.0.5"
+sha256 = "cea8b9b175ff633cb79efe909439e3145c8fd1ed635d06eab97df39939592175"
+license = "Unlicense"
+
+[[module]]
+path = "github.com/moby/go-archive"
+version = "v0.3.3"
+sha256 = "15e0fbb71e965895562ac14c94a4f10d2900850cdecb63ebdbfa5575d2d90f9f"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/moby/sys/mountinfo"
+version = "v0.7.2"
+sha256 = "94f79687bc3b72ca4cc60fafda851454fefc0ef04bdb4499e8c7c2b2e231b5d3"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/godbus/dbus/v5"
+version = "v5.2.4"
+sha256 = "2a3a2996c274cbb735aa7f634dbcc0b292c0dff154447896d3a95955d078fb83"
+license = "BSD-2-Clause"
+
+[[module]]
+path = "github.com/containerd/platforms"
+version = "v1.0.0-rc.5"
+sha256 = "94a3ea9af1dc123c10a494884987e33cfac04b8ebc09d057a2aa90fc95654977"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/eiannone/keyboard"
+version = "v0.0.0-20220611211555-0d226195f203"
+sha256 = "d7fb345124c63dc9076c80f16cc33d40d4ffd567fd03763ea6f03b0169a651d3"
+license = "MIT"
+
+[[module]]
+path = "github.com/gofrs/flock"
+version = "v0.13.1"
+sha256 = "2d8bab9666100e0b92ff6dfa9054be287feb295fababc4eb2daeef94cb7c033c"
+license = "BSD-3-Clause"
+
+[[module]]
+path = "github.com/containerd/continuity"
+version = "v0.5.0"
+sha256 = "bc1857ce83f4d08781284557b9b3a31e2044b2c8143c83494ac55ab90cf61a07"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/containerd/containerd/v2"
+version = "v2.4.2"
+sha256 = "4e40347c8cd23baf35e773109bd8499948d72f1638eff092ee10ed4f400e9b75"
+license = "Apache-2.0"
+
+[[module]]
+path = "github.com/tilt-dev/fsnotify"
+version = "v1.4.8-0.20220602155310-fff9c274a375"
+sha256 = "a8b2240a525abfefb1293c160737384529b0bd0cbeda2eb863d1224396690574"
+license = "BSD-3-Clause"
+
+[[module]]
+path = "github.com/docker/secrets-engine/client"
+version = "v1.0.0"
+sha256 = "4bdce1c08d932ec70e3ae92029205ef34e512e150fa0f073ad50e37e50576bcd"
+license = "Apache-2.0"
+
+[[module]]
+path = "go.podman.io/common"
+version = "v0.70.0"
+sha256 = "49c185b4ed9c3b2d2d90a151a738e4a9593b844c7d128e7fbcbd081d7471c239"
+license = "Apache-2.0"
+
+[[module]]
+path = "go.podman.io/storage"
+version = "v1.65.1"
+sha256 = "906857344dec2dd72ebfe0df4845f8c8e3cfb48c5fcb5a0f102531807c6df6dd"
+license = "Apache-2.0"
+
+[[module]]
+path = "go.podman.io/buildah"
+version = "v1.46.0"
+sha256 = "b1811d4029611ddc86f81bee30b5edd419364dcee57e7b331ef0ee0b2326b35b"
+license = "Apache-2.0"
+
+[[module]]
+path = "go.podman.io/image/v5"
+version = "v5.42.1"
+sha256 = "636e51a2c0b600b119851996e06c364aaf31510a9560cc31f53e31c0f15a88ff"
+license = "Apache-2.0"

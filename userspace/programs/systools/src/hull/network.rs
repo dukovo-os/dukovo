@@ -175,7 +175,7 @@ impl Definition {
 }
 
 /// An IPv4 prefix, `ADDRESS/LENGTH`, as the address of its network.
-fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
+pub(crate) fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
     let wrong = || format!("'{text}' is no IPv4 prefix: it is ADDRESS/LENGTH, as 10.89.0.0/24");
     let (address, length) = text.split_once('/').ok_or_else(wrong)?;
     let address: Ipv4Addr = address.parse().map_err(|_| wrong())?;
@@ -183,12 +183,18 @@ fn prefix_v4(text: &str) -> Result<(Ipv4Addr, u8), String> {
         length.parse().ok().filter(|length| (1..=SUBNET_LONGEST).contains(length)).ok_or_else(
             || format!("'{text}' has a prefix length that is not from 1 to {SUBNET_LONGEST}"),
         )?;
-    let mask = u32::MAX << (32 - u32::from(length));
-    Ok((Ipv4Addr::from(u32::from(address) & mask), length))
+    Ok((network_v4(address, length), length))
+}
+
+/// `address` with the bits after the first `length` cleared: the address
+/// of its network. A `length` of 0 clears them all.
+pub(crate) fn network_v4(address: Ipv4Addr, length: u8) -> Ipv4Addr {
+    let mask = u32::MAX.checked_shl(32 - u32::from(length)).unwrap_or(0);
+    Ipv4Addr::from(u32::from(address) & mask)
 }
 
 /// An IPv6 prefix, `ADDRESS/LENGTH`, as the address of its network.
-fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
+pub(crate) fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
     let wrong = || format!("'{text}' is no IPv6 prefix: it is ADDRESS/LENGTH, as fd00:89::/64");
     let (address, length) = text.split_once('/').ok_or_else(wrong)?;
     let address: Ipv6Addr = address.parse().map_err(|_| wrong())?;
@@ -196,8 +202,13 @@ fn prefix_v6(text: &str) -> Result<(Ipv6Addr, u8), String> {
         length.parse().ok().filter(|length| (1..=SUBNET6_LONGEST).contains(length)).ok_or_else(
             || format!("'{text}' has a prefix length that is not from 1 to {SUBNET6_LONGEST}"),
         )?;
-    let mask = u128::MAX << (128 - u32::from(length));
-    Ok((Ipv6Addr::from(u128::from(address) & mask), length))
+    Ok((network_v6(address, length), length))
+}
+
+/// As [`network_v4`], for an IPv6 address.
+pub(crate) fn network_v6(address: Ipv6Addr, length: u8) -> Ipv6Addr {
+    let mask = u128::MAX.checked_shl(128 - u32::from(length)).unwrap_or(0);
+    Ipv6Addr::from(u128::from(address) & mask)
 }
 
 /// The folder of the networks' files, below `--root`.
@@ -567,6 +578,7 @@ mod tests {
             ("", None, None, "no name of a segment"),
             ("sixteen-letters-x", None, None, "no name of a segment"),
             ("a b", None, None, "no name of a segment"),
+            ("none", None, None, "kept for a container on no segment"),
             ("lab", Some("10.89.0.0"), None, "ADDRESS/LENGTH"),
             ("lab", Some("10.89.0.0/0"), None, "from 1 to 30"),
             ("lab", Some("10.89.0.0/31"), None, "from 1 to 30"),
@@ -621,7 +633,7 @@ mod tests {
 
     #[test]
     fn only_a_space_the_container_made_is_its_to_change() {
-        let made = Network::Space { segment: "lab".into(), publish: Vec::new() };
+        let made = Network::Space { segment: Some("lab".into()), publish: Vec::new() };
         assert_eq!(changeable(&made), Ok(()));
         assert_eq!(
             changeable(&Network::Join(77)).unwrap_err(),

@@ -28,6 +28,7 @@ use crate::util::{Fail, usage};
 /// The usage lines every failure of the command line ends with.
 pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format text|json] [--debug]
             [--systemd-cgroup] [--rootless true|false|auto] COMMAND
+       hull --version
   create [--bundle DIR] [--pid-file FILE] [--console-socket SOCK] [--no-pivot]
          [--no-new-keyring] [--preserve-fds N] ID
   start ID
@@ -43,7 +44,12 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   list [--format table|json] [--quiet]
   spec [--rootless] [--bundle DIR]
   run [create's options] ID
+  events --stats [--interval DURATION] ID
   image unpack LAYOUT[:TAG] DIR
+  image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE]
+  layer create DIR [--parent PARENT]
+  layer apply DIR
+  layer remove DIR
   network create NAME [--subnet CIDR] [--subnet6 PREFIX]
   network remove NAME
   network list
@@ -56,6 +62,9 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
 
 /// Why `pause`, `resume`, `checkpoint`, `restore` and `ps` fail.
 pub const NOT_YET: &str = "Hull cannot pause or checkpoint a container yet";
+
+/// Why `events` without `--stats` fails.
+pub const STATS_ONLY: &str = "Hull gives a container's statistics only: use events --stats";
 
 /// The commands that parse and are refused, with the reason in
 /// [`NOT_YET`].
@@ -108,6 +117,19 @@ pub struct Global {
     pub systemd_cgroup: bool,
     /// `--rootless`.
     pub rootless: Rootless,
+}
+
+/// What `image flaws` takes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImageFlaws {
+    /// `IMAGE|FOLDER`: a folder if it starts with `/`, `./` or `../`.
+    pub target: String,
+    /// `--json`.
+    pub json: bool,
+    /// `--refresh`: fetch OSV's list even if a copy is under a day old.
+    pub refresh: bool,
+    /// `--osv`: OSV's zip to read, instead of the copy kept or fetched.
+    pub osv: Option<String>,
 }
 
 /// What `create` and `run` take.
@@ -253,11 +275,36 @@ pub enum NetworkCommand {
     },
 }
 
+/// What `hull layer` does, for containers/storage's driver (ADR 0642).
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerCommand {
+    /// `create`: a subvolume, empty or a snapshot of `parent`.
+    Create {
+        /// The subvolume to make.
+        directory: String,
+        /// `--parent`: the subvolume to snapshot.
+        parent: Option<String>,
+    },
+    /// `apply`: unpacks the tar on the standard input.
+    Apply {
+        /// The subvolume to unpack into.
+        directory: String,
+    },
+    /// `remove`.
+    Remove {
+        /// The subvolume to remove.
+        directory: String,
+    },
+}
+
 /// A command and its options.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     /// `help`, `--help`.
     Help,
+    /// `--version`, `-v`: Hull's version and the specification's, as
+    /// runc's are printed, which Podman shows in `podman info`.
+    Version,
     /// `create`.
     Create(Create),
     /// `run`: create, start, and wait.
@@ -292,6 +339,14 @@ pub enum Command {
     Exec(Exec),
     /// `features`.
     Features,
+    /// `events --stats`: one line of the container's statistics.
+    Stats {
+        /// The container's ID.
+        id: String,
+        /// `--interval`, which is taken and ignored: the line is printed
+        /// once.
+        interval: Option<String>,
+    },
     /// `update`.
     Update(Update),
     /// `list`.
@@ -316,6 +371,10 @@ pub enum Command {
         /// The folder to unpack into.
         directory: String,
     },
+    /// `layer`: the layers of a container storage.
+    Layer(LayerCommand),
+    /// `image flaws`: the known flaws of an image's packages.
+    ImageFlaws(ImageFlaws),
     /// `network`: the networks, and a container's place on one.
     Network(NetworkCommand),
     /// `keeper`, which `create` starts and no person types: it holds the
@@ -365,8 +424,10 @@ pub fn parse(args: &mut Args) -> Result<Invocation, Fail> {
                 "systemd-cgroup" => global.systemd_cgroup = true,
                 "rootless" => global.rootless = rootless(&args.text()?)?,
                 "help" => return Ok(Invocation { global, command: Command::Help }),
+                "version" => return Ok(Invocation { global, command: Command::Version }),
                 _ => return Err(mistake(args, &Arg::Long(long))),
             },
+            Some(Arg::Short('v')) => return Ok(Invocation { global, command: Command::Version }),
             Some(Arg::Operand(word)) => break word.to_string_lossy().into_owned(),
             Some(other) => return Err(mistake(args, &other)),
             None => return Err(usage(USAGE.into())),
@@ -391,10 +452,12 @@ fn command(word: &str, args: &mut Args) -> Result<Command, Fail> {
             no_arguments(args)?;
             Ok(Command::Features)
         }
+        "events" => events(args),
         "update" => update(args),
         "list" => list(args),
         "spec" => spec(args),
         "image" => image(args),
+        "layer" => layer(args).map(Command::Layer),
         "network" => network(args).map(Command::Network),
         "keeper" => keeper(args),
         refused if REFUSED.contains(&refused) => {
@@ -632,6 +695,26 @@ fn exec_user(value: &str) -> Result<ExecUser, Fail> {
     }
 }
 
+/// `events`' options and its ID. Without `--stats` it is refused as
+/// `pause` is.
+fn events(args: &mut Args) -> Result<Command, Fail> {
+    let (mut stats, mut interval) = (false, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(long) if long == "stats" => stats = true,
+            Arg::Long(long) if long == "interval" => interval = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    let id = one_id(operands)?;
+    if !stats {
+        return Ok(Command::Refused { command: "events".into(), reason: STATS_ONLY });
+    }
+    Ok(Command::Stats { id, interval })
+}
+
 /// `update`'s options and its ID.
 fn update(args: &mut Args) -> Result<Command, Fail> {
     let mut update = Update::default();
@@ -702,9 +785,12 @@ fn image(args: &mut Args) -> Result<Command, Fail> {
     let Some(word) = args.subcommand() else {
         return match args.next()? {
             Some(other) => Err(mistake(args, &other)),
-            None => Err(wrong("image needs a command: unpack")),
+            None => Err(wrong("image needs a command: unpack or flaws")),
         };
     };
+    if word == "flaws" {
+        return image_flaws(args).map(Command::ImageFlaws);
+    }
     if word != "unpack" {
         return Err(wrong(&format!("{} is no command of hull image", word.to_string_lossy())));
     }
@@ -718,6 +804,56 @@ fn image(args: &mut Args) -> Result<Command, Fail> {
     match <[String; 2]>::try_from(operands) {
         Ok([layout, directory]) => Ok(Command::ImageUnpack { layout, directory }),
         Err(_) => Err(wrong("image unpack needs LAYOUT[:TAG] and DIR")),
+    }
+}
+
+/// `layer`'s command and its options.
+fn layer(args: &mut Args) -> Result<LayerCommand, Fail> {
+    let Some(word) = args.subcommand() else {
+        return match args.next()? {
+            Some(other) => Err(mistake(args, &other)),
+            None => Err(wrong("layer needs a command: create, apply or remove")),
+        };
+    };
+    let word = word.to_string_lossy().into_owned();
+    let mut parent = None;
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match (word.as_str(), arg) {
+            ("create", Arg::Long(long)) if long == "parent" => parent = Some(args.text()?),
+            (_, Arg::Operand(operand)) => operands.push(text(&operand)),
+            (_, other) => return Err(mistake(args, &other)),
+        }
+    }
+    if !matches!(word.as_str(), "create" | "apply" | "remove") {
+        return Err(wrong(&format!("{word} is no command of hull layer")));
+    }
+    let Ok([directory]) = <[String; 1]>::try_from(operands) else {
+        return Err(wrong(&format!("layer {word} needs DIR")));
+    };
+    Ok(match word.as_str() {
+        "create" => LayerCommand::Create { directory, parent },
+        "apply" => LayerCommand::Apply { directory },
+        _ => LayerCommand::Remove { directory },
+    })
+}
+
+/// `image flaws`'s options and its one operand.
+fn image_flaws(args: &mut Args) -> Result<ImageFlaws, Fail> {
+    let (mut json, mut refresh, mut osv) = (false, false, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(long) if long == "json" => json = true,
+            Arg::Long(long) if long == "refresh" => refresh = true,
+            Arg::Long(long) if long == "osv" => osv = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(text(&operand)),
+            other => return Err(mistake(args, &other)),
+        }
+    }
+    match <[String; 1]>::try_from(operands) {
+        Ok([target]) => Ok(ImageFlaws { target, json, refresh, osv }),
+        Err(_) => Err(wrong("image flaws needs an IMAGE or a FOLDER")),
     }
 }
 
@@ -1119,6 +1255,98 @@ mod tests {
     }
 
     #[test]
+    fn events_stats_takes_an_id_and_an_interval_it_ignores() {
+        assert_eq!(
+            command(&["events", "--stats", "web"]),
+            Command::Stats { id: "web".into(), interval: None }
+        );
+        assert_eq!(
+            command(&["events", "--stats", "--interval", "5s", "web"]),
+            Command::Stats { id: "web".into(), interval: Some("5s".into()) }
+        );
+        assert_eq!(
+            command(&["events", "web"]),
+            Command::Refused { command: "events".into(), reason: STATS_ONLY }
+        );
+        for items in [
+            ["events", "--stats"].as_slice(),
+            &["events", "--stats", "a", "b"],
+            &["events", "--stats", "--interval"],
+            &["events", "--filter", "x", "web"],
+        ] {
+            assert!(parsed(items).is_err(), "{items:?}");
+        }
+    }
+
+    #[test]
+    fn layer_commands_take_a_folder_and_create_a_parent() {
+        assert_eq!(
+            command(&["layer", "create", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Create {
+                directory: "/g/subvolumes/a".into(),
+                parent: None
+            })
+        );
+        assert_eq!(
+            command(&["layer", "create", "/g/subvolumes/b", "--parent", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Create {
+                directory: "/g/subvolumes/b".into(),
+                parent: Some("/g/subvolumes/a".into()),
+            })
+        );
+        assert_eq!(
+            command(&["layer", "apply", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Apply { directory: "/g/subvolumes/a".into() })
+        );
+        assert_eq!(
+            command(&["layer", "remove", "/g/subvolumes/a"]),
+            Command::Layer(LayerCommand::Remove { directory: "/g/subvolumes/a".into() })
+        );
+    }
+
+    #[test]
+    fn layer_commands_with_the_wrong_operands_or_options_are_refused() {
+        for items in [
+            ["layer"].as_slice(),
+            &["layer", "create"],
+            &["layer", "create", "a", "b"],
+            &["layer", "create", "a", "--read-only"],
+            &["layer", "create", "a", "--parent"],
+            &["layer", "apply"],
+            &["layer", "apply", "a", "--parent", "b"],
+            &["layer", "remove"],
+            &["layer", "size", "a"],
+        ] {
+            assert!(parsed(items).is_err(), "{items:?}");
+        }
+    }
+
+    #[test]
+    fn image_flaws_takes_a_target_and_three_options() {
+        assert_eq!(
+            command(&["image", "flaws", "alpine:3.22"]),
+            Command::ImageFlaws(ImageFlaws {
+                target: "alpine:3.22".into(),
+                json: false,
+                refresh: false,
+                osv: None,
+            })
+        );
+        assert_eq!(
+            command(&["image", "flaws", "--json", "./root", "--refresh", "--osv", "/t/a.zip"]),
+            Command::ImageFlaws(ImageFlaws {
+                target: "./root".into(),
+                json: true,
+                refresh: true,
+                osv: Some("/t/a.zip".into()),
+            })
+        );
+        assert!(parsed(&["image", "flaws"]).is_err());
+        assert!(parsed(&["image", "flaws", "a", "b"]).is_err());
+        assert!(parsed(&["image", "flaws", "--verbose", "a"]).is_err());
+    }
+
+    #[test]
     fn the_commands_hull_lacks_parse_to_a_refusal_with_the_reason() {
         for name in ["pause", "resume", "checkpoint", "restore", "ps"] {
             assert_eq!(
@@ -1159,6 +1387,8 @@ mod tests {
     fn help_is_a_command_and_an_option() {
         assert_eq!(command(&["help"]), Command::Help);
         assert_eq!(command(&["--help"]), Command::Help);
+        assert_eq!(command(&["--version"]), Command::Version);
+        assert_eq!(command(&["-v"]), Command::Version);
     }
 
     #[test]

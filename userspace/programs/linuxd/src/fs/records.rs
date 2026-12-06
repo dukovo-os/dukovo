@@ -388,6 +388,13 @@ impl Descriptor {
     }
 }
 
+/// Whether `name` is the target of a descriptor's link that has no path
+/// ([`Descriptor::target`]), which a walk that follows such a link looks
+/// up in the process's `fd` folder.
+pub fn pathless_target(name: &str) -> bool {
+    ["pipe:[", "socket:[", "anon_inode:"].iter().any(|kind| name.starts_with(kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

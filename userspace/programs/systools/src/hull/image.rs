@@ -24,9 +24,13 @@
 //! the build machine too; the unit tests unpack small layers into a
 //! temporary folder there, with a [`store::Store`] that keeps the
 //! attributes in a map. On Dukovo, [`store::Radix`] makes the subvolumes.
+//!
+//! `hull layer` (the [`layer`] module) makes, fills and removes a single
+//! layer at a path of the caller's choosing, with the same unpacking.
 
 mod compress;
 mod digest;
+pub(crate) mod layer;
 mod layout;
 mod record;
 pub(crate) mod store;
@@ -199,6 +203,7 @@ fn fill_layer(store: &dyn Store, folder: &Path, layer: &Layer, first: bool) -> R
     let plain = compress::reader(BufReader::new(blob), layer.compression)
         .map_err(|why| Error::io(layer.blob.display(), why))?;
     let mut archive = Archive::new(Hashing::new(plain));
+    // The size matters to `hull layer apply` only.
     unpack::apply(store, folder, &mut archive, first)?;
     let (found, _) =
         archive.into_inner().finish().map_err(|why| Error::io(layer.blob.display(), why))?;
@@ -246,9 +251,14 @@ pub(crate) fn create_container(
 ///
 /// Fails with [`Error::InUse`] while a program has the folder open.
 pub(crate) fn remove_container(store: &dyn Store, dir: &Path, id: &str) -> Result<(), Error> {
-    let path = container_path(dir, id)?;
-    store.remove_subvolume(&path).map_err(|why| match why.raw_os_error() {
-        Some(libc::EBUSY) => Error::InUse(path.clone()),
+    remove_folder(store, &container_path(dir, id)?)
+}
+
+/// Removes the subvolume at `path`, which is [`Error::InUse`] while a
+/// program has it open.
+pub(crate) fn remove_folder(store: &dyn Store, path: &Path) -> Result<(), Error> {
+    store.remove_subvolume(path).map_err(|why| match why.raw_os_error() {
+        Some(libc::EBUSY) => Error::InUse(path.to_path_buf()),
         _ => Error::io(path.display(), why),
     })
 }

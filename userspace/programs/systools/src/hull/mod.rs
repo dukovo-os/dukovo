@@ -11,7 +11,8 @@
 //! default `config.json` ([`spec`]), the hooks ([`hooks`]), the view's
 //! layout and the kernel calls `create` makes, against a fake system
 //! ([`assemble`]), the keeper's protocol ([`keeper`]), and the networks a
-//! container's space joins ([`network`]). [`commands`] carries out each
+//! container's space joins ([`network`]), and the statistics line of
+//! `events --stats` ([`stats`]). [`commands`] carries out each
 //! command, and [`exec`] waits for a process `exec` starts.
 //!
 //! `create` makes process 1 and leaves it unrun, held by the keeper, a
@@ -25,15 +26,17 @@
 //! `plan.rs`'s tests. When a container fails after `start`, read
 //! `keeper.log` in its state folder.
 //!
-//! [`image`] unpacks and keeps the images' layers. [`monitor`] is
+//! [`image`] unpacks and keeps the images' layers, and [`flaws`] says which
+//! known flaws the packages in one have (ADR 0647). [`monitor`] is
 //! hull-monitor, which Podman starts as it starts conmon.
 
-mod assemble;
+pub(crate) mod assemble;
 mod cli;
 mod commands;
 mod config;
 mod exec;
 mod features;
+mod flaws;
 mod hooks;
 // `hull image` unpacks; the snapshot of a container is the image tool's,
 // which nothing outside the tests calls yet.
@@ -41,10 +44,11 @@ mod hooks;
 mod image;
 mod keeper;
 pub mod monitor;
-mod network;
-mod plan;
+pub(crate) mod network;
+pub(crate) mod plan;
 pub mod seccomp;
 mod spec;
 mod state;
+mod stats;
 
 pub use commands::main;

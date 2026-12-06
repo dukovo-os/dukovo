@@ -21,7 +21,10 @@ use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
 use radix_abi::{Status, UserBuffer, file};
 use radix_cap::ObjectKind;
 use radix_hal::UserMode;
-use radix_linux::errno::{EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENOENT, ENOTDIR, ERANGE};
+use radix_linux::errno::{
+    EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, ERANGE,
+    ESPIPE,
+};
 use radix_linux::flags;
 use radix_linux::magic::Namespace;
 use radix_linux::records::{self, Stat, Time};
@@ -29,7 +32,7 @@ use radix_linux::records::{self, Stat, Time};
 use super::magic::{self, Lead};
 use super::namespaces::{self, Subject};
 use super::paths::{self, Place};
-use super::{Error, Result, fail, is, method, results};
+use super::{Error, Result, copy_in, copy_out, fail, is, method, results};
 use crate::Arch;
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
@@ -157,6 +160,13 @@ pub(super) fn status_at_place(
     on_directory(user, place.slot, |found| {
         crate::user::files::status_given(found, &place.path, follow)
     })
+}
+
+/// The target of the symbolic link `place` names, in the kernel's memory,
+/// or none when it is not a link: the native `read_link`, for a walk of a
+/// chain of links ([`magic::through_links`]).
+pub(super) fn link_at(user: &UserRef, place: &Place) -> Result<Option<radix_vfs::KVec<u8>>> {
+    on_directory(user, place.slot, |found| crate::user::files::link_given(found, &place.path))
 }
 
 /// Runs `f` on the directory in `user`'s slot `slot`, found as a method
@@ -327,6 +337,13 @@ fn outside(status: Status) -> bool {
     status == crate::fs::status(radix_vfs::Error::Outside)
 }
 
+/// Whether `failed` is a walk's that went through linuxd's link of a
+/// process's descriptor to an object with no path (a pipe, a socket, a
+/// file of the kernel's own), which linuxd answers with ENXIO.
+fn through_a_pathless_descriptor(failed: &Error) -> bool {
+    matches!(failed, Error::Native(status) if *status == crate::fs::status(radix_vfs::Error::NoDevice))
+}
+
 /// `openat`, and `open` and `creat` with AT_FDCWD: as Dukovo's C library
 /// opens (`open_path`), into the lowest free descriptor.
 pub fn openat(
@@ -380,6 +397,12 @@ pub(super) fn following<T>(
 }
 
 /// [`following`], given where `path` leads already ([`magic::lead`]).
+/// A path that is none of the kernel's links may end in a link to one,
+/// or in a chain of links that ends in one, as a program's log file that
+/// is a link to `/dev/stderr` does (ADR 0648). The walk follows the chain
+/// to linuxd's link of the descriptor: that of a file reaches the file by
+/// its path, and that of a pipe, a socket or another object with no path
+/// fails, and the chain then leads where the kernel's link does.
 #[allow(clippy::too_many_arguments)]
 fn following_lead<T>(
     user: &UserRef,
@@ -389,14 +412,27 @@ fn following_lead<T>(
     empty: bool,
     to_descriptor: impl FnOnce(u64) -> Result<T>,
     to_namespace: impl FnOnce(&Subject, Namespace) -> Result<T>,
-    f: impl FnMut(&Place) -> Result<T>,
+    mut f: impl FnMut(&Place) -> Result<T>,
 ) -> Result<T> {
-    match lead {
-        Some(Lead::Descriptor(fd)) => to_descriptor(fd),
-        Some(Lead::Namespace(subject, namespace)) => to_namespace(&subject, namespace),
-        Some(Lead::Path(to)) => at_path(user, dirfd, &to, empty, f),
+    let lead = match lead {
         // A map file other calls than `open` leave to linuxd.
-        Some(Lead::Map(..)) | None => at_path(user, dirfd, path, empty, f),
+        Some(Lead::Map(..)) | None => match at_path(user, dirfd, path, empty, &mut f) {
+            Err(failed) if through_a_pathless_descriptor(&failed) => {
+                match magic::through_links(user, dirfd, path)? {
+                    Some(lead) => lead,
+                    None => return Err(failed),
+                }
+            }
+            done => return done,
+        },
+        Some(lead) => lead,
+    };
+    match lead {
+        Lead::Descriptor(fd) => to_descriptor(fd),
+        Lead::Namespace(subject, namespace) => to_namespace(&subject, namespace),
+        Lead::Path(to) => at_path(user, dirfd, &to, empty, f),
+        // A chain of links gives no map file (`magic::through_links`).
+        Lead::Map(..) => at_path(user, dirfd, path, empty, f),
     }
 }
 
@@ -615,6 +651,72 @@ pub fn pwrite(
         return fail(EINVAL);
     }
     transfer(me, user, fd, file::WRITE, offset, buffer, count)
+}
+
+/// `sendfile(out_fd, in_fd, offset, count)`: the native core's copy
+/// ([`crate::user::files::send_file_of`]) of up to `count` bytes of the
+/// file `in_fd` to `out_fd`, from the `loff_t` at `offset`, which it moves
+/// past what was sent, or with none from `in_fd`'s offset. A negative
+/// offset, an `in_fd` that is no file's node (a pipe, a socket) and an
+/// `out_fd` that appends are EINVAL, and a descriptor not open for the
+/// call's direction EBADF, as on Linux.
+#[inline(never)]
+pub fn sendfile(user: &UserRef, out_fd: u64, in_fd: u64, offset: u64, count: u64) -> Result<u64> {
+    let to = paths::slot_of(out_fd)?;
+    let from = paths::slot_of(in_fd)?;
+    let at = if offset == 0 {
+        file::CURRENT
+    } else {
+        let mut bytes = [0u8; 8];
+        copy_in(offset, &mut bytes)?;
+        u64::try_from(i64::from_le_bytes(bytes)).map_err(|_| Error::Errno(EINVAL))?
+    };
+    let count = count.min(MAX_RW_COUNT);
+    let sent =
+        on_object(user, to, |found| crate::user::files::send_file_of(user, found, from, at, count));
+    let (sent, after) = match sent {
+        Err(Error::Native(status)) if is(status, Kernel::MissingRights) => return fail(EBADF),
+        Err(Error::Native(status)) if is(status, Kernel::InvalidArgument) => return fail(EINVAL),
+        sent => sent?,
+    };
+    if offset != 0 {
+        copy_out(offset, &after.to_le_bytes())?;
+    }
+    Ok(sent)
+}
+
+/// `fallocate(fd, mode, offset, length)`: with mode 0 the file becomes at
+/// least `offset + length` bytes long, and with FALLOC_FL_KEEP_SIZE it
+/// stays as it is, through the native core
+/// ([`crate::user::files::allocate_of`]); Radix keeps no room ahead of
+/// writes. The other modes are EOPNOTSUPP, as from a filesystem without
+/// them. The errors come in Linux's order: EBADF for no descriptor, EINVAL
+/// for a range that is not one, EOPNOTSUPP, EBADF for a descriptor not open
+/// for writing, ESPIPE for a pipe, ENODEV for anything else but a file and
+/// EFBIG for an end past the largest offset.
+#[inline(never)]
+pub fn fallocate(user: &UserRef, fd: u64, mode: u64, offset: u64, length: u64) -> Result<u64> {
+    let slot = paths::slot_of(fd)?;
+    kind_of(user, slot)?;
+    if (offset as i64) < 0 || (length as i64) <= 0 {
+        return fail(EINVAL);
+    }
+    if mode & !flags::FALLOC_FL_KEEP_SIZE != 0 {
+        return fail(EOPNOTSUPP);
+    }
+    let keep_size = mode & flags::FALLOC_FL_KEEP_SIZE != 0;
+    // Both are below 2^63, so their sum is no more than u64 holds.
+    let end = offset + length;
+    let done =
+        on_object(user, slot, |found| crate::user::files::allocate_of(user, found, end, keep_size));
+    match done {
+        Err(Error::Native(status)) if is(status, Kernel::MissingRights) || other_kind(status) => {
+            fail(EBADF)
+        }
+        Err(Error::Native(status)) if is(status, Kernel::InvalidArgument) => fail(ESPIPE),
+        Err(Error::Native(status)) if is(status, Kernel::NotSupported) => fail(ENODEV),
+        done => done.map(|()| 0),
+    }
 }
 
 /// The most one read or write moves, as Linux's MAX_RW_COUNT: a page

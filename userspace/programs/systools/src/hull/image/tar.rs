@@ -160,9 +160,14 @@ impl<R: Read> Archive<R> {
             },
             xattrs: extra.xattrs,
         };
-        // Links and directories carry no bytes whatever their size field
-        // says, as in GNU tar's reader.
-        self.body_left = if matches!(kind, TYPE_LINK | TYPE_SYMLINK | TYPE_DIR) { 0 } else { size };
+        // Links, directories, devices and pipes carry no bytes whatever
+        // their size field says, as in Go's archive/tar, which
+        // containers/storage reads layers with.
+        let header_only = matches!(
+            kind,
+            TYPE_LINK | TYPE_SYMLINK | TYPE_DIR | TYPE_CHAR | TYPE_BLOCK | TYPE_PIPE
+        );
+        self.body_left = if header_only { 0 } else { size };
         self.padding_left = (BLOCK as u64 - self.body_left % BLOCK as u64) % BLOCK as u64;
         Ok(header)
     }

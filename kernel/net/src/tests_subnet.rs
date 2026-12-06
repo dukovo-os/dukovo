@@ -7,14 +7,14 @@
 
 use std::collections::HashSet;
 
-use smoltcp::socket::tcp;
-use smoltcp::wire::IpListenEndpoint;
+use smoltcp::socket::{tcp, udp};
+use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 
 use crate::subnet::{
-    Choice, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6, own_on_segment,
-    route,
+    Choice, GatewayWay, MEMBERS_MAX, Prefixes, RESOLVER, Route, carried, choose_v4, choose_v6,
+    gateway_way, on_segment, own_on_segment, route,
 };
-use crate::tests::tcp_memory;
+use crate::tests::{tcp_memory, udp_memory};
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 const fn v4(a: u8, b: u8, c: u8, d: u8) -> Ipv4Address {
@@ -276,6 +276,41 @@ fn the_gateway_carries_port_53_to_the_resolver_and_the_rest_to_the_card() {
 }
 
 #[test]
+fn port_53_to_the_gateway_of_a_segment_with_a_name_server_stays_on_the_segment() {
+    assert_eq!(gateway_way(53, || true), GatewayWay::Segment);
+}
+
+#[test]
+fn port_53_to_the_gateway_of_a_segment_with_no_name_server_is_carried() {
+    assert_eq!(gateway_way(53, || false), GatewayWay::Carried);
+}
+
+#[test]
+fn any_other_port_of_the_gateway_is_carried_without_asking_for_a_name_server() {
+    // A ping has port 0.
+    for port in [0, 80, 853, 5353, 8053] {
+        let asked = || panic!("port {port} asked whether the segment has a name server");
+        assert_eq!(gateway_way(port, asked), GatewayWay::Carried, "port {port}");
+    }
+}
+
+#[test]
+fn a_name_server_is_on_the_segment_at_port_53_alone() {
+    assert!(on_segment(53, true));
+    // A socket that is not bound has port 0.
+    for port in [0, 80, 853, 5353, 8053] {
+        assert!(!on_segment(port, true), "port {port}");
+    }
+}
+
+#[test]
+fn a_member_is_on_the_segment_at_every_port() {
+    for port in [0, 53, 80, 8053] {
+        assert!(on_segment(port, false), "port {port}");
+    }
+}
+
+#[test]
 fn the_gateway_has_nowhere_to_carry_to_when_the_machine_has_no_address() {
     let card4 = v4(10, 0, 2, 15);
     assert_eq!(carried(80, false, None, Some(Ipv6Address::LOCALHOST)), None);
@@ -367,4 +402,67 @@ fn without_any_ip_a_stack_takes_only_the_addresses_it_holds() {
     let (served, client) =
         connection(&mut stack, ip4(10, 88, 0, 3), ip4(10, 88, 0, 2), ip4(10, 88, 0, 3));
     assert_ne!((served, client), (tcp::State::Established, tcp::State::Established));
+}
+
+/// A UDP socket on `stack` bound to `at`, port `port`: its handle.
+fn udp_bound(
+    stack: &mut crate::Stack<crate::Loopback>,
+    at: IpAddress,
+    port: u16,
+) -> smoltcp::iface::SocketHandle {
+    let socket = stack.add_socket(udp_memory().socket()).ok().unwrap();
+    let on = IpListenEndpoint { addr: Some(at), port };
+    stack.socket_mut::<udp::Socket<'static>>(socket).unwrap().bind(on).unwrap();
+    socket
+}
+
+/// Sends `payload` on `stack`'s socket `on` from `from` to `to`, then lets
+/// the stack carry it.
+fn send_udp(
+    stack: &mut crate::Stack<crate::Loopback>,
+    on: smoltcp::iface::SocketHandle,
+    payload: &[u8],
+    from: IpAddress,
+    to: IpEndpoint,
+) {
+    let meta = udp::UdpMetadata { local_address: Some(from), ..to.into() };
+    stack.socket_mut::<udp::Socket<'static>>(on).unwrap().send_slice(payload, meta).unwrap();
+    run(stack);
+}
+
+/// What `stack`'s socket `on` received: its payload, where it came from and
+/// the address it was sent to.
+fn received_udp(
+    stack: &mut crate::Stack<crate::Loopback>,
+    on: smoltcp::iface::SocketHandle,
+) -> (Vec<u8>, IpEndpoint, Option<IpAddress>) {
+    let socket = stack.socket_mut::<udp::Socket<'static>>(on).unwrap();
+    let (data, meta) = socket.recv().unwrap();
+    (data.to_vec(), meta.endpoint, meta.local_address)
+}
+
+#[test]
+fn a_name_server_at_the_gateway_answers_a_member_from_the_gateways_address() {
+    // The name server's socket on any address is on the segment at its
+    // place's address there, which is the gateway's, and it sends from it;
+    // a member's socket is at the member's own address. The answer comes
+    // from the gateway's port 53, so that a member's socket connected there
+    // takes it.
+    for (gateway, member) in [(ip4(10, 88, 0, 1), ip4(10, 88, 0, 2)), (ip6(1), ip6(2))] {
+        let mut stack = segment_stack();
+        let server = udp_bound(&mut stack, gateway, 53);
+        let client = udp_bound(&mut stack, member, 40000);
+        send_udp(&mut stack, client, b"question", member, IpEndpoint::new(gateway, 53));
+        let (question, asker, at) = received_udp(&mut stack, server);
+        assert_eq!(question, b"question");
+        assert_eq!((asker, at), (IpEndpoint::new(member, 40000), Some(gateway)));
+        send_udp(&mut stack, server, b"answer", gateway, asker);
+        let (answer, from, to) = received_udp(&mut stack, client);
+        assert_eq!(answer, b"answer");
+        assert_eq!((from, to), (IpEndpoint::new(gateway, 53), Some(member)));
+        // And a member's connection to the gateway's address reaches a
+        // listener of the name server's there.
+        let (served, client) = connection(&mut stack, gateway, member, gateway);
+        assert_eq!((served, client), (tcp::State::Established, tcp::State::Established));
+    }
 }

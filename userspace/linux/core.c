@@ -8,10 +8,10 @@
 // futexes with absolute timeouts, bit sets, requeues and wake-ops, robust
 // futex lists, what an unprivileged program may not do, the descriptor and
 // identity rules, a pseudo-terminal's settings, waits on thousands of
-// descriptors, vectored reads and writes, a descriptor's owner, getcpu,
-// the vDSO, a PID namespace's numbers, sequenced packet sockets, the
-// interface requests of ioctl, System V shared memory and semaphores, the
-// namespace links of /proc/self/ns,
+// descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
+// owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
+// sockets, the interface requests of ioctl, System V shared memory and
+// semaphores, the namespace links of /proc/self/ns,
 // user namespaces and their maps, unshare and setns of every kind, a child
 // that is process 1 of a new PID namespace, bind mounts in a mount
 // namespace of the program's own, and a container's credentials, host name
@@ -69,6 +69,7 @@
 #include <sys/select.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
@@ -2093,7 +2094,8 @@ static void writev_pipe(void) {
 // F_SETOWN and F_GETOWN keep a description's owner: a process, or with a
 // negative number a process group; F_SETOWN_EX and F_GETOWN_EX give it as a
 // kind and a number. The owner is kept with the description, so a copy made
-// by dup sees it.
+// by dup sees it. FIOASYNC, which nginx asks of each channel to a worker,
+// is taken on a pipe and a socket, with no owner to signal.
 static void owner(void) {
 	int fds[2];
 	CHECK(pipe(fds) == 0);
@@ -2138,6 +2140,17 @@ static void owner(void) {
 	CHECK(fcntl(fd, F_SETOWN, 0) == 0);
 	CHECK(fcntl(fd, F_GETOWN) == 0);
 	CHECK_ERROR(fcntl(-1, F_GETOWN), EBADF);
+
+	int on = 1, off = 0;
+	CHECK(ioctl(fd, FIOASYNC, &on) == 0);
+	CHECK(ioctl(fd, FIOASYNC, &off) == 0);
+	int pair[2];
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
+	CHECK(ioctl(pair[0], FIOASYNC, &on) == 0);
+	CHECK(ioctl(pair[0], FIOASYNC, &off) == 0);
+	CHECK_ERROR(ioctl(pair[0], FIOASYNC, NULL), EFAULT);
+	close(pair[0]);
+	close(pair[1]);
 	close(copy);
 	close(fds[0]);
 	close(fds[1]);
@@ -2172,6 +2185,132 @@ static void fionread_file(void) {
 	CHECK(ioctl(fds[0], FIONREAD, &count) == 0 && count == 5);
 	close(fds[0]);
 	close(fds[1]);
+}
+
+// Reads `count` bytes from `fd` into `buffer`: 1 if every one of them is
+// `fill`, else 0.
+static int read_filled(int fd, char *buffer, size_t count, char fill) {
+	size_t done = 0;
+	while(done < count) {
+		ssize_t got = read(fd, buffer + done, count - done);
+		if(got <= 0)
+			return 0;
+		done += (size_t)got;
+	}
+	for(size_t i = 0; i < count; i++)
+		if(buffer[i] != fill)
+			return 0;
+	return 1;
+}
+
+// sendfile copies a file to a socket or to another file: from the offset
+// it is given, which moves past what was sent while the file's own offset
+// stays, or with none from the file's offset, which moves. A count past
+// the end stops there, and at the end it sends nothing. A negative offset
+// and a destination that appends are EINVAL, and a source not open for
+// reading is EBADF. nginx's images serve their files with it.
+static void sendfile_case(void) {
+	char directory[512], path[PATH_MAX], copied[PATH_MAX], appended[PATH_MAX];
+	make_directory(directory, sizeof(directory), "sent");
+	snprintf(path, sizeof(path), "%s/file", directory);
+	snprintf(copied, sizeof(copied), "%s/copy", directory);
+	snprintf(appended, sizeof(appended), "%s/appended", directory);
+	make_file(path, 10000, 's', 0644);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int pair[2];
+	CHECK(fd >= 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
+	if(fd < 0)
+		return;
+	char got[3000];
+	off_t at = 1000;
+	CHECK(sendfile(pair[0], fd, &at, 3000) == 3000);
+	CHECK(at == 4000 && lseek(fd, 0, SEEK_CUR) == 0);
+	CHECK(read_filled(pair[1], got, 3000, 's'));
+	CHECK(sendfile(pair[0], fd, NULL, 2000) == 2000);
+	CHECK(lseek(fd, 0, SEEK_CUR) == 2000);
+	CHECK(read_filled(pair[1], got, 2000, 's'));
+	at = 9000;
+	CHECK(sendfile(pair[0], fd, &at, 3000) == 1000);
+	CHECK(at == 10000);
+	CHECK(read_filled(pair[1], got, 1000, 's'));
+	CHECK(sendfile(pair[0], fd, &at, 10) == 0);
+	CHECK(sendfile(pair[0], fd, NULL, 0) == 0);
+
+	int copy = open(copied, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	CHECK(copy >= 0);
+	at = 0;
+	CHECK(sendfile(copy, fd, &at, 2500) == 2500);
+	struct stat status;
+	CHECK(fstat(copy, &status) == 0 && status.st_size == 2500);
+
+	at = -1;
+	CHECK_ERROR(sendfile(pair[0], fd, &at, 10), EINVAL);
+	int appending = open(appended, O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0644);
+	CHECK(appending >= 0);
+	CHECK_ERROR(sendfile(appending, fd, NULL, 10), EINVAL);
+	CHECK_ERROR(sendfile(pair[0], copy, NULL, 10), EBADF);
+	close(appending);
+	close(copy);
+	close(pair[0]);
+	close(pair[1]);
+	close(fd);
+}
+
+// Whether the `count` bytes at `bytes` are all `value`.
+static int filled_with(const char *bytes, size_t count, char value) {
+	for(size_t i = 0; i < count; i++)
+		if(bytes[i] != value)
+			return 0;
+	return 1;
+}
+
+// fallocate with mode 0 makes a file at least as long as the range, whose
+// new bytes read as zeros, and never shorter; with FALLOC_FL_KEEP_SIZE it
+// leaves the length. Its errors come in Linux's order: a range that is not
+// one, a mode it has not, a descriptor not open for writing, a pipe, a
+// device and an end past the largest offset. Dukovo punches no holes.
+static void fallocate_case(void) {
+	char directory[512], path[PATH_MAX];
+	make_directory(directory, sizeof(directory), "allocated");
+	snprintf(path, sizeof(path), "%s/file", directory);
+	make_file(path, 100, 'f', 0644);
+	int fd = open(path, O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+	if(fd < 0)
+		return;
+	struct stat status;
+	CHECK(syscall(SYS_fallocate, fd, 0, 0L, 50L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 100);
+	CHECK(syscall(SYS_fallocate, fd, 0, 90L, 4000L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 4090);
+	char got[4000];
+	CHECK(pread(fd, got, 10, 90) == 10 && filled_with(got, 10, 'f'));
+	CHECK(pread(fd, got, 3990, 100) == 3990 && filled_with(got, 3990, 0));
+	CHECK(syscall(SYS_fallocate, fd, 0x01, 0L, 10000L) == 0);
+	CHECK(fstat(fd, &status) == 0 && status.st_size == 4090);
+	if(on_dukovo)
+		CHECK_ERROR(syscall(SYS_fallocate, fd, 0x03, 0L, 10L), EOPNOTSUPP);
+
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, -1L, 10L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, 0L, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0x100, 0L, 10L), EOPNOTSUPP);
+	CHECK_ERROR(syscall(SYS_fallocate, fd, 0, INT64_MAX - 10, 100L), EFBIG);
+	int reading = open(path, O_RDONLY | O_CLOEXEC);
+	CHECK(reading >= 0);
+	CHECK_ERROR(syscall(SYS_fallocate, reading, 0, 0L, 0L), EINVAL);
+	CHECK_ERROR(syscall(SYS_fallocate, reading, 0, 0L, 10L), EBADF);
+	int ends[2];
+	CHECK(pipe2(ends, O_CLOEXEC) == 0);
+	CHECK_ERROR(syscall(SYS_fallocate, ends[1], 0, 0L, 10L), ESPIPE);
+	int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+	CHECK(null >= 0);
+	CHECK_ERROR(syscall(SYS_fallocate, null, 0, 0L, 10L), ENODEV);
+	CHECK_ERROR(syscall(SYS_fallocate, 9999, 0, -1L, 10L), EBADF);
+	close(null);
+	close(ends[0]);
+	close(ends[1]);
+	close(reading);
+	close(fd);
 }
 
 // getcpu names the CPU the thread runs on, which a thread pinned to one
@@ -4300,6 +4439,8 @@ static const struct test_case CASES[] = {
 	{"writev_pipe", writev_pipe},
 	{"owner", owner},
 	{"fionread_file", fionread_file},
+	{"sendfile", sendfile_case},
+	{"fallocate", fallocate_case},
 	{"getcpu", getcpu_case},
 	{"vdso", vdso_case},
 	{"vectored_flags", vectored_flags},

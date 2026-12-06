@@ -229,7 +229,7 @@ rights listed, plus *copy* and *transfer*, which every kind has.
 	and *info*; *control*, to put it on a segment and take it off, publish
 	ports, and change its links, addresses and settings. A segment's
 	capability, from *open_segment*, is of this kind too, with every
-	right, and only *join_segment* takes it.
+	right, and only *join_segment* and *serve_names* take it.
 
 # RIGHTS
 

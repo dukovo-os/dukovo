@@ -465,6 +465,52 @@ fn a_container_with_a_terminal_is_driven_through_the_master_the_runtime_sent() {
 }
 
 #[test]
+fn a_container_s_health_checks_run_on_the_timer_podman_sets_through_the_ctl_fifo() {
+    let fx = Fixture::new("health", RUNTIME_SCRIPT);
+    let (checks, stop) = (fx.path("checks"), fx.path("stop"));
+    let args = fx.arguments(&[
+        "-l",
+        "passthrough",
+        "--exit-dir",
+        &fx.path("exits"),
+        "--conmon-pidfile",
+        &fx.path("conmon-pid"),
+        "--healthcheck-command",
+        "/bin/sh",
+        "--healthcheck-command-arg",
+        "-c",
+        "--healthcheck-command-arg",
+        &format!("echo check >> {checks}"),
+    ]);
+    let checks_run = || contents(&checks).lines().count();
+    let mut monitor = fx.start(&args, &format!("while [ ! -e {stop} ]; do sleep 0.05; done"));
+    monitor.signal_start();
+    assert!(monitor.sync_line().starts_with("{\"data\": "));
+    // A log that passes through has no attach socket, and the fifo is there
+    // all the same for the health checks.
+    assert!(!fx.dir.join("bundle/attach").exists());
+    let mut ctl = OpenOptions::new().write(true).open(fx.path("bundle/ctl")).expect("the fifo");
+
+    ctl.write_all(b"11 200 0\n").expect("the timer is set");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(checks_run(), 0, "a timer that is not started runs nothing");
+
+    ctl.write_all(b"12 0 0\n").expect("the timer is started");
+    wait_until("a check at once and another an interval later", || checks_run() >= 2);
+
+    ctl.write_all(b"13 0 0\n").expect("the timer is stopped");
+    // A check that ran when the stop came finishes.
+    std::thread::sleep(Duration::from_millis(100));
+    let after_stop = checks_run();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(checks_run(), after_stop, "a stopped timer runs no more checks");
+
+    fs::write(&stop, "").expect("the container is told to end");
+    wait_until("the exit file", || contents(&fx.path("exits/ctr1")) == "0");
+    assert_eq!(monitor.status(), Some(0));
+}
+
+#[test]
 fn a_container_that_outlives_its_timeout_is_killed_and_its_status_is_minus_one() {
     let fx = Fixture::new("timeout", RUNTIME_SCRIPT);
     let args = fx.arguments(&[

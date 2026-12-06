@@ -84,7 +84,11 @@ that record back when it runs with such storage.
   (with a set-group-ID directory's group, as `inode_init_owner` gives
   it) and the mode asked for less the umask, and the forced mode; if the
   record cannot be written the node goes again. A filesystem that keeps
-  no attributes keeps no record.
+  no attributes keeps no record. A memory filesystem (`fs::shm`: a
+  container's `/dev` and `/dev/shm`) keeps the record alone, in memory,
+  so that what a container's users make there shows their owners, and
+  PostgreSQL's processes open the shared memory segments of their
+  postmaster.
 - **The record is hidden.** Through a mapped capability `listxattr`
   leaves the record's name out, `getxattr` and `removexattr` of it are
   `ENODATA`, and `setxattr` of it is `EPERM`.
@@ -175,7 +179,8 @@ that record back when it runs with such storage.
 - The vfs unit tests check records' parsing and writing, maps'
   refusals, the mapped gate against a table of Linux's answers, and a
   mapped tree; radix-linux's check the credential rules. The posix boot
-  test `users` checks a mapped tree on Dukovo. linux-core's
+  test `users` checks a mapped tree on Dukovo, and a mapped memory
+  filesystem. linux-core's
   `credentials` case runs only when named, in a container, and passes
   on Linux in a user namespace.
 - Until a process can join a map, every mapped check acts for a process
