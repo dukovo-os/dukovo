@@ -51,6 +51,10 @@ const UNCHANGED: u64 = 946_684_800;
 /// the clocks of two of CI's machines differ by a little.
 const CLOCK_SLACK: u64 = 60;
 
+/// How many lines of `git diff` `record` shows when the build changed a
+/// tracked file: enough to see what, short of a whole regenerated file.
+const DIFF_LINES: usize = 40;
+
 /// A build in `target/` as `record` writes it down.
 #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 struct Record {
@@ -97,10 +101,19 @@ pub fn command(ctx: &Ctx, args: &[String]) -> Result<()> {
 fn record(ctx: &Ctx) -> Result<()> {
     let differ = git(ctx, &["status", "--porcelain", "--untracked-files=no"])?;
     if !differ.is_empty() {
+        // How they differ, as the build that changed them ran in CI.
+        let diff = git(ctx, &["diff", "--no-color", "--no-ext-diff", "HEAD"])?;
+        let diff = String::from_utf8_lossy(&diff);
+        let lines: Vec<&str> = diff.lines().collect();
+        let mut shown = lines[..lines.len().min(DIFF_LINES)].join("\n");
+        if lines.len() > DIFF_LINES {
+            shown.push_str(&format!("\n... and {} more lines", lines.len() - DIFF_LINES));
+        }
         return Err(Error::new(format!(
-            "these tracked files differ from HEAD, so no commit describes the build:\n{}",
+            "these tracked files differ from HEAD, so no commit describes the build:\n{}\n\n{shown}",
             String::from_utf8_lossy(&differ).trim_end()
-        )));
+        ))
+        .hint("commit what the build writes, or keep it from writing tracked files"));
     }
     let commit = String::from_utf8_lossy(&git(ctx, &["rev-parse", "HEAD"])?).trim().to_string();
     let recorded = SystemTime::now()
@@ -549,6 +562,8 @@ mod tests {
         write(&ctx.root.join("a/y.rs"), "y, changed");
         let refused = record(&ctx).unwrap_err().to_string();
         assert!(refused.contains("a/y.rs"), "{refused}");
+        // And how it changed, which a CI log shows no other way.
+        assert!(refused.contains("\n+y, changed"), "{refused}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
