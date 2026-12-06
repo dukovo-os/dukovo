@@ -30,6 +30,17 @@ pub trait Signer {
     ///
     /// Why it could not sign, in words for the person signing.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String>;
+
+    /// Its signature of each of `messages`, in order. A hardware key signs
+    /// them in one session, so that it asks for its PIN once; any other
+    /// signs each in turn, as [`Signer::sign`] does.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not sign one of them, in words for the person signing.
+    fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+        messages.iter().map(|message| self.sign(message)).collect()
+    }
 }
 
 /// An Ed25519 key whose secret half is kept in a file, as PKCS #8: an
@@ -157,13 +168,62 @@ pub fn sign(signed: &Value, signers: &[&dyn Signer]) -> Result<Vec<u8>, String> 
     let message = canonical_json::canonical(signed).map_err(|err| format!("{err:?}"))?;
     let mut signatures = Vec::new();
     for signer in signers {
-        let key = signer.key();
-        let sig = hex(&signer.sign(&message)?);
-        if !key.verifies(&message, &sig) {
-            return Err(format!("the signature by key {} does not check", key.id()));
-        }
-        signatures.push(json!({ "keyid": key.id(), "sig": sig }));
+        signatures.push(checked_signature(*signer, &message, &signer.sign(&message)?)?);
     }
+    file(signed, &signatures)
+}
+
+/// The metadata files of each of `signed`, each signed by `signer` alone,
+/// which makes every signature in one call of [`Signer::sign_all`]: a
+/// YubiKey asks for its PIN once for them all. Each signature is checked
+/// as [`sign`] checks it.
+///
+/// # Errors
+///
+/// If one of `signed` is not canonical JSON, the signer fails or makes
+/// another number of signatures, or a signature does not check.
+pub fn sign_together(signed: &[&Value], signer: &dyn Signer) -> Result<Vec<Vec<u8>>, String> {
+    let messages = signed
+        .iter()
+        .map(|signed| canonical_json::canonical(signed).map_err(|err| format!("{err:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&[u8]> = messages.iter().map(Vec::as_slice).collect();
+    let signatures = signer.sign_all(&refs)?;
+    if signatures.len() != signed.len() {
+        return Err(format!(
+            "key {} did not sign each of the {} files once: it gave {} signatures",
+            signer.key().id(),
+            signed.len(),
+            signatures.len()
+        ));
+    }
+    signed
+        .iter()
+        .zip(&messages)
+        .zip(&signatures)
+        .map(|((signed, message), signature)| {
+            file(signed, &[checked_signature(signer, message, signature)?])
+        })
+        .collect()
+}
+
+/// The entry of `signature`, by `signer` of `message`, once it checks.
+fn checked_signature(
+    signer: &dyn Signer,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<Value, String> {
+    let key = signer.key();
+    let sig = hex(signature);
+    if !key.verifies(message, &sig) {
+        return Err(format!("the signature by key {} does not check", key.id()));
+    }
+    Ok(json!({ "keyid": key.id(), "sig": sig }))
+}
+
+/// The metadata file of `signed` with `signatures`: JSON in two-space
+/// lines, with a newline at its end.
+fn file(signed: &Value, signatures: &[Value]) -> Result<Vec<u8>, String> {
     let file = json!({ "signatures": signatures, "signed": signed });
     let mut out = serde_json::to_vec_pretty(&file).map_err(|err| err.to_string())?;
     out.push(b'\n');
@@ -332,6 +392,45 @@ mod tests {
         let signed = targets(1, "2030-01-01T00:00:00Z", &BTreeMap::new());
         assert!(sign(&signed, &[&key]).is_ok());
         assert!(sign(&signed, &[&Wrong(key)]).unwrap_err().contains("does not check"));
+    }
+
+    #[test]
+    fn files_signed_together_are_each_signed_and_checked() {
+        let (key, _) = Ed25519::generate().unwrap();
+        let one = targets(1, "2030-01-01T00:00:00Z", &BTreeMap::new());
+        let two = targets(2, "2030-01-01T00:00:00Z", &BTreeMap::new());
+        let files = sign_together(&[&one, &two], &key).unwrap();
+        assert_eq!(files, [sign(&one, &[&key]).unwrap(), sign(&two, &[&key]).unwrap()]);
+        // A signer that makes fewer signatures, or signs the wrong bytes,
+        // is refused.
+        struct Short(Ed25519);
+        impl Signer for Short {
+            fn key(&self) -> &Key {
+                self.0.key()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+                self.0.sign(message)
+            }
+            fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+                messages[1..].iter().map(|message| self.sign(message)).collect()
+            }
+        }
+        let short = Short(key);
+        assert!(sign_together(&[&one, &two], &short).unwrap_err().contains("gave 1 signatures"));
+        struct Swapped(Ed25519);
+        impl Signer for Swapped {
+            fn key(&self) -> &Key {
+                self.0.key()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+                self.0.sign(message)
+            }
+            fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+                messages.iter().rev().map(|message| self.sign(message)).collect()
+            }
+        }
+        let swapped = Swapped(short.0);
+        assert!(sign_together(&[&one, &two], &swapped).unwrap_err().contains("does not check"));
     }
 
     /// A repository made here, with a P-256 key for root and targets, as

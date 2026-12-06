@@ -47,10 +47,15 @@ reads of each catalog in `/system/state/bundled`, which it makes mode
   role does not, read from their own bytes and checked against the list
   (SHA-256, size, project and version), with the sdists of
   `target/wheels/sources/` their licenses ask for. A batch that changes
-  the role signs `python.json` with `targets.json`, by the same YubiKey:
-  two signatures, and so two touches, as the keys ask for a touch each
-  (ADR 0381); a batch of bundles alone is one touch, as before. Both are
-  made and checked before either is written. A path once signed is never
+  the role signs `python.json` with `targets.json`, by the same YubiKey
+  in one session: `tools/yubikey-piv.py sign SERIAL --messages 2` reads
+  both, each its length on a line then its bytes, asks for the PIN once,
+  and prints a signature a line. The keys' PIN policy, ONCE, lets one PIN
+  serve both; their touch policy, ALWAYS, asks for a touch each (ADR
+  0381), and the helper says which it waits for ("Touch YubiKey SERIAL now
+  (1 of 2)."). So a batch with wheels is one PIN and two touches, and a
+  batch of bundles alone one of each, as before; a key file signs each in
+  turn. Both are made and checked before either is written. A path once signed is never
   signed again as other bytes: a wheel built again is kept as signed and
   named, as a bundle packed again is. A wheel leaves the catalog only
   with `--remove python/FILE`, and an sdist only with the wheels built
@@ -115,10 +120,10 @@ reads of each catalog in `/system/state/bundled`, which it makes mode
   cannot fetch them; with no index, pip reads PyPI alone, as elsewhere.
 - pip says the index it reads beside PyPI on each install, as it does for
   any index but PyPI's.
-- A batch with wheels is two touches of the YubiKey and two PINs.
+- A batch with wheels is one PIN and two touches of the YubiKey.
 - Dukovo Ops shows the wheels in a plan's review (dukovo-os/infra).
-- Deferred: one PIN for both signatures, a boot test that installs a
-  wheel from a served catalog through pip, withdrawing a wheel as a
-  bundle's version is withdrawn, publishing a wheel built again under a
-  build tag, `since` naming the changes of the `python` role, and offering
-  a third-party catalog's index to pip.
+- Deferred: a boot test that installs a wheel from a served catalog
+  through pip, withdrawing a wheel as a bundle's version is withdrawn,
+  publishing a wheel built again under a build tag, `since` naming the
+  changes of the `python` role, and offering a third-party catalog's
+  index to pip.

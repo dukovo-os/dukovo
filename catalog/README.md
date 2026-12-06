@@ -82,10 +82,12 @@ and `bundle install` read the catalog from it (ADR 0383).
 wheels` does, then lists what would change, asks, and signs the next
 targets: one PIN and one touch for the whole batch. A batch that changes
 the Python packages signs `metadata/python.json` too, with the same
-YubiKey: a second PIN and touch (see below). Targets are good for
-half a year, so sign at least that often, even when nothing has changed;
-`./ob catalog status` warns a month before. Once it is published (below),
-`./ob catalog pr` records it in the repository.
+YubiKey and the same PIN: `tools/yubikey-piv.py sign SERIAL --messages 2`
+signs both in one session, and the key asks for a touch for each, so
+touch it twice (see below). Targets are good for half a year, so sign at
+least that often, even when nothing has changed; `./ob catalog status`
+warns a month before. Once it is published (below), `./ob catalog pr`
+records it in the repository.
 
 Before it signs, ob reads what updates.dukovo.org serves. If that is a
 newer targets or root version than `metadata/` holds, it refuses: this
@@ -106,7 +108,7 @@ withdraw` takes the same three.
 `./ob catalog sign --renew` signs the targets again as they are, to renew
 their dates. It reads no bundle and packs nothing, and is refused when a
 bundle is named or `--remove` is given. It signs `metadata/python.json`
-again too, when there is one: two touches.
+again too, when there is one: one PIN and two touches.
 
 ## Python packages
 

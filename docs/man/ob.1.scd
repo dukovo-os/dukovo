@@ -2252,10 +2252,11 @@ _target/userspace/_).
 	with the sdists in _target/wheels/sources/_ that a package under a
 	license of the GPL's family publishes beside its wheels. A batch that
 	changes them signs _catalog/metadata/python.json_ too, with the same
-	YubiKey: a second PIN and touch. A wheel built again as other bytes is
-	kept as signed, on a line that starts with *=*. *--remove*
-	_python/FILE_ takes a wheel out; an sdist leaves only with the wheels
-	built from it. *--renew* signs _python.json_ again too. The plan of a
+	YubiKey in the same session (*tools/yubikey-piv.py sign* _SERIAL_
+	*--messages 2*): one PIN, and a second touch. A wheel built again as
+	other bytes is kept as signed, on a line that starts with *=*.
+	*--remove* _python/FILE_ takes a wheel out; an sdist leaves only with
+	the wheels built from it. *--renew* signs _python.json_ again too. The plan of a
 	batch that signs the role is of format 2, with a *python* object: the
 	role's version it follows and makes, each wheel or sdist added (its
 	project, version, tags, the versions of Python it takes, length and

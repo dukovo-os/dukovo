@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use dkv::wheels::{self, Wheel, WheelName};
 use serde_json::{Value, json};
 use tuf::metadata::{Root, Signed, Targets};
-use tuf::repo::{self, Signer};
+use tuf::repo;
 
 use crate::{Loaded, Repo, read, sha256_of, sha256_of_data};
 
@@ -351,15 +351,13 @@ impl Repo {
         Ok(changes)
     }
 
-    /// Signs the role anew with `changes`, after `old`, through `signer`,
-    /// and checks it against `targets`, the targets signed with it.
-    pub(crate) fn sign_python(
+    /// The role's next `signed` part, with `changes`, after `old`, to be
+    /// signed with the targets.
+    pub(crate) fn next_python(
         changes: &Python,
         old: Option<&Loaded<Targets>>,
-        targets: &Targets,
-        signer: &dyn Signer,
         days: i64,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Value, String> {
         let version = old.map_or(1, |old| old.signed.version + 1);
         let mut listed = match old {
             Some(old) => listed_json(&old.bytes)?,
@@ -369,12 +367,15 @@ impl Repo {
             listed.remove(path);
         }
         listed.extend(changes.added.clone());
-        let signed = repo::targets(version, &repo::expires_in(days), &listed);
-        let bytes = repo::sign(&signed, &[signer])?;
-        let new = Signed::<Targets>::parse(&bytes).map_err(|e| e.to_string())?;
+        Ok(repo::targets(version, &repo::expires_in(days), &listed))
+    }
+
+    /// Checks `bytes`, the role signed anew, against `targets`, the targets
+    /// signed with it.
+    pub(crate) fn check_python(bytes: &[u8], targets: &Targets) -> Result<(), String> {
+        let new = Signed::<Targets>::parse(bytes).map_err(|e| e.to_string())?;
         new.verified_by(targets, ROLE).map_err(|e| format!("{ROLE}.json: {e}"))?;
-        check_role(&new.signed)?;
-        Ok(bytes)
+        check_role(&new.signed).map(|_| ())
     }
 
     /// Puts the bytes of each path `changes` adds in `store`, checked

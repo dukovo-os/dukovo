@@ -794,15 +794,17 @@ impl Repo {
     /// there are any, to their own keys (ADR 0916).
     ///
     /// A batch that changes the Python packages signs the `python` role
-    /// too, with the same key: a second touch, as the YubiKey asks for one
-    /// each signature. Both are made and checked before either is written,
-    /// so a touch that times out leaves the catalog as it was.
+    /// too, with the same key and in the same call of it: one PIN, and a
+    /// second touch, as the YubiKey asks for one each signature. Both are
+    /// made and checked before either is written, so a touch that times
+    /// out leaves the catalog as it was.
     ///
     /// # Errors
     ///
     /// If there is no root yet, nothing can sign for targets, the `python`
-    /// role would not follow from the new targets and is not signed again,
-    /// or a file cannot be written.
+    /// role would not follow from the new targets and is not signed again
+    /// (which is found before the key is asked for), or a file cannot be
+    /// written.
     pub fn sign_targets(
         &self,
         changes: &Changes,
@@ -863,26 +865,37 @@ impl Repo {
         Repo::store_python(&changes.python, store)?;
         let mut signed = repo::targets(version, &repo::expires_in(days), &listed);
         signed["delegations"] = delegations(&root.signed.signed, &keys, with_python)?;
-        let bytes = repo::sign(&signed, &[signer.as_ref()])?;
-        let new = Signed::<Targets>::parse(&bytes).map_err(|e| e.to_string())?;
-        new.verified_by(&root.signed.signed, "targets").map_err(|e| e.to_string())?;
-        let python_bytes = if changes.python.signs() {
-            let old = old_python.as_ref();
-            Some(Repo::sign_python(&changes.python, old, &new.signed, signer.as_ref(), days)?)
-        } else {
-            if let Some(old) = &old_python
-                && let Err(e) = old.signed.verified_by(&new.signed, python::ROLE)
-            {
+        let python = if changes.python.signs() {
+            Some(Repo::next_python(&changes.python, old_python.as_ref(), days)?)
+        } else if let Some(old) = &old_python {
+            // The role as it is must follow from the new targets, which is
+            // checked before the key is asked for.
+            let next: Targets =
+                serde_json::from_value(signed.clone()).map_err(|e| e.to_string())?;
+            if let Err(e) = old.signed.verified_by(&next, python::ROLE) {
                 return Err(format!(
-                    "{}.json would not follow from the new targets ({e}): list the changes again, \
-                     which signs it again",
+                    "{}.json would not follow from the new targets ({e}): list the changes \
+                     again, which signs it again",
                     python::ROLE
                 ));
             }
             None
+        } else {
+            None
         };
-        if let Some(python_bytes) = python_bytes {
-            write(&self.metadata(&format!("{}.json", python::ROLE)), &python_bytes)?;
+        // One call signs both, so that a YubiKey asks for its PIN once and
+        // for a touch for each.
+        let mut made = repo::sign_together(
+            &std::iter::once(&signed).chain(python.as_ref()).collect::<Vec<_>>(),
+            signer.as_ref(),
+        )?;
+        let python_bytes = if python.is_some() { made.pop() } else { None };
+        let bytes = made.pop().ok_or("the targets were not signed")?;
+        let new = Signed::<Targets>::parse(&bytes).map_err(|e| e.to_string())?;
+        new.verified_by(&root.signed.signed, "targets").map_err(|e| e.to_string())?;
+        if let Some(python_bytes) = &python_bytes {
+            Repo::check_python(python_bytes, &new.signed)?;
+            write(&self.metadata(&format!("{}.json", python::ROLE)), python_bytes)?;
         }
         write(&self.metadata("targets.json"), &bytes)?;
         Ok(version)
@@ -1684,7 +1697,8 @@ mod tests {
 
     /// A stand-in for tools/yubikey-piv.py, YubiKey 12345678 with a P-256
     /// key that openssl holds, which signs as the YubiKey does: ECDSA with
-    /// SHA-256, in DER.
+    /// SHA-256, in DER. With `--messages N`, it reads N messages, each its
+    /// length on a line then its bytes, and prints a signature a line.
     fn fake_yubikey(dir: &Path) -> PathBuf {
         let openssl = |args: &[&str]| {
             let status = Command::new("openssl").args(args).current_dir(dir).status();
@@ -1700,7 +1714,16 @@ mod tests {
             "#!/bin/sh\ncd '{}' || exit 1\ncase \"$1 $2\" in\n\
              'list ') echo 12345678 ;;\n\
              'public 12345678') cat public.pem ;;\n\
-             'sign 12345678') openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo ;;\n\
+             'sign 12345678')\n\
+             if [ \"$3\" != --messages ]; then\n\
+             openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo; exit\n\
+             fi\n\
+             n=$4\n\
+             while [ \"$n\" -gt 0 ]; do\n\
+             read -r length || exit 1\n\
+             dd bs=1 count=\"$length\" 2>/dev/null | openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo\n\
+             n=$((n - 1))\n\
+             done ;;\n\
              *) exit 1 ;;\nesac\n",
             dir.display()
         );
@@ -2812,12 +2835,17 @@ mod tests {
     }
 
     /// The catalog's YubiKey in `dir`, through a helper that counts each
-    /// signature it makes, as each is a touch, in `dir/touches`; with the
+    /// signature it makes, as each is a touch, in `dir/touches`, and each
+    /// call that signs, as each asks for the PIN, in `dir/pins`; with the
     /// online key's file.
     fn counting_signers(dir: &Path) -> Signers {
         let counting = dir.join("counting");
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = sign ] && echo touch >>'{0}/touches'\nexec '{0}/yubikey' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = sign ]; then\n\
+             echo pin >>'{0}/pins'\n\
+             n=1; [ \"$3\" = --messages ] && n=$4\n\
+             while [ \"$n\" -gt 0 ]; do echo touch >>'{0}/touches'; n=$((n - 1)); done\n\
+             fi\nexec '{0}/yubikey' \"$@\"\n",
             dir.display()
         );
         std::fs::write(&counting, script).unwrap();
@@ -2825,10 +2853,15 @@ mod tests {
         Signers::new(Some(&counting), &[dir.join("online.key")]).unwrap()
     }
 
-    fn touches(dir: &Path) -> usize {
-        let counted = std::fs::read_to_string(dir.join("touches")).unwrap_or_default();
-        let _ = std::fs::remove_file(dir.join("touches"));
-        counted.lines().count()
+    /// The touches and the PINs the YubiKey asked for since they were
+    /// last counted.
+    fn touches(dir: &Path) -> (usize, usize) {
+        let count = |file: &str| {
+            let counted = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+            let _ = std::fs::remove_file(dir.join(file));
+            counted.lines().count()
+        };
+        (count("touches"), count("pins"))
     }
 
     /// A catalog of one bundle whose targets then sign `wheels`, built in
@@ -2885,10 +2918,11 @@ mod tests {
         assert!(changes.lines().contains(
             &"+ python/sources/psycopg-3.2.1.tar.gz (sdist of psycopg 3.2.1, 27 bytes)".to_string()
         ));
-        // Two signatures, so two touches, both by the targets' key.
+        // Two signatures, so two touches, both by the targets' key, made in
+        // one call of the helper, which asks for the PIN once.
         let counted = counting_signers(&dir);
         assert_eq!(repo.sign_targets(&changes, &[], &store, &counted, 182), Ok(2));
-        assert_eq!(touches(&dir), 2);
+        assert_eq!(touches(&dir), (2, 1));
         let python = repo.python().unwrap().unwrap().signed;
         assert_eq!(python.version, 1);
         let targets = repo.targets().unwrap().unwrap().signed;
@@ -2924,7 +2958,7 @@ mod tests {
         let mut changes = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
         changes.python = again;
         assert_eq!(repo.sign_targets(&changes, &[bat], &store, &counted, 182), Ok(3));
-        assert_eq!(touches(&dir), 1);
+        assert_eq!(touches(&dir), (1, 1));
         repo.sign_rollouts(&store, &online, None, tuf::time::now()).unwrap();
         assert_eq!(repo.python().unwrap().unwrap().signed.version, 1);
         assert!(repo.targets().unwrap().unwrap().signed.signed.role(python::ROLE).is_some());
@@ -2990,6 +3024,15 @@ mod tests {
         repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
         let python = repo.python().unwrap().unwrap().signed;
         assert_eq!((python.version, python.signed.targets.len()), (2, 1));
+        // A role that would not follow from the new targets, and that the
+        // batch does not sign again, is refused before the key is asked for.
+        let file = dir.join("catalog/metadata/python.json");
+        let good = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, good.replace("3.2.1", "3.2.2")).unwrap();
+        let counted = counting_signers(&dir);
+        let err = repo.sign_targets(&Changes::default(), &[], &store, &counted, 182).unwrap_err();
+        assert!(err.contains("python.json would not follow from the new targets"), "{err}");
+        assert_eq!(touches(&dir), (0, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
