@@ -353,10 +353,13 @@ mod tests {
         assert_eq!(escape("a&b'c"), "a&amp;b&#39;c");
     }
 
+    /// A catalog's folder in a scratch folder of its own: `write` makes the
+    /// folder that holds it readable by everyone, which it may not do to the
+    /// system's temporary folder unless it runs as root.
     fn scratch(what: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("python-index-{}-{what}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+        let base = std::env::temp_dir().join(format!("python-index-{}-{what}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        base.join("catalog")
     }
 
     fn mode(path: &Path) -> u32 {
@@ -395,6 +398,7 @@ mod tests {
         remove(&dir);
         assert!(!written(&dir));
         assert!(!dir.exists());
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -411,6 +415,6 @@ mod tests {
         assert!(written(&dir));
         let entries = fs::read_dir(dir.join("python")).unwrap().count();
         assert_eq!(entries, 2, "the failed folder is removed");
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }
