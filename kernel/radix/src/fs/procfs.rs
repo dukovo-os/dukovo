@@ -194,7 +194,7 @@ impl Listing for Root {
             return;
         }
         let mut numbers = objects::process_numbers();
-        posix::zombie_numbers(&mut numbers);
+        posix::member_numbers(&mut numbers);
         numbers.sort_unstable();
         numbers.dedup();
         if self.scope.is_some() {
@@ -401,10 +401,13 @@ impl Listing for ProcessNet {
     }
 }
 
-/// The process numbered `number`: one the store keeps, or a zombie,
-/// which `/processes` shows as Linux's does until its parent waits for it.
+/// The process numbered `number`: a POSIX process from its `fork` until
+/// its parent waits for it, as Linux's `/proc` shows one, also while it
+/// finishes (ADR 0927); any other while the store keeps it. The tree is
+/// asked first: it walks only processes, where the store walks every
+/// object it keeps.
 fn process_by_number(number: u64) -> Option<ProcessRef> {
-    objects::process_by_number(number).or_else(|| posix::zombie(number))
+    posix::member(number).or_else(|| objects::process_by_number(number))
 }
 
 /// A process's threads, with their program sides: taken out first, so
@@ -489,8 +492,20 @@ fn status(process: &ProcessRef, text: &mut Text) -> fmt::Result {
         None => writeln!(text, "terminal: none")?,
     }
     let threads = threads_of(process);
-    let run = if place.is_some_and(|(.., zombie)| zombie) || phase == ProcessState::Exited {
+    let zombie = match place {
+        // A POSIX process is a zombie once its parent can wait for it, as
+        // on Linux, not while the kernel is still finishing it (ADR 0927).
+        Some((.., zombie)) => zombie,
+        None => phase == ProcessState::Exited,
+    };
+    let finishing =
+        threads.is_empty() && matches!(phase, ProcessState::Ending | ProcessState::Exited);
+    let run = if zombie {
         "zombie"
+    } else if finishing {
+        // Its last thread has gone and the kernel is running its end, as
+        // Linux shows a task in `do_exit` running.
+        "running"
     } else if process.stopped.load(core::sync::atomic::Ordering::Acquire) {
         "stopped"
     } else {

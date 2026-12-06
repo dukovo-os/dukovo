@@ -57,9 +57,11 @@ one with the whole tree, has every process (*service.toml*(5)).
 # FILES
 
 _/processes/_*n*_/status_
-	One directory per process the kernel holds, named by its number:
-	those still running, and those that ended but whose last capability
-	has not been deleted yet (see *radix-processes*(7)). Its keys:
+	One directory per process, named by its number: a POSIX process
+	from its *fork* until its parent waits for it, as Linux's _/proc_
+	has it, while the kernel finishes its end too (ADR 0927); and any
+	process while a capability names it, until its last capability is
+	deleted (see *radix-processes*(7)). Its keys:
 
 	*number*
 		The process's number, as *radix-process*(2)'s *info* gives it:
@@ -124,9 +126,11 @@ _/processes/_*n*_/status_
 
 	*run*
 		What it is doing: *running* (a thread of it runs or is ready
-		to), *disk* (a thread waits for a disk), *sleeping*, *stopped*
-		(by a signal) or *zombie* (it has ended, and its parent has not
-		waited for it).
+		to, or its last thread has gone and the kernel is finishing
+		its end), *disk* (a thread waits for a disk), *sleeping*,
+		*stopped* (by a signal) or *zombie* (it has ended: a POSIX
+		process once its parent can wait for it, and until it does,
+		as on Linux; another once it has *exited*).
 
 	*started_ns*
 		When it was made, in nanoseconds since the kernel started.

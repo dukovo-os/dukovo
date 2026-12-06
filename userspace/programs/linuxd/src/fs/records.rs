@@ -235,13 +235,14 @@ impl Process {
     pub fn parse(status: &[u8]) -> Process {
         let count = |key: &str| number(status, key).unwrap_or(0);
         let run = word(status, "run").unwrap_or("sleeping");
-        let ended = word(status, "state") == Some("exited");
         let terminal = word(status, "terminal").and_then(|name| name.strip_prefix("pts/"));
         Process {
             number: count("number"),
             name: String::from_utf8_lossy(&unescape(value(status, "name").unwrap_or_default()))
                 .into_owned(),
-            state: if ended { State::Zombie } else { State::of(run) },
+            // `run`, not `state`: a POSIX process that has exited is a
+            // zombie only once its parent can wait for it (ADR 0927).
+            state: State::of(run),
             threads: count("threads"),
             // The kernel counts pages of 4 KiB.
             anonymous_kib: count("anonymous_memory") * 4,
@@ -432,12 +433,14 @@ mod tests {
     }
 
     #[test]
-    fn an_exited_process_is_a_zombie() {
+    fn an_exited_process_is_a_zombie_once_its_run_says_so() {
         let process =
             Process::parse(b"number: 5\nname: x\nstate: exited\ncode: 0x0\nrun: zombie\n");
         assert_eq!(process.state, State::Zombie);
-        let process = Process::parse(b"number: 5\nname: x\nstate: exited\nrun: sleeping\n");
-        assert_eq!(process.state, State::Zombie);
+        // Exited, and its parent not yet told: still running its end.
+        let process =
+            Process::parse(b"number: 5\nname: x\nstate: exited\ncode: 0x0\nrun: running\n");
+        assert_eq!(process.state, State::Running);
     }
 
     #[test]
