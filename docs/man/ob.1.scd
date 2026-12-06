@@ -108,6 +108,29 @@ _target/userspace/_).
 		Build with optimisation. This is the default unless
 		*build.profile* in _dukovo.toml_ says otherwise.
 
+*build-cache* *record* | *adopt*
+	CI's cache of the kernel and program builds (ADR 0928). Main's
+	first boot shard builds the system from nothing and saves
+	_target/kernel/_, _target/userspace/_, _target/programs/_ and
+	_kernel/patched/_; the jobs of a pull request that build the system
+	restore the newest such build and take it up, so that Cargo builds
+	again only what the pull request changed. Cargo judges a crate by
+	the times of its files, and a checkout makes every file new.
+
+	*record*
+		Write down in _target/build-cache.toml_ the commit the build
+		in _target/_ is of, and when it was recorded. Refuses a work
+		tree whose tracked files differ from that commit.
+
+	*adopt*
+		Take up the build that CI restored: fetch its commit from
+		_origin_ if this clone lacks it, give every tracked file that is
+		unchanged since then, every folder whose tracked entries are
+		unchanged, and the pinned toolchain's rust-src, a time before
+		any build, and check that what changed is newer than the build.
+		If it fails, the build must not be used; CI then builds from
+		nothing.
+
 *ports* [*--rebuild* _name_]...
 	Build the ports in _ports/_, software from elsewhere built for Radix,
 	each after the ports it needs: the C library (mlibc) and the
@@ -1865,7 +1888,11 @@ _target/userspace/_).
 	nginx and Python ones, signed with throwaway keys, for the web
 	console's test of adding an app, and names its folder,
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
-	skips when the folder is not named, as with *--image*.
+	skips when the folder is not named, as with *--image*. It also makes
+	the archives of the images the container tests pull, alpine, nginx
+	and postgres, from the boot tests' fixtures, and names their folder,
+	_out/lab/images_, in *DUKOVO_LAB_IMAGES*: a machine on the lab
+	network, which has no way out, loads them in place of a pull.
 
 	*dukovo-lab* is found on *PATH*, or at *OB_LAB*. The handbook's Lab
 	tests chapter shows how to write a test, and its Coverage section

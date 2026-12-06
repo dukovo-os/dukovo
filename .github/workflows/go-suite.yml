@@ -94,6 +94,13 @@ jobs:
           key: ${{ inputs.ports-key || format('ports-listed-host-{0}-{1}', steps.ports-key.outputs.clang, hashFiles('ports/**', 'abi/**', 'tools/**', 'rust-toolchain.toml')) }}
           restore-keys: ${{ inputs.ports-prefix || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
 
+      # A pull request's run starts from main's newest build of the kernel
+      # and programs (ADR 0928); a run by hand builds them from nothing.
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ inputs.ports-key }}
+
       # The ports on their own, so that building them again, after a
       # change every port builds on, does not eat into the suite's time.
       # A build of every port, when no ports cache restores, takes as

@@ -15,6 +15,7 @@ mod baseline;
 mod bench;
 mod bench_containers;
 mod btrfs;
+mod build_cache;
 mod bundles;
 mod catalog;
 mod catalog_pr;
@@ -97,6 +98,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("setup", "Install the pinned Rust toolchain, then run doctor and crates"),
     ("doctor", "Check host tools and print the commands that install what is missing"),
     ("build", "Build the kernel, with its symbol table, and the user programs into out/sysroot"),
+    ("build-cache", "Record the build in target/ for CI's build cache, or take up one CI restored"),
     ("ports", "Build the ports (the C library and programs from elsewhere) into out/sysroot"),
     ("crates", "Fetch the crates.io crates the kernel patches, and patch them into kernel/patched"),
     (
@@ -221,6 +223,20 @@ toolchain's maturin, with its crates fetched into target/wheels/cargo (ADR
 `check` checks a wheel that is already built, against the same policy, and
 its tag and its RECORD.
 Run `./ob ports` first."
+        }
+        "build-cache" => {
+            "Usage: ./ob build-cache record
+       ./ob build-cache adopt
+
+CI's cache of the kernel and program builds (ADR 0928). `record` writes
+down in target/build-cache.toml which commit the build in target/ is of,
+and refuses a tree whose tracked files differ from it; main's first boot
+shard runs it before saving the build. `adopt` takes up a build that a
+pull request's job restored: it fetches the recorded commit, sets every
+tracked file and folder that is unchanged since then, and Rust's own
+sources, to a time before any build, and checks that what changed is
+newer than the build, so that Cargo builds again just what the change
+reaches. If `adopt` fails, the restored build must not be used."
         }
         "ports" => {
             "Usage: ./ob ports [--rebuild <name>]...
@@ -1483,6 +1499,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
         "release" => release::command(&ctx, &args.rest()),
         "security" => security::command(&ctx, &args.rest()),
         "updates" => updates::command(&ctx, &args.rest()),
+        "build-cache" => build_cache::command(&ctx, &args.rest()),
         "signoff" => {
             let base = args.positional();
             args.finish()?;

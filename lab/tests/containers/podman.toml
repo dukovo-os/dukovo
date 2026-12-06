@@ -3,7 +3,8 @@
 
 # The containers-podman boot test's first steps on the machine's real disk,
 # with alpine pulled from Docker Hub in place of a loaded archive (ADRs 0641
-# to 0644). Podman, installed for everyone from the catalog's bundle and run
+# to 0644), or, on the lab network, which has no way out (ADR 0429), loaded
+# from the archive the lab PC copies. Podman, installed for everyone from the catalog's bundle and run
 # by its path as the lab account, names Hull, hull-monitor, the btrfs driver
 # and the rootless id mappings. alpine runs as user 33 with an environment
 # variable and a working folder and exits with 3. A detached container is
@@ -12,14 +13,17 @@
 # network create`, find each other by name and by alias: hull-network makes
 # the network and hull-dns answers the names. docker runs as podman.
 # Podman's storage is made in the lab account's Btrfs home, so a real
-# machine's disk is the point; the machine needs the network for Docker Hub.
-about = "Podman from the catalog runs Linux containers for the lab account on Hull from an image pulled from Docker Hub: podman info names hull, hull-monitor and the btrfs driver; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, entered, topped, measured, stopped and removed; hull-network and hull-dns give two containers on a network of the account's own each other's names and aliases; docker runs as podman (ADRs 0641 to 0644)"
+# machine's disk is the point.
+about = "Podman from the catalog runs Linux containers for the lab account on Hull from an image pulled from Docker Hub, or loaded from the lab PC's archive where the machine has no way out: podman info names hull, hull-monitor and the btrfs driver; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, entered, topped, measured, stopped and removed; hull-network and hull-dns give two containers on a network of the account's own each other's names and aliases; docker is the bundle's command and runs as podman (ADRs 0641 to 0644)"
 time = "40m"
-host_needs = ["scp"]
+host_needs = ["scp", "ssh"]
 
 [[step]]
 host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
 expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/copy-pull-images.sh {machine} {machine-port:22} alpine"
+expect = "copied: the images alpine"
 # Whether the bundle was installed before the test is kept in a file of the
 # lab account's home, which a root step can write and the last step reads:
 # the test removes only what it installed.
@@ -61,9 +65,13 @@ expect = "btrfs"
 run = '''sh -c '/applications/io.podman.podman/bin/podman info | grep -m 1 "container_id: 0"' '''
 expect = "container_id: 0"
 
-# The image comes from Docker Hub, under its full name.
+# The image comes from Docker Hub, or on the lab network from the lab PC,
+# under its full name.
 [[step]]
-run = '''sh -c '/applications/io.podman.podman/bin/podman pull --quiet docker.io/library/alpine:3.24.4 > /dev/null && /applications/io.podman.podman/bin/podman images --format "{{.Repository}}:{{.Tag}}"' '''
+run = "sh /users/lab/podman-images/pull-or-load.sh alpine docker.io/library/alpine:3.24.4"
+expect = "docker.io/library/alpine:3.24.4 from"
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman images --format "{{.Repository}}:{{.Tag}}"'''
 expect = "docker.io/library/alpine:3.24.4"
 
 # One-off containers: the image's files, the user, the environment, the
@@ -144,18 +152,28 @@ expect = "n2"
 run = "/applications/io.podman.podman/bin/podman network rm net1"
 expect = "net1"
 
-# docker is the same program under another name.
+# docker is the same program under another name: the bundle's command
+# docker, which bundle(1) runs as Podman by that name. bundle asks before it
+# first runs Podman with the account's access, which no step can answer, so
+# the steps run the program by that name through a link of the account's
+# own, as bundle runs it, and Podman names itself by it.
 [[step]]
-run = "/applications/io.podman.podman/bin/docker run --rm docker.io/library/alpine:3.24.4 echo docker-ok"
+run = "sh -c 'readlink /applications/commands/docker && mkdir -p ~/lab-docker && ln -sf /applications/io.podman.podman/bin/podman ~/lab-docker/docker && echo linked'"
+expect = ["/system/commands/bundle", "linked"]
+[[step]]
+run = "/users/lab/lab-docker/docker --version"
+expect = "docker version 6.2.1"
+[[step]]
+run = "/users/lab/lab-docker/docker run --rm docker.io/library/alpine:3.24.4 echo docker-ok"
 expect = "docker-ok"
 [[step]]
-run = "/applications/io.podman.podman/bin/docker ps --all"
+run = "/users/lab/lab-docker/docker ps --all"
 expect = "CONTAINER ID"
 
 # What the test made goes: its image, if it was not there before, and its
 # bundle, if it was not installed before.
 [[step]]
-run = "sh -c 'if grep -q absent ~/lab-podman-alpine; then /applications/io.podman.podman/bin/podman rmi docker.io/library/alpine:3.24.4 > /dev/null || echo \"rmi failed\"; else echo \"kept: the image was there before the test\"; fi; rm -f ~/lab-podman-alpine; echo \"image done: $((40 + 2))\"'"
+run = "sh -c 'if grep -q absent ~/lab-podman-alpine; then /applications/io.podman.podman/bin/podman rmi docker.io/library/alpine:3.24.4 > /dev/null || echo \"rmi failed\"; else echo \"kept: the image was there before the test\"; fi; rm -rf ~/lab-podman-alpine ~/lab-docker ~/podman-images; echo \"image done: $((40 + 2))\"'"
 expect = "image done: 42"
 expect_not = ["rmi failed"]
 [[step]]
