@@ -1,0 +1,79 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+The platform triplet of Radix
+
+The program that configure preprocesses to find the platform triplet
+names the platform that the names of a build's files carry:
+sys.implementation._multiarch, SOABI, and with them the suffix of an
+extension module (.cpython-312-x86_64-radix.so) and the name of the
+module that holds sysconfig's data. Without an entry for Radix the
+build stops at "unknown platform triplet". The name differs from
+Linux's, so that a folder two interpreters share, as a package folder
+can be, never offers the interpreter of Radix a
+.cpython-312-x86_64-linux-gnu.so it cannot load. Only x86-64 is built;
+another architecture stops the build until it is.
+
+configure does not ask the compiler for the multiarch name on Radix, as
+it does not on Darwin and FreeBSD: the compiler Dukovo links with does
+not answer --print-multiarch, and the triplet from the program is the
+only name there is. Were a compiler to answer with another name,
+configure would stop with an internal error.
+
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -6937,6 +6937,12 @@ cat > conftest.c <<EOF
+ #  else
+ #    error unknown wasm64 platform
+ #  endif
++#elif defined(__radix__)
++#  if defined(__x86_64__) && defined(__LP64__)
++	x86_64-radix
++#  else
++#    error unknown Radix platform
++#  endif
+ #else
+ # error unknown platform triplet
+ #endif
+@@ -6965,6 +6971,8 @@ case $ac_sys_system in #(
+     MULTIARCH="" ;; #(
+   FreeBSD*) :
+     MULTIARCH="" ;; #(
++  Radix) :
++    MULTIARCH="" ;; #(
+   *) :
+     MULTIARCH=$($CC --print-multiarch 2>/dev/null)
+  ;;
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -1106,6 +1106,12 @@ cat > conftest.c <<EOF
+ #  else
+ #    error unknown wasm64 platform
+ #  endif
++#elif defined(__radix__)
++#  if defined(__x86_64__) && defined(__LP64__)
++	x86_64-radix
++#  else
++#    error unknown Radix platform
++#  endif
+ #else
+ # error unknown platform triplet
+ #endif
+@@ -1125,10 +1131,14 @@ else
+ fi
+ rm -f conftest.c conftest.out
+ 
++dnl Radix does not ask the compiler: the triplet above is the one place that
++dnl names it, and asking as well would stop configure on the day the compiler
++dnl answers with another.
+ AC_MSG_CHECKING([for multiarch])
+ AS_CASE([$ac_sys_system],
+   [Darwin*], [MULTIARCH=""],
+   [FreeBSD*], [MULTIARCH=""],
++  [Radix], [MULTIARCH=""],
+   [MULTIARCH=$($CC --print-multiarch 2>/dev/null)]
+ )
+ AC_SUBST([MULTIARCH])

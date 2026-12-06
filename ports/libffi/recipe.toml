@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# libffi (ADR 0912): calls to C functions whose types are known only when
+# the program runs, and closures, functions made then, for Python's ctypes
+# and cffi. Only the static library and its headers, in the sysroot, which
+# the modules that use it link in. Its closures run from static trampolines
+# mapped from libffi's own file (patch 0001).
+name = "libffi"
+version = "3.8.2"
+summary = "a portable foreign function interface library"
+# libffi is MIT; the allocator it builds into its closures' code on Radix,
+# Doug Lea's dlmalloc (src/dlmalloc.c), is in the public domain by CC0.
+license = "MIT AND CC0-1.0"
+homepage = "https://sourceware.org/libffi/"
+depends = ["mlibc"]
+
+[source]
+url = "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz"
+sha256 = "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92"
+
+[upstream]
+git = "https://github.com/libffi/libffi.git"
+tag = "v3.8.2"

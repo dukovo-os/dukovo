@@ -1,0 +1,84 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+Shared objects and a dynamic interpreter on Radix
+
+Radix runs dynamic programs and loads shared objects (ADR 0071), so the
+extension modules of a package can be files that the interpreter
+imports. configure chooses how to compile and link them from the
+system's name, and for Radix takes the choices it makes for Linux: -fPIC
+to compile, and the compiler's -shared to link (LDSHARED and
+LDCXXSHARED). The compiler links a static program unless it is given
+-dynamic, and a static program has no dynamic linker to load a module
+with, so the interpreter is linked with -dynamic, and with --export-
+dynamic so that the modules the dynamic linker loads find the C API in
+their program. LIBPYTHON stays empty, as on Linux: a module links no
+library of Python's. SHLIB_SUFFIX is .so for every system that has no
+suffix of its own, and DYNLOADFILE is dynload_shlib.o wherever configure
+finds dlopen, so neither needs a case for Radix.
+
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -14240,7 +14240,7 @@ then
+ 	Emscripten*|WASI*)
+ 		LDSHARED='$(CC) -shared'
+ 		LDCXXSHARED='$(CXX) -shared';;
+-	Linux*|GNU*|QNX*|VxWorks*|Haiku*)
++	Linux*|GNU*|QNX*|VxWorks*|Haiku*|Radix*)
+ 		LDSHARED='$(CC) -shared'
+ 		LDCXXSHARED='$(CXX) -shared';;
+ 	FreeBSD*)
+@@ -14325,7 +14325,7 @@ then
+ 		 then CCSHARED="-fPIC";
+ 		 else CCSHARED="+z";
+ 		 fi;;
+-	Linux*|GNU*) CCSHARED="-fPIC";;
++	Linux*|GNU*|Radix*) CCSHARED="-fPIC";;
+ 	Emscripten*|WASI*)
+ 		if test "x$enable_wasm_dynamic_linking" = xyes
+ then :
+@@ -14364,6 +14364,10 @@ then
+ #	    LINKFORSHARED="-Wl,-E -Wl,+s -Wl,+b\$(BINLIBDEST)/lib-dynload";;
+ 	Linux-android*) LINKFORSHARED="-pie -Xlinker -export-dynamic";;
+ 	Linux*|GNU*) LINKFORSHARED="-Xlinker -export-dynamic";;
++	# The compiler links a static program unless it is given -dynamic. The
++	# dynamic linker loads the extension modules, which call the interpreter
++	# through the dynamic symbols of its program.
++	Radix*) LINKFORSHARED="-dynamic -Wl,--export-dynamic";;
+ 	# -u libsys_s pulls in all symbols in libsys
+ 	Darwin/*|iOS/*)
+ 		LINKFORSHARED="$extra_undefs -framework CoreFoundation"
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -3671,7 +3671,7 @@ then
+ 	Emscripten*|WASI*)
+ 		LDSHARED='$(CC) -shared'
+ 		LDCXXSHARED='$(CXX) -shared';;
+-	Linux*|GNU*|QNX*|VxWorks*|Haiku*)
++	Linux*|GNU*|QNX*|VxWorks*|Haiku*|Radix*)
+ 		LDSHARED='$(CC) -shared'
+ 		LDCXXSHARED='$(CXX) -shared';;
+ 	FreeBSD*)
+@@ -3752,7 +3752,7 @@ then
+ 		 then CCSHARED="-fPIC";
+ 		 else CCSHARED="+z";
+ 		 fi;;
+-	Linux*|GNU*) CCSHARED="-fPIC";;
++	Linux*|GNU*|Radix*) CCSHARED="-fPIC";;
+ 	Emscripten*|WASI*)
+ 		AS_VAR_IF([enable_wasm_dynamic_linking], [yes], [
+ 			CCSHARED="-fPIC"
+@@ -3786,6 +3786,10 @@ then
+ #	    LINKFORSHARED="-Wl,-E -Wl,+s -Wl,+b\$(BINLIBDEST)/lib-dynload";;
+ 	Linux-android*) LINKFORSHARED="-pie -Xlinker -export-dynamic";;
+ 	Linux*|GNU*) LINKFORSHARED="-Xlinker -export-dynamic";;
++	# The compiler links a static program unless it is given -dynamic. The
++	# dynamic linker loads the extension modules, which call the interpreter
++	# through the dynamic symbols of its program.
++	Radix*) LINKFORSHARED="-dynamic -Wl,--export-dynamic";;
+ 	# -u libsys_s pulls in all symbols in libsys
+ 	Darwin/*|iOS/*)
+ 		LINKFORSHARED="$extra_undefs -framework CoreFoundation"

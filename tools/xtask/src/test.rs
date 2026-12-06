@@ -643,6 +643,11 @@ const LINUX_BENCH_FILES: u8 = 54;
 /// ([`cases::containers_runtime::make_disk`]).
 const CONTAINER_IMAGES: u8 = 55;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of Python's two
+/// lines alone, the wheels the `python` test builds for pip to install, and
+/// the script that checks them ([`cases::python::make_disk`]).
+const PYTHON_FILES: u8 = 56;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1977,6 +1982,7 @@ mod replay;
 pub mod soak;
 mod stall;
 mod upgrade;
+mod wheels;
 
 /// The boot tests in test/cases, one file each, which build.rs lists (see
 /// test/cases/README.md): two pull requests that add a test each then
@@ -2082,6 +2088,7 @@ fn needs_packing(case: &Case) -> bool {
                 | PHP_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
+                | PYTHON_FILES
                 | WEBSITES_FILES
         )
     })
@@ -5867,6 +5874,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == PYTHON_FILES {
+            cases::python::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == POSTGRESQL_FILES {
             cases::postgresql::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6575,17 +6587,20 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
 /// out/bundles but Go's, those of the programs built with it, Ollama's,
-/// Hollama's, and the Linux bundles, copied in with mtools. Go's bundle,
-/// about 72 MiB, is on the disks of the two runs that install it
-/// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
+/// Hollama's, the Linux bundles and Python's older line's, copied in with
+/// mtools. Go's bundle, about 72 MiB, is on the disks of the two runs that
+/// install it ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), Ollama's and Hollama's on their tests'
 /// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`]), and the Linux base's and
 /// Node.js's on the disks of the tests that run Linux programs
-/// ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), so that the disks of the
-/// others stay small.
+/// ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python 3.12's on the
+/// disk of the `python` test ([`PYTHON_FILES`]), so that the disks of the
+/// others stay small, and the `ansible` test's `org.python.python-*` finds
+/// the one file.
 fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     make_bundle_disk(ctx, disk, path, |name| {
-        !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
+        !name.starts_with(cases::python::OLDER_LINE_PREFIX)
+            && !name.starts_with(cases::go_toolchain::BUNDLE_PREFIX)
             && !name.starts_with(cases::ollama::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)

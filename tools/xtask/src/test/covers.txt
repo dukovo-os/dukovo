@@ -867,6 +867,12 @@ python ports/bzip2/ ports/ncurses/ ports/openssl/ ports/python/ ports/xz/ ports/
 python tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs tools/xtask/src/ports.rs
 python userspace/programs/dkv/ userspace/programs/manifest/
 python userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
+python ports/libffi/ ports/python3.12/ userspace/posix/dynamic/nothere.c userspace/posix/dynamic/nothere.h
+python ports/mlibc/patches/0150-dlopen-fails-instead-of-stopping.patch
+python ports/mlibc/patches/0151-the-dynamic-linker-serves-one-thread-at-a-time.patch
+python ports/mlibc/patches/0152-dlopen-by-path-finds-that-file.patch
+python tools/xtask/src/test/wheels.rs tools/xtask/src/test/wheels/
+python ports/libedit/
 power-button kernel/lib/acpi/ kernel/lib/uacpi/ userspace/programs/systools/src/power.rs
 principals userspace/posix/names.h userspace/posix/principals.c
 problem-report abi/crash.ridl kernel/radix/src/fs/crashes.rs kernel/radix/src/user/crash.rs

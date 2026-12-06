@@ -65,9 +65,9 @@ root = true
 expect = "added catalog labtest, which lists"
 # From nothing: a run before may have left it installed.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
 root = true
-expect = "installed org.python.python"
+expect = "installed org.python.python@3.15"
 # The console answers within seconds of the boot; its last answer is shown
 # so that a console that refuses this address, as a wrong port does, says
 # so in the failure.
@@ -86,6 +86,6 @@ expect = [
     "check mode agreed with Ansible on each change",
 ]
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.python.python && bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog'"
+run = "sh -c 'bundle remove --for-everyone --purge org.python.python@3.15 && bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog'"
 root = true
-expect = "removed org.python.python"
+expect = "removed org.python.python@3.15"

@@ -1,0 +1,206 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+The platform of wheels on Dukovo
+
+A wheel names the platform it is built for, and the build backends that
+write wheels (setuptools, meson-python, scikit-build-core) take the name
+from sysconfig.get_platform(). The generic name, built from the system's
+name and its release, as in dukovo-1.2.3-x86_64, would change with each
+release and say nothing of what a compiled package needs of the system:
+the ABI of the C library and of the kernel's interface, which the system
+keeps through its releases. configure takes that ABI from --with-dukovo-
+abi=MAJOR.MINOR and keeps it in the sysconfig variable DUKOVO_ABI. On
+Radix, get_platform() gives dukovo-ABI-ARCH, as dukovo-1.0-x86_64, and
+the release of the running system plays no part. A build for Dukovo on
+another system, which cannot ask the running system, sets
+_PYTHON_HOST_PLATFORM to a name that starts with dukovo-, and
+get_platform() gives that name as it is, as it does for any name set
+there; a test says so.
+
+diff --git a/Lib/sysconfig.py b/Lib/sysconfig.py
+--- a/Lib/sysconfig.py
++++ b/Lib/sysconfig.py
+@@ -770,6 +770,7 @@ def get_platform():
+        linux-i586
+        linux-alpha (?)
+        solaris-2.6-sun4u
++       dukovo-1.0-x86_64
+ 
+     Windows will return one of:
+        win-amd64 (64-bit Windows on AMD64 (aka x86_64, Intel64, EM64T, etc)
+@@ -805,6 +806,13 @@ def get_platform():
+     machine = machine.replace(' ', '_')
+     machine = machine.replace('/', '-')
+ 
++    if sys.platform == "radix" and get_config_var("DUKOVO_ABI"):
++        # A wheel for Dukovo is built for the ABI that the system keeps
++        # through its releases (--with-dukovo-abi), and runs on every
++        # release that has it, so the release of the running system plays
++        # no part.
++        return f"dukovo-{get_config_var('DUKOVO_ABI')}-{machine}"
++
+     if osname[:5] == "linux":
+         # At least on Linux/Intel, 'machine' is the processor --
+         # i386, etc.
+diff --git a/Lib/test/test_sysconfig.py b/Lib/test/test_sysconfig.py
+--- a/Lib/test/test_sysconfig.py
++++ b/Lib/test/test_sysconfig.py
+@@ -6,6 +6,7 @@ import shutil
+ import json
+ import textwrap
+ from copy import copy
++from unittest.mock import patch
+ 
+ from test.support import (
+     captured_stdout, PythonSymlink, requires_subprocess, is_wasi
+@@ -345,8 +346,43 @@ class TestSysConfig(unittest.TestCase):
+ 
+         self.assertEqual(get_platform(), 'linux-i686')
+ 
++        # Dukovo: the ABI the interpreter was built for, not the release
++        os.name = 'posix'
++        sys.platform = 'radix'
++        get_config_vars()['DUKOVO_ABI'] = '1.0'
++        for release in ('1.0.0', '1.7.2', '2.3.4'):
++            with self.subTest(release):
++                self._set_uname(('Dukovo', 'localhost', release,
++                                '#1 Tue Jan 9 20:35:43 UTC 2018', 'x86_64'))
++                self.assertEqual(get_platform(), 'dukovo-1.0-x86_64')
++        get_config_vars()['DUKOVO_ABI'] = '1.2'
++        self.assertEqual(get_platform(), 'dukovo-1.2-x86_64')
++
++        # Without the ABI, the generic name
++        get_config_vars()['DUKOVO_ABI'] = ''
++        self._set_uname(('Dukovo', 'localhost', '1.0.0',
++                        '#1 Tue Jan 9 20:35:43 UTC 2018', 'x86_64'))
++        self.assertEqual(get_platform(), 'dukovo-1.0.0-x86_64')
++
+         # XXX more platforms to tests here
+ 
++    def test_get_platform_dukovo_cross_build(self):
++        # A build on another system for Dukovo names the platform wheels
++        # name, whatever system it runs on.
++        os.name = 'posix'
++        sys.platform = 'linux'
++        self._set_uname(('Linux', 'aglae', '2.6.21.1dedibox-r7',
++                        '#1 Mon Apr 30 17:25:38 CEST 2007', 'i686'))
++        with patch.dict(os.environ, {'_PYTHON_HOST_PLATFORM': 'dukovo-1.0-x86_64'}):
++            self.assertEqual(get_platform(), 'dukovo-1.0-x86_64')
++            # The name is not made again by an interpreter that runs on Dukovo.
++            sys.platform = 'radix'
++            get_config_vars()['DUKOVO_ABI'] = '1.0'
++            self.assertEqual(get_platform(), 'dukovo-1.0-x86_64')
++            sys.platform = 'linux'
++        with patch.dict(os.environ, {'_PYTHON_HOST_PLATFORM': 'linux-aarch64'}):
++            self.assertEqual(get_platform(), 'linux-aarch64')
++
+     @unittest.skipIf(is_wasi, "Incompatible with WASI mapdir and OOT builds")
+     def test_get_config_h_filename(self):
+         config_h = sysconfig.get_config_h_filename()
+diff --git a/Makefile.pre.in b/Makefile.pre.in
+--- a/Makefile.pre.in
++++ b/Makefile.pre.in
+@@ -155,6 +155,8 @@ ABIFLAGS=	@ABIFLAGS@
+ EXENAME=	$(BINDIR)/python$(LDVERSION)$(EXE)
+ # Variable used by ensurepip
+ WHEEL_PKG_DIR=	@WHEEL_PKG_DIR@
++# Variable used by the platform of wheels, set by --with-dukovo-abi
++DUKOVO_ABI=	@DUKOVO_ABI@
+ 
+ # Detailed destination directories
+ BINLIBDEST=	@BINLIBDEST@
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -835,6 +835,7 @@ LIBEDIT_LIBS
+ LIBEDIT_CFLAGS
+ LIBREADLINE_LIBS
+ LIBREADLINE_CFLAGS
++DUKOVO_ABI
+ WHEEL_PKG_DIR
+ LIBPL
+ PY_ENABLE_SHARED
+@@ -1111,6 +1112,7 @@ with_libc
+ enable_big_digits
+ with_platlibdir
+ with_wheel_pkg_dir
++with_dukovo_abi
+ with_readline
+ with_computed_gotos
+ with_ensurepip
+@@ -1908,6 +1910,9 @@ Optional Packages:
+   --with-wheel-pkg-dir=PATH
+                           Directory of wheel packages used by ensurepip
+                           (default: none)
++  --with-dukovo-abi=VERSION
++                          Dukovo ABI that names the platform of wheels, as 1.0
++                          (default: none)
+   --with(out)-readline[=editline|readline|no]
+                           use libedit for backend or disable readline module
+   --with-computed-gotos   enable computed gotos in evaluation loop (enabled by
+@@ -24522,6 +24527,32 @@ printf "%s\n" "no" >&6; }
+ fi
+ 
+ 
++# Check for --with-dukovo-abi=VERSION
++
++DUKOVO_ABI=""
++{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for --with-dukovo-abi" >&5
++printf %s "checking for --with-dukovo-abi... " >&6; }
++
++# Check whether --with-dukovo-abi was given.
++if test ${with_dukovo_abi+y}
++then :
++  withval=$with_dukovo_abi;
++if test "$withval" = no; then
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
++printf "%s\n" "no" >&6; }
++elif echo "$withval" | $EGREP '^[0-9]+\.[0-9]+$' >/dev/null; then
++  DUKOVO_ABI="$withval"
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $DUKOVO_ABI" >&5
++printf "%s\n" "$DUKOVO_ABI" >&6; }
++else
++  as_fn_error $? "--with-dukovo-abi needs a major and a minor number set apart by a dot, such as 1.0" "$LINENO" 5
++fi
++else $as_nop
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
++printf "%s\n" "no" >&6; }
++fi
++
++
+ # Check whether right shifting a negative integer extends the sign bit
+ # or fills with zeros (like the Cray J90, according to Tim Peters).
+ { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether right shift extends the sign bit" >&5
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -6099,6 +6099,27 @@ else
+ fi],
+ [AC_MSG_RESULT([no])])
+ 
++# Check for --with-dukovo-abi=VERSION
++AC_SUBST([DUKOVO_ABI])
++DUKOVO_ABI=""
++AC_MSG_CHECKING([for --with-dukovo-abi])
++AC_ARG_WITH(
++  [dukovo-abi],
++  [AS_HELP_STRING(
++    [--with-dukovo-abi=VERSION],
++    [Dukovo ABI that names the platform of wheels, as 1.0 (default: none)]
++  )],
++[
++if test "$withval" = no; then
++  AC_MSG_RESULT([no])
++elif echo "$withval" | $EGREP '^[[0-9]]+\.[[0-9]]+$' >/dev/null; then
++  DUKOVO_ABI="$withval"
++  AC_MSG_RESULT([$DUKOVO_ABI])
++else
++  AC_MSG_ERROR([--with-dukovo-abi needs a major and a minor number set apart by a dot, such as 1.0])
++fi],
++[AC_MSG_RESULT([no])])
++
+ # Check whether right shifting a negative integer extends the sign bit
+ # or fills with zeros (like the Cray J90, according to Tim Peters).
+ AC_CACHE_CHECK([whether right shift extends the sign bit], [ac_cv_rshift_extends_sign], [

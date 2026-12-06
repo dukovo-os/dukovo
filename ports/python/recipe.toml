@@ -15,8 +15,10 @@ summary = "the Python programming language"
 # its dist-info folder in the bundle.
 license = "Python-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Apache-2.0 AND ISC AND MPL-2.0"
 homepage = "https://www.python.org"
-depends = ["mlibc", "openssl", "zlib", "xz", "bzip2", "zstd", "ncurses", "sqlite"]
+depends = ["mlibc", "openssl", "zlib", "xz", "bzip2", "zstd", "ncurses", "sqlite", "libffi", "libedit"]
 notices = ["LICENSE", "Doc/license.rst", "Modules/expat/COPYING"]
+# Only the line's own releases replace it.
+series = "3.15"
 
 [source]
 git = "https://github.com/python/cpython.git"
@@ -25,7 +27,9 @@ tag = "v3.15.2"
 
 [bundle]
 id = "org.python.python"
-name = "Python"
+name = "Python 3.15"
 commands = ["python3", "pip3"]
-aliases = { python = "python3", pip = "pip3" }
-links = ["mlibc", "openssl", "zlib", "xz", "bzip2", "zstd", "ncurses", "sqlite"]
+aliases = { python = "python3", pip = "pip3", "python3.15" = "python3", "pip3.15" = "pip3" }
+links = ["mlibc", "openssl", "zlib", "xz", "bzip2", "zstd", "ncurses", "sqlite", "libffi", "libedit"]
+line = "3.15"
+line_files = [".python-version"]

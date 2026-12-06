@@ -414,6 +414,23 @@ impl Grants {
         changed
     }
 
+    /// Gives what `uid` said of app `from` to app `to`, the line that takes
+    /// its place (ADR 0917), with the key and the words each was said with.
+    /// A person has one record of a permission of an app, so what they said
+    /// of `to` already stays, and what they said of the same permission of
+    /// `from` goes. Whether they had said anything of `from`.
+    pub fn move_app(&mut self, uid: u32, from: &str, to: &str) -> bool {
+        let Some(records) = self.0.get_mut(&uid) else { return false };
+        let said: Vec<String> =
+            records.iter().filter(|r| r.id == to).map(|r| r.grant.permission.clone()).collect();
+        let had = records.iter().any(|r| r.id == from);
+        records.retain(|r| r.id != from || !said.contains(&r.grant.permission));
+        for record in records.iter_mut().filter(|r| r.id == from) {
+            record.id = to.into();
+        }
+        had
+    }
+
     /// Forgets what `uid` said of app `id`; whether there was anything.
     pub fn forget(&mut self, uid: u32, id: &str) -> bool {
         let Some(records) = self.0.get_mut(&uid) else { return false };
@@ -479,6 +496,40 @@ mod tests {
         // And they read back.
         let text = Grants::text(&grants.0[&1001]);
         assert_eq!(Grants::read(&text).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_was_said_of_an_app_goes_with_it_to_its_line() {
+        let key = |n: u8| crate::bundles::minisign::SecretKey::generate(&[n; 40]).unwrap().public();
+        let (old, new) = ("org.python.python", "org.python.python@3.15");
+        let mut grants = Grants::default();
+        let files =
+            grant("files.folder", Said::Allow, &["documents=read"], &["documents=read-write"]);
+        let never = grant("network.outbound", Said::Never, &[], &[]);
+        grants.set(1000, old, key(1), files.clone()).unwrap();
+        grants.set(1000, old, key(1), never.clone()).unwrap();
+        grants.set(1000, "org.example.tea", key(1), files.clone()).unwrap();
+        grants.set(1001, old, key(1), files.clone()).unwrap();
+        // Each permission, with the words and the key it was said with, is
+        // theirs for the line, and nothing of the old ID is left.
+        assert!(grants.move_app(1000, old, new));
+        assert_eq!(grants.of(1000, new, &key(1)), [files.clone(), never]);
+        assert!(grants.of(1000, old, &key(1)).is_empty());
+        // Another app of theirs, and another person's, are as they were.
+        assert_eq!(grants.of(1000, "org.example.tea", &key(1)), std::slice::from_ref(&files));
+        assert_eq!(grants.of(1001, old, &key(1)), std::slice::from_ref(&files));
+        // Nothing said, nothing moved; and a person with no file.
+        assert!(!grants.move_app(1000, old, new));
+        assert!(!grants.move_app(1002, old, new));
+        // What was said of the line already stays, and what was said of
+        // the same permission of the old ID goes, so that a permission is
+        // said once.
+        let later = grant("files.folder", Said::Never, &[], &["documents=read-write"]);
+        grants.set(1001, new, key(1), later.clone()).unwrap();
+        assert!(grants.move_app(1001, old, new));
+        assert_eq!(grants.of(1001, new, &key(1)), [later]);
+        assert!(grants.of(1001, old, &key(1)).is_empty());
+        assert!(Grants::read(&Grants::text(&grants.0[&1001])).is_ok());
     }
 
     #[test]

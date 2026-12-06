@@ -61,7 +61,7 @@ expect = '{"ok":true}'
 # Chromium, from nothing: a run before may have left either app, and nginx's
 # data folder.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
 root = true
 expect = "from-nothing"
 [[step]]
@@ -83,7 +83,7 @@ expect = "/shared/services/org.nginx.nginx/nginx/conf/nginx.conf"
 # Firefox, from nothing: a run before may have left either app, and nginx's
 # data folder.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
 root = true
 expect = "from-nothing"
 [[step]]
@@ -105,7 +105,7 @@ expect = "/shared/services/org.nginx.nginx/nginx/conf/nginx.conf"
 # WebKit, from nothing: a run before may have left either app, and nginx's
 # data folder.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; echo from-nothing'"
 root = true
 expect = "from-nothing"
 [[step]]
@@ -127,7 +127,7 @@ expect = "/shared/services/org.nginx.nginx/nginx/conf/nginx.conf"
 # The machine as it was: both apps and nginx's data gone, the test catalog
 # taken away, and the accounts.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog; echo cleaned'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog; echo cleaned'"
 root = true
 expect = "cleaned"
 [[step]]

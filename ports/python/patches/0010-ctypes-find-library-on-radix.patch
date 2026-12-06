@@ -1,0 +1,184 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+find_library on Radix
+
+find_library asks gcc, ldconfig and ld for a library's name, and Dukovo
+has none of them, so it finds nothing and the tests of ctypes that load
+the C library through it skip. On Radix it looks where the dynamic
+linker does: the folders of LD_LIBRARY_PATH, then /system/libraries. It
+gives the name of the file, as dlopen takes it: lib{name}.so, or else
+the highest lib{name}.so.N. The C library of Dukovo holds the functions
+that Linux keeps in libm, libdl, libpthread, librt, libutil and
+libresolv, and has no file for any of them, so find_library("m") and the
+rest give libc.so, as find_library("c") does.
+
+diff --git a/Lib/ctypes/util.py b/Lib/ctypes/util.py
+--- a/Lib/ctypes/util.py
++++ b/Lib/ctypes/util.py
+@@ -199,6 +199,43 @@ def find_library(name):
+ 
+         return None
+ 
++elif sys.platform == "radix":
++    # The shared C library has the functions that other systems keep in
++    # libm, libdl, libpthread, librt, libutil and libresolv, and has none of
++    # those libraries as files of its own.
++    _IN_LIBC = frozenset({"m", "dl", "pthread", "rt", "util", "resolv"})
++    # Where the dynamic linker looks after the folders of LD_LIBRARY_PATH.
++    _SYSTEM_LIBRARIES = "/system/libraries"
++
++    def find_library(name):
++        # The name of the file, as dlopen takes it: the dynamic linker
++        # finds the folder, and the folders here are the ones it looks in.
++        if name in _IN_LIBC:
++            name = "c"
++        if "/" in name:
++            return None
++        import re
++        versioned = re.compile(r"lib%s\.so\.([0-9]+(?:\.[0-9]+)*)$" % re.escape(name))
++        folders = [folder for folder in
++                   os.environ.get("LD_LIBRARY_PATH", "").split(":") if folder]
++        folders.append(_SYSTEM_LIBRARIES)
++        for folder in folders:
++            if os.path.isfile(os.path.join(folder, f"lib{name}.so")):
++                return f"lib{name}.so"
++            try:
++                files = os.listdir(folder)
++            except OSError:
++                continue
++            found = []
++            for file in files:
++                match = versioned.match(file)
++                if match and os.path.isfile(os.path.join(folder, file)):
++                    version = tuple(int(number) for number in match[1].split("."))
++                    found.append((version, file))
++            if found:
++                return max(found)[1]
++        return None
++
+ elif os.name == "posix":
+     # Andreas Degert's find functions, using gcc, /sbin/ldconfig, objdump
+     import re, tempfile
+diff --git a/Lib/test/test_ctypes/test_find.py b/Lib/test/test_ctypes/test_find.py
+--- a/Lib/test/test_ctypes/test_find.py
++++ b/Lib/test/test_ctypes/test_find.py
+@@ -1,6 +1,7 @@
+ import os.path
+ import subprocess
+ import sys
++import tempfile
+ import test.support
+ import unittest
+ import unittest.mock
+@@ -146,6 +147,109 @@ def test_gh114257(self):
+         self.assertIsNone(find_library("libc"))
+ 
+ 
++def _util_as_on_radix():
++    # find_library is chosen when ctypes.util is imported, by the system it
++    # runs on, so the module runs again here as on Radix.
++    import ctypes.util
++    import importlib.util
++    spec = importlib.util.spec_from_file_location("_ctypes_util_radix",
++                                                  ctypes.util.__file__)
++    module = importlib.util.module_from_spec(spec)
++    with unittest.mock.patch.object(sys, "platform", "radix"):
++        spec.loader.exec_module(module)
++    return module
++
++
++@unittest.skipUnless(os.name == "posix", 'Test only valid for POSIX')
++class FindLibraryRadix(unittest.TestCase):
++    def setUp(self):
++        self.util = _util_as_on_radix()
++        self.system = self.enterContext(tempfile.TemporaryDirectory())
++        self.other = self.enterContext(tempfile.TemporaryDirectory())
++        self.enterContext(unittest.mock.patch.object(
++            self.util, "_SYSTEM_LIBRARIES", self.system))
++        self.env = self.enterContext(os_helper.EnvironmentVarGuard())
++        self.env.unset('LD_LIBRARY_PATH')
++
++    def touch(self, folder, name):
++        with open(os.path.join(folder, name), 'wb'):
++            pass
++
++    @thread_unsafe('uses setenv')
++    def test_libc_holds_libm_and_the_rest(self):
++        self.touch(self.system, 'libc.so')
++        for name in ("c", "m", "dl", "pthread", "rt", "util", "resolv"):
++            with self.subTest(name=name):
++                self.assertEqual(self.util.find_library(name), 'libc.so')
++
++    @thread_unsafe('uses setenv')
++    def test_libc_missing(self):
++        for name in ("c", "m"):
++            with self.subTest(name=name):
++                self.assertIsNone(self.util.find_library(name))
++
++    @thread_unsafe('uses setenv')
++    def test_find_in_system_folder(self):
++        self.touch(self.system, 'libdummy.so')
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so')
++        self.assertIsNone(self.util.find_library('other'))
++
++    @thread_unsafe('uses setenv')
++    def test_find_on_ld_library_path(self):
++        self.touch(self.other, 'libdummy.so')
++        self.assertIsNone(self.util.find_library('dummy'))
++        self.env.set('LD_LIBRARY_PATH', f'::{self.other}:')
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so')
++
++    @thread_unsafe('uses setenv')
++    def test_highest_version(self):
++        for name in ('libdummy.so.1', 'libdummy.so.10', 'libdummy.so.2',
++                     'libdummy.so.9.3', 'libdummy.so.x', 'libdummy.so.1.',
++                     'libdummyx.so.99', 'libdummy.a'):
++            self.touch(self.system, name)
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so.10')
++        self.touch(self.system, 'libdummy.so.10.1')
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so.10.1')
++
++    @thread_unsafe('uses setenv')
++    def test_unversioned_name_first(self):
++        self.touch(self.system, 'libdummy.so.3')
++        self.touch(self.system, 'libdummy.so')
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so')
++
++    @thread_unsafe('uses setenv')
++    def test_folders_in_order(self):
++        # The first folder with the library is the one whose name counts,
++        # as it is for the dynamic linker.
++        self.touch(self.system, 'libdummy.so')
++        self.touch(self.other, 'libdummy.so.4')
++        self.env.set('LD_LIBRARY_PATH', self.other)
++        self.assertEqual(self.util.find_library('dummy'), 'libdummy.so.4')
++
++    @thread_unsafe('uses setenv')
++    def test_only_files(self):
++        os.mkdir(os.path.join(self.system, 'libdummy.so'))
++        os.mkdir(os.path.join(self.system, 'libdummy.so.5'))
++        self.assertIsNone(self.util.find_library('dummy'))
++
++    @thread_unsafe('uses setenv')
++    def test_names_that_are_not_libraries(self):
++        self.touch(self.system, 'libc.so')
++        self.env.set('LD_LIBRARY_PATH', '/nonexistent')
++        self.assertIsNone(self.util.find_library('../libc'))
++        self.assertIsNone(self.util.find_library(self.system + '/libc'))
++        self.assertIsNone(self.util.find_library(''))
++        self.assertIsNone(self.util.find_library('libc.so'))
++        self.assertIsNone(self.util.find_library('libdummy*'))
++
++    @unittest.skipUnless(sys.platform == "radix", 'Test only valid for Radix')
++    def test_system_libc(self):
++        for name in ("c", "m"):
++            with self.subTest(name=name):
++                self.assertEqual(find_library(name), 'libc.so')
++                CDLL(find_library(name))
++
++
+ @unittest.skipUnless(sys.platform == 'android', 'Test only valid for Android')
+ class FindLibraryAndroid(unittest.TestCase):
+     def test_find(self):

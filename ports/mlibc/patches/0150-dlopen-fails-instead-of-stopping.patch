@@ -1,0 +1,1351 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+dlopen() of an object that cannot load returns NULL, with dlerror()
+saying why in glibc's words, where the dynamic linker used to stop the
+whole program: a missing dependency, an undefined symbol, a missing
+symbol version, text relocations, an unsupported relocation, program
+header or dynamic entry, an object with no dynamic section, a failed
+mapping, or no room in the static TLS block. A failure is recorded once
+(linkFailure) and every step unwinds; the objects the call loaded are
+unmapped and forgotten, the global scope is as it was, and an object
+whose relocations failed is relocated no further. The TLS map takes new
+objects only after their relocations are done, and a new thread's static
+TLS is written from that map, under its lock, so no thread's TLS refers
+to an object that failed and every thread has the static TLS of objects
+loaded into any scope. At startup the same failures end the program with
+"PROGRAM: error while loading shared libraries: REASON" and status 127,
+as glibc's loader does, and a preload that cannot load is left out; a
+function that cannot be bound lazily ends it with "PROGRAM: symbol lookup
+error: REASON". dlsym() keeps a failure it meets to itself, and from a
+caller in no object looks in the global scope. The static TLS block keeps
+glibc's 1664 bytes for objects loaded later, where it kept 64; one whose
+alignment the threads' pointers do not have is refused (ADR 0910).
+
+diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
+index 50bdf3ce..79754a94 100644
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -190,6 +190,94 @@ uintptr_t alignUp(uintptr_t address, size_t align) {
+ 	return (address + align - 1) & ~(align - 1);
+ }
+ 
++// --------------------------------------------------------
++// Link failures
++// --------------------------------------------------------
++
++frg::string<MemoryAllocator> *linkFailure = nullptr;
++
++void appendPart(frg::string<MemoryAllocator> &message, frg::string_view part) {
++	message += part;
++}
++
++void appendPart(frg::string<MemoryAllocator> &message, Decimal part) {
++	char digits[20];
++	size_t count = 0;
++	auto value = part.value;
++	do {
++		digits[count++] = '0' + value % 10;
++		value /= 10;
++	} while(value);
++	while(count)
++		message += digits[--count];
++}
++
++void appendPart(frg::string<MemoryAllocator> &message, Hex part) {
++	char digits[16];
++	size_t count = 0;
++	auto value = part.value;
++	do {
++		digits[count++] = "0123456789abcdef"[value % 16];
++		value /= 16;
++	} while(value);
++	message += frg::string_view{"0x"};
++	while(count)
++		message += digits[--count];
++}
++
++frg::string<MemoryAllocator> *takeLinkFailure() {
++	auto failure = linkFailure;
++	linkFailure = nullptr;
++	return failure;
++}
++
++frg::string_view displayName(SharedObject *object) {
++	if(!object->path.empty())
++		return object->path;
++	return object->name;
++}
++
++void failLinkWith(LinkerError error, frg::string_view name) {
++	switch(error) {
++	case LinkerError::success:
++		__builtin_unreachable();
++	case LinkerError::notFound:
++		failLink(name, ": cannot open shared object file: No such file or directory");
++		break;
++	case LinkerError::fileTooShort:
++		failLink(name, ": file too short");
++		break;
++	case LinkerError::notElf:
++		failLink(name, ": invalid ELF header");
++		break;
++	case LinkerError::wrongElfType:
++		failLink(name, ": wrong ELF class or machine");
++		break;
++	case LinkerError::outOfMemory:
++		failLink(name, ": cannot map the file into memory");
++		break;
++	case LinkerError::invalidProgramHeader:
++		failLink(name, ": invalid or unsupported program header");
++		break;
++	case LinkerError::linkFailed:
++		// Whatever failed recorded why.
++		__ensure(linkFailure);
++		break;
++	}
++}
++
++namespace {
++
++void failUndefined(SharedObject *object, ObjectSymbol &symbol, SymbolVersion &version) {
++	if(version.isLocal() || version.isGlobal())
++		failLink(displayName(object), ": undefined symbol: ", symbol.getString());
++	else
++		failLink(displayName(object), ": undefined symbol: ", symbol.getString(),
++				", version ", version.name());
++}
++
++} // namespace
++
+ // --------------------------------------------------------
+ // ObjectRepository
+ // --------------------------------------------------------
+@@ -337,6 +425,7 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 		if(!result) {
+ 			if (rtldConfig.debugVerbose)
+ 				mlibc::infoLogger() << "rtld: failed to open " << name << frg::endlog;
++			_destroyObject(object.release());
+ 			return result.error();
+ 		}
+ 		return object;
+@@ -396,12 +485,17 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 	if(!res)
+ 		return res.error();
+ 
+-	// the localScope is used by the SharedObject
+-	localScopeGuard.release();
+ 	auto object = res.value().release();
+ 
+ 	_parseDynamic(object);
+ 	_parseVerdef(object);
++	if(linkFailure) {
++		_destroyObject(object);
++		return LinkerError::linkFailed;
++	}
++
++	// the localScope is used by the SharedObject
++	localScopeGuard.release();
+ 	_addLoadedObject(object);
+ 
+ 	return object;
+@@ -455,12 +549,17 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectAtPath
+ 	auto result = _fetchFromFile(object, fd);
+ 	closeOrDie(fd);
+ 	if(!result) {
+-		frg::destruct(getAllocator(), object);
++		_destroyObject(object);
+ 		return result.error();
+ 	}
+ 
+ 	_parseDynamic(object);
+ 	_parseVerdef(object);
++	if(linkFailure) {
++		_destroyObject(object);
++		return LinkerError::linkFailed;
++	}
++
+ 	_addLoadedObject(object);
+ 
+ 	return object;
+@@ -468,6 +567,8 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectAtPath
+ 
+ void ObjectRepository::discoverDependenciesFromLoadedObject(SharedObject *object) {
+ 	_discoverDependencies(object, object->localScope, object->objectRts);
++	if(linkFailure)
++		return;
+ 	_parseVerneed(object);
+ }
+ 
+@@ -527,6 +628,32 @@ void ObjectRepository::destructObjects() {
+ 	}
+ }
+ 
++void ObjectRepository::discardObjectsSince(size_t loadedCount, size_t queueCount) {
++	while(dependencyQueue.size() > queueCount)
++		dependencyQueue.pop();
++
++	// Newest first: the name map gives the newest object of a name.
++	while(loadedObjects.size() > loadedCount) {
++		auto object = loadedObjects.pop();
++		auto entry = _nameMap.get(object->name);
++		if(entry && *entry == object)
++			_nameMap.remove(object->name);
++		_destroyObject(object);
++	}
++}
++
++void ObjectRepository::_destroyObject(SharedObject *object) {
++	if(object->mappingSize) {
++		if(mlibc::sysdep<VmUnmap>(reinterpret_cast<void *>(object->baseAddress),
++				object->mappingSize))
++			mlibc::infoLogger() << "rtld: could not unmap " << object->name << frg::endlog;
++	}
++	if(object->phdrPointer)
++		getAllocator().deallocate(object->phdrPointer,
++				object->phdrCount * object->phdrEntrySize);
++	frg::destruct(getAllocator(), object);
++}
++
+ // --------------------------------------------------------
+ // ObjectRepository: Fetching methods.
+ // --------------------------------------------------------
+@@ -608,6 +735,10 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 			|| ehdr.e_ident[EI_CLASS] != ELF_CLASS)
+ 		return LinkerError::wrongElfType;
+ 
++	// The program headers are read as elf_phdr.
++	if(ehdr.e_phentsize != sizeof(elf_phdr))
++		return LinkerError::invalidProgramHeader;
++
+ 	// read the elf program headers
+ 	auto phdr_buffer = (char *)getAllocator().allocate(ehdr.e_phnum * ehdr.e_phentsize);
+ 	if(!phdr_buffer)
+@@ -656,7 +787,6 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 				<< ", base " << (void *)object->baseAddress
+ 				<< ", requested " << (highest_address - object->baseAddress) << " bytes"
+ 				<< frg::endlog;
+-		getAllocator().deallocate(phdr_buffer, ehdr.e_phnum * ehdr.e_phentsize);
+ 		return LinkerError::outOfMemory;
+ 	}
+ 
+@@ -665,6 +795,8 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 	object->baseAddress = libraryBase;
+ 	libraryBase += (highest_address + (hugeSize - 1)) & ~(hugeSize - 1);
+ #endif
++	// Whatever goes wrong from here, destroying the object unmaps it.
++	object->mappingSize = highest_address;
+ 
+ 	if(rtldConfig.debug)
+ 		mlibc::infoLogger() << "rtld: Loading " << object->name
+@@ -679,11 +811,13 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 			size_t misalign = phdr->p_vaddr & (pageSize - 1);
+ 			if(!phdr->p_memsz)
+ 				continue;
+-			__ensure(phdr->p_memsz >= phdr->p_filesz);
++			if(phdr->p_memsz < phdr->p_filesz)
++				return LinkerError::invalidProgramHeader;
+ 
+ 			// If the following condition is violated, we cannot use mmap() the segment;
+ 			// however, GCC only generates ELF files that satisfy this.
+-			__ensure(misalign == (phdr->p_offset & (pageSize - 1)));
++			if(misalign != (phdr->p_offset & (pageSize - 1)))
++				return LinkerError::invalidProgramHeader;
+ 
+ 			auto map_address = object->baseAddress + phdr->p_vaddr - misalign;
+ 			auto backed_map_size = (phdr->p_filesz + misalign + pageSize - 1) & ~(pageSize - 1);
+@@ -707,12 +841,12 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 			if(mlibc::sysdep<VmMap>(reinterpret_cast<void *>(map_address),
+ 					backed_map_size, initial_prot,
+ 					MAP_PRIVATE | MAP_FIXED, fd, phdr->p_offset - misalign, &map_pointer))
+-				__ensure(!"sys_vm_map failed");
++				return LinkerError::outOfMemory;
+ 			if(total_map_size > backed_map_size)
+ 				if(mlibc::sysdep<VmMap>(reinterpret_cast<void *>(map_address + backed_map_size),
+ 						total_map_size - backed_map_size, initial_prot,
+ 						MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0, &map_pointer))
+-					__ensure(!"sys_vm_map failed");
++					return LinkerError::outOfMemory;
+ 
+ 			if constexpr (mlibc::IsImplemented<VmReadahead>) {
+ 				if(mlibc::sysdep_or_enosys<VmReadahead>(reinterpret_cast<void *>(map_address),
+@@ -732,27 +866,34 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 			if(mlibc::sysdep<VmMap>(reinterpret_cast<void *>(map_address),
+ 					total_map_size, initial_prot,
+ 					MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0, &map_pointer))
+-				__ensure(!"sys_vm_map failed");
++				return LinkerError::outOfMemory;
+ 
+-			__ensure(trySeek(fd, phdr->p_offset));
+-			__ensure(tryReadExactly(fd, reinterpret_cast<char *>(map_address) + misalign,
+-					phdr->p_filesz));
++			if(!trySeek(fd, phdr->p_offset)
++					|| !tryReadExactly(fd, reinterpret_cast<char *>(map_address) + misalign,
++						phdr->p_filesz))
++				return LinkerError::fileTooShort;
+ 		#endif
+ 			if(initial_prot != prot) {
+ 				if constexpr (!mlibc::IsImplemented<VmProtect>)
+ 					__ensure(!"sys_vm_protect not provided");
+ 
+ 				if (mlibc::sysdep_or_panic<VmProtect>(reinterpret_cast<void *>(map_address), total_map_size, prot))
+-					__ensure(!"sys_vm_protect failed");
++					return LinkerError::outOfMemory;
+ 			}
+ 		}else if(phdr->p_type == PT_TLS) {
++			// An alignment of 0 is 1, as ELF has it; one that is not a
++			// power of two cannot be placed.
++			auto alignment = phdr->p_align ? phdr->p_align : 1;
++			if(alignment & (alignment - 1))
++				return LinkerError::invalidProgramHeader;
+ 			object->tlsSegmentSize = phdr->p_memsz;
+-			object->tlsAlignment = phdr->p_align;
++			object->tlsAlignment = alignment;
+ 			object->tlsImageSize = phdr->p_filesz;
+ 			object->tlsImagePtr = (void *)(object->baseAddress + phdr->p_vaddr);
+ 		}else if(phdr->p_type == PT_DYNAMIC) {
+ 			object->dynamic = (elf_dyn *)(object->baseAddress + phdr->p_vaddr);
+-		}else if(phdr->p_type == PT_INTERP
++		}else if(phdr->p_type == PT_NULL
++				|| phdr->p_type == PT_INTERP
+ 				|| phdr->p_type == PT_PHDR
+ 				|| phdr->p_type == PT_NOTE
+ 				|| phdr->p_type == PT_RISCV_ATTRIBUTES
+@@ -761,9 +902,18 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ 				|| phdr->p_type == PT_GNU_STACK
+ 				|| phdr->p_type == PT_GNU_PROPERTY) {
+ 			// ignore the phdr
++		}else if((phdr->p_type >= PT_LOOS && phdr->p_type <= PT_HIOS)
++				|| (phdr->p_type >= PT_LOPROC && phdr->p_type <= PT_HIPROC)) {
++			// Other systems' and processors' headers say nothing this
++			// loader needs, as glibc's loader also takes it.
++			if(rtldConfig.debug)
++				mlibc::infoLogger() << "rtld: ignoring PHDR type 0x"
++						<< frg::hex_fmt(phdr->p_type) << " in DSO " << object->name << frg::endlog;
+ 		}else{
+-			mlibc::panicLogger() << "Unexpected PHDR type 0x"
+-					<< frg::hex_fmt(phdr->p_type) << " in DSO " << object->name << frg::endlog;
++			if(rtldConfig.debug)
++				mlibc::infoLogger() << "rtld: unexpected PHDR type 0x"
++						<< frg::hex_fmt(phdr->p_type) << " in DSO " << object->name << frg::endlog;
++			return LinkerError::invalidProgramHeader;
+ 		}
+ 	}
+ 
+@@ -775,10 +925,11 @@ frg::expected<LinkerError, void> ObjectRepository::_fetchFromFile(SharedObject *
+ // --------------------------------------------------------
+ 
+ void ObjectRepository::_parseDynamic(SharedObject *object) {
+-	if(!object->dynamic)
+-		mlibc::infoLogger() << "ldso: Object '" << object->name
+-				<< "' does not have a dynamic section" << frg::endlog;
+-	__ensure(object->dynamic);
++	// A program linked statically, for one, cannot be loaded.
++	if(!object->dynamic) {
++		failLink(displayName(object), ": object file has no dynamic section");
++		return;
++	}
+ 
+ 	// Fix up these offsets to addresses after the loop, since the
+ 	// addresses depend on the value of DT_STRTAB.
+@@ -850,7 +1001,7 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+ 			ignored |= DF_TEXTREL;
+ #else
+ 			if(dynamic->d_un.d_val & DF_TEXTREL)
+-				mlibc::panicLogger() << "\e[31mrtld: DF_TEXTREL is unimplemented" << frg::endlog;
++				failLink(displayName(object), ": text relocations are not supported");
+ #endif
+ 			if(dynamic->d_un.d_val & ~ignored)
+ 				mlibc::infoLogger() << "\e[31mrtld: DT_FLAGS(" << frg::hex_fmt{dynamic->d_un.d_val & ~ignored}
+@@ -901,16 +1052,14 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+ 			object->finiArraySize = dynamic->d_un.d_val;
+ 			break;
+ 		case DT_PREINIT_ARRAY:
+-			if(dynamic->d_un.d_ptr != 0) {
+-				// Only the main object is allowed pre-initializers.
+-				__ensure(object->isMainObject);
++			// Only the main object has pre-initializers: a shared
++			// object's are ignored, as glibc ignores them.
++			if(dynamic->d_un.d_ptr != 0 && object->isMainObject)
+ 				object->preInitArray = (InitFuncPtr *)(object->baseAddress + dynamic->d_un.d_ptr);
+-			}
+ 			break;
+ 		case DT_PREINIT_ARRAYSZ:
+-			// Only the main object is allowed pre-initializers.
+-			__ensure(object->isMainObject);
+-			object->preInitArraySize = dynamic->d_un.d_val;
++			if(object->isMainObject)
++				object->preInitArraySize = dynamic->d_un.d_val;
+ 			break;
+ 		case DT_DEBUG:
+ #if ELF_CLASS == ELFCLASS32
+@@ -947,14 +1096,19 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
+ 		case DT_TEXTREL: // Work around https://sourceware.org/bugzilla/show_bug.cgi?id=24673.
+ #endif
+ 			break;
++#ifndef __riscv
++		case DT_TEXTREL:
++			failLink(displayName(object), ": text relocations are not supported");
++			break;
++#endif
+ 		case DT_TLSDESC_PLT: case DT_TLSDESC_GOT:
+ 			break;
+ 		default:
+ 			// Ignore unknown entries in the os-specific area as we don't use them.
+ 			if((dynamic->d_tag < DT_LOOS || dynamic->d_tag > DT_HIOS)
+ 			&& (dynamic->d_tag < DT_LOPROC || dynamic->d_tag > DT_HIPROC)) {
+-				mlibc::panicLogger() << "Unexpected dynamic entry "
+-					<< (void *)dynamic->d_tag << " in object" << frg::endlog;
++				failLink(displayName(object), ": unsupported dynamic section entry ",
++						Hex{static_cast<uint64_t>(dynamic->d_tag)});
+ 			}
+ 		}
+ 	}
+@@ -1065,12 +1219,11 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 				break;
+ 			}
+ 		}
+-		if(!target)
+-			mlibc::panicLogger()
+-				<< "mlibc: No object named \""
+-				<< file
+-				<< "\" found for VERNEED entry of object "
+-				<< object->name << frg::endlog;
++		if(!target) {
++			failLink(displayName(object), ": needs symbol versions of ", file,
++					", which it does not depend on");
++			return;
++		}
+ 
+ 		if(rtldConfig.debugVerbose)
+ 			mlibc::infoLogger()
+@@ -1084,8 +1237,9 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 			elf_vernaux aux;
+ 			memcpy(&aux, reinterpret_cast<void *>(auxAddr), sizeof(elf_vernaux));
+ 
+-			// TODO(qookie): Handle weak versions.
+-			__ensure(!aux.vna_flags);
++			// A weak version need is met even when the object lacks the
++			// version: only symbols of that version go unresolved.
++			bool weak = aux.vna_flags & VER_FLG_WEAK;
+ 
+ 			const char *name =
+ 				reinterpret_cast<const char *>(
+@@ -1109,12 +1263,13 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ 				}
+ 			}
+ 
+-			if(!ver)
+-				mlibc::panicLogger()
+-					<< "mlibc: Object " << target->name
+-					<< " does not define version \""
+-					<< name << "\" needed by object "
+-					<< object->name << frg::endlog;
++			if(!ver && weak) {
++				ver = SymbolVersion{name, aux.vna_hash};
++			} else if(!ver) {
++				failLink(displayName(target), ": version `", name,
++						"' not found (required by ", displayName(object), ")");
++				return;
++			}
+ 
+ 			bool isDefault = !(aux.vna_other & 0x8000);
+ 			// Bit 15 indicates whether the static linker should ignore this version.
+@@ -1129,6 +1284,10 @@ void ObjectRepository::_parseVerneed(SharedObject *object) {
+ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ 		Scope *localScope, uint64_t rts) {
+ 	if(object->isMainObject) {
++		// A failure of the program's own stops it before any preload is
++		// tried, so that none is blamed for it.
++		if(linkFailure)
++			return;
+ 		for(auto preload : *preloads) {
+ 			frg::expected<LinkerError, SharedObject *> libraryResult;
+ 			if (preload.find_first('/') == size_t(-1)) {
+@@ -1136,8 +1295,15 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ 			} else {
+ 				libraryResult = requestObjectAtPath(preload, globalScope.get(), false, 1);
+ 			}
+-			if(!libraryResult)
+-				mlibc::panicLogger() << "rtld: Could not load preload " << preload << frg::endlog;
++			if(!libraryResult) {
++				// As glibc's loader does, a preload that cannot load is left out.
++				failLinkWith(libraryResult.error(), preload);
++				auto failure = takeLinkFailure();
++				mlibc::infoLogger() << "ld.so: " << failure->data()
++						<< ": LD_PRELOAD object ignored" << frg::endlog;
++				frg::destruct(getAllocator(), failure);
++				continue;
++			}
+ 
+ 			if(rtldConfig.debugVerbose)
+ 				mlibc::infoLogger() << "rtld: Preloading " << preload << frg::endlog;
+@@ -1162,8 +1328,10 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ 
+ 		auto libraryResult = requestObjectWithName(frg::string_view{library_str},
+ 				object, localScope, false, rts);
+-		if(!libraryResult)
+-			mlibc::panicLogger() << "Could not satisfy dependency " << library_str << frg::endlog;
++		if(!libraryResult) {
++			failLinkWith(libraryResult.error(), library_str);
++			return;
++		}
+ 
+ 		auto library = libraryResult.value();
+ 		object->dependencies.push(library);
+@@ -1236,12 +1404,11 @@ frg::tuple<ObjectSymbol, SymbolVersion> SharedObject::getSymbolByIndex(size_t in
+ 		// 0 and 1 are special, 0 is local, 1 is global (not in VERDEF/VERNEED)
+ 		if(verIdx != 0 && verIdx != 1) {
+ 			auto maybeVer = knownVersions.find(verIdx);
+-			if(maybeVer == knownVersions.end())
+-				mlibc::panicLogger()
+-					<< "mlibc: Symbol " << sym.getString()
+-					<< " of object " << name
+-					<< " has invalid version index " << verIdx
+-					<< frg::endlog;
++			if(maybeVer == knownVersions.end()) {
++				failLink(displayName(this), ": symbol ", sym.getString(),
++						" has invalid version index ", Decimal{verIdx});
++				return {sym, ver};
++			}
+ 
+ 			ver = maybeVer->get<1>();
+ 		} else {
+@@ -1279,7 +1446,11 @@ void processLateRelocation(Relocation rel) {
+ 
+ 	switch(rel.type()) {
+ 	case R_COPY:
+-		__ensure(p);
++		if(!p) {
++			auto [sym, ver] = rel.object()->getSymbolByIndex(rel.symbol_index());
++			failUndefined(rel.object(), sym, ver);
++			break;
++		}
+ 		memcpy(rel.destination(), (void *)p->virtualAddress(), p->symbol()->st_size);
+ 		break;
+ 
+@@ -1492,14 +1663,22 @@ Tcb *allocateTcb() {
+ 	tcb_ptr->dtvSize = runtimeTlsMap->indices.size();
+ 	tcb_ptr->dtvPointers = static_cast<void **>(dtv);
+ 	memset(tcb_ptr->dtvPointers, 0, sizeof(void *) * runtimeTlsMap->indices.size());
++	// The map holds only objects whose relocations are done (_commitTls),
++	// each placed for good: a thread made while another thread's dlopen
++	// links never sees an object that may yet fail, and has the static TLS
++	// of every object loaded, in any scope.
+ 	for(size_t i = 0; i < runtimeTlsMap->indices.size(); ++i) {
+ 		auto object = runtimeTlsMap->indices[i];
+ 		if(object->tlsModel == TlsModel::initial) {
++			char *tls_ptr;
+ 			if constexpr (tlsAboveTp) {
+-				tcb_ptr->dtvPointers[i] = reinterpret_cast<char *>(tcb_ptr) + sizeof(Tcb) + object->tlsOffset;
++				tls_ptr = reinterpret_cast<char *>(tcb_ptr) + sizeof(Tcb) + object->tlsOffset;
+ 			} else {
+-				tcb_ptr->dtvPointers[i] = reinterpret_cast<char *>(tcb_ptr) + object->tlsOffset;
++				tls_ptr = reinterpret_cast<char *>(tcb_ptr) + object->tlsOffset;
+ 			}
++			tcb_ptr->dtvPointers[i] = tls_ptr;
++			memset(tls_ptr, 0, object->tlsSegmentSize);
++			memcpy(tls_ptr, object->tlsImagePtr, object->tlsImageSize);
+ 		} else if(object->tlsModel == TlsModel::dynamic) {
+ 			auto buffer = getAllocator().allocate(object->tlsSegmentSize);
+ 			__ensure(!(reinterpret_cast<uintptr_t>(buffer) & (object->tlsAlignment - 1)));
+@@ -1811,7 +1990,8 @@ frg::optional<ObjectSymbol> Scope::resolveSymbol(frg::string_view string,
+ 
+ Loader::Loader(Scope *scope, SharedObject *mainExecutable, bool is_initial_link, uint64_t rts)
+ : _mainExecutable{mainExecutable}, _loadScope{scope}, _isInitialLink{is_initial_link},
+-		_linkRts{rts}, _linkBfs{getAllocator()}, _initQueue{getAllocator()} { }
++		_linkRts{rts}, _linkBfs{getAllocator()}, _initQueue{getAllocator()},
++		_tlsObjects{getAllocator()} { }
+ 
+ void Loader::_buildLinkBfs(SharedObject *root) {
+ 	__ensure(_linkBfs.size() == 0);
+@@ -1847,11 +2027,12 @@ void Loader::_buildLinkBfs(SharedObject *root) {
+ 	}
+ }
+ 
+-void Loader::linkObjects(SharedObject *root) {
++bool Loader::linkObjects(SharedObject *root) {
+ 	_buildLinkBfs(root);
+-	auto previousTlsMapSize = _buildTlsMaps();
+ 
+-	// Promote objects to the desired scope.
++	// Promote objects to the desired scope. A link that fails takes them
++	// back out, and the global scope is as it was.
++	auto scopeSize = _loadScope->_objects.size();
+ 	for(auto object : _linkBfs) {
+ 		if (object->globalRts == 0 && _loadScope->isGlobal)
+ 			object->globalRts = _linkRts;
+@@ -1859,6 +2040,19 @@ void Loader::linkObjects(SharedObject *root) {
+ 		_loadScope->appendObject(object);
+ 	}
+ 
++	auto fail = [&] {
++		while(_loadScope->_objects.size() > scopeSize)
++			_loadScope->_objects.pop();
++		for(auto object : _linkBfs) {
++			if(object->globalRts == _linkRts)
++				object->globalRts = 0;
++		}
++		return false;
++	};
++
++	if(!_assignTls())
++		return fail();
++
+ 	// Process regular relocations.
+ 	for(auto object : _linkBfs) {
+ 		// Some objects have already been linked before.
+@@ -1873,12 +2067,19 @@ void Loader::linkObjects(SharedObject *root) {
+ 
+ 		__ensure(!object->wasLinked);
+ 
++		// An object whose relocations failed is not relocated further:
++		// its IRELATIVE resolvers would run in an object half relocated.
+ 		_processStaticRelocations(object);
++		if(linkFailure)
++			return fail();
+ 		_processLazyRelocations(object);
++		if(linkFailure)
++			return fail();
+ 	}
+ 
+ 	// TLS images can contain relocations themselves. Publish their DTV entries only
+ 	// after those relocations have been applied.
++	auto previousTlsMapSize = _commitTls();
+ 	_publishTlsMaps(previousTlsMapSize);
+ 
+ 	// Process copy relocations.
+@@ -1896,6 +2097,13 @@ void Loader::linkObjects(SharedObject *root) {
+ 		processLateRelocations(object);
+ 	}
+ 
++	// Only a program's own copy relocations come this late, which only the
++	// initial link makes: the program cannot start.
++	if(linkFailure) {
++		__ensure(_isInitialLink);
++		return false;
++	}
++
+ #if MLIBC_STATIC_BUILD
+ 	if (root->isMainObject) {
+ 		if (__rela_iplt_start && __rela_iplt_end) {
+@@ -1931,11 +2139,46 @@ void Loader::linkObjects(SharedObject *root) {
+ 		linkMap->next = &(object->linkMap);
+ 		object->inLinkMap = true;
+ 	}
++
++	return true;
+ }
+ 
+-size_t Loader::_buildTlsMaps() {
++// The static TLS block has room for this many bytes past the initial
++// objects' TLS, for objects loaded later that need static TLS
++// (DF_STATIC_TLS, the initial-exec model): glibc's default surplus.
++constexpr size_t staticTlsSurplus = 1664;
++
++bool Loader::_assignTls() {
+ 	frg::unique_lock lock{*runtimeTlsMapLock};
+-	auto previousSize = runtimeTlsMap->indices.size();
++	auto nextIndex = runtimeTlsMap->indices.size();
++	_tlsInitialPtr = runtimeTlsMap->initialPtr;
++
++	auto placeInStaticBlock = [&] (SharedObject *object) {
++		object->tlsModel = TlsModel::initial;
++
++		if constexpr (tlsAboveTp) {
++			size_t misalign = _tlsInitialPtr & (object->tlsAlignment - 1);
++			if(misalign)
++				_tlsInitialPtr += object->tlsAlignment - misalign;
++
++			object->tlsOffset = _tlsInitialPtr;
++			_tlsInitialPtr += object->tlsSegmentSize;
++		} else {
++			_tlsInitialPtr += object->tlsSegmentSize;
++
++			size_t misalign = _tlsInitialPtr & (object->tlsAlignment - 1);
++			if(misalign)
++				_tlsInitialPtr += object->tlsAlignment - misalign;
++
++			object->tlsOffset = -_tlsInitialPtr;
++		}
++
++		if(rtldConfig.debugVerbose)
++			mlibc::infoLogger() << "rtld: TLS of " << object->name
++					<< " mapped to 0x" << frg::hex_fmt{object->tlsOffset}
++					<< ", size: " << object->tlsSegmentSize
++					<< ", alignment: " << object->tlsAlignment << frg::endlog;
++	};
+ 
+ 	if(_isInitialLink) {
+ 		__ensure(runtimeTlsMap->initialPtr == 0);
+@@ -1951,37 +2194,10 @@ size_t Loader::_buildTlsMaps() {
+ 				continue;
+ 
+ 			// Allocate an index for the object.
+-			object->tlsIndex = runtimeTlsMap->indices.size();
+-			runtimeTlsMap->indices.push_back(object);
+-
+-			object->tlsModel = TlsModel::initial;
+-
+-			if constexpr (tlsAboveTp) {
+-				size_t misalign = runtimeTlsMap->initialPtr & (object->tlsAlignment - 1);
+-				if(misalign)
+-					runtimeTlsMap->initialPtr += object->tlsAlignment - misalign;
+-
+-				object->tlsOffset = runtimeTlsMap->initialPtr;
+-				runtimeTlsMap->initialPtr += object->tlsSegmentSize;
+-			} else {
+-				runtimeTlsMap->initialPtr += object->tlsSegmentSize;
+-
+-				size_t misalign = runtimeTlsMap->initialPtr & (object->tlsAlignment - 1);
+-				if(misalign)
+-					runtimeTlsMap->initialPtr += object->tlsAlignment - misalign;
+-
+-				object->tlsOffset = -runtimeTlsMap->initialPtr;
+-			}
+-
+-			if(rtldConfig.debugVerbose)
+-				mlibc::infoLogger() << "rtld: TLS of " << object->name
+-						<< " mapped to 0x" << frg::hex_fmt{object->tlsOffset}
+-						<< ", size: " << object->tlsSegmentSize
+-						<< ", alignment: " << object->tlsAlignment << frg::endlog;
++			object->tlsIndex = nextIndex++;
++			_tlsObjects.push(object);
++			placeInStaticBlock(object);
+ 		}
+-
+-		// Reserve some additional space for future libraries.
+-		runtimeTlsMap->initialLimit = runtimeTlsMap->initialPtr + 64;
+ 	}else{
+ 		for(auto object : _linkBfs) {
+ 			if(object->tlsModel != TlsModel::null)
+@@ -1990,46 +2206,49 @@ size_t Loader::_buildTlsMaps() {
+ 				continue;
+ 
+ 			// Allocate an index for the object.
+-			object->tlsIndex = runtimeTlsMap->indices.size();
+-			runtimeTlsMap->indices.push_back(object);
++			object->tlsIndex = nextIndex++;
++			_tlsObjects.push(object);
+ 
+ 			// There are some libraries (e.g. Mesa) that require static TLS even though
+ 			// they expect to be dynamically loaded.
+ 			if(object->haveStaticTls) {
+-				object->tlsModel = TlsModel::initial;
+-
+-				if constexpr (tlsAboveTp) {
+-					size_t misalign = runtimeTlsMap->initialPtr & (object->tlsAlignment - 1);
+-					if(misalign)
+-						runtimeTlsMap->initialPtr += object->tlsAlignment - misalign;
+-
+-					object->tlsOffset = runtimeTlsMap->initialPtr;
+-					runtimeTlsMap->initialPtr += object->tlsSegmentSize;
+-				} else {
+-					runtimeTlsMap->initialPtr += object->tlsSegmentSize;
+-
+-					size_t misalign = runtimeTlsMap->initialPtr & (object->tlsAlignment - 1);
+-					if(misalign)
+-						runtimeTlsMap->initialPtr += object->tlsAlignment - misalign;
+-
+-					object->tlsOffset = -runtimeTlsMap->initialPtr;
++				// Each thread's pointer is aligned for the objects the
++				// program started with; a block that needs more cannot be
++				// placed beside it.
++				if(object->tlsAlignment > frg::max(alignof(Tcb), tlsMaxAlignment)) {
++					failLink(displayName(object), ": cannot allocate memory in static TLS block");
++					return false;
++				}
++				placeInStaticBlock(object);
++				if(_tlsInitialPtr > runtimeTlsMap->initialLimit) {
++					failLink(displayName(object), ": cannot allocate memory in static TLS block");
++					return false;
+ 				}
+-
+-				if(runtimeTlsMap->initialPtr > runtimeTlsMap->initialLimit)
+-						mlibc::panicLogger() << "rtld: Static TLS space exhausted while while"
+-								" allocating TLS for " << object->name << frg::endlog;
+-
+-				if(rtldConfig.debugVerbose)
+-					mlibc::infoLogger() << "rtld: TLS of " << object->name
+-							<< " mapped to 0x" << frg::hex_fmt{object->tlsOffset}
+-							<< ", size: " << object->tlsSegmentSize
+-							<< ", alignment: " << object->tlsAlignment << frg::endlog;
+ 			}else{
+ 				object->tlsModel = TlsModel::dynamic;
+ 			}
+ 		}
+ 	}
+ 
++	return true;
++}
++
++// Gives the TLS map the objects _assignTls placed, once their relocations
++// are done, and returns how many objects the map had before them.
++size_t Loader::_commitTls() {
++	frg::unique_lock lock{*runtimeTlsMapLock};
++	auto previousSize = runtimeTlsMap->indices.size();
++
++	for(auto object : _tlsObjects) {
++		__ensure(object->tlsIndex == runtimeTlsMap->indices.size());
++		runtimeTlsMap->indices.push_back(object);
++	}
++	runtimeTlsMap->initialPtr = _tlsInitialPtr;
++
++	// Reserve some additional space for future libraries.
++	if(_isInitialLink)
++		runtimeTlsMap->initialLimit = runtimeTlsMap->initialPtr + staticTlsSurplus;
++
+ 	return previousSize;
+ }
+ 
+@@ -2165,9 +2384,10 @@ void Loader::_processRelocations(Relocation &rel) {
+ 					sym.getString(), rel.object()->objectRts, 0, ver);
+ 
+ 		if(!p) {
+-			if(ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK)
+-				mlibc::panicLogger() << "Unresolved load-time symbol "
+-						<< sym.getString() << " in object " << rel.object()->name << frg::endlog;
++			if(ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK) {
++				failUndefined(rel.object(), sym, ver);
++				return;
++			}
+ 
+ 			if(rtldConfig.debugVerbose)
+ 				mlibc::infoLogger() << "rtld: Unresolved weak load-time symbol "
+@@ -2212,7 +2432,11 @@ void Loader::_processRelocations(Relocation &rel) {
+ 		// this means that we can just use the `SharedObject *` to resolve whatever we need
+ 		__ensure(!rel.addend_rel());
+ 		if(rel.symbol_index()) {
+-			__ensure(p);
++			if(!p) {
++				auto [sym, ver] = rel.object()->getSymbolByIndex(rel.symbol_index());
++				failUndefined(rel.object(), sym, ver);
++				return;
++			}
+ 			rel.relocate(elf_addr(p->object()));
+ 		}else{
+ 			if(rtldConfig.debugVerbose)
+@@ -2223,7 +2447,11 @@ void Loader::_processRelocations(Relocation &rel) {
+ 	} break;
+ 	case R_TLS_DTPREL: {
+ 		__ensure(rel.symbol_index());
+-		__ensure(p);
++		if(!p) {
++			auto [sym, ver] = rel.object()->getSymbolByIndex(rel.symbol_index());
++			failUndefined(rel.object(), sym, ver);
++			return;
++		}
+ 		rel.relocate(p->symbol()->st_value + rel.addend_rel() - TLS_DTV_OFFSET);
+ 	} break;
+ 	case R_TLS_TPREL: {
+@@ -2231,22 +2459,29 @@ void Loader::_processRelocations(Relocation &rel) {
+ 		ssize_t tls_offset = 0;
+ 
+ 		if(rel.symbol_index()) {
+-			__ensure(p);
+-			if(p->object()->tlsModel != TlsModel::initial)
+-				mlibc::panicLogger() << "rtld: In object " << rel.object()->name
+-						<< ": Static TLS relocation to symbol " << p->getString()
+-						<< " in dynamically loaded object "
+-						<< p->object()->name << frg::endlog;
++			if(!p) {
++				auto [sym, ver] = rel.object()->getSymbolByIndex(rel.symbol_index());
++				failUndefined(rel.object(), sym, ver);
++				return;
++			}
++			// Static TLS of an object loaded later is only there when that
++			// object asked for it (DF_STATIC_TLS).
++			if(p->object()->tlsModel != TlsModel::initial) {
++				failLink(displayName(rel.object()),
++						": cannot allocate memory in static TLS block");
++				return;
++			}
+ 			off += p->symbol()->st_value;
+ 			tls_offset = p->object()->tlsOffset;
+ 		}else{
+ 			if(rtldConfig.debugVerbose)
+ 				mlibc::infoLogger() << "rtld: Warning: TPOFF64 with no symbol"
+ 						" in object " << rel.object()->name << frg::endlog;
+-			if(rel.object()->tlsModel != TlsModel::initial)
+-				mlibc::panicLogger() << "rtld: In object " << rel.object()->name
+-						<< ": Static TLS relocation to dynamically loaded object "
+-						<< rel.object()->name << frg::endlog;
++			if(rel.object()->tlsModel != TlsModel::initial) {
++				failLink(displayName(rel.object()),
++						": cannot allocate memory in static TLS block");
++				return;
++			}
+ 			tls_offset = rel.object()->tlsOffset;
+ 		}
+ 
+@@ -2266,8 +2501,8 @@ void Loader::_processRelocations(Relocation &rel) {
+ 
+ 				if (!p) {
+ 					if (ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK) {
+-						mlibc::panicLogger() << "rtld: Unresolved TLSDESC for symbol "
+-							<< sym.getString() << " in object " << rel.object()->name << frg::endlog;
++						failUndefined(rel.object(), sym, ver);
++						return;
+ 					}
+ 					target = nullptr;
+ 					symValue = 0;
+@@ -2299,8 +2534,8 @@ void Loader::_processRelocations(Relocation &rel) {
+ 		} break;
+ #endif
+ 	default:
+-		mlibc::panicLogger() << "Unexpected relocation type "
+-				<< (void *) rel.type() << frg::endlog;
++		failLink(displayName(rel.object()), ": unsupported relocation type ",
++				Decimal{rel.type()});
+ 	}
+ }
+ 
+@@ -2356,6 +2591,8 @@ void Loader::_processStaticRelocations(SharedObject *object) {
+ 			auto r = Relocation(object, reloc);
+ 
+ 			_processRelocations(r);
++			if(linkFailure)
++				return;
+ 		}
+ 	}else if(rel_offset && rel_length) {
+ 		__ensure(!rela_offset && !rela_length);
+@@ -2365,6 +2602,8 @@ void Loader::_processStaticRelocations(SharedObject *object) {
+ 			auto r = Relocation(object, reloc);
+ 
+ 			_processRelocations(r);
++			if(linkFailure)
++				return;
+ 		}
+ 	}
+ 
+@@ -2442,9 +2681,10 @@ void Loader::_processLazyRelocations(SharedObject *object) {
+ 				auto p = Scope::resolveGlobalOrLocal(*globalScope, object->localScope, sym.getString(), object->objectRts, 0, ver);
+ 
+ 				if(!p) {
+-					if(ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK)
+-						mlibc::panicLogger() << "rtld: Unresolved JUMP_SLOT symbol "
+-								<< sym.getString() << " in object " << object->name << frg::endlog;
++					if(ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK) {
++						failUndefined(object, sym, ver);
++						return;
++					}
+ 
+ 					if(rtldConfig.debugVerbose)
+ 						mlibc::infoLogger() << "rtld: Unresolved weak JUMP_SLOT symbol "
+@@ -2477,8 +2717,8 @@ void Loader::_processLazyRelocations(SharedObject *object) {
+ 
+ 				if (!p) {
+ 					if (ELF_ST_BIND(sym.symbol()->st_info) != STB_WEAK) {
+-						mlibc::panicLogger() << "rtld: Unresolved TLSDESC for symbol "
+-							<< sym.getString() << " in object " << object->name << frg::endlog;
++						failUndefined(object, sym, ver);
++						return;
+ 					}
+ 					target = nullptr;
+ 					symValue = 0;
+@@ -2510,8 +2750,8 @@ void Loader::_processLazyRelocations(SharedObject *object) {
+ 		} break;
+ #endif
+ 		default:
+-			mlibc::panicLogger() << "unimplemented lazy relocation type " << type << frg::endlog;
+-			break;
++			failLink(displayName(object), ": unsupported relocation type ", Decimal{type});
++			return;
+ 		}
+ 	}
+ }
+diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
+index c09e1d6f..177dd358 100644
+--- a/options/rtld/generic/linker.hpp
++++ b/options/rtld/generic/linker.hpp
+@@ -33,9 +33,44 @@ enum class LinkerError {
+ 	notElf,
+ 	wrongElfType,
+ 	outOfMemory,
+-	invalidProgramHeader
++	invalidProgramHeader,
++	// The object cannot be used: linkFailure says why.
++	linkFailed
+ };
+ 
++// Why the load or link under way cannot finish, in the words dlerror()
++// and the startup error give: the first failure it met. Null while
++// nothing has failed. The dynamic linker records a failure here and
++// unwinds, where it used to stop the whole program.
++extern frg::string<MemoryAllocator> *linkFailure;
++
++struct Decimal { uint64_t value; };
++struct Hex { uint64_t value; };
++
++void appendPart(frg::string<MemoryAllocator> &message, frg::string_view part);
++void appendPart(frg::string<MemoryAllocator> &message, Decimal part);
++void appendPart(frg::string<MemoryAllocator> &message, Hex part);
++
++// Records why the link under way cannot finish, from `parts`, unless an
++// earlier failure is already recorded: the first one is the cause.
++template<typename... Parts>
++void failLink(Parts... parts) {
++	if(linkFailure)
++		return;
++	auto message = frg::construct<frg::string<MemoryAllocator>>(getAllocator(), getAllocator());
++	(appendPart(*message, parts), ...);
++	linkFailure = message;
++}
++
++// Takes the recorded failure, leaving none; the caller owns the text.
++frg::string<MemoryAllocator> *takeLinkFailure();
++
++// Records the failure `error` means for the object `name`.
++void failLinkWith(LinkerError error, frg::string_view name);
++
++// The name an error gives for `object`: its path, or else its name.
++frg::string_view displayName(SharedObject *object);
++
+ uint32_t elf64Hash(frg::string_view string);
+ uint32_t gnuHash(frg::string_view string);
+ 
+@@ -84,6 +119,11 @@ struct ObjectRepository {
+ 	void addObjectToDestructQueue(SharedObject *object);
+ 	void destructObjects();
+ 
++	// Forgets the objects loaded since loadedObjects held `loadedCount`
++	// and dependencyQueue `queueCount`, and gives their memory back: a
++	// dlopen() that failed leaves nothing behind.
++	void discardObjectsSince(size_t loadedCount, size_t queueCount);
++
+ 	// Used by dl_iterate_phdr: stores objects in the order they are loaded.
+ 	frg::vector<SharedObject *, MemoryAllocator> loadedObjects;
+ 
+@@ -105,6 +145,9 @@ private:
+ 
+ 	void _addLoadedObject(SharedObject *object);
+ 
++	// Unmaps `object` and frees it; it is in no list.
++	void _destroyObject(SharedObject *object);
++
+ 	frg::hash_map<frg::string_view, SharedObject *,
+ 			frg::hash<frg::string_view>, MemoryAllocator> _nameMap;
+ 
+@@ -180,6 +223,11 @@ struct SharedObject {
+ 	// base address this shared object was loaded to
+ 	uintptr_t baseAddress;
+ 
++	// The size of the address range _fetchFromFile reserved at
++	// baseAddress, which destroying the object unmaps; 0 for objects
++	// it did not map.
++	size_t mappingSize = 0;
++
+ 	Scope *localScope;
+ 
+ 	// pointers to the dynamic table, GOT and entry point
+@@ -505,11 +553,15 @@ public:
+ 	Loader(Scope *scope, SharedObject *mainExecutable, bool is_initial_link, uint64_t rts);
+ 
+ public:
+-	void linkObjects(SharedObject *root);
++	// Links `root` and the objects it needs. False when it cannot, with
++	// linkFailure saying why: the scope is as it was, and the objects of
++	// this link are for the caller to discard.
++	[[nodiscard]] bool linkObjects(SharedObject *root);
+ 
+ private:
+ 	void _buildLinkBfs(SharedObject *root);
+-	size_t _buildTlsMaps();
++	bool _assignTls();
++	size_t _commitTls();
+ 	void _publishTlsMaps(size_t previousSize);
+ 
+ 	void _processStaticRelocations(SharedObject *object);
+@@ -532,6 +584,12 @@ private:
+ 	frg::vector<SharedObject *, MemoryAllocator> _linkBfs;
+ 
+ 	frg::vector<SharedObject *, MemoryAllocator> _initQueue;
++
++	// The objects _assignTls gave TLS indices, in index order, and where
++	// the static TLS block ends with theirs: the TLS map takes them only
++	// once the link cannot fail.
++	frg::vector<SharedObject *, MemoryAllocator> _tlsObjects;
++	size_t _tlsInitialPtr = 0;
+ };
+ 
+ // --------------------------------------------------------
+diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
+index ad8c8d5e..b3587675 100644
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -60,6 +60,40 @@ frg::manual_box<frg::small_vector<frg::string_view, MLIBC_NUM_DEFAULT_LIBRARY_PA
+ frg::manual_box<frg::vector<frg::string_view, MemoryAllocator>> preloads;
+ 
+ static SharedObject *executableSO;
++
++// The program cannot start: says why, as glibc's loader does, and exits
++// with glibc's status for it.
++[[noreturn]] static void failStartup(const char *program) {
++	auto failure = takeLinkFailure();
++	frg::string<MemoryAllocator> line{getAllocator()};
++	line += frg::string_view{program};
++	line += frg::string_view{": error while loading shared libraries: "};
++	line += frg::string_view{*failure};
++	line += '\n';
++	ssize_t written;
++	mlibc::sysdep<Write>(2, line.data(), line.size(), &written);
++	mlibc::sysdep<Exit>(127);
++	__builtin_unreachable();
++}
++// The program's name, for the messages of a program that cannot go on.
++static const char *programName = "(executable)";
++
++// A function the program calls cannot be bound: says why, as glibc's
++// loader does, and exits with glibc's status for it.
++[[noreturn]] static void failLazy() {
++	auto failure = takeLinkFailure();
++	frg::string<MemoryAllocator> line{getAllocator()};
++	line += frg::string_view{programName};
++	line += frg::string_view{": symbol lookup error: "};
++	if (failure)
++		line += frg::string_view{*failure};
++	line += '\n';
++	ssize_t written;
++	mlibc::sysdep<Write>(2, line.data(), line.size(), &written);
++	mlibc::sysdep<Exit>(127);
++	__builtin_unreachable();
++}
++
+ static uintptr_t vdsoBase = 0;
+ extern HIDDEN char __ehdr_start[];
+ 
+@@ -217,9 +251,14 @@ extern "C" void *lazyRelocate(SharedObject *object, unsigned int rel_index) {
+ 	__ensure(ELF_CLASS == ELFCLASS64);
+ 
+ 	auto [sym, ver] = object->getSymbolByIndex(symbol_index);
+-	auto p = Scope::resolveGlobalOrLocal(*globalScope, object->localScope, sym.getString(), object->objectRts, 0, ver);
+-	if(!p)
+-		mlibc::panicLogger() << "Unresolved JUMP_SLOT symbol" << frg::endlog;
++	frg::optional<ObjectSymbol> p;
++	if(!linkFailure)
++		p = Scope::resolveGlobalOrLocal(*globalScope, object->localScope, sym.getString(), object->objectRts, 0, ver);
++	if(!p) {
++		if(!linkFailure)
++			failLink(displayName(object), ": undefined symbol: ", sym.getString());
++		failLazy();
++	}
+ 
+ 	//mlibc::infoLogger() << "Lazy relocation to " << symbol_str
+ 	//		<< " resolved to " << pointer << frg::endlog;
+@@ -229,11 +268,9 @@ extern "C" void *lazyRelocate(SharedObject *object, unsigned int rel_index) {
+ }
+ 
+ extern "C" [[ gnu::visibility("default") ]] void *__rtld_allocateTcb() {
+-	auto tcb = allocateTcb();
+-	if (!tcb)
+-		return nullptr;
+-	initTlsObjects(tcb, globalScope->_objects, false);
+-	return tcb;
++	// allocateTcb() writes the static TLS of every object whose
++	// relocations are done, under the TLS map's lock.
++	return allocateTcb();
+ }
+ 
+ // Gives back a TCB of __rtld_allocateTcb once its thread has exited; the
+@@ -623,6 +660,8 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 		mlibc::infoLogger() << "ldso: Executable PHDRs are at " << phdr_pointer
+ 				<< frg::endlog;
+ 
++	programName = execfn;
++
+ 	// perform the initial dynamic linking
+ 	initialRepository.initialize();
+ 
+@@ -666,14 +705,19 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 	for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
+ 		auto current = initialRepository->dependencyQueue[i];
+ 		initialRepository->discoverDependenciesFromLoadedObject(current);
++		if (linkFailure)
++			failStartup(execfn);
+ 		current->dependenciesDiscovered = true;
+ 	}
+ #endif
++	if (linkFailure)
++		failStartup(execfn);
+ 
+ 	globalDebugInterface.head = &executableSO->linkMap;
+ 	executableSO->inLinkMap = true;
+ 	Loader linker{globalScope.get(), executableSO, true, 1};
+-	linker.linkObjects(executableSO);
++	if (!linker.linkObjects(executableSO))
++		failStartup(execfn);
+ 
+ 	mlibc::initStackGuard(stack_entropy);
+ 
+@@ -695,7 +739,26 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 	return executableSO->entry;
+ }
+ 
+-const char *lastError;
++namespace {
++
++// What dlerror() gives next, and whether it is still to give it. The
++// text stays readable until the next failure replaces it.
++frg::string<MemoryAllocator> *errorText;
++bool errorPending;
++
++// Makes `text` the failure dlerror() reports next; owns it.
++void setError(frg::string<MemoryAllocator> *text) {
++	if (errorText)
++		frg::destruct(getAllocator(), errorText);
++	errorText = text;
++	errorPending = true;
++}
++
++void setError(frg::string_view text) {
++	setError(frg::construct<frg::string<MemoryAllocator>>(getAllocator(), text, getAllocator()));
++}
++
++} // namespace
+ 
+ extern "C" [[ gnu::visibility("default") ]] uintptr_t *__dlapi_entrystack() {
+ 	return entryStack;
+@@ -703,9 +766,10 @@ extern "C" [[ gnu::visibility("default") ]] uintptr_t *__dlapi_entrystack() {
+ 
+ extern "C" [[ gnu::visibility("default") ]]
+ const char *__dlapi_error() {
+-	auto error = lastError;
+-	lastError = nullptr;
+-	return error;
++	if (!errorPending)
++		return nullptr;
++	errorPending = false;
++	return errorText->data();
+ }
+ 
+ extern "C" [[ gnu::visibility("default") ]]
+@@ -744,6 +808,19 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		objectName = objectName.sub_string(lastSlash + 1, objectName.size() - (lastSlash + 1));
+ 
+ 	SharedObject *object = initialRepository->findLoadedObject(objectName);
++
++	// Whatever a dlopen() that fails loaded, it gives back.
++	auto loadedCount = initialRepository->loadedObjects.size();
++	auto queueCount = initialRepository->dependencyQueue.size();
++	Scope *createdScope = nullptr;
++	auto fail = [&] () -> void * {
++		setError(takeLinkFailure());
++		initialRepository->discardObjectsSince(loadedCount, queueCount);
++		if (createdScope)
++			frg::destruct(getAllocator(), createdScope);
++		return nullptr;
++	};
++
+ 	if (object && object->globalRts == 0 && (flags & RTLD_GLOBAL)) {
+ 		// The object was opened with RTLD_LOCAL, but we are called with RTLD_GLOBAL.
+ 		// According to the man page, we should promote to the global scope here.
+@@ -768,43 +845,30 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		}
+ 
+ 		if(!objectResult) {
+-			switch (objectResult.error()) {
+-			case LinkerError::success:
+-				__builtin_unreachable();
+-			case LinkerError::notFound:
+-				lastError = "Cannot locate requested DSO";
+-				break;
+-			case LinkerError::fileTooShort:
+-				lastError = "File too short";
+-				break;
+-			case LinkerError::notElf:
+-				lastError = "File is not an ELF file";
+-				break;
+-			case LinkerError::wrongElfType:
+-				lastError = "File has wrong ELF type";
+-				break;
+-			case LinkerError::outOfMemory:
+-				lastError = "Out of memory";
+-				break;
+-			case LinkerError::invalidProgramHeader:
+-				lastError = "File has invalid program header";
+-				break;
+-			}
+-			return nullptr;
++			failLinkWith(objectResult.error(), file);
++			return fail();
+ 		}
+ 
+ 		object = objectResult.value();
++		if (!isGlobal)
++			createdScope = object->localScope;
+ 		initialRepository->discoverDependenciesFromLoadedObject(object);
++		if (linkFailure)
++			return fail();
++		object->dependenciesDiscovered = true;
+ 		for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
+ 			auto current = initialRepository->dependencyQueue[i];
+ 			if(!current->dependenciesDiscovered) {
+ 				initialRepository->discoverDependenciesFromLoadedObject(current);
++				if (linkFailure)
++					return fail();
+ 				current->dependenciesDiscovered = true;
+ 			}
+ 		}
+ 
+ 		Loader linker{object->localScope, nullptr, false, rts};
+-		linker.linkObjects(object);
++		if (!linker.linkObjects(object))
++			return fail();
+ 		linker.initObjects(initialRepository.get());
+ 	}
+ 
+@@ -838,12 +902,10 @@ void *__dlapi_resolve(void *handle, const char *string, void *returnAddress, con
+ 		targetVersion = SymbolVersion{version};
+ 
+ 	if (handle == RTLD_DEFAULT) {
++		// A caller in no object, as code made at run time, looks in the
++		// global scope alone.
+ 		SharedObject *origin = initialRepository->findCaller(returnAddress);
+-		if (!origin)
+-			mlibc::panicLogger() << "rtld: unable to determine calling object of dlsym "
+-				<< "(ra = " << returnAddress << ")" << frg::endlog;
+-
+-		if (origin->symbolicResolution)
++		if (origin && origin->symbolicResolution)
+ 			target = resolveInObject(origin, string, targetVersion);
+ 
+ 		if (!target)
+@@ -851,8 +913,8 @@ void *__dlapi_resolve(void *handle, const char *string, void *returnAddress, con
+ 	} else if (handle == RTLD_NEXT) {
+ 		SharedObject *origin = initialRepository->findCaller(returnAddress);
+ 		if (!origin) {
+-			mlibc::panicLogger() << "rtld: unable to determine calling object of dlsym "
+-				<< "(ra = " << returnAddress << ")" << frg::endlog;
++			setError("RTLD_NEXT used in code not dynamically loaded");
++			return nullptr;
+ 		}
+ 
+ 		target = Scope::resolveGlobalOrLocalNext(*globalScope, origin->localScope, string, origin, targetVersion);
+@@ -898,13 +960,26 @@ void *__dlapi_resolve(void *handle, const char *string, void *returnAddress, con
+ 		}
+ 	}
+ 
++	// A malformed version index met on the way is recorded as a link's
++	// failures are; it is this call's, never the next dlopen's.
++	auto failure = takeLinkFailure();
+ 	if (!target) {
+ 		if (rtldConfig.debug)
+ 			mlibc::infoLogger() << "rtld: could not resolve \"" << string << "\"" << frg::endlog;
+ 
+-		lastError = "Cannot resolve requested symbol";
++		if (!failure) {
++			if (handle != RTLD_DEFAULT && handle != RTLD_NEXT)
++				failLink(displayName(reinterpret_cast<SharedObject *>(handle)),
++						": undefined symbol: ", frg::string_view{string});
++			else
++				failLink("undefined symbol: ", frg::string_view{string});
++			failure = takeLinkFailure();
++		}
++		setError(failure);
+ 		return nullptr;
+ 	}
++	if (failure)
++		frg::destruct(getAllocator(), failure);
+ 	return reinterpret_cast<void *>(target->virtualAddress());
+ }
+ 

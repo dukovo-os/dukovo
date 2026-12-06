@@ -1,0 +1,358 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+dlopen() of a path finds that file (ADR 0910). An object loaded by path
+goes by its path, and a later dlopen() of a path matches it by that path
+or by the file's device and inode, never by the file name alone: two
+extension modules of one file name in two folders are two objects. A
+bare name matches objects loaded by that name or with that DT_SONAME, as
+with glibc, and a file found by the name that is an object loaded
+already, as the program, the dynamic linker or a library loaded by path,
+is that object. A dlopen() that finds an object loaded already links
+nothing again, and RTLD_GLOBAL moves the object and the objects it needs
+to the global scope. findCaller() looks through every loaded object.
+
+diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
+index 79b7605b..acfb7467 100644
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -418,8 +418,22 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 	__ensure(localScope != nullptr);
+ 
+ 	frg::expected<LinkerError, frg::unique_ptr<SharedObject, MemoryAllocator>> res = LinkerError::notFound;
++	// A file found by the name that is an object loaded already, by its
++	// path, through another link or with no DT_SONAME, is that object, as
++	// glibc finds it: by the file's device and inode.
++	SharedObject *existing = nullptr;
+ 
+ 	auto trySharedObjectSetup = [&] (frg::string<MemoryAllocator> path, int fd) -> frg::expected<LinkerError, frg::unique_ptr<SharedObject, MemoryAllocator>> {
++		dev_t dev;
++		ino_t ino;
++		if (tryFileId(fd, &dev, &ino)) {
++			if (auto found = findObjectByFileId(dev, ino)) {
++				closeOrDie(fd);
++				existing = found;
++				return LinkerError::notFound;
++			}
++		}
++
+ 		auto object = frg::make_unique<SharedObject>(getAllocator(),
+ 			name.data(), std::move(path), false, localScope, rts);
+ 
+@@ -451,14 +465,14 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 			auto rpathResult = processRpath(path);
+ 			if (rpathResult) {
+ 				res = trySharedObjectSetup(rpathResult.value().get<0>(), rpathResult.value().get<1>());
+-				if (res)
++				if (res || existing)
+ 					break;
+ 				// continue on loading failures, as we want to use the first compatible DSO we
+ 				// find; this can occur e.g. on multilib systems, where DSOs of the wrong
+ 				// architecture can be present.
+ 			}
+ 		}
+-		if (!res) {
++		if (!res && !existing) {
+ 			auto path = rpath.sub_string(start, rpath.size() - start);
+ 			auto rpathResult = processRpath(path);
+ 			if (rpathResult)
+@@ -468,7 +482,7 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 		mlibc::infoLogger() << "rtld: no rpath set for object" << frg::endlog;
+ 	}
+ 
+-	for(size_t i = 0; i < libraryPaths->size() && !res; i++) {
++	for(size_t i = 0; i < libraryPaths->size() && !res && !existing; i++) {
+ 		auto ldPath = (*libraryPaths)[i];
+ 		auto path = frg::string<MemoryAllocator>{getAllocator(), ldPath} + '/' + name;
+ 		if(rtldConfig.debug)
+@@ -477,7 +491,7 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 		auto fd = tryToOpen(path.data());
+ 		if(fd) {
+ 			res = trySharedObjectSetup(path, fd.value());
+-			if (res)
++			if (res || existing)
+ 				break;
+ 			// continue on loading failures, as we want to use the first compatible DSO we find;
+ 			// this can occur e.g. on multilib systems, where DSOs of the wrong architecture can
+@@ -485,6 +499,8 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 		}
+ 	}
+ 
++	if(existing)
++		return existing;
+ 	if(!res)
+ 		return res.error();
+ 
+@@ -506,37 +522,16 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
+ 
+ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectAtPath(frg::string_view path,
+ 		Scope *localScope, bool createScope, uint64_t rts) {
+-	auto lastSlash = path.find_last('/');
+-	auto name = path;
+-	if (lastSlash != static_cast<size_t>(-1))
+-		name = name.sub_string(lastSlash + 1, path.size() - (lastSlash + 1));
+-
+ 	for (auto obj : loadedObjects) {
+ 		if (frg::string_view{obj->path} == path)
+ 			return obj;
+-		if (obj->soName && name == obj->soName)
+-			return obj;
+-	}
+-
+-	if (createScope) {
+-		__ensure(localScope == nullptr);
+-
+-		// TODO: Free this when the scope is no longer needed.
+-		localScope = frg::construct<Scope>(getAllocator());
+ 	}
+ 
+-	__ensure(localScope != nullptr);
+-
+-	auto object = frg::construct<SharedObject>(getAllocator(),
+-		name.data(), path.data(), false, localScope, rts);
+-
+-	frg::string<MemoryAllocator> no_prefix(getAllocator(), path);
++	frg::string<MemoryAllocator> pathString{getAllocator(), path};
+ 
+ 	int fd;
+-	if(mlibc::sysdep<Open>((no_prefix + '\0').data(), O_RDONLY, 0, &fd)) {
+-		frg::destruct(getAllocator(), object);
++	if(mlibc::sysdep<Open>(pathString.data(), O_RDONLY, 0, &fd))
+ 		return LinkerError::notFound;
+-	}
+ 
+ 	// A different path can still resolve to an already-loaded object. Deduplicate on the file's device/inode.
+ 	dev_t dev;
+@@ -544,11 +539,31 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectAtPath
+ 	if (tryFileId(fd, &dev, &ino)) {
+ 		if (auto existing = findObjectByFileId(dev, ino)) {
+ 			closeOrDie(fd);
+-			frg::destruct(getAllocator(), object);
+ 			return existing;
+ 		}
+ 	}
+ 
++	if (createScope) {
++		__ensure(localScope == nullptr);
++
++		// TODO: Free this when the scope is no longer needed.
++		localScope = frg::construct<Scope>(getAllocator());
++	}
++
++	// Avoid leaking the localScope on error returns
++	frg::scope_exit localScopeGuard{[&]{
++		if (createScope)
++			frg::destruct(getAllocator(), localScope);
++	}};
++
++	__ensure(localScope != nullptr);
++
++	// The object goes by its path, which a load by name (DT_NEEDED, or
++	// dlopen() of a bare name) never matches: one finds it only by its
++	// DT_SONAME, as with glibc. Two files of one file name are two objects.
++	auto object = frg::construct<SharedObject>(getAllocator(),
++		pathString.data(), pathString, false, localScope, rts);
++
+ 	auto result = _fetchFromFile(object, fd);
+ 	closeOrDie(fd);
+ 	if(!result) {
+@@ -563,11 +578,33 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectAtPath
+ 		return LinkerError::linkFailed;
+ 	}
+ 
++	// the localScope is used by the SharedObject
++	localScopeGuard.release();
+ 	_addLoadedObject(object);
+ 
+ 	return object;
+ }
+ 
++SharedObject *ObjectRepository::findLoadedObjectAtPath(frg::string_view path) {
++	for (auto obj : loadedObjects) {
++		if (frg::string_view{obj->path} == path)
++			return obj;
++	}
++
++	frg::string<MemoryAllocator> pathString{getAllocator(), path};
++	int fd;
++	if(mlibc::sysdep<Open>(pathString.data(), O_RDONLY, 0, &fd))
++		return nullptr;
++
++	SharedObject *found = nullptr;
++	dev_t dev;
++	ino_t ino;
++	if (tryFileId(fd, &dev, &ino))
++		found = findObjectByFileId(dev, ino);
++	closeOrDie(fd);
++	return found;
++}
++
+ void ObjectRepository::discoverDependenciesFromLoadedObject(SharedObject *object) {
+ 	_discoverDependencies(object, object->localScope, object->objectRts);
+ 	if(linkFailure)
+@@ -578,7 +615,7 @@ void ObjectRepository::discoverDependenciesFromLoadedObject(SharedObject *object
+ SharedObject *ObjectRepository::findCaller(void *addr) {
+ 	uintptr_t target = reinterpret_cast<uintptr_t>(addr);
+ 
+-	for (auto [name, object] : _nameMap) {
++	for (auto object : loadedObjects) {
+ 		// Search all PT_LOAD segments for the specified address.
+ 		for(size_t j = 0; j < object->phdrCount; j++) {
+ 			auto phdr = (elf_phdr *)((uintptr_t)object->phdrPointer + j * object->phdrEntrySize);
+@@ -608,6 +645,15 @@ SharedObject *ObjectRepository::findLoadedObject(frg::string_view name) {
+ 	return nullptr;
+ }
+ 
++void ObjectRepository::recordFileId(SharedObject *object, const char *path) {
++	int fd;
++	if(mlibc::sysdep<Open>(path, O_RDONLY, 0, &fd))
++		return;
++	if(tryFileId(fd, &object->fileDev, &object->fileIno))
++		object->hasFileId = true;
++	closeOrDie(fd);
++}
++
+ SharedObject *ObjectRepository::findObjectByFileId(dev_t dev, ino_t ino) {
+ 	for (auto object : loadedObjects) {
+ 		if (object->hasFileId && object->fileDev == dev && object->fileIno == ino)
+diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
+index b5f821b9..c313f316 100644
+--- a/options/rtld/generic/linker.hpp
++++ b/options/rtld/generic/linker.hpp
+@@ -113,9 +113,18 @@ struct ObjectRepository {
+ 
+ 	SharedObject *findLoadedObject(frg::string_view name);
+ 
++	// Finds the loaded object that is the file at `path`, by its path or
++	// its device and inode, without loading anything.
++	SharedObject *findLoadedObjectAtPath(frg::string_view path);
++
+ 	// Finds a loaded object by the device/inode of its backing file.
+ 	SharedObject *findObjectByFileId(dev_t dev, ino_t ino);
+ 
++	// Gives an object the program or the dynamic linker put in memory, not
++	// this repository, the device and inode of the file at `path`, so that
++	// no load maps that file a second time.
++	void recordFileId(SharedObject *object, const char *path);
++
+ 	void addObjectToDestructQueue(SharedObject *object);
+ 	void destructObjects();
+ 
+diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
+index 66f15adc..9370e07d 100644
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -702,6 +702,11 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 	// so we have to set the ldso path after loading both.
+ 	ldso->path = executableSO->interpreterPath;
+ 
++	// The program and the dynamic linker are loaded already, whatever path
++	// names their files later.
++	initialRepository->recordFileId(executableSO, execfn);
++	initialRepository->recordFileId(ldso, ldso->path.data());
++
+ 	// Discover dependencies in a breadth-first search.
+ 	for (size_t i = 0; i < initialRepository->dependencyQueue.size(); i++) {
+ 		auto current = initialRepository->dependencyQueue[i];
+@@ -746,6 +751,30 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 
+ namespace {
+ 
++// Puts `root` and every object it needs, that the global scope lacks, at
++// the end of the global scope, breadth first.
++void promoteToGlobalScope(SharedObject *root, uint64_t rts) {
++	frg::vector<SharedObject *, MemoryAllocator> queue{getAllocator()};
++	struct Token { };
++	frg::hash_map<SharedObject *, Token, frg::hash<SharedObject *>, MemoryAllocator>
++			seen{frg::hash<SharedObject *>{}, getAllocator()};
++	queue.push_back(root);
++	seen.insert(root, Token{});
++	for (size_t i = 0; i < queue.size(); i++) {
++		auto current = queue[i];
++		if (current->globalRts == 0) {
++			current->globalRts = rts;
++			globalScope->appendObject(current);
++		}
++		for (auto dependency : current->dependencies) {
++			if (seen.get(dependency))
++				continue;
++			seen.insert(dependency, Token{});
++			queue.push_back(dependency);
++		}
++	}
++}
++
+ // Makes `text` the failure dlerror() reports next to this thread, and
+ // takes it. The text it reported before stays readable until then.
+ void setError(frg::string<MemoryAllocator> *text) {
+@@ -810,13 +839,17 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 
+ 	frg::unique_lock lock{rtldLock};
+ 	auto rts = rtsCounter++;
+-
+-	auto objectName = frg::string_view{file};
+-	auto lastSlash = objectName.find_last('/');
+-	if (lastSlash != static_cast<size_t>(-1))
+-		objectName = objectName.sub_string(lastSlash + 1, objectName.size() - (lastSlash + 1));
+-
+-	SharedObject *object = initialRepository->findLoadedObject(objectName);
++	bool isGlobal = flags & RTLD_GLOBAL;
++
++	// A name with a slash is a file: only that file, by its path or its
++	// device and inode, is the object, as with glibc. A bare name is an
++	// object loaded by that name or with that DT_SONAME.
++	bool byPath = frg::string_view{file}.find_first('/') != size_t(-1);
++	SharedObject *object = nullptr;
++	if (!byPath)
++		object = initialRepository->findLoadedObject(file);
++	else if (flags & RTLD_NOLOAD)
++		object = initialRepository->findLoadedObjectAtPath(file);
+ 
+ 	// Whatever a dlopen() that fails loaded, it gives back.
+ 	auto loadedCount = initialRepository->loadedObjects.size();
+@@ -830,17 +863,14 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		return nullptr;
+ 	};
+ 
+-	if (object && object->globalRts == 0 && (flags & RTLD_GLOBAL)) {
+-		// The object was opened with RTLD_LOCAL, but we are called with RTLD_GLOBAL.
+-		// According to the man page, we should promote to the global scope here.
+-		object->globalRts = rts;
+-		globalScope->appendObject(object);
+-	} else if ((flags & RTLD_NOLOAD) == 0) {
+-		bool isGlobal = flags & RTLD_GLOBAL;
++	// Whether this dlopen() loads the object: a load by path can find an
++	// object that is loaded already, under another path.
++	bool loads = false;
++	if (!object && !(flags & RTLD_NOLOAD)) {
+ 		Scope *newScope = isGlobal ? globalScope.get() : nullptr;
+ 
+ 		frg::expected<LinkerError, SharedObject *> objectResult;
+-		if (frg::string_view{file}.find_first('/') == size_t(-1)) {
++		if (!byPath) {
+ 			// In order to know which RUNPATH / RPATH to process, we must find the calling object.
+ 			SharedObject *origin = initialRepository->findCaller(returnAddress);
+ 			if (!origin) {
+@@ -859,6 +889,10 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		}
+ 
+ 		object = objectResult.value();
++		loads = object->objectRts == rts;
++	}
++
++	if (loads) {
+ 		if (!isGlobal)
+ 			createdScope = object->localScope;
+ 		initialRepository->discoverDependenciesFromLoadedObject(object);
+@@ -879,6 +913,11 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 		if (!linker.linkObjects(object))
+ 			return fail();
+ 		linker.initObjects(initialRepository.get());
++	} else if (object && isGlobal) {
++		// The object was opened with RTLD_LOCAL, and is now opened with
++		// RTLD_GLOBAL: it moves to the global scope with the objects it
++		// needs, which its symbols resolve against, as with glibc.
++		promoteToGlobalScope(object, rts);
+ 	}
+ 
+ 	dl_debug_state();

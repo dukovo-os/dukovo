@@ -1,0 +1,69 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+The platform triplet of Radix
+
+Misc/platform_triplet.c names the platform that the names of a build's
+files carry: sys.implementation._multiarch, SOABI, and with them the
+suffix of an extension module (.cpython-315-x86_64-radix.so) and the
+name of the module that holds sysconfig's data. Without an entry for
+Radix the build stops at "unknown platform triplet". The name differs
+from Linux's, so that a folder two interpreters share, as a package
+folder can be, never offers the interpreter of Radix a
+.cpython-315-x86_64-linux-gnu.so it cannot load. Only x86-64 is built;
+another architecture stops the build until it is.
+
+configure does not ask the compiler for the multiarch name on Radix, as
+it does not on Darwin, iOS and FreeBSD: the compiler Dukovo links with
+does not answer --print-multiarch, and the triplet from this file is the
+only name there is. Were a compiler to answer with another name,
+configure would stop with an internal error.
+
+diff --git a/Misc/platform_triplet.c b/Misc/platform_triplet.c
+--- a/Misc/platform_triplet.c
++++ b/Misc/platform_triplet.c
+@@ -285,6 +285,12 @@ PLATFORM_TRIPLET=wasm64-wasi
+ #  else
+ #    error unknown wasm64 platform
+ #  endif
++#elif defined(__radix__)
++#  if defined(__x86_64__) && defined(__LP64__)
++PLATFORM_TRIPLET=x86_64-radix
++#  else
++#    error unknown Radix platform
++#  endif
+ #else
+ # error unknown platform triplet
+ #endif
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -7245,6 +7245,8 @@ case $ac_sys_system in #(
+     MULTIARCH="" ;; #(
+   FreeBSD*) :
+     MULTIARCH="" ;; #(
++  Radix) :
++    MULTIARCH="" ;; #(
+   *) :
+     MULTIARCH=$($CC --print-multiarch 2>/dev/null)
+  ;;
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -1199,11 +1199,15 @@ dnl pass that includes multiple architectures, so it would be misleading for
+ dnl MULTIARCH (and thus the sysconfigdata module name) to include a single CPU
+ dnl architecture. PLATFORM_TRIPLET will be a pair or single value for these
+ dnl platforms.
++dnl Radix is one of them for another reason: Misc/platform_triplet.c is the
++dnl one place that names its triplet, and asking the compiler as well would
++dnl stop configure on the day the compiler answers with another.
+ AC_MSG_CHECKING([for multiarch])
+ AS_CASE([$ac_sys_system],
+   [Darwin*], [MULTIARCH=""],
+   [iOS], [MULTIARCH=""],
+   [FreeBSD*], [MULTIARCH=""],
++  [Radix], [MULTIARCH=""],
+   [MULTIARCH=$($CC --print-multiarch 2>/dev/null)]
+ )
+ AC_SUBST([MULTIARCH])

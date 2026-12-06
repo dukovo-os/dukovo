@@ -9,7 +9,8 @@
 #
 # dukovo_python_from is what `bundle install` is given: the bundle's ID, which
 # the catalog has, with `--from` and a catalog's name if need be, or the path
-# of its .dkv file.
+# of its .dkv file. The bare ID installs the newest line, 3.15, whose folder,
+# /applications/org.python.python@3.15, ansible_python_interpreter names.
 
 - name: Python comes to the machine
   hosts: dukovo

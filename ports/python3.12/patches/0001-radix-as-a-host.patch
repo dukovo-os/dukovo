@@ -1,0 +1,58 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Python-2.0
+
+Radix as a system to build for
+
+configure builds for another system only for those it knows, and stops
+for any other. This names Radix (x86_64-pc-radix): sys.platform is
+"radix", and the platform's name in a build's files is radix-x86_64.
+
+diff --git a/configure b/configure
+index 20a5890..eb3cf6c 100755
+--- a/configure
++++ b/configure
+@@ -4283,6 +4283,9 @@ then
+ 	*-*-wasi)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-*-radix*)
++	    ac_sys_system=Radix
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -4345,6 +4348,9 @@ if test "$cross_compiling" = yes; then
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_cpu=$host_cpu
+ 		;;
++	*-*-radix*)
++		_host_cpu=$host_cpu
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+diff --git a/configure.ac b/configure.ac
+index 4cbd0ae..e0d4629 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -559,6 +559,9 @@ then
+ 	*-*-wasi)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-*-radix*)
++	    ac_sys_system=Radix
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -619,6 +622,9 @@ if test "$cross_compiling" = yes; then
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_cpu=$host_cpu
+ 		;;
++	*-*-radix*)
++		_host_cpu=$host_cpu
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"

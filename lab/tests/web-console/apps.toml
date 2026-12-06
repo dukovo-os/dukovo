@@ -60,9 +60,9 @@ expect = '{"ok":true}'
 # Chromium. From nothing: a run before may have left either app, and nginx's
 # data folder, which a removal that keeps the data leaves.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
 root = true
-expect = ["installed org.nginx.nginx", "installed org.python.python"]
+expect = ["installed org.nginx.nginx", "installed org.python.python@3.15"]
 [[step]]
 run = "service nginx enable"
 root = true
@@ -90,9 +90,9 @@ expect = "kept-by-apps-test"
 
 # Firefox, with both apps put back.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
 root = true
-expect = ["installed org.nginx.nginx", "installed org.python.python"]
+expect = ["installed org.nginx.nginx", "installed org.python.python@3.15"]
 [[step]]
 run = "service nginx enable"
 root = true
@@ -115,9 +115,9 @@ expect = "kept-by-apps-test"
 
 # WebKit, with both apps put back.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle install --for-everyone --yes org.nginx.nginx --from labtest | tail -1; bundle install --for-everyone --yes org.python.python --from labtest | tail -1'"
 root = true
-expect = ["installed org.nginx.nginx", "installed org.python.python"]
+expect = ["installed org.nginx.nginx", "installed org.python.python@3.15"]
 [[step]]
 run = "service nginx enable"
 root = true
@@ -141,7 +141,7 @@ expect = "kept-by-apps-test"
 # The machine as it was: both apps and nginx's data gone, the test catalog
 # taken away, and the accounts.
 [[step]]
-run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog; echo cleaned'"
+run = "sh -c 'bundle remove --for-everyone --purge org.nginx.nginx > /dev/null 2>&1; bundle remove --for-everyone --purge org.python.python@3.15 > /dev/null 2>&1; rm -rf /shared/services/org.nginx.nginx; bundle catalog remove labtest > /dev/null 2>&1; rm -rf /users/lab/lab-catalog /shared/lab-catalog; echo cleaned'"
 root = true
 expect = "cleaned"
 [[step]]

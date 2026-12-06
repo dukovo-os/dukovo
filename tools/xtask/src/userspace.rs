@@ -1198,32 +1198,69 @@ fn build_posix(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<(String, P
     Ok(files)
 }
 
+/// How many plugins `many.c` is built as, `many0.so` and on: the eight
+/// that userspace/posix/dynamic/main.c opens (its `PLUGINS`).
+const DYNAMIC_PLUGINS: usize = 8;
+
+/// A file of the `dynamic` test: its path, whether it links `-shared` or
+/// `-dynamic`, its source in userspace/posix/dynamic, and further arguments.
+type DynamicPart = (PathBuf, &'static str, &'static str, Vec<String>);
+
+/// The files of the `dynamic` test, the programs in `out` and the libraries
+/// in `out/lib`: the program and its private library, the libraries it opens
+/// with dlopen, and a program for it to start that needs a library that no
+/// folder holds.
+fn dynamic_parts(out: &Path) -> Vec<DynamicPart> {
+    let lib = out.join("lib");
+    let own = |args: &[&str]| args.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+    let mut parts = vec![
+        (lib.join("libgreet.so"), "-shared", "greet.c", own(&["-fPIC", "-Wl,-soname,libgreet.so"])),
+        (
+            lib.join("plugin.so"),
+            "-shared",
+            "plugin.c",
+            own(&["-fPIC", "-lgreet", "-Wl,-rpath,$ORIGIN"]),
+        ),
+        (lib.join("missing-dep.so"), "-shared", "missing-dep.c", own(&["-fPIC", "-lnothere"])),
+        (lib.join("undefined.so"), "-shared", "undefined.c", own(&["-fPIC"])),
+    ];
+    // The two files of one file name share their SONAME too, so that a
+    // lookup of a loaded library by SONAME finds the wrong one as readily as
+    // a lookup by file name.
+    for folder in ["a", "b"] {
+        let letter = format!("-DLETTER='{folder}'");
+        let args = own(&["-fPIC", "-Wl,-soname,same.so", &letter]);
+        parts.push((lib.join(folder).join("same.so"), "-shared", "same.c", args));
+    }
+    for number in 0..DYNAMIC_PLUGINS {
+        let defined = format!("-DNUMBER={number}");
+        let args = own(&["-fPIC", "-lgreet", "-Wl,-rpath,$ORIGIN", &defined]);
+        parts.push((lib.join(format!("many{number}.so")), "-shared", "many.c", args));
+    }
+    parts.push((out.join("needs-nothere"), "-dynamic", "needs-nothere.c", own(&["-lnothere"])));
+    let program_args = own(&["-lgreet", "-Wl,-rpath,$ORIGIN/lib", "-Wl,--export-dynamic"]);
+    parts.push((out.join("dynamic"), "-dynamic", "main.c", program_args));
+    parts
+}
+
 /// Builds the `dynamic` test as a bundle's program is built (ADR 0071):
 /// the program, on the shared C library, with its private library in
-/// `lib` beside it, found through its run path, and a library it opens
-/// with dlopen there too. The program exports its symbols
-/// (`--export-dynamic`) for that library to call, as PostgreSQL's server
+/// `lib` beside it, found through its run path, and the libraries it opens
+/// with dlopen there too ([`dynamic_parts`]). The program exports its
+/// symbols (`--export-dynamic`) for a plugin to call, as PostgreSQL's server
 /// does for its modules.
 fn build_dynamic(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<(String, PathBuf)>> {
     let posix = ctx.root.join(POSIX_SOURCES);
     let sources = posix.join("dynamic");
     let out = ctx.out.join("sysroot").join(POSIX_DIR);
     let lib = out.join("lib");
-    process::create_dir(&lib)?;
+    let stub = ctx.target.join("posix-dynamic");
+    for folder in ["a", "b"] {
+        process::create_dir(&lib.join(folder))?;
+    }
+    process::create_dir(&stub)?;
     step("Building the dynamically linked C test program and its libraries");
-    // Each one's file, mode, source and further arguments.
-    let parts: [(PathBuf, &str, &str, &[&str]); 3] = [
-        (lib.join("libgreet.so"), "-shared", "greet.c", &["-fPIC", "-Wl,-soname,libgreet.so"]),
-        (lib.join("plugin.so"), "-shared", "plugin.c", &["-fPIC", "-lgreet", "-Wl,-rpath,$ORIGIN"]),
-        (
-            out.join("dynamic"),
-            "-dynamic",
-            "main.c",
-            &["-lgreet", "-Wl,-rpath,$ORIGIN/lib", "-Wl,--export-dynamic"],
-        ),
-    ];
-    let mut files = Vec::new();
-    for (file, mode, source, args) in parts {
+    let compile = |file: &Path, mode: &str, source: &str, args: &[String]| -> Result<()> {
         let mut cmd = Command::new(toolchain.cc());
         cmd.arg(mode)
             .args(["-std=c11", "-D_GNU_SOURCE"])
@@ -1232,12 +1269,27 @@ fn build_dynamic(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<(String,
             .arg("-I")
             .arg(&sources)
             .arg("-o")
-            .arg(&file)
+            .arg(file)
             .arg(sources.join(source))
             .arg("-L")
             .arg(&lib)
+            .arg("-L")
+            .arg(&stub)
             .args(args);
-        process::run(ctx, &mut cmd)?;
+        process::run(ctx, &mut cmd)
+    };
+    // missing-dep.so and needs-nothere need libnothere.so, which no folder
+    // holds: they are linked against a stub of it, which stays out of the
+    // boot archive. The toolchain's compilers link with --as-needed, which
+    // leaves out a library that nothing refers to, so each of the two calls
+    // the stub's function, as a program or library comes to need another.
+    // Turning --as-needed off for them would also do, but would pin every
+    // other library on their link lines too.
+    let stub_args = ["-fPIC", "-Wl,-soname,libnothere.so"].map(String::from);
+    compile(&stub.join("libnothere.so"), "-shared", "nothere.c", &stub_args)?;
+    let mut files = Vec::new();
+    for (file, mode, source, args) in dynamic_parts(&out) {
+        compile(&file, mode, source, &args)?;
         let inside = file.strip_prefix(ctx.out.join("sysroot")).unwrap_or(&file);
         files.push((inside.to_string_lossy().into_owned(), file));
     }

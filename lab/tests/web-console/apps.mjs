@@ -63,7 +63,8 @@ const READER = "wc-apps-reader";
 
 // The apps that apps.toml installs, and an ID that no machine has.
 const NGINX = "org.nginx.nginx";
-const PYTHON = "org.python.python";
+// A bundle of lines is told by its full ID, which is what the console lists.
+const PYTHON = "org.python.python@3.15";
 const NOBODY = "org.example.nothing";
 
 // The routes that lab/coverage.toml says this test covers, as the console's

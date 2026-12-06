@@ -1,0 +1,245 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Static trampolines on Radix (ADR 0912), where no page is ever writable
+and executable at once. configure enables FFI_EXEC_STATIC_TRAMP for
+x86_64-*-radix*, and closures.c takes the mmap path that uses them
+(FFI_MMAP_EXEC_WRIT). tramp.c finds libffi's own file with
+dl_iterate_phdr, as Radix has no /proc/<pid>/maps: the object whose
+loaded segment holds the trampoline code table names the file and the
+table's offset in it. Each code table is mapped from that file read and
+execute only, and is used only when it is byte for byte the one in
+libffi's text segment. There is no temporary file: in a main program,
+whose name dl_iterate_phdr does not give, or when the file cannot be
+mapped, there are no static trampolines and ffi_closure_alloc returns
+NULL: on Radix closures.c tries no other mapping, whatever the kernel
+answers. The table counts as found only when the whole of it is in the
+file's part of the segment.
+
+diff --git a/configure b/configure
+index 371a9a9..0ed0ded 100755
+--- a/configure
++++ b/configure
+@@ -21482,7 +21482,7 @@ printf "%s\n" "#define FFI_EXEC_STATIC_TRAMP 1" >>confdefs.h
+      ;;
+      *arm*-*-linux-* | aarch64*-*-linux-* | i*86-*-linux-* | x86_64-*-linux-* \
+      | loongarch*-*-linux-* | s390x*-linux-* | powerpc*-linux-* \
+-     | riscv*-linux-*)
++     | riscv*-linux-* | x86_64-*-radix*)
+ 
+ printf "%s\n" "#define FFI_EXEC_STATIC_TRAMP 1" >>confdefs.h
+ 
+diff --git a/configure.ac b/configure.ac
+index 2237b05..ed5c29a 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -416,7 +416,7 @@ case "$target" in
+      ;;
+      *arm*-*-linux-* | aarch64*-*-linux-* | i*86-*-linux-* | x86_64-*-linux-* \
+      | loongarch*-*-linux-* | s390x*-linux-* | powerpc*-linux-* \
+-     | riscv*-linux-*)
++     | riscv*-linux-* | x86_64-*-radix*)
+        AC_DEFINE(FFI_EXEC_STATIC_TRAMP, 1,
+                  [Define this if you want statically defined trampolines])
+      ;;
+diff --git a/src/closures.c b/src/closures.c
+index 013042a..4027c31 100644
+--- a/src/closures.c
++++ b/src/closures.c
+@@ -147,6 +147,12 @@ ffi_tramp_is_present (__attribute__((unused)) void *ptr)
+    executable memory. */
+ #  define FFI_MMAP_EXEC_WRIT 1
+ # endif
++# if defined(__radix__)
++/* Radix never maps a page writable and executable at once: closures
++   take their code from static trampolines (tramp.c), and with none
++   ffi_closure_alloc fails, as the mappings it would try are refused. */
++#  define FFI_MMAP_EXEC_WRIT 1
++# endif
+ #endif
+ 
+ #if FFI_MMAP_EXEC_WRIT && defined(__linux__) && !defined(__ANDROID__)
+@@ -938,6 +944,14 @@ dlmmap (void *start, size_t length, int prot,
+       return ptr;
+     }
+ 
++#if defined(__radix__)
++  /* Without static trampolines there is no code for a closure: Radix maps
++     no page writable and executable, and a temporary file mapped twice is
++     not tried, whatever the kernel answers to the mapping.  */
++  errno = ENOMEM;
++  return MFAIL;
++#endif
++
+   /* -1 != execfd hints that we already decided to use dlmmap_locked
+      last time.  */
+   if (execfd == -1 && is_mprotect_enabled ())
+diff --git a/src/tramp.c b/src/tramp.c
+index 9203ff0..f803b06 100644
+--- a/src/tramp.c
++++ b/src/tramp.c
+@@ -35,7 +35,7 @@
+  * Add support for other OSes later. For now, it is just Linux and Cygwin.
+  */
+ 
+-#if defined (__linux__) || defined (__CYGWIN__)
++#if defined (__linux__) || defined (__CYGWIN__) || defined (__radix__)
+ #ifdef __linux__
+ #define _GNU_SOURCE 1
+ #endif
+@@ -60,6 +60,9 @@
+ #ifdef __CYGWIN__
+ #include <limits.h>
+ #endif
++#ifdef __radix__
++#include <link.h>
++#endif
+ #endif
+ 
+ /*
+@@ -304,6 +307,90 @@ ffi_tramp_get_libffi (void)
+ 
+ #endif /* defined (__linux__) || defined (__CYGWIN__) */
+ 
++#if defined (__radix__)
++
++/*
++ * Radix has no /proc/<pid>/maps. dl_iterate_phdr finds the object whose
++ * loaded segment holds the trampoline code table, so its file and the
++ * table's offset in that file. The main program has no name there, and
++ * then there are no static trampolines: libffi in a shared object, such
++ * as Python's _ctypes module, has them.
++ */
++struct tramp_object
++{
++  uintptr_t text;
++  off_t offset;
++  const char *path;
++};
++
++static int
++tramp_find_object (struct dl_phdr_info *info, size_t size, void *data)
++{
++  struct tramp_object *object = data;
++  int i;
++
++  (void) size;
++  for (i = 0; i < info->dlpi_phnum; i++)
++    {
++      const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
++      uintptr_t start;
++
++      if (phdr->p_type != PT_LOAD)
++	continue;
++      start = info->dlpi_addr + phdr->p_vaddr;
++      /* The whole code table is in the file's part of the segment. */
++      if (object->text >= start
++	  && object->text + tramp_globals.map_size <= start + phdr->p_filesz)
++	{
++	  object->offset = phdr->p_offset + (object->text - start);
++	  object->path = info->dlpi_name;
++	  return 1;
++	}
++    }
++  return 0;
++}
++
++static int
++ffi_tramp_get_libffi (void)
++{
++  struct tramp_object object = { (uintptr_t) tramp_globals.text, 0, NULL };
++
++  if (dl_iterate_phdr (tramp_find_object, &object) == 0
++      || object.path == NULL || *object.path == '\0')
++    return 0;
++
++  tramp_globals.offset = object.offset;
++  tramp_globals.fd = open (object.path, O_RDONLY | O_CLOEXEC);
++  if (tramp_globals.fd == -1)
++    return 0;
++
++  /*
++   * Allocate a trampoline table just to make sure that the trampoline code
++   * table can be mapped: tramp_table_map compares every code table it maps
++   * with the one in the text segment.
++   */
++  if (!tramp_table_alloc ())
++    {
++      close (tramp_globals.fd);
++      tramp_globals.fd = -1;
++      return 0;
++    }
++  return 1;
++}
++
++/*
++ * The trampoline file is libffi's own or none: a temporary file would need
++ * a shared, writable file mapping, and no page is ever both writable and
++ * executable.
++ */
++static int
++ffi_tramp_init_os (void)
++{
++  return ffi_tramp_get_libffi ();
++}
++
++#endif /* defined (__radix__) */
++
+ #if defined (__linux__) || defined (__CYGWIN__)
+ 
+ /*
+@@ -388,7 +475,7 @@ ffi_tramp_init_os (void)
+ 
+ /* --------------------------- OS-specific Locking -------------------------*/
+ 
+-#if defined (__linux__) || defined (__CYGWIN__)
++#if defined (__linux__) || defined (__CYGWIN__) || defined (__radix__)
+ 
+ static pthread_mutex_t tramp_globals_mutex = PTHREAD_MUTEX_INITIALIZER;
+ 
+@@ -404,7 +491,7 @@ ffi_tramp_unlock(void)
+   pthread_mutex_unlock (&tramp_globals_mutex);
+ }
+ 
+-#endif /* defined (__linux__) || defined (__CYGWIN__) */
++#endif /* defined (__linux__) || defined (__CYGWIN__) || defined (__radix__) */
+ 
+ /* ------------------------ OS-specific Memory Mapping ----------------------*/
+ 
+@@ -423,7 +510,7 @@ ffi_tramp_unlock(void)
+  * sizeof (struct tramp_parm) cannot exceed the size of a parameter block.
+  */
+ 
+-#if defined (__linux__) || defined (__CYGWIN__)
++#if defined (__linux__) || defined (__CYGWIN__) || defined (__radix__)
+ 
+ static int
+ tramp_table_map (struct tramp_table *table)
+@@ -449,6 +536,18 @@ tramp_table_map (struct tramp_table *table)
+       (void) munmap (addr, tramp_globals.map_size * 2);
+       return 0;
+     }
++#if defined (__radix__)
++  /*
++   * The file may have changed since the dynamic linker loaded it. A private
++   * file mapping on Radix is a copy made when it is mapped, so a code table
++   * that is byte for byte the one in libffi's text segment stays libffi's.
++   */
++  if (memcmp (table->code_table, tramp_globals.text, tramp_globals.map_size))
++    {
++      (void) munmap (addr, tramp_globals.map_size * 2);
++      return 0;
++    }
++#endif
+   table->parm_table = table->code_table + tramp_globals.map_size;
+   return 1;
+ }
+@@ -460,7 +559,7 @@ tramp_table_unmap (struct tramp_table *table)
+   (void) munmap (table->parm_table, tramp_globals.map_size);
+ }
+ 
+-#endif /* defined (__linux__) || defined (__CYGWIN__) */
++#endif /* defined (__linux__) || defined (__CYGWIN__) || defined (__radix__) */
+ 
+ /* ------------------------ Trampoline Initialization ----------------------*/
+ 
