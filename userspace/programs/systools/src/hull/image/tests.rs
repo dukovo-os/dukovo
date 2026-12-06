@@ -4,6 +4,7 @@
 //! Tests of `hull image unpack` on layouts made in memory, in a temporary
 //! folder, with the folders-and-a-map store.
 
+mod layer;
 mod support;
 
 use std::fs;
@@ -391,28 +392,21 @@ fn a_symbolic_link_in_a_path_is_followed_inside_the_layer() {
 
 #[test]
 fn paths_that_leave_the_layer_are_refused_and_leave_no_layer() {
-    let cases: [(&str, Vec<Entry>, &str); 7] = [
+    // Links on the way are followed as if the layer were the root, so
+    // they lead nowhere outside it (tests/layer.rs); names and hard links
+    // that leave it are refused.
+    let cases: [(&str, Vec<Entry>, &str); 5] = [
         ("dotdot", vec![Entry::file("../evil", 0o644, "x")], "outside the layer's folder"),
         (
             "deep-dotdot",
             vec![Entry::file("a/../../evil", 0o644, "x")],
             "outside the layer's folder",
         ),
-        (
-            "absolute",
-            vec![Entry::symlink("abs", "/etc"), Entry::file("abs/passwd", 0o644, "x")],
-            "starts at the system's root",
-        ),
-        (
-            "link-up",
-            vec![Entry::symlink("up", "../.."), Entry::file("up/evil", 0o644, "x")],
-            "leads out of the layer's folder",
-        ),
         ("hard-link-out", vec![Entry::hard_link("h", "../outside")], "outside the layer's folder"),
         (
             "hard-link-through-link",
             vec![Entry::symlink("abs", "/etc"), Entry::hard_link("h", "abs/passwd")],
-            "starts at the system's root",
+            "a hard link to abs/passwd, which the layer's folder does not hold",
         ),
         ("hard-link-missing", vec![Entry::hard_link("h", "nothing")], "does not hold"),
     ];

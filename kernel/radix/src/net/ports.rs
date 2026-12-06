@@ -8,25 +8,27 @@
 
 use core::ops::Deref;
 
-use alloc::boxed::Box;
+use alloc::sync::Arc;
 use radix_abi::network::EPHEMERAL_FIRST;
 use radix_mm::{Flags, HEAP, Kmalloc};
 pub use radix_net::ports::{Protocol, Reuse, Tables, Versions};
-
-use super::space::SpaceRef;
 
 /// The machine's tables, in which the sockets of programs that are in no
 /// network space take their ports.
 pub static MACHINE: Tables = Tables::empty();
 
 /// Whose tables a port is taken in: the machine's, or a network space's,
-/// which a held port keeps alive.
+/// which a held port keeps alive. A space's are kept apart from the space:
+/// a connection left to end on a stack (`net::Orphan`) holds its port, and
+/// were that to keep the space, the space could go when the stack's thread
+/// lets the connection go with the stack's lock held, a lock the space's
+/// going takes when the stack is the space's own `lo`.
 #[derive(Clone)]
 pub enum TablesRef {
     /// [`MACHINE`].
     Machine(&'static Tables),
-    /// The space's own.
-    Space(SpaceRef),
+    /// A network space's own.
+    Space(Arc<Tables, Kmalloc>),
 }
 
 impl TablesRef {
@@ -42,7 +44,7 @@ impl Deref for TablesRef {
     fn deref(&self) -> &Tables {
         match self {
             TablesRef::Machine(tables) => tables,
-            TablesRef::Space(space) => space.ports(),
+            TablesRef::Space(tables) => tables,
         }
     }
 }
@@ -54,8 +56,8 @@ pub type Held = radix_net::ports::Held<TablesRef>;
 /// Tables in which no port is held, made on the heap: they are 48 KiB,
 /// which no frame holds (ADR 0058). `None` if there is no memory.
 #[allow(unsafe_code)]
-pub fn new_tables() -> Option<Box<Tables, Kmalloc>> {
-    let zeroed = Box::<Tables, Kmalloc>::try_new_zeroed_in(HEAP.with(Flags::MAY_SLEEP)).ok()?;
+pub fn new_tables() -> Option<Arc<Tables, Kmalloc>> {
+    let zeroed = Arc::<Tables, Kmalloc>::try_new_zeroed_in(HEAP.with(Flags::MAY_SLEEP)).ok()?;
     // SAFETY: the tables are atomic numbers and no more, for which every
     // bit set to zero is a value: no port held, no cursor placed, and a
     // range that the next call sets.

@@ -7,7 +7,12 @@
 //! every 25 seconds, and closes a socket that has answered none for 60
 //! (1008). A close from the page is answered with one, and the
 //! connection ends; one admind closes (the session ended: 4001; admind
-//! stops: 1001) stops the reader too.
+//! stops: 1001) stops the reader too. Once its close frame and the end of
+//! its side are written, admind reads what the page still sends and lets
+//! it go until the page ends its side, as a web server lingers: a
+//! connection let go with bytes no one read ends in a reset (RFC 2525,
+//! 2.17), which can overtake the close frame, so the page would never learn
+//! why (RFC 6455, 7.1.1).
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -37,6 +42,12 @@ const READ_CHUNK: usize = 16 << 10;
 /// done.
 const CLOSE_TIME: Duration = Duration::from_secs(5);
 
+/// How long, and for how many bytes, what the page still sends is read
+/// and let go once admind's side has ended, waiting for the page to end
+/// its own.
+const LINGER_TIME: Duration = Duration::from_secs(2);
+const LINGER_MAX: usize = 1 << 20;
+
 /// How long after the first of an attach's two sizes the second comes.
 const NUDGE_TIME: Duration = Duration::from_millis(50);
 
@@ -47,16 +58,35 @@ where
     T: AsyncRead + AsyncWrite + 'static,
 {
     let Some(wake) = shared.terminals.borrow().socket_wake(id) else { return };
-    let (reader, writer) = tokio::io::split(io);
+    let (mut reader, writer) = tokio::io::split(io);
     let writing = tokio::task::spawn_local(write_frames(Rc::clone(&shared), id, writer, wake));
-    read_messages(&shared, id, reader).await;
+    read_messages(&shared, id, &mut reader).await;
     shared.terminals.borrow_mut().close(id, Code::Done);
     let abort = writing.abort_handle();
-    if tokio::time::timeout(CLOSE_TIME, writing).await.is_err() {
-        abort.abort();
+    match tokio::time::timeout(CLOSE_TIME, writing).await {
+        Ok(_) => linger(&mut reader).await,
+        Err(_) => abort.abort(),
     }
     shared.terminals.borrow_mut().close_socket(id, std::time::Instant::now());
     drop(slot);
+}
+
+/// Reads what the page still sends and lets it go, until the page ends its
+/// side, the connection fails, or [`LINGER_TIME`] or [`LINGER_MAX`] bytes
+/// have passed: what is left unread when the connection is let go turns its
+/// end into a reset.
+async fn linger<R: AsyncRead + Unpin>(reader: &mut R) {
+    let draining = async {
+        let mut buffer = vec![0u8; READ_CHUNK];
+        let mut left = LINGER_MAX;
+        while left > 0 {
+            match reader.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER_TIME, draining).await;
 }
 
 /// Writes socket `id`'s frames to `writer` as they wait, until it closes
@@ -271,5 +301,48 @@ async fn type_in(shared: &Rc<Shared>, id: u64, pane: u32, typed: &[u8]) {
         if stopping || shared.terminals.borrow().closing(id) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::serve;
+    use crate::admind::fixture::{Console, Script, run};
+    use crate::admind::websocket::{self, Code};
+
+    /// A page's masked binary frame of `length` zero bytes.
+    fn masked_zeros(length: usize) -> Vec<u8> {
+        let key = [0x37, 0xfa, 0x21, 0x3d];
+        let mut frame = vec![0x82, 0x80 | 0x7f];
+        frame.extend_from_slice(&u64::try_from(length).unwrap().to_be_bytes());
+        frame.extend_from_slice(&key);
+        frame.extend(key.iter().cycle().take(length));
+        frame
+    }
+
+    #[test]
+    fn a_page_that_sends_on_after_a_frame_too_big_reads_the_close_frame_and_the_end() {
+        run(async {
+            let script: Arc<Script> = Arc::new(|_, _| Vec::new());
+            let console = Console::new("socket-linger", script);
+            let id = console.shared.terminals.borrow_mut().open_socket("alice", "s1").unwrap();
+            let (mut page, admind) = tokio::io::duplex(16 << 10);
+            let shared = Rc::clone(&console.shared);
+            let serving = tokio::task::spawn_local(serve(shared, id, admind, None));
+            // admind refuses the message by its head, which says 70 KiB; the
+            // rest of it is read and let go, so the page's write ends.
+            page.write_all(&masked_zeros(70 << 10)).await.unwrap();
+            let mut heard = Vec::new();
+            page.read_to_end(&mut heard).await.unwrap();
+            assert_eq!(heard, websocket::close(Code::TooBig));
+            drop(page);
+            tokio::time::timeout(Duration::from_secs(5), serving).await.unwrap().unwrap();
+        });
     }
 }

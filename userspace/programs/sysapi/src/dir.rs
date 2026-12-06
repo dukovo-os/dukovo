@@ -186,6 +186,40 @@ impl Dir {
     ///
     /// EMFILE when the process has no descriptor to spare.
     pub fn names(&self) -> io::Result<Vec<String>> {
+        Ok(self.names_iter()?.collect())
+    }
+
+    /// The names [`Dir::names`] gives, read through the folder's own
+    /// descriptor, which goes with it: for a folder whose descriptor no
+    /// copy can be made of, as a resource domain's `/processes` given with
+    /// the read right alone.
+    ///
+    /// # Errors
+    ///
+    /// What fdopendir(3) fails with.
+    pub fn into_names(self) -> io::Result<Vec<String>> {
+        let fd = self.0;
+        // SAFETY: fdopendir takes the descriptor, which this function owns,
+        // and on success owns it.
+        let dir = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        if dir.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // The stream owns it now; closedir closes it.
+        let _ = std::os::fd::IntoRawFd::into_raw_fd(fd);
+        // SAFETY: `dir` is the open stream made above.
+        unsafe { libc::rewinddir(dir) };
+        Ok(Names { dir }.collect())
+    }
+
+    /// The names [`Dir::names`] gives, one at a time as they are read, for a
+    /// caller that stops at a number of them in a folder that may hold
+    /// millions.
+    ///
+    /// # Errors
+    ///
+    /// EMFILE when the process has no descriptor to spare.
+    pub fn names_iter(&self) -> io::Result<Names> {
         // The stream takes a descriptor of its own, which closedir closes;
         // dup shares the folder's offset, so the stream rewinds first.
         let fd = self.0.try_clone()?;
@@ -197,25 +231,9 @@ impl Dir {
         }
         // The stream owns it now; closedir closes it.
         let _ = std::os::fd::IntoRawFd::into_raw_fd(fd);
-        let mut names = Vec::new();
-        // SAFETY: `dir` is open until closedir below; an entry readdir
-        // gives lives until the next call on the stream, and its name is a
-        // C string in it, copied out before the next.
-        unsafe {
-            libc::rewinddir(dir);
-            loop {
-                let entry = libc::readdir(dir);
-                if entry.is_null() {
-                    break;
-                }
-                let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_string_lossy();
-                if name != "." && name != ".." {
-                    names.push(name.into_owned());
-                }
-            }
-            libc::closedir(dir);
-        }
-        Ok(names)
+        // SAFETY: `dir` is the open stream made above.
+        unsafe { libc::rewinddir(dir) };
+        Ok(Names { dir })
     }
 
     /// Makes the symbolic link `name` beneath it, leading to `target`.
@@ -382,6 +400,41 @@ pub fn same(a: &libc::stat, b: &libc::stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
 }
 
+/// The names in a folder, read as the iterator is advanced ([`Dir::names_iter`]).
+/// The stream is closed when it is dropped.
+pub struct Names {
+    dir: *mut libc::DIR,
+}
+
+impl Iterator for Names {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        loop {
+            // SAFETY: `dir` is open until `drop`; an entry readdir gives
+            // lives until the next call on the stream, and its name is a
+            // C string in it, copied out before the next.
+            let name = unsafe {
+                let entry = libc::readdir(self.dir);
+                if entry.is_null() {
+                    return None;
+                }
+                CStr::from_ptr((*entry).d_name.as_ptr()).to_string_lossy().into_owned()
+            };
+            if name != "." && name != ".." {
+                return Some(name);
+            }
+        }
+    }
+}
+
+impl Drop for Names {
+    fn drop(&mut self) {
+        // SAFETY: `dir` is the stream `names_iter` opened, closed only here.
+        unsafe { libc::closedir(self.dir) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -433,6 +486,35 @@ mod tests {
         assert!(dir.stat_at("inner").unwrap().is_none());
         dir.unlink("renamed").unwrap();
         assert!(dir.names().unwrap().is_empty());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn the_names_can_be_read_one_at_a_time_and_left_unfinished() {
+        let (path, dir) = scratch("names-iter");
+        for name in ["a", "b", "c"] {
+            drop(dir.create_new(name, 0o600).unwrap());
+        }
+        let mut first_two: Vec<String> = dir.names_iter().unwrap().take(2).collect();
+        assert_eq!(first_two.len(), 2);
+        first_two.sort();
+        first_two.dedup();
+        assert_eq!(first_two.len(), 2, "no name twice");
+        assert_eq!(dir.names_iter().unwrap().count(), 3);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn the_names_are_read_through_the_folders_own_descriptor_when_it_goes() {
+        let (path, dir) = scratch("into-names");
+        for name in ["a", "b"] {
+            drop(dir.create_new(name, 0o600).unwrap());
+        }
+        // Read part way first: the stream starts again from the first name.
+        assert_eq!(dir.names_iter().unwrap().take(1).count(), 1);
+        let mut names = dir.into_names().unwrap();
+        names.sort();
+        assert_eq!(names, ["a", "b"]);
         std::fs::remove_dir_all(&path).unwrap();
     }
 

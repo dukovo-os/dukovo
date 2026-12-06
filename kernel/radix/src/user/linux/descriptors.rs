@@ -24,9 +24,7 @@ use radix_abi::file::{self, DescriptionFlags, LockOwner, OwnerKind, Whence};
 use radix_abi::process;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
 use radix_linux::descriptors::{self, CloneRange, FILE_CLONE_RANGE_SIZE, OwnerEx, Rwf};
-use radix_linux::errno::{
-    EBADF, EBUSY, EINVAL, EIO, ENOLCK, ENOMEM, ENOTTY, ENXIO, EOPNOTSUPP, EPERM,
-};
+use radix_linux::errno::{EBADF, EBUSY, EINVAL, EIO, ENOLCK, ENOMEM, ENOTTY, ENXIO, EPERM};
 use radix_linux::flags::{self, Seek};
 use radix_linux::memfd;
 use radix_linux::records::{self, FLOCK_SIZE, Flock, IOVEC_SIZE, Iovec};
@@ -756,7 +754,8 @@ fn new_pipe(me: &ThreadRef, user: &UserRef, pipe_flags: process::PipeFlags) -> R
 /// `ioctl`: the requests Dukovo's C library takes (`Ioctl`): the native
 /// `control` for a terminal's, which are Linux's numbers, with the size
 /// of the record each moves; FIONBIO, FIOCLEX and FIONCLEX, which are the
-/// descriptor's flags; FICLONE, whose argument is a descriptor, which the
+/// descriptor's flags; FIOASYNC, which is taken as `F_SETFL`'s `O_ASYNC`
+/// is; FICLONE, whose argument is a descriptor, which the
 /// native request wants as a slot; and FICLONERANGE, which has one in a
 /// record. Any other request is the native `control`'s to answer (FIONREAD
 /// among them, which a regular file answers too), and a descriptor that is
@@ -773,6 +772,7 @@ pub fn ioctl(me: &ThreadRef, user: &UserRef, fd: u64, request: u64, argument: u6
             close_on_exec(me, user, slot, request == flags::FIOCLEX)?;
             Ok(0)
         }
+        flags::FIOASYNC => signal_driven(me, user, slot, argument),
         // tcdrain's, or a break, which none of Radix's lines sends: either
         // way the output drains first.
         flags::TCSBRK => control(me, user, slot, radix_abi::terminal::DRAIN, 0, 0, 0),
@@ -844,6 +844,22 @@ fn non_blocking(me: &ThreadRef, user: &UserRef, slot: u32, address: u64) -> Resu
     Ok(0)
 }
 
+/// FIOASYNC: the `int` at `address` asks for signal-driven I/O or for
+/// none. Like `O_ASYNC` in `F_SETFL`, it is taken and sends nothing, as
+/// the kernel signals no description's owner: nginx's master asks it of
+/// each channel to a worker and spawns no worker when it fails, though
+/// it waits on epoll. What has no status flags, as a directory, is
+/// ENOTTY, as a file with no `fasync` is on Linux.
+fn signal_driven(me: &ThreadRef, user: &UserRef, slot: u32, address: u64) -> Result<u64> {
+    let mut bytes = [0u8; 4];
+    copy_in(address, &mut bytes)?;
+    match status_flags(me, user, slot, None) {
+        Ok(_) => Ok(0),
+        Err(Error::Native(status)) if files::other_kind(status) => fail(ENOTTY),
+        Err(err) => Err(err),
+    }
+}
+
 /// `umask`: the process's file mode mask (the native `file_mask`), which
 /// the kernel applies to what a program makes, becomes `mask`'s permission
 /// bits. The old mask.
@@ -889,25 +905,6 @@ pub(super) fn resize(me: &ThreadRef, user: &UserRef, slot: u32, length: u64) -> 
         }
         done => done.map(drop),
     }
-}
-
-/// `fallocate`: EOPNOTSUPP for a descriptor that is open, which makes
-/// `posix_fallocate` of the C library write the space instead; EINVAL for
-/// a range that is not one, and EBADF for no descriptor, as Linux's order
-/// has them. No native filesystem keeps space for a file it does not hold.
-pub fn fallocate(
-    me: &ThreadRef,
-    user: &UserRef,
-    fd: u64,
-    _mode: u64,
-    offset: u64,
-    length: u64,
-) -> Result<u64> {
-    files::rights_of(me, user, paths::slot_of(fd)?)?;
-    if (offset as i64) < 0 || (length as i64) <= 0 {
-        return fail(EINVAL);
-    }
-    fail(EOPNOTSUPP)
 }
 
 /// `fchmod`: the native `set_access` of the file or directory in the

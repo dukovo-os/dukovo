@@ -95,6 +95,7 @@ jobs:
             out/bench/boot-bench.log
             out/bench/boot-posix-bench.log
             out/bench/boot-linux.log
+            out/test/boot-container-bench.log
             out/bench-scaling/report.md
             out/bench-scaling/boot-scaling-radix.log
             out/bench-scaling/boot-scaling-linux.log
@@ -136,5 +137,6 @@ jobs:
             out/bench/boot-bench.log
             out/bench/boot-posix-bench.log
             out/bench/boot-linux.log
+            out/test/boot-container-bench.log
           if-no-files-found: ignore
           retention-days: 90

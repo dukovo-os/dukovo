@@ -1,0 +1,120 @@
+SPDX-FileCopyrightText: The containerd Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+The default platform of a program for Radix is linux/amd64: the images
+that Hull runs are Linux's, so that the platform a program builds for
+and pulls is linux, not radix. defaults_radix.go gives the default
+specification as Linux's, os_radix.go and os_default.go the operating
+system's name, which database.go and platforms.go use in place of
+runtime.GOOS.
+
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/database.go b/github.com_containerd_platforms@v1.0.0-rc.5/database.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/database.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/database.go
+@@ -17,7 +17,6 @@
+ package platforms
+ 
+ import (
+-	"runtime"
+ 	"strings"
+ )
+ 
+@@ -61,7 +60,7 @@
+ 
+ func normalizeOS(os string) string {
+ 	if os == "" {
+-		return runtime.GOOS
++		return defaultOS
+ 	}
+ 	os = strings.ToLower(os)
+ 
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/defaults_radix.go b/github.com_containerd_platforms@v1.0.0-rc.5/defaults_radix.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/defaults_radix.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/defaults_radix.go
+@@ -0,0 +1,41 @@
++/*
++   Copyright The containerd Authors.
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
++*/
++
++//go:build radix
++
++package platforms
++
++import (
++	"runtime"
++
++	specs "github.com/opencontainers/image-spec/specs-go/v1"
++)
++
++// DefaultSpec returns the platform Radix runs programs of: containers on
++// Radix run Linux's, whose images say linux, never radix.
++func DefaultSpec() specs.Platform {
++	return specs.Platform{
++		OS:           defaultOS,
++		Architecture: runtime.GOARCH,
++		// The Variant field will be empty if arch != ARM.
++		Variant: cpuVariant(),
++	}
++}
++
++// Default returns the default matcher for the platform.
++func Default() MatchComparer {
++	return Only(DefaultSpec())
++}
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/defaults_unix.go b/github.com_containerd_platforms@v1.0.0-rc.5/defaults_unix.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/defaults_unix.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/defaults_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !darwin && !freebsd
++//go:build !windows && !darwin && !freebsd && !radix
+ 
+ /*
+    Copyright The containerd Authors.
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/os_default.go b/github.com_containerd_platforms@v1.0.0-rc.5/os_default.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/os_default.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/os_default.go
+@@ -0,0 +1,8 @@
++//go:build !radix
++
++package platforms
++
++import "runtime"
++
++// defaultOS is the operating system whose programs the host runs.
++const defaultOS = runtime.GOOS
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/os_radix.go b/github.com_containerd_platforms@v1.0.0-rc.5/os_radix.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/os_radix.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/os_radix.go
+@@ -0,0 +1,7 @@
++//go:build radix
++
++package platforms
++
++// defaultOS is the operating system whose programs Radix runs in containers:
++// its images say linux.
++const defaultOS = "linux"
+diff -ruN a/github.com_containerd_platforms@v1.0.0-rc.5/platforms.go b/github.com_containerd_platforms@v1.0.0-rc.5/platforms.go
+--- a/github.com_containerd_platforms@v1.0.0-rc.5/platforms.go
++++ b/github.com_containerd_platforms@v1.0.0-rc.5/platforms.go
+@@ -321,7 +321,7 @@
+ 			p.Variant = ""
+ 		}
+ 		if isKnownArch(p.Architecture) {
+-			p.OS = runtime.GOOS
++			p.OS = defaultOS
+ 			return p, nil
+ 		}
+ 

@@ -31,11 +31,23 @@ runs:
           sudo udevadm trigger --name-match=kvm
         fi
 
+    # The container rows' Linux side runs rootless containers and network
+    # namespaces of the runner's own, which Ubuntu's AppArmor refuses to
+    # unprivileged users unless it is told not to (ADR 0641). A runner
+    # without that setting has no such restriction.
+    - name: Allow user namespaces
+      shell: bash
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+
     - name: Install host packages
       uses: ./.github/actions/apt-install
       with:
         packages: >-
           qemu-system-x86 ovmf gcc flex gawk musl-tools
+          podman crun passt slirp4netns uidmap
           xorriso mtools dosfstools exfatprogs sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils scdoc mandoc
           udftools udfclient genisoimage
           clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf zlib1g-dev

@@ -208,6 +208,10 @@ pub const PORTS_ANNOTATION: &str = "org.dukovo.hull.ports";
 /// The segment a container's space joins when its annotations name none.
 pub const DEFAULT_SEGMENT: &str = "default";
 
+/// The value of [`NETWORK_ANNOTATION`] for a container on no segment, as
+/// Docker and Podman name such a network. It is no name a segment can have.
+pub const NO_SEGMENT: &str = "none";
+
 /// The types of namespace a path can name for a container to join: the
 /// ones a process joins through `process join`, by a capability or, for
 /// `cgroup` and `ipc`, by the file `namespace_of` gives. A `mount`
@@ -390,8 +394,9 @@ pub enum Network {
     /// A `network` namespace without a path: a network space of its own,
     /// with a place on the named segment and the ports published.
     Space {
-        /// The segment's name.
-        segment: String,
+        /// The segment's name, or `None` for a space with its `lo` alone
+        /// that `hull network connect` can put on a segment later.
+        segment: Option<String>,
         /// The ports to publish.
         publish: Vec<Publish>,
     },
@@ -681,46 +686,49 @@ fn link_name(kind: &str) -> &str {
     }
 }
 
-/// The process a namespace's `path` names, `/proc/PID/ns/NAME` or
-/// `/proc/self/ns/NAME`, for the type `kind`.
+/// The process and the link's name that a namespace's `path` gives,
+/// `/proc/PID/ns/NAME` or `/proc/self/ns/NAME` (the process `own` is
+/// `self`): the way a container runtime names a namespace to join, and
+/// that `hull-network` is given for a container's network.
 ///
 /// Only a path that names a process's own link is taken: a namespace is
 /// joined through its process (`namespace_of`), and the kernel gives each
-/// process's namespaces to its own person alone. The link's name must be
-/// the type's, as the specification asks, and a type Hull cannot join
-/// (`mount`) is refused here, with why.
-fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
-    let name = link_name(kind);
+/// process's namespaces to its own person alone.
+///
+/// # Errors
+///
+/// Why the path is not one Hull can join, to follow `its path '...'`.
+pub fn namespace_link(path: &str, own: u64) -> Result<(u64, &str), String> {
     let form = "of the form /proc/PID/ns/NAME or /proc/self/ns/NAME";
     let Some((process, link)) = path
         .strip_prefix("/proc/")
         .and_then(|rest| rest.split_once("/ns/"))
         .filter(|(process, link)| !process.is_empty() && !link.contains('/'))
     else {
-        return unsupported(
-            field,
-            &format!(
-                "its path '{path}' is none Hull joins: a namespace is joined by a path {form}"
-            ),
-        );
+        return Err(format!(
+            "its path '{path}' is not a path Hull can join: a namespace is joined by a path {form}"
+        ));
     };
-    let pid = if process == "self" {
-        own.pid
-    } else {
-        // A number as /proc writes it: digits alone, none leading with 0.
-        let digits = process.bytes().all(|byte| byte.is_ascii_digit()) && !process.starts_with('0');
-        match process.parse::<u64>() {
-            Ok(pid) if digits => pid,
-            _ => {
-                return unsupported(
-                    field,
-                    &format!(
-                        "its path '{path}' names '{process}' for a process, and a path is {form}"
-                    ),
-                );
-            }
+    if process == "self" {
+        return Ok((own, link));
+    }
+    // A number as /proc writes it: digits alone, none leading with 0.
+    let digits = process.bytes().all(|byte| byte.is_ascii_digit()) && !process.starts_with('0');
+    match process.parse::<u64>() {
+        Ok(pid) if digits => Ok((pid, link)),
+        _ => {
+            Err(format!("its path '{path}' names '{process}' for a process, and a path is {form}"))
         }
-    };
+    }
+}
+
+/// The process a namespace's `path` names, for the type `kind`.
+///
+/// The link's name must be the type's, as the specification asks, and a
+/// type Hull cannot join (`mount`) is refused here, with why.
+fn namespace_pid(field: &str, kind: &str, path: &str, own: Ids) -> Result<u64, ConfigError> {
+    let name = link_name(kind);
+    let (pid, link) = namespace_link(path, own.pid).or_else(|why| unsupported(field, &why))?;
     if link != name {
         let why = if NAMESPACES.iter().any(|other| link_name(other) == link) || link == "time" {
             format!("it is the process's '{link}' namespace, and the type is '{kind}'")
@@ -816,29 +824,36 @@ fn network(
 /// The longest name of a segment, in bytes.
 const SEGMENT_NAME_MAX: usize = 15;
 
-/// The segment a name in the annotation says, [`DEFAULT_SEGMENT`] when
-/// there is none.
+/// The segment a name in the annotation says: [`DEFAULT_SEGMENT`] when
+/// there is none, and `None` for [`NO_SEGMENT`].
 ///
 /// # Errors
 ///
 /// A name the kernel does not take: 1 to 15 letters, digits, `.`, `-` and
 /// `_`.
-pub fn segment(name: Option<&String>) -> Result<String, ConfigError> {
+pub fn segment(name: Option<&String>) -> Result<Option<String>, ConfigError> {
     let Some(name) = name.filter(|name| !name.is_empty()) else {
-        return Ok(DEFAULT_SEGMENT.into());
+        return Ok(Some(DEFAULT_SEGMENT.into()));
     };
+    if name == NO_SEGMENT {
+        return Ok(None);
+    }
     check_segment(name).map_err(|problem| {
         ConfigError(format!("config.json: 'annotations[\"{NETWORK_ANNOTATION}\"]' {problem}."))
     })?;
-    Ok(name.clone())
+    Ok(Some(name.clone()))
 }
 
-/// Whether `name` can name a segment.
+/// Whether `name` can name a segment. [`NO_SEGMENT`] cannot: it is the
+/// name of no segment.
 ///
 /// # Errors
 ///
 /// The problem, to follow the name's own words.
 pub fn check_segment(name: &str) -> Result<(), String> {
+    if name == NO_SEGMENT {
+        return Err(format!("is '{NO_SEGMENT}', which is kept for a container on no segment"));
+    }
     let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     if name.is_empty() || name.len() > SEGMENT_NAME_MAX || !name.chars().all(letters) {
         return Err(format!(
@@ -898,6 +913,10 @@ pub fn publication(text: &str) -> Result<Publish, String> {
 /// group that the container's other groups stand for outside.
 const OVERFLOW_ID: u32 = 65534;
 
+/// How many ids Linux's first user map holds, `0 0 4294967295`: every id
+/// but the invalid one, `(uid_t)-1`.
+const ALL_IDS: u32 = u32::MAX;
+
 /// The user and group maps: the file's, checked, or, with no user
 /// namespace, the process's own numbers.
 ///
@@ -909,6 +928,13 @@ const OVERFLOW_ID: u32 = 65534;
 /// overflow group, which no file of the person's is in. A person's
 /// container thus runs as root, or as any user `config.json` names,
 /// without a user namespace, as runtime-tools' tests run it.
+///
+/// Root's container with no user namespace has Linux's first map instead,
+/// in which every id stands for itself, as a container's ids are the
+/// machine's when root runs it on Linux: its programs take any user and
+/// give files to any owner (nginx's master gives its folders to the user
+/// its workers run as), while what it makes is root's in truth, its
+/// owners kept in records (ADR 0632).
 fn id_maps(
     linux: &Linux,
     namespace: Membership,
@@ -939,6 +965,10 @@ fn id_maps(
                     "is set, and the container has no 'user' namespace to apply it to",
                 );
             }
+        }
+        if own.uid == 0 {
+            let all = vec![IdRange { inside: 0, outside: 0, size: ALL_IDS }];
+            return Ok(IdMaps { users: all.clone(), groups: all, namespace: false });
         }
         let users = vec![IdRange { inside: user.uid, outside: own.uid, size: 1 }];
         let mut groups = vec![IdRange { inside: user.gid, outside: own.gid, size: 1 }];
@@ -2030,7 +2060,7 @@ mod tests {
                 text: with_linux(
                     r#"{"namespaces": [{"type": "network", "path": "/var/run/netns/blue"}]}"#,
                 ),
-                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: its path '/var/run/netns/blue' is none Hull joins: a namespace is joined by a path of the form /proc/PID/ns/NAME or /proc/self/ns/NAME.",
+                message: "config.json: 'linux.namespaces[0]' is set, and Hull cannot honor it: its path '/var/run/netns/blue' is not a path Hull can join: a namespace is joined by a path of the form /proc/PID/ns/NAME or /proc/self/ns/NAME.",
             },
             Refusal {
                 what: "mount namespace path",
@@ -2225,7 +2255,7 @@ mod tests {
     }
 
     fn space(segment: &str) -> Network {
-        Network::Space { segment: segment.into(), publish: Vec::new() }
+        Network::Space { segment: Some(segment.into()), publish: Vec::new() }
     }
 
     #[test]
@@ -2366,6 +2396,20 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_link_gives_its_process_and_name() {
+        assert_eq!(namespace_link("/proc/4242/ns/net", 7), Ok((4242, "net")));
+        assert_eq!(namespace_link("/proc/self/ns/user", 7), Ok((7, "user")));
+        let refused = namespace_link("/proc/077/ns/net", 7).unwrap_err();
+        assert_eq!(
+            refused,
+            "its path '/proc/077/ns/net' names '077' for a process, and a path is of the form \
+             /proc/PID/ns/NAME or /proc/self/ns/NAME"
+        );
+        let refused = namespace_link("/var/run/netns/blue", 7).unwrap_err();
+        assert!(refused.starts_with("its path '/var/run/netns/blue' is not a path Hull can join"));
+    }
+
+    #[test]
     fn a_mount_namespace_path_is_refused_with_its_reason() {
         let message = refusal(&with_path("mount", "/proc/77/ns/mnt"));
         assert_eq!(
@@ -2444,7 +2488,7 @@ mod tests {
         assert_eq!(
             plan.network,
             Network::Space {
-                segment: "lab".into(),
+                segment: Some("lab".into()),
                 publish: vec![
                     port(8080, 80, Protocol::Tcp),
                     port(5353, 53, Protocol::Udp),
@@ -2456,8 +2500,31 @@ mod tests {
         assert_eq!(plan.annotations["org.dukovo.hull.network"], "lab");
         let plain = planned(&with_annotations(r#"{"org.dukovo.hull.network": ""}"#)).unwrap();
         assert_eq!(plain.network, space("default"));
-        let none = planned(&with_annotations(r#"{"org.dukovo.hull.ports": ""}"#)).unwrap();
-        assert_eq!(none.network, space("default"));
+        let no_ports = planned(&with_annotations(r#"{"org.dukovo.hull.ports": ""}"#)).unwrap();
+        assert_eq!(no_ports.network, space("default"));
+        let absent = planned(&with_annotations(r#"{"org.dukovo.hull.x": "y"}"#)).unwrap();
+        assert_eq!(absent.network, space("default"));
+    }
+
+    #[test]
+    fn the_annotation_none_is_a_space_on_no_segment() {
+        let alone = planned(&with_annotations(r#"{"org.dukovo.hull.network": "none"}"#)).unwrap();
+        assert_eq!(alone.network, Network::Space { segment: None, publish: Vec::new() });
+        let published = planned(&with_annotations(
+            r#"{"org.dukovo.hull.network": "none", "org.dukovo.hull.ports": "8080:80"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            published.network,
+            Network::Space { segment: None, publish: vec![port(8080, 80, Protocol::Tcp)] }
+        );
+        // Only the whole word: a name that starts with it names a segment.
+        let named = planned(&with_annotations(r#"{"org.dukovo.hull.network": "none2"}"#)).unwrap();
+        assert_eq!(named.network, space("none2"));
+        assert_eq!(
+            check_segment("none").unwrap_err(),
+            "is 'none', which is kept for a container on no segment"
+        );
     }
 
     #[test]
@@ -2537,6 +2604,20 @@ mod tests {
                 IdRange { inside: 5, outside: OVERFLOW_ID, size: 1 },
             ]
         );
+    }
+
+    #[test]
+    fn without_a_user_namespace_root_s_container_has_linux_s_first_map() {
+        let root = Ids { uid: 0, gid: 0, ..OWN };
+        let user = r#"{"ociVersion": "1.3.0",
+            "process": {"cwd": "/", "args": ["nginx"],
+                        "user": {"uid": 101, "gid": 101, "additionalGids": [5]}},
+            "root": {"path": "rootfs"}}"#;
+        let plan = from_json(user.as_bytes(), root).unwrap();
+        let all = [IdRange { inside: 0, outside: 0, size: u32::MAX }];
+        assert!(!plan.id_maps.namespace);
+        assert_eq!(plan.id_maps.users, all);
+        assert_eq!(plan.id_maps.groups, all);
     }
 
     #[test]

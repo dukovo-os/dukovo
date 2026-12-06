@@ -346,6 +346,14 @@ consoles userspace/defaults/keyboard/ userspace/defaults/nukesh/ userspace/defau
 consoles userspace/programs/consoled/ userspace/programs/keymap/ userspace/programs/nukesh/
 consoles userspace/programs/systools/src/keymaps.rs userspace/programs/systools/src/notifyd.rs
 consoles userspace/programs/systools/src/xxd.rs
+containers-compose ports/podman/ ports/docker-compose/ userspace/programs/systools/src/hull/
+containers-compose userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
+containers-compose tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-compose tools/xtask/src/test/cases/containers-podman.rs userspace/programs/linuxd/
+containers-images ports/podman/ userspace/programs/systools/src/hull/ userspace/programs/dkv/src/packages.rs
+containers-images userspace/programs/dkv/src/flaws.rs userspace/programs/dkv/src/zip.rs
+containers-images tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-images tools/xtask/src/test/cases/containers-podman.rs userspace/programs/linuxd/
 containers-monitor tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-monitor tools/xtask/src/test/cases/containers-runtime.rs
 containers-monitor userspace/programs/systools/src/hull/ userspace/programs/linuxd/
@@ -355,10 +363,23 @@ containers-network kernel/radix/src/user/network.rs kernel/radix/src/user/linux/
 containers-network tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
 containers-network tools/xtask/src/test/cases/containers-runtime.rs userspace/programs/linuxd/
 containers-network userspace/programs/systools/src/hull/ userspace/programs/systools/src/firewall.rs
+containers-network userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
+containers-network kernel/net/src/subnet.rs userspace/posix/podman-steps.c
+containers-podman ports/podman/ ports/docker-compose/ userspace/programs/systools/src/hull/
+containers-podman userspace/programs/systools/src/hull_dns/ userspace/programs/systools/src/hull_network/
+containers-podman kernel/radix/src/net/ kernel/radix/src/fs/inet.rs kernel/radix/src/user/network_space.rs
+containers-podman kernel/radix/src/user/network.rs kernel/radix/src/user/linux/ kernel/lib/linux/
+containers-podman tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-podman userspace/programs/linuxd/ userspace/programs/systools/src/subvolume.rs
 containers-runtime kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
 containers-runtime tools/xtask/src/test/containers-fixtures.toml tools/xtask/src/test/cases/containers-monitor.rs
 containers-runtime userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/
 containers-runtime userspace/programs/linuxd/ userspace/programs/systools/src/subvolume.rs
+containers-service ports/podman/ userspace/programs/systools/src/hull/ userspace/programs/linuxd/
+containers-service userspace/programs/manifest/src/service/ userspace/spark/src/
+containers-service userspace/programs/systools/src/service.rs userspace/programs/systools/src/servicefiles.rs
+containers-service tools/xtask/src/test/container_fixtures.rs tools/xtask/src/test/containers-fixtures.toml
+containers-service tools/xtask/src/test/cases/containers-podman.rs
 containers-validation kernel/lib/linux/ kernel/radix/src/user/linux/ tools/xtask/src/test/container_fixtures.rs
 containers-validation tools/xtask/src/test/containers-validation.txt tools/xtask/src/test/containers-fixtures.toml
 containers-validation userspace/programs/systools/src/hull/ userspace/programs/systools/src/linux/

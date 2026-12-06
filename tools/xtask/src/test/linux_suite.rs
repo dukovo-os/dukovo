@@ -1016,6 +1016,15 @@ mod tests {
     }
 
     #[test]
+    fn every_skip_in_the_tree_quotes_a_row_of_the_tree_s_deferred_list() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        if let Err(err) = parse_skips(&read(SKIPS), &read(DEFERRED)) {
+            panic!("{SKIPS}: {err}");
+        }
+    }
+
+    #[test]
     fn a_skip_must_name_a_case() {
         let cases = entries("abort01 abort01\nfcntl36 fcntl36\n");
         let skip = |pattern: &str| Skip { pattern: pattern.into(), reason: "r".into() };

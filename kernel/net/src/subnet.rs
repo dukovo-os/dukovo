@@ -17,6 +17,13 @@
 //! sockets on it are bound to the member's own two addresses
 //! ([`own_on_segment`]), so that what is sent to an address reaches the
 //! sockets of that member and no other's.
+//!
+//! A segment may have a name server (ADR 0643): a space whose place there
+//! has the gateway's two addresses. What a member sends to the gateway's
+//! port 53 then stays on the segment and reaches the name server's
+//! sockets, and every other port of the gateway is still carried to the
+//! machine ([`gateway_way`]); the name server's sockets are on the segment
+//! at that port alone ([`on_segment`]).
 
 use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
@@ -27,7 +34,8 @@ use crate::{IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 pub const MEMBERS_MAX: usize = 1024;
 
 /// The port the gateway carries to the machine's resolver, whatever the
-/// protocol: DNS's. See [`carried`].
+/// protocol: DNS's, unless the segment has a name server, which takes it.
+/// See [`carried`] and [`gateway_way`].
 pub const RESOLVER_PORT: u16 = 53;
 
 /// The address the machine's resolver answers at (resolved(8), ADR 0193).
@@ -41,7 +49,8 @@ pub enum Route {
     Loopback,
     /// To another member of the segment, through its stack.
     Segment,
-    /// To the segment's gateway, which carries it to the machine itself.
+    /// To the segment's gateway, which carries it to the machine itself,
+    /// or keeps it on the segment for its name server ([`gateway_way`]).
     Gateway,
     /// Out through the machine's own stacks, as a program's of the person
     /// does.
@@ -169,10 +178,23 @@ pub fn route(to: IpAddress, own: impl Fn(IpAddress) -> bool, segment: Option<&Pr
 /// Whether a socket of a space whose own addresses on a segment are `v4`
 /// and `v6` may be bound to `address` there, or send from it: its own and
 /// no other, so that it never takes another member's packets nor sends
-/// as another member. The gateway's address, a loopback address and the
-/// others of the prefix are not its own.
+/// as another member. A member's own are hosts of the prefix, and the
+/// gateway's address, a loopback address and the other hosts are not; a
+/// name server's own are the gateway's (ADR 0643), on the port
+/// [`on_segment`] allows it.
 pub fn own_on_segment(address: IpAddress, v4: Ipv4Address, v6: Ipv6Address) -> bool {
     address == IpAddress::Ipv4(v4) || address == IpAddress::Ipv6(v6)
+}
+
+/// Whether a socket of a space on a segment, with its port `port`, is on
+/// the segment (ADR 0643): a member's on any port; the name server's, whose
+/// addresses there are the gateway's, on port 53 alone, so that it answers
+/// as the gateway's name server and is nothing else of the gateway's: it
+/// sends from no other port of the gateway's to a member, and takes nothing
+/// a member sends to another port there, which the gateway carries to the
+/// machine.
+pub fn on_segment(port: u16, serves_names: bool) -> bool {
+    !serves_names || port == RESOLVER_PORT
 }
 
 /// Why no address was chosen.
@@ -250,6 +272,30 @@ pub fn choose_v6(
             }
             Err(Choice::NoRoom)
         }
+    }
+}
+
+/// Which way what a member sends to its segment's gateway goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayWay {
+    /// On the segment, to its name server, which holds the gateway's
+    /// addresses there.
+    Segment,
+    /// To the machine, where [`carried`] says.
+    Carried,
+}
+
+/// Which way a TCP connection or a UDP datagram to the gateway's `port`,
+/// or a ping with port 0, goes (ADR 0643): what goes to port 53 of a
+/// segment with a name server stays on the segment, and everything else is
+/// carried to the machine. `has_name_server` says whether the segment has
+/// one, and is asked only for port 53, so that the way of every other port
+/// takes no lock of the segment's.
+pub fn gateway_way(port: u16, has_name_server: impl FnOnce() -> bool) -> GatewayWay {
+    if port == RESOLVER_PORT && has_name_server() {
+        GatewayWay::Segment
+    } else {
+        GatewayWay::Carried
     }
 }
 

@@ -28,6 +28,13 @@
 //! to every address or to the card answers, and one bound to 127.0.0.1
 //! alone does not.
 //!
+//! A segment may have a name server, as a Podman network has aardvark-dns
+//! at its gateway: a space that joined it with `serve_names`, whose place
+//! has the gateway's addresses. What the other spaces of the segment send
+//! to the gateway's port 53 then comes to the name server's sockets, and
+//! their answers come from the gateway's address, so that a program's
+//! resolver that asks the gateway finds the names the name server gives.
+//!
 //! `publish` has the machine's interfaces take what comes to a port of the
 //! machine and give it to a port of a socket of the space, which sees the
 //! real client's address. It needs the receive right for the port and no
@@ -46,8 +53,8 @@
 //!
 //! A segment is one too, as far as its capability goes: `open_segment`
 //! (radix-network(2)) gives a capability to the person's segment of a
-//! name, with every right, which only `join_segment` takes, and every
-//! method here fails with wrong_kind on.
+//! name, with every right, which only `join_segment` and `serve_names`
+//! take, and every method here fails with wrong_kind on.
 
 module network_space;
 
@@ -138,7 +145,7 @@ struct SpaceLink {
 /// the send or the receive right; joining and leaving a segment,
 /// publishing, and changing links, addresses and settings the control
 /// right.
-interface network_space = 0x003a version 1 {
+interface network_space = 0x003a version 2 {
     kind = network_space;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`,
     /// in this space: the same as radix-network(2)'s `socket`, which this
@@ -182,9 +189,13 @@ interface network_space = 0x003a version 1 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
                 invalid_argument, no_room, no_memory, bad_address];
     /// Takes the space off its segment, and its place's addresses with
-    /// it: the sockets that were on the segment are of no use any more.
-    /// Does nothing for a space with no place. Needs the control right.
-    /// (Since Phase 18, ADR 0638.)
+    /// it. Its sockets that listen or are bound to a port let go of the
+    /// segment, so that what comes there to those addresses, port 53 of
+    /// the gateway's among them, is for whichever space takes them next; a
+    /// connection, and a datagram socket the kernel bound when it sent or
+    /// connected, keep what they have there until they are closed. Does
+    /// nothing for a space with no place. Needs the control right. (Since
+    /// Phase 18, ADR 0638.)
     method leave_segment = 6 () -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
     /// Has the machine give the port `container_port` of this space's
@@ -258,4 +269,27 @@ interface network_space = 0x003a version 1 {
                         -> (len: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
                 invalid_argument, bad_address];
+    /// Gives the space a place on the segment in slot `segment` as its
+    /// name server: the place has the gateway's two addresses, and what
+    /// another member sends to the gateway's port 53, a UDP datagram or a
+    /// TCP connection, comes to this space's sockets bound to that port
+    /// instead of the machine's resolver, and their answers come from the
+    /// gateway's address. Any other port of the gateway still goes to the
+    /// machine. The space's sockets are on the segment at port 53 alone:
+    /// one on another port that sends or connects to a member fails with
+    /// unreachable, and one bound to the gateway's address there is on the
+    /// space's own loopback alone. What the space sends to the gateway's
+    /// addresses, which are its own, stays on that loopback too. Until a
+    /// socket of the space is bound to port 53, a member's question is
+    /// refused, a UDP one with port-unreachable: a name server binds the
+    /// port straight after this call. A segment has one name server at
+    /// most; when it leaves the segment or is gone, port 53 of the gateway
+    /// goes to the machine's resolver again. Fails with missing_rights
+    /// unless the space's user is the segment's, so that only a person's
+    /// own space answers the names asked on their segment; exists if the
+    /// space has a place, occupied if the segment has a name server, and
+    /// wrong_kind if `segment` is a space and not a segment's capability.
+    /// Needs the control right on both. (Since Phase 18, ADR 0643.)
+    method serve_names = 13 (segment: slot) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied];
 }

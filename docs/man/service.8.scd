@@ -152,6 +152,15 @@ web - Web server
      Last: exited with code 0x1 ("web: cannot reach db: connection refused")
 ```
 
+A service that runs a container (service_version 3, ADR 0646) has a
+*Runs* line, after *Processes* and before *Timer*: the *podman* command
+line Spark runs for it, as its file says it now, with the words a shell
+would split or change in single quotes:
+
+```
+     Runs: /applications/io.podman.podman/bin/podman --root /system/state/services/web/storage --runroot /system/live/containers/services/web/storage --tmpdir /system/live/containers/services/web/libpod run --name service-web --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough --stop-timeout=5 -p 8080:80 docker.io/library/nginx:1.29.3
+```
+
 *Active* is one of *active (running) as process* _n_, with how long it
 took to be ready when its file says when it is; *active (exited)*, a
 setup step that is done; *activating (starting as process* _n_*, ready

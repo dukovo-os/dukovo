@@ -1,19 +1,25 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the container tests and `ob bench`'s container rows run on: two
-//! images as OCI image layouts, and runtime-tools' validation tests built
-//! with Go (Phase 18, ADRs 0635 to 0637).
+//! What the container tests and `ob bench`'s container rows run on: whole
+//! images as OCI image layouts and as `oci-archive` tars, the OSV exports the
+//! flaws checks read, and runtime-tools' validation tests built with Go
+//! (Phase 18, ADRs 0635 to 0637, 0641 and 0647).
 //!
-//! The images, busybox and alpine, are pinned in `containers-fixtures.toml`
-//! by the digest and size of their layer, which [`crate::ports::fetch_image`]
+//! The images are pinned in `containers-fixtures.toml` by the digest and size
+//! of each layer and of the config blob, which [`crate::ports::fetch_image`]
 //! fetches as it fetches the layers of a port's image
 //! (ports/linux-base/recipe.toml). [`write_layout`] makes the layout from
-//! the layer: an index, a manifest and a config that name it, which is
-//! what `hull image unpack` reads. They are test fixtures and nothing
-//! else: busybox is under the GPL version 2 and alpine's files under many
-//! licenses, so neither is put in an image or a bundle
-//! (credits/oci-fixtures.md).
+//! them: an index, a manifest that names the layers and the image's own
+//! config, which is what `hull image unpack` reads. [`write_archive`] makes
+//! the same layout as one tar that names the image by its full reference,
+//! which is what `podman load` reads. They are test fixtures and nothing
+//! else: busybox is under the GPL version 2 and the others' files under many
+//! licenses, so none is put in an image or a bundle (credits/oci-fixtures.md).
+//!
+//! [`osv_exports`] makes the two tiny OSV exports of the `containers-images`
+//! test, one advisory of each that the packages of the alpine and debian
+//! fixtures have, so that `hull image flaws --osv` finds it with no network.
 //!
 //! runtime-tools is fetched at the commit of its v0.9.0 and built on the
 //! build machine with the Go toolchain the go port installs, which builds
@@ -35,7 +41,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::golang;
-use crate::ports::{self, Source};
+use crate::ports::{self, Layer, Source};
 use crate::process::{self, step};
 use crate::{Context as _, Ctx, Error, Result};
 
@@ -71,10 +77,20 @@ const REF_NAME: &str = "org.opencontainers.image.ref.name";
 const ROOTFS_TARBALL: &str = "rootfs-amd64.tar.gz";
 const RUNTIMETEST: &str = "runtimetest";
 
+/// The images Hull's own tests run, from layouts on the disk of
+/// `containers-runtime`: the others are for Podman's, which loads them from
+/// archives, and would not fit that disk.
+pub(super) const HULL_IMAGES: [&str; 2] = ["busybox", "alpine"];
+
+/// The registry's name for Docker Hub that images are pulled from, and the
+/// name a reference to it carries.
+const DOCKER_HUB_REGISTRY: &str = "registry-1.docker.io";
+const DOCKER_HUB_NAME: &str = "docker.io";
+
 /// One image of `containers-fixtures.toml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     /// The image's release.
     pub version: String,
     /// What the image's files are under, for people.
@@ -87,14 +103,43 @@ pub(super) struct Fixture {
     pub source: Source,
 }
 
+impl Fixture {
+    /// The image's full reference, such as `docker.io/library/alpine:3.24.4`,
+    /// which names it in an archive: Podman takes the name of a loaded image
+    /// from it.
+    pub(crate) fn reference(&self) -> String {
+        let registry = match self.source.registry.as_str() {
+            DOCKER_HUB_REGISTRY => DOCKER_HUB_NAME,
+            other => other,
+        };
+        let tag = self.source.tag.as_deref().unwrap_or_default();
+        format!("{registry}/{}:{tag}", self.source.repository)
+    }
+
+    /// The pin of the image's config blob.
+    fn config(&self) -> &Layer {
+        // parse_fixtures refuses an image without one.
+        self.source.config.as_ref().expect("a fixture has its config blob pinned")
+    }
+}
+
 /// The images, by name.
 ///
 /// # Errors
 ///
-/// If the file does not parse, an image's layers are not pinned as a port's
-/// are, or an image lacks a diff ID for a layer.
-pub(super) fn fixtures() -> std::result::Result<BTreeMap<String, Fixture>, String> {
+/// If the file does not parse, an image's layers or config are not pinned as
+/// a port's are, or an image lacks a diff ID for a layer.
+pub(crate) fn fixtures() -> std::result::Result<BTreeMap<String, Fixture>, String> {
     parse_fixtures(FIXTURES)
+}
+
+/// The images of [`HULL_IMAGES`], by name.
+///
+/// # Errors
+///
+/// As [`fixtures`].
+pub(super) fn hull_fixtures() -> std::result::Result<Vec<(String, Fixture)>, String> {
+    Ok(fixtures()?.into_iter().filter(|(name, _)| HULL_IMAGES.contains(&name.as_str())).collect())
 }
 
 fn parse_fixtures(text: &str) -> std::result::Result<BTreeMap<String, Fixture>, String> {
@@ -103,6 +148,9 @@ fn parse_fixtures(text: &str) -> std::result::Result<BTreeMap<String, Fixture>, 
     for (name, fixture) in &fixtures {
         if !fixture.source.is_image() {
             return Err(format!("containers-fixtures.toml: {name} pins no layer"));
+        }
+        if fixture.source.config.is_none() {
+            return Err(format!("containers-fixtures.toml: {name} pins no config blob"));
         }
         if let Some(problem) = ports::image_problem(&fixture.source) {
             return Err(format!("containers-fixtures.toml: {name}: {problem}"));
@@ -139,23 +187,101 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Writes the OCI image layout of fixture `name` into `into`: fetches the
-/// layer, checks it against its pin and writes `oci-layout`, `index.json`
-/// and the blobs the index leads to, the manifest, the config and the
-/// layer. The image carries no command or environment of its own: the
-/// tests that run it give the process.
+/// layers and the config blob, checks them against their pins and writes
+/// `oci-layout`, `index.json` and the blobs the index leads to, the
+/// manifest, the config and the layers. The image keeps its own config, so
+/// its entrypoint and environment are the release's. The index names it by
+/// its tag.
 ///
 /// # Errors
 ///
-/// If the layer cannot be fetched or does not match its pin, or a file
-/// cannot be written.
+/// If a blob cannot be fetched or does not match its pin, the config names
+/// other layers than the file pins, or a file cannot be written.
 pub(super) fn write_layout(ctx: &Ctx, name: &str, fixture: &Fixture, into: &Path) -> Result<()> {
     let fetched = ports::fetch_image(ctx, name, &fixture.source)?;
-    assemble_layout(&fetched, fixture, into)
+    let tag = fixture.source.tag.clone().unwrap_or_default();
+    assemble_layout(&fetched, fixture, into, &tag)
 }
 
-/// [`write_layout`] from the layers `fetched` holds, as `layer-1.blob` and
-/// so on, which are already checked against their pins.
-fn assemble_layout(fetched: &Path, fixture: &Fixture, into: &Path) -> Result<()> {
+/// Writes the OCI archive of fixture `name` to `file`: the layout of
+/// [`write_layout`], with the image named by its full reference
+/// ([`Fixture::reference`]), as one tar that `podman load -i` reads.
+///
+/// # Errors
+///
+/// As [`write_layout`], and if `tar` fails.
+pub(super) fn write_archive(ctx: &Ctx, name: &str, fixture: &Fixture, file: &Path) -> Result<()> {
+    let fetched = ports::fetch_image(ctx, name, &fixture.source)?;
+    assemble_archive(ctx, &fetched, fixture, file)
+}
+
+/// The version of the format [`write_archive`] writes, in the name of every
+/// cached archive: change it when the writer changes, so that a cache from
+/// before is not reused as it is.
+const ARCHIVE_FORMAT: u32 = 1;
+
+/// The file of fixture `name`'s archive in `folder`: named for the first 12
+/// digits of its config's digest and the writer's format.
+fn archive_file(folder: &Path, name: &str, fixture: &Fixture) -> PathBuf {
+    let key = fixture.config().sha256().unwrap_or_default();
+    folder.join(format!("{name}-{}-v{ARCHIVE_FORMAT}.tar", &key[..12]))
+}
+
+/// The folder where the archives of the fixtures are kept, once made: the
+/// boot cases' disks and `ob bench`'s rows take them from it.
+pub(crate) fn archive_cache(ctx: &Ctx) -> PathBuf {
+    ctx.target.join("containers-podman").join("archives")
+}
+
+/// The archive of fixture `name` in `folder`, made if it is not there: the
+/// file is named for the image's config, which names its layers too, so a
+/// newer release of the same tag is another file, and the cases that put
+/// archives on their disks build each once.
+///
+/// # Errors
+///
+/// As [`write_archive`].
+pub(crate) fn cached_archive(
+    ctx: &Ctx,
+    name: &str,
+    fixture: &Fixture,
+    folder: &Path,
+) -> Result<PathBuf> {
+    process::create_dir(folder)?;
+    let file = archive_file(folder, name, fixture);
+    if file.is_file() {
+        return Ok(file);
+    }
+    // A file is renamed to its name only whole, so one that is there is.
+    let partial = file.with_extension("partial");
+    write_archive(ctx, name, fixture, &partial)?;
+    std::fs::rename(&partial, &file).context(|| format!("moving it to {}", file.display()))?;
+    Ok(file)
+}
+
+/// [`write_archive`] from the blobs `fetched` holds.
+fn assemble_archive(ctx: &Ctx, fetched: &Path, fixture: &Fixture, file: &Path) -> Result<()> {
+    let layout = file.with_extension("layout");
+    if layout.exists() {
+        std::fs::remove_dir_all(&layout).context(|| format!("clearing {}", layout.display()))?;
+    }
+    assemble_layout(fetched, fixture, &layout, &fixture.reference())?;
+    // A fixed order and owner and time make the same archive each run.
+    let mut tar = std::process::Command::new("tar");
+    tar.args(["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@0", "-cf"])
+        .arg(file)
+        .arg("-C")
+        .arg(&layout)
+        .arg(".");
+    let made = process::run(ctx, &mut tar);
+    std::fs::remove_dir_all(&layout).context(|| format!("removing {}", layout.display()))?;
+    made
+}
+
+/// [`write_layout`] from the blobs `fetched` holds, as `layer-1.blob` and
+/// so on and `config.blob`, which are already checked against their pins,
+/// with `ref_name` as the name the index gives the image.
+fn assemble_layout(fetched: &Path, fixture: &Fixture, into: &Path, ref_name: &str) -> Result<()> {
     let blobs = into.join("blobs/sha256");
     process::create_dir(&blobs)?;
     let mut layers = Vec::new();
@@ -165,16 +291,21 @@ fn assemble_layout(fetched: &Path, fixture: &Fixture, into: &Path) -> Result<()>
         process::copy(&from, &blobs.join(hex))?;
         layers.push(descriptor(LAYER_TYPE, &layer.digest, layer.size));
     }
-    let config = serde_json::json!({
-        "architecture": "amd64",
-        "os": "linux",
-        "rootfs": { "type": "layers", "diff_ids": fixture.diff_ids },
-    });
-    let config = add_blob(&blobs, CONFIG_TYPE, &config)?;
+    let config = fixture.config();
+    let config_file = fetched.join("config.blob");
+    let named = config_diff_ids(&config_file)?;
+    if named != fixture.diff_ids {
+        return Err(Error::new(format!(
+            "the config {} names the layers {named:?}, not the diff IDs {:?} that \
+             containers-fixtures.toml pins",
+            config.digest, fixture.diff_ids
+        )));
+    }
+    process::copy(&config_file, &blobs.join(config.sha256().unwrap_or_default()))?;
     let manifest = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": MANIFEST_TYPE,
-        "config": config,
+        "config": descriptor(CONFIG_TYPE, &config.digest, config.size),
         "layers": layers,
         "annotations": {
             "org.opencontainers.image.version": fixture.version,
@@ -182,11 +313,21 @@ fn assemble_layout(fetched: &Path, fixture: &Fixture, into: &Path) -> Result<()>
         },
     });
     let mut manifest = add_blob(&blobs, MANIFEST_TYPE, &manifest)?;
-    let tag = fixture.source.tag.clone().unwrap_or_default();
-    manifest["annotations"] = serde_json::json!({ REF_NAME: tag });
+    manifest["annotations"] = serde_json::json!({ REF_NAME: ref_name });
     let index = serde_json::json!({ "schemaVersion": 2, "manifests": [manifest] });
     write_json(&into.join("index.json"), &index)?;
     write_file(&into.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#)
+}
+
+/// The diff IDs of the layers that the config blob `file` names, in order.
+fn config_diff_ids(file: &Path) -> Result<Vec<String>> {
+    let bytes = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+    let config: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|err| Error::new(format!("{} is not JSON: {err}", file.display())))?;
+    let ids = config["rootfs"]["diff_ids"].as_array().ok_or_else(|| {
+        Error::new(format!("the config {} has no rootfs.diff_ids", file.display()))
+    })?;
+    Ok(ids.iter().filter_map(|id| id.as_str().map(String::from)).collect())
 }
 
 /// A descriptor of the OCI image specification: what a blob is, by its
@@ -451,6 +592,139 @@ pub(crate) fn busybox_layer(ctx: &Ctx) -> Result<PathBuf> {
     Ok(ports::fetch_image(ctx, "busybox", &busybox.source)?.join("layer-1.blob"))
 }
 
+/// The advisory that an OSV export of [`osv_exports`] holds for a package of
+/// a fixture: what `hull image flaws` says of it.
+pub(super) struct Hit {
+    /// The advisory's ID.
+    pub id: &'static str,
+    /// The package OSV names, the source package of the image's own.
+    pub package: &'static str,
+    /// The version the fixture has, which the pin of its layer fixes.
+    pub installed: &'static str,
+    /// The version the advisory says fixes it.
+    pub fixed: &'static str,
+    /// The severity word `hull image flaws` gives for the advisory's score.
+    pub severity: &'static str,
+}
+
+/// The advisory for alpine 3.24.4's `musl`, which `lib/apk/db/installed`
+/// there lists at 1.2.6-r3 with origin `musl`.
+pub(super) const ALPINE_HIT: Hit = Hit {
+    id: "ALPINE-CVE-2026-0001",
+    package: "musl",
+    installed: "1.2.6-r3",
+    fixed: "1.2.6-r9",
+    severity: "critical",
+};
+
+/// The advisory for debian 13.8's `glibc`, the source of `libc6`, which
+/// `var/lib/dpkg/status` there lists at 2.41-12+deb13u5.
+pub(super) const DEBIAN_HIT: Hit = Hit {
+    id: "DEBIAN-CVE-2026-0001",
+    package: "glibc",
+    installed: "2.41-12+deb13u5",
+    fixed: "2.41-12+deb13u9",
+    severity: "medium",
+};
+
+const CRITICAL_SCORE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
+const MEDIUM_SCORE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L";
+
+/// A CVSS 3 vector that `hull image flaws` rates as `severity`.
+fn score_of(severity: &str) -> &'static str {
+    if severity == "critical" { CRITICAL_SCORE } else { MEDIUM_SCORE }
+}
+
+/// One advisory in the shape of OSV's own, for `package` of `ecosystem`:
+/// affected from the first version up to `fixed`, or with no fix, and rated
+/// `score` (a CVSS 3 vector).
+fn advisory(id: &str, ecosystem: &str, package: &str, fixed: Option<&str>, score: &str) -> String {
+    let fixed = fixed.map_or(String::new(), |version| format!(r#", {{"fixed": "{version}"}}"#));
+    let upstream = id.trim_start_matches("ALPINE-").trim_start_matches("DEBIAN-");
+    format!(
+        r#"{{"id": "{id}", "upstream": ["{upstream}"], "summary": "A flaw in {package}.",
+           "severity": [{{"type": "CVSS_V3", "score": "{score}"}}],
+           "affected": [{{"package": {{"name": "{package}", "ecosystem": "{ecosystem}"}},
+             "ranges": [{{"type": "ECOSYSTEM", "events": [{{"introduced": "0"}}{fixed}]}}]}}]}}"#
+    )
+}
+
+/// The two OSV exports of the `containers-images` test, each a name and a
+/// zip as OSV's `all.zip` is, hand-made: for each, the advisory of
+/// [`ALPINE_HIT`] or [`DEBIAN_HIT`], one that the installed version already
+/// has the fix of, and one for another release of the distribution, which
+/// `hull image flaws` must leave out.
+///
+/// # Errors
+///
+/// If a zip cannot be written.
+pub(super) fn osv_exports() -> Result<[(&'static str, Vec<u8>); 2]> {
+    let export = |advisories: &[(&str, String)]| -> Result<Vec<u8>> {
+        let mut writer = dkv::zip::Writer::new(Vec::new());
+        for (id, text) in advisories {
+            let path = format!("{id}.json");
+            let input = dkv::zip::Input { path: &path, executable: false, data: text.as_bytes() };
+            writer.add(&input).map_err(|err| Error::new(format!("writing {path}: {err}")))?;
+        }
+        writer.finish().map_err(|err| Error::new(format!("finishing a zip: {err}")))
+    };
+    let alpine = &ALPINE_HIT;
+    let alpine = export(&[
+        (
+            alpine.id,
+            advisory(
+                alpine.id,
+                "Alpine:v3.24",
+                alpine.package,
+                Some(alpine.fixed),
+                score_of(alpine.severity),
+            ),
+        ),
+        (
+            "ALPINE-CVE-2026-0002",
+            advisory(
+                "ALPINE-CVE-2026-0002",
+                "Alpine:v3.24",
+                alpine.package,
+                Some(alpine.installed),
+                MEDIUM_SCORE,
+            ),
+        ),
+        (
+            "ALPINE-CVE-2026-0003",
+            advisory("ALPINE-CVE-2026-0003", "Alpine:v3.23", alpine.package, None, MEDIUM_SCORE),
+        ),
+    ])?;
+    let debian = &DEBIAN_HIT;
+    let debian = export(&[
+        (
+            debian.id,
+            advisory(
+                debian.id,
+                "Debian:13",
+                debian.package,
+                Some(debian.fixed),
+                score_of(debian.severity),
+            ),
+        ),
+        (
+            "DEBIAN-CVE-2026-0002",
+            advisory(
+                "DEBIAN-CVE-2026-0002",
+                "Debian:13",
+                debian.package,
+                Some(debian.installed),
+                MEDIUM_SCORE,
+            ),
+        ),
+        (
+            "DEBIAN-CVE-2026-0003",
+            advisory("DEBIAN-CVE-2026-0003", "Debian:12", debian.package, None, MEDIUM_SCORE),
+        ),
+    ])?;
+    Ok([("Alpine.zip", alpine), ("Debian.zip", debian)])
+}
+
 /// The folder of `work` where a disk's files are staged, made anew.
 pub(super) fn staging(ctx: &Ctx) -> Result<PathBuf> {
     let folder = ctx.target.join("containers-validation").join("disk");
@@ -466,26 +740,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_images_are_pinned_by_a_layer_and_its_diff_id() {
+    fn the_images_are_pinned_whole_by_their_layers_config_and_diff_ids() {
         let fixtures = fixtures().unwrap();
         let names: Vec<&str> = fixtures.keys().map(String::as_str).collect();
-        assert_eq!(names, ["alpine", "busybox"]);
-        for fixture in fixtures.values() {
-            assert_eq!(fixture.source.layers.len(), 1);
-            assert_eq!(fixture.diff_ids.len(), 1);
+        assert_eq!(names, ["alpine", "busybox", "debian", "nginx", "postgres", "redis", "ubuntu"]);
+        for (name, fixture) in &fixtures {
             assert_eq!(fixture.source.registry, "registry-1.docker.io");
+            assert_eq!(fixture.diff_ids.len(), fixture.source.layers.len(), "{name}");
+            assert!(fixture.config().size > 0, "{name}");
         }
+        for name in HULL_IMAGES {
+            assert_eq!(fixtures[name].source.layers.len(), 1, "{name}");
+        }
+        // The image's own layers: nginx's is Alpine's base and seven more.
+        assert_eq!(fixtures["nginx"].source.layers.len(), 8);
+        assert_eq!(
+            fixtures["nginx"].source.layers[0].digest,
+            fixtures["alpine"].source.layers[0].digest
+        );
+        assert_eq!(fixtures["ubuntu"].source.layers.len(), 2);
     }
 
     #[test]
-    fn an_image_without_a_diff_id_for_each_layer_is_refused() {
-        let text = FIXTURES.replace(
-            "diff_ids = [\"sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed\"]",
-            "diff_ids = []",
-        );
+    fn an_image_is_named_by_its_registry_repository_and_tag() {
+        let fixtures = fixtures().unwrap();
+        assert_eq!(fixtures["alpine"].reference(), "docker.io/library/alpine:3.24.4");
+        assert_eq!(fixtures["nginx"].reference(), "docker.io/library/nginx:1.30.8-alpine");
+        let elsewhere = Fixture {
+            source: Source {
+                registry: "registry.example.org".into(),
+                repository: "team/app".into(),
+                tag: Some("2".into()),
+                ..Source::default()
+            },
+            ..fake_image(Path::new("/nowhere"), false)
+        };
+        assert_eq!(elsewhere.reference(), "registry.example.org/team/app:2");
+    }
+
+    #[test]
+    fn an_image_without_a_diff_id_for_each_layer_or_a_config_is_refused() {
+        let bare =
+            "    \"sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed\",\n";
+        assert!(FIXTURES.contains(bare));
+        let text = FIXTURES.replace(bare, "");
         assert!(parse_fixtures(&text).unwrap_err().contains("busybox needs a sha256 diff ID"));
         let short = FIXTURES.replace("size = 2226163", "size = 0");
         assert!(parse_fixtures(&short).unwrap_err().contains("is 0 bytes"));
+        let config = "config = { digest = \"sha256:aaef90e065235eb0b2d9938be85d1b81add2902cf89affe2cdfa19be33476ac0\", size = 459 }\n";
+        assert!(FIXTURES.contains(config));
+        let none = FIXTURES.replace(config, "");
+        assert!(parse_fixtures(&none).unwrap_err().contains("busybox pins no config blob"));
+        let upper = FIXTURES.replace("sha256:aaef90e0", "sha256:AAEF90E0");
+        assert!(parse_fixtures(&upper).unwrap_err().contains("lower-case"));
     }
 
     #[test]
@@ -552,50 +859,226 @@ mod tests {
         assert!(RUNTIME_TOOLS_COMMIT.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
-    #[test]
-    fn a_layout_leads_from_its_index_to_the_layer_by_digests() {
-        let dir = std::env::temp_dir().join(format!("ob-oci-layout-{}", std::process::id()));
+    /// A fixture of two fake layers and a config of its own that names them,
+    /// with the blobs as `fetch_image` leaves them in `fetched` when
+    /// `write` says so.
+    fn fake_image(fetched: &Path, write: bool) -> Fixture {
+        let layers: [&[u8]; 2] = [b"a layer", b"another layer"];
+        let diff_ids: Vec<String> =
+            [&b"unpacked 1"[..], b"unpacked 2"].iter().map(|bytes| digest_of(bytes)).collect();
+        let config = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "config": { "Entrypoint": ["/entry"], "Env": ["PATH=/bin", "NAME=fake"] },
+            "rootfs": { "type": "layers", "diff_ids": diff_ids },
+        });
+        let config = serde_json::to_vec(&config).unwrap();
+        if write {
+            std::fs::create_dir_all(fetched).unwrap();
+            std::fs::write(fetched.join("config.blob"), &config).unwrap();
+            for (at, bytes) in layers.iter().enumerate() {
+                std::fs::write(fetched.join(format!("layer-{}.blob", at + 1)), bytes).unwrap();
+            }
+        }
+        let pin = |bytes: &[u8]| Layer { digest: digest_of(bytes), size: bytes.len() as u64 };
+        Fixture {
+            version: "1.0".into(),
+            license: "MIT".into(),
+            diff_ids,
+            source: Source {
+                registry: "registry-1.docker.io".into(),
+                repository: "library/fake".into(),
+                tag: Some("1.0".into()),
+                layers: layers.iter().map(|bytes| pin(bytes)).collect(),
+                config: Some(pin(&config)),
+                ..Source::default()
+            },
+        }
+    }
+
+    /// A folder of the system's temporary files for a test, made anew.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ob-oci-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_layout_leads_from_its_index_to_the_layers_and_the_images_own_config() {
+        let dir = scratch("layout");
         let (fetched, layout) = (dir.join("fetched"), dir.join("layout"));
-        std::fs::create_dir_all(&fetched).unwrap();
-        std::fs::write(fetched.join("layer-1.blob"), b"a layer").unwrap();
-        let fixtures = fixtures().unwrap();
-        let busybox = &fixtures["busybox"];
-        // The layer's pin is the real one's; the layout copies the blob to
-        // the name the pin gives and trusts the fetch to have checked it.
-        assemble_layout(&fetched, busybox, &layout).unwrap();
+        let image = fake_image(&fetched, true);
+        assemble_layout(&fetched, &image, &layout, "1.0").unwrap();
 
         let read = |digest: &str| {
             let bytes = std::fs::read(layout.join("blobs/sha256").join(&digest[7..])).unwrap();
             assert_eq!(digest_of(&bytes), digest);
             bytes
         };
+        let said =
+            |digest: &str| -> serde_json::Value { serde_json::from_slice(&read(digest)).unwrap() };
         let index: serde_json::Value =
             serde_json::from_slice(&std::fs::read(layout.join("index.json")).unwrap()).unwrap();
         let entry = &index["manifests"][0];
-        assert_eq!(entry["annotations"][REF_NAME], "1.38.0");
-        let said =
-            |digest: &str| -> serde_json::Value { serde_json::from_slice(&read(digest)).unwrap() };
-        let versioned = said(entry["digest"].as_str().unwrap());
-        assert_eq!(versioned["annotations"]["org.opencontainers.image.version"], "1.38.0");
-        assert_eq!(versioned["annotations"]["org.opencontainers.image.licenses"], "GPL-2.0-only");
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&read(entry["digest"].as_str().unwrap())).unwrap();
+        assert_eq!(entry["annotations"][REF_NAME], "1.0");
+        assert_eq!(entry["mediaType"], MANIFEST_TYPE);
+        let manifest = said(entry["digest"].as_str().unwrap());
         assert_eq!(entry["size"], serde_json::to_vec(&manifest).unwrap().len());
-        let config: serde_json::Value =
-            serde_json::from_slice(&read(manifest["config"]["digest"].as_str().unwrap())).unwrap();
-        assert_eq!(config["rootfs"]["diff_ids"][0], busybox.diff_ids[0].as_str());
-        let layer = &manifest["layers"][0];
-        assert_eq!(layer["digest"], busybox.source.layers[0].digest.as_str());
-        assert_eq!(layer["mediaType"], LAYER_TYPE);
-        assert_eq!(
-            std::fs::read(layout.join("blobs/sha256").join(&busybox.source.layers[0].digest[7..]))
-                .unwrap(),
-            b"a layer"
-        );
+        assert_eq!(manifest["annotations"]["org.opencontainers.image.version"], "1.0");
+        assert_eq!(manifest["annotations"]["org.opencontainers.image.licenses"], "MIT");
+        // The config is the image's own, byte for byte, with its entrypoint.
+        let config_pin = image.config();
+        assert_eq!(manifest["config"]["digest"], config_pin.digest.as_str());
+        assert_eq!(manifest["config"]["size"], config_pin.size);
+        assert_eq!(manifest["config"]["mediaType"], CONFIG_TYPE);
+        let config = said(&config_pin.digest);
+        assert_eq!(config["config"]["Entrypoint"][0], "/entry");
+        assert_eq!(config["rootfs"]["diff_ids"][1], image.diff_ids[1].as_str());
+        let layers = manifest["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 2);
+        for (at, layer) in layers.iter().enumerate() {
+            let pin = &image.source.layers[at];
+            assert_eq!(layer["digest"], pin.digest.as_str());
+            assert_eq!(layer["size"], pin.size);
+            assert_eq!(layer["mediaType"], LAYER_TYPE);
+            assert_eq!(read(&pin.digest).len() as u64, pin.size);
+        }
+        assert_eq!(read(&image.source.layers[1].digest), b"another layer");
         let version = std::fs::read_to_string(layout.join("oci-layout")).unwrap();
         assert_eq!(version, r#"{"imageLayoutVersion":"1.0.0"}"#);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_config_that_names_other_layers_than_the_pins_is_refused() {
+        let dir = scratch("other-layers");
+        let (fetched, layout) = (dir.join("fetched"), dir.join("layout"));
+        let mut image = fake_image(&fetched, true);
+        image.diff_ids.swap(0, 1);
+        let message = assemble_layout(&fetched, &image, &layout, "1.0").unwrap_err().to_string();
+        assert!(message.contains("names the layers"), "{message}");
+        assert!(message.contains("containers-fixtures.toml pins"), "{message}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_is_the_layout_in_one_tar_that_names_the_image_in_full() {
+        let dir = scratch("archive");
+        let ctx = network_ctx("archive");
+        let (fetched, file) = (dir.join("fetched"), dir.join("fake.tar"));
+        let image = fake_image(&fetched, true);
+        assemble_archive(&ctx, &fetched, &image, &file).unwrap();
+        // Neither the layout nor anything else is left beside the tar.
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.iter().filter(|name| name.contains("layout")).count(), 0, "{left:?}");
+
+        let tar = |args: &[&str]| {
+            let output = std::process::Command::new("tar").args(args).arg(&file).output().unwrap();
+            assert!(output.status.success(), "tar {args:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let names = tar(&["-tf"]);
+        assert!(names.lines().any(|name| name == "./index.json"), "{names}");
+        assert!(names.lines().any(|name| name == "./oci-layout"), "{names}");
+        let config = &image.config().digest[7..];
+        assert!(names.lines().any(|name| name == format!("./blobs/sha256/{config}")), "{names}");
+        let entry = std::process::Command::new("tar")
+            .args(["-xOf"])
+            .arg(&file)
+            .arg("./index.json")
+            .output()
+            .unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&entry.stdout).unwrap();
+        assert_eq!(index["manifests"][0]["annotations"][REF_NAME], "docker.io/library/fake:1.0");
+        // The same bytes each time.
+        let again = dir.join("again.tar");
+        assemble_archive(&ctx, &fetched, &image, &again).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&again).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_that_is_there_is_not_made_again() {
+        let dir = scratch("cached");
+        let fixtures = fixtures().unwrap();
+        let alpine = &fixtures["alpine"];
+        let key = &alpine.config().digest[7..19];
+        std::fs::write(dir.join(format!("alpine-{key}-v{ARCHIVE_FORMAT}.tar")), b"made before")
+            .unwrap();
+        // No network: fetching would fail, so this passes only if it is not.
+        let ctx = network_ctx("cached");
+        let file = cached_archive(&ctx, "alpine", alpine, &dir).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"made before");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_archive_of_another_format_is_another_file() {
+        let fixtures = fixtures().unwrap();
+        let alpine = &fixtures["alpine"];
+        let key = &alpine.config().digest[7..19];
+        let file = archive_file(Path::new("cache"), "alpine", alpine);
+        assert_eq!(file, Path::new("cache").join(format!("alpine-{key}-v{ARCHIVE_FORMAT}.tar")));
+        // A file an older writer named without its format is not this one.
+        assert_ne!(file, Path::new("cache").join(format!("alpine-{key}.tar")));
+    }
+
+    #[test]
+    fn each_export_holds_the_advisory_for_the_package_its_image_has() {
+        use dkv::flaws::{Component, findings, fixed_in, read_osv_for};
+        use dkv::packages::{apk_installed, dpkg_status, release};
+        use std::collections::BTreeSet;
+
+        let [(alpine_name, alpine), (debian_name, debian)] = osv_exports().unwrap();
+        assert_eq!((alpine_name, debian_name), ("Alpine.zip", "Debian.zip"));
+        // The packages as the fixtures' own databases list them.
+        let alpine_release =
+            release("NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n").unwrap();
+        let alpine_packages = apk_installed(
+            "P:musl\nV:1.2.6-r3\nA:x86_64\no:musl\n\nP:musl-utils\nV:1.2.6-r3\no:musl\n\n\
+             P:busybox\nV:1.37.0-r30\no:busybox\n\n",
+        );
+        let debian_release = release("ID=debian\nVERSION_ID=\"13\"\n").unwrap();
+        let debian_packages = dpkg_status(
+            "Package: libc6\nStatus: install ok installed\nSource: glibc\n\
+             Version: 2.41-12+deb13u5\n\nPackage: bash\nStatus: install ok installed\n\
+             Version: 5.2.37-2+b10\n\n",
+        );
+        for (zip, release, packages, hit) in [
+            (&alpine, &alpine_release, &alpine_packages, &ALPINE_HIT),
+            (&debian, &debian_release, &debian_packages, &DEBIAN_HIT),
+        ] {
+            let names: BTreeSet<String> = packages.iter().map(|p| p.source.clone()).collect();
+            let osv = read_osv_for(zip.as_slice(), &release.ecosystem, &names).unwrap();
+            assert!(osv.unreadable.is_empty(), "{:?}", osv.unreadable);
+            assert_eq!(osv.read, 3);
+            let found: Vec<(String, Vec<String>, Option<String>)> = packages
+                .iter()
+                .filter(|p| p.source == hit.package)
+                .map(|package| {
+                    let component = Component {
+                        ecosystem: release.ecosystem.clone(),
+                        name: package.source.clone(),
+                        version: package.source_version.clone(),
+                    };
+                    let said = findings(&component, &osv.advisories);
+                    let fixed = fixed_in(&release.ecosystem, &said);
+                    (package.version.clone(), said.into_iter().map(|f| f.id).collect(), fixed)
+                })
+                .collect();
+            assert!(!found.is_empty(), "{}", hit.package);
+            for (version, ids, fixed) in found {
+                assert_eq!(version, hit.installed);
+                // The advisory the installed version already has the fix of, and
+                // the one of another release, are not found.
+                assert_eq!(ids, [hit.id]);
+                assert_eq!(fixed.as_deref(), Some(hit.fixed));
+            }
+        }
     }
 
     /// A context whose build folders are in a folder of the system's own
@@ -612,15 +1095,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fetches the images' layers from Docker Hub"]
-    fn the_pinned_layers_are_the_ones_the_registry_serves() {
+    #[ignore = "fetches the images' blobs from Docker Hub"]
+    fn the_pinned_blobs_are_the_ones_the_registry_serves() {
         let ctx = network_ctx("fixtures");
         let layouts = ctx.root.join("layouts");
         for (name, fixture) in fixtures().unwrap() {
             write_layout(&ctx, &name, &fixture, &layouts.join(&name)).unwrap();
-            let layer = &fixture.source.layers[0];
-            let blob = layouts.join(&name).join("blobs/sha256").join(&layer.digest[7..]);
-            assert_eq!(std::fs::metadata(blob).unwrap().len(), layer.size, "{name}");
+            let blobs = layouts.join(&name).join("blobs/sha256");
+            for layer in fixture.source.layers.iter().chain(&fixture.source.config) {
+                let blob = blobs.join(&layer.digest[7..]);
+                assert_eq!(std::fs::metadata(blob).unwrap().len(), layer.size, "{name}");
+            }
+            let archive = ctx.root.join(format!("{name}.tar"));
+            write_archive(&ctx, &name, &fixture, &archive).unwrap();
+            assert!(std::fs::metadata(&archive).unwrap().len() > fixture.config().size, "{name}");
         }
         std::fs::remove_dir_all(&ctx.root).unwrap();
     }

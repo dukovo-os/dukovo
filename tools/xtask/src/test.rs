@@ -643,6 +643,24 @@ const LINUX_BENCH_FILES: u8 = 54;
 /// ([`cases::containers_runtime::make_disk`]).
 const CONTAINER_IMAGES: u8 = 55;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of Podman and of
+/// Docker Compose and nothing else, 64 MiB for their 31 MB, for the Podman
+/// tests ([`cases::containers_podman::make_bundles_disk`]): the shared disk
+/// of bundles is sized for small ones.
+const PODMAN_FILES: u8 = 56;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the container fixtures as OCI
+/// archives for `podman load`, the two OSV exports of the flaws check and
+/// the scripts and files of the Podman tests
+/// ([`cases::containers_podman::make_archives_disk`]).
+const CONTAINER_ARCHIVES: u8 = 57;
+
+/// [`Disk::fat`] for a FAT32 disk that holds what the container rows of
+/// `ob bench` run on Dukovo: busybox's image as an OCI layout, the OCI
+/// archives of busybox and nginx, `pingpong`, nginx's settings and the
+/// bundles' files ([`container_bench::make_disk`]).
+const CONTAINER_BENCH_FILES: u8 = 58;
+
 /// The start of the names of the bundle files of the catalog's programs
 /// built with Go (ADR 0600), about 37 MiB together: they are on the disks
 /// of the tests that install them ([`GO_APPS_FILES`]), so that the disks of
@@ -1481,11 +1499,32 @@ const fn container_images_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: CONTAINER_IMAGES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the bundles
+/// of Podman and Docker Compose for the Podman tests ([`PODMAN_FILES`]),
+/// which Spark mounts at `/volumes/<disk>`.
+const fn podman_files_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: PODMAN_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding the image
+/// archives and the scripts of the Podman tests ([`CONTAINER_ARCHIVES`]),
+/// which Spark mounts at `/volumes/<disk>`.
+const fn container_archives_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: CONTAINER_ARCHIVES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
 /// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what `ob
 /// bench` runs of `linux-bench` on Dukovo ([`LINUX_BENCH_FILES`]), which
 /// Spark mounts at `/volumes/<disk>`.
 const fn linux_bench_disk(kib: u64, label: &'static str) -> Disk {
     Disk { fat: LINUX_BENCH_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
+}
+
+/// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what the
+/// container rows of `ob bench` run on Dukovo ([`CONTAINER_BENCH_FILES`]),
+/// which Spark mounts at `/volumes/<disk>`.
+const fn container_bench_disk(kib: u64, label: &'static str) -> Disk {
+    Disk { fat: CONTAINER_BENCH_FILES, ..fat_disk(kib, 32, label, Table::None, Bus::Virtio) }
 }
 
 /// A FAT32 virtio disk of `kib` KiB, labelled `label`, holding what `ob test
@@ -1963,6 +2002,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // same place in CASES. They run after CASES, in the order of the phases.
 mod affected;
 mod console_client;
+pub(crate) mod container_bench;
 pub(crate) mod container_fixtures;
 mod fuzz;
 mod gguf;
@@ -2080,6 +2120,7 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_VIEW_FILES
                 | OLLAMA_FILES
                 | PHP_FILES
+                | PODMAN_FILES
                 | POSTGRESQL_FILES
                 | POSTGRESQL_SERVICE_FILES
                 | WEBSITES_FILES
@@ -5902,6 +5943,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == CONTAINER_BENCH_FILES {
+            container_bench::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == CONTAINERS_FILES {
             cases::containers_validation::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -5909,6 +5955,16 @@ fn make_disks(
         }
         if disk.fat == CONTAINER_IMAGES {
             cases::containers_runtime::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == PODMAN_FILES {
+            cases::containers_podman::make_bundles_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == CONTAINER_ARCHIVES {
+            cases::containers_podman::make_archives_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6575,7 +6631,8 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 
 /// Makes a [`BUNDLE_FILES`] disk: FAT32 holding every `.dkv` file of
 /// out/bundles but Go's, those of the programs built with it, Ollama's,
-/// Hollama's, and the Linux bundles, copied in with mtools. Go's bundle,
+/// Hollama's, Podman's and Compose's, and the Linux bundles, copied in with
+/// mtools. Go's bundle,
 /// about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), Ollama's and Hollama's on their tests'
@@ -6590,6 +6647,9 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
             && !name.starts_with(cases::linux_view::BUNDLE_PREFIX)
             && !name.starts_with(cases::linux_node::BUNDLE_PREFIX)
             && !name.starts_with(cases::hollama::BUNDLE_PREFIX)
+            && !cases::containers_podman::BUNDLE_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
     })
 }

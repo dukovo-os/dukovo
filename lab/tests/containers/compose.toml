@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-compose boot test's first steps on the machine's real
+# disk, with nginx and postgres pulled from Docker Hub in place of loaded
+# archives (ADR 0644). Docker Compose runs a web server with its database
+# under Podman: `podman compose up -d` starts Podman's API service on
+# demand, builds `tiny` from a Dockerfile through Podman's build
+# endpoint and makes the three containers on a network of the project's own.
+# The test waits for both health checks, asks `web` for `db` by name,
+# fetches nginx's page through the published port, lists and logs the
+# project, and takes it down with its volume. `docker compose` then does the
+# same under the other name. The lab PC copies the project, a Compose file
+# and a Dockerfile, as for containers/run it copies images; the machine
+# needs the network for Docker Hub.
+about = "Docker Compose from the catalog runs a web server with its database under Podman on images pulled from Docker Hub: podman compose up -d starts Podman's API service on demand, builds a third service from a Dockerfile and makes nginx, which depends on postgres, and postgres with a named volume and a health check on a network of the project's own; both health checks say healthy, the web container finds db by name, nginx's page comes through the published port, compose ps and logs show the project, and compose down -v leaves nothing; docker compose does the same (ADR 0644)"
+time = "60m"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh com.docker.compose {machine} {machine-port:22}"
+expect = "copied: com.docker.compose"
+[[step]]
+host = "sh {here}/copy-compose.sh {machine} {machine-port:22}"
+expect = "copied: the compose project"
+# Which bundles were installed before the test is kept in a file of the lab
+# account's home, which a root step can write and the last step reads: the
+# test removes only what it installed.
+[[step]]
+run = '''sh -c 'for id in io.podman.podman com.docker.compose; do if test -d /applications/$id; then echo "$id present"; else echo "$id absent"; fi; done > /users/lab/lab-compose-bundles; cat /users/lab/lab-compose-bundles' '''
+root = true
+expect = ["io.podman.podman ", "com.docker.compose "]
+[[step]]
+run = '''sh -c 'for id in io.podman.podman com.docker.compose; do if grep -q "^$id absent" /users/lab/lab-compose-bundles; then bundle install --for-everyone --yes /users/lab/$id.dkv | tail -1; else echo "installed $id: there before the test"; fi; done' '''
+root = true
+expect = ["installed io.podman.podman", "installed com.docker.compose"]
+[[step]]
+run = "/applications/io.podman.podman/bin/podman --version"
+expect = "podman version 6.2.1"
+[[step]]
+run = "/applications/com.docker.compose/bin/docker-compose --version"
+expect = "Docker Compose version v5.8.1"
+# Which images were there before the test is kept the same way. What a run
+# before left of the project goes first, and nothing else.
+[[step]]
+run = '''sh -c 'for image in docker.io/library/nginx:1.30.8-alpine docker.io/library/postgres:19.0-alpine3.24 docker.io/library/alpine:3.24.4; do if /applications/io.podman.podman/bin/podman image exists $image; then echo "$image present"; else echo "$image absent"; fi; done > ~/lab-compose-images; cat ~/lab-compose-images' '''
+expect = ["library/nginx:1.30.8-alpine ", "library/postgres:19.0-alpine3.24 ", "library/alpine:3.24.4 "]
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down --volumes > /dev/null 2>&1; echo cleared: $((40 + 2))' '''
+expect = "cleared: 42"
+
+# The images come from Docker Hub by the project's tags, and tiny is built.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose up -d > ~/demo/up.log 2>&1; echo "up exit $?"; tail -n 3 ~/demo/up.log' '''
+expect = "up exit 0"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman ps --format '{{.Names}}'"
+expect = ["demo-web-1", "demo-db-1", "demo-tiny-1"]
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 300 ] && [ "$(/applications/io.podman.podman/bin/podman inspect demo-db-1 --format "{{.State.Health.Status}}")" != healthy ]; do sleep 5; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman inspect demo-db-1 --format "db: {{.State.Health.Status}}"' '''
+expect = "db: healthy"
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 60 ] && [ "$(/applications/io.podman.podman/bin/podman inspect demo-web-1 --format "{{.State.Health.Status}}")" != healthy ]; do sleep 5; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman inspect demo-web-1 --format "web: {{.State.Health.Status}}"' '''
+expect = "web: healthy"
+
+# web reaches db by its name, and the machine reaches web at the published
+# port.
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec demo-web-1 getent hosts db"
+expect = " db"
+[[step]]
+run = "curl -s -m 10 http://127.0.0.1:8081/"
+expect = "<title>Welcome to nginx!</title>"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec -e PGPASSWORD=secret demo-db-1 psql -h 127.0.0.1 -U postgres -tAc 'select 1'"
+expect = "1"
+
+# ps and logs.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose ps' '''
+expect = ["demo-web-1", "demo-db-1", "demo-tiny-1"]
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose logs tiny' '''
+expect = "tiny-up"
+
+# down -v: no container and no volume of the project is left.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/podman compose down -v > /dev/null 2>&1; echo "down exit $?"' '''
+expect = "down exit 0"
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman ps --all --format \"{{.Names}}\"; /applications/io.podman.podman/bin/podman volume ls --format \"{{.Name}}\"; echo listed'"
+expect = "listed"
+expect_not = ["demo-", "demo_dbdata"]
+
+# The same commands as docker, once.
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose up -d > ~/demo/docker-up.log 2>&1; echo "docker up exit $?"; tail -n 3 ~/demo/docker-up.log' '''
+expect = "docker up exit 0"
+[[step]]
+run = "/applications/io.podman.podman/bin/docker ps --format '{{.Names}}'"
+expect = "demo-web-1"
+[[step]]
+run = '''sh -c 'cd ~/demo && PATH=/applications/com.docker.compose/bin:$PATH /applications/io.podman.podman/bin/docker compose down -v > /dev/null 2>&1; echo "docker down exit $?"' '''
+expect = "docker down exit 0"
+
+# What the test made goes: its project's folder, the image it built and the
+# images it pulled that were not there before, and the bundles that were not
+# installed before.
+[[step]]
+run = '''sh -c 'for image in localhost/demo-tiny:latest $(grep " absent$" ~/lab-compose-images | cut -d" " -f1); do /applications/io.podman.podman/bin/podman rmi --ignore $image > /dev/null || echo "rmi failed: $image"; done; rm -rf ~/demo ~/lab-compose-images; echo "images done: $((40 + 2))"' '''
+expect = "images done: 42"
+expect_not = ["rmi failed"]
+[[step]]
+run = '''sh -c 'for id in com.docker.compose io.podman.podman; do if grep -q "^$id absent" /users/lab/lab-compose-bundles; then bundle remove --for-everyone --purge $id || echo "remove failed: $id"; else echo "kept: $id was installed before the test"; fi; done; rm -f /users/lab/lab-compose-bundles; echo "bundles done: $((40 + 2))"' '''
+root = true
+expect = "bundles done: 42"
+expect_not = ["remove failed"]

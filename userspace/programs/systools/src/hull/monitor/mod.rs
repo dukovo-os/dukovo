@@ -16,6 +16,8 @@
 //!   fifo.
 //! - [`exit`] names the exit and oom files, builds the exit command and
 //!   decides what a timeout does.
+//! - [`health`] decides when the container's health checks run, which
+//!   systemd's timers do on Linux.
 //!
 //! What makes it run is in the other half:
 //!
@@ -34,6 +36,7 @@ pub mod attach;
 mod console;
 pub mod exit;
 mod finish;
+pub mod health;
 mod logfile;
 pub mod logs;
 pub mod run;
@@ -46,12 +49,33 @@ pub mod sync;
 mod end_to_end;
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Writes `line` to the monitor's standard error as it is. A monitor that
-/// forked has no one on the other end necessarily, so a failed write is
-/// not an error.
+/// Whether the monitor has let go of its standard streams
+/// ([`run::detach_streams`]), after which what it says goes to the system
+/// log.
+static DETACHED: AtomicBool = AtomicBool::new(false);
+
+/// The path of the system log, which logger(1) writes too.
+const SYSTEM_LOG: &str = "/devices/kmsg";
+
+/// Writes `line` to the monitor's standard error as it is, or once the
+/// monitor has let go of its streams, to the system log as one record at
+/// the warning level, as conmon writes to syslog; the kernel names it for
+/// the monitor. A failed write is not an error: no one may be listening.
 fn say(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{line}");
+    if !DETACHED.load(Ordering::Relaxed) {
+        let _ = writeln!(std::io::stderr(), "{line}");
+        return;
+    }
+    let mut record = b"<12>".to_vec();
+    record.extend(
+        line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().bytes(),
+    );
+    record.push(b'\n');
+    if let Ok(mut log) = std::fs::OpenOptions::new().write(true).open(SYSTEM_LOG) {
+        let _ = log.write_all(&record);
+    }
 }
 
 /// Says something went wrong that the monitor cannot go on after, in

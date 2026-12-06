@@ -520,6 +520,7 @@ pub(crate) fn status(name: &str, options: &[String]) -> Result<i32, Fail> {
         return Ok(0);
     }
     print!("{}", status_text(service, &clock, &seen));
+    print!("{}", container_field(name));
     print!("{}", timer_field(name));
     if let Some(trial) = trial {
         print!("{}", trying_line(trial, name));
@@ -534,6 +535,38 @@ pub(crate) fn status(name: &str, options: &[String]) -> Result<i32, Fail> {
         }
     }
     Ok(if matches!(service.state, State::Running | State::Done) { 0 } else { 3 })
+}
+
+/// The `Runs:` line of `service NAME status` when the service is a
+/// container, as its file says it now (ADR 0646), else nothing.
+fn container_field(name: &str) -> String {
+    let mut text = String::new();
+    let files = servicefiles::read_all();
+    if let Some((_, _, service)) = files.iter().find(|(file, _, _)| file == name)
+        && let Some(line) = podman_line(name, service)
+    {
+        field(&mut text, "Runs", &line);
+    }
+    text
+}
+
+/// The command line Spark runs for the container service `name`, as a
+/// shell would read it, or none for a service that is no container.
+fn podman_line(name: &str, service: &manifest::service::Service) -> Option<String> {
+    let words = manifest::service::arguments(name, service)?;
+    let quoted: Vec<String> = words.iter().map(|word| shell_word(word)).collect();
+    Some(format!("{} {}", manifest::service::PODMAN, quoted.join(" ")))
+}
+
+/// `word` as a shell reads it back as one word: left alone when it holds
+/// nothing a shell treats specially, else in single quotes.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 /// The `Timer:` line of `service NAME status` when the service has a
@@ -1162,6 +1195,36 @@ mod tests {
             next_day.when(CLOCK.now_ms),
             util::local_time(CLOCK.wall_ms / 1000, "%b %d %H:%M")
         );
+    }
+
+    #[test]
+    fn status_shows_podman_s_command_line_for_a_container_service_and_nothing_else() {
+        let text = "service_version = 3\n[container]\nimage = \"docker.io/library/nginx:1.29.3\"\n\
+                    command = [\"nginx\", \"-g\", \"daemon off;\"]\nenvironment = { A = \"it's\" }\n";
+        let service = manifest::service::from_toml(text).unwrap();
+        assert_eq!(
+            podman_line("web", &service).unwrap(),
+            "/applications/io.podman.podman/bin/podman --root \
+             /system/state/services/web/storage --runroot \
+             /system/live/containers/services/web/storage --tmpdir \
+             /system/live/containers/services/web/libpod run --name service-web \
+             --replace --rm --pull=missing --sdnotify=ignore --log-driver=passthrough \
+             --stop-timeout=5 -e 'A=it'\\''s' docker.io/library/nginx:1.29.3 nginx -g \
+             'daemon off;'"
+        );
+        let plain = manifest::service::from_toml(
+            "service_version = 1\nprogram = \"/system/commands/true\"\n",
+        )
+        .unwrap();
+        assert_eq!(podman_line("true", &plain), None);
+    }
+
+    #[test]
+    fn a_word_is_quoted_only_where_a_shell_would_split_or_change_it() {
+        assert_eq!(shell_word("--pull=missing"), "--pull=missing");
+        assert_eq!(shell_word("[::1]:8080:80"), "'[::1]:8080:80'");
+        assert_eq!(shell_word(""), "''");
+        assert_eq!(shell_word("a b"), "'a b'");
     }
 
     fn nginx() -> show::Service {

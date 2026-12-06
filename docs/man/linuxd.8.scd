@@ -200,7 +200,8 @@ the processes the view lists:
 :  *max*, the charges the limit refused; *oom* and *oom_kill*, the times the
    out-of-memory policy stopped the domain
 |  *pids.current*, *pids.max*
-:  the domain's threads, and its thread limit or *max*
+:  the domain's threads, and its thread limit or *max*, both without
+   linuxd's own four threads
 |  *cpu.weight*
 :  the domain's CPU weight
 |  *cpu.stat*

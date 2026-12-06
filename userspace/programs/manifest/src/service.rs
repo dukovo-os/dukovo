@@ -43,8 +43,19 @@ use toml::de::{DeTable, DeValue};
 
 use crate::Error;
 
+mod container;
+mod image;
+
+use container::ContainerFile;
+pub use container::{
+    CONTAINER_ALWAYS, CONTAINER_ROOT, Container, HULL_STATE, PODMAN, PODMAN_BUNDLE, PODMAN_MISSING,
+    Protocol, Publish, Pull, STATES, STATES_MODE, STOP_MARGIN, Volume, account_live_folder,
+    arguments, container_environment, container_folders, container_name, container_places,
+    hull_state, join_places, live_folder, state_folder, stop_wait,
+};
+
 /// The version of the format this reads, the newest there is.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Every setting of a service file, a table's after the table: what
 /// service.toml(5) must document.
@@ -134,12 +145,24 @@ pub const KEYS: &[&str] = &[
     "stop",
     "stop.signal",
     "stop.timeout",
+    "container",
+    "container.image",
+    "container.command",
+    "container.publish",
+    "container.volumes",
+    "container.environment",
+    "container.network",
+    "container.pull",
 ];
 
 /// The keys of service_version 2 (ADR 0470), which a file of version 1
 /// may not use.
 const VERSION_2_KEYS: &[&str] =
     &["requires", "wants", "after", "give_up_after", "ready", "health", "stop"];
+
+/// The key of service_version 3 (ADR 0646), which a file of an earlier
+/// version may not use.
+const VERSION_3_KEY: &str = "container";
 
 /// The order of a service whose file gives none.
 pub const ORDER_DEFAULT: u32 = 50;
@@ -263,6 +286,10 @@ pub struct Service {
     pub timer: Option<Timer>,
     /// Its own log files, which logturn(8) turns over (ADR 0478).
     pub logs: Option<Logs>,
+    /// The container it runs, when its file has a `[container]` (ADR
+    /// 0646); its `program` is then [`PODMAN`], and its arguments are
+    /// [`arguments`]'s.
+    pub container: Option<Container>,
 }
 
 /// The most sockets a service file names.
@@ -1400,6 +1427,22 @@ restart = "on-failure"
 # after which Spark ends what is left of it.
 # stop.signal = "SIGTERM"
 # stop.timeout = 5
+# With service_version = 3, a container in place of program and
+# arguments, in [container] or as container.KEY: the image in full, with
+# a tag or a digest; the command it runs instead of the image's own; the
+# ports it publishes, HOST:CONTAINER or ADDRESS:HOST:CONTAINER, with /udp
+# for UDP, each HOST a port of network.listen; its mounts, SOURCE:DESTINATION
+# with :ro to keep it from changing them, each SOURCE a place of
+# files.read (with :ro) or files.read-write, or the name of a volume; its
+# environment; its network, "default", "none" or one that `podman network
+# create` made; and when Podman pulls the image: missing, always or never.
+# container.image = "docker.io/library/nginx:1.29.3"
+# container.command = ["nginx", "-g", "daemon off;"]
+# container.publish = ["8080:80"]
+# container.volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+# container.environment = { NGINX_PORT = "80" }
+# container.network = "default"
+# container.pull = "missing"
 # When Spark starts it once enabled: at-boot, or on-connection, at the
 # first connection to one of its sockets. A socket is a [[sockets]]
 # table of the sockets Spark makes and holds, which it passes to the
@@ -1833,6 +1876,7 @@ struct File {
     stop: Option<StopFile>,
     #[serde(default, deserialize_with = "group_names")]
     groups: Vec<String>,
+    container: Option<ContainerFile>,
 }
 
 /// `[ready]` as written.
@@ -1983,7 +2027,13 @@ impl TryFrom<File> for Service {
 fn check(file: File) -> Result<Service, Problem> {
     let Some(Version(version)) = file.service_version else {
         // The lowest version the file can be, which more releases read.
-        let lowest = if file.version_2_key().is_some() { 2 } else { 1 };
+        let lowest = if file.container.is_some() {
+            3
+        } else if file.version_2_key().is_some() {
+            2
+        } else {
+            1
+        };
         return Err(Problem::new("it has no service_version")
             .with_fix(format!("add `service_version = {lowest}`")));
     };
@@ -1993,9 +2043,59 @@ fn check(file: File) -> Result<Service, Problem> {
         return Err(Problem::about("service_version", format!("{key} needs service_version = 2"))
             .with_fix("change the file's service_version to 2"));
     }
-    let Some(Program(program)) = file.program else {
-        return Err(Problem::new("it names no program")
-            .with_fix("add a line such as `program = \"/system/commands/logd\"`"));
+    if version < 3 && file.container.is_some() {
+        return Err(Problem::about(
+            "service_version",
+            format!("{VERSION_3_KEY} needs service_version = 3"),
+        )
+        .with_fix("change the file's service_version to 3"));
+    }
+    if file.container.is_some() {
+        if file.program.is_some() {
+            return Err(Problem::about(
+                "program",
+                "a container service runs Podman: leave `program` out",
+            ));
+        }
+        if !file.arguments.is_empty() {
+            return Err(Problem::about(
+                "arguments",
+                "a container service runs Podman: leave `arguments` out",
+            )
+            .with_fix("the container's command is container.command"));
+        }
+        if file.permissions.runs_with_your_access {
+            return Err(Problem::about(
+                "runs-with-your-access",
+                "a container service cannot run with your access: it would skip the check of each \
+                 volume's source, and Hull would open the container's mounts with Spark's bypass \
+                 right",
+            )
+            .with_fix(
+                "leave it out, and name the folders the container mounts in files.read and \
+                       files.read-write",
+            ));
+        }
+        if !file.secrets.is_empty() {
+            return Err(Problem::about(
+                "secrets",
+                "a container service cannot name secrets: their folder cannot be a volume's \
+                 source, so a credential would end up in `-e` on Podman's command line and in \
+                 the Runs line of `service status`",
+            )
+            .with_fix(
+                "leave secrets out: keep the credential in a file of a folder of its own, \
+                       name that folder in files.read and mount it with :ro",
+            ));
+        }
+    }
+    let program = match (file.program, &file.container) {
+        (Some(Program(program)), _) => program,
+        (None, Some(_)) => PODMAN.to_owned(),
+        (None, None) => {
+            return Err(Problem::new("it names no program")
+                .with_fix("add a line such as `program = \"/system/commands/logd\"`"));
+        }
     };
     if let Some(bad) = file.arguments.iter().find(|a| a.contains('\0')) {
         return Err(Problem::about(
@@ -2034,6 +2134,8 @@ fn check(file: File) -> Result<Service, Problem> {
     let timer = file.timer.as_ref().map(TimerFile::check).transpose()?;
     let logs = file.logs.as_ref().map(Logs::from);
     let health = file.health.map(Health::from_raw).transpose()?;
+    let container =
+        file.container.map(|container| container.check(&file.permissions)).transpose()?;
     let ready = match file.ready {
         Some(ready) => ready.check(&file.permissions, file.restart, health.is_some())?,
         None => Ready::default(),
@@ -2064,6 +2166,7 @@ fn check(file: File) -> Result<Service, Problem> {
         groups: file.groups,
         timer,
         logs,
+        container,
     })
 }
 
@@ -2087,11 +2190,12 @@ impl<'de> Deserialize<'de> for Version {
         match whole(d, "service_version")? {
             1 => Ok(Version(1)),
             2 => Ok(Version(2)),
+            3 => Ok(Version(3)),
             n if n > u64::from(VERSION) => Err(de::Error::custom(format!(
                 "this file is for service_version {n}, and this Dukovo reads version {VERSION} \
                  and earlier: update Dukovo to use it"
             ))),
-            _ => Err(de::Error::custom(format!("service_version is 1 or {VERSION}"))),
+            _ => Err(de::Error::custom(format!("service_version is 1, 2 or {VERSION}"))),
         }
     }
 }

@@ -1,0 +1,1285 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Buildah's library for Radix (ADR 0600; ports/podman): the code for Unix
+systems that FreeBSD's constraints name takes radix too, and the
+unsupported twins of the files exclude it. The platform that builds and
+information name is the image platform, linux (containerd/platforms),
+not runtime.GOOS. The uptime is read from /processes/uptime.
+
+A step of a Containerfile (RUN) runs through the OCI runtime, which is
+Hull (run_radix.go, following run_freebsd.go and run_linux.go). The
+specification is Linux's, with the build's root as root.path, its mounts,
+environment, user and working folder, the default seccomp profile, and
+the user namespace of a person's container made by the specification, as
+nothing re-executes in one. The runtime's `run` creates the container,
+runs it and gives the status of its first process, which is the keeper's
+child and not Buildah's, so the steps of runUsingRuntime, which wait for
+a child, are not taken. A container with a network space of its own is
+on the person's default network unless the options name a network or
+none (the annotation org.dukovo.hull.network, ADR 0638); Buildah sets up
+no network. A terminal, devices, chroot isolation, overlay and cache
+mounts, and the CPU period, quota and sets, the swap limit and the
+cgroup parent are refused. setPdeathsig leaves run_common.go for the
+files of the systems that have the signal.
+
+The users of a root file system are read from its files through
+securejoin, with no chroot, which a person may not make
+(pkg/chrootuser). A program on Radix does not chroot, so root's copier
+works in its own process, as a person's does (copier/syscall_unix.go).
+
+The owners and modes the copier gives the files it writes, and the files
+a step's container is given, go through storage's idtools (SafeChown,
+SafeLchown, SafeChmod), which on Radix keep them in each file's record
+as a container shows them (ADR 0632): a person cannot give a file to
+another owner.
+
+Hull binds every mount of a step, so the files Buildah binds itself on
+Linux carry no bind.NoBindOption mark (runSetupBoundFiles).
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/copier.go b/go.podman.io_buildah@v1.46.0/copier/copier.go
+--- a/go.podman.io_buildah@v1.46.0/copier/copier.go
++++ b/go.podman.io_buildah@v1.46.0/copier/copier.go
+@@ -2514,7 +2514,7 @@
+ 				if !fi.IsDir() {
+ 					continue // The directory was replaced; whatever happened here, mode is no longer relevant.
+ 				}
+-				if err := os.Chmod(path, mode); err != nil {
++				if err := idtools.SafeChmod(path, mode); err != nil {
+ 					logrus.Debugf("error setting permissions of %q to 0%o: %v", directory, uint32(mode), err)
+ 				}
+ 			}
+@@ -2763,7 +2763,7 @@
+ 			// directories which we're not supposed to be able to
+ 			// write to, but which we'll need to create content in
+ 			if hdr.Typeflag != tar.TypeSymlink && hdr.Typeflag != tar.TypeDir {
+-				if err = os.Chmod(path, mode); err != nil {
++				if err = idtools.SafeChmod(path, mode); err != nil {
+ 					return fmt.Errorf("copier: put: error setting permissions on %q to 0%o: %w", path, mode, err)
+ 				}
+ 			}
+@@ -2783,7 +2783,7 @@
+ 					// directory, make sure to incorporate these bits, too
+ 					directoryModes[path] = mode
+ 				}
+-				if err = os.Chmod(path, mode); err != nil {
++				if err = idtools.SafeChmod(path, mode); err != nil {
+ 					return fmt.Errorf("copier: put: setting additional permissions on %q to 0%o: %w", path, mode, err)
+ 				}
+ 			}
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
+--- a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
++++ b/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go
+@@ -1,4 +1,4 @@
+-//go:build (linux && !mips && !mipsle && !mips64 && !mips64le) || freebsd || netbsd
++//go:build (linux && !mips && !mipsle && !mips64 && !mips64le) || freebsd || netbsd || radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
+--- a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
++++ b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
+@@ -6,13 +6,18 @@
+ 	"errors"
+ 	"fmt"
+ 	"os"
++	"runtime"
+ 	"syscall"
+ 	"time"
+ 
++	"go.podman.io/storage/pkg/idtools"
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-var canChroot = os.Getuid() == 0
++// canChroot is whether root's copier works in a chroot of a subprocess. A
++// program on Radix does not chroot, so there root's copier works in its
++// own process, as a person's does everywhere.
++var canChroot = os.Getuid() == 0 && runtime.GOOS != "radix"
+ 
+ func chroot(root string) (bool, error) {
+ 	if canChroot {
+@@ -46,12 +51,14 @@
+ 	return unix.Mkfifo(path, mode)
+ }
+ 
++// chmod, chown and lchown go through idtools, which on Radix keeps the
++// owners and mode a container shows in the file's record.
+ func chmod(path string, mode os.FileMode) error {
+-	return os.Chmod(path, mode)
++	return idtools.SafeChmod(path, mode)
+ }
+ 
+ func chown(path string, uid, gid int) error {
+-	err := os.Chown(path, uid, gid)
++	err := idtools.SafeChown(path, uid, gid)
+ 	// if the kernel rejects the ID mapping, provide an actionable hint
+ 	if err != nil && errors.Is(err, syscall.EINVAL) {
+ 		return fmt.Errorf("%w: check that your subuid/subgid ranges are large enough to cover %d:%d", err, uid, gid)
+@@ -60,7 +67,7 @@
+ }
+ 
+ func lchown(path string, uid, gid int) error {
+-	err := os.Lchown(path, uid, gid)
++	err := idtools.SafeLchown(path, uid, gid)
+ 	// if the kernel rejects the ID mapping, provide an actionable hint
+ 	if err != nil && errors.Is(err, syscall.EINVAL) {
+ 		return fmt.Errorf("%w: check that your subuid/subgid ranges are large enough to cover %d:%d", err, uid, gid)
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/xattrs.go b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
+--- a/go.podman.io_buildah@v1.46.0/copier/xattrs.go
++++ b/go.podman.io_buildah@v1.46.0/copier/xattrs.go
+@@ -1,4 +1,4 @@
+-//go:build linux || netbsd || freebsd || darwin
++//go:build linux || netbsd || freebsd || darwin || radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go b/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/copier/xattrs_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !netbsd && !freebsd && !darwin
++//go:build !linux && !netbsd && !freebsd && !darwin && !radix
+ 
+ package copier
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go b/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/define/mount_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || windows || netbsd
++//go:build darwin || windows || netbsd || radix
+ 
+ package define
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/imagebuildah/build.go b/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
+--- a/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
++++ b/go.podman.io_buildah@v1.46.0/imagebuildah/build.go
+@@ -12,7 +12,6 @@
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+-	"runtime"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -258,7 +257,7 @@
+ 	for _, platform := range options.Platforms {
+ 		platformContext := *systemContext
+ 		if platform.OS == "" && platform.Arch != "" {
+-			platform.OS = runtime.GOOS
++			platform.OS = platforms.DefaultSpec().OS
+ 		}
+ 		if platform.OS == "" && platform.Arch == "" {
+ 			if targetPlatform, ok := options.Args["TARGETPLATFORM"]; ok {
+diff -ruN a/go.podman.io_buildah@v1.46.0/info.go b/go.podman.io_buildah@v1.46.0/info.go
+--- a/go.podman.io_buildah@v1.46.0/info.go
++++ b/go.podman.io_buildah@v1.46.0/info.go
+@@ -11,6 +11,7 @@
+ 	"strings"
+ 	"syscall"
+ 
++	"github.com/containerd/platforms"
+ 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+ 	"github.com/sirupsen/logrus"
+ 	internalUtil "go.podman.io/buildah/internal/util"
+@@ -57,7 +58,7 @@
+ 
+ func hostInfo() map[string]any {
+ 	info := map[string]any{}
+-	ps := internalUtil.NormalizePlatform(v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH})
++	ps := internalUtil.NormalizePlatform(v1.Platform{OS: platforms.DefaultSpec().OS, Architecture: runtime.GOARCH})
+ 	info["os"] = ps.OS
+ 	info["arch"] = ps.Architecture
+ 	info["variant"] = ps.Variant
+diff -ruN a/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go b/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
+--- a/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
++++ b/go.podman.io_buildah@v1.46.0/internal/open/open_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || darwin
++//go:build linux || freebsd || darwin || radix
+ 
+ package open
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go b/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/internal/open/open_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd && !darwin
++//go:build !linux && !freebsd && !darwin && !radix
+ 
+ package open
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_basic.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !freebsd
++//go:build !linux && !freebsd && !radix
+ 
+ package chrootuser
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_chroot.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_chroot.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_chroot.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_chroot.go
+@@ -0,0 +1,26 @@
++//go:build linux || freebsd
++
++package chrootuser
++
++import (
++	"fmt"
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++// enterRoot makes rootdir the root of the process.
++func enterRoot(rootdir string) error {
++	if err := unix.Chdir(rootdir); err != nil {
++		return fmt.Errorf("chdir(): %w", err)
++	}
++	if err := unix.Chroot(rootdir); err != nil {
++		return fmt.Errorf("chroot(): %w", err)
++	}
++	return nil
++}
++
++// openInRoot opens filename, a path in the root that enterRoot made.
++func openInRoot(_, filename string) (*os.File, error) {
++	return os.Open(filename)
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_radix.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_radix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_radix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_radix.go
+@@ -0,0 +1,26 @@
++//go:build radix
++
++package chrootuser
++
++import (
++	"os"
++
++	securejoin "github.com/cyphar/filepath-securejoin"
++)
++
++// enterRoot does nothing: a person may not chroot on Dukovo, so
++// openInRoot keeps within rootdir by joining the path to it.
++func enterRoot(_ string) error {
++	return nil
++}
++
++// openInRoot opens filename, a path in rootdir, following no link out of it.
++// The files are read before the container that has rootdir as its root
++// starts, so nothing changes the links meanwhile.
++func openInRoot(rootdir, filename string) (*os.File, error) {
++	path, err := securejoin.SecureJoin(rootdir, filename)
++	if err != nil {
++		return nil, err
++	}
++	return os.Open(path)
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/chrootuser/user_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package chrootuser
+ 
+@@ -15,7 +15,6 @@
+ 	"sync"
+ 
+ 	"go.podman.io/storage/pkg/reexec"
+-	"golang.org/x/sys/unix"
+ )
+ 
+ const (
+@@ -33,17 +32,13 @@
+ 		os.Exit(1)
+ 	}
+ 	// Our first parameter is the directory to chroot into.
+-	if err := unix.Chdir(flag.Arg(0)); err != nil {
+-		fmt.Fprintf(os.Stderr, "chdir(): %v", err)
+-		os.Exit(1)
+-	}
+-	if err := unix.Chroot(flag.Arg(0)); err != nil {
+-		fmt.Fprintf(os.Stderr, "chroot(): %v", err)
++	if err := enterRoot(flag.Arg(0)); err != nil {
++		fmt.Fprintf(os.Stderr, "%v", err)
+ 		os.Exit(1)
+ 	}
+ 	// Anything else is a file we want to dump out.
+ 	for _, filename := range flag.Args()[1:] {
+-		f, err := os.Open(filename)
++		f, err := openInRoot(flag.Arg(0), filename)
+ 		if err != nil {
+ 			fmt.Fprintf(os.Stderr, "open(%q): %v", filename, err)
+ 			status = 1
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go b/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/util/resource_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || darwin
++//go:build linux || freebsd || darwin || radix
+ 
+ package util //nolint:revive,nolintlint
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go b/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
+--- a/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
++++ b/go.podman.io_buildah@v1.46.0/pkg/util/uptime_radix.go
+@@ -0,0 +1,33 @@
++//go:build radix
++
++package util //nolint:revive,nolintlint
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"os"
++	"strconv"
++	"time"
++)
++
++// ReadUptime returns the time since the kernel started, from the
++// uptime_ns line of /processes/uptime (radix-proc(5)).
++func ReadUptime() (time.Duration, error) {
++	buf, err := os.ReadFile("/processes/uptime")
++	if err != nil {
++		return 0, err
++	}
++	for _, line := range bytes.Split(buf, []byte("\n")) {
++		key, value, ok := bytes.Cut(line, []byte(":"))
++		if !ok || string(bytes.TrimSpace(key)) != "uptime_ns" {
++			continue
++		}
++		nanoseconds, err := strconv.ParseInt(string(bytes.TrimSpace(value)), 10, 64)
++		if err != nil {
++			return 0, fmt.Errorf("reading uptime_ns of /processes/uptime: %w", err)
++		}
++		return time.Duration(nanoseconds), nil
++	}
++	return 0, errors.New("/processes/uptime has no uptime_ns line")
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/run_common.go b/go.podman.io_buildah@v1.46.0/run_common.go
+--- a/go.podman.io_buildah@v1.46.0/run_common.go
++++ b/go.podman.io_buildah@v1.46.0/run_common.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package buildah
+ 
+@@ -81,7 +81,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err = f.Chown(uid, gid); err != nil {
++	if err = idtools.SafeChown(f.Name(), uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 
+@@ -151,7 +151,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err := f.Chown(uid, gid); err != nil {
++	if err := idtools.SafeChown(f.Name(), uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 	if err := relabel(targetfile, b.MountLabel, false); err != nil {
+@@ -197,7 +197,7 @@
+ 		uid = chownOpts.UID
+ 		gid = chownOpts.GID
+ 	}
+-	if err := os.Chown(cfile, uid, gid); err != nil {
++	if err := idtools.SafeChown(cfile, uid, gid); err != nil {
+ 		return "", err
+ 	}
+ 	if err := relabel(cfile, b.MountLabel, false); err != nil {
+@@ -1917,7 +1917,7 @@
+ 	if err != nil {
+ 		return secretMountOrEnv{}, err
+ 	}
+-	if err := os.Lchown(ctrFileOnHost, int(hostUID), int(hostGID)); err != nil {
++	if err := idtools.SafeLchown(ctrFileOnHost, int(hostUID), int(hostGID)); err != nil {
+ 		return secretMountOrEnv{}, err
+ 	}
+ 	if err := os.Chmod(ctrFileOnHost, os.FileMode(mode)); err != nil {
+@@ -2026,7 +2026,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if err := os.Lchown(hostSock, int(hostUID), int(hostGID)); err != nil {
++	if err := idtools.SafeLchown(hostSock, int(hostUID), int(hostGID)); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	if err := os.Chmod(hostSock, os.FileMode(mode)); err != nil {
+@@ -2077,16 +2077,6 @@
+ 	return nil
+ }
+ 
+-// setPdeathsig sets a parent-death signal for the process
+-// the goroutine that starts the child process should lock itself to
+-// a native thread using runtime.LockOSThread() until the child exits
+-func setPdeathsig(cmd *exec.Cmd) {
+-	if cmd.SysProcAttr == nil {
+-		cmd.SysProcAttr = &syscall.SysProcAttr{}
+-	}
+-	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+-}
+-
+ func relabel(path, mountLabel string, shared bool) error {
+ 	if err := label.Relabel(path, mountLabel, shared); err != nil {
+ 		if !errors.Is(err, syscall.ENOTSUP) {
+diff -ruN a/go.podman.io_buildah@v1.46.0/run_pdeathsig.go b/go.podman.io_buildah@v1.46.0/run_pdeathsig.go
+--- a/go.podman.io_buildah@v1.46.0/run_pdeathsig.go
++++ b/go.podman.io_buildah@v1.46.0/run_pdeathsig.go
+@@ -0,0 +1,18 @@
++//go:build linux || freebsd
++
++package buildah
++
++import (
++	"os/exec"
++	"syscall"
++)
++
++// setPdeathsig sets a parent-death signal for the process
++// the goroutine that starts the child process should lock itself to
++// a native thread using runtime.LockOSThread() until the child exits
++func setPdeathsig(cmd *exec.Cmd) {
++	if cmd.SysProcAttr == nil {
++		cmd.SysProcAttr = &syscall.SysProcAttr{}
++	}
++	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/run_radix.go b/go.podman.io_buildah@v1.46.0/run_radix.go
+--- a/go.podman.io_buildah@v1.46.0/run_radix.go
++++ b/go.podman.io_buildah@v1.46.0/run_radix.go
+@@ -0,0 +1,788 @@
++//go:build radix
++
++package buildah
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"os/signal"
++	"path/filepath"
++	"slices"
++	"strings"
++	"syscall"
++
++	"github.com/docker/go-units"
++	"github.com/opencontainers/runtime-spec/specs-go"
++	"github.com/opencontainers/runtime-tools/generate"
++	"github.com/sirupsen/logrus"
++	"go.podman.io/buildah/copier"
++	"go.podman.io/buildah/define"
++	"go.podman.io/buildah/internal"
++	"go.podman.io/buildah/internal/tmpdir"
++	"go.podman.io/buildah/pkg/parse"
++	butil "go.podman.io/buildah/pkg/util"
++	"go.podman.io/buildah/util"
++	"go.podman.io/common/libnetwork/etchosts"
++	"go.podman.io/common/libnetwork/resolvconf"
++	netUtil "go.podman.io/common/libnetwork/util"
++	"go.podman.io/common/pkg/capabilities"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/image/v5/types"
++	"go.podman.io/storage/pkg/idtools"
++	"go.podman.io/storage/pkg/ioutils"
++	"go.podman.io/storage/pkg/lockfile"
++	"go.podman.io/storage/pkg/stringid"
++	"go.podman.io/storage/pkg/unshare"
++)
++
++const (
++	// hullNetworkAnnotation names the network a container's space is put
++	// on: the person's default one when it is left out (hull(1)).
++	hullNetworkAnnotation = "org.dukovo.hull.network"
++	// hullNoNetwork is the value of hullNetworkAnnotation for a container
++	// that is on no network.
++	hullNoNetwork = "none"
++)
++
++// setChildProcess is not used on Dukovo: the first process of a container is
++// the child of the container's keeper, never of the program that runs it.
++func setChildProcess() error {
++	return errors.New("a runtime's process is not a child of its caller on Dukovo")
++}
++
++// setPdeathsig does nothing: Radix has no signal for the death of a parent.
++// Only runUsingRuntime, which is not used, makes a child that needs one.
++func setPdeathsig(_ *exec.Cmd) {}
++
++// RunContext runs the specified command in the container's root filesystem
++// through the OCI runtime, which is Hull. The specification is made as
++// run_linux.go makes Linux's, less what Hull does not take (devices, hooks,
++// terminals, labels and overlay mounts), and Hull's `run` creates the
++// container, runs it to its end and gives its status.
++func (b *Builder) RunContext(ctx context.Context, command []string, options RunOptions) error {
++	select {
++	case <-ctx.Done():
++		return ctx.Err()
++	default:
++	}
++
++	var runArtifacts *runMountArtifacts
++	if len(options.ExternalImageMounts) > 0 {
++		defer func() {
++			if runArtifacts == nil {
++				// we didn't add ExternalImageMounts to the
++				// list of images that we're going to unmount
++				// yet and make a deferred call that cleans
++				// them up, but the caller is expecting us to
++				// unmount these for them because we offered to
++				for _, image := range options.ExternalImageMounts {
++					if _, err := b.store.UnmountImage(image, false); err != nil {
++						logrus.Debugf("umounting image %q: %v", image, err)
++					}
++				}
++			}
++		}()
++	}
++
++	if len(options.Devices) > 0 || len(options.DeviceSpecs) > 0 || len(b.Devices) > 0 || len(b.DeviceSpecs) > 0 {
++		return errors.New("devices are not given to containers on Dukovo")
++	}
++
++	p, err := os.MkdirTemp(tmpdir.GetTempDir(), define.Package)
++	if err != nil {
++		return err
++	}
++	path, err := filepath.EvalSymlinks(p)
++	if err != nil {
++		return err
++	}
++	logrus.Debugf("using %q to hold bundle data", path)
++	defer func() {
++		if err2 := os.RemoveAll(path); err2 != nil {
++			logrus.Errorf("error removing %q: %v", path, err2)
++		}
++	}()
++
++	gp, err := generate.New("linux")
++	if err != nil {
++		return fmt.Errorf("generating new 'linux' runtime spec: %w", err)
++	}
++	g := &gp
++
++	isolation := options.Isolation
++	if isolation == IsolationDefault {
++		isolation = b.Isolation
++		if isolation == IsolationDefault {
++			isolation, err = parse.IsolationOption("")
++			if err != nil {
++				logrus.Debugf("got %v while trying to determine default isolation, guessing OCI", err)
++				isolation = IsolationOCI
++			} else if isolation == IsolationDefault {
++				isolation = IsolationOCI
++			}
++		}
++	}
++	if isolation == IsolationChroot {
++		return errors.New("chroot isolation is not supported on Dukovo: a RUN step runs in a container of Hull's")
++	}
++	if err := checkAndOverrideIsolationOptions(isolation, &options); err != nil {
++		return err
++	}
++
++	// Pass a fixed environment to match docker build because passing the whole containers.conf instead would cause
++	// subtle and hard-to-debug differences. Proxy variables are the exception, as they are read from containers.conf in configureEnvironment.
++	if err := b.configureEnvironment(g, options, []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}); err != nil {
++		return err
++	}
++
++	if b.CommonBuildOpts == nil {
++		return fmt.Errorf("invalid format on container you must recreate the container")
++	}
++
++	if err := addCommonOptsToSpec(b.CommonBuildOpts, g); err != nil {
++		return err
++	}
++
++	workDir := b.WorkDir()
++	if options.WorkingDir != "" {
++		g.SetProcessCwd(options.WorkingDir)
++		workDir = options.WorkingDir
++	} else if b.WorkDir() != "" {
++		g.SetProcessCwd(b.WorkDir())
++		workDir = b.WorkDir()
++	}
++	if workDir == "" {
++		workDir = string(os.PathSeparator)
++	}
++	mountPoint, err := b.Mount(b.MountLabel)
++	if err != nil {
++		return fmt.Errorf("mounting container %q: %w", b.ContainerID, err)
++	}
++	defer func() {
++		if err := b.Unmount(); err != nil {
++			logrus.Errorf("error unmounting container: %v", err)
++		}
++	}()
++	g.SetRootPath(mountPoint)
++	if len(command) > 0 {
++		command = runLookupPath(g, command)
++		g.SetProcessArgs(command)
++	} else {
++		g.SetProcessArgs(nil)
++	}
++
++	setupTerminal(g, options.Terminal, options.TerminalSize)
++	if g.Config.Process.Terminal {
++		return errors.New("a terminal for a RUN step is not supported on Dukovo: run the command without one")
++	}
++
++	if err := b.configureNamespaces(g, &options); err != nil {
++		return err
++	}
++
++	if _, err := b.configureUIDGID(g, mountPoint, options); err != nil {
++		return err
++	}
++
++	g.SetProcessNoNewPrivileges(b.CommonBuildOpts.NoNewPrivileges)
++
++	// Now grab the spec from the generator.  Set the generator to nil so that future contributors
++	// will quickly be able to tell that they're supposed to be modifying the spec directly from here.
++	spec := g.Config
++	g = nil
++
++	// Set the seccomp configuration using the specified profile name.  Some syscalls are
++	// allowed if certain capabilities are to be granted (example: CAP_SYS_CHROOT and chroot),
++	// so we sorted out the capabilities lists first.
++	if err = setupSeccomp(spec, b.CommonBuildOpts.SeccompProfilePath); err != nil {
++		return err
++	}
++
++	uid, gid := spec.Process.User.UID, spec.Process.User.GID
++	if spec.Linux != nil {
++		uid, gid, err = util.GetHostIDs(spec.Linux.UIDMappings, spec.Linux.GIDMappings, uid, gid)
++		if err != nil {
++			return err
++		}
++	}
++	idPair := &idtools.IDPair{UID: int(uid), GID: int(gid)}
++
++	mode := os.FileMode(0o755)
++	coptions := copier.MkdirOptions{
++		ChownNew: idPair,
++		ChmodNew: &mode,
++	}
++	if err := copier.MkdirContext(ctx, mountPoint, filepath.Join(mountPoint, spec.Process.Cwd), coptions); err != nil {
++		return err
++	}
++
++	bindFiles := make(map[string]string)
++	volumes := b.Volumes()
++
++	// Figure out who owns files that will appear to be owned by UID/GID 0 in the container.
++	rootUID, rootGID, err := util.GetHostRootIDs(spec)
++	if err != nil {
++		return err
++	}
++	rootIDPair := &idtools.IDPair{UID: int(rootUID), GID: int(rootGID)}
++
++	// A container on a network of Hull's has the machine's resolver at its
++	// gateway and no network of Buildah's to set up, so the files are
++	// complete before the container is made.
++	hostsFile := ""
++	if !options.NoHosts && !slices.Contains(volumes, config.DefaultHostsFile) && options.ConfigureNetwork != define.NetworkDisabled {
++		hostsFile, err = b.createHostsFile(path, rootIDPair)
++		if err != nil {
++			return err
++		}
++		bindFiles[config.DefaultHostsFile] = hostsFile
++
++		var entries etchosts.HostEntries
++		// add host entry for local ip when running in host network
++		if spec.Hostname != "" && !hasNamespace(spec, specs.NetworkNamespace) {
++			if ip := netUtil.GetLocalIP(); ip != "" {
++				entries = append(entries, etchosts.HostEntry{
++					Names: []string{spec.Hostname},
++					IP:    ip,
++				})
++			}
++		}
++		if err := b.addHostsEntries(hostsFile, mountPoint, entries, nil, ""); err != nil {
++			return err
++		}
++	}
++
++	if !options.NoHostname && !slices.Contains(volumes, "/etc/hostname") {
++		hostnameFile, err := b.generateHostname(path, spec.Hostname, rootIDPair)
++		if err != nil {
++			return err
++		}
++		bindFiles["/etc/hostname"] = hostnameFile
++	}
++
++	if !slices.Contains(volumes, resolvconf.DefaultResolvConf) && options.ConfigureNetwork != define.NetworkDisabled && (len(b.CommonBuildOpts.DNSServers) != 1 || strings.ToLower(b.CommonBuildOpts.DNSServers[0]) != "none") {
++		resolvFile, err := b.createResolvConf(path, rootIDPair)
++		if err != nil {
++			return err
++		}
++		bindFiles[resolvconf.DefaultResolvConf] = resolvFile
++		if err := b.addResolvConfEntries(resolvFile, nil, spec, false, true); err != nil {
++			return err
++		}
++	}
++
++	runMountInfo := runMountInfo{
++		WorkDir:          workDir,
++		ContextDir:       options.ContextDir,
++		Secrets:          options.Secrets,
++		SSHSources:       options.SSHSources,
++		StageMountPoints: options.StageMountPoints,
++		SystemContext:    options.SystemContext,
++	}
++
++	runArtifacts, err = b.setupMounts(ctx, mountPoint, spec, path, options.Mounts, bindFiles, volumes, options.CompatBuiltinVolumes, b.CommonBuildOpts.Volumes, options.RunMounts, runMountInfo)
++	if err != nil {
++		return fmt.Errorf("resolving mountpoints for container %q: %w", b.ContainerID, err)
++	}
++
++	// following run was called from `buildah run`
++	// and some images were mounted for this run
++	// add them to cleanup artifacts
++	if len(options.ExternalImageMounts) > 0 {
++		runArtifacts.MountedImages = append(runArtifacts.MountedImages, options.ExternalImageMounts...)
++	}
++
++	defer func() {
++		if err := b.cleanupRunMounts(runArtifacts); err != nil {
++			options.Logger.Errorf("unable to cleanup run mounts %v", err)
++		}
++	}()
++
++	// Create any mount points that we need that aren't already present in
++	// the rootfs.
++	createdMountTargets, err := b.createMountTargets(ctx, spec)
++	if err != nil {
++		return fmt.Errorf("ensuring mount targets for container %q: %w", b.ContainerID, err)
++	}
++	defer func() {
++		// Attempt to clean up mount targets for the sake of builds
++		// that don't commit and rebase at each step, and people using
++		// `buildah run` more than once, who don't expect empty mount
++		// points to stick around.  They'll still get filtered out at
++		// commit-time if another concurrent Run() is keeping something
++		// busy.
++		if _, err := copier.ConditionalRemoveContext(ctx, mountPoint, mountPoint, copier.ConditionalRemoveOptions{
++			UIDMap: b.store.UIDMap(),
++			GIDMap: b.store.GIDMap(),
++			Paths:  createdMountTargets,
++		}); err != nil {
++			options.Logger.Errorf("unable to cleanup run mount targets %v", err)
++		}
++	}()
++
++	err = b.runUsingHull(ctx, options, spec, path, define.Package+"-"+filepath.Base(path))
++	return checkExitCodeError(err, options.ValidExitCodes)
++}
++
++// runUsingHull writes the specification as the bundle's config.json and runs
++// it with the runtime's `run`: Hull creates the container, starts it, waits
++// for its first process, deletes the container and exits with the process's
++// status, passing on the signals it gets. runUsingRuntime's own steps are
++// not taken, as the first process is the keeper's child, not the caller's,
++// and its status cannot be waited for.
++func (b *Builder) runUsingHull(ctx context.Context, options RunOptions, spec *specs.Spec, bundlePath, containerName string) error {
++	ociRuntime := options.Runtime
++	if ociRuntime == "" {
++		ociRuntime = util.Runtime()
++	}
++	if localRuntime := util.FindLocalRuntime(ociRuntime); localRuntime != "" {
++		ociRuntime = localRuntime
++	}
++
++	specBytes, err := json.Marshal(spec)
++	if err != nil {
++		return fmt.Errorf("encoding configuration %#v as json: %w", spec, err)
++	}
++	if err = ioutils.AtomicWriteFile(filepath.Join(bundlePath, "config.json"), specBytes, 0o600); err != nil {
++		return fmt.Errorf("storing runtime configuration: %w", err)
++	}
++	logrus.Debugf("config = %v", string(specBytes))
++
++	args := append(slices.Clone(options.Args), "run", "--bundle", bundlePath)
++	if options.NoPivot {
++		args = append(args, "--no-pivot")
++	}
++	args = append(args, containerName)
++	cmd := exec.CommandContext(ctx, ociRuntime, args...)
++	cmd.Dir = bundlePath
++	cmd.Stdin = options.Stdin
++	if cmd.Stdin == nil {
++		cmd.Stdin = os.Stdin
++	}
++	cmd.Stdout = options.Stdout
++	if cmd.Stdout == nil {
++		cmd.Stdout = os.Stdout
++	}
++	cmd.Stderr = options.Stderr
++	if cmd.Stderr == nil {
++		cmd.Stderr = os.Stderr
++	}
++
++	logrus.Debugf("Running %q", cmd.Args)
++	if err := cmd.Start(); err != nil {
++		return fmt.Errorf("while starting runtime: %w", err)
++	}
++	interrupted := make(chan os.Signal, 100)
++	go func() {
++		for receivedSignal := range interrupted {
++			if err := cmd.Process.Signal(receivedSignal); err != nil {
++				logrus.Infof("%v while attempting to forward %v to the runtime", err, receivedSignal)
++			}
++		}
++	}()
++	signal.Notify(interrupted, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
++	err = cmd.Wait()
++	signal.Stop(interrupted)
++	close(interrupted)
++	if err != nil {
++		return fmt.Errorf("while running runtime: %w", err)
++	}
++	return nil
++}
++
++// hasNamespace reports whether the specification gives the container a
++// namespace of the type of its own or one to join.
++func hasNamespace(spec *specs.Spec, namespaceType specs.LinuxNamespaceType) bool {
++	if spec.Linux == nil {
++		return false
++	}
++	return slices.ContainsFunc(spec.Linux.Namespaces, func(ns specs.LinuxNamespace) bool {
++		return ns.Type == namespaceType
++	})
++}
++
++// addCommonOptsToSpec puts the resource limits and rlimits of the build's
++// options in the specification. Hull takes the memory limit and the CPU
++// shares of linux.resources (hull(1)): a build option for what it does not
++// take is refused, never ignored.
++func addCommonOptsToSpec(commonOpts *define.CommonBuildOptions, g *generate.Generator) error {
++	switch {
++	case commonOpts.CPUPeriod != 0 || commonOpts.CPUQuota != 0:
++		return errors.New("a CPU period or quota is not supported on Dukovo")
++	case commonOpts.CPUSetCPUs != "" || commonOpts.CPUSetMems != "":
++		return errors.New("a CPU set is not supported on Dukovo")
++	case commonOpts.MemorySwap != 0:
++		return errors.New("a memory swap limit is not supported on Dukovo")
++	case commonOpts.CgroupParent != "":
++		return errors.New("a cgroup parent is not supported on Dukovo")
++	}
++	if commonOpts.CPUShares != 0 {
++		g.SetLinuxResourcesCPUShares(commonOpts.CPUShares)
++	}
++	if commonOpts.Memory != 0 {
++		g.SetLinuxResourcesMemoryLimit(commonOpts.Memory)
++	}
++
++	defaultContainerConfig, err := config.Default()
++	if err != nil {
++		return fmt.Errorf("failed to get container config: %w", err)
++	}
++	// Other process resource limits
++	if err := addRlimits(commonOpts.Ulimit, g, defaultContainerConfig.Containers.DefaultUlimits.Get()); err != nil {
++		return err
++	}
++
++	logrus.Debugf("Resources: %#v", commonOpts)
++	return nil
++}
++
++// setupSpecialMountSpecChanges changes nothing: the specification's own
++// mounts are the ones Hull attaches.
++func setupSpecialMountSpecChanges(spec *specs.Spec, shmSize string) ([]specs.Mount, error) {
++	return spec.Mounts, nil
++}
++
++// getCacheMount is not supported.
++func (b *Builder) getCacheMount(ctx context.Context, sys *types.SystemContext, tokens []string, stageMountPoints map[string]internal.StageMountDetails, idMaps IDMaps, workDir, tmpDir string) (*specs.Mount, string, string, string, *lockfile.LockFile, error) {
++	return nil, "", "", "", nil, errors.New("cache mounts not supported on Dukovo")
++}
++
++// runSetupVolumeMounts makes the bind mounts of the run's mounts and of the
++// container's volumes. An overlay mount (the O option) needs a mount that Hull
++// does not make, and the U option a change of owners that the layers' records
++// do not take; both are refused.
++func (b *Builder) runSetupVolumeMounts(mountLabel string, volumeMounts []string, optionMounts []specs.Mount, idMaps IDMaps) (mounts []specs.Mount, overlayDirs []string, Err error) {
++	parseMount := func(mountType, host, container string, options []string) (specs.Mount, error) {
++		var foundrw, foundro bool
++		for _, opt := range options {
++			switch opt {
++			case "rw":
++				foundrw = true
++			case "ro":
++				foundro = true
++			case "O":
++				return specs.Mount{}, errors.New("an overlay mount is not supported on Dukovo")
++			case "U":
++				return specs.Mount{}, errors.New("a change of the owners of a mount is not supported on Dukovo")
++			}
++		}
++		if !foundrw && !foundro {
++			options = append(options, "rw")
++		}
++		// There are no labels to set: z and Z only name how to label.
++		options = slices.DeleteFunc(options, func(o string) bool { return o == "z" || o == "Z" })
++		if mountType != "tmpfs" {
++			mountType = "bind"
++			options = append(options, "rbind")
++		}
++		return specs.Mount{
++			Destination: container,
++			Type:        mountType,
++			Source:      host,
++			Options:     options,
++		}, nil
++	}
++
++	// Bind mount volumes specified for this particular Run() invocation
++	for _, i := range optionMounts {
++		logrus.Debugf("setting up mounted volume at %q", i.Destination)
++		mount, err := parseMount(i.Type, i.Source, i.Destination, i.Options)
++		if err != nil {
++			return nil, nil, err
++		}
++		mounts = append(mounts, mount)
++	}
++	// Bind mount volumes given by the user when the container was created
++	for _, i := range volumeMounts {
++		var options []string
++		spliti := parse.SplitStringWithColonEscape(i)
++		if len(spliti) > 2 {
++			options = strings.Split(spliti[2], ",")
++		}
++		mount, err := parseMount("bind", spliti[0], spliti[1], options)
++		if err != nil {
++			return nil, nil, err
++		}
++		mounts = append(mounts, mount)
++	}
++	return mounts, nil, nil
++}
++
++func setupCapAdd(g *generate.Generator, caps ...string) error {
++	for _, cap := range caps {
++		if err := g.AddProcessCapabilityBounding(cap); err != nil {
++			return fmt.Errorf("adding %q to the bounding capability set: %w", cap, err)
++		}
++		if err := g.AddProcessCapabilityEffective(cap); err != nil {
++			return fmt.Errorf("adding %q to the effective capability set: %w", cap, err)
++		}
++		if err := g.AddProcessCapabilityPermitted(cap); err != nil {
++			return fmt.Errorf("adding %q to the permitted capability set: %w", cap, err)
++		}
++	}
++	return nil
++}
++
++func setupCapDrop(g *generate.Generator, caps ...string) error {
++	for _, cap := range caps {
++		if err := g.DropProcessCapabilityBounding(cap); err != nil {
++			return fmt.Errorf("removing %q from the bounding capability set: %w", cap, err)
++		}
++		if err := g.DropProcessCapabilityEffective(cap); err != nil {
++			return fmt.Errorf("removing %q from the effective capability set: %w", cap, err)
++		}
++		if err := g.DropProcessCapabilityPermitted(cap); err != nil {
++			return fmt.Errorf("removing %q from the permitted capability set: %w", cap, err)
++		}
++	}
++	return nil
++}
++
++// setupCapabilities gives the process the default capabilities, with those
++// added and without those dropped, as run_linux.go does.
++func setupCapabilities(g *generate.Generator, defaultCapabilities, adds, drops []string) error {
++	g.ClearProcessCapabilities()
++	if err := setupCapAdd(g, defaultCapabilities...); err != nil {
++		return err
++	}
++	for _, c := range adds {
++		if strings.ToLower(c) == "all" {
++			adds = capabilities.AllCapabilities()
++			break
++		}
++	}
++	for _, c := range drops {
++		if strings.ToLower(c) == "all" {
++			g.ClearProcessCapabilities()
++			return nil
++		}
++	}
++	if err := setupCapAdd(g, adds...); err != nil {
++		return err
++	}
++	return setupCapDrop(g, drops...)
++}
++
++// runConfigureNetwork is not used: a container's network is Hull's, made
++// when the container is created (configureNamespaces).
++func (b *Builder) runConfigureNetwork(pid int, isolation define.Isolation, options RunOptions, networkString string, containerName string, hostnames []string) (func(), *netResult, error) {
++	return nil, nil, errors.New("Buildah does not set up a container's network on Dukovo: Hull does")
++}
++
++// setupNamespaces puts the namespaces the options ask for in the
++// specification, as run_linux.go does, and says which network the
++// container's own network space is to be on: the value for the annotation
++// hullNetworkAnnotation, empty for Hull's default network.
++func setupNamespaces(g *generate.Generator, namespaceOptions define.NamespaceOptions, idmapOptions define.IDMappingOptions, policy define.NetworkConfigurationPolicy) (networkName string, configureUTS bool, err error) {
++	configureUserns := false
++	specifiedNetwork := false
++	for _, namespaceOption := range namespaceOptions {
++		switch namespaceOption.Name {
++		case string(specs.UserNamespace):
++			configureUserns = false
++			if !namespaceOption.Host && namespaceOption.Path == "" {
++				configureUserns = true
++			}
++		case string(specs.NetworkNamespace):
++			specifiedNetwork = true
++			// A name that is not a path is a network's.
++			if !namespaceOption.Host && namespaceOption.Path != "" && !filepath.IsAbs(namespaceOption.Path) {
++				networkName = namespaceOption.Path
++				namespaceOption.Path = ""
++			}
++		case string(specs.UTSNamespace):
++			configureUTS = false
++			if !namespaceOption.Host && namespaceOption.Path == "" {
++				configureUTS = true
++			}
++		}
++		if namespaceOption.Host {
++			if err := g.RemoveLinuxNamespace(namespaceOption.Name); err != nil {
++				return "", false, fmt.Errorf("removing %q namespace for run: %w", namespaceOption.Name, err)
++			}
++		} else if err := g.AddOrReplaceLinuxNamespace(namespaceOption.Name, namespaceOption.Path); err != nil {
++			if namespaceOption.Path == "" {
++				return "", false, fmt.Errorf("adding new %q namespace for run: %w", namespaceOption.Name, err)
++			}
++			return "", false, fmt.Errorf("adding %q namespace %q for run: %w", namespaceOption.Name, namespaceOption.Path, err)
++		}
++	}
++
++	// Nothing re-executes in a user namespace on Dukovo, so a person's
++	// container makes its own, with the person as its root, and the ids are
++	// the host's own, not the ones of a namespace the runtime runs in.
++	if len(idmapOptions.UIDMap) > 0 || len(idmapOptions.GIDMap) > 0 || configureUserns {
++		if err := g.AddOrReplaceLinuxNamespace(string(specs.UserNamespace), ""); err != nil {
++			return "", false, fmt.Errorf("adding new %q namespace for run: %w", string(specs.UserNamespace), err)
++		}
++		hostUIDMap, hostGIDMap, err := unshare.GetHostIDMappings("")
++		if err != nil {
++			return "", false, err
++		}
++		uidMap, gidMap := idmapOptions.UIDMap, idmapOptions.GIDMap
++		if len(uidMap) == 0 {
++			uidMap = hostUIDMap
++		}
++		if len(gidMap) == 0 {
++			gidMap = hostGIDMap
++		}
++		for _, m := range uidMap {
++			g.AddLinuxUIDMapping(m.HostID, m.ContainerID, m.Size)
++		}
++		for _, m := range gidMap {
++			g.AddLinuxGIDMapping(m.HostID, m.ContainerID, m.Size)
++		}
++		if !specifiedNetwork {
++			if err := g.AddOrReplaceLinuxNamespace(string(specs.NetworkNamespace), ""); err != nil {
++				return "", false, fmt.Errorf("adding new %q namespace for run: %w", string(specs.NetworkNamespace), err)
++			}
++		}
++	} else {
++		if err := g.RemoveLinuxNamespace(string(specs.UserNamespace)); err != nil {
++			return "", false, fmt.Errorf("removing %q namespace for run: %w", string(specs.UserNamespace), err)
++		}
++		if !specifiedNetwork {
++			if err := g.RemoveLinuxNamespace(string(specs.NetworkNamespace)); err != nil {
++				return "", false, fmt.Errorf("removing %q namespace for run: %w", string(specs.NetworkNamespace), err)
++			}
++		}
++	}
++	return networkName, configureUTS, nil
++}
++
++// configureNamespaces sets the namespaces, the host name and the network
++// of the container in the specification. A container with a network space
++// of its own is on the person's default network, which reaches the machine
++// and, through it, the outside (ADR 0638), unless the options say a network
++// or none.
++func (b *Builder) configureNamespaces(g *generate.Generator, options *RunOptions) error {
++	defaultNamespaceOptions, err := DefaultNamespaceOptions()
++	if err != nil {
++		return err
++	}
++
++	namespaceOptions := defaultNamespaceOptions
++	namespaceOptions.AddOrReplace(b.NamespaceOptions...)
++	namespaceOptions.AddOrReplace(options.NamespaceOptions...)
++
++	networkPolicy := options.ConfigureNetwork
++	// Nothing was specified explicitly so network policy should be inherited from builder
++	if networkPolicy == NetworkDefault {
++		networkPolicy = b.ConfigureNetwork
++
++		// If builder policy was NetworkDisabled and
++		// we want to disable network for this run.
++		// reset options.ConfigureNetwork to NetworkDisabled
++		// since it will be treated as source of truth later.
++		if networkPolicy == NetworkDisabled {
++			options.ConfigureNetwork = networkPolicy
++		}
++	}
++	if networkPolicy == NetworkDisabled {
++		namespaceOptions.AddOrReplace(define.NamespaceOptions{{Name: string(specs.NetworkNamespace), Host: false}}...)
++	}
++	networkName, configureUTS, err := setupNamespaces(g, namespaceOptions, b.IDMappingOptions, networkPolicy)
++	if err != nil {
++		return err
++	}
++
++	if hasNamespace(g.Config, specs.NetworkNamespace) && !hasNamespacePath(g.Config, specs.NetworkNamespace) {
++		switch {
++		case networkPolicy == NetworkDisabled:
++			g.AddAnnotation(hullNetworkAnnotation, hullNoNetwork)
++		case strings.Contains(networkName, ","):
++			return fmt.Errorf("a RUN step is on one network, not %q", networkName)
++		case networkName != "":
++			g.AddAnnotation(hullNetworkAnnotation, networkName)
++		}
++	}
++
++	if configureUTS {
++		if options.Hostname != "" {
++			g.SetHostname(options.Hostname)
++		} else if b.Hostname() != "" {
++			g.SetHostname(b.Hostname())
++		} else {
++			hostname := stringid.TruncateID(b.ContainerID)
++			defConfig, err := config.Default()
++			if err != nil {
++				return fmt.Errorf("failed to get container config: %w", err)
++			}
++			if defConfig.Containers.ContainerNameAsHostName {
++				if mapped := mapContainerNameToHostname(b.Container); mapped != "" {
++					hostname = mapped
++				}
++			}
++			g.SetHostname(hostname)
++		}
++	} else {
++		g.SetHostname("")
++	}
++
++	found := false
++	spec := g.Config
++	for i := range spec.Process.Env {
++		if strings.HasPrefix(spec.Process.Env[i], "HOSTNAME=") {
++			found = true
++			break
++		}
++	}
++	if !found {
++		spec.Process.Env = append(spec.Process.Env, fmt.Sprintf("HOSTNAME=%s", spec.Hostname))
++	}
++
++	return nil
++}
++
++// hasNamespacePath reports whether the specification joins the namespace of
++// the type by a path.
++func hasNamespacePath(spec *specs.Spec, namespaceType specs.LinuxNamespaceType) bool {
++	if spec.Linux == nil {
++		return false
++	}
++	return slices.ContainsFunc(spec.Linux.Namespaces, func(ns specs.LinuxNamespace) bool {
++		return ns.Type == namespaceType && ns.Path != ""
++	})
++}
++
++// runSetupBoundFiles binds each of bindFiles. Hull binds every mount, so
++// none carries bind.NoBindOption, the mark of a file in the bundle that
++// Buildah binds itself on Linux.
++func runSetupBoundFiles(_ string, bindFiles map[string]string) (mounts []specs.Mount) {
++	for dest, src := range bindFiles {
++		mounts = append(mounts, specs.Mount{
++			Source:      src,
++			Destination: dest,
++			Type:        "bind",
++			Options:     []string{"rbind"},
++		})
++	}
++	return mounts
++}
++
++func addRlimits(ulimit []string, g *generate.Generator, defaultUlimits []string) error {
++	var (
++		ul  *units.Ulimit
++		err error
++	)
++
++	ulimit = append(defaultUlimits, ulimit...)
++	for _, u := range ulimit {
++		if ul, err = butil.ParseUlimit(u); err != nil {
++			return fmt.Errorf("ulimit option %q requires name=SOFT:HARD, failed to be parsed: %w", u, err)
++		}
++
++		g.AddProcessRlimits("RLIMIT_"+strings.ToUpper(ul.Name), uint64(ul.Hard), uint64(ul.Soft))
++	}
++	return nil
++}
++
++// runMakeStdioPipe is not used: hull's own standard input, output and error
++// are the process's (runUsingHull).
++func runMakeStdioPipe(uid, gid int) ([][]int, error) {
++	return nil, errors.New("Buildah relays no standard input and output of a container on Dukovo")
++}
+diff -ruN a/go.podman.io_buildah@v1.46.0/run_unsupported.go b/go.podman.io_buildah@v1.46.0/run_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/run_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/run_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin && !freebsd
++//go:build !linux && !darwin && !freebsd && !radix
+ 
+ package buildah
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/seccomp.go b/go.podman.io_buildah@v1.46.0/seccomp.go
+--- a/go.podman.io_buildah@v1.46.0/seccomp.go
++++ b/go.podman.io_buildah@v1.46.0/seccomp.go
+@@ -1,4 +1,4 @@
+-//go:build seccomp && linux
++//go:build (seccomp && linux) || radix
+ 
+ package buildah
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/seccomp_unsupported.go b/go.podman.io_buildah@v1.46.0/seccomp_unsupported.go
+--- a/go.podman.io_buildah@v1.46.0/seccomp_unsupported.go
++++ b/go.podman.io_buildah@v1.46.0/seccomp_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !seccomp || !linux
++//go:build (!seccomp || !linux) && !radix
+ 
+ package buildah
+ 
+diff -ruN a/go.podman.io_buildah@v1.46.0/util/util_unix.go b/go.podman.io_buildah@v1.46.0/util/util_unix.go
+--- a/go.podman.io_buildah@v1.46.0/util/util_unix.go
++++ b/go.podman.io_buildah@v1.46.0/util/util_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd || netbsd
++//go:build linux || darwin || freebsd || netbsd || radix
+ 
+ package util //nolint:revive,nolintlint
+ 

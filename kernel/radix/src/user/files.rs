@@ -43,12 +43,14 @@ use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
+use radix_net::ports::Ranges;
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::view::AttachFlags;
 use radix_vfs::writes::Writer;
 use radix_vfs::{
-    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, SliceMut, Who, want,
+    Access, AccessChange, FsKind, In, Kind, NodeRef, Out, PATH_MAX, Setting, Slice, SliceMut, Who,
+    want,
 };
 
 use super::account::Account;
@@ -694,6 +696,99 @@ fn clone_range(user: &UserRef, file: &FileRef, range: [u64; 4]) -> Result<()> {
         radix_vfs::Error::NotSupported => Kernel::NotSupported.status(0),
         err => fs::status(err),
     })
+}
+
+/// The most [`send_file_of`] reads at once, into the kernel's memory.
+const SEND_FILE_PIECE: usize = 64 * 1024;
+
+/// Linux's `sendfile` (radix-linux(7)): up to `count` bytes of the file in
+/// the caller's slot `from`, read at `offset`, or with CURRENT at its
+/// description's offset, written to the file `found` designates as a
+/// `write` would, a piece of at most [`SEND_FILE_PIECE`] bytes at a time
+/// through the kernel's memory. It stops at the end of the file, at a
+/// write that takes fewer bytes than it was given, or at an error, which
+/// is the call's only if nothing was sent, as on Linux. A description read
+/// at CURRENT moves past what was sent. Only a file's node is read, as
+/// Linux reads only what it could map, and nothing is written to a
+/// description that appends: invalid_argument. The count sent, and the
+/// offset after it.
+pub(super) fn send_file_of(
+    user: &UserRef,
+    found: &Found,
+    from: u32,
+    offset: u64,
+    count: u64,
+) -> Result<(u64, u64)> {
+    let to = file_of(found, Rights::WRITE)?;
+    let (_, source) = objects::file(user.cspace, from, Rights::READ)?;
+    if source.is_special() || to.description().append {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let piece = usize::try_from(count).unwrap_or(usize::MAX).min(SEND_FILE_PIECE);
+    let mut buffer = radix_mm::bytes::zeroed(piece, HEAP.with(Flags::MAY_SLEEP))
+        .map_err(|_| error(Kernel::NoMemory))?;
+    let mut at = if offset == file::CURRENT { *source.offset.lock() } else { offset };
+    let mut sent = 0u64;
+    let stopped = loop {
+        let want = usize::try_from(count - sent).unwrap_or(usize::MAX).min(piece);
+        if want == 0 {
+            break Ok(());
+        }
+        let read = match read_into(user, &source, at, &mut SliceMut(&mut buffer[..want]), false) {
+            Ok(0) => break Ok(()),
+            Ok(read) => read,
+            Err(err) => break Err(err),
+        };
+        let data = &buffer[..usize::try_from(read).unwrap_or(want)];
+        let written = match write_from(user, to, file::CURRENT, &Slice(data), false, false) {
+            Ok(written) => written,
+            Err(err) => break Err(err),
+        };
+        sent += written;
+        at += written;
+        if written < read {
+            break Ok(());
+        }
+    };
+    if offset == file::CURRENT {
+        *source.offset.lock() = at;
+    }
+    match stopped {
+        Err(err) if sent == 0 => Err(err),
+        _ => Ok((sent, at)),
+    }
+}
+
+/// Linux's `fallocate` of mode 0 or FALLOC_FL_KEEP_SIZE (radix-linux(7)):
+/// the file `found` designates, open for writing, becomes `end` bytes long
+/// if it is shorter and `keep_size` is false, as `set_size` makes it,
+/// under the caller's RLIMIT_FSIZE. No filesystem of Radix keeps room ahead
+/// of writes, so that is all it does. As Linux's checks come: a pipe is
+/// invalid_argument, anything else but a filesystem's regular file
+/// not_supported, and an end past the largest offset too_big.
+pub(super) fn allocate_of(user: &UserRef, found: &Found, end: u64, keep_size: bool) -> Result<()> {
+    let file = file_of(found, Rights::WRITE)?;
+    match target(file) {
+        Target::Pipe(_) => return Err(error(Kernel::InvalidArgument)),
+        Target::Node if file.at.node.stat().kind == radix_vfs::Kind::File => {}
+        _ => return Err(error(Kernel::NotSupported)),
+    }
+    if end > i64::MAX as u64 {
+        return Err(FileError::TooBig.status(0));
+    }
+    file.at.writable().map_err(fs::status)?;
+    // Like the C library's posix_fallocate, it looks at the size and then
+    // sets it: a write that makes the file longer in between is cut back
+    // to `end` (docs/deferred.md).
+    if keep_size || end <= file.at.node.stat().size {
+        return Ok(());
+    }
+    grows_within_file_size(user, &file.at.node, end)?;
+    file.at.node.set_size(end).map_err(fs::status)?;
+    if notify::watched() {
+        notify::of_file(file, IN_MODIFY);
+    }
+    Ok(())
 }
 
 /// `send_datagram`: sends `data` as one datagram from the Unix socket in
@@ -3442,7 +3537,7 @@ pub(super) fn bind_address_of(
     }
     let owner =
         Owner { program: user.process.posix.lock().program, process: user.process.number() };
-    socket.bind(address()?, authority, owner)
+    socket.bind(address()?, &authority, owner)
 }
 
 /// `connect_address`: connects the network socket `found` designates to
@@ -3791,12 +3886,12 @@ fn network(
         let object = objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, needs)?.1;
         // A segment's capability is no network's.
         let Object::NetworkSpace(space) = object else { return Err(error(Kernel::WrongKind)) };
-        let authority = inet::Authority { rights: cap.rights(), ports: (0, 65_536) };
+        let authority = inet::Authority { rights: cap.rights(), ports: Ranges::of(0, 65_536) };
         return Ok((authority, Some(space)));
     }
     cap.check(ObjectKind::Network, needs).map_err(cap_error)?;
-    let ports = cap.range().ok_or(error(Kernel::WrongKind))?;
-    Ok((inet::Authority { rights: cap.rights(), ports }, None))
+    let (first, count) = cap.range().ok_or(error(Kernel::WrongKind))?;
+    Ok((inet::Authority { rights: cap.rights(), ports: Ranges::of(first, count) }, None))
 }
 
 /// The address, radix-network(2)'s Address, the caller's `buffer` holds.
@@ -4509,6 +4604,30 @@ pub(super) fn status_given(
         .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
             status_bytes(&me, map, mount, node)
         })
+        .map_err(fs::status)
+}
+
+/// The target of the symbolic link `path` names beneath the directory
+/// `found` holds, in the kernel's memory, or none when `path` is not a
+/// link: radix-directory(2)'s `read_link`, with its checks, for the Linux
+/// table, which follows a chain of links to a process's own descriptor
+/// link with it (ADR 0648).
+pub(super) fn link_given(found: &Found, path: &[u8]) -> Result<Option<radix_vfs::KVec<u8>>> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::READ)?;
+    let mut taken = Path::Empty;
+    let path =
+        taken.take(UserBuffer { address: 0, len: path.len() as u64 }, Paths::Given(&[path]))?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    vfs()?
+        .look_at(&who, &dir.at, path.as_str()?, false, |_, node| {
+            if node.kind() == Kind::Symlink {
+                radix_vfs::link_target(&**node).map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .and_then(|target| target)
         .map_err(fs::status)
 }
 

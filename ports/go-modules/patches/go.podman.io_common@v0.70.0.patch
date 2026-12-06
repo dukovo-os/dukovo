@@ -1,0 +1,974 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+Podman's shared library for Radix (ADR 0600; ports/podman). Radix takes
+the place FreeBSD has in this module's constraints: the netavark network
+backend, the service reaper, the timezone, password and parse code and
+the default configuration of the BSDs take radix beside freebsd, and
+each file that FreeBSD's excludes names !radix. Radix has no
+network namespaces for Podman to enter (Hull builds each container's
+network, ADR 0638), so the rootless network namespace is refused with a
+message "not supported on Dukovo"; the networks' configuration folder is
+/etc/containers/networks and their run folder
+/system/live/containers/networks. The image platform of a Radix machine
+is linux, as Linux images are what Hull runs (internal/hostos).
+
+The network helpers are Hull's: libnetwork/network/interface_radix.go
+names hull-network and hull-dns where Linux's and FreeBSD's files name
+netavark and aardvark-dns, so that FindHelperBinary finds them in
+/system/commands. The lock of the networks' configuration is a
+person's own, in the configuration folder, whenever the person is not
+root (libnetwork/netavark/lock_radix.go): Linux picks it by the use of a
+rootless network namespace, which Radix never has, and a person would
+take root's lock in /run/lock.
+
+pkg/seccomp builds on Radix without libseccomp: seccomp_radix.go turns a
+profile into the specification's linux.seccomp as seccomp_linux.go does,
+for the machine's architecture, and the default profile is the embedded
+seccomp.json, which go generate writes from the default_linux.go that
+Radix cannot build. Hull compiles the specification into the filter
+(ADR 0637), so IsEnabled is true.
+
+Large temporary files of an image being pulled or loaded go to the image
+store's own tmp folder by default on Radix (image_copy_tmp_dir
+"storage", pkg/config/default_radix.go), which is made when it is not
+there yet: /tmp is in memory, and /var/tmp is no one's but root's.
+
+No process of Radix has Linux's capabilities: a container's are Hull's
+to give, so pkg/capabilities takes every capability it knows, those of
+capabilities(7) up to CAP_CHECKPOINT_RESTORE that Hull grants, as the
+capabilities supported and the bounding set (capabilities_radix.go),
+where Linux reads the kernel's.
+
+A volume's U option (pkg/chown) compares and changes the owners a
+container shows, through storage's idtools (ShownStat, SafeLchown), so
+that on Radix they are kept in each file's record (ADR 0632).
+diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
+--- a/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
++++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos.go
+@@ -0,0 +1,9 @@
++//go:build !radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++import "runtime"
++
++// OS is the operating system of the programs the host runs.
++const OS = runtime.GOOS
+diff -ruN a/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go b/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
+--- a/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
++++ b/go.podman.io_common@v0.70.0/internal/hostos/hostos_radix.go
+@@ -0,0 +1,8 @@
++//go:build radix
++
++// Package hostos names the operating system whose programs images are chosen for.
++package hostos
++
++// OS is linux: the programs that run in containers on Radix are Linux's, and
++// images never name radix.
++const OS = "linux"
+diff -ruN a/go.podman.io_common@v0.70.0/libimage/platform/platform.go b/go.podman.io_common@v0.70.0/libimage/platform/platform.go
+--- a/go.podman.io_common@v0.70.0/libimage/platform/platform.go
++++ b/go.podman.io_common@v0.70.0/libimage/platform/platform.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"fmt"
++	"go.podman.io/common/internal/hostos"
+ 	"runtime"
+ 
+ 	"github.com/containerd/platforms"
+@@ -45,7 +46,7 @@
+ 
+ func ToString(os, arch, variant string) string {
+ 	if os == "" {
+-		os = runtime.GOOS
++		os = hostos.OS
+ 	}
+ 	if arch == "" {
+ 		arch = runtime.GOARCH
+diff -ruN a/go.podman.io_common@v0.70.0/libimage/pull.go b/go.podman.io_common@v0.70.0/libimage/pull.go
+--- a/go.podman.io_common@v0.70.0/libimage/pull.go
++++ b/go.podman.io_common@v0.70.0/libimage/pull.go
+@@ -6,6 +6,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"go.podman.io/common/internal/hostos"
+ 	"io"
+ 	"os"
+ 	"runtime"
+@@ -484,7 +485,7 @@
+ 	if options.Architecture != runtime.GOARCH {
+ 		lookupImageOptions.Architecture = options.Architecture
+ 	}
+-	if options.OS != runtime.GOOS {
++	if options.OS != hostos.OS {
+ 		lookupImageOptions.OS = options.OS
+ 	}
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go b/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/internal/rootlessnetns/netns_radix.go
+@@ -0,0 +1,39 @@
++//go:build radix
++
++package rootlessnetns
++
++import (
++	"errors"
++
++	"go.podman.io/common/libnetwork/types"
++	"go.podman.io/common/pkg/config"
++	"go.podman.io/storage/pkg/lockfile"
++)
++
++var ErrNotSupported = errors.New("rootless netns is not supported on Dukovo")
++
++type Netns struct{}
++
++func New(dir string, conf *config.Config) (*Netns, error) {
++	return nil, ErrNotSupported
++}
++
++func (n *Netns) Setup(nets int, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Teardown(nets int, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Run(lock *lockfile.LockFile, toRun func() error) error {
++	return ErrNotSupported
++}
++
++func (n *Netns) Info() *types.RootlessNetnsInfo {
++	return &types.RootlessNetnsInfo{}
++}
++
++func (n *Netns) PestoSocketPath() string {
++	return ""
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/config.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/const.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/exec.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/ipam.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_radix.go
+@@ -0,0 +1,22 @@
++//go:build radix
++
++package netavark
++
++import (
++	"path/filepath"
++
++	"go.podman.io/storage/pkg/unshare"
++)
++
++// lockFilePath is the lock of the networks' configuration. A person has no
++// rootless network namespace on Radix, whose use is what picks the person's
++// lock on Linux, yet must not take root's /run/lock. The lock is in the
++// folder of the person's address database, which every Podman instance of the
++// person shares as they share their segments, so the lock covers what it
++// guards.
++func lockFilePath(_, networkRunDir string, _ bool) string {
++	if unshare.IsRootless() {
++		return filepath.Join(networkRunDir, "netavark.lock")
++	}
++	return defaultRootLockPath
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_unix.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_unix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_unix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/lock_unix.go
+@@ -0,0 +1,14 @@
++//go:build linux || freebsd
++
++package netavark
++
++import "path/filepath"
++
++// lockFilePath is the lock of the networks' configuration. Root needs a
++// globally unique one because there is only one host netns.
++func lockFilePath(networkConfigDir, _ string, rootlessNetns bool) string {
++	if rootlessNetns {
++		return filepath.Join(networkConfigDir, "netavark.lock")
++	}
++	return defaultRootLockPath
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/network.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+@@ -123,13 +123,7 @@
+ 		pestoBinary, pestoBinaryErr = conf.Config.FindHelperBinary(pasta.PestoBinaryName, true)
+ 	}
+ 
+-	// root needs to use a globally unique lock because there is only one host netns
+-	lockPath := defaultRootLockPath
+-	if useRootlessNetns {
+-		lockPath = filepath.Join(conf.NetworkConfigDir, "netavark.lock")
+-	}
+-
+-	lock, err := lockfile.GetLockFile(lockPath)
++	lock, err := lockfile.GetLockFile(lockFilePath(conf.NetworkConfigDir, conf.NetworkRunDir, useRootlessNetns))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go b/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/netavark/run.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package netavark
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package network
+ 
+@@ -13,13 +13,6 @@
+ 	"go.podman.io/storage/pkg/unshare"
+ )
+ 
+-const (
+-	// netavarkBinary is the name of the netavark binary.
+-	netavarkBinary = "netavark"
+-	// aardvarkBinary is the name of the aardvark binary.
+-	aardvarkBinary = "aardvark-dns"
+-)
+-
+ // NetworkBackend returns the network backend name and interface.
+ // It returns the netavark backend. If no backend is set in the config,
+ // it defaults to netavark. Any other backend value is an error.
+@@ -55,7 +48,10 @@
+ 	// so this is not a problem there.
+ 	runDir := netavarkRunDir
+ 	if unshare.IsRootless() {
+-		runDir = filepath.Join(store.RunRoot(), "networks")
++		runDir, err = rootlessNetavarkRunDir(store)
++		if err != nil {
++			return nil, err
++		}
+ 	}
+ 
+ 	netInt, err := netavark.NewNetworkInterface(&netavark.InitConfig{
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_freebsd.go
+@@ -6,3 +6,10 @@
+ 	// netavarkRunDir is the run directory for the rootful temporary network files such as the ipam db
+ 	netavarkRunDir = "/var/run/containers/networks"
+ )
++
++const (
++	// netavarkBinary is the name of the netavark binary.
++	netavarkBinary = "netavark"
++	// aardvarkBinary is the name of the aardvark binary.
++	aardvarkBinary = "aardvark-dns"
++)
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_linux.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_linux.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_linux.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_linux.go
+@@ -6,3 +6,10 @@
+ 	// netavarkRunDir is the run directory for the rootful temporary network files such as the ipam db.
+ 	netavarkRunDir = "/run/containers/networks"
+ )
++
++const (
++	// netavarkBinary is the name of the netavark binary.
++	netavarkBinary = "netavark"
++	// aardvarkBinary is the name of the aardvark binary.
++	aardvarkBinary = "aardvark-dns"
++)
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_radix.go
+@@ -0,0 +1,19 @@
++//go:build radix
++
++package network
++
++const (
++	// netavarkConfigDir is the config directory for the rootful network files.
++	// /etc/containers is a link to the machine's settings folder on Dukovo.
++	netavarkConfigDir = "/etc/containers/networks"
++	// netavarkRunDir is the run directory for the rootful temporary network files such as the ipam db.
++	netavarkRunDir = "/system/live/containers/networks"
++)
++
++const (
++	// netavarkBinary is the name of the command that sets up a container's
++	// network. Hull's is the command Podman runs in netavark's place (ADR 0643).
++	netavarkBinary = "hull-network"
++	// aardvarkBinary is the name of the name server's command.
++	aardvarkBinary = "hull-dns"
++)
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_radix.go
+@@ -0,0 +1,25 @@
++//go:build radix
++
++package network
++
++import (
++	"path/filepath"
++
++	"go.podman.io/storage"
++	"go.podman.io/storage/pkg/homedir"
++)
++
++// rootlessNetavarkRunDir is the folder of a person's address database. All
++// the Podman instances of one person share their segments, which are one
++// network namespace, so they must share one database too: with a database in
++// each store's run folder, two stores of one person (two container services
++// of one account, or --root and --runroot given) would give the same address
++// twice. A person who runs Podman with the defaults gets the folder that
++// RUNROOT gives, $XDG_RUNTIME_DIR/containers/networks, as on Linux.
++func rootlessNetavarkRunDir(_ storage.Store) (string, error) {
++	runtimeDir, err := homedir.GetRuntimeDir()
++	if err != nil {
++		return "", err
++	}
++	return filepath.Join(runtimeDir, "containers", "networks"), nil
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/network/interface_rootless_unix.go
+@@ -0,0 +1,16 @@
++//go:build (linux || freebsd) && !radix
++
++package network
++
++import (
++	"path/filepath"
++
++	"go.podman.io/storage"
++)
++
++// rootlessNetavarkRunDir is the folder of a person's address database: the
++// run folder of the store, because each Podman instance of a person has a
++// network namespace of its own.
++func rootlessNetavarkRunDir(store storage.Store) (string, error) {
++	return filepath.Join(store.RunRoot(), "networks"), nil
++}
+diff -ruN a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
+--- a/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
++++ b/go.podman.io_common@v0.70.0/libnetwork/pasta/pesto_radix.go
+@@ -0,0 +1,19 @@
++//go:build radix
++
++package pasta
++
++import (
++	"errors"
++
++	"go.podman.io/common/libnetwork/types"
++)
++
++var errPestoNotSupported = errors.New("pesto is not supported on Dukovo")
++
++func (p *PestoClient) AddPorts(_ []types.PortMapping, _, _ string) error {
++	return errPestoNotSupported
++}
++
++func (p *PestoClient) DeletePorts(_ []types.PortMapping, _, _ string) error {
++	return errPestoNotSupported
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities.go
+@@ -35,7 +35,7 @@
+ // capStrList returns all capabilities supported by the currently running kernel,
+ // or an error if the list can not be obtained.
+ var capStrList = sync.OnceValues(func() ([]string, error) {
+-	list, err := capability.ListSupported()
++	list, err := listSupported()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -52,29 +52,7 @@
+ 	return boundingSet()
+ }
+ 
+-var boundingSet = sync.OnceValues(func() ([]string, error) {
+-	currentCaps, err := capability.NewPid2(0)
+-	if err != nil {
+-		return nil, err
+-	}
+-	err = currentCaps.Load()
+-	if err != nil {
+-		return nil, err
+-	}
+-	list, err := capability.ListSupported()
+-	if err != nil {
+-		return nil, err
+-	}
+-	var r []string
+-	for _, c := range list {
+-		if !currentCaps.Get(capability.BOUNDING, c) {
+-			continue
+-		}
+-		r = append(r, capName(c))
+-	}
+-	slices.Sort(r)
+-	return r, nil
+-})
++var boundingSet = sync.OnceValues(readBoundingSet)
+ 
+ // AllCapabilities returns all capabilities supported by the running kernel.
+ func AllCapabilities() []string {
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_kernel.go
+@@ -0,0 +1,39 @@
++//go:build !radix
++
++package capabilities
++
++import (
++	"slices"
++
++	"github.com/moby/sys/capability"
++)
++
++// listSupported returns the capabilities the running kernel supports.
++func listSupported() ([]capability.Cap, error) {
++	return capability.ListSupported()
++}
++
++// readBoundingSet returns the capabilities in this process's bounding set.
++func readBoundingSet() ([]string, error) {
++	currentCaps, err := capability.NewPid2(0)
++	if err != nil {
++		return nil, err
++	}
++	err = currentCaps.Load()
++	if err != nil {
++		return nil, err
++	}
++	list, err := capability.ListSupported()
++	if err != nil {
++		return nil, err
++	}
++	var r []string
++	for _, c := range list {
++		if !currentCaps.Get(capability.BOUNDING, c) {
++			continue
++		}
++		r = append(r, capName(c))
++	}
++	slices.Sort(r)
++	return r, nil
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/capabilities/capabilities_radix.go
+@@ -0,0 +1,22 @@
++//go:build radix
++
++package capabilities
++
++import "github.com/moby/sys/capability"
++
++// On Radix no process has Linux's capabilities: a container's are Hull's
++// to give (ADR 0635), and Hull gives those of capabilities(7) up to
++// CAP_CHECKPOINT_RESTORE, which are the ones this package knows. Those are
++// the capabilities supported, and the bounding set Podman takes a
++// container's from, for root and a person alike, as a rootless Podman on
++// Linux has every capability in its own user namespace.
++
++// listSupported returns every capability Hull can give a container.
++func listSupported() ([]capability.Cap, error) {
++	return capability.ListKnown(), nil
++}
++
++// readBoundingSet returns every capability Hull can give a container.
++func readBoundingSet() ([]string, error) {
++	return capStrList()
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go b/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
+--- a/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
++++ b/go.podman.io_common@v0.70.0/pkg/chown/chown_unix.go
+@@ -6,7 +6,8 @@
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+-	"syscall"
++
++	"go.podman.io/storage/pkg/idtools"
+ )
+ 
+ // ChangeHostPathOwnership changes the uid and gid ownership of a directory or file within the host.
+@@ -29,14 +30,14 @@
+ 				return err
+ 			}
+ 
+-			//nolint:errcheck
+-			stat := f.Sys().(*syscall.Stat_t)
+ 			// Get current ownership
+-			currentUID := int(stat.Uid)
+-			currentGID := int(stat.Gid)
++			stat, err := idtools.ShownStat(filePath, f)
++			if err != nil {
++				return err
++			}
+ 
+-			if uid != currentUID || gid != currentGID {
+-				return os.Lchown(filePath, uid, gid)
++			if uid != stat.IDs.UID || gid != stat.IDs.GID {
++				return idtools.SafeLchown(filePath, uid, gid)
+ 			}
+ 
+ 			return nil
+@@ -51,14 +52,14 @@
+ 			return fmt.Errorf("failed to get host path information: %w", err)
+ 		}
+ 
+-		//nolint:errcheck
+-		stat := f.Sys().(*syscall.Stat_t)
+ 		// Get current ownership
+-		currentUID := int(stat.Uid)
+-		currentGID := int(stat.Gid)
++		stat, err := idtools.ShownStat(path, f)
++		if err != nil {
++			return fmt.Errorf("failed to get host path information: %w", err)
++		}
+ 
+-		if uid != currentUID || gid != currentGID {
+-			if err := os.Lchown(path, uid, gid); err != nil {
++		if uid != stat.IDs.UID || gid != stat.IDs.GID {
++			if err := idtools.SafeLchown(path, uid, gid); err != nil {
+ 				return fmt.Errorf("failed to chown host path: %w", err)
+ 			}
+ 		}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config.go b/go.podman.io_common@v0.70.0/pkg/config/config.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/config.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/config.go
+@@ -1174,7 +1174,13 @@
+ 	case "":
+ 		return "", nil
+ 	case "storage":
+-		return filepath.Join(c.Engine.graphRoot, "tmp"), nil
++		// Nothing else makes this folder, and an image copy's temporary
++		// folder is made in it.
++		dir := filepath.Join(c.Engine.graphRoot, "tmp")
++		if err := os.MkdirAll(dir, 0o700); err != nil {
++			return "", err
++		}
++		return dir, nil
+ 	default:
+ 		if filepath.IsAbs(c.Engine.ImageCopyTmpDir) {
+ 			return c.Engine.ImageCopyTmpDir, nil
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/config_bsd.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd || netbsd || openbsd
++//go:build freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go b/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_bsd.go
+@@ -1,4 +1,4 @@
+-//go:build freebsd || netbsd || openbsd
++//go:build freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_common.go b/go.podman.io_common@v0.70.0/pkg/config/default_common.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_common.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_common.go
+@@ -1,4 +1,4 @@
+-//go:build !freebsd && !netbsd
++//go:build !freebsd && !netbsd && !radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_radix.go
+@@ -0,0 +1,11 @@
++//go:build radix
++
++package config
++
++// getDefaultTmpDir for Radix: the image store's own folder for large
++// temporary files ("storage"), which is on disk and the person's own.
++// /tmp is in memory, too small for an image being pulled or loaded, and
++// /var/tmp is no one's but root's.
++func getDefaultTmpDir() string {
++	return "storage"
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_unix_notdarwin.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd || netbsd || openbsd
++//go:build linux || freebsd || netbsd || openbsd || radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go b/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
+--- a/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
++++ b/go.podman.io_common@v0.70.0/pkg/config/default_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !windows
++//go:build !linux && !windows && !radix
+ 
+ package config
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go b/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
+--- a/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
++++ b/go.podman.io_common@v0.70.0/pkg/parse/parse_unix.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd
++//go:build linux || darwin || freebsd || radix
+ 
+ package parse
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/password/password_supported.go b/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
+--- a/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
++++ b/go.podman.io_common@v0.70.0/pkg/password/password_supported.go
+@@ -1,4 +1,4 @@
+-//go:build linux || darwin || freebsd || netbsd
++//go:build linux || darwin || freebsd || netbsd || radix
+ 
+ package password
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/seccomp/errno_list.go b/go.podman.io_common@v0.70.0/pkg/seccomp/errno_list.go
+--- a/go.podman.io_common@v0.70.0/pkg/seccomp/errno_list.go
++++ b/go.podman.io_common@v0.70.0/pkg/seccomp/errno_list.go
+@@ -1,4 +1,4 @@
+-//go:build linux && seccomp
++//go:build (linux && seccomp) || radix
+ 
+ package seccomp
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_radix.go b/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_radix.go
+@@ -0,0 +1,224 @@
++//go:build radix
++
++// SPDX-License-Identifier: Apache-2.0
++
++// Copyright 2013-2018 Docker, Inc.
++
++package seccomp
++
++import (
++	_ "embed"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"runtime"
++	"slices"
++	"strconv"
++
++	"github.com/opencontainers/runtime-spec/specs-go"
++)
++
++// defaultProfile is seccomp.json, which go generate writes from
++// DefaultProfile in default_linux.go.
++//
++//go:embed seccomp.json
++var defaultProfile []byte
++
++// GetDefaultProfile returns the default seccomp profile.
++func GetDefaultProfile(rs *specs.Spec) (*specs.LinuxSeccomp, error) {
++	return LoadProfileFromBytes(defaultProfile, rs)
++}
++
++// LoadProfile takes a json string and decodes the seccomp profile.
++func LoadProfile(body string, rs *specs.Spec) (*specs.LinuxSeccomp, error) {
++	var config Seccomp
++	if err := json.Unmarshal([]byte(body), &config); err != nil {
++		return nil, fmt.Errorf("decoding seccomp profile failed: %v", err)
++	}
++	return setupSeccomp(&config, rs)
++}
++
++// LoadProfileFromBytes takes a byte slice and decodes the seccomp profile.
++func LoadProfileFromBytes(body []byte, rs *specs.Spec) (*specs.LinuxSeccomp, error) {
++	config := &Seccomp{}
++	if err := json.Unmarshal(body, config); err != nil {
++		return nil, fmt.Errorf("decoding seccomp profile failed: %v", err)
++	}
++	return setupSeccomp(config, rs)
++}
++
++// LoadProfileFromConfig takes a Seccomp struct and a spec to retrieve a LinuxSeccomp.
++func LoadProfileFromConfig(config *Seccomp, specgen *specs.Spec) (*specs.LinuxSeccomp, error) {
++	return setupSeccomp(config, specgen)
++}
++
++var nativeToSeccomp = map[string]Arch{
++	"amd64":       ArchX86_64,
++	"arm64":       ArchAARCH64,
++	"mips64":      ArchMIPS64,
++	"mips64n32":   ArchMIPS64N32,
++	"mipsel64":    ArchMIPSEL64,
++	"mipsel64n32": ArchMIPSEL64N32,
++	"s390x":       ArchS390X,
++}
++
++func getArchitectures(config *Seccomp, newConfig *specs.LinuxSeccomp) error {
++	if len(config.Architectures) != 0 && len(config.ArchMap) != 0 {
++		return errors.New("'architectures' and 'archMap' were specified in the seccomp profile, use either 'architectures' or 'archMap'")
++	}
++
++	// if config.Architectures == 0 then libseccomp will figure out the architecture to use
++	if len(config.Architectures) != 0 {
++		for _, a := range config.Architectures {
++			newConfig.Architectures = append(newConfig.Architectures, specs.Arch(a))
++		}
++	}
++	return nil
++}
++
++func getErrno(errno string, def *uint) (*uint, error) {
++	if errno == "" {
++		return def, nil
++	}
++	v, err := strconv.ParseUint(errno, 10, 32)
++	if err == nil {
++		return new(uint(v)), nil
++	}
++
++	v2, found := errnoArch[errno]
++	if !found {
++		return nil, fmt.Errorf("unknown errno %s", errno)
++	}
++	return &v2, nil
++}
++
++func setupSeccomp(config *Seccomp, rs *specs.Spec) (*specs.LinuxSeccomp, error) {
++	if config == nil {
++		return nil, nil
++	}
++
++	// No default action specified, no syscalls listed, assume seccomp disabled
++	if config.DefaultAction == "" && len(config.Syscalls) == 0 {
++		return nil, nil
++	}
++
++	newConfig := &specs.LinuxSeccomp{}
++
++	// libseccomp names the native architecture as Go does.
++	arch := runtime.GOARCH
++
++	if err := getArchitectures(config, newConfig); err != nil {
++		return nil, err
++	}
++
++	for _, flag := range config.Flags {
++		newConfig.Flags = append(newConfig.Flags, specs.LinuxSeccompFlag(flag))
++	}
++
++	newConfig.ListenerPath = config.ListenerPath
++	newConfig.ListenerMetadata = config.ListenerMetadata
++
++	if len(config.ArchMap) != 0 {
++		for _, a := range config.ArchMap {
++			seccompArch, ok := nativeToSeccomp[arch]
++			if ok {
++				if a.Arch == seccompArch {
++					newConfig.Architectures = append(newConfig.Architectures, specs.Arch(a.Arch))
++					for _, sa := range a.SubArches {
++						newConfig.Architectures = append(newConfig.Architectures, specs.Arch(sa))
++					}
++					break
++				}
++			}
++		}
++	}
++
++	newConfig.DefaultAction = specs.LinuxSeccompAction(config.DefaultAction)
++
++	var err error
++	newConfig.DefaultErrnoRet, err = getErrno(config.DefaultErrno, config.DefaultErrnoRet)
++	if err != nil {
++		return nil, err
++	}
++
++Loop:
++	// Loop through all syscall blocks and convert them to libcontainer format after filtering them
++	for _, call := range config.Syscalls {
++		if len(call.Excludes.Arches) > 0 {
++			if slices.Contains(call.Excludes.Arches, arch) {
++				continue Loop
++			}
++		}
++		if len(call.Excludes.Caps) > 0 {
++			for _, c := range call.Excludes.Caps {
++				if rs != nil && rs.Process != nil && rs.Process.Capabilities != nil && slices.Contains(rs.Process.Capabilities.Bounding, c) {
++					continue Loop
++				}
++			}
++		}
++		if len(call.Includes.Arches) > 0 {
++			if !slices.Contains(call.Includes.Arches, arch) {
++				continue Loop
++			}
++		}
++		if len(call.Includes.Caps) > 0 {
++			for _, c := range call.Includes.Caps {
++				if rs != nil && rs.Process != nil && rs.Process.Capabilities != nil && !slices.Contains(rs.Process.Capabilities.Bounding, c) {
++					continue Loop
++				}
++			}
++		}
++
++		if call.Name != "" && len(call.Names) != 0 {
++			return nil, errors.New("'name' and 'names' were specified in the seccomp profile, use either 'name' or 'names'")
++		}
++
++		errno, err := getErrno(call.Errno, call.ErrnoRet)
++		if err != nil {
++			return nil, err
++		}
++
++		if call.Name != "" {
++			newConfig.Syscalls = append(newConfig.Syscalls, createSpecsSyscall([]string{call.Name}, call.Action, call.Args, errno))
++		}
++
++		if len(call.Names) > 0 {
++			newConfig.Syscalls = append(newConfig.Syscalls, createSpecsSyscall(call.Names, call.Action, call.Args, errno))
++		}
++	}
++
++	return newConfig, nil
++}
++
++func createSpecsSyscall(names []string, action Action, args []*Arg, errnoRet *uint) specs.LinuxSyscall {
++	newCall := specs.LinuxSyscall{
++		Names:    names,
++		Action:   specs.LinuxSeccompAction(action),
++		ErrnoRet: errnoRet,
++	}
++
++	// Loop through all the arguments of the syscall and convert them
++	for _, arg := range args {
++		newArg := specs.LinuxSeccompArg{
++			Index:    arg.Index,
++			Value:    arg.Value,
++			ValueTwo: arg.ValueTwo,
++			Op:       specs.LinuxSeccompOperator(arg.Op),
++		}
++
++		newCall.Args = append(newCall.Args, newArg)
++	}
++	return newCall
++}
++
++// IsEnabled returns true: Hull compiles the profile into the filter the
++// container's programs run under (ADR 0637), so the build needs no
++// libseccomp.
++func IsEnabled() bool {
++	return true
++}
++
++// IsSupported returns true for the reason IsEnabled does.
++func IsSupported() bool {
++	return true
++}
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_unsupported.go b/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_unsupported.go
+--- a/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_unsupported.go
++++ b/go.podman.io_common@v0.70.0/pkg/seccomp/seccomp_unsupported.go
+@@ -1,4 +1,4 @@
+-//go:build !linux || !seccomp
++//go:build (!linux || !seccomp) && !radix
+ 
+ // SPDX-License-Identifier: Apache-2.0
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go b/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
+--- a/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
++++ b/go.podman.io_common@v0.70.0/pkg/servicereaper/service.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package servicereaper
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone.go
+@@ -1,4 +1,4 @@
+-//go:build linux || freebsd
++//go:build linux || freebsd || radix
+ 
+ package timezone
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_freebsd.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !linux
++//go:build !windows && !linux && !radix
+ 
+ package timezone
+ 
+diff -ruN a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
+--- a/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
++++ b/go.podman.io_common@v0.70.0/pkg/timezone/timezone_radix.go
+@@ -0,0 +1,10 @@
++//go:build radix
++
++package timezone
++
++import (
++	"golang.org/x/sys/unix"
++)
++
++// O_PATH value on Dukovo, which mlibc gives as on Linux.
++const O_PATH = unix.O_PATH //nolint:staticcheck // ST1003: should not use ALL_CAPS

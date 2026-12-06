@@ -13,9 +13,11 @@ use crate::checked;
 
 /// The device that reads as empty and takes every write.
 #[cfg(target_os = "radix")]
-pub(crate) const NULL_DEVICE: &str = "/devices/null";
+pub const NULL_DEVICE: &str = "/devices/null";
+/// The device that reads as empty and takes every write, where the
+/// program is not built for Radix, as the host's tests run it.
 #[cfg(not(target_os = "radix"))]
-pub(crate) const NULL_DEVICE: &str = "/dev/null";
+pub const NULL_DEVICE: &str = "/dev/null";
 
 /// A pipe: its read end, then its write end, each closed on exec.
 ///

@@ -320,9 +320,16 @@ nothing is copied. Its _getsockname_ still shows the space's address. The
 gateway is the machine: port 53 goes to its resolver at 127.0.0.53, and any
 other port to its own address, the first card's, so that a service bound to
 every address or to the card answers and one bound to 127.0.0.1 alone does
-not. *publish* has the machine's interfaces give a port of the machine to
+not. A segment may have a name server, a space of the segment's person
+that took the gateway's addresses with *serve_names* (ADR 0643): port 53 of
+the gateway, UDP and TCP, then goes to its sockets, which answer from the
+gateway's address and are on the segment at that port alone, and goes to
+the machine's resolver again once that space leaves or is gone. A space
+that leaves its segment has its listening and bound sockets let go of it.
+*publish* has the machine's interfaces give a port of the machine to
 a port of a socket of the space, which sees the real client's address; it
-needs the receive right for the machine's port, and other machines reach it
+needs the receive right for the machine's port, which any of the network
+capabilities the space was made with may give, and other machines reach it
 as the firewall's rules allow (*firewall*(8)).
 
 The Linux table's side is in *radix-linux*(7): _/proc/self/ns/net_ shows the
