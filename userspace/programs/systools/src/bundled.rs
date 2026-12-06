@@ -1849,24 +1849,29 @@ fn remove_add_ons(place: Place, id: &str) -> Result<Option<String>, String> {
 
 /// The lines of the ID that `name` names, installed for `asker` or for
 /// everyone: `name` is the ID, or a command one of its lines adds, the
-/// asker's own before everyone's (ADR 0387). `None` when no line is.
+/// asker's own before everyone's (ADR 0387). For a command, only the
+/// lines that add it: `python3.12` is the 3.12 line's alone, where
+/// `python3` is every line's. `None` when no line is.
 fn lines_of(registry: &Registry, asker: u32, name: &str) -> Option<Lines> {
     let places = [Place::User(asker), Place::Everyone];
     let in_reach =
         || registry.installed.iter().filter(|i| places.contains(&i.place) && i.id.contains('@'));
+    let adds = |m: &manifest::bundle::Manifest| m.commands.iter().any(|c| c.name == *name);
     let named = |i: &Installed| {
-        base_id(&i.id) == name
-            || installed_manifest(i.place, &i.id)
-                .is_ok_and(|m| m.commands.iter().any(|c| c.name == *name))
+        base_id(&i.id) == name || installed_manifest(i.place, &i.id).is_ok_and(|m| adds(&m))
     };
     let first = places
         .iter()
         .find_map(|place| in_reach().filter(|i| i.place == *place).find(|i| named(i)))?;
     let id = base_id(&first.id).to_string();
+    let by_command = id != name;
     let mut lines: Vec<String> = Vec::new();
     let mut files: Vec<String> = Vec::new();
     for installed in in_reach().filter(|i| base_id(&i.id) == id) {
         let Ok(manifest) = installed_manifest(installed.place, &installed.id) else { continue };
+        if by_command && !adds(&manifest) {
+            continue;
+        }
         let Some(line) = manifest.line.map(|l| l.0) else { continue };
         if !lines.contains(&line) {
             lines.push(line);

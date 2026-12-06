@@ -31,7 +31,9 @@ first line.
 - Each line adds `python3` and `pip3`, also named `python` and `pip`, and
   `python3.15` and `pip3.15`, or `python3.12` and `pip3.12`. A project
   chooses its line with `.python-version`, whose first word (`3.12` or
-  `3.12.16`) names it.
+  `3.12.16`) names it. A command that one line alone adds, as
+  `python3.12`, runs that line wherever it is run: bundled offers a
+  choice of lines only among those that add the command.
 - Each line ships the pip its CPython release carries in `ensurepip`.
 - **The installed bundle moves by itself.** bundled moves a bundle
   installed with no line to its ID's newest line, ordered as versions,
