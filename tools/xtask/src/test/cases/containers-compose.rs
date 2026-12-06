@@ -8,17 +8,19 @@
 //! home.
 //!
 //! Its Compose file has `web`, nginx behind port 8081 that waits for `db`,
-//! which is postgres with a named volume and a health check, and for the image
-//! `tiny`, built from a Dockerfile of busybox in the folder beside it, as
-//! Compose names it. `podman compose up -d` starts the API service on demand,
-//! since Compose speaks to its socket, builds `tiny` through Podman's build
-//! endpoint, and makes the three containers on a network of the project's own.
-//! The case waits for both health checks to say healthy, which for postgres is
-//! the entrypoint's initialization, and asks `web` for `db` by name with
-//! `getent hosts db`, fetches nginx's page through the published port, lists
-//! and logs the project with `compose ps` and `logs`, and `compose down -v`
-//! leaves no container and no volume. Then `docker compose up -d` and `down`
-//! run once, as the same commands under another name.
+//! which is postgres with a named volume and a health check, and for the
+//! image `tiny`, built from a Dockerfile of busybox in the folder beside it,
+//! as Compose names it. `podman compose up -d` starts the API service on
+//! demand, since Compose speaks to its socket, builds `tiny` through Podman's
+//! build endpoint, and makes the three containers on a network of the
+//! project's own. The case waits for both health checks, which hull-monitor
+//! runs on Podman's timer, to say healthy (postgres's once its entrypoint
+//! has set the database up), asks `web` for `db` by name with the
+//! command `getent hosts db`, fetches nginx's page through the published
+//! port, lists and logs the project with `compose ps` and `logs`, and
+//! checks that `compose down -v` leaves no container and no volume. Then
+//! the case runs `docker compose up -d` and `down` once, as the same
+//! commands under another name.
 //!
 //! The postgres steps wait up to 1500 seconds for the health check without
 //! KVM, and all the steps 4200: run the case with `--timeout 5400`. Each
