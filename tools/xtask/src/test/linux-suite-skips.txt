@@ -14,8 +14,8 @@
 
 lseek11 looks for holes: "`lseek` with `SEEK_DATA` or `SEEK_HOLE` is two seeks"
 
-fcntl31 uses signal-driven I/O: "signal-driven I/O, `fcntl`'s `F_SETSIG` and `O_ASYNC`, is EINVAL"
-fcntl31_64 uses signal-driven I/O: "signal-driven I/O, `fcntl`'s `F_SETSIG` and `O_ASYNC`, is EINVAL"
+fcntl31 uses signal-driven I/O: "`fcntl`'s `F_SETSIG` is EINVAL, and `O_ASYNC` in `F_SETFL` and the `ioctl` FIOASYNC are taken and send nothing"
+fcntl31_64 uses signal-driven I/O: "`fcntl`'s `F_SETSIG` is EINVAL, and `O_ASYNC` in `F_SETFL` and the `ioctl` FIOASYNC are taken and send nothing"
 
 pipe2_01 makes a pipe of packets: "`pipe2` with `O_DIRECT` (a pipe of packets)"
 
