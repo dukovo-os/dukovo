@@ -1788,6 +1788,8 @@ fn ioctl_requests_the_table_answers_itself_are_linuxs() {
     assert_eq!(FIONBIO, 0x5421);
     assert_eq!(FIOCLEX, 0x5451);
     assert_eq!(FIONCLEX, 0x5450);
+    assert_eq!(FIOASYNC, 0x5452);
+    assert_eq!(FALLOC_FL_KEEP_SIZE, 0x01);
     assert_eq!(TCSBRK, 0x5409);
 }
 
@@ -1800,7 +1802,7 @@ fn the_interface_requests_are_linuxs_and_the_other_ioctls_are_not_theirs() {
     }
     // SIOCGIFCONF, SIOCGIFADDR and SIOCGIFMTU, which linuxd does not
     // answer, and the requests the table answers itself.
-    for request in [0x8912, 0x8915, 0x8921, FIONBIO, FIOCLEX, FIONCLEX, TCSBRK, 0] {
+    for request in [0x8912, 0x8915, 0x8921, FIONBIO, FIOCLEX, FIONCLEX, FIOASYNC, TCSBRK, 0] {
         assert!(!is_interface_request(request), "{request:#x}");
     }
 }

@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-podman boot test's first steps on the machine's real disk,
+# with alpine pulled from Docker Hub in place of a loaded archive (ADRs 0641
+# to 0644). Podman, installed for everyone from the catalog's bundle and run
+# by its path as the lab account, names Hull, hull-monitor, the btrfs driver
+# and the rootless id mappings. alpine runs as user 33 with an environment
+# variable and a working folder and exits with 3. A detached container is
+# listed, logged, entered, topped and measured, then stopped and removed.
+# Two containers on a network of the account's own, made with `podman
+# network create`, find each other by name and by alias: hull-network makes
+# the network and hull-dns answers the names. docker runs as podman.
+# Podman's storage is made in the lab account's Btrfs home, so a real
+# machine's disk is the point; the machine needs the network for Docker Hub.
+about = "Podman from the catalog runs Linux containers for the lab account on Hull from an image pulled from Docker Hub: podman info names hull, hull-monitor and the btrfs driver; alpine runs as user 33 with an environment variable and a working folder and exits with 3; a detached container is listed, logged, entered, topped, measured, stopped and removed; hull-network and hull-dns give two containers on a network of the account's own each other's names and aliases; docker runs as podman (ADRs 0641 to 0644)"
+time = "40m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+# Whether the bundle was installed before the test is kept in a file of the
+# lab account's home, which a root step can write and the last step reads:
+# the test removes only what it installed.
+[[step]]
+run = "sh -c 'if test -d /applications/io.podman.podman; then echo present > /users/lab/lab-podman-bundle; else echo absent > /users/lab/lab-podman-bundle; fi; echo \"bundle before: $(cat /users/lab/lab-podman-bundle)\"'"
+root = true
+expect = "bundle before: "
+[[step]]
+run = "sh -c 'if grep -q absent /users/lab/lab-podman-bundle; then bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1; else echo \"installed io.podman.podman: there before the test\"; fi'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman --version"
+expect = "podman version 6.2.1"
+# Whether the image was there before the test is kept the same way, and the
+# containers and the network a run before left under the test's own names
+# go first, and nothing else.
+[[step]]
+run = "sh -c 'if /applications/io.podman.podman/bin/podman image exists docker.io/library/alpine:3.24.4; then echo present > ~/lab-podman-alpine; else echo absent > ~/lab-podman-alpine; fi; echo \"image before: $(cat ~/lab-podman-alpine)\"'"
+expect = "image before: "
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman rm --force --ignore web1 n1 n2 > /dev/null 2>&1; /applications/io.podman.podman/bin/podman network rm --force net1 > /dev/null 2>&1; echo cleared: $((40 + 2))'"
+expect = "cleared: 42"
+
+# Podman reads its first settings and makes its storage at its first run.
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman info --format '{{.Host.OCIRuntime.Name}} {{.Host.OCIRuntime.Path}}' '''
+expect = "hull /system/commands/hull"
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman info --format '{{.Host.Conmon.Path}}' '''
+expect = "/system/commands/hull-monitor"
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman info --format '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Path}}' '''
+expect = ["netavark /system/commands/hull-network"]
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman info --format '{{.Store.GraphDriverName}}' '''
+expect = "btrfs"
+[[step]]
+run = '''sh -c '/applications/io.podman.podman/bin/podman info | grep -m 1 "container_id: 0"' '''
+expect = "container_id: 0"
+
+# The image comes from Docker Hub, under its full name.
+[[step]]
+run = '''sh -c '/applications/io.podman.podman/bin/podman pull --quiet docker.io/library/alpine:3.24.4 > /dev/null && /applications/io.podman.podman/bin/podman images --format "{{.Repository}}:{{.Tag}}"' '''
+expect = "docker.io/library/alpine:3.24.4"
+
+# One-off containers: the image's files, the user, the environment, the
+# working folder and the exit status.
+[[step]]
+run = "/applications/io.podman.podman/bin/podman run --rm docker.io/library/alpine:3.24.4 cat /etc/os-release"
+expect = "VERSION_ID=3.24.4"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman run --rm --user 33 docker.io/library/alpine:3.24.4 id -u"
+expect = "33"
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman run --rm -e GREETING=from-dukovo docker.io/library/alpine:3.24.4 sh -c 'echo "env: $GREETING"' '''
+expect = "env: from-dukovo"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman run --rm -w /usr/share docker.io/library/alpine:3.24.4 pwd"
+expect = "/usr/share"
+[[step]]
+run = '''sh -c '/applications/io.podman.podman/bin/podman run --rm docker.io/library/alpine:3.24.4 sh -c "exit 3"; echo "exit $?"' '''
+expect = "exit 3"
+
+# A detached container: ps, logs, exec, top, stats, stop and rm, each after
+# the container is up, polled up to a bound.
+[[step]]
+run = '''/applications/io.podman.podman/bin/podman run -d --name web1 docker.io/library/alpine:3.24.4 sh -c 'echo started-web1; while :; do sleep 1; done' '''
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 60 ] && ! /applications/io.podman.podman/bin/podman logs web1 | grep -q started-web1; do sleep 1; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman ps --format "{{.Names}} {{.Status}}"' '''
+expect = "web1 Up"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman logs web1"
+expect = "started-web1"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec web1 cat /etc/os-release"
+expect = "ID=alpine"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman top web1"
+expect = "sh -c"
+[[step]]
+run = '''sh -c 'memory=$(/applications/io.podman.podman/bin/podman stats --no-stream --format "{{.MemUsage}}" web1); if printf "%s\n" "$memory" | grep -Eq "^[0-9.]*[1-9][0-9.]* ?[kKMG]?i?B "; then echo "memory in use is above 0: $memory"; else echo "memory in use is not above 0: $memory"; fi' '''
+expect = "memory in use is above 0"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman stop -t 5 web1"
+expect = "web1"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman rm web1"
+expect = "web1"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman ps --all --format '{{.Names}}'"
+expect_not = ["web1"]
+
+# A network of the account's own: hull-network makes it, and hull-dns
+# answers the names of the containers on it and their aliases.
+[[step]]
+run = "/applications/io.podman.podman/bin/podman network create net1"
+expect = "net1"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman run -d --name n1 --network net1 --network-alias n1alias docker.io/library/alpine:3.24.4 sleep 3600"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman run -d --name n2 --network net1 docker.io/library/alpine:3.24.4 sleep 3600"
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 30 ] && ! /applications/io.podman.podman/bin/podman exec n2 ping -c 1 -W 5 n1 > /dev/null 2>&1; do sleep 2; i=$((i + 1)); done; /applications/io.podman.podman/bin/podman exec n2 ping -c 1 -W 5 n1' '''
+expect = " 0% packet loss"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman exec n2 ping -c 1 -W 5 n1alias"
+expect = " 0% packet loss"
+[[step]]
+run = '''sh -c 'address=$(/applications/io.podman.podman/bin/podman inspect n1 --format "{{(index .NetworkSettings.Networks \"net1\").IPAddress}}"); /applications/io.podman.podman/bin/podman exec n2 nslookup n1alias | grep -c "Address.*$address"' '''
+expect = "1"
+# A container on the default network does not find n1: nslookup itself says
+# so, and podman run did not fail before it ran.
+[[step]]
+run = '''sh -c '/applications/io.podman.podman/bin/podman run --rm docker.io/library/alpine:3.24.4 nslookup n1; echo "exit $?"' '''
+expect = ["can't find n1", "exit "]
+expect_not = ["exit 0", "exit 125"]
+[[step]]
+run = "/applications/io.podman.podman/bin/podman rm --force n1 n2"
+expect = "n2"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman network rm net1"
+expect = "net1"
+
+# docker is the same program under another name.
+[[step]]
+run = "/applications/io.podman.podman/bin/docker run --rm docker.io/library/alpine:3.24.4 echo docker-ok"
+expect = "docker-ok"
+[[step]]
+run = "/applications/io.podman.podman/bin/docker ps --all"
+expect = "CONTAINER ID"
+
+# What the test made goes: its image, if it was not there before, and its
+# bundle, if it was not installed before.
+[[step]]
+run = "sh -c 'if grep -q absent ~/lab-podman-alpine; then /applications/io.podman.podman/bin/podman rmi docker.io/library/alpine:3.24.4 > /dev/null || echo \"rmi failed\"; else echo \"kept: the image was there before the test\"; fi; rm -f ~/lab-podman-alpine; echo \"image done: $((40 + 2))\"'"
+expect = "image done: 42"
+expect_not = ["rmi failed"]
+[[step]]
+run = "sh -c 'if grep -q absent /users/lab/lab-podman-bundle; then bundle remove --for-everyone --purge io.podman.podman || echo \"remove failed\"; else echo \"kept: the bundle was installed before the test\"; fi; rm -f /users/lab/lab-podman-bundle; echo \"bundle done: $((40 + 2))\"'"
+root = true
+expect = "bundle done: 42"
+expect_not = ["remove failed"]

@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The containers-service boot test's first steps on the machine's real disk,
+# with nginx pulled from Docker Hub into the service's own storage (ADR
+# 0646). Podman is installed for everyone. A service file with a
+# `[container]` runs nginx through Podman: `service check` passes it and
+# refuses a copy that publishes 9090, which `network.listen` does not name,
+# with the setting, the port and what to add; `service start` runs the
+# container as service-ctr-web, whose page answers at 127.0.0.1 and whose
+# output is in the service's log; `service enable` has Spark start it at
+# boot, and after a reboot of the machine it answers again with no one
+# signed in. The machine needs the network for Docker Hub.
+about = "A container is a Spark service: with Podman installed for everyone and nginx pulled into the service's own storage, a service file with a [container] that has pull never and port 8080 published and listened on passes service check, and a file that publishes a port network.listen does not name is refused with the setting, the port and what to add; service start runs the container as service-ctr-web, whose page answers at 127.0.0.1 and whose output is in the service's log; enabled, it comes back after a reboot with no one signed in (ADR 0646)"
+time = "40m"
+host_needs = ["scp"]
+
+[[step]]
+host = "sh {here}/../services/copy-bundle.sh io.podman.podman {machine} {machine-port:22}"
+expect = "copied: io.podman.podman"
+# From nothing: a run before may have left it installed.
+[[step]]
+run = "sh -c 'bundle remove --for-everyone --purge io.podman.podman > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/io.podman.podman.dkv | tail -1'"
+root = true
+expect = "installed io.podman.podman"
+[[step]]
+run = "/applications/io.podman.podman/bin/podman --version"
+root = true
+expect = "podman version 6.2.1"
+
+# The image goes into the service's own storage, as root, where the service
+# will look for it: pull = "never" finds nothing else.
+[[step]]
+run = "sh -c '/applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod pull --quiet docker.io/library/nginx:1.30.8-alpine > /dev/null && /applications/io.podman.podman/bin/podman --root /system/state/services/ctr-web/storage --runroot /system/live/containers/services/ctr-web/storage --tmpdir /system/live/containers/services/ctr-web/libpod images --format \"{{.Repository}}:{{.Tag}}\"'"
+root = true
+expect = "docker.io/library/nginx:1.30.8-alpine"
+
+# The service file as the lab account writes it, and a copy that publishes a
+# port nothing listens on.
+[[step]]
+run = '''sh -c 'printf "service_version = 3\ndescription = \"nginx in a container\"\n\n[container]\nimage = \"docker.io/library/nginx:1.30.8-alpine\"\npublish = [\"8080:80\"]\npull = \"never\"\n\n[permissions]\nnetwork.listen = [8080]\nnetwork.outbound = true\n" > ~/ctr-web.toml; sed "s/8080:80/9090:80/" ~/ctr-web.toml > ~/ctr-web-bad.toml; echo written: $((40 + 2))' '''
+expect = "written: 42"
+[[step]]
+run = "cp /users/lab/ctr-web.toml /system/settings/spark/services/ctr-web.toml"
+root = true
+[[step]]
+run = "service check ctr-web"
+root = true
+expect = "/system/settings/spark/services/ctr-web.toml: ok"
+[[step]]
+run = "service check /users/lab/ctr-web-bad.toml"
+exit = 1
+expect = ["publishes port 9090, which network.listen does not name", "add 9090 to network.listen"]
+
+# start: nginx answers, and Spark's status and log say what runs.
+[[step]]
+run = "service ctr-web start"
+root = true
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 300 ] && ! curl -s -m 5 http://127.0.0.1:8080/ | grep -q "Welcome to nginx"; do sleep 2; i=$((i + 1)); done; curl -s -m 5 http://127.0.0.1:8080/' '''
+expect = "<title>Welcome to nginx!</title>"
+[[step]]
+run = "service ctr-web status -n 0"
+root = true
+expect = ["Active: active (running)", "service-ctr-web"]
+[[step]]
+run = '''sh -c 'service ctr-web logs 2>&1 | grep "[s]tart worker process"' '''
+root = true
+expect = "start worker process"
+
+# enable: Spark starts it at boot, which the next boot shows with no one
+# signed in.
+[[step]]
+run = "service ctr-web enable"
+root = true
+[[step]]
+run = "sh -c 'service list | grep \"^ctr-web \"'"
+expect = ["ctr-web", "running"]
+[[step]]
+run = "sync"
+[[step]]
+run = "sh -c '(sleep 2; reboot) > /dev/null 2>&1 &'"
+root = true
+[[step]]
+serial = "spark: shutting down to restart"
+[[step]]
+serial = "Boot complete."
+[[step]]
+wait = "ready"
+[[step]]
+run = '''sh -c 'i=0; while [ $i -lt 450 ] && ! curl -s -m 5 http://127.0.0.1:8080/ | grep -q "Welcome to nginx"; do sleep 2; i=$((i + 1)); done; curl -s -m 5 http://127.0.0.1:8080/' '''
+expect = "<title>Welcome to nginx!</title>"
+
+# The service, its file, its storage and the bundle go.
+[[step]]
+run = "service ctr-web disable"
+root = true
+[[step]]
+run = "service ctr-web stop"
+root = true
+[[step]]
+run = "sh -c 'rm -f /system/settings/spark/services/ctr-web.toml; rm -rf /system/state/services/ctr-web/storage; echo removed: $((40 + 2))'"
+root = true
+expect = "removed: 42"
+[[step]]
+run = "rm -f /users/lab/ctr-web.toml /users/lab/ctr-web-bad.toml"
+[[step]]
+run = "bundle remove --for-everyone --purge io.podman.podman"
+root = true
+expect = "removed io.podman.podman"

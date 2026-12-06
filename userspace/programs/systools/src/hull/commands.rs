@@ -41,12 +41,12 @@ use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
 use super::assemble::{self, Held, Input, Kernel};
-use super::cli::{self, Command, Global, ListFormat, LogFormat};
+use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat};
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::keeper::{self, ExecRequest, Request};
 use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{self, Container, Lock, NOT_EXIST, NOT_RUNNING, State, Status};
-use super::{exec, features, hooks, network, seccomp, spec};
+use super::{exec, features, flaws, hooks, network, seccomp, spec, stats};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -174,6 +174,10 @@ impl Context {
                 println!("{}", cli::USAGE);
                 Ok(0)
             }
+            Command::Version => {
+                print!("{}", features::version_text());
+                Ok(0)
+            }
             Command::Create(options) => self.create(options, true).map(|_| 0),
             Command::Run(options) => self.run_container(options),
             Command::Start { id } => self.start(id).map(|()| 0),
@@ -185,6 +189,7 @@ impl Context {
                 print!("{}", features::json(&features::features())?);
                 Ok(0)
             }
+            Command::Stats { id, interval } => self.stats(id, interval.as_deref()).map(|()| 0),
             Command::Update(options) => self.update(options).map(|()| 0),
             Command::List { format, quiet } => self.list(*format, *quiet).map(|()| 0),
             Command::Spec { bundle, rootless } => {
@@ -192,6 +197,8 @@ impl Context {
                 Ok(0)
             }
             Command::ImageUnpack { layout, directory } => image_unpack(layout, directory),
+            Command::Layer(command) => layer(command),
+            Command::ImageFlaws(options) => flaws::run(options),
             Command::Network(command) => network::run(&self.root, command),
             Command::Keeper { linuxd, mounts, id } => {
                 let container = Container::new(&self.root, id)?;
@@ -234,10 +241,12 @@ impl Context {
         // The segment's prefixes come from the network's file, so that a
         // network that was never made is refused before anything is.
         let prefixes = match &plan.network {
-            plan::Network::Space { segment, .. } => {
+            plan::Network::Space { segment: Some(segment), .. } => {
                 network::load(&self.root, segment)?.prefixes().map_err(fail)?
             }
-            plan::Network::Host | plan::Network::Join(_) => network::Prefixes::default(),
+            plan::Network::Space { segment: None, .. }
+            | plan::Network::Host
+            | plan::Network::Join(_) => network::Prefixes::default(),
         };
         check_console(plan.process.terminal, options.console_socket.as_deref(), detached)?;
         if plan.process.terminal && !detached {
@@ -301,6 +310,7 @@ impl Context {
             plan: &plan,
             layout: &layout,
             linuxd_root: &linuxd_root,
+            look: &disk,
             rootfs: &rootfs,
             machine_name: &util::hostname(),
             root: &root,
@@ -395,6 +405,10 @@ impl Context {
         let state = container.read()?;
         let no_keeper = |why: Option<String>| fail(why.unwrap_or_else(|| NOT_RUNNING.into()));
         match state.shown(running(&state)).status {
+            // An ended container has no process left for --all to signal,
+            // which runc takes as done: libpod's cleanup sends KILL to every
+            // process of a container that has ended.
+            Status::Stopped if all => Ok(()),
             Status::Stopped | Status::Creating => Err(fail(NOT_RUNNING.into())),
             // Process 1 has not run, so nothing takes a signal: the
             // container ends, as runc's init would at the signal.
@@ -521,6 +535,26 @@ impl Context {
         for note in &notes {
             self.log.warn(note);
         }
+        Ok(())
+    }
+
+    /// `events --stats`: the line of the container's statistics, from the
+    /// keeper, which holds the domain. A container that has not started
+    /// has figures too, as runc's cgroup does.
+    fn stats(&self, id: &str, interval: Option<&str>) -> Result<(), Fail> {
+        let container = Container::new(&self.root, id)?;
+        let state = container.read()?;
+        if matches!(state.shown(running(&state)).status, Status::Stopped | Status::Creating) {
+            return Err(fail(NOT_RUNNING.into()));
+        }
+        if interval.is_some() {
+            self.log.warn("events --interval is ignored: --stats prints the statistics once");
+        }
+        let said = keeper::ask_for(container.dir(), &Request::Stats)
+            .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        let figures: stats::Figures = serde_json::from_str(&said)
+            .map_err(|error| fail(format!("the keeper's figures: {error}")))?;
+        println!("{}", stats::event(id, &figures).map_err(|error| fail(error.to_string()))?);
         Ok(())
     }
 
@@ -793,6 +827,31 @@ fn image_unpack(_layout: &str, _directory: &str) -> Result<i32, Fail> {
     Err(fail("hull image unpack makes Btrfs snapshots, which only Dukovo has".into()))
 }
 
+/// `layer`: what containers/storage's driver asks of the layers it keeps.
+/// `apply` prints the number of bytes it unpacked.
+#[cfg(target_os = "radix")]
+fn layer(command: &LayerCommand) -> Result<i32, Fail> {
+    use super::image::{self, store::Radix};
+    let failed = |error: image::Error| fail(error.to_string());
+    match command {
+        LayerCommand::Create { directory, parent } => {
+            image::layer::create(&Radix, Path::new(directory), parent.as_deref().map(Path::new))
+        }
+        LayerCommand::Apply { directory } => {
+            image::layer::apply(&Radix, Path::new(directory), std::io::stdin().lock())
+                .map(|size| println!("{size}"))
+        }
+        LayerCommand::Remove { directory } => image::remove_folder(&Radix, Path::new(directory)),
+    }
+    .map(|()| 0)
+    .map_err(failed)
+}
+
+#[cfg(not(target_os = "radix"))]
+fn layer(_command: &LayerCommand) -> Result<i32, Fail> {
+    Err(fail("hull layer makes Btrfs subvolumes, which only Dukovo has".into()))
+}
+
 /// The person's files as the layout looks at them: the root filesystem
 /// below its folder, the rest from the person's root.
 struct Disk {
@@ -989,6 +1048,30 @@ mod tests {
         assert_eq!(disk.kind(&Source::Memory), None);
         assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kill_all_of_a_stopped_container_is_done_and_kill_is_refused() {
+        let root = folder("kill");
+        let context = Context {
+            root: root.clone(),
+            root_given: true,
+            log: Log { file: None, format: LogFormat::Text },
+            systemd_cgroup: false,
+        };
+        let container = Container::new(&root, "web").unwrap();
+        container.create().unwrap();
+        let state: State = serde_json::from_value(serde_json::json!({
+            "ociVersion": "1.3.0", "id": "web", "pid": 0, "status": "stopped",
+            "bundle": "/b", "rootfs": "/b/rootfs", "created": "2026-12-01T00:00:00Z",
+            "owner": "alice", "keeper": 0, "domain": "web", "configDigest": "sha256:00"
+        }))
+        .unwrap();
+        container.write(&container.lock().unwrap(), &state).unwrap();
+        assert!(context.kill("web", true, libc::SIGKILL).is_ok());
+        let refused = context.kill("web", false, libc::SIGTERM).unwrap_err();
+        assert_eq!(refused.message, NOT_RUNNING);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

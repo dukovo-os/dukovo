@@ -16,8 +16,8 @@
 //! 5. It runs the runtime ([`super::runtime::command`]), reads the pid file
 //!    it wrote, takes the terminal from the console socket and tells Podman
 //!    the container's pid on the sync pipe.
-//! 6. [`super::session`] carries the container's output and input until its
-//!    process ends.
+//! 6. [`super::session`] carries the container's output and input, and
+//!    runs its health checks when their timer says, until its process ends.
 //! 7. It writes the exit files, reports an exec session's exit code on the
 //!    sync pipe and runs the exit command.
 //!
@@ -38,17 +38,19 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use sysapi::Pid;
+use sysapi::fd::{self, Standard};
 use sysapi::process::{self, Fork};
-use sysapi::{Pid, fd};
 
 use super::Stream;
 use super::args::{ArgsError, Invocation, Options, parse};
 use super::console::ConsoleSocket;
 use super::exit::{self, KillTarget};
 use super::finish;
+use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::K8sLog;
-use super::serve::AttachServer;
+use super::serve::{AttachServer, ControlFifo};
 use super::session::{Ended, Input, OomWatcher, Output, Session, watch_signals};
 use super::sync::{self, RUNTIME_ERROR_MAX, pipe_fd_from_env};
 use super::{error, say, warn};
@@ -119,6 +121,14 @@ pub fn run(options: &Options) -> i32 {
             if let Err(failure) = process::new_session() {
                 warn(&format!("Failed to create a new session: {failure}"));
             }
+            // With the `passthrough` log driver the streams are the
+            // container's, as conmon keeps them then: Podman hands over its
+            // own and waits for none of them to end.
+            if !options.log.passthrough
+                && let Err(failure) = detach_streams()
+            {
+                warn(&format!("Failed to let go of the standard streams: {failure}"));
+            }
             let status = supervise(options, numbers);
             let _ = io::stderr().flush();
             process::exit_now(status)
@@ -128,6 +138,22 @@ pub fn run(options: &Options) -> i32 {
             1
         }
     }
+}
+
+/// Points the monitor's standard streams at the null device, as conmon's
+/// child does, and sends what it says to the system log from then on.
+/// Podman reads a monitor's standard error into memory for a container
+/// with a terminal and waits for its end; the monitor that forked into the
+/// background, holding it as long as the container runs, would keep
+/// Podman from ever starting the container. Podman learns of a failure
+/// from the sync pipe and of the end from the exit file.
+fn detach_streams() -> io::Result<()> {
+    let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?;
+    for which in [Standard::Input, Standard::Output, Standard::Error] {
+        fd::redirect(which, &null)?;
+    }
+    super::DETACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// The numbers of the pipes in the environment: sync, start and attach (the
@@ -216,9 +242,21 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     } else {
         None
     };
+    // conmon makes the ctl fifo with the attach socket. A container whose
+    // health checks the monitor runs has one even when its log passes
+    // through, as Podman sets their timer through it.
+    let runs_health_checks = !options.exec && options.healthcheck_command.is_some();
+    let control = if server.is_some() || runs_health_checks {
+        Some(
+            ControlFifo::create(options)
+                .map_err(|failure| text_failure("Failed to set up the ctl fifo", failure))?,
+        )
+    } else {
+        None
+    };
     let console = if options.terminal && !options.log.passthrough {
         Some(
-            ConsoleSocket::create(&options.socket_dir_path)
+            ConsoleSocket::create(std::env::temp_dir())
                 .map_err(|failure| text_failure("Failed to create the console socket", failure))?,
         )
     } else {
@@ -260,6 +298,8 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
         outputs,
         input,
         server,
+        control,
+        health: HealthTimer::default(),
         wake,
         container,
         deadline: exit::timeout_seconds(options)

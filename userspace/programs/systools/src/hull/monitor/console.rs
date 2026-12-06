@@ -7,17 +7,20 @@
 //! keeps the slave for the container and sends the master to the path it was
 //! given as `--console-socket` (`runtime::command`), in a message with the
 //! descriptor attached (SCM_RIGHTS). The monitor makes that socket as
-//! conmon's `setup_console_socket` does, in the folder `--socket-dir-path`
-//! names under a name of its own, except that it is `SOCK_SEQPACKET` and
-//! not `SOCK_STREAM` (ADR 0636), as every local socket of the monitor's is.
+//! conmon's `setup_console_socket` does, in the temporary folder (`TMPDIR`,
+//! else `/tmp`) under a name of its own, except that it is `SOCK_SEQPACKET`
+//! and not `SOCK_STREAM` (ADR 0636), as every local socket of the
+//! monitor's is.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use socket2::{Domain, SockAddr, Socket, Type};
+use socket2::{Domain, Socket, Type};
 use sysapi::{net, poll};
+
+use super::serve::bind_in;
 
 /// How long the monitor waits for the terminal once the runtime has ended:
 /// the runtime sends it before it ends, so a terminal that is not there by
@@ -35,15 +38,16 @@ impl ConsoleSocket {
     ///
     /// # Errors
     ///
-    /// What binding the socket fails with: ENAMETOOLONG for a path past
-    /// the socket address, ENOENT for a folder that is not there.
-    pub fn create(folder: &str) -> io::Result<Self> {
-        let path = Path::new(folder).join(format!("conmon-term.{}", std::process::id()));
+    /// What binding the socket fails with: ENOENT for a folder that is not
+    /// there.
+    pub fn create(folder: impl AsRef<Path>) -> io::Result<Self> {
+        let name = format!("conmon-term.{}", std::process::id());
+        let path = folder.as_ref().join(&name);
         // A socket left by a monitor of the same number that did not clean
         // up would make the bind fail.
         let _ = std::fs::remove_file(&path);
         let listener = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
-        listener.bind(&SockAddr::unix(&path)?)?;
+        bind_in(&listener, folder.as_ref(), &name)?;
         // The runtime's one connection waits in the backlog until the
         // monitor accepts it.
         listener.listen(1)?;
@@ -92,8 +96,10 @@ mod tests {
     use std::io::Write;
     use std::os::unix::net::UnixStream;
 
-    use super::*;
+    use socket2::SockAddr;
     use sysapi::fd;
+
+    use super::*;
 
     fn folder(name: &str) -> String {
         let path = std::env::temp_dir().join(format!("hull-console-{name}-{}", std::process::id()));
@@ -111,7 +117,7 @@ mod tests {
     #[test]
     fn the_terminal_a_runtime_sends_arrives_as_a_descriptor() {
         let console =
-            ConsoleSocket::create(&folder("descriptor")).expect("the console socket is made");
+            ConsoleSocket::create(folder("descriptor")).expect("the console socket is made");
         let client = UnixStream::from(OwnedFd::from(connect(console.path())));
         let (from, to) = fd::pipe().expect("a pipe");
         net::send_with_fds(&client, b"/dev/pts/9", &[to.as_fd()]).expect("the send");
@@ -123,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_message_without_a_descriptor_is_no_terminal() {
-        let console = ConsoleSocket::create(&folder("plain")).expect("the console socket is made");
+        let console = ConsoleSocket::create(folder("plain")).expect("the console socket is made");
         let mut client = UnixStream::from(OwnedFd::from(connect(console.path())));
         client.write_all(b"hello").expect("the send");
         let error = console.receive_terminal().expect_err("no descriptor came");
@@ -132,8 +138,7 @@ mod tests {
 
     #[test]
     fn the_socket_is_removed_when_the_monitor_lets_go_of_it() {
-        let console =
-            ConsoleSocket::create(&folder("removed")).expect("the console socket is made");
+        let console = ConsoleSocket::create(folder("removed")).expect("the console socket is made");
         let path = PathBuf::from(console.path());
         assert!(path.exists());
         drop(console);

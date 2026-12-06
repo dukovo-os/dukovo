@@ -3,11 +3,12 @@
 
 //! The methods of a network space's capability (Phase 18,
 //! radix-network-space(2), ADR 0638): making sockets in the space, joining
-//! a segment, publishing ports, and its links, addresses and settings.
+//! a segment, as a member or as its name server (ADR 0643), publishing
+//! ports, and its links, addresses and settings.
 //!
 //! A segment's capability, from radix-network(2)'s `open_segment`, is of
-//! the same kind: only `join_segment` takes it, and every method here fails
-//! with wrong_kind on it.
+//! the same kind: only `join_segment` and `serve_names` take it, and every
+//! method here fails with wrong_kind on it.
 //!
 //! What the capability allows is checked again where it is used, as a
 //! network capability's is: by the socket methods that take its slot
@@ -18,8 +19,8 @@ use radix_abi::errors::{File, Kernel};
 use radix_abi::network::{AddressFamily, SocketType};
 use radix_abi::network_space::{
     self as abi, AddressArgs, InfoArgs, InfoResults, JoinSegmentArgs, LeaveSegmentArgs, LinksArgs,
-    LinksResults, PortsArgs, PortsResults, PublishArgs, RestrictArgs, SetLinkArgs, SettingArgs,
-    SettingResults, SocketArgs, SpaceInfo, SpaceLink, SpaceProtocol, UnpublishArgs,
+    LinksResults, PortsArgs, PortsResults, PublishArgs, RestrictArgs, ServeNamesArgs, SetLinkArgs,
+    SettingArgs, SettingResults, SocketArgs, SpaceInfo, SpaceLink, SpaceProtocol, UnpublishArgs,
 };
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
@@ -33,7 +34,7 @@ use crate::Arch;
 use crate::caps;
 use crate::fs::inet;
 use crate::net::ports::Protocol;
-use crate::net::space::{self, SettingError, SpaceRef};
+use crate::net::space::{self, Role, SegmentRef, SettingError, SpaceRef};
 
 /// The number of the ports of a space, all of them.
 const PORTS: u32 = 65_536;
@@ -47,6 +48,16 @@ fn lookup(user: &UserRef, slot: u32, needs: Rights) -> Result<(Capability, Space
     match objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, needs)? {
         (cap, Object::NetworkSpace(space)) => Ok((cap, space)),
         (_, Object::Segment(_)) => Err(error(Kernel::WrongKind)),
+        _ => Err(error(Kernel::Gone)),
+    }
+}
+
+/// The segment in `user`'s slot `slot`, if its capability has the control
+/// right: wrong_kind for a space.
+fn segment_in(user: &UserRef, slot: u32) -> Result<SegmentRef> {
+    match objects::lookup(user.cspace, slot, ObjectKind::NetworkSpace, Rights::CONTROL)? {
+        (_, Object::Segment(segment)) => Ok(segment),
+        (_, Object::NetworkSpace(_)) => Err(error(Kernel::WrongKind)),
         _ => Err(error(Kernel::Gone)),
     }
 }
@@ -308,18 +319,9 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         abi::JOIN_SEGMENT => {
             let a = JoinSegmentArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
-            let segment = match objects::lookup(
-                user.cspace,
-                a.segment,
-                ObjectKind::NetworkSpace,
-                Rights::CONTROL,
-            )? {
-                (_, Object::Segment(segment)) => segment,
-                (_, Object::NetworkSpace(_)) => return Err(error(Kernel::WrongKind)),
-                _ => return Err(error(Kernel::Gone)),
-            };
-            let (v4, v6) = (optional_v4(a.v4)?, optional_v6(a.v6)?);
-            space::join(&space, &segment, v4, v6).map_err(space::JoinError::status)?;
+            let segment = segment_in(user, a.segment)?;
+            let role = Role::Member(optional_v4(a.v4)?, optional_v6(a.v6)?);
+            space::join(&space, &segment, role).map_err(space::JoinError::status)?;
             answer(label, 0, [0; 8])
         }
         abi::LEAVE_SEGMENT => {
@@ -409,6 +411,14 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             write(text.as_str().as_bytes(), a.text)?;
             let results = SettingResults { len: text.len() as u32 };
             answer(label, SettingResults::WORDS, results.encode())
+        }
+        abi::SERVE_NAMES => {
+            let a = ServeNamesArgs::decode(args)?;
+            // In join_segment's order: the space's rights, then the segment's.
+            let (_, space) = lookup(user, slot, Rights::CONTROL)?;
+            let segment = segment_in(user, a.segment)?;
+            space::join(&space, &segment, Role::NameServer).map_err(space::JoinError::status)?;
+            answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

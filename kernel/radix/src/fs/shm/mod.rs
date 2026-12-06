@@ -22,6 +22,11 @@
 //! memory, as a tmpfs may ([`Room`]), and it may hold a file for every
 //! two pages of memory.
 //!
+//! Of extended attributes it keeps one, a node's owner record (ADR 0632,
+//! [`RecordCell`]), so that what a container makes in its `/dev/shm` or
+//! another memory filesystem of its own shows the owner and mode it was
+//! made with, as on the container's disk.
+//!
 //! Memory files (`memfd`, radix-process(2)'s `memory_file`) are files of a
 //! second filesystem of this kind, which no directory of any tree holds
 //! ([`memory_file`]): a program with no `/devices/shm` in its sandbox has
@@ -50,10 +55,11 @@ use radix_hal::UserMode;
 use radix_mm::FRAMES;
 use radix_sync::{Mutex, Once};
 use radix_vfs::mount::{Location, MountRef};
+use radix_vfs::owners::{self, OwnerRecord, RECORD_MAX};
 use radix_vfs::path::check_name;
 use radix_vfs::{
     APPEND, Access, AccessChange, Error, FileSystem, FsInfo, FsKind, In, KArc, KVec, Kind, ListFn,
-    Node, NodeRef, Out, Result, Stat, mem, now,
+    Node, NodeRef, Out, Result, Setting, Stat, mem, now,
 };
 
 pub use ipc::{Attachment, SegmentRef};
@@ -139,6 +145,7 @@ impl ShmFs {
             accessed: AtomicU64::new(created),
             changed: AtomicU64::new(created),
             access: Mutex::new(Access { owner: 0, group: 0, mode: ROOT_MODE }),
+            record: RecordCell::new(),
             entries: Mutex::new(Entries::new(created)),
             shared,
         })?;
@@ -243,6 +250,90 @@ impl Entries {
     }
 }
 
+/// A node's owner record (ADR 0632): the attribute [`owners::RECORD`]
+/// as it was set, which a capability with a user map shows in place of
+/// the node's real owner, group and mode, and which a node made through
+/// one is given. It is the only attribute a memory filesystem keeps, of
+/// [`RECORD_MAX`] bytes at most, which a node holds as it holds its
+/// access, charged to nothing. Any other name is [`Error::NotSupported`],
+/// as `user.` attributes are on Linux's tmpfs before 6.6.
+struct RecordCell {
+    value: Mutex<Option<Record>>,
+}
+
+/// The bytes of a record, as they were set.
+#[derive(Clone, Copy)]
+struct Record {
+    bytes: [u8; RECORD_MAX],
+    len: usize,
+}
+
+impl Record {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+impl RecordCell {
+    fn new() -> RecordCell {
+        RecordCell { value: Mutex::new(None) }
+    }
+
+    /// The record, if `name` is its name: [`Error::NoAttribute`] if the
+    /// node has none.
+    fn get(&self, name: &[u8]) -> Result<KVec<u8>> {
+        only_record(name)?;
+        let record = (*self.value.lock()).ok_or(Error::NoAttribute)?;
+        Ok(mem::copy(record.bytes())?)
+    }
+
+    /// Sets the record to `value` as `how` says: [`Error::NoSpace`] for a
+    /// value longer than any record.
+    fn set(&self, name: &[u8], value: &[u8], how: Setting) -> Result<()> {
+        only_record(name)?;
+        if value.len() > RECORD_MAX {
+            return Err(Error::NoSpace);
+        }
+        let mut record = self.value.lock();
+        match (record.is_some(), how) {
+            (true, Setting::Create) => return Err(Error::Exists),
+            (false, Setting::Replace) => return Err(Error::NoAttribute),
+            _ => {}
+        }
+        let mut bytes = [0; RECORD_MAX];
+        bytes[..value.len()].copy_from_slice(value);
+        *record = Some(Record { bytes, len: value.len() });
+        Ok(())
+    }
+
+    /// The record's name with a NUL after it, if the node has one.
+    fn list(&self) -> Result<KVec<u8>> {
+        let mut names = mem::vec();
+        if self.value.lock().is_some() {
+            mem::extend(&mut names, owners::RECORD)?;
+            mem::extend(&mut names, &[0])?;
+        }
+        Ok(names)
+    }
+
+    fn remove(&self, name: &[u8]) -> Result<()> {
+        only_record(name)?;
+        self.value.lock().take().map(drop).ok_or(Error::NoAttribute)
+    }
+
+    /// What the record says, if it parses; read in place, as the mapped
+    /// gate asks for it on every call through a map.
+    fn shown(&self) -> Option<OwnerRecord> {
+        let record = (*self.value.lock())?;
+        OwnerRecord::parse(record.bytes())
+    }
+}
+
+/// Fails with [`Error::NotSupported`] for any name but the record's.
+fn only_record(name: &[u8]) -> Result<()> {
+    if name == owners::RECORD { Ok(()) } else { Err(Error::NotSupported) }
+}
+
 /// The directory of a memory filesystem: its root, and its only one.
 pub struct ShmDir {
     id: u64,
@@ -250,6 +341,7 @@ pub struct ShmDir {
     accessed: AtomicU64,
     changed: AtomicU64,
     access: Mutex<Access>,
+    record: RecordCell,
     entries: Mutex<Entries>,
     shared: KArc<Shared>,
 }
@@ -433,6 +525,30 @@ impl Node for ShmDir {
         Ok(())
     }
 
+    fn get_attribute(&self, name: &[u8]) -> Result<KVec<u8>> {
+        self.record.get(name)
+    }
+
+    fn set_attribute(&self, name: &[u8], value: &[u8], how: Setting) -> Result<()> {
+        self.record.set(name, value, how)?;
+        self.changed.store(now(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn list_attributes(&self) -> Result<KVec<u8>> {
+        self.record.list()
+    }
+
+    fn remove_attribute(&self, name: &[u8]) -> Result<()> {
+        self.record.remove(name)?;
+        self.changed.store(now(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.record.shown()
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -448,6 +564,7 @@ pub struct ShmFile {
     /// How many names it has.
     links: AtomicU32,
     access: Mutex<Access>,
+    record: RecordCell,
     /// Its size in bytes, which its pages end at.
     size: AtomicU64,
     /// Held while its size changes, and while it is written, so that a
@@ -473,6 +590,7 @@ impl ShmFile {
             changed: AtomicU64::new(created),
             links: AtomicU32::new(0),
             access: Mutex::new(access),
+            record: RecordCell::new(),
             size: AtomicU64::new(0),
             resize: Mutex::new(()),
             pages,
@@ -720,6 +838,30 @@ impl Node for ShmFile {
         }
         self.changed.store(now(), Ordering::Relaxed);
         Ok(())
+    }
+
+    fn get_attribute(&self, name: &[u8]) -> Result<KVec<u8>> {
+        self.record.get(name)
+    }
+
+    fn set_attribute(&self, name: &[u8], value: &[u8], how: Setting) -> Result<()> {
+        self.record.set(name, value, how)?;
+        self.changed.store(now(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn list_attributes(&self) -> Result<KVec<u8>> {
+        self.record.list()
+    }
+
+    fn remove_attribute(&self, name: &[u8]) -> Result<()> {
+        self.record.remove(name)?;
+        self.changed.store(now(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.record.shown()
     }
 
     fn as_any(&self) -> &dyn Any {

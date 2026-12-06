@@ -46,6 +46,7 @@ use radix_linux::magic::{
     Whose, link,
 };
 use radix_mm::Kmalloc;
+use radix_net::ports::Ranges;
 use radix_vfs::view::AttachFlags;
 
 use super::files::{self, descriptor, into_free};
@@ -915,7 +916,7 @@ pub(super) fn mount_errno(err: radix_vfs::Error) -> i32 {
 /// network capabilities in its network slots allow together, or, in a
 /// space, its space's within the capability in its SLOT_NETWORK.
 fn net_authority(user: &UserRef) -> Authority {
-    let none = Authority { rights: Rights::NONE, ports: (0, 0) };
+    let none = Authority { rights: Rights::NONE, ports: Ranges::NONE };
     let Ok(cap) = objects::capability(user.cspace, SLOT_NETWORK) else { return none };
     match user.process.network() {
         Some(space) => {

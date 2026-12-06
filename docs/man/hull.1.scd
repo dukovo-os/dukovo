@@ -11,6 +11,8 @@ hull - run OCI containers from a bundle, as runc does
 
 *hull* [*--root* _dir_] [*--log* _file_] [*--log-format* *text*|*json*] [*--debug*] [*--systemd-cgroup*] [*--rootless* *true*|*false*|*auto*] _command_ [_option_...] [_id_]
 
+*hull* *--version*
+
 # DESCRIPTION
 
 hull is Dukovo's OCI runtime (ADR 0635). It reads a bundle, a folder that
@@ -26,7 +28,11 @@ A pid namespace left out of _linux.namespaces_ is refused. A mount
 namespace left out is the maker's, a uts namespace left out gives the
 container the machine's name, an ipc one left out gives it your
 _/devices/shm_, and a network one left out gives it your own network. A
-*time* namespace is refused: the kernel has one clock. NAMESPACES AND
+*time* namespace is refused: the kernel has one clock. A _devpts_ mount is
+your _/devices/pts_ when the container has a terminal or can make one (you
+have _/devices/ptmx_), so the terminals it makes can be opened by name;
+otherwise it is an empty folder, and the container sees none of your
+terminals. NAMESPACES AND
 NETWORKS, below, says how a namespace with a path is joined and what a
 network namespace of its own is.
 
@@ -68,7 +74,8 @@ network namespace of its own is.
 	Sends _signal_, by default *TERM*, by name with or without *SIG*, or
 	by number, to process 1, or with *--all* to every process of the
 	container. A created container, whose process 1 has not run, ends
-	at any signal.
+	at any signal. *--all* to a stopped container does nothing and
+	succeeds; a signal to process 1 of one fails.
 
 *delete* [*--force*] _id_
 	Removes a stopped container's state, after its poststop hooks. A
@@ -97,6 +104,23 @@ network namespace of its own is.
 	Changes the container's limits, from _file_ (*-* for the standard
 	input), a _linux.resources_ object, or from the options.
 
+*events* *--stats* [*--interval* _duration_] _id_
+	Writes one line of JSON with the container's statistics, as runc's
+	*events --stats* does and Podman's *stats* reads: _type_ *stats*, the
+	_id_, and _data_ with _cpu.usage_ (_total_, _user_ and _kernel_
+	nanoseconds of the container's processes that are alive when the line
+	is made, without linuxd's: the total falls when a process ends, and
+	Podman reads a fall as a restart of the container),
+	_memory.usage_ (the bytes charged, the most charged at once and the
+	limit, which is the largest number when there is none), _pids_ (the
+	threads and their limit, 0 when there is none) and _blkio_ (the bytes
+	read and written, as _ioServiceBytesRecursive_ entries _read_ and
+	_write_). The line has no _network_interfaces_: a network space keeps
+	no counters, and Podman shows 0. It asks the keeper, so it works for
+	a container that is created or running. *--interval* is read and
+	ignored, with a line on the standard error, as the line is written
+	once. *events* without *--stats* fails, as *pause* does.
+
 *list* [*--format* *table*|*json*] [*--quiet*]
 	Lists the containers in the root.
 
@@ -121,6 +145,35 @@ network namespace of its own is.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
+*image flaws* [*--json*] [*--refresh*] [*--osv* _file_] _image_|_folder_
+	Says which known flaws the packages inside an image have (KNOWN
+	FLAWS OF AN IMAGE): a table of each package that has any, its
+	version, the version that fixes it, how bad it is, and the
+	advisories. _folder_ is an image's or a container's root folder; it
+	starts with */*, *./* or *../*, or is *.* or *..*. Anything else is
+	the name or ID of an image Podman knows. Exits 3 when it finds a
+	flaw.
+
+*layer create* [*--parent* _parent_] _dir_
+	Makes the Btrfs subvolume _dir_, empty, or a writable snapshot of the
+	subvolume _parent_. It is what the storage driver of Podman (ADR
+	0642) calls to make a layer. It fails, as *image unpack* does, for a
+	folder that is not on Btrfs, and for a _dir_ that exists.
+
+*layer apply* _dir_
+	Unpacks the tar archive on the standard input, plain or compressed
+	with gzip or zstd, into the layer _dir_, with the rules of *image
+	unpack*: owners, modes and file types go in the attribute
+	_user.containers.override_stat_, whiteouts take away what the layer
+	below holds, and an entry that would leave _dir_ fails. It writes the
+	sum of the sizes of the archive's entries, which is the size the
+	storage library counts for the layer. A layer that fails is left as it
+	is, for the caller to remove.
+
+*layer remove* _dir_
+	Removes the subvolume _dir_ with all it holds. It fails while a
+	program has the folder open ("in use").
+
 *network create* [*--subnet* _cidr_] [*--subnet6* _prefix_] _name_
 	Makes a network, whose prefixes are kept in _networks/name.json_
 	beneath *--root*. A container's network space joins it when the
@@ -131,7 +184,8 @@ network namespace of its own is.
 	the address of its network, and one left out is the default's. It
 	fails if the network exists, and for the name *default*, which is
 	built in: 10.88.0.0/16 and fd00:88::/64, the gateway the first host of
-	each.
+	each. It fails for *none* too: that is what a container on no
+	segment has for its network, and no network's name.
 
 *network remove* _name_
 	Removes a network's file. It fails for *default*, which stays, and
@@ -201,6 +255,11 @@ cannot pause or checkpoint a container yet".
 	Read as runc reads them. A container's cgroup path is not used: its
 	domain is named for its ID.
 
+*--version*, *-v*
+	Prints Hull's version and the version of the runtime specification
+	it follows, in two lines as runc prints them, which Podman shows in
+	*podman info*.
+
 # NAMESPACES AND NETWORKS
 
 *A namespace with a path.* A namespace of _linux.namespaces_ whose _path_
@@ -222,10 +281,12 @@ new does.
 *A network of its own.* A _network_ namespace without a path is a network
 space (*radix-network-space*(2)) made for the container, on the segment
 that the annotation _org.dukovo.hull.network_ names, *default* if it is
-left out or empty. The annotation _org.dukovo.hull.ports_ lists ports to
+left out or empty. The value *none* makes the space with *lo* alone, on
+no segment: *network connect* puts it on one later. The annotation
+_org.dukovo.hull.ports_ lists ports to
 publish, _HOST:CONTAINER_ and _/udp_ for UDP (TCP otherwise), separated by
 commas, as _8080:80,8053:53/udp_; a machine port listed twice is refused.
-The container has *lo* and *eth0* with its address on the segment, reaches
+A container on a segment has *lo* and *eth0* with its address on it, reaches
 the other containers of the segment by theirs, and reaches the machine at
 the segment's gateway, the first host: its resolver at port 53 and any
 other port at the machine's own address. *hull network* changes it while
@@ -258,7 +319,7 @@ ends with the one that made it and *create* ends first. The other
 commands ask it, on a socket in the state folder that only you may use,
 to start process 1, to start *exec*'s
 processes and say when they end, to signal every process, to set new
-limits and to stop. It starts
+limits, to read the domain's figures and to stop. It starts
 linuxd again when linuxd ends, at most five times a minute, and when
 process 1 ends it ends the container's other processes, as Linux does
 when a namespace's init ends.
@@ -291,12 +352,94 @@ The folder _<root>/networks/_ beside the containers' holds _name.json_,
 the prefixes of each network that *network create* made. No container's ID
 may be *networks*.
 
+# KNOWN FLAWS OF AN IMAGE
+
+*hull image flaws* reads the packages an image's folder holds and
+matches them with OSV's advisories (ADR 0647), as *bundle*(1) matches a
+bundle's components (FLAWS there).
+
+For an image's name or ID, hull asks Podman for the top layer's folder,
+_GraphDriver.Data.Dir_ of *podman image inspect*: that folder holds the
+whole image, as each layer is a snapshot of the one below it. It is the
+one place hull runs Podman. Without Podman, an image is refused with
+"give a folder, or install Podman".
+
+The release comes from _etc/os-release_ (else _usr/lib/os-release_), its
+_ID_ and _VERSION_ID_: *alpine* is OSV's *Alpine:v3.22* for 3.22.1,
+*debian* is *Debian:13*, *ubuntu* is *Ubuntu:24.04*, which matches OSV's
+*Ubuntu:24.04:LTS*. Another distribution is refused, and so is a release
+whose _os-release_ gives no _VERSION_ID_. The packages are Alpine's
+_lib/apk/db/installed_, and Debian's and Ubuntu's _var/lib/dpkg/status_
+and each file of _var/lib/dpkg/status.d_, as a distroless image keeps
+them, those whose _Status_ is *installed*. The rpm database is not read.
+No file is read through a link inside the image's folder: each part of a
+path beneath it is opened without following a link, as a link in the
+image may lead anywhere on this machine. That refuses a link, which for
+_etc/os-release_ means that _usr/lib/os-release_ is read instead. The
+folder itself is opened that way for its last name only: a link in a
+name above it is followed. A file is read only up to 64 MiB, and the
+files of _var/lib/dpkg/status.d_ together too; a folder of more than
+100000 names is refused.
+
+OSV names a package of Alpine by its origin (the _o:_ line of the
+database, *curl* for *libcurl*), and a package of Debian or Ubuntu by its
+source package (_Source:_, with its version when that differs, so *libc6*
+2.41-12+b1 is *glibc* 2.41-12). The first line counts these source
+packages, each with its version, not the image's own. The table's
+PACKAGE is that name, with the image's own names for what is built from
+it in brackets, and VERSION is that package's version, which is ordered as *apk* orders Alpine's
+versions and *dpkg* Debian's, Ubuntu's included. FIXED is the newest of
+the versions that fix the package's advisories, or *-* when one of them
+has no fix; SEVERITY is the worst of their CVSS 3 scores. An advisory
+with none is *critical* when its ID starts with _MAL-_ (OpenSSF's records
+of malicious code), else the word of its *Ubuntu* severity entry (*negligible*
+is *low*), else the word of its _database_specific_ _severity_, and
+*unknown* when it has none. CVSS 4 scores are not read. Advisories that
+are withdrawn are left out.
+
+*Nothing about the image leaves this machine.* OSV's whole export for the
+distribution (*https://osv-vulnerabilities.storage.googleapis.com/*
+_Alpine_*/all.zip*; _Debian_, _Ubuntu_) is fetched over HTTPS and matched
+here. It is kept as _Alpine.zip_ in _~/.cache/hull/osv_, and for root in
+_/system/state/hull/osv_. A copy under a day old is used as it is;
+*--refresh* fetches a new one anyway. With no network, an older copy is
+used, the date of it is on the output's first line, and a note on the
+standard error says why a new one was not fetched; with no copy at all
+the command fails. The Ubuntu export is about 1 GB: it is fetched once
+a day at most, and read without being held in memory. A file in an export
+that cannot be read is counted on the standard error and the rest are
+used.
+
+*--osv* _file_ reads that export instead, and never fetches: for a
+machine that has no network, and for tests, which name an export made in
+the shape of OSV's own.
+
+*--json* prints one line of JSON (ADR 0541) in place of the table:
+
+*image*, *release*, *packages*
+	The argument, OSV's name for the release, and how many packages the
+	image holds.
+
+*osv*
+	An object: *made*, when the copy of the export was fetched;
+	*advisories*, how many it holds; *unreadable*, how many files in it
+	could not be read; and *not_fetched*, why a newer copy was not
+	fetched when one was tried, or *null*.
+
+*flaws*
+	Each package that has any, an object: *package* and *version*, as
+	the table's; *installed*, the image's own names for it; *fixed* and
+	*severity*, as the table's (*null* for no fix); and *advisories*,
+	each an object with *id*, *aliases*, *severity*, *summary* and
+	*fixed*, the worst first.
+
 # EXIT STATUS
 
 0 when the command did what was asked; *run* and *exec* without
 *--detach* exit with the status of their process, 128 and the signal's
-number for one a signal ended. 1 on any failure, whose message is on the
-standard error and in the *--log* file.
+number for one a signal ended. *image flaws* exits 0 when it found no
+known flaw and 3 when it found some. 1 on any failure, whose message is
+on the standard error and in the *--log* file.
 
 # EXAMPLES
 
@@ -320,6 +463,16 @@ $ hull network disconnect default demo
 $ hull network connect --ip 10.89.0.10 lab demo
 $ hull network publish demo 8080:80
 $ hull state demo
+```
+
+An image's known flaws, from its folder, as a script reads them:
+
+```
+$ hull image flaws ~/containers/layers/$top
+Alpine:v3.22: 1 of 14 source packages have known flaws, by OSV's list of 2026-11-30.
+PACKAGE         VERSION    FIXED      SEVERITY  ADVISORIES
+curl (libcurl)  8.14.1-r1  8.14.1-r4  high      ALPINE-CVE-2026-6276
+$ hull image flaws --json ~/containers/layers/$top | jq '.flaws[].package'
 ```
 
 # SEE ALSO

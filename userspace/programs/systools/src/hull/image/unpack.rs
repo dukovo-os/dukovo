@@ -13,8 +13,12 @@
 //! making what is in it changes the folder's own.
 //!
 //! Every path goes through [`Unpacker::resolve`], which follows symbolic
-//! links inside the snapshot as the Go package `securejoin` does and
-//! refuses what would leave it, so a layer cannot reach the host's files.
+//! links as if the snapshot were the system's root, as containers/storage
+//! does by unpacking in a chroot and the Go package `securejoin` does: a
+//! link to `/etc` is the snapshot's `etc`, and a `..` at its root stays
+//! there, so a layer cannot reach the host's files. A folder's time, set
+//! last, is set only on a folder reached through folders, so a folder
+//! that a later entry replaced with a link gives its time to nothing.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -22,7 +26,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use super::Error;
@@ -56,7 +60,10 @@ enum Whiteout {
 /// Unpacks the entries of `archive` into the folder `root`, a writable
 /// snapshot of the layer below, or an empty subvolume for the first layer.
 /// `first_layer` makes a record for the root folder when the archive has
-/// no entry for it: owner 0, group 0 and mode 0755.
+/// no entry for it: [`ROOT_RECORD`].
+///
+/// Gives the sum of the entries' sizes, which is what containers/storage's
+/// `ApplyDiff` reports as the size of a layer.
 ///
 /// # Errors
 ///
@@ -67,7 +74,8 @@ pub(crate) fn apply<R: Read>(
     root: &Path,
     archive: &mut Archive<R>,
     first_layer: bool,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
+    let mut size = 0u64;
     let mut unpacker = Unpacker {
         store,
         root,
@@ -78,16 +86,20 @@ pub(crate) fn apply<R: Read>(
     while let Some(header) =
         archive.next_header().map_err(|why| Error::io("the layer's tar archive", why))?
     {
+        size = size.saturating_add(header.size);
         unpacker.entry(&header, archive)?;
     }
     unpacker.set_folder_times()?;
-    let default = Record { uid: 0, gid: 0, mode: 0o755, kind: Kind::Dir };
-    let record = unpacker.root_record.or(first_layer.then_some(default));
-    match record {
-        Some(record) => unpacker.set_record(root, &record),
-        None => Ok(()),
+    let record = unpacker.root_record.or(first_layer.then_some(ROOT_RECORD));
+    if let Some(record) = record {
+        unpacker.set_record(root, &record)?;
     }
+    Ok(size)
 }
+
+/// The record of the root folder of an image's first layer when its
+/// archive has no entry for it, as containers/storage gives it.
+pub(crate) const ROOT_RECORD: Record = Record { uid: 0, gid: 0, mode: 0o755, kind: Kind::Dir };
 
 struct Unpacker<'a> {
     store: &'a dyn Store,
@@ -95,7 +107,8 @@ struct Unpacker<'a> {
     /// What this layer has made, which an opaque folder keeps.
     seen: HashSet<PathBuf>,
     root_record: Option<Record>,
-    /// The time each folder of the archive is to have, by path.
+    /// The time each folder of the archive is to have, by path. What is
+    /// taken away goes from it with what was below it ([`Self::forget`]).
     folder_times: BTreeMap<PathBuf, Duration>,
 }
 
@@ -183,7 +196,7 @@ impl Unpacker<'_> {
             return self.whiteout(&parent, whiteout);
         }
         let path = parent.join(base);
-        Self::make_room(&path, header)?;
+        self.make_room(&path, header)?;
         self.create(&path, header, archive)?;
         self.set_attributes(&path, header)?;
         self.set_time(&path, header)?;
@@ -217,21 +230,22 @@ impl Unpacker<'_> {
                 self.folder_times.insert(path.to_path_buf(), header.modified);
                 Ok(())
             }
-            _ => {
-                // A file that replaced a folder of this archive leaves the
-                // folder's time with nothing to apply to.
-                self.folder_times.remove(path);
-                self.store
-                    .set_modified(path, header.modified)
-                    .map_err(|why| Error::io(format!("{}, its time", path.display()), why))
-            }
+            _ => self
+                .store
+                .set_modified(path, header.modified)
+                .map_err(|why| Error::io(format!("{}, its time", path.display()), why)),
         }
     }
 
     /// Sets the folders' times, each folder after what is in it: a path
-    /// sorts before the paths below it, so the last come first.
+    /// sorts before the paths below it, so the last come first. A path
+    /// that no longer leads through folders alone to a folder is passed
+    /// over: setting its time would follow a link a later entry made.
     fn set_folder_times(&self) -> Result<(), Error> {
         for (path, modified) in self.folder_times.iter().rev() {
+            if !self.is_folder_within(path) {
+                continue;
+            }
             match self.store.set_modified(path, *modified) {
                 // A whiteout later in the archive may have removed it.
                 Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
@@ -242,30 +256,74 @@ impl Unpacker<'_> {
         Ok(())
     }
 
+    /// Whether `path` is the layer's folder or a folder in it reached
+    /// through folders alone, none of them a symbolic link.
+    fn is_folder_within(&self, path: &Path) -> bool {
+        let Ok(rest) = path.strip_prefix(self.root) else { return false };
+        let mut at = self.root.to_path_buf();
+        for part in rest.components() {
+            let Component::Normal(name) = part else { return false };
+            at.push(name);
+            if !fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_dir()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Takes away what is at `path` and the times kept for the folders
+    /// at it and below it.
+    fn take_away(&mut self, path: &Path) -> Result<(), Error> {
+        let below: Vec<PathBuf> = self
+            .folder_times
+            .range(path.to_path_buf()..)
+            .map(|(kept, _)| kept)
+            .take_while(|kept| kept.starts_with(path))
+            .cloned()
+            .collect();
+        for kept in below {
+            self.folder_times.remove(&kept);
+        }
+        remove_all(path)
+    }
+
     fn whiteout(&mut self, parent: &Path, whiteout: Whiteout) -> Result<(), Error> {
         match whiteout {
             Whiteout::Ignored => Ok(()),
-            Whiteout::Remove(name) => remove_all(&parent.join(name)),
-            Whiteout::Opaque => {
-                let entries =
-                    fs::read_dir(parent).map_err(|why| Error::io(parent.display(), why))?;
-                for entry in entries {
-                    let path = entry.map_err(|why| Error::io(parent.display(), why))?.path();
-                    if !self.seen.contains(&path) {
-                        remove_all(&path)?;
-                    }
+            Whiteout::Remove(name) => self.take_away(&parent.join(name)),
+            Whiteout::Opaque => self.make_opaque(parent),
+        }
+    }
+
+    /// Takes away what the layers below left in `folder`, at any depth,
+    /// and keeps what this layer has made there so far: a folder this
+    /// layer made too is kept, and what the layers below left in it goes.
+    /// Entries that come after the marker are made after it, so the
+    /// result is the same whichever comes first, as containers/storage
+    /// has it. Symbolic links are taken away or kept, never followed.
+    fn make_opaque(&mut self, folder: &Path) -> Result<(), Error> {
+        let mut todo = vec![folder.to_path_buf()];
+        while let Some(folder) = todo.pop() {
+            let entries = fs::read_dir(&folder).map_err(|why| Error::io(folder.display(), why))?;
+            for entry in entries {
+                let entry = entry.map_err(|why| Error::io(folder.display(), why))?;
+                let path = entry.path();
+                if !self.seen.contains(&path) {
+                    self.take_away(&path)?;
+                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    todo.push(path);
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// Takes away what is at `path` unless it and the entry are both
     /// folders, which merge.
-    fn make_room(path: &Path, header: &Header) -> Result<(), Error> {
+    fn make_room(&mut self, path: &Path, header: &Header) -> Result<(), Error> {
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_dir() && header.kind == TYPE_DIR => Ok(()),
-            Ok(_) => remove_all(path),
+            Ok(_) => self.take_away(path),
             Err(_) => Ok(()),
         }
     }
@@ -361,10 +419,11 @@ impl Unpacker<'_> {
     }
 
     /// The path in the snapshot of the folder that `parts` name, following
-    /// the symbolic links that are there, each as if the snapshot were the
-    /// whole system. A link that starts at the system's root or a `..` that
-    /// leaves the snapshot is refused. Names that are not there yet are
-    /// taken as they are.
+    /// the symbolic links that are there as the system would if the
+    /// snapshot were its root: a link that starts at `/` starts at the
+    /// snapshot's root (Debian's `var/lock` is a link to `/run/lock`), and
+    /// a `..` at the root stays at the root. Names that are not there yet
+    /// are taken as they are.
     fn resolve(&self, parts: &[OsString]) -> Result<PathBuf, Error> {
         let mut done: Vec<OsString> = Vec::new();
         let mut todo: VecDeque<OsString> = parts.iter().cloned().collect();
@@ -373,11 +432,7 @@ impl Unpacker<'_> {
             match part.as_bytes() {
                 b"" | b"." => continue,
                 b".." => {
-                    if done.pop().is_none() {
-                        return Err(Error::Bad(
-                            "a symbolic link leads out of the layer's folder".into(),
-                        ));
-                    }
+                    done.pop();
                     continue;
                 }
                 _ => {}
@@ -395,11 +450,7 @@ impl Unpacker<'_> {
             }
             let target = fs::read_link(&path).map_err(|why| Error::io(path.display(), why))?;
             if target.is_absolute() {
-                return Err(Error::Bad(format!(
-                    "{} is a symbolic link to {}, which starts at the system's root",
-                    path.display(),
-                    target.display()
-                )));
+                done.clear();
             }
             for piece in target.as_os_str().as_bytes().rsplit(|&byte| byte == b'/') {
                 todo.push_front(OsString::from_vec(piece.to_vec()));

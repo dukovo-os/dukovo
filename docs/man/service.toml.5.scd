@@ -50,23 +50,27 @@ override:
 
 # SETTINGS
 
-*service_version* = _1_ | _2_
+*service_version* = _1_ | _2_ | _3_
 	The version of this format the file was written for; every file has
 	it. A later Dukovo reads every earlier version. A file for a version
 	newer than this Dukovo knows is refused, with a message to update
 	Dukovo. Version 2, which Dukovo 1.0 and later read, adds *requires*,
 	*wants*, *after*, *give_up_after*, *[ready]*, *[health]* and *[stop]*; a
-	version 1 file with one of them is refused with that fix. A file
-	that uses none of them may stay version 1, which every Dukovo reads.
+	version 1 file with one of them is refused with that fix. Version 3
+	adds *[container]*; a file of an earlier version with it is refused
+	the same way. A file that uses none of them may stay version 1, which
+	every Dukovo reads.
 
 *description* = _"text"_
 	What it is, in a few words, for *service status*.
 
 *program* = _"path"_
-	The program's absolute path. Every file has it.
+	The program's absolute path. Every file has it but one that runs a
+	container, which leaves it out (see CONTAINERS).
 
 *arguments* = [_"word"_, ...]
-	Its arguments, after the program's name; none unless set.
+	Its arguments, after the program's name; none unless set, and none
+	in a file that runs a container.
 
 *environment*
 	A table of more of its environment, a variable a line, such as
@@ -273,6 +277,78 @@ override:
 	timeout = 30
 	```
 
+*container*
+	The container it runs, in a table *[container]* of its own, in place
+	of *program* and *arguments* (ADR 0646); version 3 (see CONTAINERS).
+	Its keys:
+
+	*container.image* = _"reference"_
+		The image, by its full reference: a registry, a path, and a tag,
+		a digest or both, such as *"docker.io/library/nginx:1.29.3"*
+		or *"ghcr.io/owner/app@sha256:"* and 64 hex digits. A digest
+		pins the image to one build. Every file with a *[container]*
+		has it. A short name such as *"nginx"* is refused: a short
+		name's resolution can ask a question, and Spark cannot answer
+		one. A reference with neither a tag nor a digest is refused
+		too, as it names no build (*names no tag: add :TAG, or
+		@sha256:DIGEST to pin it*), and so is one whose registry is
+		the name of a transport of Podman's, such as
+		*"docker-archive:1/x"*, which Podman reads as a transport and
+		a path.
+
+	*container.command* = [_"word"_, ...]
+		The command the container runs in place of the image's own,
+		with its arguments; the image's own unless set.
+
+	*container.publish* = [_"port"_, ...]
+		The ports published on the machine, in Podman's forms
+		_HOST_:_CONTAINER_ and _ADDRESS_:_HOST_:_CONTAINER_, each with
+		*/udp* after it for UDP (*/tcp* is the default and may be
+		written). _ADDRESS_ is an IPv4 address, or an IPv6 address in
+		brackets. A range of ports is refused, and so is a port left out
+		for Podman to choose: name each port. Each _HOST_ is one of
+		*network.listen*'s ports, in any of its ranges, which is the
+		firewall's rule for a program that listens (*firewall*(8)).
+		None unless set.
+
+	*container.volumes* = [_"mount"_, ...]
+		The mounts, _SOURCE_:_DESTINATION_ and _SOURCE_:_DESTINATION_:*ro*,
+		which keeps the container from changing it. _DESTINATION_ is an
+		absolute path in the container. _SOURCE_ is an absolute path of
+		the machine that is exactly one of the places the file names:
+		one of *files.read*, which the volume says *ro* for, or one of
+		*files.read-write*, *files.mount* or *files.shared*; or the
+		name of a volume, letters, digits, *\_*, *.* and *-*, starting
+		with a letter or a digit, which Podman keeps in the service's
+		own storage. A folder below a place is refused, since Hull
+		follows links in a mount's source and the folder could be
+		replaced with a link to anything the view holds: name the
+		folder itself in *files*. A relative path is refused. Only *ro*
+		is taken as an option. None unless set.
+
+	*container.environment*
+		A table of the container's environment, a variable a line, as
+		*environment* is for a program. The top *environment* is
+		Podman's. None unless set.
+
+	*container.network* = _"default"_ | _"none"_ | _"name"_
+		The network the container is on: *"default"* (the same as
+		leaving it out), *"none"* for no network, or a network made by
+		*podman network create*. Podman's network modes, such as
+		*"host"*, are refused. A container with *publish* has a
+		network.
+
+	*container.pull* = _"missing"_ | _"always"_ | _"never"_
+		When Podman pulls the image: when the machine has not got it
+		(*"missing"*, the default), at each start, or never.
+
+	```
+	[container]
+	image = "docker.io/library/nginx:1.29.3"
+	publish = ["8080:80"]
+	volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+	```
+
 *account* = _"name"_
 	The account it runs as, from _/system/settings/passwd_; root's
 	unless set, without root's right to pass the owners and modes of
@@ -291,7 +367,9 @@ override:
 	token, each written as a service's name is; none unless set. Set
 	each with *service secret set* _service_ _name_ (*service*(8)).
 	Spark hands them over as read-only files, never in its environment
-	(see SECRETS).
+	(see SECRETS). Not with a *[container]*: the secrets' folder cannot
+	be a volume's source, so a credential would end up in *-e* on
+	Podman's command line and in the *Runs* line of *service status*.
 
 *certificates* = [_"name"_, ...]
 	The names of the certificates it uses, such as *"this-machine"*,
@@ -462,8 +540,8 @@ override:
 	*runs-with-your-access* = *true* | *false*
 		Whether it holds the whole tree as Spark does, past the owners
 		and modes of files, in place of a view; *false* unless set, and
-		not with *files.\**. Only a service that starts other people's
-		shells needs it, as *authd*(8) does.
+		not with *files.\**, and not with a *[container]*. Only a service
+		that starts other people's shells needs it, as *authd*(8) does.
 
 	*names* = *true* | *false*
 		Whether it holds the names capability (*radix-names*(2)),
@@ -681,6 +759,105 @@ port 8080" of a service that waits.
 A program that listens for itself and cannot take an inherited
 descriptor is not helped: name no socket for it. *nginx*'s wrapper
 turns the descriptors into its *NGINX* variable (see the handbook's nginx chapter).
+
+# CONTAINERS
+
+A file with a *[container]* runs a container as a service (ADR 0646): the
+same file, the same permission names, the same *service* commands, started
+at boot. It needs *service_version = 3*, and leaves out *program* and
+*arguments*: *"a container service runs Podman: leave `program` out"*.
+
+*service check* and Spark refuse a file whose *container.image* is not a
+reference in full or names neither a tag nor a digest, whose
+*container.publish* port is not one of *network.listen*'s, whose
+*container.volumes* source is not itself a place of *files.read*,
+*files.read-write*, *files.mount* or *files.shared*, which sets
+*runs-with-your-access* or names *secrets*, or whose *files* name a place
+within a place the container's view holds or holding one, each with the
+setting, the value and what to change. A container service cannot run with
+your access: that skips the check of each volume's source, and Hull would
+open the container's mounts with Spark's bypass right. Name the folders
+the container mounts in *files.read* and *files.read-write* instead. It
+cannot name *secrets* either: their folder cannot be a volume's source, so
+a credential would end up in *-e* on Podman's command line and in the
+*Runs* line of *service status*; keep the credential in a file of a
+folder of its own, name that folder in *files.read* and mount it with
+*:ro*. Pulling an image, and the container's own connections out, need
+*network.outbound = true*, which the check does not ask for.
+
+A container service runs the Podman bundle's *podman*, which is installed
+for everyone (*bundle install io.podman.podman --for-everyone*), in the
+foreground, with these arguments, which *service status* shows as its
+*Runs* line:
+
+```
+podman --root STATE/storage --runroot LIVE/storage --tmpdir LIVE/libpod
+  run --name service-NAME --replace --rm --pull=PULL --sdnotify=ignore
+  --log-driver=passthrough --stop-timeout=SECONDS
+  [-p PORT]... [-v MOUNT]... [-e VARIABLE=value]...
+  [--network NETWORK] IMAGE [COMMAND...]
+```
+
+_STATE_ is the service's folder of _/system/state/services_, where Podman
+keeps its images, containers and volumes, and _LIVE_ its live folder, one
+of its own so that two container services share no run root or temporary
+folder: _/system/live/containers/services/_name_, or, for a service with an
+*account*, the folder _name_ in the _containers_ folder of the account's
+live folder, _/system/live/services/_account_. The container is named
+*service-*_name_, and lives in the service's own storage, so *podman ps*
+shows it with the options of the *Runs* line before it, as root:
+
+```
+podman --root STATE/storage --runroot LIVE/storage --tmpdir LIVE/libpod ps
+```
+
+*--log-driver=passthrough* gives the container's output to the service's
+log. *service stop* sends *stop.signal* to Podman, which passes it to the
+container. Foreground *podman run* enforces no timeout, and
+*--stop-timeout*, which is *stop.timeout*, applies to *podman stop*, which
+Spark does not run. Spark waits *stop.timeout* and 10 seconds more before
+it ends the service: the 10 seconds help a container that ends within
+*stop.timeout*, for Podman to remove it. One that ignores its signal is
+ended with the service after the whole wait, and the next start's
+*--replace* removes what remained; its address in the networks' database
+stays taken until then. *ready.when = "listening"* works as for any
+service: the published port is the machine's.
+
+The service's view holds what Podman needs beyond what every service has:
+the Podman bundle's folder and _/devices/fuse_ (a container service has no
+terminal, so no _/devices/pts_), its state and live folders (with an
+*account*, the account's live folder, which holds its own), and, without an
+*account*, the places root's containers share and its own _LIVE/hull_,
+attached at _/system/state/hull_, where Hull keeps root's state; *spark*(8)
+says which, and why. A place that *files* names may be one of these, held
+once and changeable if either asks to change it, but not one within one of
+these or holding one: *files names /system/state/services/web/data, which
+is within /system/state/services/web, and a container service holds
+/system/state/services/web for the service's state, where Podman keeps its
+images, containers and volumes*. It needs no root: a container service may
+have an *account*, as which Podman runs rootless.
+
+A website, served from _/shared/www_ in a container, on port 8080:
+
+```
+service_version = 3
+description = "Website"
+account = "web"
+
+[container]
+image = "docker.io/library/nginx:1.29.3"
+command = ["nginx", "-g", "daemon off;"]
+publish = ["8080:80"]
+volumes = ["/shared/www:/usr/share/nginx/html:ro"]
+environment = { NGINX_PORT = "80" }
+network = "default"
+pull = "missing"
+
+[permissions]
+network.listen = [8080]
+files.read = ["/shared/www"]
+network.outbound = true
+```
 
 # HEALTH CHECKS
 

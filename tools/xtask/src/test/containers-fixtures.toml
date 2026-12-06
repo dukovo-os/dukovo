@@ -1,21 +1,25 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The container images the containers-validation boot test and ob bench's
-# container rows use as OCI image layouts (Phase 18, ADR 0637): each is
-# the image of one release, taken from Docker Hub's official repository
-# for the tag, whose first layer ob fetches by digest as a port's image
-# is fetched (ports/linux-base/recipe.toml), and from which ob writes the
-# layout. The layer's size and digest are the pin; so is the diff ID, the
-# digest of the layer once unpacked, which the image's config names and
-# `hull image unpack` checks against the layer.
+# The container images the container boot tests and ob bench's container
+# rows use (Phase 18, ADRs 0637 and 0641): each is the image of one release,
+# taken from Docker Hub's official repository for the tag, whole: every layer
+# and the image's own config blob, which holds its entrypoint, command and
+# environment, are fetched by digest as a port's image is fetched
+# (ports/linux-base/recipe.toml). From them ob writes an OCI image layout, for
+# Hull's own tests (`hull image unpack` reads it), and an `oci-archive` tar,
+# for `podman load`. The size and digest of each blob are the pin; so are the
+# diff IDs, the digests of the layers once unpacked, which the config names
+# and `hull image unpack` checks against the layers.
 #
-# They are test fixtures on a test disk and nothing else: busybox is under
-# the GPL version 2 and alpine's files under their packages' many licenses,
-# so neither is ever put in an image or a bundle (credits/oci-fixtures.md).
+# They are test fixtures on test disks and nothing else: busybox is under the
+# GPL version 2 and the others' files under their packages' many licenses,
+# so none is ever put in an image or a bundle (credits/oci-fixtures.md).
 #
-# A newer image of a tag is another release: change the layer and the diff
-# ID with the version.
+# A newer image of a tag is another release: change the blobs and the diff
+# IDs with the version. The Kubernetes pause image is not here: registry.k8s.io
+# is not a registry ob fetches from, and Docker Hub holds no current one
+# (docs/deferred.md).
 
 # busybox 1.38.0 on Debian 13's glibc. The image index of the tag is
 #   sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
@@ -24,32 +28,252 @@
 [busybox]
 version = "1.38.0"
 license = "GPL-2.0-only"
-diff_ids = ["sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed"]
+diff_ids = [
+    "sha256:6cd030ace585499136a675899c23aeddcf4ae8065a8d35f016a132bfdc3b4aed",
+]
 
 [busybox.source]
 registry = "registry-1.docker.io"
 repository = "library/busybox"
 tag = "1.38.0"
+config = { digest = "sha256:aaef90e065235eb0b2d9938be85d1b81add2902cf89affe2cdfa19be33476ac0", size = 459 }
 
 [[busybox.source.layers]]
 digest = "sha256:37bb94b0940bd40749eced2b83080d1b9912f281ac499a7247e4ce7c385792cc"
 size = 2226163
 
-# alpine 3.24.4, whose busybox and libraries are musl's. The image index of
-# the tag is
+# alpine 3.24.4, whose busybox and libraries are musl's. The image index of the
+# tag is
 #   sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 # and its manifest for linux/amd64
 #   sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
 [alpine]
 version = "3.24.4"
 license = "MIT AND GPL-2.0-only AND Apache-2.0 AND BSD-2-Clause"
-diff_ids = ["sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064"]
+diff_ids = [
+    "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064",
+]
 
 [alpine.source]
 registry = "registry-1.docker.io"
 repository = "library/alpine"
 tag = "3.24.4"
+config = { digest = "sha256:3ea06e4cb95e726ea6c6cc4377570ac4c4050d78710004cbd631ca809daf7e8e", size = 611 }
 
 [[alpine.source.layers]]
 digest = "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
 size = 3853673
+
+# debian 13.8 (trixie), the slim image: glibc, dpkg and bash. The image index of
+# the tag, which `stable-slim` is too, is
+#   sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# and its manifest for linux/amd64
+#   sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+[debian]
+version = "13.8"
+license = "GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-3.0-or-later AND BSD-3-Clause"
+diff_ids = [
+    "sha256:54ae9782e24f4abba5eebc5cc388f983b590abb011b69f20e0e592240bb7a698",
+]
+
+[debian.source]
+registry = "registry-1.docker.io"
+repository = "library/debian"
+tag = "13.8-slim"
+config = { digest = "sha256:cf7c9dcedc058a74762f2e1f01f6254e2376f3752452ddb347c1bb2a17618fd7", size = 451 }
+
+[[debian.source.layers]]
+digest = "sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861"
+size = 29842182
+
+# ubuntu 26.04 LTS. The image index of the tag is
+#   sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+# and its manifest for linux/amd64
+#   sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+[ubuntu]
+version = "26.04"
+license = "GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-3.0-or-later AND BSD-3-Clause"
+diff_ids = [
+    "sha256:3c7800c452bd4c947dec045a278222202f8c9ab67626452146456aa02ca85676",
+    "sha256:2faec1a7ba5675d02a8054de36490762767e2835908df06b02bb211480fea98c",
+]
+
+[ubuntu.source]
+registry = "registry-1.docker.io"
+repository = "library/ubuntu"
+tag = "26.04"
+config = { digest = "sha256:5460c829cde1fdfeda7739cb11ab3368202f5a8e11767112f818355727bc4a48", size = 4374 }
+
+[[ubuntu.source.layers]]
+digest = "sha256:07873f573b71b12308b6c7fe38318dd9970613a2c6bc77b3bfe5cb60a7bee04f"
+size = 42167406
+
+[[ubuntu.source.layers]]
+digest = "sha256:061e132f606220c8d42ae98242ab863bbc69f6f6c8c843fe203da74664d22264"
+size = 407
+
+# nginx 1.30.8 on Alpine 3.24, the stable line's alpine variant. The image index
+# of the tag, which `stable-alpine` is too, is
+#   sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+# and its manifest for linux/amd64
+#   sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5
+[nginx]
+version = "1.30.8"
+license = "BSD-2-Clause AND MIT AND GPL-2.0-only AND Apache-2.0"
+diff_ids = [
+    "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064",
+    "sha256:08c939f272fbd2d7e4687922ec3a9347cbffb332a947da38445967dfa937f4f3",
+    "sha256:5f3b0e49d0a8429e28e44cbf614ef7935b46f3ec5b1d5ad7b5a23aeb52cd6c70",
+    "sha256:67dea1e05904d555221a9be26324c2fb5a832130001ab9857c083ee943e60692",
+    "sha256:0d40345c4b1e3277bfb4908f74f4864b2813754c1141cabfe149c556dab0b9e9",
+    "sha256:b55993ff897088db99a2796cebde01a2e0932052f627b8ea2a7b60bac05a5c0a",
+    "sha256:603d88934bcc536ed40b64703e2d34c9fc345fa4839db937c4d4cc67511a31b1",
+    "sha256:e5dea09ea79292394a7c8d965222c6f595a666ad062441d1f47d5bc314a3c87c",
+]
+
+[nginx.source]
+registry = "registry-1.docker.io"
+repository = "library/nginx"
+tag = "1.30.8-alpine"
+config = { digest = "sha256:0f08911480c0dd1430bf13985cd24b372c3d7e4a5e2e81856e8cfdc6f420a60f", size = 12291 }
+
+[[nginx.source.layers]]
+digest = "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
+size = 3853673
+
+[[nginx.source.layers]]
+digest = "sha256:6b9af336fec6bf10b7acd9efa877628437ecfe6ab03068369362469177b29542"
+size = 4360339
+
+[[nginx.source.layers]]
+digest = "sha256:1744e1e40983ded3e58a36699312ea020289609eb194f736477af13003b0ca19"
+size = 629
+
+[[nginx.source.layers]]
+digest = "sha256:0a2538e70241bba5e84b43c1f75b3486c473adcde07c6a597a9832f0cb5d8f28"
+size = 963
+
+[[nginx.source.layers]]
+digest = "sha256:9ef7ac29ea91ed642e7c38d283b1a160f3495aacefb05cbbbc1d0ec5020b26f1"
+size = 403
+
+[[nginx.source.layers]]
+digest = "sha256:a15837cd02797909a490856082cd67a5bfff5ce5d47040cef79db4dd6dec7e93"
+size = 1210
+
+[[nginx.source.layers]]
+digest = "sha256:4e8f70fb44a1cb0319c24d4d976222eac3e6349c497b411ea1c43f89ddf2df5c"
+size = 1396
+
+[[nginx.source.layers]]
+digest = "sha256:b127155b7468a9639b8a508e849bf4a8cdd9cbe6c960ddb62381cc03fe7c6752"
+size = 20312883
+
+# postgres 19.0 on Alpine 3.24. The image index of the tag, which `alpine` is
+# too, is
+#   sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+# and its manifest for linux/amd64
+#   sha256:8e81a484097154610d0b72f2fd1b70e1f8c31fd6b743b6d0da8b2a8c1ab2ea1d
+[postgres]
+version = "19.0"
+license = "PostgreSQL AND MIT AND Apache-2.0 AND GPL-2.0-only"
+diff_ids = [
+    "sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064",
+    "sha256:bb03507a91ef5c00c3a2aed4d5f1a8c7cf28a81dc495638d39072349346c0cf1",
+    "sha256:b33ea2f3afcc972caff0729eee72e1862dc218f983187582baa6937c7abc30eb",
+    "sha256:a43f3a221a432b5ed0b659d76067d663b71191739cb480b8a17419c44ea7b7e9",
+    "sha256:cf4964447b4a185e2dd7b215ad7fb58973d1eef982ffb5bca34b65185bc85dc0",
+    "sha256:4e5d26ca02c997c5fe9d886b3965dead533b249c0a8c1cd0812e32e4cd2fed51",
+    "sha256:4a5abb486f886125d4c81d9be8255ec4cd0448adbaed44303c238f66d708ea96",
+    "sha256:167d6245f095229cca8fdbd378b3712be86168297f1ba8e5c374074f4fbcc606",
+]
+
+[postgres.source]
+registry = "registry-1.docker.io"
+repository = "library/postgres"
+tag = "19.0-alpine3.24"
+config = { digest = "sha256:44b6eb1a664bf9336a59c321a0b5ab235e5f96f3e58c799d63aae67859bdafdd", size = 8305 }
+
+[[postgres.source.layers]]
+digest = "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17"
+size = 3853673
+
+[[postgres.source.layers]]
+digest = "sha256:5118d6b96a64760bcbb9c11d49eff207066400a91d57e64056e4db5bba505c95"
+size = 994
+
+[[postgres.source.layers]]
+digest = "sha256:7b6ff8b75d18a2274cd5fa097f322a0d360294c24b36ae70e6c4efc5ea0a8272"
+size = 901103
+
+[[postgres.source.layers]]
+digest = "sha256:5e24e5e5f1c4cd91d26388668edf3ca61324c442700efa5f50d64213260a8901"
+size = 116
+
+[[postgres.source.layers]]
+digest = "sha256:6e342b76c44203cf702c0d0165b6ed786e9b86a9aac25ab0337df5a70896a129"
+size = 118982077
+
+[[postgres.source.layers]]
+digest = "sha256:ce8b0579afa39df681ddacd70748d8e0503e0dbc56411c8e2582a4c48b737180"
+size = 21197
+
+[[postgres.source.layers]]
+digest = "sha256:e0474f5d5c21e5e547318b2224243dc4c42e331bca3da1b98e2178d9b5b263cf"
+size = 6101
+
+[[postgres.source.layers]]
+digest = "sha256:361b470b601cf8a9aa8c64e03dfcba094c46cee598d6e35e45f1bb7dd1d5dff8"
+size = 182
+
+# redis 8.12.1 on Alpine 3.23. The image index of the tag, which `alpine` is
+# too, is
+#   sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+# and its manifest for linux/amd64
+#   sha256:cb0e32462c8623ecb76f888fce6042cba1266daf5daaae2d4dcff397f97af663
+[redis]
+version = "8.12.1"
+license = "(RSAL-2.0 OR SSPL-1.0 OR AGPL-3.0-only) AND MIT AND BSD-3-Clause AND GPL-2.0-only"
+diff_ids = [
+    "sha256:7900194cf2429d4e860306cd85f7b1d04154ef522ab603ff058bd8221b0cee62",
+    "sha256:05c236f4423d0dfe7e166826aa31c48a805b3e81a6eace24492fda1cb1b97951",
+    "sha256:e986d434a35dc5e729259b8a4ee1a028b3d56d84eba58feb01f92b8e57374d51",
+    "sha256:60d6a992f53b24e4d359a55f4ed43c2525beca35e22e503d79c61eea29ef0787",
+    "sha256:20fd09e4ea7f31285dc18e647980a4b742eb516dd8ceda682ee28ccec1887eb5",
+    "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+    "sha256:f08580ebdec4a6ab778e2cdcd79b47c40d8f155a072b6fd5e53c439896c5f3c7",
+]
+
+[redis.source]
+registry = "registry-1.docker.io"
+repository = "library/redis"
+tag = "8.12.1-alpine"
+config = { digest = "sha256:d58692085df2aa2578185151a82c0890cf7f5831d9c0e1f0b285959f792388ff", size = 6905 }
+
+[[redis.source.layers]]
+digest = "sha256:74c614fb2c68574f50c582dcc9c18c46618bd6ff2019768190aacfb861ce51d2"
+size = 3852589
+
+[[redis.source.layers]]
+digest = "sha256:94deba0c830502457d2f1ae09dd7a93bf7f44b4ea8079c8646a716fa58e8664d"
+size = 951
+
+[[redis.source.layers]]
+digest = "sha256:ceac4cc42af0559b69f478c157c0d848b67ea05fe873212dd3d3420041343a6f"
+size = 201058
+
+[[redis.source.layers]]
+digest = "sha256:d29797ba711d6fecf61da1834478befe4e7b02e7f0a466cba193bd1089ecf708"
+size = 41355472
+
+[[redis.source.layers]]
+digest = "sha256:deb36ebcc3ecc9082559b349ac861512c6ffa538c71a0c12e1cdec5fd84da180"
+size = 101
+
+[[redis.source.layers]]
+digest = "sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1"
+size = 32
+
+[[redis.source.layers]]
+digest = "sha256:769d938263e984f1c8b7e0c00709cb3b4459dbe2f93b9858cdf11e79ff17b703"
+size = 2180

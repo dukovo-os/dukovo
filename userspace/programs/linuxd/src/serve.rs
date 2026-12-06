@@ -30,8 +30,10 @@ use crate::netlink::{self, Netlinks};
 use crate::sys::{SYS, errno_of};
 
 /// The workers that answer calls: one program's threads seldom wait on
-/// linuxd at once, and the calls it answers are short.
-const WORKERS: u32 = 3;
+/// linuxd at once, and the calls it answers are short. With the thread
+/// that serves the filesystem they are the threads a container's domain
+/// leaves out of the container's own (`sysapi::domain::LINUXD_THREADS`).
+const WORKERS: u32 = sysapi::domain::LINUXD_THREADS - 1;
 /// The first of the workers' slots, two each (the call's capability, and
 /// one for the call's own use), empty between calls: the last of the
 /// SLOTS a program's capability space has by radix-startup(2). The slots

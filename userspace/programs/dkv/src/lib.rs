@@ -9,9 +9,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apk;
 pub mod base64;
+pub mod dpkg;
 pub mod flaws;
 pub mod minisign;
+pub mod packages;
 pub mod rollover;
 pub mod sbom;
 pub mod signed;

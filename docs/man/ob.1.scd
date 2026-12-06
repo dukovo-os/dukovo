@@ -1931,13 +1931,37 @@ _target/userspace/_).
 	this machine's Linux with the same bundle (busybox's image, from the
 	pinned layer of _tools/xtask/src/test/containers-fixtures.toml_),
 	which is the report's Linux (host) column: the virtual machine has no
-	container runtime. They are not gated yet; a machine with no runtime,
-	or one that cannot run a container, gives no number for them, and says
-	so. Use KVM: without it QEMU emulates every instruction, the
-	Radix numbers measure the emulator, the Linux virtual machine does not
-	run, and the boot takes minutes. CI runs *ob bench --gate* on every
-	merge, and on every pull request whose changes reach what it measures
-	(*--affected*), and shows the report in the job's summary.
+	container runtime. The *ct_tcp_segment* and *ct_tcp_carried* rows time
+	a 64-byte request and its response on one TCP connection, averaged over
+	20,000 exchanges, of _pingpong_, a small static C program that *ob*
+	builds: between two containers on one segment of Hull's network on
+	Dukovo, and between two network namespaces joined by a veth pair on
+	Linux; and from a container to the benchmark program's own server at the
+	segment's gateway on Dukovo, and from a network namespace through
+	*pasta*, or without it a veth pair, to a server on this machine's
+	network on Linux. The *ct_podman_run* and *ct_nginx* rows are Podman's:
+	*podman run --rm busybox true* from the command to its exit, and one
+	request for the page of nginx in a container through a published port,
+	which *serverbench --http* (_userspace/posix/serverbench.c_, the HTTP
+	driver of the server benchmarks) drives on 8 keep-alive connections.
+	They run on Linux under Podman with *crun*, in folders of their own,
+	from the same OCI archives of busybox's and nginx's images, and nginx has
+	the same settings (the image's page, no access log, no limit on the
+	requests of a connection). Dukovo's side of the six is the benchmark
+	program run with *--containers* (_userspace/posix/bench.c_), as alice,
+	on a machine that *ob* boots for it with Podman's bundle installed from
+	a disk of the images, _pingpong_ and the bundles' files
+	(_tools/xtask/src/test/container_bench.rs_); it takes minutes, runs
+	under KVM only and is left out of *--instructions*. A side that cannot
+	be measured, a machine with no *runc* or *crun*, no *podman* and *crun*,
+	or no user namespaces without root, or a Dukovo that does not run a
+	container, gives no number for its rows and says why, and the report
+	shows the other side alone. They are not gated yet. Use KVM: without
+	it QEMU emulates every instruction, the Radix numbers measure the
+	emulator, the Linux virtual machine does not run, and the boot takes
+	minutes. CI runs *ob bench --gate* on every merge, and on every
+	pull request whose changes reach what it measures (*--affected*),
+	and shows the report in the job's summary.
 
 	*--gate*
 		Fail if any operation was not measured on both systems, or Radix
@@ -1965,9 +1989,9 @@ _target/userspace/_).
 		_bench=false_ for _$GITHUB_OUTPUT_, and on the standard error
 		each changed file and why it does or does not (ADR 0926). A
 		file the kernel, the C library, Spark, the harness or CI holds
-		reaches them, and so do the benchmark programs, the Linux layer
-		and ports of their rows, the parts of *ob* only the benchmark
-		jobs run, and a file no boot test names.
+		reaches them, and so do the benchmark programs, the Linux layer,
+		ports and container runtime of their rows, the parts of *ob*
+		only the benchmark jobs run, and a file no boot test names.
 		Writing, the lab's tests, a boot test's own file and a file only
 		the boot tests that name it read do not. The changes are those
 		*test boot --affected* takes. CI runs the benchmarks for a pull

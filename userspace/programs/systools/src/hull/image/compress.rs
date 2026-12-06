@@ -32,6 +32,24 @@ pub(crate) fn of_media_type(media_type: &str) -> Option<Compression> {
     }
 }
 
+/// How the bytes that start `input` are compressed: gzip and zstd have
+/// magic numbers, and anything else is taken for a plain tar. Nothing is
+/// consumed.
+///
+/// # Errors
+///
+/// Fails when `input` cannot be read.
+pub(crate) fn sniff<R: BufRead>(input: &mut R) -> io::Result<Compression> {
+    let head = input.fill_buf()?;
+    Ok(if head.starts_with(&[0x1f, 0x8b]) {
+        Compression::Gzip
+    } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        Compression::Zstd
+    } else {
+        Compression::None
+    })
+}
+
 /// A reader of the uncompressed bytes of `input`.
 ///
 /// # Errors

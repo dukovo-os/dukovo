@@ -64,7 +64,11 @@ JSON, the files and the socket formats.
 
 - **As conmon starts.** Unless `--sync` is given, the monitor forks, the
   parent writes `--conmon-pidfile` and ends, and the child leads a session
-  of its own. The child makes itself the subreaper of its descendants,
+  of its own and points its standard streams at `/dev/null`, as conmon's
+  does: Podman reads a terminal container's monitor's standard error until
+  its end, which the child would otherwise hold for as long as the
+  container runs; with the `passthrough` log driver it keeps them, as
+  conmon does, as they are the container's. The child makes itself the subreaper of its descendants,
   so that the end of the container's process is seen whoever its parent
   was. The monitor is a Dukovo program, which the Linux table's `prctl`
   does not serve, so the process interface gains `adopt_orphans`
@@ -105,9 +109,10 @@ JSON, the files and the socket formats.
   before that; and for an exec session a last line `{"data": CODE}` with
   the command's exit status, or `-1` with `command timed out` when
   `--timeout` killed it. After the process number is told, a failure
-  goes to the monitor's standard error only, as there is no one to tell.
+  goes to the system log only, as there is no one to tell.
 - **The terminal.** With `-t` the monitor makes a socket named
-  `conmon-term.PID` in `--socket-dir-path`, gives it to the runtime as
+  `conmon-term.PID` in the temporary folder (`TMPDIR`, else `/tmp`), as
+  conmon does, gives it to the runtime as
   `--console-socket`, and takes the terminal's master from the message
   the runtime sends with the descriptor attached.
 
@@ -137,8 +142,10 @@ JSON, the files and the socket formats.
   Without `--full-attach` the socket is also behind the symlink
   `--socket-dir-path/UUID`, which leads to the bundle and which the
   monitor removes when it ends. A path that does not fit a socket
-  address (it must be shorter than 108 bytes) is bound through the bundle
-  folder's descriptor in `/proc/self/fd`, which is short.
+  address (it must be shorter than 108 bytes) is bound by the socket's
+  name from the bundle folder, the monitor's working folder for the bind
+  alone, as it has one thread: Dukovo has no `/proc/self/fd` to name the
+  folder by.
 - **Records.** To each client the monitor sends one record for each read
   of the container's output: the byte 2 for standard output or 3 for
   standard error (Podman's `AttachPipeStdout` and `AttachPipeStderr`),
@@ -146,7 +153,9 @@ JSON, the files and the socket formats.
   with a terminal has one stream, 2. What a client sends is raw bytes,
   which go to the container's input as they come, with no framing. A
   client's end closes the input when `-i` was given and
-  `--leave-stdin-open` was not, but never a terminal's.
+  `--leave-stdin-open` was not, but never a terminal's. The client still
+  gets the output until it closes: Podman shuts its side for writing at
+  once when it attaches with no input, and conmon keeps writing to it.
 - **The fifo takes lines of three numbers.** `1 HEIGHT WIDTH` resizes the
   terminal (Podman writes the height first), and `2 0 0` reopens the log,
   where the height and width mean nothing but must be there, as conmon
@@ -156,6 +165,38 @@ JSON, the files and the socket formats.
 - **A slow client loses a record.** A client that cannot take a record at
   once loses it and the container goes on; the container must not wait for
   a person's terminal. A client whose connection fails is dropped.
+
+### Health checks
+
+- **The monitor keeps the health check timer.** On Linux, systemd runs a
+  container's health checks: Podman's `createTimer` makes a transient
+  timer that runs `podman healthcheck run --ignore-result ID` an interval
+  after the last check ended (`--on-unit-inactive`), `startTimer` runs a
+  check at once, and `removeTransientFiles` stops the timer. Dukovo has no
+  systemd, and a `podman run -d` ends at once, so the container's monitor,
+  which lives exactly as long as the container, keeps the timer. Podman
+  on Radix (`libpod/healthcheck_radix.go`) names the command that runs one
+  check with `--healthcheck-command` and its `--healthcheck-command-arg`s,
+  options of hull-monitor's own, and sets, starts and stops the timer with
+  lines of hull-monitor's own on the `ctl` fifo, numbered past conmon's:
+  `11 MILLISECONDS STARTUP` sets it, in place of any timer before;
+  `12 0 0` starts it; `13 STARTUP 0` stops it if it is the startup check's
+  timer (STARTUP 1) or the regular one (0), as Podman stops the old timer
+  after it set the new one.
+- **One check runs at a time.** The next check starts an interval after
+  the last one ended. A start that comes while a check runs, as when a
+  startup check that passed has Podman swap the startup timer for the
+  regular one from within that check, runs the next check as soon as the
+  running one ends, where systemd would restart the check's unit. A
+  timer that stops lets its running check finish. The check's output
+  goes nowhere: Podman keeps each result in the container's health log.
+- **A container whose log passes through has the fifo too.** conmon
+  makes the `ctl` fifo with the attach socket, which `passthrough` has
+  not; the monitor makes the fifo for a container with a health check all
+  the same.
+- **The timer ends with the container.** A Podman that writes to the fifo
+  of a monitor that has ended (no reader, or no fifo) has no timer left to
+  set or stop, and goes on.
 
 ### The end
 
@@ -190,12 +231,15 @@ JSON, the files and the socket formats.
   waiting.
 - An out-of-memory event is found by reading `memory.events` every
   second, not by an inotify watch.
-- The monitor logs only warnings and errors, to its standard error as
-  `[conmon:w]:` and `[conmon:e]:` lines, not to the syslog;
+- The monitor logs only warnings and errors, as `[conmon:w]:` and
+  `[conmon:e]:` lines, to its standard error until the child lets go of
+  it and to the system log (`/devices/kmsg`) after;
   `--log-level`, `--syslog` and `--log-tag` are read and do not change
   that.
 - The journald driver and the seccomp notification options are refused,
   and `--sdnotify-socket` and `--replace-listen-pid` do nothing, as above.
+- It runs the container's health checks, which systemd does on Linux, as
+  above.
 
 ### What the design asked for and this does otherwise
 
@@ -209,7 +253,7 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   passes it, and is not an option of the monitor.
 - `--api-version` is a flag; the `1` after it is an operand.
 - A path for the attach socket that is 108 bytes or longer is bound
-  through `/proc/self/fd`: a socket address holds 107 bytes and a
+  from its folder by its name: a socket address holds 107 bytes and a
   terminating zero.
 - The driver of the boot case `containers-monitor`, podman-steps, is a C
   test program (`userspace/posix/podman-steps.c`), not a Rust one in
@@ -231,7 +275,8 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   files, the oom watch and the timeout's target. A test of the whole
   monitor runs it as a process against a runtime made of a shell script,
   with the pipes as seqpacket pairs, and checks the attach socket, the
-  log, the exit files and the exit command from outside. The fork and the
+  log, the exit files, the exit command and a health check timer set,
+  started and stopped through the `ctl` fifo from outside. The fork and the
   `--conmon-pidfile` of a monitor that detaches are not covered there, as
   the test program has more than one thread.
 - The boot case `containers-monitor` and the lab test `containers/monitor`

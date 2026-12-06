@@ -119,10 +119,10 @@ const CORE: &[&str] = &[
 const CASE_FILES: &str = "tools/xtask/src/test/cases/";
 
 /// What CI's benchmark jobs read besides the [`CORE`] (ADR 0926): the
-/// programs that print the rows on either system, the Linux layer and
-/// ports of the rows they report, the parts of ob that only they run,
-/// some of which [`NOTHING`] counts as no boot test's, and the lab's net
-/// boot, which the parity job checks because it has KVM.
+/// programs that print the rows on either system, the Linux layer, ports
+/// and container runtime of the rows they report, the parts of ob that
+/// only they run, some of which [`NOTHING`] counts as no boot test's, and
+/// the lab's net boot, which the parity job checks because it has KVM.
 const BENCH: &[&str] = &[
     "userspace/usertests/",
     "userspace/posix/bench.c",
@@ -132,11 +132,16 @@ const BENCH: &[&str] = &[
     "userspace/programs/systools/src/linux/",
     "ports/linux-base/",
     "ports/git/",
+    "ports/podman/",
+    "userspace/programs/systools/src/hull/",
+    "userspace/programs/systools/src/hull_dns/",
+    "userspace/programs/systools/src/hull_network/",
     "tools/xtask/src/baseline.rs",
     "tools/xtask/src/scaling.rs",
-    // The boot test whose settings the machine of the Linux program's rows
-    // takes.
+    // The boot tests whose settings the machines of the Linux program's
+    // rows and of the container rows take.
     "tools/xtask/src/test/cases/linux-view.rs",
+    "tools/xtask/src/test/cases/containers-podman.rs",
     "tools/lab-writer/",
     "tools/xtask/src/lab_net.rs",
     "tools/xtask/src/lab_net/",

@@ -58,7 +58,7 @@
 //! When a container is refused at a step, the message names the step's
 //! kernel call.
 
-mod kernel;
+pub(crate) mod kernel;
 pub mod layout;
 
 pub use kernel::Kernel;
@@ -72,7 +72,7 @@ use radix_abi::resource_domain::{
 };
 use radix_abi::startup;
 
-use self::layout::{Attach, Layout, Source};
+use self::layout::{Attach, Layout, Look, Source};
 use super::network::{Join, Place, Prefixes};
 use super::plan::{
     CAPABILITIES, IdRange, Limits, Membership, Namespaces, Network, Plan, ProcessPlan, Protocol,
@@ -143,10 +143,45 @@ const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 /// Something that failed, in words that name the call.
 pub type Failed = String;
 
+/// The kernel calls that put a network space on a segment and publish its
+/// ports: the part of [`System`] that `hull-network` makes as well, when
+/// Podman has it set a container's network up. Each that opens a segment
+/// or a space returns the slot it put it in, which stays the caller's
+/// until [`Spaces::close`].
+pub trait Spaces {
+    /// `process namespace_of` the `kind` of process `pid`'s, as the
+    /// capability a process joins.
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed>;
+    /// `network open_segment` of the person's segment `name`, which the
+    /// first member makes with `prefixes`.
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed>;
+    /// `network_space join_segment` of `space` on the segment in
+    /// `segment`, taking the address `v4` and `v6` give, or the next free
+    /// host where one is empty.
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed>;
+    /// `network_space leave_segment`.
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
+    /// `network_space publish`.
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
+    /// `network_space unpublish`.
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
+    /// `network_space info`: the space's place on its segment, or `None`
+    /// for a space on none.
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
+    /// Deletes the capability in `slot`.
+    fn close(&mut self, slot: u32);
+}
+
 /// The kernel calls `create`, the keeper and `exec` make. Each that makes
 /// an object returns the slot it put it in, which stays the caller's until
-/// [`System::close`].
-pub trait System {
+/// [`Spaces::close`].
+pub trait System: Spaces {
     /// `resource_domain create` below `parent`, with every right.
     fn create_domain(
         &mut self,
@@ -171,35 +206,10 @@ pub trait System {
     fn make_user_map(&mut self, users: &[u8], groups: &[u8]) -> Result<u32, Failed>;
     /// `process make_host_name`.
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed>;
-    /// `process namespace_of` the `kind` of process `pid`'s, as the
-    /// capability a process joins.
-    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed>;
     /// `network make_space`, through the person's network capabilities.
     fn make_network_space(&mut self) -> Result<u32, Failed>;
-    /// `network open_segment` of the person's segment `name`, which the
-    /// first member makes with `prefixes`.
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed>;
-    /// `network_space join_segment` of `space` on the segment in
-    /// `segment`, taking the address `v4` and `v6` give, or the next free
-    /// host where one is empty.
-    fn join_segment(
-        &mut self,
-        space: u32,
-        segment: u32,
-        v4: &[u8],
-        v6: &[u8],
-    ) -> Result<(), Failed>;
-    /// `network_space leave_segment`.
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed>;
     /// `network_space setting` of `name`, changed to `value`.
     fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed>;
-    /// `network_space publish`.
-    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed>;
-    /// `network_space unpublish`.
-    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed>;
-    /// `network_space info`: the space's place on its segment, or `None`
-    /// for a space on none.
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed>;
     /// `capability derive` of `slot` with `rights`.
     fn narrow(&mut self, slot: u32, rights: Rights) -> Result<u32, Failed>;
     /// `directory map_owners` of `tree` through the user map.
@@ -224,6 +234,10 @@ pub trait System {
     fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed>;
     /// `directory attach` of `what` at `at`, a path in the view.
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
+    /// [`System::attach`] of a person's folder: `Ok(false)`, with nothing
+    /// attached, when `what` is a view's own folder, which no view may
+    /// attach (`not_supported`).
+    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed>;
     /// `directory attach_under` of the folder `what` under the view's
     /// folder at `at`, `.` for its root.
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed>;
@@ -275,8 +289,6 @@ pub trait System {
     fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed>;
     /// `resource_domain stop`: ends what a failed `create` started.
     fn stop(&mut self, domain: u32);
-    /// Deletes the capability in `slot`.
-    fn close(&mut self, slot: u32);
 }
 
 /// What `create` opened before the assembly, by slot.
@@ -294,13 +306,16 @@ pub struct Held {
 }
 
 /// Everything [`build`] works from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Input<'a> {
     pub id: &'a str,
     pub plan: &'a Plan,
     pub layout: &'a Layout,
     /// linuxd's root, as [`layout::linuxd_root`] lays it out.
     pub linuxd_root: &'a [Attach],
+    /// What lists the person's folders, for one that is a view's own and
+    /// is attached entry by entry.
+    pub look: &'a dyn Look,
     /// The root filesystem's absolute path in the person's root.
     pub rootfs: &'a str,
     /// The machine's own host name, which linuxd shows a container with
@@ -352,12 +367,14 @@ pub fn domain_name(id: &str) -> &str {
 }
 
 /// The domain's thread limit and I/O settings as the kernel takes them:
-/// `None` where the plan leaves the default.
+/// `None` where the plan leaves the default. The thread limit has room for
+/// linuxd's threads above the container's own (`sysapi::domain`).
 #[must_use]
 pub fn domain_settings(limits: &Limits) -> (Option<u32>, Option<(u32, [u64; 4])>) {
-    let threads = limits
-        .threads
-        .map(|threads| u32::try_from(threads).unwrap_or(u32::MAX).min(NO_THREAD_LIMIT - 1));
+    let threads = limits.threads.map(|threads| {
+        let own = u32::try_from(threads).unwrap_or(u32::MAX);
+        sysapi::domain::domain_thread_limit(own).min(NO_THREAD_LIMIT - 1)
+    });
     let io = &limits.io;
     let rates = [io.read_bytes, io.write_bytes, io.read_ios, io.write_ios];
     let any = io.weight.is_some() || rates.iter().any(Option::is_some);
@@ -715,8 +732,9 @@ fn apply_settings(sys: &mut dyn System, space: u32, settings: &[Setting]) -> Res
 }
 
 /// The container's network space, if it has one: the space of the process
-/// a path names, or one made for it, with a place on its segment, the
-/// plan's settings and its ports published. A container on the person's
+/// a path names, or one made for it, with a place on its segment (none
+/// for a space on no segment, which has its `lo` alone), the plan's
+/// settings and its ports published. A container on the person's
 /// own network has none: its parameters are recorded and not set.
 fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>, String> {
     let plan = input.plan;
@@ -729,18 +747,49 @@ fn network_space(sys: &mut dyn System, input: &Input<'_>) -> Result<Option<u32>,
         }
         Network::Space { segment, publish } => {
             let space = sys.make_network_space()?;
-            let place = sys.open_segment(segment, input.prefixes)?;
-            // The place keeps the segment alive.
-            let joined = sys.join_segment(space, place, &[], &[]);
-            sys.close(place);
-            joined?;
-            apply_settings(sys, space, &plan.sysctl)?;
-            for port in publish {
-                sys.publish(space, port)?;
+            if let Some(segment) = segment {
+                join_named(sys, space, segment, input.prefixes, &[], &[])?;
             }
+            apply_settings(sys, space, &plan.sysctl)?;
+            publish_ports(sys, space, publish)?;
             Ok(Some(space))
         }
     }
+}
+
+/// Publishes each of `ports` of `space`. A port that fails takes the ones
+/// published before it back, so that the failure leaves the space as it
+/// was.
+///
+/// # Errors
+///
+/// The first port that could not be published, with why.
+pub fn publish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> Result<(), String> {
+    for (done, port) in ports.iter().enumerate() {
+        if let Err(why) = sys.publish(space, port) {
+            // The refusal of the port is the failure to report; one the
+            // takings back meet is no news beside it.
+            let _ = unpublish_ports(sys, space, &ports[..done]);
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// Takes the publication of each of `ports` back, the last first, and
+/// goes on past one that fails.
+///
+/// # Errors
+///
+/// The first that could not be taken back.
+pub fn unpublish_ports(sys: &mut dyn Spaces, space: u32, ports: &[Publish]) -> Result<(), String> {
+    let mut first = None;
+    for port in ports.iter().rev() {
+        if let Err(why) = sys.unpublish(space, port.protocol, port.host) {
+            first.get_or_insert(why);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// `hull network connect`: the space in `space` takes a place on the
@@ -762,10 +811,59 @@ pub fn connect(sys: &mut dyn System, space: u32, join: &Join) -> Result<(), Stri
         Some(IpAddr::V6(address)) => (Vec::new(), address.octets().to_vec()),
         None => (Vec::new(), Vec::new()),
     };
-    let segment = sys.open_segment(&join.network.name, &prefixes)?;
-    let joined = sys.join_segment(space, segment, &v4, &v6);
+    join_named(sys, space, &join.network.name, &prefixes, &v4, &v6)
+}
+
+/// Gives `space` a place on the segment `name`, which the first member
+/// makes with `prefixes`, at the addresses `v4` and `v6` or the next free
+/// host where one is empty. The segment's capability is let go at once:
+/// the place keeps the segment alive.
+///
+/// # Errors
+///
+/// The step that failed.
+pub fn join_named(
+    sys: &mut dyn Spaces,
+    space: u32,
+    name: &str,
+    prefixes: &Prefixes,
+    v4: &[u8],
+    v6: &[u8],
+) -> Result<(), String> {
+    let segment = sys.open_segment(name, prefixes)?;
+    let joined = sys.join_segment(space, segment, v4, v6);
     sys.close(segment);
     joined
+}
+
+/// The network space of the process a namespace's `path` names, as a
+/// container runtime names it to join it (`/proc/PID/ns/net`); `own` is
+/// the number of `/proc/self`'s process.
+///
+/// # Errors
+///
+/// Why the path is not one Hull can join, that it names another kind of
+/// namespace, or why the kernel refuses the space.
+pub fn open_network_space(sys: &mut dyn Spaces, path: &str, own: u64) -> Result<u32, String> {
+    let (pid, link) = super::plan::namespace_link(path, own)?;
+    if link != "net" {
+        return Err(format!(
+            "the path '{path}' is the process's '{link}' namespace, not its network's"
+        ));
+    }
+    sys.namespace_of(pid, NamespaceKind::Network)
+}
+
+/// Whether `why`, a failure of [`open_network_space`], says that the
+/// process has ended (no_such_process) or has no network space of its own
+/// (invalid_argument), as `namespace_of` fails (radix-process(2)): a
+/// failure is text, which the kernel's calls end with the status's name.
+#[must_use]
+pub fn network_space_is_gone(why: &str) -> bool {
+    let status = why.rsplit(": ").next().unwrap_or(why);
+    ["no_such_process", "invalid_argument"].iter().any(|name| {
+        status.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// `hull network disconnect`: the space leaves its segment.
@@ -830,7 +928,7 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let processes = sys.processes(domain)?;
     let daemon_root = sys.make_view(base)?;
     let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
-    attach_all(sys, daemon_root, input.linuxd_root, &sources)?;
+    attach_all(sys, daemon_root, input.linuxd_root, &sources, input.look)?;
     let daemon_root_given = sys.narrow(daemon_root, GIVEN)?;
     let daemon = Daemon {
         domain,
@@ -866,12 +964,15 @@ struct Sources {
 }
 
 /// Attaches each of `attaches` to `view`, in order: a folder that goes
-/// under the view's comes before the places beneath it.
+/// under the view's comes before the places beneath it. A person's folder
+/// that is a view's own, as a service's view has (ADR 0646), is attached
+/// entry by entry ([`layout::entries`]), as `look` lists it.
 fn attach_all(
     sys: &mut dyn System,
     view: u32,
     attaches: &[Attach],
     from: &Sources,
+    look: &dyn Look,
 ) -> Result<(), String> {
     for attach in attaches {
         let at = match attach.at.trim_start_matches('/') {
@@ -891,6 +992,16 @@ fn attach_all(
                 } else {
                     sys.open(rootfs, path, attach.folder, attach.write)?
                 }
+            }
+            Source::Person(path) if attach.folder && !attach.under => {
+                let opened = sys.open(from.person, path, true, attach.write)?;
+                let attached = sys.attach_folder(view, at, opened);
+                sys.close(opened);
+                if !attached? {
+                    let entries = layout::entries(look, &attach.at, path, attach.write)?;
+                    attach_all(sys, view, &entries, from, look)?;
+                }
+                continue;
             }
             Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
             Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
@@ -954,7 +1065,7 @@ fn build_view(
         ipc: o.ipc,
         processes,
     };
-    let attached = attach_all(sys, view, &input.layout.attaches, &sources);
+    let attached = attach_all(sys, view, &input.layout.attaches, &sources, input.look);
     sys.close(rootfs);
     attached?;
     // Without control: nothing more is attached to it.

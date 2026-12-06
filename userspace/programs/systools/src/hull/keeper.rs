@@ -47,6 +47,8 @@
 //!   machine port to a port of it, or stops (`hull network`, ADR 0638);
 //!   a container that shares another process's space is refused, as that
 //!   one's space is its to change;
+//! - `stats`: it answers `ok` and the domain's figures as JSON
+//!   (`stats::Figures`), which `events --stats` prints as runc's line;
 //! - `address`: it answers `ok` and where its space is on its segment as
 //!   JSON, or `ok` alone for a container on the person's own network or on
 //!   none, which `state` shows.
@@ -117,6 +119,8 @@ pub enum Request {
     Unpublish(Unpublish),
     /// Where the space is on its segment.
     Address,
+    /// The domain's figures.
+    Stats,
 }
 
 /// What `exec` asks the keeper to start: the process, and the number in
@@ -150,6 +154,7 @@ impl Request {
             Request::Publish(port) => format!("publish {}", serde_json::to_string(port)?),
             Request::Unpublish(port) => format!("unpublish {}", serde_json::to_string(port)?),
             Request::Address => "address".into(),
+            Request::Stats => "stats".into(),
         })
     }
 
@@ -190,6 +195,7 @@ impl Request {
                 .map(Request::Unpublish)
                 .map_err(|error| format!("no port to stop publishing: {error}")),
             ("address", "") => Ok(Request::Address),
+            ("stats", "") => Ok(Request::Stats),
             _ => Err(format!("no request: {line}")),
         }
     }
@@ -209,6 +215,7 @@ impl Request {
             Request::Publish(_) => "publish",
             Request::Unpublish(_) => "unpublish",
             Request::Address => "address",
+            Request::Stats => "stats",
         }
     }
 }
@@ -565,7 +572,7 @@ mod running {
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_ENDPOINT, KEEPER_FS_ROOT,
         KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SPACE, KEEPER_VIEW, Kernel, Made,
-        Program, System,
+        Program, Spaces, System,
     };
     use crate::hull::commands::{CONFIG, own_ids};
     use crate::hull::network::{self, Join, Unpublish};
@@ -830,6 +837,7 @@ mod running {
                 Request::Publish(ref port) => self.publish(port).map(|()| String::new()),
                 Request::Unpublish(port) => self.unpublish(port).map(|()| String::new()),
                 Request::Address => self.address(),
+                Request::Stats => self.stats(),
             };
             if let Err(why) = &result {
                 eprintln!("hull keeper: {}: {why}", request.word());
@@ -903,6 +911,12 @@ mod running {
                 Some(place) => serde_json::to_string(&place).map_err(|error| error.to_string()),
                 None => Ok(String::new()),
             }
+        }
+
+        /// The domain's figures as JSON, without linuxd's own CPU time.
+        fn stats(&self) -> Result<String, String> {
+            let figures = Kernel::domain_figures(startup::SLOT_DOMAIN, self.linuxd)?;
+            serde_json::to_string(&figures).map_err(|error| error.to_string())
         }
 
         /// Makes process 1, `config.json`'s process, with `fds` as its
@@ -1144,6 +1158,7 @@ mod tests {
             }),
             Request::Unpublish(Unpublish { host: 8080, protocol: Protocol::Tcp }),
             Request::Address,
+            Request::Stats,
         ] {
             assert_eq!(Request::parse(&request.line().unwrap()).unwrap(), request);
         }
@@ -1159,6 +1174,8 @@ mod tests {
         assert!(Request::parse("disconnect now").is_err());
         assert!(Request::parse("publish 8080").is_err());
         assert!(Request::parse("address please").is_err());
+        assert_eq!(Request::Stats.line().unwrap(), "stats");
+        assert!(Request::parse("stats now").is_err());
         assert_eq!(Request::Update(limits).line().unwrap(), "update 50 16384 - 100 1 - - -");
         assert_eq!(Request::First(vec![0, 1, 2]).line().unwrap(), "first 0 1 2");
         assert!(Request::parse("first 0 one").is_err());

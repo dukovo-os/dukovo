@@ -26,6 +26,14 @@
 //! conmon takes `2 H W\n` to reopen the log files, with a height and a
 //! width that mean nothing but must be there. [`CtlParser`] reads it as
 //! conmon's `read_from_ctrl_buffer` does.
+//!
+//! Podman on Dukovo also drives the container's health check timer there
+//! ([`super::health`]), with three lines of hull-monitor's own, numbered
+//! past conmon's to leave it room: `11 MILLISECONDS STARTUP\n` sets the
+//! timer, `12 0 0\n` starts it and `13 STARTUP 0\n` stops it, where STARTUP
+//! is 1 for the startup check's timer and 0 for the regular one.
+
+use std::time::Duration;
 
 use super::Stream;
 use super::args::Options;
@@ -42,6 +50,8 @@ pub const CTL_BUFFER: usize = 200;
 /// The longest path a Unix socket address holds on Linux, the zero byte
 /// included.
 pub const SUN_PATH_MAX: usize = 108;
+/// The name of the attach socket in its folder.
+pub const ATTACH: &str = "attach";
 /// The largest height or width a resize may ask for.
 pub const WINDOW_SIZE_MAX: i32 = 1000;
 
@@ -77,9 +87,8 @@ pub fn client_end_closes_stdin(options: &Options) -> bool {
 /// Where the attach socket is made and how a client is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocketPlace {
-    /// The folder the socket is bound in, which the monitor opens first and
-    /// binds through as `/proc/self/fd/N/attach`, so that a long path
-    /// does not matter.
+    /// The folder the socket is bound in, from which the monitor binds it
+    /// by its name when its path is too long for a socket address.
     pub folder: String,
     /// The socket's own path.
     pub path: String,
@@ -98,7 +107,7 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
     if options.full_attach {
         return Some(SocketPlace {
             folder: options.bundle.clone(),
-            path: format!("{}/attach", options.bundle),
+            path: format!("{}/{ATTACH}", options.bundle),
             symlink: None,
         });
     }
@@ -111,17 +120,9 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
     }
     Some(SocketPlace {
         folder: link.clone(),
-        path: format!("{link}/attach"),
+        path: format!("{link}/{ATTACH}"),
         symlink: Some((link, options.bundle.clone())),
     })
-}
-
-/// The address to bind a socket named `name` in the folder open as
-/// descriptor `folder_fd`, through `/proc`, or `None` when it does not
-/// fit in a socket address.
-pub fn bind_address(folder_fd: i32, name: &str) -> Option<String> {
-    let address = format!("/proc/self/fd/{folder_fd}/{name}");
-    (address.len() < SUN_PATH_MAX).then_some(address)
 }
 
 /// What a line on the `ctl` fifo asks for.
@@ -136,17 +137,42 @@ pub enum CtlMessage {
     },
     /// Reopen the log files, as a log rotation tool asks.
     ReopenLogs,
+    /// Set the health check timer, in place of any before.
+    HealthTimer {
+        /// How long after a check ends the next one starts.
+        every: Duration,
+        /// Whether it is the startup check's timer.
+        startup: bool,
+    },
+    /// Start the health check timer: a check runs at once.
+    HealthStart,
+    /// Stop the health check timer if it is the startup one or not, as
+    /// `startup` says.
+    HealthStop {
+        /// Whether the startup check's timer is the one to stop.
+        startup: bool,
+    },
 }
+
+/// `11 MILLISECONDS STARTUP`: set the health check timer.
+pub const CTL_HEALTH_TIMER: i32 = 11;
+/// `12 0 0`: start the health check timer.
+pub const CTL_HEALTH_START: i32 = 12;
+/// `13 STARTUP 0`: stop the health check timer.
+pub const CTL_HEALTH_STOP: i32 = 13;
 
 /// A line the monitor cannot use. The text is what conmon warns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CtlError {
     /// There are not three numbers.
     Format,
-    /// The first number is neither 1 nor 2.
+    /// The first number names no message.
     Type(i32),
     /// The height or the width is negative or above [`WINDOW_SIZE_MAX`].
     Size(i32, i32),
+    /// A health check line whose interval is not above zero or whose
+    /// startup flag is neither 0 nor 1: its three numbers.
+    Health(i32, i32, i32),
     /// A whole buffer without a newline in it, which is dropped.
     NoNewline,
 }
@@ -160,6 +186,9 @@ impl std::fmt::Display for CtlError {
                 out,
                 "Invalid window size: {height}x{width} (must be between 0 and {WINDOW_SIZE_MAX})"
             ),
+            CtlError::Health(kind, first, second) => {
+                write!(out, "Invalid health check message: {kind} {first} {second}")
+            }
             CtlError::NoNewline => out.write_str("Could not find newline in entire buffer"),
         }
     }
@@ -247,6 +276,9 @@ fn read_line(text: &[u8]) -> Result<CtlMessage, CtlError> {
     let &[kind, height, width] = three_numbers(text).as_slice() else {
         return Err(CtlError::Format);
     };
+    if matches!(kind, CTL_HEALTH_TIMER | CTL_HEALTH_START | CTL_HEALTH_STOP) {
+        return read_health_line(kind, height, width);
+    }
     if kind != 1 && kind != 2 {
         return Err(CtlError::Type(kind));
     }
@@ -262,6 +294,27 @@ fn read_line(text: &[u8]) -> Result<CtlMessage, CtlError> {
         height: u16::try_from(height).unwrap_or(u16::MAX),
         width: u16::try_from(width).unwrap_or(u16::MAX),
     })
+}
+
+/// One of the health check timer's lines, whose numbers are `first` and
+/// `second`.
+fn read_health_line(kind: i32, first: i32, second: i32) -> Result<CtlMessage, CtlError> {
+    let flag = |number: i32| match number {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let refused = CtlError::Health(kind, first, second);
+    match kind {
+        CTL_HEALTH_TIMER => {
+            let startup = flag(second).ok_or(refused.clone())?;
+            let milliseconds = u64::try_from(first).ok().filter(|&number| number > 0);
+            let every = Duration::from_millis(milliseconds.ok_or(refused)?);
+            Ok(CtlMessage::HealthTimer { every, startup })
+        }
+        CTL_HEALTH_STOP => Ok(CtlMessage::HealthStop { startup: flag(first).ok_or(refused)? }),
+        _ => Ok(CtlMessage::HealthStart),
+    }
 }
 
 #[cfg(test)]
@@ -355,16 +408,6 @@ mod tests {
         assert_eq!(socket_place(&options(&["-e", "--exec-process-spec", "/p"])), None);
     }
 
-    #[test]
-    fn a_long_bundle_path_is_bound_through_the_descriptor() {
-        assert_eq!(bind_address(7, "attach").as_deref(), Some("/proc/self/fd/7/attach"));
-        assert_eq!(
-            bind_address(12, "notify/notify.sock").as_deref(),
-            Some("/proc/self/fd/12/notify/notify.sock")
-        );
-        assert_eq!(bind_address(7, &"n".repeat(SUN_PATH_MAX)), None);
-    }
-
     fn resize(height: u16, width: u16) -> Result<CtlMessage, CtlError> {
         Ok(CtlMessage::Resize { height, width })
     }
@@ -450,6 +493,36 @@ mod tests {
         assert_eq!(parser.feed(b"1 24 -1\n"), vec![Err(CtlError::Size(24, -1))]);
         assert_eq!(parser.feed(b"2 0 1001\n"), vec![Err(CtlError::Size(0, 1001))]);
         assert_eq!(parser.feed(b"1 99999999999 1\n"), vec![Err(CtlError::Size(i32::MAX, 1))]);
+    }
+
+    #[test]
+    fn the_health_check_timer_is_set_started_and_stopped_as_podman_writes_it() {
+        let mut parser = CtlParser::new();
+        assert_eq!(
+            parser.feed(b"11 30000 0\n12 0 0\n13 1 0\n"),
+            vec![
+                Ok(CtlMessage::HealthTimer { every: Duration::from_secs(30), startup: false }),
+                Ok(CtlMessage::HealthStart),
+                Ok(CtlMessage::HealthStop { startup: true }),
+            ]
+        );
+        assert_eq!(
+            parser.feed(b"11 1500 1\n13 0 0\n"),
+            vec![
+                Ok(CtlMessage::HealthTimer { every: Duration::from_millis(1500), startup: true }),
+                Ok(CtlMessage::HealthStop { startup: false }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_health_check_line_with_no_interval_or_a_bad_flag_is_named() {
+        let mut parser = CtlParser::new();
+        assert_eq!(parser.feed(b"11 0 0\n"), vec![Err(CtlError::Health(11, 0, 0))]);
+        assert_eq!(parser.feed(b"11 -5 0\n"), vec![Err(CtlError::Health(11, -5, 0))]);
+        assert_eq!(parser.feed(b"11 1000 2\n"), vec![Err(CtlError::Health(11, 1000, 2))]);
+        assert_eq!(parser.feed(b"13 7 0\n"), vec![Err(CtlError::Health(13, 7, 0))]);
+        assert_eq!(CtlError::Health(13, 7, 0).to_string(), "Invalid health check message: 13 7 0");
     }
 
     #[test]

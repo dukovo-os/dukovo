@@ -10,7 +10,7 @@ use radix_abi::capability::Rights;
 use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
 use radix_abi::startup;
 
-use super::layout::{Attach, Layout, Source};
+use super::layout::{Attach, Entry, Kind, Layout, Look, Source};
 use super::*;
 use crate::hull::network::{Definition, Join, Place};
 use crate::hull::plan::{Ids, from_json};
@@ -26,6 +26,10 @@ struct Fake {
     programs: BTreeSet<String>,
     /// The place a space has on its segment, which `place` says.
     place: Option<Place>,
+    /// How many `publish` calls succeed before the next one fails.
+    publishes_allowed: Option<usize>,
+    /// The paths in a view that `attach_folder` finds a view's own folder.
+    views_own: BTreeSet<String>,
 }
 
 impl Fake {
@@ -74,6 +78,53 @@ impl Fake {
     }
 }
 
+impl Spaces for Fake {
+    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
+        self.make(format!("namespace_of {pid} {kind:?}"))
+    }
+    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
+        self.make(format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6))
+    }
+    fn join_segment(
+        &mut self,
+        space: u32,
+        segment: u32,
+        v4: &[u8],
+        v6: &[u8],
+    ) -> Result<(), Failed> {
+        self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
+    }
+    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
+        self.call(format!("leave_segment {space}"))
+    }
+    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
+        if let Some(allowed) = &mut self.publishes_allowed {
+            if *allowed == 0 {
+                self.calls.push(format!("publish {space} {} {}", port.protocol.name(), port.host));
+                return Err("publish: refused".into());
+            }
+            *allowed -= 1;
+        }
+        let address = port.address.map_or(String::new(), |address| format!(" on {address}"));
+        self.call(format!(
+            "publish {space} {} {} {}{address}",
+            port.protocol.name(),
+            port.host,
+            port.container
+        ))
+    }
+    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
+        self.call(format!("unpublish {space} {} {host}", protocol.name()))
+    }
+    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
+        self.call(format!("place {space}"))?;
+        Ok(self.place.clone())
+    }
+    fn close(&mut self, slot: u32) {
+        self.calls.push(format!("close {slot}"));
+    }
+}
+
 impl System for Fake {
     fn create_domain(
         &mut self,
@@ -102,45 +153,11 @@ impl System for Fake {
     fn make_host_name(&mut self, name: &str, domain: &str) -> Result<u32, Failed> {
         self.make(format!("make_host_name {name:?} {domain:?}"))
     }
-    fn namespace_of(&mut self, pid: u64, kind: NamespaceKind) -> Result<u32, Failed> {
-        self.make(format!("namespace_of {pid} {kind:?}"))
-    }
     fn make_network_space(&mut self) -> Result<u32, Failed> {
         self.make("make_network_space")
     }
-    fn open_segment(&mut self, name: &str, prefixes: &Prefixes) -> Result<u32, Failed> {
-        self.make(format!("open_segment {name} {:?} {:?}", prefixes.v4, prefixes.v6))
-    }
-    fn join_segment(
-        &mut self,
-        space: u32,
-        segment: u32,
-        v4: &[u8],
-        v6: &[u8],
-    ) -> Result<(), Failed> {
-        self.call(format!("join_segment {space} {segment} {v4:?} {v6:?}"))
-    }
-    fn leave_segment(&mut self, space: u32) -> Result<(), Failed> {
-        self.call(format!("leave_segment {space}"))
-    }
     fn set_setting(&mut self, space: u32, name: &str, value: &str) -> Result<(), Failed> {
         self.call(format!("set_setting {space} {name} {value}"))
-    }
-    fn publish(&mut self, space: u32, port: &Publish) -> Result<(), Failed> {
-        let address = port.address.map_or(String::new(), |address| format!(" on {address}"));
-        self.call(format!(
-            "publish {space} {} {} {}{address}",
-            port.protocol.name(),
-            port.host,
-            port.container
-        ))
-    }
-    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
-        self.call(format!("unpublish {space} {} {host}", protocol.name()))
-    }
-    fn place(&mut self, space: u32) -> Result<Option<Place>, Failed> {
-        self.call(format!("place {space}"))?;
-        Ok(self.place.clone())
     }
     fn make_view_shared(&mut self, of: u32) -> Result<u32, Failed> {
         self.make(format!("make_view_shared {of}"))
@@ -187,6 +204,13 @@ impl System for Fake {
     }
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach {view} {at} {what}"))
+    }
+    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed> {
+        if self.views_own.contains(at) {
+            self.call(format!("views_own {view} {at} {what}"))?;
+            return Ok(false);
+        }
+        self.attach(view, at, what).map(|()| true)
     }
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach_under {view} {at} {what}"))
@@ -260,9 +284,6 @@ impl System for Fake {
     fn stop(&mut self, domain: u32) {
         self.calls.push(format!("stop {domain}"));
     }
-    fn close(&mut self, slot: u32) {
-        self.calls.push(format!("close {slot}"));
-    }
 }
 
 const OWN: Ids = Ids { uid: 1000, gid: 1000, pid: 4242 };
@@ -329,6 +350,29 @@ fn layout() -> Layout {
     }
 }
 
+/// The person's folders as the tests list them: `/system` has a folder,
+/// a file and a link, and its folder `commands` a program.
+struct Listing;
+
+impl Look for Listing {
+    fn list(&self, source: &Source) -> Result<Vec<Entry>, String> {
+        let entry = |name: &str, kind: Kind| Entry { name: name.into(), kind };
+        match source {
+            Source::Person(path) if path == "/system" => Ok(vec![
+                entry("commands", Kind::Folder),
+                entry("motd", Kind::File),
+                entry("current", Kind::Link("commands".into())),
+            ]),
+            Source::Person(path) if path == "/system/commands" => Ok(vec![entry("ls", Kind::File)]),
+            _ => Err(format!("{source:?}: not listed")),
+        }
+    }
+
+    fn kind(&self, _: &Source) -> Option<Kind> {
+        None
+    }
+}
+
 fn linuxd_root() -> Vec<Attach> {
     vec![
         Attach {
@@ -368,6 +412,11 @@ fn assembled_on(
 ) -> (Result<Built, String>, Fake) {
     let mut fake = Fake::new();
     fake.failing = failing;
+    assembled_by(plan, fake, prefixes)
+}
+
+/// [`assembled`] by `fake`, made ready beforehand.
+fn assembled_by(plan: &Plan, mut fake: Fake, prefixes: &Prefixes) -> (Result<Built, String>, Fake) {
     let layout = layout();
     let daemon_root = linuxd_root();
     let held = held();
@@ -376,6 +425,7 @@ fn assembled_on(
         plan,
         layout: &layout,
         linuxd_root: &daemon_root,
+        look: &Listing,
         rootfs: "/home/alice/b/rootfs",
         machine_name: "machine",
         root: "/system/state/hull/1000",
@@ -432,6 +482,30 @@ fn a_container_without_a_pid_namespace_is_refused_before_any_call() {
 }
 
 #[test]
+fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
+    // A service's view makes /system of what it attaches, and no view may
+    // attach a view's own folder: its entries are attached in its stead,
+    // down to folders that are places.
+    let mut fake = Fake::new();
+    fake.views_own.insert("system".into());
+    let (result, fake) = assembled_by(&plan_of(ROOT_SHELL, ALL, ""), fake, &Prefixes::default());
+    result.unwrap();
+    let own = fake.all("views_own ");
+    assert_eq!(own.len(), 1, "{:#?}", fake.calls);
+    let view = own[0].split(' ').nth(1).unwrap();
+    let opened = |path: &str| {
+        let call = fake.calls.iter().find(|call| call.starts_with("open ") && call.contains(path));
+        call.unwrap().rsplit(' ').next().unwrap().to_string()
+    };
+    let commands = opened(" /system/commands folder=true write=true");
+    assert!(fake.has(&format!("attach {view} system/commands {commands}")), "{:#?}", fake.calls);
+    let motd = opened(" /system/motd folder=false write=false");
+    assert!(fake.has(&format!("attach {view} system/motd {motd}")));
+    assert!(fake.has(&format!("attach_link {view} system/current commands")));
+    assert!(fake.all(&format!("attach {view} system ")).is_empty());
+}
+
+#[test]
 fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     let linux = ALL.replace(
         r#""namespaces""#,
@@ -443,7 +517,8 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     let domain =
         format!("create_domain {} 0123456789abcdef0123456 100 16384", startup::SLOT_DOMAIN);
     assert_eq!(fake.calls[0], format!("{domain} -> 1000"));
-    assert_eq!(fake.calls[1], "set_threads 1000 32");
+    // 32 of the container's own, and linuxd's.
+    assert_eq!(fake.calls[1], format!("set_threads 1000 {}", 32 + sysapi::domain::LINUXD_THREADS));
     let no = u64::MAX;
     assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
 }
@@ -947,6 +1022,20 @@ fn a_network_space_on_the_default_segment_asks_for_no_prefix() {
 }
 
 #[test]
+fn a_network_space_on_no_segment_is_set_and_published_and_joins_none() {
+    let plan = networked(
+        r#"{"org.dukovo.hull.network": "none", "org.dukovo.hull.ports": "8080:80"}"#,
+        r#"{"net.ipv4.ip_forward": "1"}"#,
+    );
+    let (result, fake) = assembled(&plan, None);
+    result.unwrap();
+    let space = fake.made("make_network_space");
+    assert!(!fake.has("open_segment") && !fake.has("join_segment"), "{:#?}", fake.calls);
+    assert!(fake.has(&format!("set_setting {space} ip_forward 1")));
+    assert!(fake.has(&format!("publish {space} tcp 8080 80")));
+}
+
+#[test]
 fn a_network_joined_by_its_path_is_the_space_of_that_process_and_takes_its_settings() {
     let linux =
         ALL.replace(r#"{"type": "network"}"#, r#"{"type": "network", "path": "/proc/77/ns/net"}"#);
@@ -983,6 +1072,37 @@ fn a_container_with_no_network_namespace_is_on_the_persons_network() {
     let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
     result.unwrap();
     assert!(!fake.has("set_setting"));
+}
+
+#[test]
+fn a_port_that_cannot_be_published_takes_the_ones_before_it_back() {
+    let port = |host, protocol| Publish { host, container: 80, protocol, address: None };
+    let ports = [port(8080, Protocol::Tcp), port(8081, Protocol::Udp), port(8082, Protocol::Tcp)];
+    let mut fake = Fake::new();
+    fake.publishes_allowed = Some(2);
+    let refused = publish_ports(&mut fake, 1000, &ports).unwrap_err();
+    assert_eq!(refused, "publish: refused");
+    // The last that was published goes first.
+    let published: Vec<&str> = fake
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("publish") || call.starts_with("unpublish"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        published,
+        [
+            "publish 1000 tcp 8080 80",
+            "publish 1000 udp 8081 80",
+            "publish 1000 tcp 8082",
+            "unpublish 1000 udp 8081",
+            "unpublish 1000 tcp 8080",
+        ]
+    );
+    let mut fake = Fake::new();
+    publish_ports(&mut fake, 1000, &ports).unwrap();
+    unpublish_ports(&mut fake, 1000, &ports).unwrap();
+    assert_eq!(fake.all("unpublish").len(), 3);
 }
 
 #[test]

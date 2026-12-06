@@ -19,8 +19,9 @@
 //! file with `resource_domain info` of the domain.
 
 use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
+use sysapi::domain::{CpuTime, PAGE_BYTES};
 
-use super::container::{Figures, PAGE_BYTES};
+use super::container::Figures;
 use super::text::Page;
 
 /// The controllers a container's domain has: those of the kernel's
@@ -83,10 +84,8 @@ pub struct Members {
     pub processes: Vec<u64>,
     /// Every thread of those processes, in the order of their numbers.
     pub threads: Vec<u64>,
-    /// The CPU time of their threads in user mode.
-    pub user_ns: u64,
-    /// The CPU time of their threads in the kernel.
-    pub system_ns: u64,
+    /// The CPU time of their threads, in user mode and in the kernel.
+    pub cpu: CpuTime,
 }
 
 /// The text of `file` for a domain with `figures` and `members`.
@@ -147,7 +146,7 @@ fn memory_events(figures: &Figures) -> String {
 /// `cpu.stat`: the CPU time of the container's processes in
 /// microseconds.
 fn cpu_stat(members: &Members) -> String {
-    let (user, system) = (members.user_ns / 1000, members.system_ns / 1000);
+    let (user, system) = (members.cpu.user_ns / 1000, members.cpu.system_ns / 1000);
     let mut page = Page::new();
     page.line(format_args!("usage_usec {}", user + system));
     page.line(format_args!("user_usec {user}"));
@@ -224,8 +223,7 @@ mod tests {
         Members {
             processes: vec![1, 7],
             threads: vec![1, 7, 8],
-            user_ns: 3_000_000_000,
-            system_ns: 1_500_000,
+            cpu: CpuTime { user_ns: 3_000_000_000, system_ns: 1_500_000 },
         }
     }
 

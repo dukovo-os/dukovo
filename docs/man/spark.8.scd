@@ -963,6 +963,98 @@ needed to read a disk raw before, and a service names it with
 (*holds* above), and *service status* says them in words
 (*service*(8)).
 
+# CONTAINER SERVICES
+
+A service file with a *[container]* (*service.toml*(5), ADR 0646) runs a
+container. Spark runs the Podman bundle's program,
+_/applications/io.podman.podman/bin/podman_, in the foreground, with the
+arguments that *service status* shows as the service's *Runs* line
+(*service*(8)): the service's process is Podman, and the container's
+output is the service's log. The program in the bundle's folder is run,
+not the *podman* command, which asks *bundled*(8) and the person first.
+On a machine without the Podman bundle installed for everyone, Spark
+does not start the service, says so once, and marks it failed until it
+is started again:
+
+```
+spark: could not start web: install Podman for everyone (bundle install io.podman.podman --for-everyone)
+```
+
+Spark makes the service's state folder,
+_/system/state/services/_*name*, with a _tmp_ folder in it, and its live
+folder, which no other container service shares:
+_/system/live/containers/services/_*name*, or, for a service with an
+*account*, the folder *name* in the _containers_ folder of the account's
+live folder, _/system/live/services/_*account*. Each is the account's, and
+its view holds both read-write. A folder is made, and given to the
+account, only when it is not there. _/system/state/services_ itself is
+root's with mode 0755, which Spark gives it at each start, so that an
+account reaches its folder there whoever made it. With an account the view holds the
+account's live folder, which holds the service's own and which every
+service of the account shares, in place of the service's own. Podman
+keeps its images, containers and volumes in _STATE/storage_, writes an
+image it pulls or loads to _STATE/tmp_ first (*TMPDIR*, as _/tmp_ is in
+memory), and keeps what goes at shutdown in _LIVE/storage_ and
+_LIVE/libpod_. Beside them the view holds the Podman bundle's folder,
+read-only, and _/devices/fuse_, through which linuxd serves a container's
+_/proc_ and _/sys_. It holds no terminal: Hull mounts an empty folder at
+a container's _/dev/pts_. A service without an account holds the places
+that root's containers share too, read-write: the run folder of root's
+networks, _/system/live/containers/networks_, whose database of addresses
+keeps two containers from being given one; and _/system/live/lock_, where
+Podman takes the networks' lock. Hull keeps root's state in
+_/system/state/hull_, the folder of every root container on the machine,
+so a service without an account holds its own folder there instead,
+_LIVE/hull_, which Spark attaches at _/system/state/hull_: Hull keeps the
+service's containers in it, and Podman's cleanup, which passes Hull no
+*--root*, finds them. Hull, hull-monitor, linuxd, hull-network and
+hull-dns are in _/system/commands_, and _/etc/containers_ is in
+_/system/settings_, which every view holds. A place the file names that
+is one of these is held once, changeable if either asks to change it;
+one within one of these or holding one is refused, by *service check* and
+by Spark, with both places and what the container's is for.
+
+The service gets its own domain in _SLOT_DOMAIN_ with the write right,
+as a person's session has theirs (*radix-resource-domain*(2), ADR 0630),
+which makes domains below it and changes nothing of it: Hull makes each
+container's domain there, so a container counts against the service's
+limits and ends with it. It gets no network capability its file does
+not give: Podman publishes the container's ports with those of
+*network.listen*, so other machines reach a published port through the
+firewall as they would a port the service listened on (ADR 0334). A
+published port may be in any range *network.listen* gives: the kernel
+takes a container's rights from all of them.
+
+With an *account*, Podman runs as the account, rootless: Spark sets
+*HOME* to the state folder, where Podman keeps its _.config_, which it
+must own, and *XDG_RUNTIME_DIR* to the account's live folder, where Podman
+keeps the address database of the networks, which all of the account's
+Podmans share. Without an account, it acts for root, as any service
+without an account does.
+
+*service stop* sends *stop.signal* to Podman, which passes it to the
+container. Foreground *podman run* enforces no timeout: *--stop-timeout*,
+the same number as *stop.timeout*, applies to *podman stop*, which Spark
+does not run. Spark waits *stop.timeout* and 10 seconds more before it
+ends the service's domain. The 10 seconds help a container that ends
+within *stop.timeout*, which Podman takes off its network and removes,
+each a program of its own. A container that ignores its signal is ended
+with the service's domain after the whole wait, and the next start's
+*--replace* removes what remained; its address in the networks' database
+stays taken until then. *service status* says the whole wait.
+
+Podman's database keeps the folders of its first run, and refuses a
+later run that names others. To load an image for a service without an
+account, as for *pull = "never"*, run *podman* as root with the
+options before *run* on its *Runs* line:
+
+```
+podman --root /system/state/services/web/storage --runroot /system/live/containers/services/web/storage --tmpdir /system/live/containers/services/web/libpod load -i nginx.tar
+```
+
+The same options before *ps* list the service's container, which lives in
+its own storage and which a plain *podman ps* does not show.
+
 # NAMES
 
 Spark acts for root, and its root directory has the bypass right, which
@@ -1065,6 +1157,10 @@ _/system/live/spark/certd/socket_
 _/system/live/certificates/_*name*
 	Service _name_'s copies of the certificates its file names.
 
+_/system/state/services/_*name*
+	Container service _name_'s state: Podman's storage, and the large
+	files it writes as it pulls an image (see *CONTAINER SERVICES*).
+
 _/system/state/bisect/try-_*N*
 	The services try *N* of *changes bisect* leaves out, one name to a
 	line; read only when the kernel's command line says *trial=*_N_.
@@ -1139,6 +1235,11 @@ _name_ *holds no FAT, exFAT, NTFS, Btrfs, ext4, UDF or ISO 9660 filesystem; left
 *spark: could not start* _name_*:* _reason_
 	A service could not be started: its domain, its process or *exec*
 	failed. Spark tries again as after a quick end.
+
+*spark: could not start* _name_*: install Podman for everyone (bundle install io.podman.podman --for-everyone)*
+	A container service, on a machine without the Podman bundle
+	installed for everyone. Spark does not try again: the service is
+	failed until it is started again (see *CONTAINER SERVICES*).
 
 *spark: not starting* _name_*: it requires* _other_*, which* _reason_
 	A service's requirement is stopped, failed, left off, left out for

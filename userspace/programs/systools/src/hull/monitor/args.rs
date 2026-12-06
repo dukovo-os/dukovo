@@ -166,6 +166,11 @@ pub struct Options {
     pub exit_command_args: Vec<String>,
     /// `--exit-delay` in seconds.
     pub exit_delay: i32,
+    /// `--healthcheck-command`, hull-monitor's own: the program that runs
+    /// one health check of the container ([`super::health`]).
+    pub healthcheck_command: Option<String>,
+    /// `--healthcheck-command-arg`, in the order given.
+    pub healthcheck_command_args: Vec<String>,
     /// `--replace-listen-pid`.
     pub replace_listen_pid: bool,
     /// `--log-level`.
@@ -234,6 +239,8 @@ impl Default for Options {
             exit_command: None,
             exit_command_args: Vec::new(),
             exit_delay: 0,
+            healthcheck_command: None,
+            healthcheck_command_args: Vec::new(),
             replace_listen_pid: false,
             log_level: LogLevel::Warn,
             log_tag: None,
@@ -314,6 +321,8 @@ enum Id {
     LogRotate,
     LogMaxFiles,
     LogAllowlistDir,
+    HealthcheckCommand,
+    HealthcheckCommandArg,
 }
 
 struct Entry {
@@ -583,6 +592,20 @@ const ENTRIES: &[Entry] = &[
         "Number of backup log files to keep (default: 1)",
     ),
     entry("log-allowlist-dir", None, Kind::TextList, Id::LogAllowlistDir, "Allowed log directory"),
+    entry(
+        "healthcheck-command",
+        None,
+        Kind::Text,
+        Id::HealthcheckCommand,
+        "Path to the program that runs one health check of the container",
+    ),
+    entry(
+        "healthcheck-command-arg",
+        None,
+        Kind::TextList,
+        Id::HealthcheckCommandArg,
+        "Additional arg to pass to the health check command.  Can be specified multiple times",
+    ),
 ];
 
 /// The options as the parser has them, and whether `--version` was seen.
@@ -725,6 +748,8 @@ fn apply(
         Id::ExitCommandArg => options.exit_command_args.push(text),
         Id::ExitDelay => options.exit_delay = number_int(&text, option_name)?,
         Id::ExitDir => options.exit_dir = Some(text),
+        Id::HealthcheckCommand => options.healthcheck_command = Some(text),
+        Id::HealthcheckCommandArg => options.healthcheck_command_args.push(text),
         Id::LeaveStdinOpen => options.leave_stdin_open = true,
         Id::LogLevel => state.log_level_name = Some(text),
         Id::LogPath => options.log_paths.push(text),
@@ -1057,6 +1082,22 @@ mod tests {
         assert_eq!(options.exit_command_args, words("--root /var/lib/c container cleanup ctr1"));
         assert!(!options.terminal && !options.stdin && !options.exec);
         assert_eq!(options.timeout, 0);
+        assert_eq!(options.healthcheck_command, None);
+    }
+
+    #[test]
+    fn a_container_with_a_health_check_has_the_command_that_runs_one() {
+        let mut args = shared("passthrough");
+        args.extend(["--healthcheck-command", "/usr/bin/podman"]);
+        for arg in ["--root", "/var/lib/c", "healthcheck", "run", "--ignore-result", "ctr1"] {
+            args.extend(["--healthcheck-command-arg", arg]);
+        }
+        let options = run(&args);
+        assert_eq!(options.healthcheck_command.as_deref(), Some("/usr/bin/podman"));
+        assert_eq!(
+            options.healthcheck_command_args,
+            words("--root /var/lib/c healthcheck run --ignore-result ctr1")
+        );
     }
 
     #[test]

@@ -323,6 +323,12 @@ pub struct Source {
     /// digest's.
     #[serde(default)]
     pub layers: Vec<Layer>,
+    /// The image's config blob, pinned as a layer is, for an image whose
+    /// config is wanted as it is (the boot tests' images keep their
+    /// entrypoints and environments in it). Fetched with the layers, as
+    /// `config.blob`.
+    #[serde(default)]
+    pub config: Option<Layer>,
 }
 
 /// A layer of an image: a blob the registry serves by its digest.
@@ -866,11 +872,15 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
 
 /// What is wrong with `source` as the layers of an image, if anything: the
 /// registry is a host name, the repository a path of the names a registry
-/// takes, each layer's digest a SHA-256 and its size is not 0, and the tag
-/// it was pinned from, which says which image the layers are, is there.
-/// Nothing but the layers goes with a registry and a repository.
+/// takes, each layer's digest, and the config blob's, a SHA-256 and its
+/// size is not 0, and the tag it was pinned from, which says which image
+/// the layers are, is there. Nothing but the layers and their config goes
+/// with a registry and a repository.
 pub(crate) fn image_problem(source: &Source) -> Option<String> {
     if !source.is_image() {
+        if source.config.is_some() {
+            return Some("a config blob goes with layers".to_string());
+        }
         return (!source.registry.is_empty() || !source.repository.is_empty())
             .then(|| "registry and repository go with layers".to_string());
     }
@@ -899,7 +909,7 @@ pub(crate) fn image_problem(source: &Source) -> Option<String> {
     if source.tag.as_deref().is_none_or(str::is_empty) {
         return Some("an image needs its tag, which says which image the layers are".to_string());
     }
-    for layer in &source.layers {
+    for layer in source.layers.iter().chain(&source.config) {
         if layer.sha256().is_none() {
             return Some(format!(
                 "layer `{}` is not `sha256:` and 64 lower-case hexadecimal digits",
@@ -2510,7 +2520,8 @@ fn fetch_archive(ctx: &Ctx, name: &str, source: &Source) -> Result<PathBuf> {
 /// Fetches the layers of the image `source` names into
 /// `target/ports/sources`, once, each as the blob the registry serves by its
 /// digest, `layer-1.blob`, `layer-2.blob` and so on in the order the image
-/// stacks them, and checks each one's size and SHA-256 against the recipe.
+/// stacks them, and its config blob as `config.blob` when the source pins
+/// one, and checks each one's size and SHA-256 against the recipe.
 /// Returns the folder that holds them. The blobs stay packed: build.sh
 /// unpacks the files it keeps, in order, so that the rest of an image's
 /// files are never written. A blob is renamed to its name only once it has
@@ -2524,6 +2535,7 @@ pub(crate) fn fetch_image(ctx: &Ctx, name: &str, source: &Source) -> Result<Path
         .iter()
         .enumerate()
         .map(|(at, layer)| (dir.join(format!("layer-{}.blob", at + 1)), layer))
+        .chain(source.config.iter().map(|config| (dir.join("config.blob"), config)))
         .collect();
     let size = |file: &Path| std::fs::metadata(file).ok().map(|meta| meta.len());
     if blobs.iter().all(|(file, layer)| size(file) == Some(layer.size)) {
