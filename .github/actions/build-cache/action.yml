@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# CI's cache of the kernel and program builds (ADR 0928). Main's first
+# boot shard builds the system from nothing and saves the build, with
+# `save: true`; every job of a pull request that builds the system
+# restores the newest build main saved and takes it up with
+# `./ob build-cache adopt`, so that Cargo builds again only what the pull
+# request changed, where each job built everything, some 11 minutes.
+# Main itself never restores one: what a restored build could hide, a
+# build from nothing shows there.
+#
+# The key holds what goes into the build where Cargo does not look: the
+# ports' cache, which names the Clang that built them, the C library the
+# programs link and Rust's standard library for Radix; the pinned
+# toolchain; and the parts of ob that change a build without Cargo
+# seeing it, the rustc wrapper, its path maps and the making of the
+# crates the kernel patches. Everything else Cargo sees once `adopt` has
+# set the times of what is unchanged since the build's commit.
+#
+# It first drops what the Rust cache brought back of these folders, as
+# the build restored must be whole and the only one there; and when a
+# build cannot be adopted, or the restore went wrong part way, which
+# leaves part of it, it drops the folders again and the job builds them
+# from nothing, as it would with no cache.
+
+name: Cache the kernel and program builds
+description: Restores main's build of the system for a pull request, or saves one on main
+inputs:
+  ports-key:
+    description: The ports cache ci.yml's ports job named for the run (ADR 0920); nothing is restored or saved without it
+    required: true
+  save:
+    description: "'true' to save the build in target/, once built, rather than restore one"
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Name the build's cache
+      id: name
+      if: inputs.ports-key != ''
+      shell: bash
+      env:
+        PORTS_KEY: ${{ inputs.ports-key }}
+        TOOLS: ${{ hashFiles('rust-toolchain.toml', 'tools/xtask/src/rustc_wrapper.rs', 'tools/xtask/src/repro.rs', 'tools/xtask/src/patched.rs') }}
+      run: |
+        prefix="system-build-${TOOLS:0:16}-$PORTS_KEY-"
+        {
+          echo "prefix=$prefix"
+          echo "key=$prefix$GITHUB_SHA"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Drop what the Rust cache kept of the builds
+      if: inputs.ports-key != '' && inputs.save != 'true' && github.event_name == 'pull_request'
+      shell: bash
+      run: rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched
+
+    # The paths are the same as the save's below, in the same order, as a
+    # cache is found only by the paths it was saved with.
+    - name: Restore main's build
+      id: restore
+      if: inputs.ports-key != '' && inputs.save != 'true' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          target/kernel
+          target/userspace
+          target/programs
+          target/build-cache.toml
+          kernel/patched
+        key: ${{ steps.name.outputs.key }}
+        restore-keys: ${{ steps.name.outputs.prefix }}
+
+    - name: ./ob build-cache adopt
+      if: inputs.ports-key != '' && inputs.save != 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        RESTORED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        if [ -n "$RESTORED" ]; then
+          if ./ob build-cache adopt; then
+            exit 0
+          fi
+          echo "::warning::The build restored from $RESTORED could not be adopted; building the system from nothing"
+        fi
+        rm -rf target/kernel target/userspace target/programs target/build-cache.toml kernel/patched
+
+    - name: ./ob build-cache record
+      if: inputs.ports-key != '' && inputs.save == 'true'
+      shell: bash
+      run: ./ob build-cache record
+
+    - name: Save the build for pull requests
+      if: inputs.ports-key != '' && inputs.save == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          target/kernel
+          target/userspace
+          target/programs
+          target/build-cache.toml
+          kernel/patched
+        key: ${{ steps.name.outputs.key }}

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Readies a runner for `./ob bench`: KVM for QEMU, the host packages, the
-# caches of GRUB, Rust, the built ports and the pinned Linux baseline.
+# caches of GRUB, Rust, the built ports, the system's build and the pinned
+# Linux baseline.
 # bench.yml's two jobs share it, so that the run of the gate on a second
 # runner (ADR 0559) measures what the first one did, set up the same way.
 
@@ -81,6 +82,13 @@ runs:
       with:
         key: ${{ inputs.ports-key || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
         restore-keys: ${{ inputs.ports-prefix || format('ports-listed-host-{0}-', steps.ports-key.outputs.clang) }}
+
+    # A pull request's run starts from main's newest build of the kernel
+    # and programs (ADR 0928); the nightly run builds them from nothing.
+    - name: Restore main's build of the system
+      uses: ./.github/actions/build-cache
+      with:
+        ports-key: ${{ inputs.ports-key }}
 
     # The baseline Radix is held to is Linux in the same kind of virtual
     # machine (ADR 0039): one release of Ubuntu's kernel, pinned in
