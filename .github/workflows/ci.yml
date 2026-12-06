@@ -675,11 +675,11 @@ jobs:
       # requests to start from (ADR 0928). It is the build its tests make,
       # which then find it done.
       - name: ./ob build --release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.shard == 1
+        if: matrix.shard == 1 && (github.ref == 'refs/heads/main' && github.event_name == 'push' || github.event_name == 'pull_request')
         run: ./ob build --release
 
       - name: Save the build for pull requests
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && matrix.shard == 1
+        if: matrix.shard == 1 && (github.ref == 'refs/heads/main' && github.event_name == 'push' || github.event_name == 'pull_request')
         uses: ./.github/actions/build-cache
         with:
           ports-key: ${{ needs.ports.outputs.key }}
