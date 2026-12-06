@@ -7,6 +7,12 @@ The packages that name FreeBSD or Linux in their constraints and need
 nothing else on Radix: autoupdate, checkpoint, parallel, ps, systemd and
 Podman's internal packages.
 
+The signal package keeps Linux's numbers for Radix, which numbers its
+signals as Linux does, and its signal proxy leaves out SIGCHLD, SIGPIPE,
+SIGURG and SIGSTOP there as on Linux: forwarded, Podman's own SIGCHLD
+went to the container in a loop, each forward's runtime starting the
+next, and a stop signal waited behind them.
+
 diff --git a/internal/domain/infra/abi/testing.go b/internal/domain/infra/abi/testing.go
 index 5d016b8..1616e26 100644
 --- a/internal/domain/infra/abi/testing.go
@@ -97,6 +103,40 @@ index 21755fa..970a4d8 100644
  
  package ps
  
+diff --git a/pkg/signal/signal_unsupported.go b/pkg/signal/signal_unsupported.go
+index 3c0e187..3717c74 100644
+--- a/pkg/signal/signal_unsupported.go
++++ b/pkg/signal/signal_unsupported.go
+@@ -4,6 +4,7 @@
+ package signal
+ 
+ import (
++	"runtime"
+ 	"syscall"
+ )
+ 
+@@ -89,6 +90,19 @@ var SignalMap = map[string]syscall.Signal{
+ 
+ // isSignalIgnoredBySigProxy determines whether to sig-proxy should ignore syscall signal
+ // keep the container running or not. In unsupported OS this should not ignore any syscall signal.
+-func isSignalIgnoredBySigProxy(_ syscall.Signal) bool {
+-	return false
++//
++// Radix numbers its signals as Linux does, the map above, and, as on Linux,
++// SIGCHLD from Podman's own children, SIGPIPE, the Go runtime's preemption
++// SIGURG and SIGSTOP are not the container's: forwarded, each SIGCHLD of
++// the runtime that carried the last one would start the next.
++func isSignalIgnoredBySigProxy(s syscall.Signal) bool {
++	if runtime.GOOS != "radix" {
++		return false
++	}
++	switch s {
++	case SignalMap["CHLD"], SignalMap["PIPE"], SignalMap["URG"], SignalMap["STOP"]:
++		return true
++	default:
++		return false
++	}
+ }
 diff --git a/pkg/systemd/dbus.go b/pkg/systemd/dbus.go
 index b648dbd..6cd8e52 100644
 --- a/pkg/systemd/dbus.go
