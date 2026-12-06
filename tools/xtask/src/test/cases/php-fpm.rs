@@ -244,15 +244,16 @@ fn php_fpm(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "clear; elevate service php-fpm status -n 0 | grep -o 'as process [0-9]*' > /tmp/master; \
          for i in 1 2; do curl -s 'http://localhost/signal.php?sleep=8' > /dev/null & done; for i \
          in 1 2 3 4 5 6; do sleep 1; curl -s -m 5 http://localhost/signal.php | grep -q 'workers \
-         [3-8]' && break; done; curl -s 'http://localhost/signal.php?master=SIGSTOP&self=SIGQUIT' \
-         > /dev/null; wait; curl -s 'http://localhost/signal.php?master=SIGCONT' > /dev/null; \
-         sleep 2; elevate service php-fpm status -n 0 | grep -o 'as process [0-9]*' > \
-         /tmp/master-after; cmp -s /tmp/master /tmp/master-after && echo 'outlived its worker'; \
-         for i in 1 2 3 4 5 6 7 8 9 10; do curl -s http://localhost/ | grep -q php-front && echo \
-         'serving again' && break; sleep 1; done",
+         [3-8]' && echo 'third worker' && break; done; curl -s \
+         'http://localhost/signal.php?master=SIGSTOP&self=SIGQUIT' > /dev/null; wait; curl -s \
+         'http://localhost/signal.php?master=SIGCONT' > /dev/null; sleep 2; elevate service \
+         php-fpm status -n 0 | grep -o 'as process [0-9]*' > /tmp/master-after; cmp -s \
+         /tmp/master /tmp/master-after && echo 'outlived its worker'; for i in 1 2 3 4 5 6 7 8 9 \
+         10; do curl -s http://localhost/ | grep -q php-front && echo 'serving again' && break; \
+         sleep 1; done",
         120,
     )?;
-    vm.expect_screen(&["outlived its worker", "serving again"])
+    vm.expect_screen(&["third worker", "outlived its worker", "serving again"])
         .map_err(|err| format!("{err}; in the serial log: {}", fpm_ended(&vm.log())))?;
     // Reloads while requests come: 150 at 50 a second, three reloads, none
     // lost, and the process the same.
