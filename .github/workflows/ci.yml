@@ -736,10 +736,14 @@ jobs:
 
       # The wheels the python-wheels test installs, which the wheels job
       # built for this run when it ran; the test builds what this lacks.
+      # The paths are the wheels job's: a cache is found only by the key and
+      # the paths it was saved with.
       - name: Restore the wheels
         uses: actions/cache/restore@v4
         with:
-          path: out/wheels
+          path: |
+            out/wheels
+            target/wheels/cargo
           key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**') }}
 
       # A pull request's shard starts from main's newest build of the
