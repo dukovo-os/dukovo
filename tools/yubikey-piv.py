@@ -7,6 +7,7 @@
     yubikey-piv.py list
     yubikey-piv.py public SERIAL [SLOT]
     yubikey-piv.py sign SERIAL [SLOT] < MESSAGE
+    yubikey-piv.py sign SERIAL [SLOT] --messages N < MESSAGES
 
 catalog-repo(1) and system-release(8) run this, through `ob catalog` and
 `ob release`, on the computer the YubiKeys are plugged into. `list`
@@ -17,6 +18,16 @@ which holds the catalog's key and is the default, or 95, which holds the
 system releases' key. `sign` asks for its PIN, asks for a touch, and
 prints in hex the DER signature, ECDSA with SHA-256, of what it reads;
 the secret half never leaves the YubiKey.
+
+`sign --messages N` signs N messages with one PIN (ADR 0916): it reads
+each as its length in bytes, in decimal, on a line of its own, then its
+bytes, asks for the PIN once, and prints the signature of each, in hex,
+one a line, in order. The keys are made with the PIN policy ONCE, so the
+PIN unlocks the key for the whole session, and with the touch policy
+ALWAYS, so the key asks for a touch for each signature: before each,
+`sign` says "Touch YubiKey SERIAL now (K of N)." `ob catalog sign` signs
+the catalog's targets and its Python packages' list so, with one PIN and
+two touches.
 
 `sign` asks for the PIN on the terminal, or through pinentry, the
 desktop's own PIN window, when DUKOVO_PINENTRY is set or no terminal is
@@ -54,6 +65,12 @@ PIN_ASKS = 5
 # The slots a key may be in: the catalog's and the system releases'. A
 # signature from one slot is never taken for the other repository's.
 SLOTS = {"9c": 0x9C, "95": 0x95}
+
+# The most messages `sign --messages` signs with one PIN.
+MESSAGES_MAX = 16
+
+# The most digits of a message's length: messages of up to 1 GB.
+LENGTH_DIGITS_MAX = 9
 
 
 def yubikit():
@@ -187,15 +204,17 @@ def pinentry_program():
     return "pinentry" if named in ("", "1") else named
 
 
-def pin_by_pinentry(program, serial, error=None):
+def pin_by_pinentry(program, serial, error=None, touches=1):
     """Asks for the PIN of YubiKey `serial` in the PIN window, with
-    `error` above it when the last answer was wrong."""
+    `error` above it when the last answer was wrong, for `touches`
+    signatures."""
+    next_step = ("The key asks for a touch next." if touches == 1 else
+                 f"The key asks for a touch for each of its {touches} signatures next.")
     entry = Pinentry(program)
     try:
         entry.command("SETTITLE", assuan_escape("Dukovo: sign with a YubiKey"))
         entry.command("SETDESC", assuan_escape(
-            f"Type the PIN of YubiKey {serial} to sign with it.\n"
-            "The key asks for a touch next."))
+            f"Type the PIN of YubiKey {serial} to sign with it.\n{next_step}"))
         entry.command("SETPROMPT", "PIN:")
         entry.command("SETTIMEOUT", str(PINENTRY_TIMEOUT))
         if error:
@@ -211,8 +230,32 @@ def pin_by_pinentry(program, serial, error=None):
         return ""
 
 
-def sign(serial, slot):
-    message = sys.stdin.buffer.read()
+def read_messages(count):
+    """`count` messages from standard input, each its length in bytes, in
+    decimal, on a line of its own, then its bytes, and nothing after
+    them. They are read whole before the PIN is asked for, so that input
+    that is not as it should be costs no try."""
+    stream = sys.stdin.buffer
+    messages = []
+    for k in range(1, count + 1):
+        line = stream.readline(LENGTH_DIGITS_MAX + 1)
+        digits = line[:-1]
+        if not line.endswith(b"\n") or not digits.isdigit():
+            sys.exit(f"yubikey-piv: message {k} of {count} does not start with its length "
+                     "on a line of its own")
+        message = stream.read(int(digits))
+        if len(message) != int(digits):
+            sys.exit(f"yubikey-piv: message {k} of {count} is shorter than its length")
+        messages.append(message)
+    if stream.read(1):
+        sys.exit(f"yubikey-piv: more than {count} messages were given")
+    return messages
+
+
+def sign(serial, slot, count=None):
+    """Signs what standard input holds or, with `count`, that many messages
+    as `read_messages` reads them, with one PIN."""
+    messages = [sys.stdin.buffer.read()] if count is None else read_messages(count)
     yk = yubikit()
     program = pinentry_program()
     with device(yk, serial).open_connection(yk.SmartCardConnection) as conn:
@@ -222,7 +265,7 @@ def sign(serial, slot):
             if program is None:
                 pin = getpass.getpass(f"PIN of YubiKey {serial}: ")
             else:
-                pin = pin_by_pinentry(program, serial, error)
+                pin = pin_by_pinentry(program, serial, error, len(messages))
             if len(pin) not in PIN_LENGTHS or not pin.isascii():
                 if program is None:
                     sys.exit("yubikey-piv: a YubiKey's PIN has 6 to 8 characters")
@@ -239,14 +282,26 @@ def sign(serial, slot):
         else:
             sys.exit(f"yubikey-piv: no PIN was accepted after {PIN_ASKS} asks")
         del pin
-        print(f"Touch YubiKey {serial} now.", file=sys.stderr, flush=True)
-        signature = piv.sign(
-            yk.SLOT(SLOTS[slot]), yk.KEY_TYPE.ECCP256, message, yk.hashes.SHA256()
-        )
-        print(signature.hex())
+        for k, message in enumerate(messages, 1):
+            which = "" if count is None else f" ({k} of {count})"
+            print(f"Touch YubiKey {serial} now{which}.", file=sys.stderr, flush=True)
+            signature = piv.sign(
+                yk.SLOT(SLOTS[slot]), yk.KEY_TYPE.ECCP256, message, yk.hashes.SHA256()
+            )
+            print(signature.hex(), flush=True)
+
+
+USAGE = ("usage: yubikey-piv.py list | public SERIAL [SLOT] | "
+         "sign SERIAL [SLOT] [--messages N] < MESSAGE")
 
 
 def main(args):
+    count = None
+    if len(args) > 2 and args[0] == "sign" and args[-2] == "--messages":
+        if not args[-1].isdigit() or not 1 <= int(args[-1]) <= MESSAGES_MAX:
+            sys.exit(f"yubikey-piv: --messages takes a number from 1 to {MESSAGES_MAX}")
+        count = int(args[-1])
+        args = args[:-2]
     if args == ["list"]:
         for _, info in yubikit().list_all_devices():
             if info.serial is not None:
@@ -255,9 +310,12 @@ def main(args):
         slot = args[2] if len(args) == 3 else "9c"
         if slot not in SLOTS:
             sys.exit(f"yubikey-piv: no slot {slot}: the slots are {', '.join(SLOTS)}")
-        {"public": public, "sign": sign}[args[0]](int(args[1]), slot)
+        if args[0] == "public":
+            public(int(args[1]), slot)
+        else:
+            sign(int(args[1]), slot, count)
     else:
-        sys.exit("usage: yubikey-piv.py list | public SERIAL [SLOT] | sign SERIAL [SLOT] < MESSAGE")
+        sys.exit(USAGE)
 
 
 if __name__ == "__main__":

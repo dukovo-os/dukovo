@@ -213,9 +213,35 @@ of known flaws (ADR 0389), which its targets delegate to the role
 eight days ago; one it cannot fetch is not kept. *bundle search*,
 *bundle list*, *bundle info* and the sheet read it.
 
+A catalog may list Python packages too, in the role *python* that its
+targets delegate (ADR 0916): the wheels built for Dukovo, each with its
+project, version, tags and the versions of Python it takes. Each time
+it reads such a catalog, bundled loads that role through the client,
+which checks it as any role, and checks that each wheel is under a path
+the delegation gives it and that what its target says agrees with its
+name. Only then does it write an index of the wheels that pip reads, a
+simple index (PEP 503), in
+_/system/state/catalogs/NAME/python/simple/_, which everyone reads: a
+page of every project, and one of each project's wheels, whose links
+are the catalog's own address followed by _python/FILE_ and the
+wheel's SHA-256, which pip checks the file it fetches against. The
+pages are written whole in a new folder, which the link _simple_ is
+pointed at with one rename, so pip reads the pages before or after,
+never part of each; the same pages are not written again. A role that
+fails a check, or a catalog that delegates none, takes the index away,
+and the log says why; a catalog that cannot be read leaves it until the
+metadata it was written from expires. bundled reads each catalog that
+has an index daily, which keeps that metadata new, and takes away, as
+it starts and daily, every index whose metadata has expired, read or
+not. pip on Dukovo reads the index of the catalog *dukovo* beside PyPI
+while that index is there, unless the person names an index of their
+own. Only root, and so bundled, can write in _/system/state_.
+
 Adding and removing a catalog are root's, and each is a security event
 of the audit log. A catalog is kept only once bundled has read it from
-the root it came with.
+the root it came with. Removing a catalog, or turning it off, removes
+the index of its Python packages, and bundled removes, as it starts, the
+index of every catalog that is not on.
 
 # UPDATES
 
@@ -549,6 +575,10 @@ _/system/state/bundled/catalogs/NAME_
 	_first-root.json_, the root it started from, _index_, _flaws.json_,
 	its list of known flaws, and _downloads_, the files being
 	installed, and the one whose sheet was read last.
+
+_/system/state/catalogs/NAME/python/simple_
+	The index of the catalog's Python packages that pip reads, which
+	everyone may read: a link to the folder of its pages (ADR 0916).
 
 _/system/settings/catalogs/NAME_
 	Each catalog: _url_, _root.json_ and _off_.

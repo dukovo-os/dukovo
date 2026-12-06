@@ -147,13 +147,13 @@ class PinentryTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DUKOVO_PINENTRY": "/usr/bin/pinentry-gtk-2"}):
             self.assertEqual(piv.pinentry_program(), "/usr/bin/pinentry-gtk-2")
 
-    def sign(self, pins, slot="9c"):
-        key = FakeYubiKey()
+    def sign(self, pins, slot="9c", given=b"message", count=None, key=None):
+        key = key or FakeYubiKey()
         out, err = io.StringIO(), io.StringIO()
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(b"message"))
+        stdin = types.SimpleNamespace(buffer=io.BytesIO(given))
         with self.environment(pins), mock.patch.object(piv, "yubikit", key.namespace), \
                 mock.patch.object(sys, "stdin", stdin), redirect_stdout(out), redirect_stderr(err):
-            piv.sign(7, slot)
+            piv.sign(7, slot, count)
         return key, out.getvalue(), err.getvalue()
 
     def test_signing_asks_again_after_a_wrong_pin(self):
@@ -180,6 +180,46 @@ class PinentryTests(unittest.TestCase):
         key, out, _ = self.sign(["123456"], slot="95")
         self.assertEqual(key.slots, [0x95])
         self.assertEqual(out.strip(), "30016d")
+
+    def test_several_messages_are_signed_with_one_pin_and_a_touch_each(self):
+        given = b"5\nalpha4\nbeta"
+        key, out, err = self.sign(["654321", "123456"], given=given, count=2)
+        # One PIN window, asked again after the wrong PIN, and one PIN that
+        # unlocks the key for both signatures.
+        self.assertEqual(key.pins, ["654321", "123456"])
+        self.assertEqual(key.slots, [0x9C, 0x9C])
+        self.assertEqual(out.splitlines(), ["300161", "300162"])
+        self.assertEqual(err.splitlines(), ["Touch YubiKey 7 now (1 of 2).",
+                                            "Touch YubiKey 7 now (2 of 2)."])
+        self.assertTrue(any(line.startswith("SETDESC ") and "each of its 2 signatures" in line
+                            for line in self.sent()))
+        _, out, _ = self.sign(["123456"], given=b"0\n", count=1)
+        self.assertEqual(out.splitlines(), ["3001"])
+
+    def test_messages_that_are_not_framed_as_said_cost_no_pin(self):
+        for given, problem in [
+            (b"5alpha", "message 1 of 2 does not start with its length"),
+            (b"5\nalpha", "message 2 of 2 does not start with its length"),
+            (b"5\nalpha x\nbeta", "message 2 of 2 does not start with its length"),
+            (b"5\nalpha9\nbeta", "message 2 of 2 is shorter than its length"),
+            (b"5\nalpha4\nbeta!", "more than 2 messages were given"),
+            (b"1234567890\n", "message 1 of 2 does not start with its length"),
+        ]:
+            key = FakeYubiKey()
+            with self.assertRaises(SystemExit) as stop:
+                self.sign(["123456"], given=given, count=2, key=key)
+            self.assertIn(problem, str(stop.exception), given)
+            self.assertEqual(key.pins, [], given)
+        self.assertNotIn("GETPIN", self.sent())
+
+    def test_the_number_of_messages_is_checked(self):
+        for count in ["0", "17", "two", "-1"]:
+            with self.assertRaises(SystemExit) as stop:
+                piv.main(["sign", "7", "--messages", count])
+            self.assertIn("--messages takes a number from 1 to 16", str(stop.exception))
+        with self.assertRaises(SystemExit) as stop:
+            piv.main(["public", "7", "--messages", "2"])
+        self.assertIn("usage:", str(stop.exception))
 
     def test_an_empty_slot_has_no_public_key(self):
         key = FakeYubiKey()

@@ -6,8 +6,9 @@
 # the user dukovo-catalog, when dukovo-catalog-publish.path sees `ready`
 # (on a Dukovo server, dukovo/dukovo-catalog-publish.toml starts it each
 # minute, as the service dukovo-catalog-publish): the catalog's public
-# keys and metadata, from the source tree, and the bundles they sign,
-# which are added to the store and never replaced. catalog-repo then
+# keys and metadata, from the source tree, and the bundles and Python
+# packages they sign (ADR 0916), which are added to the store and never
+# replaced. catalog-repo then
 # signs a snapshot and timestamp with the online key, lays out the
 # catalog and reads it back with the client before it is served
 # (site.sh). A new version of a bundle starts its waves with the
@@ -34,7 +35,8 @@ rm -f "$incoming/ready" "$incoming/result"
 publish() {
 	new=$home/repo.new
 	rm -rf "$new"
-	mkdir -p "$new/keys" "$new/metadata" "$home/store/bundles" || return 1
+	mkdir -p "$new/keys" "$new/metadata" "$home/store/bundles" \
+		"$home/store/python/sources" || return 1
 	# Only the files the repository holds, by name.
 	for file in "$incoming"/catalog/keys/*.json; do
 		if [ -f "$file" ]; then cp "$file" "$new/keys/" || return 1; fi
@@ -52,12 +54,16 @@ publish() {
 		echo "1.root.json is not the first root this server published; nothing was published."
 		return 1
 	fi
-	for file in "$incoming"/store/bundles/*.dkv; do
+	for file in "$incoming"/store/bundles/*.dkv "$incoming"/store/python/*.whl \
+		"$incoming"/store/python/sources/*; do
 		[ -f "$file" ] || continue
+		folder=${file%/*}
+		folder=$home/store/${folder#"$incoming"/store/}
 		name=${file##*/}
-		if [ ! -e "$home/store/bundles/$name" ]; then
-			cp "$file" "$home/store/bundles/$name.partial" &&
-				mv "$home/store/bundles/$name.partial" "$home/store/bundles/$name" || return 1
+		case $name in .* | *.partial) continue ;; esac
+		if [ ! -e "$folder/$name" ]; then
+			cp "$file" "$folder/$name.partial" &&
+				mv "$folder/$name.partial" "$folder/$name" || return 1
 		fi
 	done
 	rm -rf "$home/repo.old"

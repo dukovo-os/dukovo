@@ -70,6 +70,7 @@ use crate::bundles::protocol::{
     self, AddOn, Answer, Available, Find, Flags, Found, Hit, LINE_MAX, Lines, Listed, Request,
     Shown,
 };
+use crate::bundles::python_index;
 use crate::bundles::registry::{
     self, Installed, Place, Registry, Source, Trust, Withdrawn, base_id,
 };
@@ -3033,7 +3034,7 @@ fn open_catalogs(shared: &Shared, only: Option<&str>) -> Result<Opened, String> 
     let mut open = Vec::new();
     let mut failed = Vec::new();
     for catalog in chosen {
-        match catalogs::open(&catalog, state) {
+        match catalogs::open(&catalog, state, Path::new(python_index::PUBLIC)) {
             Ok(read) => {
                 learn_withdrawals(
                     shared,
@@ -3447,8 +3448,9 @@ const FLAWS_NAMED: usize = 5;
 /// The daily check of installed bundles (ADR 0389): reads anew each
 /// catalog that installed bundles come from, which fetches its list of
 /// known flaws, then tells the history and the log of each installed
-/// version that list knows flaws of, once for each change.
-fn check_flaws(shared: &Shared) {
+/// version that list knows flaws of, once for each change. Gives the
+/// names of the catalogs it read.
+fn check_flaws(shared: &Shared) -> Vec<String> {
     let installed: Vec<(Installed, String)> = {
         let registry = shared.lock();
         registry
@@ -3470,14 +3472,18 @@ fn check_flaws(shared: &Shared) {
     // catalog could not be read, since its bundles' flaws are not known.
     let mut lines = Vec::new();
     let mut read_all = true;
+    let mut read_names = Vec::new();
     for name in names {
         let Some(catalog) = all.iter().find(|c| c.name == name && !c.off) else { continue };
         let read = {
             let _reading = shared.catalogs();
-            catalogs::open(catalog, kept)
+            catalogs::open(catalog, kept, Path::new(python_index::PUBLIC))
         };
         match read {
-            Ok(read) => learn_withdrawals(shared, &Source::Catalog(name.into()), &read.index, None),
+            Ok(read) => {
+                read_names.push(name.to_string());
+                learn_withdrawals(shared, &Source::Catalog(name.into()), &read.index, None);
+            }
             Err(why) => {
                 eprintln!("bundled: the daily check could not read catalog {name}: {why}");
                 read_all = false;
@@ -3548,6 +3554,29 @@ fn check_flaws(shared: &Shared) {
             crate::notifyd::Urgency::Normal,
         );
     }
+    read_names
+}
+
+/// The daily read of each catalog whose index of Python packages pip is
+/// offered, and that [`check_flaws`] did not read, `read` (ADR 0916): a
+/// read keeps the metadata the index was written from new, and the index
+/// is offered only while that metadata is good. An index whose metadata
+/// has expired is then taken away, read or not.
+fn refresh_python_indexes(shared: &Shared, read: &[String]) {
+    let (kept, public) = (Path::new(catalogs::STATE), Path::new(python_index::PUBLIC));
+    let (all, _) = read_catalogs();
+    for name in catalogs::indexed(public) {
+        if read.contains(&name) {
+            continue;
+        }
+        let Some(catalog) = all.iter().find(|c| c.name == name && !c.off) else { continue };
+        let _reading = shared.catalogs();
+        if let Err(why) = catalogs::open(catalog, kept, public) {
+            eprintln!("bundled: the daily read of catalog {name}, for its Python packages: {why}");
+        }
+    }
+    let _reading = shared.catalogs();
+    catalogs::drop_expired(kept, public, tuf::time::now());
 }
 
 /// The daily read of the feed of each installed bundle from no catalog
@@ -4348,7 +4377,8 @@ fn updater(shared: &Shared) {
         }
         if daily {
             next = Instant::now() + AUTOMATIC_EVERY;
-            check_flaws(shared);
+            let read = check_flaws(shared);
+            refresh_python_indexes(shared, &read);
             read_feeds(shared);
             // Again what failed before, and what was just read.
             act_on_withdrawals(shared);
@@ -4978,8 +5008,9 @@ fn catalog_add(
     };
     let _reading = shared.catalogs();
     let state = Path::new(catalogs::STATE);
-    let read = catalogs::open(&catalog, state).map_err(|why| {
-        catalogs::forget(state, name);
+    let public = Path::new(python_index::PUBLIC);
+    let read = catalogs::open(&catalog, state, public).map_err(|why| {
+        catalogs::forget(state, public, name);
         format!("{url} does not read as a catalog with that root: {why}")
     })?;
     make_folder(Path::new(catalogs::SETTINGS), 0o755)?;
@@ -5015,7 +5046,7 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
     } else {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    catalogs::forget(Path::new(catalogs::STATE), name);
+    catalogs::forget(Path::new(catalogs::STATE), Path::new(python_index::PUBLIC), name);
     audit!("root removed catalog {name}");
     Ok(if catalog.default {
         format!("turned catalog {name} off; `bundle catalog add` with its root turns it on again")
@@ -5247,6 +5278,15 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&socket, e))?;
     let on: Vec<&str> = known.iter().filter(|c| !c.off).map(|c| c.name.as_str()).collect();
+    // pip is offered the Python packages of the catalogs that are on alone
+    // (ADR 0916).
+    python_index::tidy(Path::new(python_index::PUBLIC), &on);
+    // Nor any index whose metadata expired while bundled was not running.
+    catalogs::drop_expired(
+        Path::new(catalogs::STATE),
+        Path::new(python_index::PUBLIC),
+        tuf::time::now(),
+    );
     if !on.is_empty() {
         eprintln!("bundled: installs from the catalogs {}", on.join(", "));
     }

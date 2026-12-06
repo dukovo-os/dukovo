@@ -6,7 +6,10 @@
 //! source tree's paths: the repository in `catalog/`, the YubiKeys through
 //! `tools/yubikey-piv.py`, the bundles `ob ports` packs in `out/bundles/`,
 //! their bytes waiting to be published in `out/catalog/store/`, and what
-//! a server serves laid out in `out/catalog/site/`.
+//! a server serves laid out in `out/catalog/site/`. The wheels `ob
+//! wheels` builds in `out/wheels/` are signed with the bundles, into the
+//! targets role `python` (ADR 0916), with the sdists it fetched in
+//! `target/wheels/sources/` that their licenses ask to be published.
 //!
 //! It also sets up the update server, an Ubuntu one or a Dukovo one, and
 //! deploys to it (ADR 0382), over the signer's own SSH login: the signed
@@ -62,6 +65,11 @@ const INCOMING: &str = "/var/lib/dukovo-catalog-incoming";
 /// the incoming folder's own copies are what is skipped.
 const SERVED_BUNDLES: &str = "/var/lib/dukovo-catalog/store/bundles";
 
+/// The folders of the Python packages the server's store holds, likewise:
+/// the wheels, and the sdists beside them (ADR 0916).
+const SERVED_WHEELS: &str = "/var/lib/dukovo-catalog/store/python";
+const SERVED_SOURCES: &str = "/var/lib/dukovo-catalog/store/python/sources";
+
 /// The online key's public half, as the server's setup leaves it: an
 /// Ubuntu server's and a Dukovo server's.
 const SERVER_ONLINE_KEYS: [&str; 2] =
@@ -111,6 +119,9 @@ pub fn command(ctx: &Ctx, args: Vec<String>) -> Result<()> {
         if let Some(next) = &next {
             crate::bundles::pack_next_builds(ctx, &ports, &planned, &next.reason)?;
         }
+        // The wheels signed are this tree's too, each built again only
+        // when what it is built from changed.
+        crate::wheels::build_all(ctx, &[])?;
     }
     let mut cmd = catalog_repo(ctx)?;
     cmd.args(args);
@@ -431,6 +442,10 @@ pub(crate) fn catalog_repo(ctx: &Ctx) -> Result<Command> {
         .arg(ctx.root.join(YUBIKEY_HELPER))
         .arg("--bundles")
         .arg(crate::bundles::dir(ctx))
+        .arg("--wheels")
+        .arg(crate::wheels::dir(ctx))
+        .arg("--sources")
+        .arg(crate::wheels::sources_dir(ctx))
         .arg("--store")
         .arg(ctx.out.join("catalog/store"))
         .arg("--out")
@@ -617,8 +632,8 @@ fn deploy(ctx: &Ctx) -> Result<()> {
     check(ctx, URL)
 }
 
-/// Copies the catalog repository `repo` and the bundles of `store` to
-/// `server` and has it publish them: [`deploy`] copies this tree's, and
+/// Copies the catalog repository `repo` and the bundles and Python
+/// packages of `store` to `server` and has it publish them: [`deploy`] copies this tree's, and
 /// the boot tests those of a catalog of their own.
 ///
 /// # Errors
@@ -647,6 +662,17 @@ pub fn publish_to(ctx: &Ctx, server: &Server, repo: &Path, store: &Path) -> Resu
             &format!("{INCOMING}/store/bundles"),
             &[SERVED_BUNDLES],
         )?;
+    }
+    // The Python packages, on the same terms (ADR 0916).
+    let python = store.join("python");
+    for (from, is_name, into, served) in [
+        (python.clone(), deploy::is_wheel_name as fn(&str) -> bool, "store/python", SERVED_WHEELS),
+        (python.join("sources"), deploy::is_source_name, "store/python/sources", SERVED_SOURCES),
+    ] {
+        if from.is_dir() {
+            let into = format!("{INCOMING}/{into}");
+            deploy::add_missing(ctx, server, &from, is_name, INCOMING, &into, &[served])?;
+        }
     }
     deploy::publish(
         ctx,
