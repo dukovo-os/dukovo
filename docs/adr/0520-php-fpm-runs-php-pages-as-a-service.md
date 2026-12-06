@@ -87,7 +87,7 @@ takes them when it finds a header, as it does on Linux:
   options, reads the file the service reads. Only PHP-FPM's reading of the
   settings and the `PHP_SYSCONFDIR` constant use it; the command's search
   for `php.ini` does not.
-- **Two patches.** `0008-fpm-reload-on-sighup.patch` has SIGHUP reload
+- **Three patches.** `0008-fpm-reload-on-sighup.patch` has SIGHUP reload
   PHP-FPM, as SIGUSR2 does: the master stops its workers when they have
   finished their pages, and runs itself again over the new settings, as the
   same process, so Spark's record of it and the listening socket, which
@@ -98,6 +98,14 @@ takes them when it finds a header, as it does on Linux:
   only place PHP looks, as with `-c` itself, so that nothing in the
   environment or in the sealed bundle changes what the pages run with;
   `-c` and `-n` still do what they do.
+  `0012-fpm-poll-survives-an-event-that-removes-itself.patch` has the poll
+  module fire the events `poll(2)` found slot by slot, where it walked the
+  queue of events and read each element after its event had run: a
+  worker that writes and ends before the master reads has its event
+  remove itself, which frees its element, and the C library keeps a key
+  in a freed block (mlibc patch 0141), so the master ended with a
+  protection fault, mostly during reloads. The patch does not depend on
+  Dukovo either.
 - **One pool, `www`, as `php`.** `user = php` and `group = php` are in the
   settings, though the service runs as `php` already and PHP-FPM then says
   it ignores them: `elevate php-fpm -t` runs as root, and PHP-FPM as root
