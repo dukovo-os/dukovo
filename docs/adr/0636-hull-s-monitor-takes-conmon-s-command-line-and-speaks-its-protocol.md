@@ -166,6 +166,38 @@ JSON, the files and the socket formats.
   once loses it and the container goes on; the container must not wait for
   a person's terminal. A client whose connection fails is dropped.
 
+### Health checks
+
+- **The monitor keeps the health check timer.** On Linux, systemd runs a
+  container's health checks: Podman's `createTimer` makes a transient
+  timer that runs `podman healthcheck run --ignore-result ID` an interval
+  after the last check ended (`--on-unit-inactive`), `startTimer` runs a
+  check at once, and `removeTransientFiles` stops the timer. Dukovo has no
+  systemd, and a `podman run -d` ends at once, so the container's monitor,
+  which lives exactly as long as the container, keeps the timer. Podman
+  on Radix (`libpod/healthcheck_radix.go`) names the command that runs one
+  check with `--healthcheck-command` and its `--healthcheck-command-arg`s,
+  options of hull-monitor's own, and sets, starts and stops the timer with
+  lines of hull-monitor's own on the `ctl` fifo, numbered past conmon's:
+  `11 MILLISECONDS STARTUP` sets it, in place of any timer before;
+  `12 0 0` starts it; `13 STARTUP 0` stops it if it is the startup check's
+  timer (STARTUP 1) or the regular one (0), as Podman stops the old timer
+  after it set the new one.
+- **One check runs at a time.** The next check starts an interval after
+  the last one ended. A start that comes while a check runs, as when a
+  startup check that passed has Podman swap the startup timer for the
+  regular one from within that check, runs the next check as soon as the
+  running one ends, where systemd would restart the check's unit. A
+  timer that stops lets its running check finish. The check's output
+  goes nowhere: Podman keeps each result in the container's health log.
+- **A container whose log passes through has the fifo too.** conmon
+  makes the `ctl` fifo with the attach socket, which `passthrough` has
+  not; the monitor makes the fifo for a container with a health check all
+  the same.
+- **The timer ends with the container.** A Podman that writes to the fifo
+  of a monitor that has ended (no reader, or no fifo) has no timer left to
+  set or stop, and goes on.
+
 ### The end
 
 - **Exit files.** When the container's process ends, the monitor reads
@@ -206,6 +238,8 @@ JSON, the files and the socket formats.
   that.
 - The journald driver and the seccomp notification options are refused,
   and `--sdnotify-socket` and `--replace-listen-pid` do nothing, as above.
+- It runs the container's health checks, which systemd does on Linux, as
+  above.
 
 ### What the design asked for and this does otherwise
 
@@ -241,7 +275,8 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   files, the oom watch and the timeout's target. A test of the whole
   monitor runs it as a process against a runtime made of a shell script,
   with the pipes as seqpacket pairs, and checks the attach socket, the
-  log, the exit files and the exit command from outside. The fork and the
+  log, the exit files, the exit command and a health check timer set,
+  started and stopped through the `ctl` fifo from outside. The fork and the
   `--conmon-pidfile` of a monitor that detaches are not covered there, as
   the test program has more than one thread.
 - The boot case `containers-monitor` and the lab test `containers/monitor`

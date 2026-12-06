@@ -16,6 +16,8 @@
 //!   fifo.
 //! - [`exit`] names the exit and oom files, builds the exit command and
 //!   decides what a timeout does.
+//! - [`health`] decides when the container's health checks run, which
+//!   systemd's timers do on Linux.
 //!
 //! What makes it run is in the other half:
 //!
@@ -34,6 +36,7 @@ pub mod attach;
 mod console;
 pub mod exit;
 mod finish;
+pub mod health;
 mod logfile;
 pub mod logs;
 pub mod run;

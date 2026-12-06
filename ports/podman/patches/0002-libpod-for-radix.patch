@@ -16,6 +16,10 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   libpod/runtimestats reads it, in a package that builds on every system
   so that its test runs where Podman is built;
 - podman top and pod top run ps in the container;
+- the container's monitor keeps its health check timer, which systemd
+  keeps on Linux (healthcheck_radix.go): Podman names the command that
+  runs one check on the monitor's command line, and sets, starts and
+  stops the timer with lines on the ctl fifo;
 - a container's oom_score_adj is its own, as Hull keeps it, and is not
   clamped to a value Podman reads from /proc/self, which Radix has not;
 - the host's memory, uptime and processors come from /processes (info);
@@ -1163,16 +1167,132 @@ index c71f9bf..6c9f7cf 100644
  
  package libpod
  
-diff --git a/libpod/healthcheck_unsupported.go b/libpod/healthcheck_unsupported.go
-index b9bcb76..a38d384 100644
---- a/libpod/healthcheck_unsupported.go
-+++ b/libpod/healthcheck_unsupported.go
-@@ -1,4 +1,4 @@
--//go:build !remote && freebsd
-+//go:build !remote && (freebsd || radix)
- 
- package libpod
- 
+diff --git a/libpod/healthcheck_radix.go b/libpod/healthcheck_radix.go
+new file mode 100644
+index 0000000..ec3de13
+--- /dev/null
++++ b/libpod/healthcheck_radix.go
+@@ -0,0 +1,120 @@
++//go:build !remote && radix
++
++package libpod
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"math"
++	"os"
++	"path/filepath"
++	"time"
++
++	"github.com/sirupsen/logrus"
++	"golang.org/x/sys/unix"
++)
++
++// No systemd runs a container's health check timers on Radix: the
++// container's monitor, hull-monitor, which lives as long as the container
++// does, keeps the timer. Podman names the command that runs one check on
++// the monitor's command line (createOCIContainer), and these calls set,
++// start and stop the timer with lines of hull-monitor's own on the ctl
++// fifo, where systemd-run's transient timer would be made, restarted and
++// stopped. The timer goes with the monitor when the container ends.
++const (
++	// "11 MILLISECONDS STARTUP": run a check so long after the last one
++	// ended, as --on-unit-inactive does, in place of any timer before.
++	hcMonitorSetTimer = 11
++	// "12 0 0": run a check now, and on the timer after it.
++	hcMonitorStartTimer = 12
++	// "13 STARTUP 0": stop the startup check's timer, or the regular one.
++	hcMonitorStopTimer = 13
++)
++
++// createTimer sets the monitor's timer for the container's health checks.
++func (c *Container) createTimer(interval string, isStartup bool) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	every, err := time.ParseDuration(interval)
++	if err != nil {
++		return fmt.Errorf("health check interval %q of container %s: %w", interval, c.ID(), err)
++	}
++	if every <= 0 {
++		return nil
++	}
++	milliseconds := min(every.Milliseconds(), math.MaxInt32)
++	if err := c.tellMonitor(hcMonitorSetTimer, max(milliseconds, 1), startupFlag(isStartup)); err != nil {
++		return err
++	}
++	c.state.HCUnitName = c.hcUnitName(isStartup)
++	if err := c.save(); err != nil {
++		return fmt.Errorf("saving container %s healthcheck unit name: %w", c.ID(), err)
++	}
++	return nil
++}
++
++// startTimer has the monitor run a check now and then on the timer.
++func (c *Container) startTimer(isStartup bool) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	return c.tellMonitor(hcMonitorStartTimer, 0, 0)
++}
++
++// removeTransientFiles stops the monitor's timer if it is the one
++// isStartup names, the startup check's or the regular one.
++func (c *Container) removeTransientFiles(_ context.Context, isStartup bool, _ string) error {
++	if c.healthCheckTimerOff(isStartup) {
++		return nil
++	}
++	return c.tellMonitor(hcMonitorStopTimer, startupFlag(isStartup), 0)
++}
++
++// healthCheckTimerOff is true where a zero interval asks for no timer, as
++// disableHealthCheckSystemd says on Linux.
++func (c *Container) healthCheckTimerOff(isStartup bool) bool {
++	if c.config.HealthCheckConfig == nil || c.config.HealthCheckConfig.Interval == 0 {
++		return true
++	}
++	return isStartup && (c.config.StartupHealthCheckConfig == nil || c.config.StartupHealthCheckConfig.Interval == 0)
++}
++
++// hcUnitName names the container's timer, as systemd's unit is named, for
++// the state that says a timer is set.
++func (c *Container) hcUnitName(isStartup bool) string {
++	unitName := "libpod-healthcheck-" + c.ID()
++	if isStartup {
++		unitName += "-startup"
++	}
++	return unitName
++}
++
++func startupFlag(isStartup bool) int64 {
++	if isStartup {
++		return 1
++	}
++	return 0
++}
++
++// tellMonitor writes one line to the container's ctl fifo. A container
++// whose monitor has ended has no timer left to set or stop: the fifo then
++// has no reader (ENXIO) or is gone with the bundle (ENOENT), which is not
++// a failure.
++func (c *Container) tellMonitor(kind, first, second int64) error {
++	controlPath := filepath.Join(c.bundlePath(), "ctl")
++	controlFile, err := os.OpenFile(controlPath, unix.O_WRONLY|unix.O_NONBLOCK, 0)
++	if errors.Is(err, unix.ENXIO) || errors.Is(err, unix.ENOENT) {
++		logrus.Debugf("No monitor reads %s for container %s's health check timer", controlPath, c.ID())
++		return nil
++	}
++	if err != nil {
++		return fmt.Errorf("opening %s for container %s's health check timer: %w", controlPath, c.ID(), err)
++	}
++	defer controlFile.Close()
++	if _, err := fmt.Fprintf(controlFile, "%d %d %d\n", kind, first, second); err != nil {
++		return fmt.Errorf("writing to %s for container %s's health check timer: %w", controlPath, c.ID(), err)
++	}
++	return nil
++}
 diff --git a/libpod/info.go b/libpod/info.go
 index a9dec06..dd82b21 100644
 --- a/libpod/info.go
@@ -1573,7 +1693,7 @@ index 0000000..55d83d9
 +	return net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: tmpsockpath, Net: "unixpacket"})
 +}
 diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
-index d80f986..a213d90 100644
+index d80f986..732b46f 100644
 --- a/libpod/oci_conmon_common.go
 +++ b/libpod/oci_conmon_common.go
 @@ -1,4 +1,4 @@
@@ -1590,7 +1710,26 @@ index d80f986..a213d90 100644
  	"slices"
  	"strconv"
  	"strings"
-@@ -1186,7 +1187,10 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+@@ -1094,6 +1095,18 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
+ 		args = append(args, []string{"--exit-command-arg", arg}...)
+ 	}
+ 
++	if runtime.GOOS == "radix" && ctr.HasHealthCheck() {
++		// No systemd runs health check timers on Radix: the monitor
++		// keeps the timer (healthcheck_radix.go) and runs this command
++		// for each check, as the timer's unit does on Linux.
++		healthCheck := append([]string{exitCommand[0]}, specgenutil.GlobalPodmanArgs(ctr.runtime.storageConfig, ctr.runtime.config, logrus.IsLevelEnabled(logrus.DebugLevel))...)
++		healthCheck = append(healthCheck, "healthcheck", "run", "--ignore-result", ctr.config.ID)
++		args = append(args, "--healthcheck-command", healthCheck[0])
++		for _, arg := range healthCheck[1:] {
++			args = append(args, "--healthcheck-command-arg", arg)
++		}
++	}
++
+ 	preserveFDs := ctr.config.PreserveFDs
+ 
+ 	// Pass down the LISTEN_* environment (see #10443).
+@@ -1186,7 +1199,10 @@ func (r *ConmonOCIRuntime) createOCIContainer(ctr *Container, restoreOptions *Co
  	cmd.Env = append(cmd.Env, conmonEnv...)
  	cmd.ExtraFiles = append(cmd.ExtraFiles, childSyncPipe, childStartPipe)
  

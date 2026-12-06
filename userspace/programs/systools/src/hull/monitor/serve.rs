@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The attach socket and the `ctl` fifo, as files and sockets: what
-//! [`super::attach`] frames, [`AttachServer`] carries.
+//! [`super::attach`] frames, [`AttachServer`] and [`ControlFifo`] carry.
 //!
 //! Both live in the bundle folder (`attach` and `ctl`), where Podman looks
 //! for them (`oci_conmon_attach_common.go`). The socket is a
 //! `SOCK_SEQPACKET` socket of mode 0700 that any number of clients
 //! connect to; the fifo is opened for reading and, so that it does not
 //! report an end every time Podman closes its side, for writing too, as
-//! conmon does.
+//! conmon does. The monitor makes the fifo with the socket, as conmon does,
+//! and also for a container whose log passes through, when it runs the
+//! container's health checks: Podman sets their timer through the fifo.
 //!
 //! A client that cannot take what the container wrote at once loses that
 //! record and the container goes on: the container must not wait for a
@@ -61,22 +63,54 @@ struct Client {
     reading: bool,
 }
 
-/// The attach socket, its clients and the `ctl` fifo of one container.
+/// The attach socket and its clients of one container.
 pub struct AttachServer {
     listener: Socket,
     clients: Vec<Client>,
-    ctl: File,
-    // Held so that the fifo has a writer, which keeps it from reporting
-    // the end of the file when Podman closes its side.
-    _ctl_writer: File,
-    ctl_parser: CtlParser,
     socket_path: PathBuf,
     symlink: Option<PathBuf>,
 }
 
+/// The `ctl` fifo of one container.
+pub struct ControlFifo {
+    reader: File,
+    // Held so that the fifo has a writer, which keeps it from reporting
+    // the end of the file when Podman closes its side.
+    _writer: File,
+    parser: CtlParser,
+}
+
+impl ControlFifo {
+    /// Makes the fifo in the bundle folder `options` names, or opens the
+    /// one an earlier run left.
+    ///
+    /// # Errors
+    ///
+    /// What making or opening the fifo fails with.
+    pub fn create(options: &Options) -> io::Result<Self> {
+        let (reader, writer) = open_ctl(&Path::new(&options.bundle).join("ctl"))?;
+        Ok(ControlFifo { reader, _writer: writer, parser: CtlParser::new() })
+    }
+
+    /// The fifo, readable when Podman wrote to it.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.reader.as_fd()
+    }
+
+    /// Reads what Podman wrote to the fifo and gives the messages in it.
+    pub fn read(&mut self) -> Vec<Result<CtlMessage, CtlError>> {
+        let mut buffer = [0u8; super::attach::CTL_BUFFER];
+        let room = self.parser.room();
+        match (&self.reader).read(&mut buffer[..room]) {
+            Ok(read) if read > 0 => self.parser.feed(&buffer[..read]),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl AttachServer {
-    /// Makes the socket and the fifo for the container `options` names.
-    /// `None` for a legacy exec session, which has neither.
+    /// Makes the socket for the container `options` names. `None` for a
+    /// legacy exec session, which has none, and no `ctl` fifo either.
     ///
     /// # Errors
     ///
@@ -92,27 +126,12 @@ impl AttachServer {
         }
         let socket_path = PathBuf::from(&place.path);
         let listener = bind_listener(&place.folder, &socket_path)?;
-        let ctl_path = Path::new(&options.bundle).join("ctl");
-        let (ctl, ctl_writer) = open_ctl(&ctl_path)?;
-        Ok(Some(AttachServer {
-            listener,
-            clients: Vec::new(),
-            ctl,
-            _ctl_writer: ctl_writer,
-            ctl_parser: CtlParser::new(),
-            socket_path,
-            symlink,
-        }))
+        Ok(Some(AttachServer { listener, clients: Vec::new(), socket_path, symlink }))
     }
 
     /// The listening socket, which is readable when a client waits.
     pub fn listener(&self) -> BorrowedFd<'_> {
         self.listener.as_fd()
-    }
-
-    /// The `ctl` fifo, readable when Podman wrote to it.
-    pub fn ctl(&self) -> BorrowedFd<'_> {
-        self.ctl.as_fd()
     }
 
     /// The descriptors of the clients whose input goes on, each with the
@@ -175,16 +194,6 @@ impl AttachServer {
                 matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
             }
         });
-    }
-
-    /// Reads what Podman wrote to the fifo and gives the messages in it.
-    pub fn read_ctl(&mut self) -> Vec<Result<CtlMessage, CtlError>> {
-        let mut buffer = [0u8; super::attach::CTL_BUFFER];
-        let room = self.ctl_parser.room();
-        match (&self.ctl).read(&mut buffer[..room]) {
-            Ok(read) if read > 0 => self.ctl_parser.feed(&buffer[..read]),
-            _ => Vec::new(),
-        }
     }
 }
 
@@ -337,18 +346,22 @@ mod tests {
     #[test]
     fn the_ctl_fifo_carries_a_resize_and_a_reopen() {
         let bundle = folder("ctl");
-        let mut server =
-            AttachServer::create(&options(&bundle, &["--full-attach"])).unwrap().unwrap();
+        let mut control = ControlFifo::create(&options(&bundle, &["--full-attach"])).unwrap();
         let mut fifo = OpenOptions::new().write(true).open(bundle.join("ctl")).unwrap();
         fifo.write_all(b"1 24 80\n2 0 0\n").unwrap();
         assert_eq!(
-            server.read_ctl(),
+            control.read(),
             vec![Ok(CtlMessage::Resize { height: 24, width: 80 }), Ok(CtlMessage::ReopenLogs)]
         );
         // With the writer gone the fifo still has the monitor's own, so
         // there is nothing to read and no end of file.
         drop(fifo);
-        assert!(server.read_ctl().is_empty());
+        assert!(control.read().is_empty());
+        // A second run of the monitor opens the fifo the first one left.
+        drop(control);
+        let mut again = ControlFifo::create(&options(&bundle, &["--full-attach"])).unwrap();
+        OpenOptions::new().write(true).open(bundle.join("ctl")).unwrap().write_all(b"12 0 0\n").unwrap();
+        assert_eq!(again.read(), vec![Ok(CtlMessage::HealthStart)]);
         fs::remove_dir_all(bundle).unwrap();
     }
 

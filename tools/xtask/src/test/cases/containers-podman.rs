@@ -31,7 +31,9 @@
 //! root owns what they wrote in the image, `save` and `load` make a round
 //! trip, `diff` lists a file a container added and `commit` keeps it and
 //! its owner, and `docker run` and `docker ps` do what Podman's do. A
-//! container with `--restart on-failure:2` that fails runs three times.
+//! container with `--restart on-failure:2` that fails runs three times. A
+//! container's startup health check passes and hands over to its regular
+//! check, which says healthy, and unhealthy once the file it tests is gone.
 //!
 //! Then the test types, in her pane, `podman run -it` of a shell that reads
 //! a line, so that the terminal's echo and the container's input go through
@@ -94,7 +96,7 @@ const FIRST_RUN_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-podman",
-    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder, /dev/shm is a memory filesystem, and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; and podman run -it echoes through a pty",
+    about: "Podman, built for Radix, runs Linux containers for a person without root on Hull (ADRs 0641 to 0644), from fixture images loaded from OCI archives: podman info names hull, hull-monitor, hull-network as netavark, the btrfs driver and the rootless id mappings; alpine runs as user 33 with an environment variable and a working folder, /dev/shm is a memory filesystem, and exits with 3; a detached container is listed, logged, followed, entered, topped and measured by stats with memory above 0, stopped and removed; a folder bound at /data takes a file the container gives the owner 33 and alice owns it outside; a named volume survives rm; a published port answers at 127.0.0.1; on a network made with podman network create one container reaches another's httpd and looks it up by name and by alias, and one on default finds neither; a memory limit and a limit of processes show in the container's cgroup and hold; podman build runs a Containerfile with RUN and COPY whose files root owns in the image; save and load round trip and diff lists a file a container added, commit keeps it and its owner; docker runs as podman; a restart policy on-failure:2 runs a failing container three times; a startup health check hands over to the regular one, which says healthy and then unhealthy; and podman run -it echoes through a pty",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -442,6 +444,19 @@ waits restart-count 240 sh -c "podman inspect rp1 --format '{{.RestartCount}} {{
 equals restart-attempts 3 "$(timeout -k 2 60 podman logs rp1 2>&1 | grep -c '^attempt$')"
 run restart-rm podman rm -f rp1
 exits restart-rm 0
+
+# Health checks run on the monitor's timer (ADR 0636): the startup check
+# passes and hands over to the regular check, which says healthy, and
+# says unhealthy once what it tests is gone.
+seconds=180
+run health podman run -d --name hc1 --health-startup-cmd 'touch /tmp/ok' --health-startup-interval 1s --health-cmd 'test -e /tmp/ok' --health-interval 2s --health-retries 1 $busybox sleep 3600
+exits health 0
+waits_on hc1 healthy 120 sh -c "podman inspect hc1 --format '{{.State.Health.Status}}' | grep -x healthy"
+run health-break podman exec hc1 rm /tmp/ok
+exits health-break 0
+waits_on hc1 unhealthy 120 sh -c "podman inspect hc1 --format '{{.State.Health.Status}}' | grep -x unhealthy"
+run health-rm podman rm -f hc1
+exits health-rm 0
 
 # save and load round trip, last: it removes busybox for a moment.
 seconds=300

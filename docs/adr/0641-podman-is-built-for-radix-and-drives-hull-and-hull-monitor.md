@@ -93,6 +93,14 @@ of Podman's own is the nearest system to start from.
   swap limit and `--cgroup-parent` are refused with Hull's reason, and so
   are devices, `--network container:ID` and the SELinux and AppArmor
   labels.
+- **hull-monitor runs the health checks.** Podman's health checks run on
+  systemd timers on Linux, which Dukovo has not. On Radix
+  (`libpod/healthcheck_radix.go`) Podman gives the container's monitor the
+  command that runs one check, `podman healthcheck run --ignore-result ID`
+  with its global options, and sets, starts and stops the timer through
+  the `ctl` fifo where it would make, restart and stop the transient
+  units, startup checks included (ADR 0636). Compose's `service_healthy`
+  and `podman inspect`'s health status work as on Linux.
 - **Seccomp is Podman's default profile, which Hull compiles.**
   containers/common's `pkg/seccomp` builds without libseccomp on Radix and
   turns the profile it embeds into the specification's `linux.seccomp` as

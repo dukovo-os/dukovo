@@ -3,8 +3,10 @@
 
 //! The monitor's main loop: it carries the container's output to the log
 //! and to the clients attached, their input and the `ctl` fifo's messages
-//! to the container, and watches for the container's end, the timeout and
-//! an out-of-memory event, until the container's process has ended.
+//! to the container, starts the container's health checks when their timer
+//! says ([`super::health`]), and watches for the container's end, the
+//! timeout and an out-of-memory event, until the container's process has
+//! ended.
 //!
 //! One thread waits in `poll` for all of it, as conmon's main loop does.
 //! SIGCHLD, SIGTERM and SIGINT wake it through a pipe ([`watch_signals`]),
@@ -22,6 +24,7 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sysapi::poll::{self, PollFd};
@@ -33,9 +36,10 @@ use super::Stream;
 use super::args::Options;
 use super::attach::{CtlMessage, STDIO_READ_SIZE, client_end_closes_stdin};
 use super::exit::OomWatch;
+use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::{K8sLog, Timestamp};
-use super::serve::{AttachServer, ClientRead};
+use super::serve::{AttachServer, ClientRead, ControlFifo};
 use super::warn;
 
 /// How often the cgroup's `memory.events` is read while the container runs.
@@ -203,8 +207,12 @@ pub struct Session<'a> {
     pub outputs: Vec<Output>,
     /// The container's input.
     pub input: Input,
-    /// The attach socket and the `ctl` fifo, when there are any.
+    /// The attach socket, when there is one.
     pub server: Option<AttachServer>,
+    /// The `ctl` fifo, when there is one.
+    pub control: Option<ControlFifo>,
+    /// When the container's health checks run.
+    pub health: HealthTimer,
     /// The read end of the signals' pipe ([`watch_signals`]).
     pub wake: OwnedFd,
     /// The container's process, which the loop waits for.
@@ -231,6 +239,7 @@ impl Session<'_> {
             if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(Ended::TimedOut);
             }
+            self.check_health();
             for (slot, events) in self.wait()? {
                 self.handle(&slot, events)?;
             }
@@ -251,8 +260,36 @@ impl Session<'_> {
             if pid == self.container {
                 ended = Some(status.into_raw());
             }
+            self.health.ended(pid, Instant::now());
         }
         ended
+    }
+
+    /// Starts the health check command the command line names when its
+    /// timer says. Its output goes nowhere: Podman keeps each check's
+    /// result in the container's health log.
+    fn check_health(&mut self) {
+        let now = Instant::now();
+        let Some(program) = &self.options.healthcheck_command else { return };
+        if !self.health.due(now) {
+            return;
+        }
+        let started = Command::new(program)
+            .args(&self.options.healthcheck_command_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        // The loop reaps the check's process with the others, so the child
+        // handle is let go without a wait.
+        match started.map(|child| Pid::try_from(child.id())) {
+            Ok(Ok(pid)) => self.health.started(pid),
+            Ok(Err(_)) => self.health.not_started(now),
+            Err(error) => {
+                warn(&format!("Failed to start the health check {program}: {error}"));
+                self.health.not_started(now);
+            }
+        }
     }
 
     fn wait(&self) -> io::Result<Vec<(Slot, i16)>> {
@@ -262,11 +299,13 @@ impl Session<'_> {
             slots.push(Slot::Output(index));
             fds.push(PollFd::new(output.fd.as_fd(), libc::POLLIN));
         }
+        if let Some(control) = &self.control {
+            slots.push(Slot::Ctl);
+            fds.push(PollFd::new(control.fd(), libc::POLLIN));
+        }
         if let Some(server) = &self.server {
             slots.push(Slot::Listener);
             fds.push(PollFd::new(server.listener(), libc::POLLIN));
-            slots.push(Slot::Ctl);
-            fds.push(PollFd::new(server.ctl(), libc::POLLIN));
             if self.input.pending.len() < INPUT_PENDING_MAX {
                 for (index, client) in server.reading_clients() {
                     slots.push(Slot::Client(index));
@@ -295,13 +334,19 @@ impl Session<'_> {
     }
 
     fn next_wakeup(&self) -> Option<Duration> {
-        let until_deadline =
-            self.deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let now = Instant::now();
+        let until_deadline = self.deadline.map(|deadline| deadline.saturating_duration_since(now));
         let until_look = self
             .oom
             .as_ref()
             .map(|watcher| OOM_INTERVAL.saturating_sub(watcher.last_look.elapsed()));
-        [until_deadline, until_look].into_iter().flatten().min()
+        let until_check = self
+            .options
+            .healthcheck_command
+            .as_ref()
+            .and(self.health.next())
+            .map(|due| due.saturating_duration_since(now));
+        [until_deadline, until_look, until_check].into_iter().flatten().min()
     }
 
     fn handle(&mut self, slot: &Slot, events: i16) -> io::Result<()> {
@@ -424,8 +469,8 @@ impl Session<'_> {
     }
 
     fn read_ctl(&mut self) -> io::Result<()> {
-        let Some(server) = &mut self.server else { return Ok(()) };
-        for message in server.read_ctl() {
+        let Some(control) = &mut self.control else { return Ok(()) };
+        for message in control.read() {
             match message {
                 Ok(CtlMessage::Resize { height, width }) => self.resize(height, width),
                 Ok(CtlMessage::ReopenLogs) => {
@@ -433,6 +478,9 @@ impl Session<'_> {
                         log.reopen()?;
                     }
                 }
+                Ok(CtlMessage::HealthTimer { every, startup }) => self.health.set(every, startup),
+                Ok(CtlMessage::HealthStart) => self.health.start(Instant::now()),
+                Ok(CtlMessage::HealthStop { startup }) => self.health.stop(startup),
                 Err(error) => warn(&error.to_string()),
             }
         }
@@ -515,6 +563,8 @@ mod tests {
             outputs: vec![Output::new(read, Stream::Stdout).unwrap()],
             input: Input::default(),
             server: AttachServer::create(options).unwrap(),
+            control: Some(ControlFifo::create(options).unwrap()),
+            health: HealthTimer::default(),
             wake,
             container: 0,
             deadline: Some(Instant::now() + Duration::from_secs(5)),

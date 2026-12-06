@@ -16,8 +16,8 @@
 //! 5. It runs the runtime ([`super::runtime::command`]), reads the pid file
 //!    it wrote, takes the terminal from the console socket and tells Podman
 //!    the container's pid on the sync pipe.
-//! 6. [`super::session`] carries the container's output and input until its
-//!    process ends.
+//! 6. [`super::session`] carries the container's output and input, and
+//!    runs its health checks when their timer says, until its process ends.
 //! 7. It writes the exit files, reports an exec session's exit code on the
 //!    sync pipe and runs the exit command.
 //!
@@ -47,9 +47,10 @@ use super::args::{ArgsError, Invocation, Options, parse};
 use super::console::ConsoleSocket;
 use super::exit::{self, KillTarget};
 use super::finish;
+use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::K8sLog;
-use super::serve::AttachServer;
+use super::serve::{AttachServer, ControlFifo};
 use super::session::{Ended, Input, OomWatcher, Output, Session, watch_signals};
 use super::sync::{self, RUNTIME_ERROR_MAX, pipe_fd_from_env};
 use super::{error, say, warn};
@@ -241,6 +242,18 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
     } else {
         None
     };
+    // conmon makes the ctl fifo with the attach socket. A container whose
+    // health checks the monitor runs has one even when its log passes
+    // through, as Podman sets their timer through it.
+    let runs_health_checks = !options.exec && options.healthcheck_command.is_some();
+    let control = if server.is_some() || runs_health_checks {
+        Some(
+            ControlFifo::create(options)
+                .map_err(|failure| text_failure("Failed to set up the ctl fifo", failure))?,
+        )
+    } else {
+        None
+    };
     let console = if options.terminal && !options.log.passthrough {
         Some(
             ConsoleSocket::create(std::env::temp_dir())
@@ -285,6 +298,8 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
         outputs,
         input,
         server,
+        control,
+        health: HealthTimer::default(),
         wake,
         container,
         deadline: exit::timeout_seconds(options)

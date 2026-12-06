@@ -145,7 +145,34 @@ ends its side at once when it attaches with no input.
 
 The fifo takes lines of three numbers: *1* _height_ _width_ sets the
 terminal's size, and *2* 0 0 reopens the log, which a rotation tool asks
-for. A line that is not one of these is a warning.
+for. *11*, *12* and *13* drive the health check timer (see HEALTH CHECKS).
+A line that is not one of these is a warning.
+
+# HEALTH CHECKS
+
+The monitor keeps a container's health check timer, which systemd keeps
+on Linux. *--healthcheck-command* _path_ and its
+*--healthcheck-command-arg*s name the command that runs one check, which
+Podman makes *podman healthcheck run --ignore-result* _id_ with its global
+options. Podman drives the timer with lines on the *ctl* fifo:
+
+*11* _milliseconds_ _startup_
+	Sets the timer: a check runs that long after the last one ended. It
+	replaces any timer before, and runs nothing until it is started.
+	_startup_ is 1 for the startup check's timer and 0 for the regular
+	one.
+
+*12* 0 0
+	Starts the timer: a check runs at once, or as soon as the running one
+	ends.
+
+*13* _startup_ 0
+	Stops the timer if it is the one _startup_ names. A check that runs
+	finishes.
+
+One check runs at a time, with no terminal and its output dropped. A
+container whose log passes through has the *ctl* fifo all the same when it
+has a health check command. The timer ends with the container.
 
 # THE END
 
@@ -180,7 +207,8 @@ The console socket is a seqpacket socket. A client that cannot take a
 record loses it, where conmon keeps it waiting. *oom* is found by reading
 *memory.events* every second, not by an inotify watch. *--sdnotify-socket*,
 *--replace-listen-pid* and the seccomp notification options are read and
-do nothing, and *journald* is refused. The monitor does not set a log
+do nothing, and *journald* is refused. The monitor runs the health checks
+that systemd runs on Linux. The monitor does not set a log
 level beyond warnings: what it says goes to its standard error as
 *[conmon:e]:* and *[conmon:w]:* lines, and once the child has let go of
 its streams, to the system log (_/devices/kmsg_, as *logger*(1) writes),
