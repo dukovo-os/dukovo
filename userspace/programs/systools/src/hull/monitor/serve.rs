@@ -213,10 +213,7 @@ fn bind_listener(folder: &str, path: &Path) -> io::Result<Socket> {
     let _ = fs::remove_file(path);
     // The socket is made with the mode this umask leaves, which is 0700,
     // so that no one else connects in the moment before a chmod.
-    let before = process::umask(0o077);
-    let bound = bind_in(&socket, Path::new(folder), ATTACH);
-    let _ = process::umask(before);
-    bound?;
+    process::with_umask(0o077, || bind_in(&socket, Path::new(folder), ATTACH))?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket)

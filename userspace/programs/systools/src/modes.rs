@@ -246,10 +246,7 @@ fn new_mode(mode: &str, old: u32, is_dir: bool, umask: u32) -> Result<u32, Strin
 
 /// The process's umask.
 fn umask() -> u32 {
-    // The mask can only be read by setting it, so it is put back.
-    let mask = process::umask(0o022);
-    let _ = process::umask(mask);
-    mask as u32
+    u32::from(process::current_umask())
 }
 
 /// A mode as ls shows it, `rwxr-xr-x`.

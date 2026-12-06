@@ -274,13 +274,17 @@ pub fn may_access(path: &Path, mode: c_int) -> bool {
 /// that takes a path and has no form beneath a folder's descriptor, such
 /// as bind(2) of a local socket whose path is longer than its address
 /// holds. The working folder is the whole process's, so a program whose
-/// other threads use relative paths must not call it.
+/// other threads use relative paths must not call it; two threads that
+/// call it at once wait for each other, so that neither puts back the
+/// folder the other changed to.
 ///
 /// # Errors
 ///
 /// What opening the working folder or changing to either folder fails
 /// with, and what `work` fails with, which comes first.
 pub fn in_folder<T>(folder: impl AsFd, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    static FOLDER_CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = FOLDER_CHANGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let here = std::fs::File::open(".")?;
     // SAFETY: fchdir(2) takes a descriptor, which `folder` keeps open.
     checked(unsafe { libc::fchdir(folder.as_fd().as_raw_fd()) })?;
