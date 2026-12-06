@@ -387,10 +387,9 @@ pub fn changed_files(ctx: &Ctx, commit: &str) -> Result<Vec<String>> {
 const SHARE_SECONDS: u32 = 600;
 
 /// The most machines CI splits the boot tests between, as for all of them.
-/// On ten, all of them, some 550 minutes by test/times.txt, left each
-/// shard about 55 minutes of tests besides some 11 minutes of setting up
-/// and building, past the 45 a shard may take; on twenty, each has about
-/// 28.
+/// On twenty, all of them, some 660 minutes by test/times.txt, leave each
+/// shard about 33 minutes of tests, within the 45 its tests may take once
+/// the system is built (ADR 0929).
 pub const MOST_PARTS: usize = 20;
 
 /// How many of CI's machines `cases` need: none for no test, else one for
