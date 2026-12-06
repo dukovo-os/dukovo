@@ -67,7 +67,8 @@ JSON, the files and the socket formats.
   of its own and points its standard streams at `/dev/null`, as conmon's
   does: Podman reads a terminal container's monitor's standard error until
   its end, which the child would otherwise hold for as long as the
-  container runs. The child makes itself the subreaper of its descendants,
+  container runs; with the `passthrough` log driver it keeps them, as
+  conmon does, as they are the container's. The child makes itself the subreaper of its descendants,
   so that the end of the container's process is seen whoever its parent
   was. The monitor is a Dukovo program, which the Linux table's `prctl`
   does not serve, so the process interface gains `adopt_orphans`

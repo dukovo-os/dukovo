@@ -44,7 +44,8 @@ Podman made, and becomes the subreaper of its descendants, so that the end
 of the container's process is seen whoever its parent was. Podman reads
 the standard error of a container's monitor with a terminal until its end,
 which a child that kept it would hold back for as long as the container
-runs.
+runs. With the *passthrough* log driver the child keeps its streams, which
+are the container's.
 
 The pipes are seqpacket pairs whose numbers the environment gives:
 

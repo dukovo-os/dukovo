@@ -120,7 +120,12 @@ pub fn run(options: &Options) -> i32 {
             if let Err(failure) = process::new_session() {
                 warn(&format!("Failed to create a new session: {failure}"));
             }
-            if let Err(failure) = detach_streams() {
+            // With the `passthrough` log driver the streams are the
+            // container's, as conmon keeps them then: Podman hands over its
+            // own and waits for none of them to end.
+            if !options.log.passthrough
+                && let Err(failure) = detach_streams()
+            {
                 warn(&format!("Failed to let go of the standard streams: {failure}"));
             }
             let status = supervise(options, numbers);

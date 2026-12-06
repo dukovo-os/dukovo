@@ -67,7 +67,11 @@ In this order, each a kernel call through the systools module
    has the process's user and group standing for the person's own, as
    `unshare --map-root-user` maps root, and each of its other groups
    standing for the overflow group, 65534: the container acts as the
-   person either way, under the numbers `config.json` gives it.
+   person either way, under the numbers `config.json` gives it. Root's
+   container with no user namespace has Linux's first map,
+   `0 0 4294967295`, as a container's ids are the machine's when root
+   runs it on Linux, so that its programs take any user (nginx gives its
+   folders to the user its workers run as).
 4. The person's root without control, and through `map_owners` for the
    files the container sees; `memory_filesystem` for its IPC; an
    endpoint, and `serve_fuse` on a `/devices/fuse` connection.

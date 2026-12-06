@@ -913,6 +913,10 @@ pub fn publication(text: &str) -> Result<Publish, String> {
 /// group that the container's other groups stand for outside.
 const OVERFLOW_ID: u32 = 65534;
 
+/// How many ids Linux's first user map holds, `0 0 4294967295`: every id
+/// but the invalid one, `(uid_t)-1`.
+const ALL_IDS: u32 = u32::MAX;
+
 /// The user and group maps: the file's, checked, or, with no user
 /// namespace, the process's own numbers.
 ///
@@ -924,6 +928,13 @@ const OVERFLOW_ID: u32 = 65534;
 /// overflow group, which no file of the person's is in. A person's
 /// container thus runs as root, or as any user `config.json` names,
 /// without a user namespace, as runtime-tools' tests run it.
+///
+/// Root's container with no user namespace has Linux's first map instead,
+/// in which every id stands for itself, as a container's ids are the
+/// machine's when root runs it on Linux: its programs take any user and
+/// give files to any owner (nginx's master gives its folders to the user
+/// its workers run as), while what it makes is root's in truth, its
+/// owners kept in records (ADR 0632).
 fn id_maps(
     linux: &Linux,
     namespace: Membership,
@@ -954,6 +965,10 @@ fn id_maps(
                     "is set, and the container has no 'user' namespace to apply it to",
                 );
             }
+        }
+        if own.uid == 0 {
+            let all = vec![IdRange { inside: 0, outside: 0, size: ALL_IDS }];
+            return Ok(IdMaps { users: all.clone(), groups: all, namespace: false });
         }
         let users = vec![IdRange { inside: user.uid, outside: own.uid, size: 1 }];
         let mut groups = vec![IdRange { inside: user.gid, outside: own.gid, size: 1 }];
@@ -2589,6 +2604,20 @@ mod tests {
                 IdRange { inside: 5, outside: OVERFLOW_ID, size: 1 },
             ]
         );
+    }
+
+    #[test]
+    fn without_a_user_namespace_root_s_container_has_linux_s_first_map() {
+        let root = Ids { uid: 0, gid: 0, ..OWN };
+        let user = r#"{"ociVersion": "1.3.0",
+            "process": {"cwd": "/", "args": ["nginx"],
+                        "user": {"uid": 101, "gid": 101, "additionalGids": [5]}},
+            "root": {"path": "rootfs"}}"#;
+        let plan = from_json(user.as_bytes(), root).unwrap();
+        let all = [IdRange { inside: 0, outside: 0, size: u32::MAX }];
+        assert!(!plan.id_maps.namespace);
+        assert_eq!(plan.id_maps.users, all);
+        assert_eq!(plan.id_maps.groups, all);
     }
 
     #[test]
