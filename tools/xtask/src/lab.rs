@@ -597,6 +597,19 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
                 Err(why) => eprintln!("    note: the service bundle tests will skip: {why}"),
             }
         }
+        // The images of the container tests, for a machine on the lab
+        // network, which has no way to Docker Hub (ADR 0429).
+        match container_images(ctx) {
+            Ok(images) => {
+                lab.env(IMAGES_ENV, images);
+            }
+            Err(why) => {
+                eprintln!(
+                    "    note: the container tests can only pull their images, which a machine \
+                     on the lab network cannot: {why}"
+                );
+            }
+        }
         // The files of the update server's setup for Dukovo, with
         // catalog-repo built for Radix, which the lab test of the move
         // copies onto the machine and runs there (ADR 0542).
@@ -659,6 +672,56 @@ const CATALOG_BUNDLES: [&str; 2] = ["org.nginx.nginx", "org.python.python"];
 /// steps that copy them onto the machine
 /// (`lab/tests/services/copy-port-file.sh`).
 const PORTS_ENV: &str = "DUKOVO_LAB_PORTS";
+
+/// The variable that names the folder of the container tests' images,
+/// `out/lab/images`, as OCI archives named for the test fixture they are
+/// (`alpine.tar`), which the tests' host step
+/// (`lab/tests/containers/copy-pull-images.sh`) copies onto the machine and a
+/// machine that cannot reach Docker Hub loads in place of a pull.
+const IMAGES_ENV: &str = "DUKOVO_LAB_IMAGES";
+
+/// The fixtures the container tests pull: alpine, and nginx and postgres for
+/// Compose's project and the container service.
+const PULLED_IMAGES: [&str; 3] = ["alpine", "nginx", "postgres"];
+
+/// Makes [`PULLED_IMAGES`]' archives, as the Podman boot tests' disks hold
+/// them, and puts each in `out/lab/images` by its fixture's name.
+///
+/// # Errors
+///
+/// If a fixture's layers cannot be fetched or its archive written.
+fn container_images(ctx: &Ctx) -> Result<PathBuf> {
+    use crate::test::container_fixtures;
+    step("Making the container tests' images, for machines on the lab network");
+    let fixtures = container_fixtures::fixtures().map_err(Error::new)?;
+    let cache = container_fixtures::archive_cache(ctx);
+    let mut archives = Vec::new();
+    for name in PULLED_IMAGES {
+        let fixture = fixtures.get(name).ok_or_else(|| Error::new(format!("no fixture {name}")))?;
+        archives.push((name, container_fixtures::cached_archive(ctx, name, fixture, &cache)?));
+    }
+    let images = ctx.out.join("lab/images");
+    put_images(&archives, &images)?;
+    Ok(images)
+}
+
+/// Puts each archive of `archives` in `folder` as `NAME.tar`, linked where
+/// it can be and copied where not, in place of what was there.
+fn put_images(archives: &[(&str, PathBuf)], folder: &Path) -> Result<()> {
+    process::create_dir(folder)?;
+    for (name, archive) in archives {
+        let to = folder.join(format!("{name}.tar"));
+        match std::fs::remove_file(&to) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            removed => removed.context(|| format!("removing {}", to.display()))?,
+        }
+        if std::fs::hard_link(archive, &to).is_err() {
+            std::fs::copy(archive, &to)
+                .context(|| format!("copying {} to {}", archive.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
 
 /// The variable that names the folder the update server's setup for Dukovo
 /// is copied from, which `ob catalog server setup --dukovo` copies too
@@ -1231,6 +1294,49 @@ pub const DOCTOR_NOTE: &str = INSTALL;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_images_go_in_their_folder_by_the_fixture_s_name_in_place_of_old_ones() {
+        let dir = std::env::temp_dir().join(format!("ob-lab-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let archive = cache.join("alpine-0123456789ab-v1.tar");
+        std::fs::write(&archive, "alpine's layers").unwrap();
+        let images = dir.join("out/lab/images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("alpine.tar"), "an older release").unwrap();
+        put_images(&[("alpine", archive)], &images).unwrap();
+        assert_eq!(std::fs::read_to_string(images.join("alpine.tar")).unwrap(), "alpine's layers");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_container_tests_copy_and_load_the_fixtures_by_their_full_names() {
+        let fixtures = crate::test::container_fixtures::fixtures().unwrap();
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lab/tests/containers");
+        let mut loads = 0;
+        for name in ["podman.toml", "compose.toml", "service.toml"] {
+            let text = std::fs::read_to_string(tests.join(name)).unwrap();
+            // Each image a test copies is one `ob lab` makes.
+            let copied = text.split("copy-pull-images.sh {machine} {machine-port:22} ").nth(1);
+            let copied = copied.and_then(|rest| rest.split('"').next()).expect(name);
+            for image in copied.split_whitespace() {
+                assert!(PULLED_IMAGES.contains(&image), "{name}: {image}");
+            }
+            // Each one it loads is the archive of the fixture whose full
+            // name it asks for, and one it copied.
+            for call in text.split("pull-or-load.sh ").skip(1) {
+                let mut words = call.split_whitespace().skip_while(|word| *word == "--leave");
+                let (image, reference) = (words.next().unwrap(), words.next().unwrap());
+                let reference = reference.trim_end_matches(['"', '\'']);
+                assert_eq!(fixtures[image].reference(), reference, "{name}");
+                assert!(copied.split_whitespace().any(|c| c == image), "{name}: {image}");
+                loads += 1;
+            }
+        }
+        assert_eq!(loads, 5);
+    }
 
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGv8yKkzUYtD3Q5jzN7mKpWv0bL3Vx2m5C9E4fQwZr8T dukovo-lab\n";
 
