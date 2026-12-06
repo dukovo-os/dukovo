@@ -360,7 +360,12 @@ mod tests {
         // A second run of the monitor opens the fifo the first one left.
         drop(control);
         let mut again = ControlFifo::create(&options(&bundle, &["--full-attach"])).unwrap();
-        OpenOptions::new().write(true).open(bundle.join("ctl")).unwrap().write_all(b"12 0 0\n").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(bundle.join("ctl"))
+            .unwrap()
+            .write_all(b"12 0 0\n")
+            .unwrap();
         assert_eq!(again.read(), vec![Ok(CtlMessage::HealthStart)]);
         fs::remove_dir_all(bundle).unwrap();
     }

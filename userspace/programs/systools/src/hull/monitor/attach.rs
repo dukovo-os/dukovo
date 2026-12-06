@@ -522,10 +522,7 @@ mod tests {
         assert_eq!(parser.feed(b"11 -5 0\n"), vec![Err(CtlError::Health(11, -5, 0))]);
         assert_eq!(parser.feed(b"11 1000 2\n"), vec![Err(CtlError::Health(11, 1000, 2))]);
         assert_eq!(parser.feed(b"13 7 0\n"), vec![Err(CtlError::Health(13, 7, 0))]);
-        assert_eq!(
-            CtlError::Health(13, 7, 0).to_string(),
-            "Invalid health check message: 13 7 0"
-        );
+        assert_eq!(CtlError::Health(13, 7, 0).to_string(), "Invalid health check message: 13 7 0");
     }
 
     #[test]
