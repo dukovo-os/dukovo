@@ -48,6 +48,7 @@ pub(crate) mod health;
 pub(crate) mod history;
 pub(crate) mod keyring;
 pub(crate) mod protocol;
+pub(crate) mod python_index;
 pub(crate) mod registry;
 pub(crate) mod run;
 pub(crate) mod services;

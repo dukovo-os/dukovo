@@ -509,6 +509,20 @@ struct Index {
     wheels: Vec<Entry>,
 }
 
+/// Where the wheels are, each line's in a folder of its own, with
+/// `wheels.json`, which `ob catalog sign` signs into the catalog (ADR
+/// 0916).
+pub fn dir(ctx: &Ctx) -> PathBuf {
+    ctx.out.join(OUT)
+}
+
+/// Where the sdists the wheels are built from are kept once fetched,
+/// which the catalog publishes beside the wheels whose license asks for
+/// it (ADR 0916).
+pub fn sources_dir(ctx: &Ctx) -> PathBuf {
+    ctx.target.join(OUT).join("sources")
+}
+
 /// Where the wheels of Python `line` are.
 fn line_dir(ctx: &Ctx, line: &str) -> PathBuf {
     ctx.out.join(OUT).join(line)
@@ -900,7 +914,7 @@ pub fn renewed(mut members: Vec<Member>) -> std::result::Result<Vec<u8>, String>
 /// checks its SHA-256.
 fn fetch_sdist(ctx: &Ctx, recipe: &Recipe) -> Result<PathBuf> {
     let name = recipe.source.url.rsplit('/').next().unwrap_or_default();
-    let dir = ctx.target.join(OUT).join("sources");
+    let dir = sources_dir(ctx);
     let file = dir.join(name);
     if file.is_file() && process::sha256(ctx, &file)? == recipe.source.sha256 {
         return Ok(file);

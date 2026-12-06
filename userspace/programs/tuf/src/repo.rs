@@ -30,6 +30,17 @@ pub trait Signer {
     ///
     /// Why it could not sign, in words for the person signing.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String>;
+
+    /// Its signature of each of `messages`, in order. A hardware key signs
+    /// them in one session, so that it asks for its PIN once; any other
+    /// signs each in turn, as [`Signer::sign`] does.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not sign one of them, in words for the person signing.
+    fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+        messages.iter().map(|message| self.sign(message)).collect()
+    }
 }
 
 /// An Ed25519 key whose secret half is kept in a file, as PKCS #8: an
@@ -157,13 +168,62 @@ pub fn sign(signed: &Value, signers: &[&dyn Signer]) -> Result<Vec<u8>, String> 
     let message = canonical_json::canonical(signed).map_err(|err| format!("{err:?}"))?;
     let mut signatures = Vec::new();
     for signer in signers {
-        let key = signer.key();
-        let sig = hex(&signer.sign(&message)?);
-        if !key.verifies(&message, &sig) {
-            return Err(format!("the signature by key {} does not check", key.id()));
-        }
-        signatures.push(json!({ "keyid": key.id(), "sig": sig }));
+        signatures.push(checked_signature(*signer, &message, &signer.sign(&message)?)?);
     }
+    file(signed, &signatures)
+}
+
+/// The metadata files of each of `signed`, each signed by `signer` alone,
+/// which makes every signature in one call of [`Signer::sign_all`]: a
+/// YubiKey asks for its PIN once for them all. Each signature is checked
+/// as [`sign`] checks it.
+///
+/// # Errors
+///
+/// If one of `signed` is not canonical JSON, the signer fails or makes
+/// another number of signatures, or a signature does not check.
+pub fn sign_together(signed: &[&Value], signer: &dyn Signer) -> Result<Vec<Vec<u8>>, String> {
+    let messages = signed
+        .iter()
+        .map(|signed| canonical_json::canonical(signed).map_err(|err| format!("{err:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&[u8]> = messages.iter().map(Vec::as_slice).collect();
+    let signatures = signer.sign_all(&refs)?;
+    if signatures.len() != signed.len() {
+        return Err(format!(
+            "key {} did not sign each of the {} files once: it gave {} signatures",
+            signer.key().id(),
+            signed.len(),
+            signatures.len()
+        ));
+    }
+    signed
+        .iter()
+        .zip(&messages)
+        .zip(&signatures)
+        .map(|((signed, message), signature)| {
+            file(signed, &[checked_signature(signer, message, signature)?])
+        })
+        .collect()
+}
+
+/// The entry of `signature`, by `signer` of `message`, once it checks.
+fn checked_signature(
+    signer: &dyn Signer,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<Value, String> {
+    let key = signer.key();
+    let sig = hex(signature);
+    if !key.verifies(message, &sig) {
+        return Err(format!("the signature by key {} does not check", key.id()));
+    }
+    Ok(json!({ "keyid": key.id(), "sig": sig }))
+}
+
+/// The metadata file of `signed` with `signatures`: JSON in two-space
+/// lines, with a newline at its end.
+fn file(signed: &Value, signatures: &[Value]) -> Result<Vec<u8>, String> {
     let file = json!({ "signatures": signatures, "signed": signed });
     let mut out = serde_json::to_vec_pretty(&file).map_err(|err| err.to_string())?;
     out.push(b'\n');
@@ -334,6 +394,45 @@ mod tests {
         assert!(sign(&signed, &[&Wrong(key)]).unwrap_err().contains("does not check"));
     }
 
+    #[test]
+    fn files_signed_together_are_each_signed_and_checked() {
+        let (key, _) = Ed25519::generate().unwrap();
+        let one = targets(1, "2030-01-01T00:00:00Z", &BTreeMap::new());
+        let two = targets(2, "2030-01-01T00:00:00Z", &BTreeMap::new());
+        let files = sign_together(&[&one, &two], &key).unwrap();
+        assert_eq!(files, [sign(&one, &[&key]).unwrap(), sign(&two, &[&key]).unwrap()]);
+        // A signer that makes fewer signatures, or signs the wrong bytes,
+        // is refused.
+        struct Short(Ed25519);
+        impl Signer for Short {
+            fn key(&self) -> &Key {
+                self.0.key()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+                self.0.sign(message)
+            }
+            fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+                messages[1..].iter().map(|message| self.sign(message)).collect()
+            }
+        }
+        let short = Short(key);
+        assert!(sign_together(&[&one, &two], &short).unwrap_err().contains("gave 1 signatures"));
+        struct Swapped(Ed25519);
+        impl Signer for Swapped {
+            fn key(&self) -> &Key {
+                self.0.key()
+            }
+            fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+                self.0.sign(message)
+            }
+            fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+                messages.iter().rev().map(|message| self.sign(message)).collect()
+            }
+        }
+        let swapped = Swapped(short.0);
+        assert!(sign_together(&[&one, &two], &swapped).unwrap_err().contains("does not check"));
+    }
+
     /// A repository made here, with a P-256 key for root and targets, as
     /// the catalog's YubiKeys are, and Ed25519 for snapshot and timestamp,
     /// is read by the client, which fetches a target from it.
@@ -384,6 +483,103 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), bundle);
         assert!(updater.target("bundles/bat.dkv").unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Makes in `dir` a repository whose targets delegate `python/*` to
+    /// the role `python`, signed by `delegated`, which `signer` signs and
+    /// which lists two wheels; gives its root.
+    fn delegating_repository(dir: &Path, delegated: &P256, signer: &P256, listed: bool) -> Vec<u8> {
+        let (online, _) = Ed25519::generate().unwrap();
+        let offline = P256::new();
+        let expires = expires_in(30);
+        let roles = [
+            ("root", vec![offline.key()], 1),
+            ("targets", vec![offline.key()], 1),
+            ("snapshot", vec![online.key()], 1),
+            ("timestamp", vec![online.key()], 1),
+        ];
+        let root_file = sign(&root(1, &expires, &roles, true), &[&offline]).unwrap();
+        put(&dir.join("metadata/1.root.json"), &root_file);
+        let mut top = targets(1, &expires, &BTreeMap::new());
+        top["delegations"] = json!({
+            "keys": { delegated.key().id(): delegated.key() },
+            "roles": [{
+                "name": "python",
+                "keyids": [delegated.key().id()],
+                "threshold": 1,
+                "paths": ["python/*"],
+                "terminating": true,
+            }],
+        });
+        let targets_file = sign(&top, &[&offline]).unwrap();
+        put(&dir.join("metadata/1.targets.json"), &targets_file);
+        let wheels = BTreeMap::from([
+            ("python/a-1.0-py3-none-any.whl".to_string(), file_info(b"a")),
+            ("python/b-2.0-py3-none-any.whl".to_string(), file_info(b"b")),
+        ]);
+        let python_file = sign(&targets(1, &expires, &wheels), &[signer]).unwrap();
+        put(&dir.join("metadata/1.python.json"), &python_file);
+        let mut meta_files = BTreeMap::from([("targets.json".to_string(), meta(1, &targets_file))]);
+        if listed {
+            meta_files.insert("python.json".to_string(), meta(1, &python_file));
+        }
+        let snapshot_file = sign(&snapshot(1, &expires, &meta_files), &[&online]).unwrap();
+        put(&dir.join("metadata/1.snapshot.json"), &snapshot_file);
+        let timestamp_file = sign(&timestamp(1, &expires, 1, &snapshot_file), &[&online]).unwrap();
+        put(&dir.join("metadata/timestamp.json"), &timestamp_file);
+        root_file
+    }
+
+    /// A delegated role is read whole through its delegator, and refused
+    /// when a key the delegation does not name signs it, or when the
+    /// snapshot does not list it.
+    #[test]
+    fn a_delegated_role_is_read_whole_and_checked() {
+        let good = scratch("delegated");
+        let delegated = P256::new();
+        let root_file = delegating_repository(&good, &delegated, &delegated, true);
+        let base = Url::parse(&format!("file://{}/", good.display())).unwrap();
+        let metadata = base.resolve("metadata/").unwrap();
+        let client = good.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &metadata, None).unwrap();
+        let role = updater.role("python", "targets").unwrap();
+        let mut paths: Vec<&String> = role.signed.targets.keys().collect();
+        paths.sort();
+        assert_eq!(paths, ["python/a-1.0-py3-none-any.whl", "python/b-2.0-py3-none-any.whl"]);
+        assert!(client.join("python.json").is_file(), "the role is kept");
+        let missing = updater.role("bundles", "targets").unwrap_err().to_string();
+        assert!(missing.contains("snapshot does not list it"), "{missing}");
+        let unloaded = updater.role("python", "python-extra").unwrap_err().to_string();
+        assert!(unloaded.contains("python-extra is not loaded"), "{unloaded}");
+
+        let forged = scratch("delegated-forged");
+        let root_file = delegating_repository(&forged, &delegated, &P256::new(), true);
+        let base = Url::parse(&format!("file://{}/", forged.display())).unwrap();
+        let client = forged.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &base.resolve("metadata/").unwrap(), None).unwrap();
+        let err = updater.role("python", "targets").unwrap_err();
+        assert!(
+            matches!(err, crate::Error::Metadata(crate::metadata::Error::Unsigned { .. })),
+            "{err}"
+        );
+
+        // A role the targets delegate, and that is served, but that the
+        // snapshot leaves out, is refused: the snapshot pins every role.
+        let unlisted = scratch("delegated-unlisted");
+        let root_file = delegating_repository(&unlisted, &delegated, &delegated, false);
+        let base = Url::parse(&format!("file://{}/", unlisted.display())).unwrap();
+        let client = unlisted.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &base.resolve("metadata/").unwrap(), None).unwrap();
+        let err = updater.role("python", "targets").unwrap_err().to_string();
+        assert!(err.contains("python is delegated but snapshot does not list it"), "{err}");
+        assert!(!client.join("python.json").exists(), "nothing of it is kept");
+        assert!(updater.target("python/a-1.0-py3-none-any.whl").is_err());
+        for dir in [good, forged, unlisted] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Makes in `dir` a repository of one target, `system/1.0.json`, whose

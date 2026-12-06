@@ -6,6 +6,8 @@
 //! 9c, the system releases' in slot 95, so that a signature made for one
 //! repository is never one the other's keys made. The helper asks for the
 //! PIN and the touch itself; the secret half never leaves the YubiKey.
+//! Several messages are signed in one call of the helper, with one PIN
+//! and a touch each (ADR 0916).
 //! When signing fails, run the helper by hand: `tools/yubikey-piv.py list`
 //! names the YubiKeys it sees, and `public SERIAL SLOT` the key a slot
 //! holds.
@@ -57,15 +59,53 @@ impl Signer for YubiKey {
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         let hex = run_helper(&self.helper, &helper_args("sign", self.serial, self.slot), message)?;
-        let hex = hex.trim();
-        if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("YubiKey {}'s helper printed no signature", self.serial));
-        }
-        (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
-            .collect()
+        signature(self.serial, hex.trim())
     }
+
+    /// Signs `messages` in one call of the helper, `sign SERIAL [SLOT]
+    /// --messages N`, which asks for the PIN once; one message is signed
+    /// as [`Signer::sign`] does.
+    fn sign_all(&self, messages: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+        if let [message] = messages {
+            return Ok(vec![self.sign(message)?]);
+        }
+        let mut args = helper_args("sign", self.serial, self.slot);
+        args.extend(["--messages".to_string(), messages.len().to_string()]);
+        let text = run_helper(&self.helper, &args, &framed(messages))?;
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() != messages.len() {
+            return Err(format!(
+                "YubiKey {}'s helper printed {} lines for {} signatures",
+                self.serial,
+                lines.len(),
+                messages.len()
+            ));
+        }
+        lines.iter().map(|line| signature(self.serial, line.trim())).collect()
+    }
+}
+
+/// `messages` as the helper's `sign --messages` reads them: each its
+/// length in bytes, in decimal, on a line of its own, then its bytes.
+fn framed(messages: &[&[u8]]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for message in messages {
+        input.extend_from_slice(format!("{}\n", message.len()).as_bytes());
+        input.extend_from_slice(message);
+    }
+    input
+}
+
+/// The signature the helper printed in `hex` for YubiKey `serial`.
+fn signature(serial: u64, hex: &str) -> Result<Vec<u8>, String> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(format!("YubiKey {serial}'s helper printed no signature"));
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
 }
 
 /// The helper's words for `command` on YubiKey `serial`'s `slot`. The
@@ -162,5 +202,46 @@ mod tests {
     fn the_catalogs_slot_is_left_to_the_helpers_default() {
         assert_eq!(helper_args("sign", 7, CATALOG_SLOT), ["sign", "7"]);
         assert_eq!(helper_args("public", 7, RELEASE_SLOT), ["public", "7", "95"]);
+    }
+
+    /// A stand-in helper in a folder of its own that keeps its words and
+    /// what it read, and prints `out`.
+    fn stand_in(name: &str, out: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("yubikey-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("helper");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" > '{0}/words'\ncat > '{0}/read'\nprintf '{out}'\n",
+            dir.display()
+        );
+        std::fs::write(&helper, script).unwrap();
+        Command::new("chmod").arg("755").arg(&helper).status().unwrap();
+        (dir, helper)
+    }
+
+    #[test]
+    fn several_messages_are_signed_in_one_call_of_the_helper() {
+        let key = repo::ed25519_key(&[7; 32]);
+        let (dir, helper) = stand_in("all", "0a0b\\n0c\\n");
+        let yubikey = YubiKey::new(&helper, 7, RELEASE_SLOT, key.clone());
+        let signed = yubikey.sign_all(&[b"alpha".as_slice(), b""]).unwrap();
+        assert_eq!(signed, [vec![0x0a, 0x0b], vec![0x0c]]);
+        let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(read(&dir, "words"), "sign 7 95 --messages 2\n");
+        assert_eq!(read(&dir, "read"), "5\nalpha0\n");
+        // A helper that prints fewer signatures than it was given is refused.
+        let (one, helper) = stand_in("one", "0a0b\\n");
+        let yubikey = YubiKey::new(&helper, 7, CATALOG_SLOT, key);
+        let err = yubikey.sign_all(&[b"alpha".as_slice(), b"beta"]).unwrap_err();
+        assert!(err.contains("printed 1 lines for 2 signatures"), "{err}");
+        assert_eq!(read(&one, "words"), "sign 7 --messages 2\n");
+        // One message is signed as one always was, with no count.
+        assert_eq!(yubikey.sign_all(&[b"alpha".as_slice()]).unwrap(), [vec![0x0a, 0x0b]]);
+        assert_eq!(read(&one, "words"), "sign 7\n");
+        assert_eq!(read(&one, "read"), "alpha");
+        for dir in [dir, one] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

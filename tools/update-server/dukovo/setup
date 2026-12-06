@@ -150,9 +150,11 @@ done
 # The catalog's repository is read by the jobs alone. The store's names
 # are listed by the person who deploys, to send only what the server
 # lacks, so its folders are open to read and its files are not.
-mkdir -p "$state/dukovo-catalog/repo" "$state/dukovo-catalog/store/bundles"
+mkdir -p "$state/dukovo-catalog/repo" "$state/dukovo-catalog/store/bundles" \
+	"$state/dukovo-catalog/store/python/sources"
 chmod 0700 "$state/dukovo-catalog/repo"
-chmod 0755 "$state/dukovo-catalog/store" "$state/dukovo-catalog/store/bundles"
+chmod 0755 "$state/dukovo-catalog/store" "$state/dukovo-catalog/store/bundles" \
+	"$state/dukovo-catalog/store/python" "$state/dukovo-catalog/store/python/sources"
 # A deploy's files belong to the person who deploys and, by the group, to
 # root, which is what the jobs act as: a folder no one else reaches.
 for dir in dukovo-catalog-incoming dukovo-system-incoming; do

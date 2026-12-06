@@ -19,6 +19,7 @@ pub mod rollover;
 pub mod sbom;
 pub mod signed;
 pub mod sums;
+pub mod wheels;
 pub mod zip;
 
 /// The manifest's name in a bundle's folder.

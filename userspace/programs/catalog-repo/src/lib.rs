@@ -20,11 +20,17 @@
 //! store too: the list of known flaws (ADR 0389), and the rollout of the
 //! newest version of each bundle (ADR 0544), which says which wave of
 //! machines may take it ([`Repo::sign_rollouts`]).
+//!
+//! The targets delegate the catalog's Python packages to a role of their
+//! own, `python`, signed with the same keys as they are (ADR 0916): the
+//! wheels `ob wheels` builds, which pip on Dukovo reads through the index
+//! bundled(8) writes from it ([`python`]).
 
 #![forbid(unsafe_code)]
 
 pub mod keys;
 pub mod plan;
+pub mod python;
 mod verify;
 
 use std::collections::BTreeMap;
@@ -135,6 +141,8 @@ pub struct Changes {
     /// signed, is never signed again as something else, and a rebuild
     /// reaches computers as the version's next build.
     pub rebuilt: Vec<Rebuilt>,
+    /// What it changes in the catalog's Python packages (ADR 0916).
+    pub python: python::Python,
 }
 
 /// How a bundle packed again compares with the signed build it follows.
@@ -236,14 +244,17 @@ fn checked_reason<'a>(reason: &'a str, why: &str) -> Result<&'a str, String> {
 }
 
 impl Changes {
-    /// Whether it changes nothing. The bundles packed again change
-    /// nothing, as they are not signed.
+    /// Whether it changes nothing. The bundles and wheels packed or built
+    /// again change nothing, as they are not signed, and neither does the
+    /// `python` role signed again as it is.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.removed.is_empty()
             && self.verified.is_empty()
             && self.withdrawn.is_empty()
+            && self.python.added.is_empty()
+            && self.python.removed.is_empty()
     }
 
     /// Checks that each rebuild says why it was built again, as the
@@ -318,6 +329,7 @@ impl Changes {
                 ),
             }
         }));
+        lines.extend(self.python.lines());
         lines
     }
 
@@ -778,12 +790,21 @@ impl Repo {
     /// Signs the next targets with `changes`, with one key: one touch of a
     /// YubiKey for the whole batch. The new bundles' bytes are put in
     /// `store`, to be published. The targets delegate the list of flaws
-    /// and the rollouts to the online key.
+    /// and the rollouts to the online key, and the Python packages, once
+    /// there are any, to their own keys (ADR 0916).
+    ///
+    /// A batch that changes the Python packages signs the `python` role
+    /// too, with the same key and in the same call of it: one PIN, and a
+    /// second touch, as the YubiKey asks for one each signature. Both are
+    /// made and checked before either is written, so a touch that times
+    /// out leaves the catalog as it was.
     ///
     /// # Errors
     ///
-    /// If there is no root yet, nothing can sign for targets, or a file
-    /// cannot be written.
+    /// If there is no root yet, nothing can sign for targets, the `python`
+    /// role would not follow from the new targets and is not signed again
+    /// (which is found before the key is asked for), or a file cannot be
+    /// written.
     pub fn sign_targets(
         &self,
         changes: &Changes,
@@ -839,11 +860,46 @@ impl Repo {
                 target["custom"]["withdrawn"] = withdrawal.clone();
             }
         }
+        let old_python = self.python()?;
+        let with_python = old_python.is_some() || changes.python.signs();
+        Repo::store_python(&changes.python, store)?;
         let mut signed = repo::targets(version, &repo::expires_in(days), &listed);
-        signed["delegations"] = online_delegations(&root.signed.signed, &keys)?;
-        let bytes = repo::sign(&signed, &[signer.as_ref()])?;
+        signed["delegations"] = delegations(&root.signed.signed, &keys, with_python)?;
+        let python = if changes.python.signs() {
+            Some(Repo::next_python(&changes.python, old_python.as_ref(), days)?)
+        } else if let Some(old) = &old_python {
+            // The role as it is must follow from the new targets, which is
+            // checked before the key is asked for.
+            let next: Targets =
+                serde_json::from_value(signed.clone()).map_err(|e| e.to_string())?;
+            if let Err(e) = old.signed.verified_by(&next, python::ROLE) {
+                return Err(format!(
+                    "{}.json would not follow from the new targets ({e}): list the changes \
+                     again, which signs it again",
+                    python::ROLE
+                ));
+            }
+            None
+        } else {
+            None
+        };
+        // One call signs both, so that a YubiKey asks for its PIN once and
+        // for a touch for each.
+        let mut made = repo::sign_together(
+            &std::iter::once(&signed).chain(python.as_ref()).collect::<Vec<_>>(),
+            signer.as_ref(),
+        )?;
+        let python_bytes = if python.is_some() { made.pop() } else { None };
+        let bytes = made.pop().ok_or("the targets were not signed")?;
         let new = Signed::<Targets>::parse(&bytes).map_err(|e| e.to_string())?;
         new.verified_by(&root.signed.signed, "targets").map_err(|e| e.to_string())?;
+        if let Some(python_bytes) = &python_bytes {
+            Repo::check_python(python_bytes, &new.signed)?;
+            // The paths taken out are kept first: kept and not yet taken
+            // out, a path stays listed, which is no harm.
+            self.record_python_removed(&changes.python, old_python.as_ref())?;
+            write(&self.metadata(&format!("{}.json", python::ROLE)), python_bytes)?;
+        }
         write(&self.metadata("targets.json"), &bytes)?;
         Ok(version)
     }
@@ -1031,6 +1087,7 @@ impl Repo {
         for (path, target) in &targets.signed.signed.targets {
             serve_target(store, out, path, target)?;
         }
+        let python = self.delegated_python(&targets.signed.signed)?;
         let previous: Option<Value> = std::fs::read(out.join("metadata/timestamp.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -1045,6 +1102,17 @@ impl Repo {
             "targets.json".to_string(),
             repo::meta(targets_version, &targets.bytes),
         )]);
+        // The Python packages (ADR 0916): each by its hash, as TUF has it,
+        // and by its name under `python/`, where pip's links point.
+        if let Some(python) = &python {
+            for (path, target) in &python.signed.signed.targets {
+                serve_target(store, out, path, target)?;
+                serve_plain(out, path, target)?;
+            }
+            let version = python.signed.version;
+            write(&out.join(format!("metadata/{version}.{}.json", python::ROLE)), &python.bytes)?;
+            meta.insert(format!("{}.json", python::ROLE), repo::meta(version, &python.bytes));
+        }
         // The list of flaws, once the server has signed one for these
         // targets, while it is good (ADR 0389).
         if let Some((parsed, bytes)) =
@@ -1081,8 +1149,29 @@ impl Repo {
         )?;
         write(&out.join("metadata/timestamp.json"), &timestamp)?;
         let rollouts = rollouts.as_ref().map(|(parsed, _)| &parsed.signed);
-        check_served(out, &targets.signed.signed, rollouts)?;
+        let python = python.as_ref().map(|python| &python.signed.signed);
+        check_served(out, &targets.signed.signed, rollouts, python)?;
         Ok((snapshot_version, timestamp_version))
+    }
+
+    /// The `python` role, when `targets` delegate it, checked against
+    /// them: none when they do not.
+    ///
+    /// # Errors
+    ///
+    /// If they delegate it and there is none, or it does not follow from
+    /// them.
+    fn delegated_python(&self, targets: &Targets) -> Result<Option<Loaded<Targets>>, String> {
+        if targets.role(python::ROLE).is_none() {
+            return Ok(None);
+        }
+        let role = python::ROLE;
+        let python = self
+            .python()?
+            .ok_or(format!("the targets delegate {role} and there is no {role}.json"))?;
+        python.signed.verified_by(targets, role).map_err(|e| format!("{role}.json: {e}"))?;
+        python::check_role(&python.signed.signed)?;
+        Ok(Some(python))
     }
 
     /// Keeps what `out` serves current, as the update server does every
@@ -1105,9 +1194,11 @@ impl Repo {
         let targets = self.targets()?.ok_or("no targets have been signed yet")?;
         let flaws = online_role(store, FLAWS_METADATA, FLAWS_ROLE, &targets.signed.signed);
         let rollouts = online_role(store, ROLLOUT_METADATA, rollout::ROLE, &targets.signed.signed);
+        let python = self.delegated_python(&targets.signed.signed)?;
         if let Some(served) = Served::read(out)
             && served.root == root.bytes
             && served.targets_version == Some(targets.signed.version)
+            && served.python_version == python.as_ref().map(|python| python.signed.version)
             && served.flaws_version == flaws.map(|(flaws, _)| flaws.version)
             && served.rollout_version == rollouts.as_ref().map(|(role, _)| role.version)
             && served.snapshot_expires.is_some_and(|t| t - tuf::time::now() > RENEW_DAYS * 86_400)
@@ -1126,7 +1217,8 @@ impl Repo {
             )?;
             write(&out.join("metadata/timestamp.json"), &timestamp)?;
             let rollouts = rollouts.as_ref().map(|(role, _)| &role.signed);
-            check_served(out, &targets.signed.signed, rollouts)?;
+            let python = python.as_ref().map(|python| &python.signed.signed);
+            check_served(out, &targets.signed.signed, rollouts, python)?;
             return Ok(Refreshed::Timestamp(version));
         }
         let (snapshot, timestamp) = self.publish(store, out, signers, days)?;
@@ -1135,19 +1227,32 @@ impl Repo {
 
     /// Reads the catalog served at `url` with the client, from this
     /// repository's first root, as a new computer would, and fetches
-    /// every target these targets list. Returns how many there are.
+    /// every target these targets and their `python` role list, each
+    /// Python package by its name too, where pip fetches it. Returns how
+    /// many bundles there are, and how many Python packages.
     ///
     /// # Errors
     ///
-    /// If the client refuses what is served or cannot fetch a target.
-    pub fn check_url(&self, url: &str) -> Result<usize, String> {
+    /// If the client refuses what is served, or a target cannot be fetched
+    /// or is other bytes.
+    pub fn check_url(&self, url: &str) -> Result<(usize, usize), String> {
         let first =
             std::fs::read(self.metadata("1.root.json")).map_err(|e| format!("1.root.json: {e}"))?;
         let targets = self.targets()?.ok_or("no targets have been signed yet")?;
+        let python = self.delegated_python(&targets.signed.signed)?;
+        let python = python.as_ref().map(|python| &python.signed.signed);
         let url = if url.ends_with('/') { url.to_string() } else { format!("{url}/") };
         let base = tuf::Url::parse(&url).map_err(|e| format!("{url}: {e}"))?;
-        check_at(&base, &first, &targets.signed.signed, None)?;
-        Ok(targets.signed.signed.targets.len())
+        let delegated: Vec<&Targets> = python.into_iter().collect();
+        check_at(&base, &first, &targets.signed.signed, &delegated)?;
+        for (path, target) in python.into_iter().flat_map(|python| &python.targets) {
+            let by_name = base.resolve(path).map_err(|e| format!("{path}: {e}"))?;
+            let data = tuf::fetch::fetch(&by_name, target.length)
+                .map_err(|e| format!("{path} by name: {e}"))?;
+            tuf::metadata::check_file(&data, Some(target.length), Some(&target.hashes))
+                .map_err(|e| format!("{path} by name: {e}"))?;
+        }
+        Ok((targets.signed.signed.targets.len(), python.map_or(0, |python| python.targets.len())))
     }
 
     /// Reads the catalog served at `url` with the client, from this
@@ -1197,6 +1302,7 @@ struct Served {
     targets_version: Option<u64>,
     flaws_version: Option<u64>,
     rollout_version: Option<u64>,
+    python_version: Option<u64>,
     snapshot_expires: Option<i64>,
 }
 
@@ -1217,6 +1323,8 @@ impl Served {
             flaws_version: parsed["signed"]["meta"][format!("{FLAWS_ROLE}.json")]["version"]
                 .as_u64(),
             rollout_version: parsed["signed"]["meta"][format!("{}.json", rollout::ROLE)]["version"]
+                .as_u64(),
+            python_version: parsed["signed"]["meta"][format!("{}.json", python::ROLE)]["version"]
                 .as_u64(),
             snapshot_expires: parsed["signed"]["expires"].as_str().and_then(tuf::time::parse),
             snapshot,
@@ -1261,6 +1369,27 @@ fn serve_target(store: &Path, out: &Path, path: &str, target: &TargetFile) -> Re
     write(&out.join("targets").join(served), &data)
 }
 
+/// Puts the target `path`, which [`serve_target`] has served, at `path`
+/// itself in `out` as well, a hard link to the same file where one can be
+/// made: pip takes a package's name from the last part of its link, so
+/// the Python packages are served by name too (ADR 0916). A path is never
+/// signed as other bytes, so the file at it never changes.
+fn serve_plain(out: &Path, path: &str, target: &TargetFile) -> Result<(), String> {
+    let sha256 = sha256_of(&target.hashes);
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let hashed = out.join("targets").join(dir).join(format!("{sha256}.{name}"));
+    let plain = out.join(path);
+    if let Some(parent) = plain.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let partial = plain.with_extension("partial");
+    let _ = std::fs::remove_file(&partial);
+    if std::fs::hard_link(&hashed, &partial).is_err() {
+        std::fs::copy(&hashed, &partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    }
+    std::fs::rename(&partial, &plain).map_err(|e| format!("{}: {e}", plain.display()))
+}
+
 /// The newest version of each bundle `targets` list, by full ID, as a
 /// client reads them (ADR 0383): of two versions that order alike, the
 /// one whose path comes last.
@@ -1280,6 +1409,23 @@ fn newest_versions(targets: &Targets) -> BTreeMap<String, String> {
         }
     }
     newest
+}
+
+/// The targets' delegations: of the list of flaws and of the rollouts to
+/// the online key, and with `python`, of the Python packages to the
+/// targets' own keys ([`python::delegation`]).
+fn delegations(root: &Root, keys: &[KeyFile], python: bool) -> Result<Value, String> {
+    let mut delegations = online_delegations(root, keys)?;
+    if python {
+        let (keys, role) = python::delegation(root)?;
+        for (id, key) in keys.as_object().into_iter().flatten() {
+            delegations["keys"][id] = key.clone();
+        }
+        if let Some(roles) = delegations["roles"].as_array_mut() {
+            roles.push(role);
+        }
+    }
+    Ok(delegations)
 }
 
 /// The targets' delegation of the list of flaws and of the rollouts to
@@ -1323,13 +1469,25 @@ fn online_signer<'a>(
 
 /// Reads `out` with the client, from its first root, as a new computer
 /// would, and finds every target there, and each the rollout role
-/// `rollouts` lists.
-fn check_served(out: &Path, targets: &Targets, rollouts: Option<&Targets>) -> Result<(), String> {
+/// `rollouts` and the `python` role `python` list; the Python packages
+/// must be served by name too, as the role lists them.
+fn check_served(
+    out: &Path,
+    targets: &Targets,
+    rollouts: Option<&Targets>,
+    python: Option<&Targets>,
+) -> Result<(), String> {
     let first = std::fs::read(out.join("metadata/1.root.json")).map_err(|e| e.to_string())?;
     let absolute = std::fs::canonicalize(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let base =
         tuf::Url::parse(&format!("file://{}/", absolute.display())).map_err(|e| e.to_string())?;
-    check_at(&base, &first, targets, rollouts)
+    for (path, target) in python.into_iter().flat_map(|python| &python.targets) {
+        let data = std::fs::read(out.join(path)).map_err(|e| format!("{path} by name: {e}"))?;
+        tuf::metadata::check_file(&data, Some(target.length), Some(&target.hashes))
+            .map_err(|e| format!("{path} by name: {e}"))?;
+    }
+    let delegated: Vec<&Targets> = rollouts.into_iter().chain(python).collect();
+    check_at(&base, &first, targets, &delegated)
 }
 
 /// A new folder for the client's metadata while it reads a repository,
@@ -1343,12 +1501,12 @@ fn client_dir() -> PathBuf {
 
 /// Reads the repository at `base` with the client, from the root `first`,
 /// in a folder of its own, and fetches every target `targets` lists, and
-/// each the rollout role `rollouts` lists.
+/// each the delegated roles `delegated` list.
 fn check_at(
     base: &tuf::Url,
     first: &[u8],
     targets: &Targets,
-    rollouts: Option<&Targets>,
+    delegated: &[&Targets],
 ) -> Result<(), String> {
     let client = client_dir();
     let client = client.as_path();
@@ -1366,7 +1524,7 @@ fn check_at(
             .snapshot()
             .is_some_and(|s| s.signed.meta.contains_key(&format!("{FLAWS_ROLE}.json")));
         let flaws = (targets.delegations.is_some() && listed).then_some(FLAWS_TARGET);
-        let rolled = rollouts.into_iter().flat_map(|role| role.targets.keys().map(String::as_str));
+        let rolled = delegated.iter().flat_map(|role| role.targets.keys().map(String::as_str));
         for path in targets.targets.keys().map(String::as_str).chain(flaws).chain(rolled) {
             let target = updater
                 .target(path)
@@ -1489,6 +1647,36 @@ fn served_at(base: &tuf::Url, client: &Path) -> Result<Value, String> {
             "held": signed.held,
         }));
     }
+    // The Python packages, when the targets delegate them (ADR 0916). A
+    // role the client refuses, as one that ran out, is said, and the rest
+    // is read still: computers then index no wheels, and the catalog's
+    // owner is asked to sign it again.
+    let mut wheels = Vec::new();
+    let mut refused = Vec::new();
+    if targets.role(python::ROLE).is_some() {
+        match updater.role(python::ROLE, "targets") {
+            Ok(role) => {
+                let mut listed: Vec<_> = role.signed.targets.iter().collect();
+                listed.sort_by(|a, b| a.0.cmp(b.0));
+                for (path, target) in listed {
+                    let custom = target.custom.as_ref();
+                    let text = |key: &str| custom.and_then(|c| c.get(key)?.as_str());
+                    wheels.push(json!({
+                        "path": path,
+                        "project": text("project"),
+                        "version": text("version"),
+                        "requires_python": text("requires_python"),
+                        "length": target.length,
+                    }));
+                }
+            }
+            Err(e) => refused.push(json!({
+                "role": python::ROLE,
+                "expired": e.is_expiry(),
+                "error": e.to_string(),
+            })),
+        }
+    }
     let trusted = updater.trusted();
     let mut roles = vec![role_json("root", trusted.root().version, trusted.root().expires)];
     if let Some(s) = trusted.timestamp() {
@@ -1497,8 +1685,13 @@ fn served_at(base: &tuf::Url, client: &Path) -> Result<Value, String> {
     if let Some(s) = trusted.snapshot() {
         roles.push(role_json("snapshot", s.version, s.expires));
     }
-    for (name, role) in [("targets", "targets"), ("flaws", FLAWS_ROLE), ("rollout", rollout::ROLE)]
-    {
+    let named = [
+        ("targets", "targets"),
+        ("flaws", FLAWS_ROLE),
+        ("rollout", rollout::ROLE),
+        ("python", python::ROLE),
+    ];
+    for (name, role) in named {
         if let Some(s) = trusted.targets(role) {
             roles.push(role_json(name, s.version, s.expires));
         }
@@ -1510,6 +1703,8 @@ fn served_at(base: &tuf::Url, client: &Path) -> Result<Value, String> {
         "bundles": bundles,
         "flaws_listed": list.is_some(),
         "rollouts": rollouts,
+        "python": wheels,
+        "refused": refused,
     }))
 }
 
@@ -1527,7 +1722,8 @@ mod tests {
 
     /// A stand-in for tools/yubikey-piv.py, YubiKey 12345678 with a P-256
     /// key that openssl holds, which signs as the YubiKey does: ECDSA with
-    /// SHA-256, in DER.
+    /// SHA-256, in DER. With `--messages N`, it reads N messages, each its
+    /// length on a line then its bytes, and prints a signature a line.
     fn fake_yubikey(dir: &Path) -> PathBuf {
         let openssl = |args: &[&str]| {
             let status = Command::new("openssl").args(args).current_dir(dir).status();
@@ -1543,7 +1739,16 @@ mod tests {
             "#!/bin/sh\ncd '{}' || exit 1\ncase \"$1 $2\" in\n\
              'list ') echo 12345678 ;;\n\
              'public 12345678') cat public.pem ;;\n\
-             'sign 12345678') openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo ;;\n\
+             'sign 12345678')\n\
+             if [ \"$3\" != --messages ]; then\n\
+             openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo; exit\n\
+             fi\n\
+             n=$4\n\
+             while [ \"$n\" -gt 0 ]; do\n\
+             read -r length || exit 1\n\
+             dd bs=1 count=\"$length\" 2>/dev/null | openssl dgst -sha256 -sign secret.pem | od -An -tx1 | tr -d ' \\n'; echo\n\
+             n=$((n - 1))\n\
+             done ;;\n\
              *) exit 1 ;;\nesac\n",
             dir.display()
         );
@@ -1681,7 +1886,7 @@ mod tests {
         let targets = repo.targets().unwrap().unwrap();
         assert_eq!(targets.signed.signed.targets.len(), 1);
         let served = std::fs::canonicalize(&out).unwrap();
-        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok(1));
+        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok((1, 0)));
 
         // The server's list of flaws (ADR 0389), signed by the online key
         // alone, which may list nothing but it.
@@ -1706,7 +1911,7 @@ mod tests {
             ("org.dukovo.ripgrep", "RUSTSEC-2026-0001", "regex 1.10.2")
         );
         assert!(out.join("metadata/1.flaws.json").is_file());
-        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok(1));
+        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok((1, 0)));
         assert_eq!(repo.sign_flaws(&store, &online_only, &[], 7), Ok((2, 0)));
         // A list that has expired is left out, and the catalog stays good.
         assert_eq!(repo.sign_flaws(&store, &online_only, &advisories, -1), Ok((3, 1)));
@@ -1714,7 +1919,7 @@ mod tests {
             repo.refresh(&store, &out, &online_only, (7, 1)),
             Ok(Refreshed::All { snapshot: 7, timestamp: 9 })
         );
-        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok(1));
+        assert_eq!(repo.check_url(&format!("file://{}", served.display())), Ok((1, 0)));
         assert_eq!(repo.refresh(&store, &out, &online_only, (7, 1)), Ok(Refreshed::Timestamp(10)));
 
         // Marked verified, the target keeps its bytes and gains the owner.
@@ -2228,13 +2433,15 @@ mod tests {
 
     #[test]
     fn a_plans_digest_follows_what_is_signed_and_not_the_clock() {
-        use crate::plan::{Action, Plan};
+        use crate::plan::{Action, Followed, Plan};
         let dir = scratch("digest");
         let ripgrep = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
         let old = bundle(&dir, "org.dukovo.old", "1.0", b"old");
         let (repo, ..) = catalog_of(&dir, &[ripgrep, old]);
         let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
-        let digest = |action, after, changes| Plan { action, after, changes }.digest().unwrap();
+        let digest = |action, after, changes| {
+            Plan { action, after, changes, followed: Followed::default() }.digest().unwrap()
+        };
         let listed = |files: &[PathBuf], remove: &[String], verified: &[String]| {
             repo.changes(files, remove, verified, None).unwrap()
         };
@@ -2271,11 +2478,24 @@ mod tests {
         let at_one = digest(Action::Withdraw, 1, withdrawal("it crashes", 1));
         assert_eq!(at_one, digest(Action::Withdraw, 1, withdrawal("it crashes", 2)));
         assert_ne!(at_one, digest(Action::Withdraw, 1, withdrawal("it crashes at start", 1)));
-        let plan = Plan { action: Action::Sign, after: 1, changes: listed(&[bat], &[], &[]) };
+        let plan = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: listed(&[bat], &[], &[]),
+            followed: Followed::default(),
+        };
         let (week, year) = (repo.plan_json(&plan, 7).unwrap(), repo.plan_json(&plan, 365).unwrap());
         assert_ne!(week["targets"]["expires"], year["targets"]["expires"]);
         assert_eq!(week["digest"], year["digest"]);
         assert_eq!(week["digest"], base);
+        // The bytes of the targets it follows are in it, not only their
+        // version: a plan made from other bytes of the same version differs.
+        let planned = repo.plan(Action::Sign, Changes::default()).unwrap();
+        let bytes = std::fs::read(dir.join("catalog/metadata/targets.json")).unwrap();
+        assert_eq!(planned.followed.targets, Some(crate::sha256_of_data(&bytes)));
+        let mut other = repo.plan(Action::Sign, Changes::default()).unwrap();
+        other.followed.targets = Some("0".repeat(64));
+        assert_ne!(planned.digest(), other.digest());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2520,7 +2740,13 @@ mod tests {
         assert_eq!(added["reason"], "Linked with the C library fix");
         let mut unmarked = Changes::default();
         unmarked.added.clone_from(&plan.changes.added);
-        let digest = Plan { action: Action::Sign, after: 1, changes: unmarked }.digest();
+        let digest = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: unmarked,
+            followed: plan.followed.clone(),
+        }
+        .digest();
         assert_eq!(read["digest"], digest.unwrap(), "the rebuild's fields are not signed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2651,6 +2877,334 @@ mod tests {
             ),
             "{err}"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The catalog's YubiKey in `dir`, through a helper that counts each
+    /// signature it makes, as each is a touch, in `dir/touches`, and each
+    /// call that signs, as each asks for the PIN, in `dir/pins`; with the
+    /// online key's file.
+    fn counting_signers(dir: &Path) -> Signers {
+        let counting = dir.join("counting");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = sign ]; then\n\
+             echo pin >>'{0}/pins'\n\
+             n=1; [ \"$3\" = --messages ] && n=$4\n\
+             while [ \"$n\" -gt 0 ]; do echo touch >>'{0}/touches'; n=$((n - 1)); done\n\
+             fi\nexec '{0}/yubikey' \"$@\"\n",
+            dir.display()
+        );
+        std::fs::write(&counting, script).unwrap();
+        Command::new("chmod").arg("755").arg(&counting).status().unwrap();
+        Signers::new(Some(&counting), &[dir.join("online.key")]).unwrap()
+    }
+
+    /// The touches and the PINs the YubiKey asked for since they were
+    /// last counted.
+    fn touches(dir: &Path) -> (usize, usize) {
+        let count = |file: &str| {
+            let counted = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+            let _ = std::fs::remove_file(dir.join(file));
+            counted.lines().count()
+        };
+        (count("touches"), count("pins"))
+    }
+
+    /// A catalog of one bundle whose targets then sign `wheels`, built in
+    /// `dir/wheels` as `(project, license)`: its repository, store and
+    /// signers, as [`catalog_of`] gives them.
+    fn catalog_with_wheels(
+        dir: &Path,
+        wheels: &[(&str, &str)],
+    ) -> (Repo, PathBuf, Signers, Signers) {
+        let rg = bundle(dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
+        let (repo, store, both, online) = catalog_of(dir, &[rg]);
+        for (project, license) in wheels {
+            python::tests::wheel(
+                &dir.join("wheels"),
+                project,
+                "3.2.1",
+                license,
+                project.as_bytes(),
+            );
+        }
+        let (built, sources) = (dir.join("wheels"), dir.join("wheels/sources"));
+        let python = repo.python_changes(Some(&built), Some(&sources), &[], false, 182).unwrap();
+        let changes = Changes { python, ..Changes::default() };
+        repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
+        (repo, store, both, online)
+    }
+
+    #[test]
+    fn wheels_are_signed_into_a_role_of_their_own_and_served_by_name() {
+        let dir = scratch("python");
+        let rg = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
+        let (repo, store, _, online) = catalog_of(&dir, &[rg]);
+        let targets = repo.targets().unwrap().unwrap().signed.signed;
+        assert!(targets.role(python::ROLE).is_none(), "no wheels, no role");
+        let wheels = dir.join("wheels");
+        let sources = wheels.join("sources");
+        let markupsafe = python::tests::wheel(&wheels, "markupsafe", "3.0.4", "BSD-3-Clause", b"m");
+        python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", b"p");
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        let added: Vec<&String> = python.added.keys().collect();
+        assert_eq!(
+            added,
+            [
+                "python/markupsafe-3.0.4-py3-none-any.whl",
+                "python/psycopg-3.2.1-py3-none-any.whl",
+                "python/sources/psycopg-3.2.1.tar.gz"
+            ]
+        );
+        assert!(
+            repo.python_changes(Some(&wheels), None, &[], false, 182)
+                .unwrap_err()
+                .contains("--sources")
+        );
+        let changes = Changes { python, ..Changes::default() };
+        assert!(!changes.is_empty());
+        assert!(changes.lines().contains(
+            &"+ python/sources/psycopg-3.2.1.tar.gz (sdist of psycopg 3.2.1, 27 bytes)".to_string()
+        ));
+        // Two signatures, so two touches, both by the targets' key, made in
+        // one call of the helper, which asks for the PIN once.
+        let counted = counting_signers(&dir);
+        assert_eq!(repo.sign_targets(&changes, &[], &store, &counted, 182), Ok(2));
+        assert_eq!(touches(&dir), (2, 1));
+        let python = repo.python().unwrap().unwrap().signed;
+        assert_eq!(python.version, 1);
+        let targets = repo.targets().unwrap().unwrap().signed;
+        python.verified_by(&targets.signed, python::ROLE).unwrap();
+        let ids = &repo.root().unwrap().unwrap().signed.signed.roles["targets"].keyids;
+        assert!(python.signatures.keys().all(|id| ids.contains(id)));
+        let role = targets.signed.delegations.as_ref().unwrap().roles.as_ref().unwrap();
+        let delegated = role.iter().find(|r| r.name == python::ROLE).unwrap();
+        assert_eq!(delegated.paths.as_deref(), Some(&dkv::wheels::PATHS.map(String::from)[..]));
+        assert!(delegated.terminating);
+
+        // Published, each by its hash and by its name, and read back whole.
+        let out = dir.join("out");
+        repo.sign_rollouts(&store, &online, None, tuf::time::now()).unwrap();
+        repo.publish(&store, &out, &online, (7, 1)).unwrap();
+        let plain = out.join("python/markupsafe-3.0.4-py3-none-any.whl");
+        assert_eq!(std::fs::read(&plain).unwrap(), std::fs::read(&markupsafe).unwrap());
+        assert!(out.join("python/sources/psycopg-3.2.1.tar.gz").is_file());
+        assert!(out.join("metadata/1.python.json").is_file());
+        let url = format!("file://{}", std::fs::canonicalize(&out).unwrap().display());
+        assert_eq!(repo.check_url(&url), Ok((1, 3)));
+        let said = repo.served(&url).unwrap();
+        assert_eq!(said["python"][0]["path"], "python/markupsafe-3.0.4-py3-none-any.whl");
+        assert_eq!(said["python"][0]["requires_python"], ">=3.9");
+        assert!(said["roles"].as_array().unwrap().iter().any(|r| r["role"] == "python"));
+        assert_eq!(repo.refresh(&store, &out, &online, (7, 1)), Ok(Refreshed::Timestamp(2)));
+
+        // The same wheels again sign nothing more, and a batch of bundles
+        // alone is one touch and keeps the role as it is.
+        let again = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        assert!(!again.signs());
+        let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
+        let mut changes = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
+        changes.python = again;
+        assert_eq!(repo.sign_targets(&changes, &[bat], &store, &counted, 182), Ok(3));
+        assert_eq!(touches(&dir), (1, 1));
+        repo.sign_rollouts(&store, &online, None, tuf::time::now()).unwrap();
+        assert_eq!(repo.python().unwrap().unwrap().signed.version, 1);
+        assert!(repo.targets().unwrap().unwrap().signed.signed.role(python::ROLE).is_some());
+        // A new targets version is published whole, the wheels with it.
+        assert!(matches!(repo.refresh(&store, &out, &online, (7, 1)), Ok(Refreshed::All { .. })));
+        assert_eq!(repo.check_url(&url), Ok((2, 3)));
+
+        // A wheel not served by its name is refused before it is served.
+        std::fs::remove_file(&plain).unwrap();
+        std::fs::write(&plain, b"other").unwrap();
+        let err = check_served(
+            &out,
+            &repo.targets().unwrap().unwrap().signed.signed,
+            None,
+            Some(&repo.python().unwrap().unwrap().signed.signed),
+        )
+        .unwrap_err();
+        assert!(err.contains("by name"), "{err}");
+        // `check` fetches what pip fetches too, each package by its name.
+        let err = repo.check_url(&url).unwrap_err();
+        assert!(err.contains("python/markupsafe-3.0.4-py3-none-any.whl by name"), "{err}");
+        // A role the client refuses is said, and the rest is read still.
+        for entry in std::fs::read_dir(out.join("metadata")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().ends_with(".python.json") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let said = repo.served(&url).unwrap();
+        assert_eq!(said["python"], json!([]));
+        assert_eq!(said["refused"][0]["role"], "python");
+        assert_eq!(said["refused"][0]["expired"], false);
+        assert_eq!(said["bundles"].as_array().map(Vec::len), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_wheel_built_again_is_kept_and_an_sdist_leaves_with_its_wheels() {
+        let dir = scratch("python-kept");
+        let (repo, store, both, _) = catalog_with_wheels(&dir, &[("psycopg", "LGPL-3.0-only")]);
+        let (wheels, sources) = (dir.join("wheels"), dir.join("wheels/sources"));
+        python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", b"built again");
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+        assert!(!python.signs(), "nothing is signed");
+        assert_eq!(python.rebuilt.len(), 1);
+        assert_eq!(python.rebuilt[0].path, "python/psycopg-3.2.1-py3-none-any.whl");
+        let line = &python.lines()[0];
+        assert!(line.starts_with("= python/psycopg-3.2.1-py3-none-any.whl: built again"), "{line}");
+        // The sdist stays while its wheel does.
+        let sdist = "python/sources/psycopg-3.2.1.tar.gz".to_string();
+        let wheel = "python/psycopg-3.2.1-py3-none-any.whl".to_string();
+        let err =
+            repo.python_changes(None, None, std::slice::from_ref(&sdist), false, 182).unwrap_err();
+        assert!(err.contains("which stays"), "{err}");
+        let err =
+            repo.python_changes(None, None, &["python/none.whl".into()], false, 182).unwrap_err();
+        assert!(err.contains("is not listed"), "{err}");
+        let signed = repo.python().unwrap().unwrap().signed.signed.targets;
+        let python =
+            repo.python_changes(None, None, &[sdist.clone(), wheel.clone()], false, 182).unwrap();
+        assert_eq!(python.lines().len(), 2);
+        let changes = Changes { python, ..Changes::default() };
+        repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
+        let python = repo.python().unwrap().unwrap().signed;
+        assert_eq!(python.version, 2);
+        assert!(python.signed.targets.is_empty());
+        // The role stays delegated, listing nothing.
+        assert!(repo.targets().unwrap().unwrap().signed.signed.role(python::ROLE).is_some());
+        // The paths taken out are kept with the bytes they were signed as,
+        // and neither those bytes nor others are signed under them again.
+        let removed = repo.python_removed().unwrap();
+        assert_eq!(removed.keys().collect::<Vec<_>>(), [&wheel, &sdist]);
+        assert_eq!(removed[&wheel], sha256_of(&signed[&wheel].hashes));
+        for content in [&b"psycopg"[..], b"built a third time"] {
+            python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", content);
+            let python =
+                repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+            assert!(python.added.is_empty(), "{:?}", python.added.keys());
+            assert_eq!(python.rebuilt.len(), 2);
+            assert!(python.rebuilt.iter().all(|r| r.taken_out));
+            let line = &python.lines()[0];
+            assert!(line.contains("taken out of the catalog before"), "{line}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_renewal_signs_the_python_role_again_as_it_is() {
+        let dir = scratch("python-renew");
+        let (repo, store, both, _) = catalog_with_wheels(&dir, &[("markupsafe", "BSD-3-Clause")]);
+        assert!(!repo.python_changes(None, None, &[], false, 182).unwrap().signs());
+        // Targets that would outlive the role sign it again with them.
+        assert!(repo.python_changes(None, None, &[], false, 400).unwrap().renew);
+        let python = repo.python_changes(None, None, &[], true, 182).unwrap();
+        assert!(python.signs());
+        assert_eq!(python.lines(), ["~ python.json signed again as it is"]);
+        let changes = Changes { python, ..Changes::default() };
+        assert!(changes.is_empty(), "it changes nothing listed");
+        repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
+        let python = repo.python().unwrap().unwrap().signed;
+        assert_eq!((python.version, python.signed.targets.len()), (2, 1));
+        // A role with less than WARN_DAYS left is signed again too, however
+        // short the targets' days.
+        let python = repo.python_changes(None, None, &[], true, 10).unwrap();
+        repo.sign_targets(&Changes { python, ..Changes::default() }, &[], &store, &both, 10)
+            .unwrap();
+        assert!(repo.python().unwrap().unwrap().signed.expires < tuf::time::now() + 21 * 86_400);
+        assert!(repo.python_changes(None, None, &[], false, 10).unwrap().renew);
+        // A role that would not follow from the new targets, and that the
+        // batch does not sign again, is refused before the key is asked for.
+        let file = dir.join("catalog/metadata/python.json");
+        let good = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, good.replace("3.2.1", "3.2.2")).unwrap();
+        let counted = counting_signers(&dir);
+        let err = repo.sign_targets(&Changes::default(), &[], &store, &counted, 182).unwrap_err();
+        assert!(err.contains("python.json would not follow from the new targets"), "{err}");
+        assert_eq!(touches(&dir), (0, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn verify_checks_the_python_role_against_the_targets() {
+        let dir = scratch("python-verify");
+        let (repo, ..) =
+            catalog_with_wheels(&dir, &[("markupsafe", "MIT"), ("psycopg", "LGPL-3.0-only")]);
+        let verified = repo.verify(tuf::time::now()).unwrap();
+        assert_eq!(verified.wheels, Some(2));
+        assert!(verified.line().contains("1 bundles, 2 wheels, good until"), "{}", verified.line());
+        let file = dir.join("catalog/metadata/python.json");
+        let good = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, good.replace("3.2.1", "3.2.2")).unwrap();
+        let err = repo.verify(tuf::time::now()).unwrap_err();
+        assert!(err.contains("not signed by the keys the targets delegate"), "{err}");
+        // A role the targets do not delegate, and a delegation with no role.
+        let other = scratch("python-verify-other");
+        let rg = bundle(&other, "org.dukovo.ripgrep", "14.1.1", b"rg");
+        let (plain, ..) = catalog_of(&other, &[rg]);
+        std::fs::write(other.join("catalog/metadata/python.json"), &good).unwrap();
+        let err = plain.verify(tuf::time::now()).unwrap_err();
+        assert!(err.contains("do not delegate it"), "{err}");
+        std::fs::remove_file(&file).unwrap();
+        let err = repo.verify(tuf::time::now()).unwrap_err();
+        assert!(err.contains("there is no python.json"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn a_plan_that_signs_wheels_is_of_format_two_and_its_digest_covers_them() {
+        use crate::plan::{Action, FORMAT, FORMAT_PYTHON, Followed, Plan};
+        let dir = scratch("python-plan");
+        let rg = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
+        let (repo, ..) = catalog_of(&dir, &[rg]);
+        let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
+        let bundles = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
+        let without = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: bundles,
+            followed: Followed::default(),
+        };
+        let json = repo.plan_json(&without, 182).unwrap();
+        assert_eq!(json["format"], FORMAT);
+        assert!(json.get("python").is_none());
+        let wheels = dir.join("wheels");
+        python::tests::wheel(&wheels, "markupsafe", "3.0.4", "MIT", b"m");
+        let with = |content: &[u8]| {
+            python::tests::wheel(&wheels, "markupsafe", "3.0.4", "MIT", content);
+            let mut changes = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
+            changes.python = repo.python_changes(Some(&wheels), None, &[], false, 182).unwrap();
+            Plan { action: Action::Sign, after: 1, changes, followed: Followed::default() }
+        };
+        let plan = with(b"m");
+        assert_eq!(plan.format(), FORMAT_PYTHON);
+        let json = repo.plan_json(&plan, 182).unwrap();
+        assert_eq!(json["format"], FORMAT_PYTHON);
+        let python = &json["python"];
+        assert_eq!((python["after"].as_u64(), python["version"].as_u64()), (Some(0), Some(1)));
+        let added = &python["added"][0];
+        assert_eq!(added["path"], "python/markupsafe-3.0.4-py3-none-any.whl");
+        assert_eq!(added["change"], "new");
+        assert_eq!(added["source"], false);
+        assert_eq!(added["tags"], json!(["py3-none-any"]));
+        assert_eq!(added["requires_python"], ">=3.9");
+        assert_eq!(json["digest"], plan.digest().unwrap());
+        assert_ne!(plan.digest(), without.digest());
+        assert_eq!(plan.digest(), with(b"m").digest());
+        assert_ne!(plan.digest(), with(b"n").digest(), "a byte of a wheel changes it");
+        // The bytes of the role it follows are in it, not only its version.
+        let mut other = with(b"m");
+        other.followed.python = Some("0".repeat(64));
+        assert_ne!(plan.digest(), other.digest());
+        // The role is good for twice as long as the targets.
+        let days = |field: &Value| {
+            let left = tuf::time::parse(field.as_str().unwrap()).unwrap() - tuf::time::now();
+            (left + 43_200) / 86_400
+        };
+        assert_eq!((days(&json["targets"]["expires"]), days(&python["expires"])), (182, 364));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

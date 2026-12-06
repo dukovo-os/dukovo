@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::process;
 use crate::{Ctx, Result, bail, catalog, release};
 
-/// How many days before a root or targets role expires it needs signing
-/// again: `catalog_repo::WARN_DAYS`, which ob does not depend on.
+/// How many days before a root, targets or python role expires it needs
+/// signing again: `catalog_repo::WARN_DAYS`, which ob does not depend on.
 const WARN_DAYS: i64 = 30;
 
 /// Seconds in a day.
@@ -198,6 +198,11 @@ pub fn needs_you(catalog: &Side, system: &Side, now: i64) -> Vec<Need> {
     needs
 }
 
+/// The name of `role`'s signature in a sentence.
+fn signature_name(role: &str) -> &str {
+    if role == "python" { "Python packages" } else { role }
+}
+
 /// What needs the owner in one side that was read.
 fn side_needs(area: &'static str, what: &str, served: &Value, now: i64) -> Vec<Need> {
     let mut needs = Vec::new();
@@ -206,7 +211,11 @@ fn side_needs(area: &'static str, what: &str, served: &Value, now: i64) -> Vec<N
             continue;
         };
         let days = (expires - now).div_euclid(DAY);
-        if matches!(name, "root" | "targets") {
+        // The catalog's Python packages are signed by the YubiKeys with
+        // the targets (ADR 0916), and once they run out computers index
+        // none of them.
+        if matches!(name, "root" | "targets" | "python") {
+            let name = signature_name(name);
             let (level, text) = if expires <= now {
                 (
                     "red",
@@ -238,6 +247,21 @@ fn side_needs(area: &'static str, what: &str, served: &Value, now: i64) -> Vec<N
                 action: "check-server",
             });
         }
+    }
+    // A role the client refused, as one that ran out, is not among those
+    // read: `served` says it apart.
+    for refused in array(served, "refused") {
+        let name = signature_name(refused["role"].as_str().unwrap_or("a"));
+        let error = refused["error"].as_str().unwrap_or("it is refused");
+        needs.push(Need {
+            area,
+            level: "red",
+            text: format!(
+                "The {name} signature of the {what} cannot be read: {error}. It needs the \
+                 YubiKeys to sign it again."
+            ),
+            action: "resign",
+        });
     }
     let mut held = |name: String, why: &Value| {
         if let Some(why) = why.as_str() {
@@ -397,6 +421,29 @@ mod tests {
         let needs = needs_you(&Side::NotSetUp, &out, NOW);
         assert_eq!((needs[0].area, needs[0].level, needs[0].action), ("system", "red", "resign"));
         assert!(needs[0].text.contains("targets"));
+    }
+
+    #[test]
+    fn the_python_packages_need_the_yubikeys_as_the_targets_do() {
+        let mut soon = roles([300, 1, 5, 200]);
+        soon.push(role("python", 10));
+        let needs = needs_you(&Side::Read(json!({ "roles": soon })), &Side::NotSetUp, NOW);
+        assert_eq!(needs.len(), 1);
+        assert_eq!((needs[0].level, needs[0].action), ("amber", "resign"));
+        assert_eq!(
+            needs[0].text,
+            "The Python packages signature of the catalog runs out in 10 days. It needs the \
+             YubiKeys to sign it again."
+        );
+        // A role the client refused is red, and asks the same.
+        let refused = Side::Read(json!({
+            "roles": roles([300, 1, 5, 200]),
+            "refused": [{ "role": "python", "expired": true, "error": "python has expired" }],
+        }));
+        let needs = needs_you(&refused, &Side::NotSetUp, NOW);
+        assert_eq!(needs.len(), 1);
+        assert_eq!((needs[0].level, needs[0].action), ("red", "resign"));
+        assert!(needs[0].text.contains("cannot be read: python has expired."), "{}", needs[0].text);
     }
 
     #[test]

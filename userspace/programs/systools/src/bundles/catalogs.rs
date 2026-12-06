@@ -29,6 +29,10 @@
 //!   that for good, installs it nowhere, and leaves it ([`Withdrawal`]).
 //!   An index offers no withdrawn version: [`Index::newest`],
 //!   [`Index::lists`] and [`Index::search`] pass over it.
+//! - A catalog may list Python packages too, in the role `python` its
+//!   targets delegate (ADR 0916): bundled writes them as the index pip
+//!   reads, in `/system/state/catalogs/NAME/python/simple/`, which everyone
+//!   may read ([`python_index`]).
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +42,7 @@ use tuf::metadata::Targets;
 use tuf::{Updater, Url};
 
 use super::protocol::Flags;
+use super::python_index::{self, Refreshed};
 use super::registry::base_id;
 
 /// How bundle versions order, by precedence and then build (ADR 0595).
@@ -650,24 +655,47 @@ pub struct Open {
     updater: Updater,
     dir: PathBuf,
     pub index: Index,
+    /// What became of the index of its Python packages that pip reads, or
+    /// why there is none (ADR 0916).
+    pub python: Result<Refreshed, String>,
 }
 
 /// Reads `catalog` anew with the client kept in `state`: from the root
 /// it was set with the first time, or again if that root changed, then
-/// from what it trusts. Writes its index.
+/// from what it trusts. Writes its index, and the index of its Python
+/// packages in its folder of `public`, or takes that away when its
+/// `python` role fails a check, which is said in the log.
 ///
 /// # Errors
 ///
 /// If its repository cannot be read, or what it says fails a check; the
-/// index stays as it was.
-pub fn open(catalog: &Catalog, state: &Path) -> Result<Open, String> {
+/// index stays as it was, and so does the index of its Python packages
+/// while the metadata it was written from is good.
+pub fn open(catalog: &Catalog, state: &Path, public: &Path) -> Result<Open, String> {
     let dir = state_dir(state, &catalog.name);
+    let pages = python_index::public_dir(public, &catalog.name);
     let first = dir.join(FIRST_ROOT);
     let same = std::fs::read(&first).ok().as_deref() == Some(catalog.root.as_slice());
     let root = (!same || !started(&dir)).then_some(catalog.root.as_slice());
-    let open = open_dir(&dir, &catalog.url, root)?;
+    let mut open = match open_dir(&dir, &catalog.url, root) {
+        Ok(open) => open,
+        Err(why) => {
+            let kept = python_index::kept_expiry(&dir.join(TUF_DIR));
+            if kept.is_none_or(|expires| expires <= tuf::time::now()) {
+                python_index::remove(&pages);
+            }
+            return Err(why);
+        }
+    };
     if root.is_some() {
         write_whole(&first, &catalog.root)?;
+    }
+    open.python = python_index::refresh(&mut open.updater, &catalog.url, &pages);
+    if let Err(why) = &open.python {
+        eprintln!(
+            "bundled: catalog {}: pip is offered none of its Python packages: {why}",
+            catalog.name
+        );
     }
     Ok(open)
 }
@@ -727,7 +755,7 @@ pub fn open_dir(dir: &Path, url: &str, root: Option<&[u8]>) -> Result<Open, Stri
     if fetch_flaws(&mut updater, &flaws).is_err() {
         let _ = std::fs::remove_file(&flaws);
     }
-    Ok(Open { updater, dir: dir.to_path_buf(), index })
+    Ok(Open { updater, dir: dir.to_path_buf(), index, python: Ok(Refreshed::None) })
 }
 
 /// Fetches a catalog's list of flaws into `file`, if its snapshot lists
@@ -806,9 +834,40 @@ impl Open {
     }
 }
 
-/// Forgets what bundled kept of catalog `name`.
-pub fn forget(state: &Path, name: &str) {
+/// Forgets what bundled kept of catalog `name`, in `state`, and the index
+/// of its Python packages in `public`.
+pub fn forget(state: &Path, public: &Path, name: &str) {
     let _ = std::fs::remove_dir_all(state_dir(state, name));
+    python_index::remove(&python_index::public_dir(public, name));
+}
+
+/// The catalogs whose folder in `public` holds an index of their Python
+/// packages.
+#[must_use]
+pub fn indexed(public: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(public)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| python_index::written(&entry.path()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Takes away the index of Python packages, in `public`, of each catalog
+/// whose metadata kept in `state` has expired by `now`, or that bundled
+/// keeps none of: pip is offered only what that metadata still vouches
+/// for, though bundled has not read the catalog since (ADR 0916).
+pub fn drop_expired(state: &Path, public: &Path, now: i64) {
+    for entry in std::fs::read_dir(public).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let tuf = state_dir(state, &name.to_string_lossy()).join(TUF_DIR);
+        if python_index::kept_expiry(&tuf).is_none_or(|expires| expires <= now) {
+            python_index::remove(&entry.path());
+        }
+    }
 }
 
 /// Removes what is on its way in for every catalog: a download is kept
@@ -1312,6 +1371,224 @@ mod tests {
         let older = Entry { version: "1.0.0".into(), ..newest.clone() };
         assert_eq!(read.rollout(&older).unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A wheel of `project` 1.0 for any Python, in `dir/3.12/`, listed in
+    /// `dir/wheels.json` as `ob wheels` lists it.
+    fn wheel_into(dir: &Path, project: &str) {
+        let file = format!("{project}-1.0-py3-none-any.whl");
+        let metadata = format!("Name: {project}\nVersion: 1.0\nRequires-Python: >=3.12\n");
+        let info = format!("{project}-1.0.dist-info/METADATA");
+        let mut zip = dkv::zip::Writer::new(Vec::new());
+        zip.add(&dkv::zip::Input { path: &info, executable: false, data: metadata.as_bytes() })
+            .unwrap();
+        let data = zip.finish().unwrap();
+        std::fs::create_dir_all(dir.join("3.12")).unwrap();
+        std::fs::write(dir.join("3.12").join(&file), &data).unwrap();
+        let list = dir.join("wheels.json");
+        let mut index: serde_json::Value = std::fs::read(&list)
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({ "wheels": [] }));
+        index["wheels"].as_array_mut().unwrap().push(serde_json::json!({
+            "file": file, "sha256": dkv::sums::hex(&dkv::sums::sha256(&data)),
+            "size": data.len(), "project": project, "version": "1.0", "python": "3.12",
+            "license": "MIT", "sdist": format!("https://example.org/{project}-1.0.tar.gz"),
+            "sdist_sha256": "0".repeat(64),
+        }));
+        std::fs::write(&list, index.to_string()).unwrap();
+    }
+
+    /// [`catalog_with`]'s catalog, with the wheels of `projects` signed
+    /// into its `python` role and published; the catalog as its settings
+    /// would say it.
+    fn catalog_with_wheels(dir: &Path, projects: &[&str]) -> Catalog {
+        let (address, first) = catalog_with(dir, None);
+        let wheels = dir.join("wheels");
+        for project in projects {
+            wheel_into(&wheels, project);
+        }
+        sign_wheels(dir, &[]);
+        Catalog { name: "dukovo".into(), url: address, root: first, off: false, default: true }
+    }
+
+    /// Signs the wheels in `dir/wheels` into the catalog of [`catalog_with`],
+    /// less those of `remove`, and publishes it again.
+    fn sign_wheels(dir: &Path, remove: &[String]) {
+        use catalog_repo::keys::{Signers, from_minisign};
+        let secret = dkv::minisign::SecretKey::generate(&[11u8; 40]).unwrap();
+        let mut signers = Signers::default();
+        signers.add(from_minisign(&secret).unwrap());
+        let repo = catalog_repo::Repo::new(&dir.join("repository"));
+        let wheels = dir.join("wheels");
+        let python =
+            repo.python_changes(Some(&wheels), None, remove, remove.is_empty(), 30).unwrap();
+        let changes = catalog_repo::Changes { python, ..catalog_repo::Changes::default() };
+        let store = dir.join("store");
+        repo.sign_targets(&changes, &[], &store, &signers, 30).unwrap();
+        repo.publish(&store, &dir.join("site"), &signers, (30, 30)).unwrap();
+    }
+
+    fn scratch(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("catalogs-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn page(public: &Path, project: &str) -> Option<String> {
+        std::fs::read_to_string(
+            public.join("dukovo/python/simple").join(project).join("index.html"),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn a_catalogs_wheels_are_written_as_the_index_pip_reads() {
+        let dir = scratch("wheels");
+        let catalog = catalog_with_wheels(&dir, &["markupsafe", "jinja2"]);
+        let (state, public) = (dir.join("state"), dir.join("public"));
+        let read = open(&catalog, &state, &public).unwrap();
+        assert_eq!(read.python, Ok(Refreshed::Written(2, true)));
+        let markupsafe = page(&public, "markupsafe").unwrap();
+        let link = format!("{}python/markupsafe-1.0-py3-none-any.whl#sha256=", catalog.url);
+        assert!(markupsafe.contains(&link), "{markupsafe}");
+        assert!(markupsafe.contains("data-requires-python=\"&gt;=3.12\""), "{markupsafe}");
+        let root = std::fs::read_to_string(public.join("dukovo/python/simple/index.html")).unwrap();
+        assert!(root.contains("<a href=\"jinja2/\">jinja2</a>"), "{root}");
+        // Read again, the same pages are left as they are.
+        let read = open(&catalog, &state, &public).unwrap();
+        assert_eq!(read.python, Ok(Refreshed::Written(2, false)));
+        // A project taken out of the catalog leaves the index.
+        sign_wheels(&dir, &["python/jinja2-1.0-py3-none-any.whl".to_string()]);
+        let read = open(&catalog, &state, &public).unwrap();
+        assert_eq!(read.python, Ok(Refreshed::Written(1, true)));
+        assert!(page(&public, "jinja2").is_none());
+        assert!(page(&public, "markupsafe").is_some());
+        // Removing the catalog removes its index.
+        forget(&state, &public, "dukovo");
+        assert!(!public.join("dukovo").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_catalog_that_delegates_no_wheels_has_no_index() {
+        let dir = scratch("no-wheels");
+        let (url, root) = catalog_with(&dir, None);
+        let catalog = Catalog { name: "dukovo".into(), url, root, off: false, default: true };
+        let public = dir.join("public");
+        let left = [("index.html".to_string(), "old".to_string())];
+        python_index::write(&public.join("dukovo"), &left).unwrap();
+        let read = open(&catalog, &dir.join("state"), &public).unwrap();
+        assert_eq!(read.python, Ok(Refreshed::None));
+        assert!(!python_index::written(&public.join("dukovo")), "a page left is taken away");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_python_role_that_fails_a_check_takes_the_index_away() {
+        let dir = scratch("bad-wheels");
+        let catalog = catalog_with_wheels(&dir, &["markupsafe"]);
+        let (state, public) = (dir.join("state"), dir.join("public"));
+        open(&catalog, &state, &public).unwrap();
+        assert!(python_index::written(&public.join("dukovo")));
+        // The server changes the role: its bytes are not those the
+        // snapshot vouches for. The bundles are still read.
+        sign_wheels(&dir, &[]);
+        let served = dir.join("site/metadata/2.python.json");
+        let text = std::fs::read_to_string(&served).unwrap();
+        std::fs::write(&served, text.replace(">=3.12", ">=3.11")).unwrap();
+        let read = open(&catalog, &state, &public).unwrap();
+        assert!(read.python.is_err(), "{:?}", read.python);
+        assert!(!python_index::written(&public.join("dukovo")));
+        assert!(read.index.newest("org.example.app").is_some());
+        // A role the server does not serve at all is refused the same way.
+        std::fs::write(&served, text).unwrap();
+        open(&catalog, &state, &public).unwrap();
+        assert!(python_index::written(&public.join("dukovo")));
+        sign_wheels(&dir, &[]);
+        std::fs::remove_file(dir.join("site/metadata/3.python.json")).unwrap();
+        let read = open(&catalog, &state, &public).unwrap();
+        assert!(read.python.is_err(), "{:?}", read.python);
+        assert!(!python_index::written(&public.join("dukovo")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_read_keeps_its_index_until_it_expires() {
+        let dir = scratch("unread-wheels");
+        let mut catalog = catalog_with_wheels(&dir, &["markupsafe"]);
+        let (state, public) = (dir.join("state"), dir.join("public"));
+        open(&catalog, &state, &public).unwrap();
+        catalog.url = format!("file://{}/nowhere/", dir.display());
+        assert!(open(&catalog, &state, &public).is_err());
+        assert!(python_index::written(&public.join("dukovo")), "kept while it is good");
+        // Once what it was written from has expired, it is taken away.
+        let kept = state.join("dukovo/tuf/timestamp.json");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let expires = value["signed"]["expires"].as_str().unwrap();
+        std::fs::write(&kept, text.replace(expires, "2001-01-01T00:00:00Z")).unwrap();
+        assert!(open(&catalog, &state, &public).is_err());
+        assert!(!python_index::written(&public.join("dukovo")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_index_is_taken_away_when_its_metadata_expires_unread() {
+        let dir = scratch("expired-wheels");
+        let catalog = catalog_with_wheels(&dir, &["markupsafe"]);
+        let (state, public) = (dir.join("state"), dir.join("public"));
+        open(&catalog, &state, &public).unwrap();
+        let left = [("index.html".to_string(), "old".to_string())];
+        python_index::write(&public.join("gone"), &left).unwrap();
+        assert_eq!(indexed(&public), ["dukovo", "gone"]);
+        // While the metadata is good the index stays; an index of a
+        // catalog bundled keeps no metadata of does not.
+        let now = tuf::time::now();
+        drop_expired(&state, &public, now);
+        assert_eq!(indexed(&public), ["dukovo"]);
+        assert!(!public.join("gone").exists());
+        // Once the first of it to expire has, the index goes, though the
+        // catalog was not read again.
+        let kept = python_index::kept_expiry(&state.join("dukovo/tuf")).unwrap();
+        drop_expired(&state, &public, kept - 1);
+        assert!(python_index::written(&public.join("dukovo")));
+        drop_expired(&state, &public, kept);
+        assert!(indexed(&public).is_empty());
+        assert!(!public.join("dukovo").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_role_that_lists_a_path_it_is_not_delegated_is_refused_whole() {
+        let top: Targets = serde_json::from_value(serde_json::json!({
+            "targets": {},
+            "delegations": { "keys": {}, "roles": [{
+                "name": "python", "keyids": [], "threshold": 1, "terminating": true,
+                "paths": dkv::wheels::PATHS,
+            }]},
+        }))
+        .unwrap();
+        let sha = "a".repeat(64);
+        let target = |custom: serde_json::Value| serde_json::json!({ "length": 1, "hashes": { "sha256": sha }, "custom": custom });
+        let custom = serde_json::json!({
+            "project": "a", "version": "1.0", "tags": ["py3-none-any"]
+        });
+        let role = |path: &str| -> Targets {
+            serde_json::from_value(serde_json::json!({ "targets": {
+                "python/a-1.0-py3-none-any.whl": target(custom.clone()),
+                path: target(custom.clone()),
+            }}))
+            .unwrap()
+        };
+        let good = python_index::wheels_of(&top, &role("python/sources/a-1.0.tar.gz")).unwrap();
+        assert_eq!(good.len(), 1, "an sdist is not offered to pip");
+        let err = python_index::wheels_of(&top, &role("bundles/a-1.0.dkv")).unwrap_err();
+        assert!(err.contains("not delegated"), "{err}");
+        let err =
+            python_index::wheels_of(&top, &role("python/b-2.0-py3-none-any.whl")).unwrap_err();
+        assert!(err.contains("project"), "{err}");
     }
 
     #[test]

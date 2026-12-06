@@ -114,6 +114,18 @@ pub fn is_bundle_name(name: &str) -> bool {
         && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
+/// Whether `name` is a wheel's file in the catalog's store (ADR 0916):
+/// `NAME.whl`, of the characters [`dkv::wheels::is_file_name`] allows.
+pub fn is_wheel_name(name: &str) -> bool {
+    name.ends_with(dkv::wheels::EXTENSION) && dkv::wheels::is_file_name(name)
+}
+
+/// Whether `name` is an sdist's file in the catalog's store, which is
+/// published beside the wheels built from it.
+pub fn is_source_name(name: &str) -> bool {
+    dkv::wheels::is_file_name(name) && !name.ends_with(".partial")
+}
+
 /// The names in the server's answer to [`list_script`] that `is_name`
 /// accepts. Anything else in it, such as a message of `ls` or the name of
 /// a leftover, is ignored: it can only make the deploy send a file again,
@@ -386,6 +398,19 @@ mod tests {
         assert!(!is_bundle_name("../a.dkv"));
         assert!(!is_bundle_name("*.dkv"));
         assert!(!is_bundle_name("a.dkv\r"));
+    }
+
+    #[test]
+    fn a_python_packages_name_is_one_pip_and_the_store_take() {
+        assert!(is_wheel_name("markupsafe-3.0.4-cp312-cp312-dukovo_1_0_x86_64.whl"));
+        assert!(!is_wheel_name("markupsafe-3.0.4.tar.gz"));
+        assert!(!is_wheel_name(".whl"));
+        assert!(!is_wheel_name("../a.whl"));
+        assert!(!is_wheel_name("sources"));
+        assert!(is_source_name("psycopg-3.2.1.tar.gz"));
+        assert!(!is_source_name("psycopg-3.2.1.tar.gz.partial"));
+        assert!(!is_source_name("a b.tar.gz"));
+        assert!(!is_source_name(".hidden"));
     }
 
     #[test]

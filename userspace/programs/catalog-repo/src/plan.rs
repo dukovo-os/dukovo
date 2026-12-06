@@ -6,16 +6,26 @@
 //! and its digest, which the signing is then held to. What is signed is
 //! listed again when it is signed; a digest that differs from the one read
 //! means the list moved, and nothing is signed.
+//!
+//! A plan that signs the catalog's Python packages (ADR 0916) is of
+//! [`FORMAT_PYTHON`] and lists them in a `python` object of its own; any
+//! other is of [`FORMAT`], as before there were any, so that a reader of
+//! that format alone refuses a plan with wheels rather than show it
+//! without them.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::python::Python;
 use crate::{Changes, Repo, keys, write};
 
 /// The plan file's format, and that of what its digest is over.
 pub const FORMAT: u64 = 1;
+
+/// The format of a plan that signs the `python` role too.
+pub const FORMAT_PYTHON: u64 = 2;
 
 /// What a plan signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +60,30 @@ pub struct Plan {
     pub after: u64,
     /// What it changes.
     pub changes: Changes,
+    /// The bytes it is signed after.
+    pub followed: Followed,
+}
+
+/// The SHA-256, in hex, of the metadata a plan is signed after, as it
+/// was when the plan was made: a signing held to the plan's digest signs
+/// nothing if either file is other bytes by then, though its version is
+/// the same.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Followed {
+    /// `targets.json`'s, if there is one.
+    pub targets: Option<String>,
+    /// `python.json`'s, if there is one.
+    pub python: Option<String>,
 }
 
 impl Plan {
+    /// Its format: [`FORMAT_PYTHON`] when it signs the `python` role,
+    /// [`FORMAT`] otherwise.
+    #[must_use]
+    pub fn format(&self) -> u64 {
+        if self.changes.python.signs() { FORMAT_PYTHON } else { FORMAT }
+    }
+
     /// The SHA-256, in lower-case hex, of what signing the plan writes into
     /// the targets: the action, the targets version it follows, each path
     /// added as it is listed (length, hashes, ID, version, name and
@@ -65,6 +96,12 @@ impl Plan {
     /// withdrawal's `since` and the targets' expiry, so that a plan listed
     /// again a minute later has the same digest; and the bundles packed
     /// again, which sign nothing.
+    ///
+    /// It covers the SHA-256 of the `targets.json` it follows, and a plan
+    /// that signs the `python` role covers the role too: the version and
+    /// the SHA-256 of the `python.json` it follows, each path added as it
+    /// is listed, the paths taken out, and whether it is signed again as
+    /// it is.
     ///
     /// # Errors
     ///
@@ -84,15 +121,28 @@ impl Plan {
             paths.sort();
             paths
         };
-        let value = json!({
-            "format": FORMAT,
+        let mut value = json!({
+            "format": self.format(),
             "action": self.action.word(),
             "after": self.after,
+            "after_sha256": self.followed.targets,
             "added": added,
             "removed": sorted(&changes.removed),
             "verified": sorted(&changes.verified),
             "withdrawn": withdrawn,
         });
+        let python = &changes.python;
+        if python.signs() {
+            let added: Map<String, Value> =
+                python.added.iter().map(|(path, info)| (path.clone(), info.clone())).collect();
+            value["python"] = json!({
+                "after": python.after,
+                "after_sha256": self.followed.python,
+                "added": added,
+                "removed": sorted(&python.removed),
+                "renew": python.renew,
+            });
+        }
         let bytes = tuf::json::canonical(&value).map_err(|e| e.to_string())?;
         Ok(crate::sha256_of_data(&bytes))
     }
@@ -106,8 +156,13 @@ impl Repo {
     ///
     /// If the targets cannot be read.
     pub fn plan(&self, action: Action, changes: Changes) -> Result<Plan, String> {
-        let after = self.targets()?.map_or(0, |targets| targets.signed.version);
-        Ok(Plan { action, after, changes })
+        let targets = self.targets()?;
+        let after = targets.as_ref().map_or(0, |targets| targets.signed.version);
+        let followed = Followed {
+            targets: targets.map(|targets| crate::sha256_of_data(&targets.bytes)),
+            python: self.python()?.map(|python| crate::sha256_of_data(&python.bytes)),
+        };
+        Ok(Plan { action, after, changes, followed })
     }
 
     /// The plan as a person reads it, and as Dukovo Ops shows it: the
@@ -118,6 +173,9 @@ impl Repo {
     /// files that differ and its reason (ADR 0595); the bundles packed
     /// again, which stay as signed, with their files and the next build
     /// that would publish them; and the digest that signing is held to.
+    /// A plan that signs the `python` role lists it as `python`: the
+    /// role's version it follows and the one it makes, each wheel or sdist
+    /// added, taken out or built again, and whether it is renewed.
     ///
     /// # Errors
     ///
@@ -199,8 +257,8 @@ impl Repo {
             }
             None => Vec::new(),
         };
-        Ok(json!({
-            "format": FORMAT,
+        let mut value = json!({
+            "format": plan.format(),
             "action": plan.action.word(),
             "targets": {
                 "after": plan.after,
@@ -214,6 +272,76 @@ impl Repo {
             "withdrawn": withdrawn,
             "rebuilt": rebuilt,
             "digest": plan.digest()?,
+        });
+        if changes.python.signs() {
+            value["python"] = self.python_json(&changes.python, days)?;
+        }
+        Ok(value)
+    }
+
+    /// The `python` object of a plan that signs the role.
+    fn python_json(&self, python: &Python, days: i64) -> Result<Value, String> {
+        let listed = self.python()?.map_or_default(|p| p.signed.signed.targets);
+        let projects: BTreeSet<String> = listed
+            .values()
+            .filter_map(|t| Some(t.custom.as_ref()?.get("project")?.as_str()?.to_string()))
+            .collect();
+        let field = |path: &str, key: &str| {
+            listed
+                .get(path)
+                .and_then(|t| t.custom.as_ref()?.get(key).cloned())
+                .unwrap_or(Value::Null)
+        };
+        let added: Vec<Value> = python
+            .added
+            .iter()
+            .map(|(path, info)| {
+                let custom = &info["custom"];
+                let known = custom["project"].as_str().is_some_and(|p| projects.contains(p));
+                json!({
+                    "path": path,
+                    "project": custom["project"],
+                    "version": custom["version"],
+                    "tags": custom.get("tags").cloned().unwrap_or_else(|| json!([])),
+                    "requires_python": custom["requires_python"],
+                    "length": info["length"],
+                    "sha256": info["hashes"]["sha256"],
+                    "change": if known { "update" } else { "new" },
+                    "source": path.starts_with(dkv::wheels::SOURCES),
+                })
+            })
+            .collect();
+        let removed: Vec<Value> = python
+            .removed
+            .iter()
+            .map(|path| {
+                json!({
+                    "path": path,
+                    "project": field(path, "project"),
+                    "version": field(path, "version"),
+                })
+            })
+            .collect();
+        let rebuilt: Vec<Value> = python
+            .rebuilt
+            .iter()
+            .map(|r| {
+                json!({
+                    "path": r.path,
+                    "signed_sha256": r.signed_sha256,
+                    "taken_out": r.taken_out,
+                    "built_sha256": r.built_sha256,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "after": python.after,
+            "version": python.after + 1,
+            "expires": tuf::repo::expires_in(crate::python::days(days)),
+            "added": added,
+            "removed": removed,
+            "rebuilt": rebuilt,
+            "renew": python.renew,
         }))
     }
 
