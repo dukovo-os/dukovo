@@ -1664,8 +1664,9 @@ exec '{clang}' "$@"
     /// `cargo` is used: `x86_64-radix-cargo build --release`. It builds for
     /// the x86_64-unknown-radix target against the rust-std port's
     /// sysroot, with the crates the ports patch for Radix in place of
-    /// crates.io's (those the workspace's Cargo.lock names, so Cargo has no
-    /// unused patches to warn of; all of them before there is one), given
+    /// crates.io's (those the workspace's Cargo.lock names in the patch's
+    /// series, so Cargo has no unused patches to write into the lock; all
+    /// of them before there is one), given
     /// through a link to the toolchain's Rust folder, `.radix-rust`, in the
     /// workspace's folder, and links with the toolchain's C compiler, which
     /// the cc crate builds C with too. The pinned Rust toolchain builds,
@@ -1728,7 +1729,23 @@ for patch in '{patches}'/*.toml; do
 	crate=${{patch##*/}}
 	crate=${{crate%.toml}}
 	name=${{crate%-*}}
-	if [ -n "$lock" ] && ! grep -qx "name = \"$name\"" "$lock"; then
+	# Only a crate the lock holds in the patch's series (0.3 for 0.3.4, 1
+	# for 1.54.1), which the patch then takes the place of: Cargo writes a
+	# patch nothing uses into Cargo.lock, as [[patch.unused]].
+	version=${{crate##*-}}
+	case $version in
+	0.*) series=$(printf '%s' "$version" | cut -d. -f1-2) ;;
+	*) series=${{version%%.*}} ;;
+	esac
+	if [ -n "$lock" ] && ! awk -v name="$name" -v series="$series" '
+		$0 == "name = \"" name "\"" {{ want = 1; next }}
+		want && /^version = / {{
+			v = $3
+			gsub(/"/, "", v)
+			if (v == series || index(v, series ".") == 1) found = 1
+		}}
+		{{ want = 0 }}
+		END {{ exit !found }}' "$lock"; then
 		continue
 	fi
 	path=$(sed -n 's/^path = "\(.*\)"$/\1/p' "$patch")
