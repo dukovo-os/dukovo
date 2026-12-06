@@ -230,9 +230,12 @@ pointed at with one rename, so pip reads the pages before or after,
 never part of each; the same pages are not written again. A role that
 fails a check, or a catalog that delegates none, takes the index away,
 and the log says why; a catalog that cannot be read leaves it until the
-metadata it was written from expires. pip on Dukovo reads the index of
-the catalog *dukovo* beside PyPI, unless the person names an index of
-their own.
+metadata it was written from expires. bundled reads each catalog that
+has an index daily, which keeps that metadata new, and takes away, as
+it starts and daily, every index whose metadata has expired, read or
+not. pip on Dukovo reads the index of the catalog *dukovo* beside PyPI
+while that index is there, unless the person names an index of their
+own. Only root, and so bundled, can write in _/system/state_.
 
 Adding and removing a catalog are root's, and each is a security event
 of the audit log. A catalog is kept only once bundled has read it from

@@ -841,6 +841,35 @@ pub fn forget(state: &Path, public: &Path, name: &str) {
     python_index::remove(&python_index::public_dir(public, name));
 }
 
+/// The catalogs whose folder in `public` holds an index of their Python
+/// packages.
+#[must_use]
+pub fn indexed(public: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(public)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| python_index::written(&entry.path()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Takes away the index of Python packages, in `public`, of each catalog
+/// whose metadata kept in `state` has expired by `now`, or that bundled
+/// keeps none of: pip is offered only what that metadata still vouches
+/// for, though bundled has not read the catalog since (ADR 0916).
+pub fn drop_expired(state: &Path, public: &Path, now: i64) {
+    for entry in std::fs::read_dir(public).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let tuf = state_dir(state, &name.to_string_lossy()).join(TUF_DIR);
+        if python_index::kept_expiry(&tuf).is_none_or(|expires| expires <= now) {
+            python_index::remove(&entry.path());
+        }
+    }
+}
+
 /// Removes what is on its way in for every catalog: a download is kept
 /// only while its install runs, or, for the one sheet bundled keeps, until
 /// the next sheet is read; none outlasts bundled's start.
@@ -1392,7 +1421,8 @@ mod tests {
         signers.add(from_minisign(&secret).unwrap());
         let repo = catalog_repo::Repo::new(&dir.join("repository"));
         let wheels = dir.join("wheels");
-        let python = repo.python_changes(Some(&wheels), None, remove, remove.is_empty()).unwrap();
+        let python =
+            repo.python_changes(Some(&wheels), None, remove, remove.is_empty(), 30).unwrap();
         let changes = catalog_repo::Changes { python, ..catalog_repo::Changes::default() };
         let store = dir.join("store");
         repo.sign_targets(&changes, &[], &store, &signers, 30).unwrap();
@@ -1501,6 +1531,32 @@ mod tests {
         std::fs::write(&kept, text.replace(expires, "2001-01-01T00:00:00Z")).unwrap();
         assert!(open(&catalog, &state, &public).is_err());
         assert!(!python_index::written(&public.join("dukovo")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_index_is_taken_away_when_its_metadata_expires_unread() {
+        let dir = scratch("expired-wheels");
+        let catalog = catalog_with_wheels(&dir, &["markupsafe"]);
+        let (state, public) = (dir.join("state"), dir.join("public"));
+        open(&catalog, &state, &public).unwrap();
+        let left = [("index.html".to_string(), "old".to_string())];
+        python_index::write(&public.join("gone"), &left).unwrap();
+        assert_eq!(indexed(&public), ["dukovo", "gone"]);
+        // While the metadata is good the index stays; an index of a
+        // catalog bundled keeps no metadata of does not.
+        let now = tuf::time::now();
+        drop_expired(&state, &public, now);
+        assert_eq!(indexed(&public), ["dukovo"]);
+        assert!(!public.join("gone").exists());
+        // Once the first of it to expire has, the index goes, though the
+        // catalog was not read again.
+        let kept = python_index::kept_expiry(&state.join("dukovo/tuf")).unwrap();
+        drop_expired(&state, &public, kept - 1);
+        assert!(python_index::written(&public.join("dukovo")));
+        drop_expired(&state, &public, kept);
+        assert!(indexed(&public).is_empty());
+        assert!(!public.join("dukovo").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

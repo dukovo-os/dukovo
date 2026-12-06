@@ -121,9 +121,15 @@ the sdist it was built from as `python/sources/FILE`. `sign` signs the
 wheels `out/wheels/wheels.json` lists that the role does not, and their
 sdists from `target/wheels/sources/`. A wheel built again as other bytes
 is kept as signed, on a line that starts with `=`, as a bundle's version
-is; `--remove python/FILE` takes a wheel out. The plan of a batch that
-signs the role is of format 2 and lists the wheels in a `python` object;
-Dukovo Ops shows them in the review. The server serves each wheel by its
+is; `--remove python/FILE` takes a wheel out, for good:
+`metadata/python-removed.json` keeps its path, and a wheel built again
+under that path is not signed, as the server and every cache keep the
+file it named, so give it a new version. `python.json` is signed good
+for twice the targets' days, and a batch signs it again whenever it
+would expire before the new targets do, or within 30 days; that batch
+is one PIN and two touches. The plan of a batch that signs the role is
+of format 2 and lists the wheels in a `python` object; Dukovo Ops shows
+them in the review. The server serves each wheel by its
 name under `catalog/python/`, and bundled on each computer writes the
 index pip reads from the role, once its signatures check.
 
@@ -204,8 +210,9 @@ URL.
 one line, such as `catalog: root 1, targets version 2 signed by c81a7cbb…,
 9 bundles, good until 2027-05-20`, with the number of wheels after the
 bundles' once there are any. CI runs it on every pull request, and a pull
-request that changes only `metadata/targets.json` and
-`metadata/python.json` skips the code jobs. It fails once the targets or the root expire, which is what the
+request that changes only `metadata/targets.json`, `metadata/python.json`
+and `metadata/python-removed.json` skips the code jobs. It fails once the
+targets, the Python packages' role or the root expire, which is what the
 warning in `./ob catalog status` a month ahead is for.
 
 ## Dukovo Ops

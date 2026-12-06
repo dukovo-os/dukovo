@@ -895,6 +895,9 @@ impl Repo {
         new.verified_by(&root.signed.signed, "targets").map_err(|e| e.to_string())?;
         if let Some(python_bytes) = &python_bytes {
             Repo::check_python(python_bytes, &new.signed)?;
+            // The paths taken out are kept first: kept and not yet taken
+            // out, a path stays listed, which is no harm.
+            self.record_python_removed(&changes.python, old_python.as_ref())?;
             write(&self.metadata(&format!("{}.json", python::ROLE)), python_bytes)?;
         }
         write(&self.metadata("targets.json"), &bytes)?;
@@ -1224,12 +1227,14 @@ impl Repo {
 
     /// Reads the catalog served at `url` with the client, from this
     /// repository's first root, as a new computer would, and fetches
-    /// every target these targets and their `python` role list. Returns
-    /// how many bundles there are, and how many Python packages.
+    /// every target these targets and their `python` role list, each
+    /// Python package by its name too, where pip fetches it. Returns how
+    /// many bundles there are, and how many Python packages.
     ///
     /// # Errors
     ///
-    /// If the client refuses what is served or cannot fetch a target.
+    /// If the client refuses what is served, or a target cannot be fetched
+    /// or is other bytes.
     pub fn check_url(&self, url: &str) -> Result<(usize, usize), String> {
         let first =
             std::fs::read(self.metadata("1.root.json")).map_err(|e| format!("1.root.json: {e}"))?;
@@ -1240,6 +1245,13 @@ impl Repo {
         let base = tuf::Url::parse(&url).map_err(|e| format!("{url}: {e}"))?;
         let delegated: Vec<&Targets> = python.into_iter().collect();
         check_at(&base, &first, &targets.signed.signed, &delegated)?;
+        for (path, target) in python.into_iter().flat_map(|python| &python.targets) {
+            let by_name = base.resolve(path).map_err(|e| format!("{path}: {e}"))?;
+            let data = tuf::fetch::fetch(&by_name, target.length)
+                .map_err(|e| format!("{path} by name: {e}"))?;
+            tuf::metadata::check_file(&data, Some(target.length), Some(&target.hashes))
+                .map_err(|e| format!("{path} by name: {e}"))?;
+        }
         Ok((targets.signed.signed.targets.len(), python.map_or(0, |python| python.targets.len())))
     }
 
@@ -1635,22 +1647,34 @@ fn served_at(base: &tuf::Url, client: &Path) -> Result<Value, String> {
             "held": signed.held,
         }));
     }
-    // The Python packages, when the targets delegate them (ADR 0916).
+    // The Python packages, when the targets delegate them (ADR 0916). A
+    // role the client refuses, as one that ran out, is said, and the rest
+    // is read still: computers then index no wheels, and the catalog's
+    // owner is asked to sign it again.
     let mut wheels = Vec::new();
+    let mut refused = Vec::new();
     if targets.role(python::ROLE).is_some() {
-        let role = updater.role(python::ROLE, "targets").map_err(|e| e.to_string())?;
-        let mut listed: Vec<_> = role.signed.targets.iter().collect();
-        listed.sort_by(|a, b| a.0.cmp(b.0));
-        for (path, target) in listed {
-            let custom = target.custom.as_ref();
-            let text = |key: &str| custom.and_then(|c| c.get(key)?.as_str());
-            wheels.push(json!({
-                "path": path,
-                "project": text("project"),
-                "version": text("version"),
-                "requires_python": text("requires_python"),
-                "length": target.length,
-            }));
+        match updater.role(python::ROLE, "targets") {
+            Ok(role) => {
+                let mut listed: Vec<_> = role.signed.targets.iter().collect();
+                listed.sort_by(|a, b| a.0.cmp(b.0));
+                for (path, target) in listed {
+                    let custom = target.custom.as_ref();
+                    let text = |key: &str| custom.and_then(|c| c.get(key)?.as_str());
+                    wheels.push(json!({
+                        "path": path,
+                        "project": text("project"),
+                        "version": text("version"),
+                        "requires_python": text("requires_python"),
+                        "length": target.length,
+                    }));
+                }
+            }
+            Err(e) => refused.push(json!({
+                "role": python::ROLE,
+                "expired": e.is_expiry(),
+                "error": e.to_string(),
+            })),
         }
     }
     let trusted = updater.trusted();
@@ -1680,6 +1704,7 @@ fn served_at(base: &tuf::Url, client: &Path) -> Result<Value, String> {
         "flaws_listed": list.is_some(),
         "rollouts": rollouts,
         "python": wheels,
+        "refused": refused,
     }))
 }
 
@@ -2408,13 +2433,15 @@ mod tests {
 
     #[test]
     fn a_plans_digest_follows_what_is_signed_and_not_the_clock() {
-        use crate::plan::{Action, Plan};
+        use crate::plan::{Action, Followed, Plan};
         let dir = scratch("digest");
         let ripgrep = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
         let old = bundle(&dir, "org.dukovo.old", "1.0", b"old");
         let (repo, ..) = catalog_of(&dir, &[ripgrep, old]);
         let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
-        let digest = |action, after, changes| Plan { action, after, changes }.digest().unwrap();
+        let digest = |action, after, changes| {
+            Plan { action, after, changes, followed: Followed::default() }.digest().unwrap()
+        };
         let listed = |files: &[PathBuf], remove: &[String], verified: &[String]| {
             repo.changes(files, remove, verified, None).unwrap()
         };
@@ -2451,11 +2478,24 @@ mod tests {
         let at_one = digest(Action::Withdraw, 1, withdrawal("it crashes", 1));
         assert_eq!(at_one, digest(Action::Withdraw, 1, withdrawal("it crashes", 2)));
         assert_ne!(at_one, digest(Action::Withdraw, 1, withdrawal("it crashes at start", 1)));
-        let plan = Plan { action: Action::Sign, after: 1, changes: listed(&[bat], &[], &[]) };
+        let plan = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: listed(&[bat], &[], &[]),
+            followed: Followed::default(),
+        };
         let (week, year) = (repo.plan_json(&plan, 7).unwrap(), repo.plan_json(&plan, 365).unwrap());
         assert_ne!(week["targets"]["expires"], year["targets"]["expires"]);
         assert_eq!(week["digest"], year["digest"]);
         assert_eq!(week["digest"], base);
+        // The bytes of the targets it follows are in it, not only their
+        // version: a plan made from other bytes of the same version differs.
+        let planned = repo.plan(Action::Sign, Changes::default()).unwrap();
+        let bytes = std::fs::read(dir.join("catalog/metadata/targets.json")).unwrap();
+        assert_eq!(planned.followed.targets, Some(crate::sha256_of_data(&bytes)));
+        let mut other = repo.plan(Action::Sign, Changes::default()).unwrap();
+        other.followed.targets = Some("0".repeat(64));
+        assert_ne!(planned.digest(), other.digest());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2700,7 +2740,13 @@ mod tests {
         assert_eq!(added["reason"], "Linked with the C library fix");
         let mut unmarked = Changes::default();
         unmarked.added.clone_from(&plan.changes.added);
-        let digest = Plan { action: Action::Sign, after: 1, changes: unmarked }.digest();
+        let digest = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: unmarked,
+            followed: plan.followed.clone(),
+        }
+        .digest();
         assert_eq!(read["digest"], digest.unwrap(), "the rebuild's fields are not signed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2883,7 +2929,7 @@ mod tests {
             );
         }
         let (built, sources) = (dir.join("wheels"), dir.join("wheels/sources"));
-        let python = repo.python_changes(Some(&built), Some(&sources), &[], false).unwrap();
+        let python = repo.python_changes(Some(&built), Some(&sources), &[], false, 182).unwrap();
         let changes = Changes { python, ..Changes::default() };
         repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
         (repo, store, both, online)
@@ -2900,7 +2946,7 @@ mod tests {
         let sources = wheels.join("sources");
         let markupsafe = python::tests::wheel(&wheels, "markupsafe", "3.0.4", "BSD-3-Clause", b"m");
         python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", b"p");
-        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false).unwrap();
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
         let added: Vec<&String> = python.added.keys().collect();
         assert_eq!(
             added,
@@ -2911,7 +2957,9 @@ mod tests {
             ]
         );
         assert!(
-            repo.python_changes(Some(&wheels), None, &[], false).unwrap_err().contains("--sources")
+            repo.python_changes(Some(&wheels), None, &[], false, 182)
+                .unwrap_err()
+                .contains("--sources")
         );
         let changes = Changes { python, ..Changes::default() };
         assert!(!changes.is_empty());
@@ -2952,7 +3000,7 @@ mod tests {
 
         // The same wheels again sign nothing more, and a batch of bundles
         // alone is one touch and keeps the role as it is.
-        let again = repo.python_changes(Some(&wheels), Some(&sources), &[], false).unwrap();
+        let again = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
         assert!(!again.signs());
         let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
         let mut changes = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
@@ -2977,6 +3025,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("by name"), "{err}");
+        // `check` fetches what pip fetches too, each package by its name.
+        let err = repo.check_url(&url).unwrap_err();
+        assert!(err.contains("python/markupsafe-3.0.4-py3-none-any.whl by name"), "{err}");
+        // A role the client refuses is said, and the rest is read still.
+        for entry in std::fs::read_dir(out.join("metadata")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().ends_with(".python.json") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let said = repo.served(&url).unwrap();
+        assert_eq!(said["python"], json!([]));
+        assert_eq!(said["refused"][0]["role"], "python");
+        assert_eq!(said["refused"][0]["expired"], false);
+        assert_eq!(said["bundles"].as_array().map(Vec::len), Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2986,7 +3049,7 @@ mod tests {
         let (repo, store, both, _) = catalog_with_wheels(&dir, &[("psycopg", "LGPL-3.0-only")]);
         let (wheels, sources) = (dir.join("wheels"), dir.join("wheels/sources"));
         python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", b"built again");
-        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false).unwrap();
+        let python = repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
         assert!(!python.signs(), "nothing is signed");
         assert_eq!(python.rebuilt.len(), 1);
         assert_eq!(python.rebuilt[0].path, "python/psycopg-3.2.1-py3-none-any.whl");
@@ -2995,11 +3058,15 @@ mod tests {
         // The sdist stays while its wheel does.
         let sdist = "python/sources/psycopg-3.2.1.tar.gz".to_string();
         let wheel = "python/psycopg-3.2.1-py3-none-any.whl".to_string();
-        let err = repo.python_changes(None, None, std::slice::from_ref(&sdist), false).unwrap_err();
+        let err =
+            repo.python_changes(None, None, std::slice::from_ref(&sdist), false, 182).unwrap_err();
         assert!(err.contains("which stays"), "{err}");
-        let err = repo.python_changes(None, None, &["python/none.whl".into()], false).unwrap_err();
+        let err =
+            repo.python_changes(None, None, &["python/none.whl".into()], false, 182).unwrap_err();
         assert!(err.contains("is not listed"), "{err}");
-        let python = repo.python_changes(None, None, &[sdist, wheel], false).unwrap();
+        let signed = repo.python().unwrap().unwrap().signed.signed.targets;
+        let python =
+            repo.python_changes(None, None, &[sdist.clone(), wheel.clone()], false, 182).unwrap();
         assert_eq!(python.lines().len(), 2);
         let changes = Changes { python, ..Changes::default() };
         repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
@@ -3008,6 +3075,21 @@ mod tests {
         assert!(python.signed.targets.is_empty());
         // The role stays delegated, listing nothing.
         assert!(repo.targets().unwrap().unwrap().signed.signed.role(python::ROLE).is_some());
+        // The paths taken out are kept with the bytes they were signed as,
+        // and neither those bytes nor others are signed under them again.
+        let removed = repo.python_removed().unwrap();
+        assert_eq!(removed.keys().collect::<Vec<_>>(), [&wheel, &sdist]);
+        assert_eq!(removed[&wheel], sha256_of(&signed[&wheel].hashes));
+        for content in [&b"psycopg"[..], b"built a third time"] {
+            python::tests::wheel(&wheels, "psycopg", "3.2.1", "LGPL-3.0-only", content);
+            let python =
+                repo.python_changes(Some(&wheels), Some(&sources), &[], false, 182).unwrap();
+            assert!(python.added.is_empty(), "{:?}", python.added.keys());
+            assert_eq!(python.rebuilt.len(), 2);
+            assert!(python.rebuilt.iter().all(|r| r.taken_out));
+            let line = &python.lines()[0];
+            assert!(line.contains("taken out of the catalog before"), "{line}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3015,8 +3097,10 @@ mod tests {
     fn a_renewal_signs_the_python_role_again_as_it_is() {
         let dir = scratch("python-renew");
         let (repo, store, both, _) = catalog_with_wheels(&dir, &[("markupsafe", "BSD-3-Clause")]);
-        assert!(!repo.python_changes(None, None, &[], false).unwrap().signs());
-        let python = repo.python_changes(None, None, &[], true).unwrap();
+        assert!(!repo.python_changes(None, None, &[], false, 182).unwrap().signs());
+        // Targets that would outlive the role sign it again with them.
+        assert!(repo.python_changes(None, None, &[], false, 400).unwrap().renew);
+        let python = repo.python_changes(None, None, &[], true, 182).unwrap();
         assert!(python.signs());
         assert_eq!(python.lines(), ["~ python.json signed again as it is"]);
         let changes = Changes { python, ..Changes::default() };
@@ -3024,6 +3108,13 @@ mod tests {
         repo.sign_targets(&changes, &[], &store, &both, 182).unwrap();
         let python = repo.python().unwrap().unwrap().signed;
         assert_eq!((python.version, python.signed.targets.len()), (2, 1));
+        // A role with less than WARN_DAYS left is signed again too, however
+        // short the targets' days.
+        let python = repo.python_changes(None, None, &[], true, 10).unwrap();
+        repo.sign_targets(&Changes { python, ..Changes::default() }, &[], &store, &both, 10)
+            .unwrap();
+        assert!(repo.python().unwrap().unwrap().signed.expires < tuf::time::now() + 21 * 86_400);
+        assert!(repo.python_changes(None, None, &[], false, 10).unwrap().renew);
         // A role that would not follow from the new targets, and that the
         // batch does not sign again, is refused before the key is asked for.
         let file = dir.join("catalog/metadata/python.json");
@@ -3065,13 +3156,18 @@ mod tests {
 
     #[test]
     fn a_plan_that_signs_wheels_is_of_format_two_and_its_digest_covers_them() {
-        use crate::plan::{Action, FORMAT, FORMAT_PYTHON, Plan};
+        use crate::plan::{Action, FORMAT, FORMAT_PYTHON, Followed, Plan};
         let dir = scratch("python-plan");
         let rg = bundle(&dir, "org.dukovo.ripgrep", "14.1.1", b"rg");
         let (repo, ..) = catalog_of(&dir, &[rg]);
         let bat = bundle(&dir, "org.dukovo.bat", "0.26.1", b"bat");
         let bundles = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
-        let without = Plan { action: Action::Sign, after: 1, changes: bundles };
+        let without = Plan {
+            action: Action::Sign,
+            after: 1,
+            changes: bundles,
+            followed: Followed::default(),
+        };
         let json = repo.plan_json(&without, 182).unwrap();
         assert_eq!(json["format"], FORMAT);
         assert!(json.get("python").is_none());
@@ -3080,8 +3176,8 @@ mod tests {
         let with = |content: &[u8]| {
             python::tests::wheel(&wheels, "markupsafe", "3.0.4", "MIT", content);
             let mut changes = repo.changes(std::slice::from_ref(&bat), &[], &[], None).unwrap();
-            changes.python = repo.python_changes(Some(&wheels), None, &[], false).unwrap();
-            Plan { action: Action::Sign, after: 1, changes }
+            changes.python = repo.python_changes(Some(&wheels), None, &[], false, 182).unwrap();
+            Plan { action: Action::Sign, after: 1, changes, followed: Followed::default() }
         };
         let plan = with(b"m");
         assert_eq!(plan.format(), FORMAT_PYTHON);
@@ -3099,6 +3195,16 @@ mod tests {
         assert_ne!(plan.digest(), without.digest());
         assert_eq!(plan.digest(), with(b"m").digest());
         assert_ne!(plan.digest(), with(b"n").digest(), "a byte of a wheel changes it");
+        // The bytes of the role it follows are in it, not only its version.
+        let mut other = with(b"m");
+        other.followed.python = Some("0".repeat(64));
+        assert_ne!(plan.digest(), other.digest());
+        // The role is good for twice as long as the targets.
+        let days = |field: &Value| {
+            let left = tuf::time::parse(field.as_str().unwrap()).unwrap() - tuf::time::now();
+            (left + 43_200) / 86_400
+        };
+        assert_eq!((days(&json["targets"]["expires"]), days(&python["expires"])), (182, 364));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

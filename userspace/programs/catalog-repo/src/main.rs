@@ -398,10 +398,10 @@ fn sign(
     changes.rebuilds_say_why()?;
     let wheels = options.wheels.as_deref().filter(|_| !options.renew && named.is_empty());
     let sources = options.sources.as_deref();
-    changes.python = repo.python_changes(wheels, sources, &remove_python, options.renew)?;
+    let days = options.days.unwrap_or(expires_days("targets"));
+    changes.python = repo.python_changes(wheels, sources, &remove_python, options.renew, days)?;
     let action = if options.renew { Action::Renew } else { Action::Sign };
     let plan = repo.plan(action, changes)?;
-    let days = options.days.unwrap_or(expires_days("targets"));
     if !settle(repo, options, &plan, days, "Sign these into the catalog?")? {
         return Ok(());
     }
@@ -457,9 +457,9 @@ fn withdraw(
     let since = u64::try_from(options.now.unwrap_or_else(tuf::time::now))
         .map_err(|_| "--now takes seconds since 1970")?;
     let mut changes = repo.withdraw(&id, &version, &kind, &reason, since)?;
-    changes.python = repo.python_changes(None, None, &[], false)?;
-    let plan = repo.plan(Action::Withdraw, changes)?;
     let days = options.days.unwrap_or(expires_days("targets"));
+    changes.python = repo.python_changes(None, None, &[], false, days)?;
+    let plan = repo.plan(Action::Withdraw, changes)?;
     if !settle(repo, options, &plan, days, "Sign this withdrawal into the catalog?")? {
         return Ok(());
     }
@@ -727,8 +727,20 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
             })
         })
         .collect();
-    let python =
-        repo.python_changes(options.wheels.as_deref(), options.sources.as_deref(), &[], false)?;
+    // Wheels that cannot be read, as when `ob wheels` built some again
+    // since, are said here, so that the rest of the status still reads.
+    let days = expires_days("targets");
+    let python = repo.python_changes(
+        options.wheels.as_deref(),
+        options.sources.as_deref(),
+        &[],
+        false,
+        days,
+    );
+    let (python, wheels_error) = match python {
+        Ok(python) => (python, Value::Null),
+        Err(e) => (catalog_repo::python::Python::default(), Value::String(e)),
+    };
     let wheels: Vec<Value> = python
         .added
         .iter()
@@ -740,7 +752,12 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
             })
         })
         .collect();
-    let wheels_rebuilt: Vec<&String> = python.rebuilt.iter().map(|r| &r.path).collect();
+    // Built again as other bytes, kept as signed; and built again under a
+    // path taken out before, which is not signed again.
+    let (taken_out, rebuilt_wheels): (Vec<_>, Vec<_>) =
+        python.rebuilt.iter().partition(|r| r.taken_out);
+    let wheels_rebuilt: Vec<&String> = rebuilt_wheels.iter().map(|r| &r.path).collect();
+    let wheels_taken_out: Vec<&String> = taken_out.iter().map(|r| &r.path).collect();
     Ok(json!({
         "roles": roles,
         "bundles_listed": listed,
@@ -753,6 +770,8 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
             "rebuilt": rebuilt,
             "wheels": wheels,
             "wheels_rebuilt": wheels_rebuilt,
+            "wheels_taken_out": wheels_taken_out,
+            "wheels_error": wheels_error,
         },
         "warn_days": WARN_DAYS,
     }))
@@ -1114,6 +1133,25 @@ mod tests {
         }]);
         assert_eq!(unsigned["added"], bat);
         assert_eq!(unsigned["removed"], json!([]));
+        assert_eq!(unsigned["wheels_error"], Value::Null);
+        assert_eq!(unsigned["wheels_taken_out"], json!([]));
+        // A wheel that cannot be read is said in the status, which still
+        // reads.
+        let wheels = dir.join("wheels");
+        std::fs::create_dir_all(&wheels).unwrap();
+        let listed = json!({"wheels": [{
+            "file": "markupsafe-3.0.4-py3-none-any.whl", "python": "3.12", "sha256": "00",
+            "size": 1, "project": "markupsafe", "version": "3.0.4", "license": "MIT",
+            "sdist": "markupsafe-3.0.4.tar.gz", "sdist_sha256": "00"
+        }]});
+        std::fs::write(wheels.join("wheels.json"), listed.to_string()).unwrap();
+        let wheels_s = wheels.display().to_string();
+        let words = ["--bundles", &bundles_s, "--wheels", &wheels_s, "--json", "status"];
+        let status = status_value(&repo, &options(&words)).unwrap();
+        let error = status["unsigned"]["wheels_error"].as_str().unwrap();
+        assert!(error.contains("markupsafe-3.0.4-py3-none-any.whl"), "{error}");
+        assert_eq!(status["unsigned"]["wheels"], json!([]));
+        assert_eq!(status["unsigned"]["added"], bat, "the bundles are listed still");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

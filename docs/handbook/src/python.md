@@ -96,11 +96,19 @@ with the same keys as its bundles. Each time bundled reads the catalog and
 every signature checks, it writes an index of them that pip reads, in
 `/system/state/catalogs/dukovo/python/simple/`. pip on Dukovo reads that
 index beside PyPI, with nothing to set up, in a virtual environment as
-anywhere, and says so:
+anywhere, and says so. It takes each package from the index that has it:
+here Jinja2, written in Python alone, from PyPI, and MarkupSafe, which
+Jinja2 needs and which has code in C, from Dukovo's catalog:
 
 ```
-$ pip install markupsafe
+$ pip install jinja2
 Looking in indexes: https://pypi.org/simple, file:///system/state/catalogs/dukovo/python/simple/
+Collecting jinja2
+  Downloading jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+Collecting markupsafe>=2.0 (from jinja2)
+  Downloading https://updates.dukovo.org/catalog/python/markupsafe-3.0.4-cp315-cp315-dukovo_1_0_x86_64.whl
+...
+Successfully installed jinja2-3.1.6 markupsafe-3.0.4
 ```
 
 pip fetches each wheel from the catalog's server and checks it against
@@ -111,11 +119,17 @@ source on PyPI that it cannot build. A package with compiled code that
 the catalog does not have does not install yet: pip says that it could
 not build it.
 
-Your own index replaces Dukovo's. An `index-url` or `extra-index-url` in
-pip's configuration, in `PIP_INDEX_URL` or `PIP_EXTRA_INDEX_URL`, or on
-the command line (`--index-url`, `--extra-index-url`) leaves pip as it is
-elsewhere, with only the indexes you name. To read Dukovo's index with
-your own, name it too:
+bundled writes the index when it reads the catalog, as it does when you
+install the Python bundle, and reads it again daily; an index whose
+signatures have expired, because the catalog could not be read for that
+long, is taken away. With no index, pip reads PyPI alone, as elsewhere.
+
+Your own index replaces Dukovo's. An `index-url`, `extra-index-url` or
+`no-index` in pip's configuration, in `PIP_INDEX_URL`,
+`PIP_EXTRA_INDEX_URL` or `PIP_NO_INDEX`, or on the command line
+(`--index-url`, `--extra-index-url`, `--no-index`) leaves pip as it is
+elsewhere, with only the indexes and links you name. To read Dukovo's
+index with your own, name it too:
 
 ```
 $ pip install --extra-index-url https://pypi.example.org/simple \
@@ -123,8 +137,11 @@ $ pip install --extra-index-url https://pypi.example.org/simple \
 ```
 
 `prefer-binary` set in pip's configuration or in `PIP_PREFER_BINARY` is
-kept as you set it. A requirements file keeps pip's own rules: an
-`--index-url` line in it replaces every index, Dukovo's among them.
+kept as you set it. A requirements file keeps pip's own rules, and pip
+reads it after its command line: an `--index-url` line in it replaces
+every index, Dukovo's among them, and an `--extra-index-url` line adds
+to Dukovo's. pip still prefers wheels then; set `PIP_PREFER_BINARY=0`
+for it to choose as it does elsewhere.
 
 A compiled module that cannot load, because a library it needs is
 missing or lacks a symbol, fails its `import` with the reason, and the

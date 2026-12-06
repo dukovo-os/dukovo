@@ -1,25 +1,25 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! certd(8) keeps the machine's certificates, and Spark copies them for
-//! the services that name them (ADR 0512). certd makes this-machine as it
+//! certd(8) keeps the machine's certificates, and Spark copies them for the
+//! services that name them (ADR 0512). certd makes this-machine as it
 //! starts, and alice, who signs in as the owner, sees it in cert list, and
-//! cert check passes, with /system/state as readable as /var is. A test
-//! service that names it is given both files, its own and 0400, with the
-//! key's bytes certd's. Two cert renew runs a second apart, 10 seconds
-//! after the service started, have it sent one SIGHUP at once and the
-//! second 10 seconds later, and it then reads the newest. A certd that is
-//! not what it was could do five things to its folder, and each is
-//! refused with Spark's reason, with nothing of Spark's secrets reaching
-//! the service: a folder where the link is, a link out of the folder, a
-//! generation whose key is a link, a key of 65 KiB, and a named pipe for a
-//! key. A process that is not certd asking at certd's socket is refused
-//! and audited. A service file that names a certificate that does not
-//! exist does not start, and says so. A server certificate whose chain
-//! lacks its intermediate is refused with the issuer's name by cert add,
-//! and the whole chain is added, and cert list shows it with its days; a
-//! certificate that a service file names is not removed, and the message
-//! names the file.
+//! cert check passes, with /system/state root's alone to write, and as
+//! readable as /var is. A test service that names it is given both files,
+//! its own and 0400, with the key's bytes certd's. Two cert renew runs a
+//! second apart, 10 seconds after the service started, have it sent one
+//! SIGHUP at once and the second 10 seconds later, and it then reads the
+//! newest. A certd that is not what it was could do five things to its
+//! folder, and each is refused with Spark's reason, with nothing of Spark's
+//! secrets reaching the service: a folder where the link is, a link out of
+//! the folder, a generation whose key is a link, a key of 65 KiB, and a
+//! named pipe for a key. A process that is not certd asking at certd's
+//! socket is refused and audited. A service file that names a certificate
+//! that does not exist does not start, and says so. A server certificate
+//! whose chain lacks its intermediate is refused with the issuer's name by
+//! cert add, and the whole chain is added, and cert list shows it with its
+//! days; a certificate that a service file names is not removed, and the
+//! message names the file.
 
 use super::super::*;
 
@@ -117,15 +117,15 @@ fn certificates(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run(
         vm,
         &format!(
-            "cd; T={FILES}; echo \"state $(stat -c %a /system/state) host $(hostname)\"; cert \
+            "cd; T={FILES}; echo \"state $(stat -c '%U %a' /system/state) host $(hostname)\"; cert \
              check; echo \"check $?\"; cert list"
         ),
     )?;
-    vm.expect_screen(&["state 755 host ", "check 0", "NAME", "this-machine  self-signed"])?;
+    vm.expect_screen(&["state root 755 host ", "check 0", "NAME", "this-machine  self-signed"])?;
     let screen = vm.screen()?;
     let host = screen
         .iter()
-        .find_map(|line| line.trim().strip_prefix("state 755 host "))
+        .find_map(|line| line.trim().strip_prefix("state root 755 host "))
         .ok_or("the screen has no host")?
         .trim()
         .to_string();

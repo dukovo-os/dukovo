@@ -19,7 +19,8 @@
 //! pages before or after, never part of each. A role that fails a check,
 //! or a catalog that delegates none, takes the pages away; a catalog that
 //! cannot be read leaves them until the metadata they were written from
-//! expires.
+//! expires, and bundled, which reads a catalog with pages daily, takes
+//! them away then, as it starts and daily.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -255,7 +256,6 @@ pub fn tidy(public: &Path, kept: &[&str]) {
 }
 
 /// Whether `dir` holds an index.
-#[cfg(test)]
 #[must_use]
 pub fn written(dir: &Path) -> bool {
     dir.join(PYTHON).join(SIMPLE).join("index.html").is_file()

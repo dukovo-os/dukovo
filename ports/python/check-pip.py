@@ -10,7 +10,8 @@ applied but does nothing, or does it for another system, fails the build.
 It needs nothing the build machine's Python may lack (pip itself needs
 zlib and ssl, as its console output and its network code import them),
 so it imports the one module of the tags that has no such import and
-runs the installer's class and the option parser's from their source.
+runs the installer's class, the option parser's and the function that
+finds an index's pages from their source.
 """
 
 import __future__
@@ -199,20 +200,29 @@ class DukovoIndex(unittest.TestCase):
                 return 0
             raise ValueError(value)
 
-        namespace = {"optparse": optparse, "suppress": contextlib.suppress,
+        namespace = {"optparse": optparse, "suppress": contextlib.suppress, "os": os,
                      "sys": types.SimpleNamespace(platform="radix"),
                      "Configuration": Configuration, "ConfigurationError": Exception,
                      "UNKNOWN_ERROR": 2, "strtobool": strtobool,
                      "logger": types.SimpleNamespace(debug=lambda *args: None),
                      "CustomOptionParser": optparse.OptionParser}
         load_names(os.path.join(cls.tree, "pip", "_internal", "cli", "parser.py"),
-                   ["DUKOVO_INDEX", "ConfigOptionParser"], namespace)
+                   ["DUKOVO_INDEX", "DUKOVO_PAGES", "ConfigOptionParser"], namespace)
         cls.namespace = namespace
+        cls.pages = tempfile.TemporaryDirectory()
 
-    def parse(self, line, configured=(), platform_name="radix", index_options=True):
+    @classmethod
+    def tearDownClass(cls):
+        cls.pages.cleanup()
+
+    def parse(self, line, configured=(), platform_name="radix", index_options=True,
+              written=True):
         # What pip's install takes from the configuration files and PIP_
-        # variables, `configured` in their order, and the command line.
+        # variables, `configured` in their order, and the command line,
+        # with the index bundled writes there when `written`.
         self.namespace["sys"].platform = platform_name
+        pages = self.pages.name if written else os.path.join(self.pages.name, "none")
+        self.namespace["DUKOVO_PAGES"] = pages
 
         class Parser(self.namespace["ConfigOptionParser"]):
             def _get_ordered_configuration_items(self):
@@ -226,6 +236,10 @@ class DukovoIndex(unittest.TestCase):
                               action="append", default=[])
             parser.add_option("--prefer-binary", dest="prefer_binary",
                               action="store_true", default=False)
+            parser.add_option("--no-index", dest="no_index", action="store_true",
+                              default=False)
+            parser.add_option("-f", "--find-links", dest="find_links", action="append",
+                              default=[])
         parser.add_option("--quiet", dest="quiet", action="store_true", default=False)
         values, _ = parser.parse_args(line.split())
         return values
@@ -237,6 +251,9 @@ class DukovoIndex(unittest.TestCase):
     def test_with_nothing_of_the_persons_own_dukovos_index_is_added(self):
         dukovo = self.namespace["DUKOVO_INDEX"]
         self.assertEqual(dukovo, "file:///system/state/catalogs/dukovo/python/simple/")
+        pages = load_names(os.path.join(self.tree, "pip", "_internal", "cli", "parser.py"),
+                           ["DUKOVO_PAGES"], {})["DUKOVO_PAGES"]
+        self.assertEqual(pages + "/", dukovo.removeprefix("file://"))
         self.assertEqual(self.index(""), (self.pypi, [dukovo], True))
         self.assertEqual(self.index("--quiet"), (self.pypi, [dukovo], True))
         self.assertEqual(self.index("--prefer-binary"), (self.pypi, [dukovo], True))
@@ -249,6 +266,17 @@ class DukovoIndex(unittest.TestCase):
         self.assertEqual(self.index(f"--extra-index-url {mirror}"),
                          (self.pypi, [mirror], False))
         self.assertEqual(self.index(f"-i {mirror} --prefer-binary"), (mirror, [], True))
+
+    def test_an_index_bundled_has_not_written_leaves_pip_as_it_is(self):
+        self.assertEqual(self.index("", written=False), (self.pypi, [], False))
+        self.assertEqual(self.index("--prefer-binary", written=False), (self.pypi, [], True))
+
+    def test_no_index_leaves_the_persons_own_links_as_they_are(self):
+        line = "--no-index --find-links /home/alice/wheels"
+        self.assertEqual(self.index(line), (self.pypi, [], False))
+        self.assertEqual(self.index("", [("no-index", "yes")]), (self.pypi, [], False))
+        dukovo = self.namespace["DUKOVO_INDEX"]
+        self.assertEqual(self.index("-f /home/alice/wheels"), (self.pypi, [dukovo], True))
 
     def test_an_index_in_the_configuration_leaves_pip_as_it_is(self):
         mirror = "https://mirror.example/simple"
@@ -269,16 +297,41 @@ class DukovoIndex(unittest.TestCase):
         self.assertFalse(hasattr(values, "index_url"))
 
 
+class DukovoPages(unittest.TestCase):
+    tree = None
+
+    def test_a_project_dukovos_index_has_no_page_of_is_said_only_with_verbose(self):
+        said = []
+        logger = types.SimpleNamespace(
+            debug=lambda *args: said.append(("debug", args[1])),
+            warning=lambda *args: said.append(("warning", args[1])))
+        namespace = {"os": os, "logger": logger, "is_url": lambda url: "://" in url,
+                     "url_to_path": lambda url: url.removeprefix("file://")}
+        load_names(os.path.join(self.tree, "pip", "_internal", "index", "sources.py"),
+                   ["DUKOVO_INDEX", "build_source"], namespace)
+        dukovo = namespace["DUKOVO_INDEX"]
+        self.assertEqual(dukovo, "file:///system/state/catalogs/dukovo/python/simple/")
+        with tempfile.TemporaryDirectory() as empty:
+            for location in [dukovo + "numpy/", f"file://{empty}/simple/numpy/"]:
+                found = namespace["build_source"](
+                    location, candidates_from_page=None, page_validator=None,
+                    expand_dir=False, cache_link_parsing=False, project_name="numpy")
+                self.assertEqual(found, (location, None))
+            self.assertEqual(said, [("debug", dukovo + "numpy/"),
+                                    ("warning", f"file://{empty}/simple/numpy/")])
+
+
 def main(argv):
     if len(argv) != 2:
         sys.exit(__doc__)
     tree = os.path.abspath(argv[1])
-    Tags.tree = SharedObjects.tree = DukovoIndex.tree = tree
+    Tags.tree = SharedObjects.tree = DukovoIndex.tree = DukovoPages.tree = tree
     suite = unittest.TestSuite()
     loader = unittest.defaultTestLoader
     suite.addTests(loader.loadTestsFromTestCase(Tags))
     suite.addTests(loader.loadTestsFromTestCase(SharedObjects))
     suite.addTests(loader.loadTestsFromTestCase(DukovoIndex))
+    suite.addTests(loader.loadTestsFromTestCase(DukovoPages))
     result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1).run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)
 

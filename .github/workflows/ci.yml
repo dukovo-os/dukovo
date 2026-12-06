@@ -1011,8 +1011,8 @@ jobs:
           # `needs_code` says false only for a pull request whose files
           # are all documentation that no build or test reads, such as
           # docs/roadmap.md and docs/deferred.md, or the catalog's signed
-          # targets and Python packages' role (ADR 0916), which no build
-          # reads either: an image carries only
+          # targets, Python packages' role and paths taken out of it (ADR
+          # 0916), which no build reads either: an image carries only
           # the first root, and `./ob catalog verify` below checks the
           # signatures (ADR 0594). Markdown
           # with examples marked as tests counts as code: the
@@ -1020,7 +1020,7 @@ jobs:
           needs_code() {
             if [ "$GITHUB_EVENT_NAME" = pull_request ] \
               && ! git diff --name-only "$BASE" HEAD \
-                | grep -qvE '^[^/]+\.md$|^docs/[^/]+\.md$|^docs/(handbook|adr|design|images)/|^LICENSES/|^REUSE\.toml$|^catalog/metadata/(targets|python)\.json$' \
+                | grep -qvE '^[^/]+\.md$|^docs/[^/]+\.md$|^docs/(handbook|adr|design|images)/|^LICENSES/|^REUSE\.toml$|^catalog/metadata/(targets|python|python-removed)\.json$' \
               && ! git diff --name-only --diff-filter=d "$BASE" HEAD -- \
                   docs/handbook/src docs/guides docs/tutorials docs/runbooks \
                 | xargs -r -d '\n' grep -lE '^\s*```console test\s*$' | grep -q .; then

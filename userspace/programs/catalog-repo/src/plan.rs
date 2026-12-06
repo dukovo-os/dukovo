@@ -60,6 +60,20 @@ pub struct Plan {
     pub after: u64,
     /// What it changes.
     pub changes: Changes,
+    /// The bytes it is signed after.
+    pub followed: Followed,
+}
+
+/// The SHA-256, in hex, of the metadata a plan is signed after, as it
+/// was when the plan was made: a signing held to the plan's digest signs
+/// nothing if either file is other bytes by then, though its version is
+/// the same.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Followed {
+    /// `targets.json`'s, if there is one.
+    pub targets: Option<String>,
+    /// `python.json`'s, if there is one.
+    pub python: Option<String>,
 }
 
 impl Plan {
@@ -83,9 +97,11 @@ impl Plan {
     /// again a minute later has the same digest; and the bundles packed
     /// again, which sign nothing.
     ///
-    /// A plan that signs the `python` role covers it too: the role's
-    /// version it follows, each path added as it is listed, the paths
-    /// taken out, and whether it is signed again as it is.
+    /// It covers the SHA-256 of the `targets.json` it follows, and a plan
+    /// that signs the `python` role covers the role too: the version and
+    /// the SHA-256 of the `python.json` it follows, each path added as it
+    /// is listed, the paths taken out, and whether it is signed again as
+    /// it is.
     ///
     /// # Errors
     ///
@@ -109,6 +125,7 @@ impl Plan {
             "format": self.format(),
             "action": self.action.word(),
             "after": self.after,
+            "after_sha256": self.followed.targets,
             "added": added,
             "removed": sorted(&changes.removed),
             "verified": sorted(&changes.verified),
@@ -120,6 +137,7 @@ impl Plan {
                 python.added.iter().map(|(path, info)| (path.clone(), info.clone())).collect();
             value["python"] = json!({
                 "after": python.after,
+                "after_sha256": self.followed.python,
                 "added": added,
                 "removed": sorted(&python.removed),
                 "renew": python.renew,
@@ -138,8 +156,13 @@ impl Repo {
     ///
     /// If the targets cannot be read.
     pub fn plan(&self, action: Action, changes: Changes) -> Result<Plan, String> {
-        let after = self.targets()?.map_or(0, |targets| targets.signed.version);
-        Ok(Plan { action, after, changes })
+        let targets = self.targets()?;
+        let after = targets.as_ref().map_or(0, |targets| targets.signed.version);
+        let followed = Followed {
+            targets: targets.map(|targets| crate::sha256_of_data(&targets.bytes)),
+            python: self.python()?.map(|python| crate::sha256_of_data(&python.bytes)),
+        };
+        Ok(Plan { action, after, changes, followed })
     }
 
     /// The plan as a person reads it, and as Dukovo Ops shows it: the
@@ -306,6 +329,7 @@ impl Repo {
                 json!({
                     "path": r.path,
                     "signed_sha256": r.signed_sha256,
+                    "taken_out": r.taken_out,
                     "built_sha256": r.built_sha256,
                 })
             })
@@ -313,7 +337,7 @@ impl Repo {
         Ok(json!({
             "after": python.after,
             "version": python.after + 1,
-            "expires": tuf::repo::expires_in(days),
+            "expires": tuf::repo::expires_in(crate::python::days(days)),
             "added": added,
             "removed": removed,
             "rebuilt": rebuilt,

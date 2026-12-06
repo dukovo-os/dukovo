@@ -9,11 +9,14 @@
 //! a license of the GPL's family publishes the sdist it was built from
 //! beside it, as `python/sources/FILE`.
 //!
-//! The role is signed with the targets, by the same YubiKey: two
-//! signatures, so two touches, as the keys ask for one each. Both are
-//! made and checked before either file is written. A path once signed is
-//! never signed again as other bytes, as a bundle's version is not, and a
-//! wheel leaves the catalog only when `--remove` names it.
+//! The role is signed with the targets, by the same YubiKey in one call:
+//! one PIN, and two touches, as the keys ask for one each signature. Both
+//! are made and checked before either file is written. It is signed good
+//! for twice as long as the targets, and again with any batch whose
+//! targets would outlive it, so that it never runs out first. A path once
+//! signed is never signed again as other bytes, as a bundle's version is
+//! not; a wheel leaves the catalog only when `--remove` names it, and the
+//! paths taken out are kept in [`REMOVED`], never to be signed again.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,22 @@ pub const ROLE: &str = wheels::ROLE;
 /// The file in `out/wheels/` that lists what `ob wheels` built.
 pub const LIST: &str = "wheels.json";
 
+/// The file in `metadata/` that keeps each path the role has had taken
+/// out, with the SHA-256 it was signed as: none is signed again, so that
+/// a path the server and every cache keep as immutable never changes
+/// bytes.
+pub const REMOVED: &str = "python-removed.json";
+
+/// How many times the targets' days the role is signed good for.
+pub const LIFETIMES: i64 = 2;
+
+/// The days the role is signed good for when the targets are signed for
+/// `targets_days`.
+#[must_use]
+pub fn days(targets_days: i64) -> i64 {
+    targets_days.saturating_mul(LIFETIMES)
+}
+
 /// What a batch changes in the `python` role.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Python {
@@ -47,20 +66,25 @@ pub struct Python {
     /// something else.
     pub rebuilt: Vec<Rebuilt>,
     /// Whether the role is signed again with what it lists: when the
-    /// targets are renewed, or when the root's targets keys are no longer
-    /// those that signed it.
+    /// targets are renewed, when the root's targets keys are no longer
+    /// those that signed it, or when it would run out before the targets
+    /// signed with it, or within [`crate::WARN_DAYS`].
     pub renew: bool,
 }
 
-/// A wheel built again as other bytes than those the role lists.
+/// A wheel built again as other bytes than those the role lists, or a
+/// path built again that was taken out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rebuilt {
     /// Its path among the targets.
     pub path: String,
-    /// The SHA-256 of the bytes listed, in hex.
+    /// The SHA-256 of the bytes signed, in hex.
     pub signed_sha256: String,
     /// The SHA-256 of the bytes built, in hex.
     pub built_sha256: String,
+    /// Whether the path was taken out of the role, and so is not signed
+    /// again, whatever its bytes.
+    pub taken_out: bool,
 }
 
 impl Python {
@@ -92,11 +116,19 @@ impl Python {
         }
         lines.extend(self.removed.iter().map(|path| format!("- {path}")));
         lines.extend(self.rebuilt.iter().map(|rebuilt| {
-            format!(
-                "= {}: built again as other bytes; the signed wheel stays, as a path is never \
-                 signed again as others",
-                rebuilt.path
-            )
+            if rebuilt.taken_out {
+                format!(
+                    "= {}: taken out of the catalog before, so it is not signed again: give it \
+                     a new version",
+                    rebuilt.path
+                )
+            } else {
+                format!(
+                    "= {}: built again as other bytes; the signed wheel stays, as a path is \
+                     never signed again as others",
+                    rebuilt.path
+                )
+            }
         }));
         if self.renew && self.added.is_empty() && self.removed.is_empty() {
             lines.push(format!("~ {ROLE}.json signed again as it is"));
@@ -139,10 +171,7 @@ fn read_built(dir: &Path) -> Result<Vec<Built>, String> {
                 .ok_or_else(|| named(format!("a wheel has no {key}")))
         };
         let (file, python) = (text("file")?, text("python")?);
-        if !wheels::is_file_name(&file)
-            || python.is_empty()
-            || !python.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        {
+        if !wheels::is_file_name(&file) || !is_python_line(&python) {
             return Err(named(format!("{file} of Python {python} cannot name a file")));
         }
         built.push(Built {
@@ -158,6 +187,12 @@ fn read_built(dir: &Path) -> Result<Vec<Built>, String> {
         });
     }
     Ok(built)
+}
+
+/// Whether `line` is a line of Python as `ob wheels` names its folders:
+/// numbers with a dot between each, such as `3.12`.
+fn is_python_line(line: &str) -> bool {
+    line.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A wheel's target, `python/FILE.whl`, and what the role lists for it,
@@ -268,11 +303,52 @@ impl Repo {
         read(&self.metadata(&format!("{ROLE}.json")))
     }
 
+    /// The paths the role has had taken out, each with the SHA-256 it was
+    /// signed as ([`REMOVED`]); none before any was.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be read or is not such a map.
+    pub fn python_removed(&self) -> Result<BTreeMap<String, String>, String> {
+        let file = self.metadata(REMOVED);
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(format!("{}: {e}", file.display())),
+        }
+    }
+
+    /// Adds the paths `changes` takes out of the role `old` to [`REMOVED`],
+    /// each with the SHA-256 `old` lists for it.
+    pub(crate) fn record_python_removed(
+        &self,
+        changes: &Python,
+        old: Option<&Loaded<Targets>>,
+    ) -> Result<(), String> {
+        if changes.removed.is_empty() {
+            return Ok(());
+        }
+        let listed = old.map_or_default(|old| old.signed.signed.targets.clone());
+        let mut removed = self.python_removed()?;
+        for path in &changes.removed {
+            let target = listed.get(path).ok_or(format!("{path} is not listed"))?;
+            removed.insert(path.clone(), sha256_of(&target.hashes));
+        }
+        let mut bytes = serde_json::to_vec_pretty(&removed).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        crate::write(&self.metadata(REMOVED), &bytes)
+    }
+
     /// What signing the wheels `wheels.json` in `wheels` lists, with the
     /// sdists in `sources` of those whose license asks for it, and taking
-    /// out `remove` would change in the `python` role. With `renew`, the
-    /// role is signed again though nothing changes, when there is one; so
-    /// it is when the root's targets keys did not sign it.
+    /// out `remove` would change in the `python` role, with targets signed
+    /// for `days`. A path the role took out before is not signed again. With
+    /// `renew`, the role is signed again though nothing changes, when there
+    /// is one; so it is when the root's targets keys did not sign it, and
+    /// when it would run out before the targets signed with it would, or
+    /// within [`crate::WARN_DAYS`].
     ///
     /// # Errors
     ///
@@ -286,24 +362,34 @@ impl Repo {
         sources: Option<&Path>,
         remove: &[String],
         renew: bool,
+        days: i64,
     ) -> Result<Python, String> {
         let old = self.python()?;
         let listed = old.as_ref().map_or_default(|p| p.signed.signed.targets.clone());
+        let taken_out = self.python_removed()?;
         let mut changes =
             Python { after: old.as_ref().map_or(0, |p| p.signed.version), ..Python::default() };
-        let mut consider = |path: String, info: Value, file: PathBuf| match listed.get(&path) {
-            Some(old)
-                if sha256_of(&old.hashes)
-                    == info["hashes"]["sha256"].as_str().unwrap_or_default()
-                    && info["length"] == old.length => {}
-            Some(old) => changes.rebuilt.push(Rebuilt {
-                signed_sha256: sha256_of(&old.hashes),
-                built_sha256: info["hashes"]["sha256"].as_str().unwrap_or_default().into(),
-                path,
-            }),
-            None => {
-                changes.files.insert(path.clone(), file);
-                changes.added.insert(path, info);
+        let mut consider = |path: String, info: Value, file: PathBuf| {
+            let built = info["hashes"]["sha256"].as_str().unwrap_or_default().to_string();
+            match (listed.get(&path), taken_out.get(&path)) {
+                (Some(old), _)
+                    if sha256_of(&old.hashes) == built && info["length"] == old.length => {}
+                (Some(old), _) => changes.rebuilt.push(Rebuilt {
+                    signed_sha256: sha256_of(&old.hashes),
+                    built_sha256: built,
+                    path,
+                    taken_out: false,
+                }),
+                (None, Some(signed)) => changes.rebuilt.push(Rebuilt {
+                    signed_sha256: signed.clone(),
+                    built_sha256: built,
+                    path,
+                    taken_out: true,
+                }),
+                (None, None) => {
+                    changes.files.insert(path.clone(), file);
+                    changes.added.insert(path, info);
+                }
             }
         };
         for built in wheels.map(read_built).transpose()?.unwrap_or_default() {
@@ -346,13 +432,17 @@ impl Repo {
         if let Some(old) = &old {
             let root = self.root()?.ok_or("there is no root yet")?;
             let unsigned = old.signed.verified_by(&root.signed.signed, "targets").is_err();
-            changes.renew = renew || unsigned;
+            // Signed again before it would run out while the targets hold,
+            // which would take the whole catalog down with it.
+            let now = tuf::time::now();
+            let until = now.saturating_add(days.max(crate::WARN_DAYS).saturating_mul(86_400));
+            changes.renew = renew || unsigned || old.signed.expires < until;
         }
         Ok(changes)
     }
 
     /// The role's next `signed` part, with `changes`, after `old`, to be
-    /// signed with the targets.
+    /// signed with targets good for `days`.
     pub(crate) fn next_python(
         changes: &Python,
         old: Option<&Loaded<Targets>>,
@@ -367,7 +457,7 @@ impl Repo {
             listed.remove(path);
         }
         listed.extend(changes.added.clone());
-        Ok(repo::targets(version, &repo::expires_in(days), &listed))
+        Ok(repo::targets(version, &repo::expires_in(self::days(days)), &listed))
     }
 
     /// Checks `bytes`, the role signed anew, against `targets`, the targets
@@ -484,12 +574,22 @@ pub(crate) mod tests {
         assert!(source_target(&dir.join("sources"), &built[0]).unwrap_err().contains("pins"));
         // No list is no wheels; a list that names a file outside is refused.
         assert!(read_built(&dir.join("none")).unwrap().is_empty());
-        std::fs::write(dir.join(LIST), r#"{"wheels": [{"file": "../x.whl", "python": "3.12"}]}"#)
-            .unwrap();
-        assert!(read_built(&dir).is_err());
-        std::fs::write(dir.join(LIST), r#"{"wheels": [{"file": "x.whl", "python": ".."}]}"#)
-            .unwrap();
-        assert!(read_built(&dir).is_err());
+        // Each entry has every field, so that only the one changed is wrong.
+        let listed: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIST)).unwrap()).unwrap();
+        let entry = listed["wheels"][0].clone();
+        let with = |key: &str, value: &str| {
+            let mut entry = entry.clone();
+            entry[key] = value.into();
+            std::fs::write(dir.join(LIST), json!({ "wheels": [entry] }).to_string()).unwrap();
+            read_built(&dir)
+        };
+        assert!(with("python", "3.13").is_ok());
+        assert!(with("file", "../markupsafe-3.0.4-py3-none-any.whl").is_err());
+        for line in ["..", ".", "", "3.", ".12", "3..12", "3.12/..", "3.1a"] {
+            let err = with("python", line).err().unwrap_or_else(|| panic!("{line:?} is taken"));
+            assert!(err.contains("cannot name a file"), "{line:?}: {err}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

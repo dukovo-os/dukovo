@@ -488,7 +488,7 @@ mod tests {
     /// Makes in `dir` a repository whose targets delegate `python/*` to
     /// the role `python`, signed by `delegated`, which `signer` signs and
     /// which lists two wheels; gives its root.
-    fn delegating_repository(dir: &Path, delegated: &P256, signer: &P256) -> Vec<u8> {
+    fn delegating_repository(dir: &Path, delegated: &P256, signer: &P256, listed: bool) -> Vec<u8> {
         let (online, _) = Ed25519::generate().unwrap();
         let offline = P256::new();
         let expires = expires_in(30);
@@ -519,10 +519,10 @@ mod tests {
         ]);
         let python_file = sign(&targets(1, &expires, &wheels), &[signer]).unwrap();
         put(&dir.join("metadata/1.python.json"), &python_file);
-        let meta_files = BTreeMap::from([
-            ("targets.json".to_string(), meta(1, &targets_file)),
-            ("python.json".to_string(), meta(1, &python_file)),
-        ]);
+        let mut meta_files = BTreeMap::from([("targets.json".to_string(), meta(1, &targets_file))]);
+        if listed {
+            meta_files.insert("python.json".to_string(), meta(1, &python_file));
+        }
         let snapshot_file = sign(&snapshot(1, &expires, &meta_files), &[&online]).unwrap();
         put(&dir.join("metadata/1.snapshot.json"), &snapshot_file);
         let timestamp_file = sign(&timestamp(1, &expires, 1, &snapshot_file), &[&online]).unwrap();
@@ -537,7 +537,7 @@ mod tests {
     fn a_delegated_role_is_read_whole_and_checked() {
         let good = scratch("delegated");
         let delegated = P256::new();
-        let root_file = delegating_repository(&good, &delegated, &delegated);
+        let root_file = delegating_repository(&good, &delegated, &delegated, true);
         let base = Url::parse(&format!("file://{}/", good.display())).unwrap();
         let metadata = base.resolve("metadata/").unwrap();
         let client = good.join("client");
@@ -554,7 +554,7 @@ mod tests {
         assert!(unloaded.contains("python-extra is not loaded"), "{unloaded}");
 
         let forged = scratch("delegated-forged");
-        let root_file = delegating_repository(&forged, &delegated, &P256::new());
+        let root_file = delegating_repository(&forged, &delegated, &P256::new(), true);
         let base = Url::parse(&format!("file://{}/", forged.display())).unwrap();
         let client = forged.join("client");
         crate::init(&client, &root_file).unwrap();
@@ -564,8 +564,22 @@ mod tests {
             matches!(err, crate::Error::Metadata(crate::metadata::Error::Unsigned { .. })),
             "{err}"
         );
-        std::fs::remove_dir_all(&good).unwrap();
-        std::fs::remove_dir_all(&forged).unwrap();
+
+        // A role the targets delegate, and that is served, but that the
+        // snapshot leaves out, is refused: the snapshot pins every role.
+        let unlisted = scratch("delegated-unlisted");
+        let root_file = delegating_repository(&unlisted, &delegated, &delegated, false);
+        let base = Url::parse(&format!("file://{}/", unlisted.display())).unwrap();
+        let client = unlisted.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &base.resolve("metadata/").unwrap(), None).unwrap();
+        let err = updater.role("python", "targets").unwrap_err().to_string();
+        assert!(err.contains("python is delegated but snapshot does not list it"), "{err}");
+        assert!(!client.join("python.json").exists(), "nothing of it is kept");
+        assert!(updater.target("python/a-1.0-py3-none-any.whl").is_err());
+        for dir in [good, forged, unlisted] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Makes in `dir` a repository of one target, `system/1.0.json`, whose
