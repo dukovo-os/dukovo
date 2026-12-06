@@ -84,6 +84,7 @@ jobs:
           packages: >-
             gcc flex gawk scdoc mandoc zstd
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
@@ -177,6 +178,7 @@ jobs:
           packages: >-
             gcc flex gawk scdoc mandoc zstd
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       - name: Make the other user and move the checkout to its place
         run: |
