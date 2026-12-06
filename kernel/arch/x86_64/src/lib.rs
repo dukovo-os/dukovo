@@ -611,6 +611,10 @@ impl Devices for Arch {
         serial::line_open(open);
     }
 
+    fn serial_line_log_always() {
+        serial::log_always();
+    }
+
     fn serial_line_send(bytes: &[u8]) -> usize {
         serial::line_send(bytes)
     }

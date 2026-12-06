@@ -348,6 +348,8 @@ impl Devices for Arch {
 
     fn serial_line_open(_open: bool) {}
 
+    fn serial_line_log_always() {}
+
     fn serial_line_send(_bytes: &[u8]) -> usize {
         0
     }

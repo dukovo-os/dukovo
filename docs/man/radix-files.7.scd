@@ -255,8 +255,8 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	From Phase 14 the board's first serial port, COM1, is the terminal
 	_ttyS0_, at 115200 baud until its settings change it, on which
 	*serial-console*(8) runs the installer, a shell or the sign-in; the
-	kernel log stays off the line while a program has it open (ADR
-	0318). From Phase 14b _audio_ holds the sound outputs, root's alone
+	kernel log stays off the line while a program has it open, until a
+	shutdown begins (ADRs 0318 and 0932). From Phase 14b _audio_ holds the sound outputs, root's alone
 	(mode 0600): _virtio_*N* for a virtio sound card, _default_, a link
 	to the one in use, and _speech_, which plays on it for the screen
 	reader and takes it from any other program. A program plays on one

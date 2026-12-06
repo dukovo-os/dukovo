@@ -13,6 +13,12 @@
 //! cannot be done with interrupts masked. The watchdog's methods go to
 //! [`crate::watchdog`] (ADR 0143).
 //!
+//! Spark says when an ordered shutdown begins (`begin_shutdown`, ADR
+//! 0932): the kernel log then goes out on every serial console, those a
+//! sign-in has open too ([`crate::serial::log_to_open_lines`]), and the
+//! last line before a restart or a halt leaves each port before the
+//! machine ends.
+//!
 //! The host of a virtual machine asks it to shut down ([`host_asked`]) as
 //! a press of the button, or to restart ([`host_asked_restart`], ADR 0424)
 //! through the notification Spark gave `notify_restart`.
@@ -28,8 +34,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_abi::errors::Kernel;
 use radix_abi::power::{
-    self as abi, HaltArgs, NotifyButtonArgs, NotifyRestartArgs, PetWatchdogArgs, PowerOffArgs,
-    RestartArgs, StartWatchdogArgs, StartWatchdogResults, StopWatchdogArgs,
+    self as abi, BeginShutdownArgs, HaltArgs, NotifyButtonArgs, NotifyRestartArgs, PetWatchdogArgs,
+    PowerOffArgs, RestartArgs, StartWatchdogArgs, StartWatchdogResults, StopWatchdogArgs,
 };
 use radix_cap::{Capability, ObjectKind, Rights};
 use radix_hal::{Cpu, Devices, Platform, Smp, Timer};
@@ -206,6 +212,9 @@ fn run(_: usize) {
         if !end_told {
             end_told = true;
             if !tell_spark() {
+                // The kernel ends the machine itself, so it shows it on
+                // every serial console, as Spark has it shown.
+                crate::serial::log_to_open_lines();
                 log_error!("Power: nothing listens for the power button; powering off at once");
                 forced_power_off();
             }
@@ -215,6 +224,7 @@ fn run(_: usize) {
             } else {
                 (OVERHEAT_GRACE_NS, "it overheated")
             };
+            crate::serial::log_to_open_lines();
             log_error!(
                 "Power: the machine is still on {} s after {why}; powering it off",
                 grace / 1_000_000_000
@@ -234,6 +244,7 @@ fn forced_power_off() -> ! {
     crate::acpi::power_off();
     Arch::power_off();
     log_error!("Power: this machine cannot be powered off by the kernel; halting it");
+    crate::serial::flush();
     Arch::stop_other_cpus();
     Arch::halt()
 }
@@ -251,7 +262,7 @@ fn wind_down() {
     // The screen is the log's again, whatever program held it, so the last
     // lines show.
     console::give_back();
-    // As do the PCI serial ports, which a thread sends to.
+    // As do the serial ports besides COM1, which a thread sends to.
     crate::serial::flush();
 }
 
@@ -313,6 +324,12 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
             }
             return answer(label, 0, [0; 8]);
         }
+        abi::BEGIN_SHUTDOWN => {
+            BeginShutdownArgs::decode(args)?;
+            cap.check(ObjectKind::Power, Rights::CONTROL).map_err(cap_error)?;
+            crate::serial::log_to_open_lines();
+            return answer(label, 0, [0; 8]);
+        }
         abi::POWER_OFF => {
             PowerOffArgs::decode(args)?;
             End::PowerOff
@@ -347,10 +364,14 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
         End::Restart => {
             info!("Power: restarting");
             crashlog::set_ending(Ending::Restarted);
+            // The serial thread sends no more, and a reset drops what a
+            // port has not sent.
+            crate::serial::flush();
             Arch::reset()
         }
         End::Halt => {
             info!("Power: the system is halted; it is safe to turn the machine off");
+            crate::serial::flush();
             Arch::stop_other_cpus();
             Arch::halt()
         }

@@ -103,6 +103,16 @@ slow port such as a BMC's Serial-over-LAN before the sign-in does (ADRs
 0908 and 0909). At 115200 baud a full ring takes under 6 seconds; at
 9600 baud over a minute.
 
+Once a shutdown begins, which *spark*(8) tells the kernel before it
+stops the first service, the log goes out on every port that carries
+it, one a program has open too, from that moment on, as Linux's serial
+consoles show a shutdown; closing a port then no longer skips what it
+has not sent. The kernel's last lines before it powers the machine off,
+restarts or halts it wait until they have left every port, the
+transmitter's shift register included, as Linux's 8250 console waits
+for both of its transmit registers to empty, since a reset drops what a
+port still holds (ADR 0932).
+
 # TYPING
 
 What is typed on a port reaches its terminal by the port's interrupt

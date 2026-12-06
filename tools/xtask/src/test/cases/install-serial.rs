@@ -24,14 +24,17 @@
 //! to the port, where alice signs in with the password typed in the
 //! screens. There *serial* lists the port as the primary console, and
 //! with alice's password it narrows the kernel log to ttyS0, shows the
-//! menu on COM1, and refuses a port the computer lacks.
+//! menu on COM1, and refuses a port the computer lacks. The power button
+//! then shuts the system down, which the port shows though alice's
+//! session still holds it, from Spark's line to the kernel's last (ADR
+//! 0932).
 
 use super::super::*;
 use super::install_uefi::INSTALL_DISKS;
 
 pub const CASE: Case = Case {
     name: "install-serial",
-    about: "With no screen and two serial ports, the stick's serial console entry offers the installer on each and runs its screens on the one Enter is pressed on, read as a 100 by 30 terminal at the far end, which tells its size, while the other port says where the installer runs and has root's shell: Live console and back through root's shell, every page answered by keys on the port, Restart from Done; the disk boots alone, with the console flags from the serial settings the installer wrote, the sign-in on the serial port, and serial listing and changing them",
+    about: "With no screen and two serial ports, the stick's serial console entry offers the installer on each and runs its screens on the one Enter is pressed on, read as a 100 by 30 terminal at the far end, which tells its size, while the other port says where the installer runs and has root's shell: Live console and back through root's shell, every page answered by keys on the port, Restart from Done; the disk boots alone, with the console flags from the serial settings the installer wrote, the sign-in on the serial port, serial listing and changing them, and the shutdown shown on the port the session holds",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As the Install Dukovo (serial console) entry gives it: the test
@@ -237,6 +240,9 @@ fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.send("echo \"la\"\"st: $(last -n 1 alice | grep -c ' ttyS0 ')\"\r")?;
     vm.expect_terminal(&["last: 1"])?;
 
+    // The shutdown shows on the port, which alice's session still holds.
     vm.press_power_button()?;
+    vm.expect("spark: shutting down to power off: stopping")?;
+    vm.expect("Power: powering off (ACPI S5")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }

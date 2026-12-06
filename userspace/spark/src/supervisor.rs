@@ -52,7 +52,9 @@
 //! 0470): each service of a group gets its own stop signal at once, and
 //! its domain is stopped once its own timeout has passed; the group is
 //! done when each of them has ended. Then Spark calls the power
-//! capability (radix-power(2)). Pressing
+//! capability (radix-power(2)); it tells the kernel first, as the
+//! shutdown begins (`begin_shutdown`, ADR 0932), so that the serial
+//! consoles show it even where a sign-in holds one. Pressing
 //! the power button, which the kernel tells of through another
 //! notification (`notify_button`), powers the machine off the same way,
 //! at once, as systemd-logind's default HandlePowerKey=poweroff does. The
@@ -2751,6 +2753,13 @@ impl Supervisor {
         let time = now();
         match self.shutdown {
             Some(Shutdown::Pending { end, at }) if at <= time => {
+                // From here on the kernel log, this line first, goes out on
+                // the serial consoles that a sign-in holds too. Only what
+                // those consoles show depends on it, so a failure is no
+                // reason to stop.
+                if let Some(power) = self.power {
+                    let _ = power::begin_shutdown(&SYS, power);
+                }
                 let running = self.services.iter().filter(|s| s.state.pid().is_some());
                 println!(
                     "spark: shutting down to {}: stopping {} services",
