@@ -386,6 +386,89 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Makes in `dir` a repository whose targets delegate `python/*` to
+    /// the role `python`, signed by `delegated`, which `signer` signs and
+    /// which lists two wheels; gives its root.
+    fn delegating_repository(dir: &Path, delegated: &P256, signer: &P256) -> Vec<u8> {
+        let (online, _) = Ed25519::generate().unwrap();
+        let offline = P256::new();
+        let expires = expires_in(30);
+        let roles = [
+            ("root", vec![offline.key()], 1),
+            ("targets", vec![offline.key()], 1),
+            ("snapshot", vec![online.key()], 1),
+            ("timestamp", vec![online.key()], 1),
+        ];
+        let root_file = sign(&root(1, &expires, &roles, true), &[&offline]).unwrap();
+        put(&dir.join("metadata/1.root.json"), &root_file);
+        let mut top = targets(1, &expires, &BTreeMap::new());
+        top["delegations"] = json!({
+            "keys": { delegated.key().id(): delegated.key() },
+            "roles": [{
+                "name": "python",
+                "keyids": [delegated.key().id()],
+                "threshold": 1,
+                "paths": ["python/*"],
+                "terminating": true,
+            }],
+        });
+        let targets_file = sign(&top, &[&offline]).unwrap();
+        put(&dir.join("metadata/1.targets.json"), &targets_file);
+        let wheels = BTreeMap::from([
+            ("python/a-1.0-py3-none-any.whl".to_string(), file_info(b"a")),
+            ("python/b-2.0-py3-none-any.whl".to_string(), file_info(b"b")),
+        ]);
+        let python_file = sign(&targets(1, &expires, &wheels), &[signer]).unwrap();
+        put(&dir.join("metadata/1.python.json"), &python_file);
+        let meta_files = BTreeMap::from([
+            ("targets.json".to_string(), meta(1, &targets_file)),
+            ("python.json".to_string(), meta(1, &python_file)),
+        ]);
+        let snapshot_file = sign(&snapshot(1, &expires, &meta_files), &[&online]).unwrap();
+        put(&dir.join("metadata/1.snapshot.json"), &snapshot_file);
+        let timestamp_file = sign(&timestamp(1, &expires, 1, &snapshot_file), &[&online]).unwrap();
+        put(&dir.join("metadata/timestamp.json"), &timestamp_file);
+        root_file
+    }
+
+    /// A delegated role is read whole through its delegator, and refused
+    /// when a key the delegation does not name signs it, or when the
+    /// snapshot does not list it.
+    #[test]
+    fn a_delegated_role_is_read_whole_and_checked() {
+        let good = scratch("delegated");
+        let delegated = P256::new();
+        let root_file = delegating_repository(&good, &delegated, &delegated);
+        let base = Url::parse(&format!("file://{}/", good.display())).unwrap();
+        let metadata = base.resolve("metadata/").unwrap();
+        let client = good.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &metadata, None).unwrap();
+        let role = updater.role("python", "targets").unwrap();
+        let mut paths: Vec<&String> = role.signed.targets.keys().collect();
+        paths.sort();
+        assert_eq!(paths, ["python/a-1.0-py3-none-any.whl", "python/b-2.0-py3-none-any.whl"]);
+        assert!(client.join("python.json").is_file(), "the role is kept");
+        let missing = updater.role("bundles", "targets").unwrap_err().to_string();
+        assert!(missing.contains("snapshot does not list it"), "{missing}");
+        let unloaded = updater.role("python", "python-extra").unwrap_err().to_string();
+        assert!(unloaded.contains("python-extra is not loaded"), "{unloaded}");
+
+        let forged = scratch("delegated-forged");
+        let root_file = delegating_repository(&forged, &delegated, &P256::new());
+        let base = Url::parse(&format!("file://{}/", forged.display())).unwrap();
+        let client = forged.join("client");
+        crate::init(&client, &root_file).unwrap();
+        let mut updater = Updater::new(&client, &base.resolve("metadata/").unwrap(), None).unwrap();
+        let err = updater.role("python", "targets").unwrap_err();
+        assert!(
+            matches!(err, crate::Error::Metadata(crate::metadata::Error::Unsigned { .. })),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&good).unwrap();
+        std::fs::remove_dir_all(&forged).unwrap();
+    }
+
     /// Makes in `dir` a repository of one target, `system/1.0.json`, whose
     /// metadata all expired yesterday, signed by one Ed25519 key; gives its
     /// root.

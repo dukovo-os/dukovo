@@ -86,10 +86,45 @@ Packages written in Python alone install and work. A package with code
 in C or Rust installs from a wheel built for Dukovo, whose platform tag
 is `dukovo_1_0_x86_64`, and Python loads its compiled modules as it
 does on Linux. pip never takes a wheel built for Linux, whose libraries
-do not load on Dukovo. PyPI has no wheels for Dukovo, and Dukovo has no
-C compiler for pip to build one from a package's source, so such a
-package does not install from PyPI yet: pip says that it could not
-build it.
+do not load on Dukovo, and Dukovo has no C compiler for pip to build one
+from a package's source.
+
+### Dukovo's wheels
+
+Dukovo's catalog publishes the packages built for Dukovo as wheels, signed
+with the same keys as its bundles. Each time bundled reads the catalog and
+every signature checks, it writes an index of them that pip reads, in
+`/system/state/catalogs/dukovo/python/simple/`. pip on Dukovo reads that
+index beside PyPI, with nothing to set up, in a virtual environment as
+anywhere, and says so:
+
+```
+$ pip install markupsafe
+Looking in indexes: https://pypi.org/simple, file:///system/state/catalogs/dukovo/python/simple/
+```
+
+pip fetches each wheel from the catalog's server and checks it against
+the SHA-256 that the index gives, so it installs only what the catalog
+signed, whoever serves it. pip also prefers a wheel to a package's
+source, so that it takes Dukovo's wheel of a package rather than a newer
+source on PyPI that it cannot build. A package with compiled code that
+the catalog does not have does not install yet: pip says that it could
+not build it.
+
+Your own index replaces Dukovo's. An `index-url` or `extra-index-url` in
+pip's configuration, in `PIP_INDEX_URL` or `PIP_EXTRA_INDEX_URL`, or on
+the command line (`--index-url`, `--extra-index-url`) leaves pip as it is
+elsewhere, with only the indexes you name. To read Dukovo's index with
+your own, name it too:
+
+```
+$ pip install --extra-index-url https://pypi.example.org/simple \
+    --extra-index-url file:///system/state/catalogs/dukovo/python/simple/ flask
+```
+
+`prefer-binary` set in pip's configuration or in `PIP_PREFER_BINARY` is
+kept as you set it. A requirements file keeps pip's own rules: an
+`--index-url` line in it replaces every index, Dukovo's among them.
 
 A compiled module that cannot load, because a library it needs is
 missing or lacks a symbol, fails its `import` with the reason, and the

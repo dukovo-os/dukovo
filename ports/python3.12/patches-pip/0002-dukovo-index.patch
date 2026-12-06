@@ -1,0 +1,88 @@
+SPDX-FileCopyrightText: 2008-present The pip developers
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+Dukovo's index of the Python packages built for it
+
+On Dukovo (sys.platform "radix"), pip reads the index of the Python
+packages built for Dukovo beside the index it reads anywhere else, and
+prefers a wheel to building one from its source (ADR 0916). bundled(8)
+writes the index, a simple index (PEP 503), from the wheels Dukovo's
+catalog signs, in /system/state/catalogs/dukovo/python/simple/, and only
+after every check of the catalog's signatures passes; each link carries
+the wheel's SHA-256, which pip checks what it fetches against. pip reads
+it as a file, so nothing on the network can change what it lists.
+
+A person's own index replaces it: when a configuration file or a PIP_
+variable sets index-url or extra-index-url, or the command line gives
+--index-url or --extra-index-url, pip is as it is elsewhere; a
+prefer-binary of their own is kept. The parser leaves index_url, and
+prefer_binary when nothing sets it, as None until check_values, so that
+a value the command line gives is told from none. A requirements file
+keeps pip's own rules: an --index-url there replaces every index.
+
+The patch applies to the files of pip's wheel, unpacked, with -p1.
+
+diff --git a/pip/_internal/cli/parser.py b/pip/_internal/cli/parser.py
+--- a/pip/_internal/cli/parser.py
++++ b/pip/_internal/cli/parser.py
+@@ -14,6 +14,14 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
++# On Dukovo, pip reads the index of the Python packages built for Dukovo,
++# which bundled(8) writes from what Dukovo's catalog signs (ADR 0916),
++# beside the index it reads anywhere else, and prefers a wheel to building
++# one. An index-url or extra-index-url of the person's own, in a
++# configuration file, a PIP_ variable or on the command line, leaves pip
++# as it is elsewhere, and so does a prefer-binary of their own.
++DUKOVO_INDEX = "file:///system/state/catalogs/dukovo/python/simple/"
++
+ 
+ class PrettyHelpFormatter(optparse.IndentedHelpFormatter):
+     """A prettier/less verbose help formatter for optparse."""
+@@ -287,8 +295,44 @@
+             if isinstance(default, str):
+                 opt_str = option.get_opt_string()
+                 defaults[option.dest] = option.check_value(opt_str, default)
++        self._dukovo_defaults(defaults)
+         return optparse.Values(defaults)
+ 
++    def _dukovo_defaults(self, defaults: dict[str, Any]) -> None:
++        """On Dukovo, when no configuration file or PIP_ variable sets an
++        index, leaves the index and prefer-binary to check_values: they are
++        None until then, so that a value the command line gives is told
++        from none."""
++        self._dukovo_index = False
++        if sys.platform != "radix" or self.get_option("--index-url") is None:
++            return
++        configured = set()
++        for key, _ in self._get_ordered_configuration_items():
++            option = self.get_option("--" + key)
++            if option is not None:
++                configured.add(option.dest)
++        if configured & {"index_url", "extra_index_urls"}:
++            return
++        self._dukovo_index = True
++        defaults["index_url"] = None
++        if "prefer_binary" not in configured and self.get_option("--prefer-binary"):
++            defaults["prefer_binary"] = None
++
++    def check_values(
++        self, values: optparse.Values, args: list[str]
++    ) -> tuple[optparse.Values, list[str]]:
++        """On Dukovo, with no index of the person's own, adds Dukovo's and
++        turns prefer-binary on, unless the command line gave either."""
++        if getattr(self, "_dukovo_index", False):
++            given = values.index_url is not None or bool(values.extra_index_urls)
++            if values.index_url is None:
++                values.index_url = self.defaults["index_url"]
++            if not given:
++                values.extra_index_urls = [DUKOVO_INDEX]
++            if getattr(values, "prefer_binary", False) is None:
++                values.prefer_binary = not given
++        return super().check_values(values, args)
++
+     def error(self, msg: str) -> NoReturn:
+         self.print_usage(sys.stderr)
+         self.exit(UNKNOWN_ERROR, f"{msg}\n")

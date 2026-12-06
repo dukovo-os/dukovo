@@ -110,13 +110,24 @@ impl Server {
     /// deploys what changed, as `ob catalog deploy` does, and has the
     /// server publish it.
     fn deploy(&self, version: &str) {
+        self.deploy_with(version, &[]);
+    }
+
+    /// [`Server::deploy`], with the bundle in a folder of its own and
+    /// `sign` given `options` too, such as the wheels to sign with it.
+    fn deploy_with(&self, version: &str, options: &[&str]) {
         let (repo, incoming) =
             (self.path("repository"), self.path("var/lib/dukovo-catalog-incoming"));
-        let bundle = bundle(&self.root, version);
+        let folder = self.root.join(format!("bundles-{version}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        bundle(&folder, version);
         let store = self.store.display().to_string();
         let key = self.test_key.display().to_string();
-        let bundle = bundle.display().to_string();
-        catalog_repo(&repo, &["sign", "--yes", "--key", &key, "--store", &store, &bundle]);
+        let folder = folder.display().to_string();
+        let mut sign =
+            vec!["sign", "--yes", "--key", &key, "--store", &store, "--bundles", &folder];
+        sign.extend(options);
+        catalog_repo(&repo, &sign);
         for folder in ["catalog", "store"] {
             let _ = std::fs::remove_dir_all(incoming.join(folder));
         }
@@ -124,7 +135,11 @@ impl Server {
             (repo.join("keys"), incoming.join("catalog/keys")),
             (repo.join("metadata"), incoming.join("catalog/metadata")),
             (self.store.join("bundles"), incoming.join("store/bundles")),
+            (self.store.join("python"), incoming.join("store/python")),
         ] {
+            if !from.exists() {
+                continue;
+            }
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             let status = Command::new("cp").arg("-R").arg(from).arg(to).status().unwrap();
             assert!(status.success());
@@ -188,6 +203,37 @@ fn bundle(dir: &Path, version: &str) -> PathBuf {
         zip.add(&dkv::zip::Input { path: name, executable: false, data }).unwrap();
     }
     zip.finish().unwrap();
+    path
+}
+
+/// A wheel of the project `example-tool` for any Python, under the LGPL,
+/// in `dir/3.12/`, listed in `dir/wheels.json` as `ob wheels` lists it,
+/// with its sdist in `dir/sources/`: the wheel's file.
+fn wheel(dir: &Path) -> PathBuf {
+    let file = "example_tool-1.0-py3-none-any.whl";
+    let mut zip = dkv::zip::Writer::new(Vec::new());
+    let metadata = "Metadata-Version: 2.1\nName: example-tool\nVersion: 1.0\n";
+    for (path, data) in [
+        ("example_tool/__init__.py", b"".as_slice()),
+        ("example_tool-1.0.dist-info/METADATA", metadata.as_bytes()),
+    ] {
+        zip.add(&dkv::zip::Input { path, executable: false, data }).unwrap();
+    }
+    let data = zip.finish().unwrap();
+    let path = dir.join("3.12").join(file);
+    std::fs::create_dir_all(dir.join("3.12")).unwrap();
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::write(&path, &data).unwrap();
+    let sdist = b"the source";
+    std::fs::write(dir.join("sources/example_tool-1.0.tar.gz"), sdist).unwrap();
+    let sha256 = |bytes: &[u8]| dkv::sums::hex(&dkv::sums::sha256(bytes));
+    let list = serde_json::json!({ "wheels": [{
+        "file": file, "sha256": sha256(&data), "size": data.len(), "project": "example-tool",
+        "version": "1.0", "python": "3.12", "license": "LGPL-3.0-or-later",
+        "sdist": "https://files.pythonhosted.org/packages/example_tool-1.0.tar.gz",
+        "sdist_sha256": sha256(sdist),
+    }]});
+    std::fs::write(dir.join("wheels.json"), list.to_string()).unwrap();
     path
 }
 
@@ -346,5 +392,37 @@ fn a_canary_that_is_not_green_holds_the_catalogs_waves_and_a_green_one_frees_the
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let _ = std::fs::remove_dir_all(&server.root);
+}
+
+#[test]
+fn wheels_are_deployed_beside_the_bundles_and_served_by_name() {
+    let server = server("wheels");
+    let wheels = server.root.join("wheels");
+    let file = wheel(&wheels);
+    let (built, sources) = (wheels.display().to_string(), wheels.join("sources"));
+    let sources = sources.display().to_string();
+    server.deploy_with("1.0.0", &["--wheels", &built, "--sources", &sources]);
+    let home = server.path("var/lib/dukovo-catalog");
+    assert!(home.join("store/python/example_tool-1.0-py3-none-any.whl").is_file());
+    assert!(home.join("store/python/sources/example_tool-1.0.tar.gz").is_file());
+    let read = |served: &Path| {
+        let url = format!("file://{}/", served.display());
+        let said = catalog_repo(&home.join("repo"), &["served", "--json", &url]);
+        serde_json::from_str::<serde_json::Value>(&said).unwrap()
+    };
+    let (served, _) = server.signed();
+    let by_name = served.join("python/example_tool-1.0-py3-none-any.whl");
+    assert_eq!(std::fs::read(&by_name).unwrap(), std::fs::read(&file).unwrap());
+    assert!(served.join("python/sources/example_tool-1.0.tar.gz").is_file());
+    assert_eq!(read(&served)["python"].as_array().unwrap().len(), 2);
+    // A batch of bundles alone keeps the wheels served as they were.
+    server.deploy("1.0.1");
+    let (served, _) = server.signed();
+    assert_eq!(
+        std::fs::read(served.join("python/example_tool-1.0-py3-none-any.whl")).unwrap(),
+        std::fs::read(&file).unwrap()
+    );
+    assert_eq!(read(&served)["python"][0]["path"], "python/example_tool-1.0-py3-none-any.whl");
     let _ = std::fs::remove_dir_all(&server.root);
 }

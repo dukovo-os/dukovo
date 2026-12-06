@@ -78,8 +78,11 @@ and `bundle install` read the catalog from it (ADR 0383).
 ## Signing a batch
 
 `./ob catalog sign` packs the catalog's bundles into `out/bundles/`, as
-`./ob ports` does, then lists what would change, asks, and signs the next
-targets: one PIN and one touch for the whole batch. Targets are good for
+`./ob ports` does, and builds the wheels into `out/wheels/`, as `./ob
+wheels` does, then lists what would change, asks, and signs the next
+targets: one PIN and one touch for the whole batch. A batch that changes
+the Python packages signs `metadata/python.json` too, with the same
+YubiKey: a second PIN and touch (see below). Targets are good for
 half a year, so sign at least that often, even when nothing has changed;
 `./ob catalog status` warns a month before. Once it is published (below),
 `./ob catalog pr` records it in the repository.
@@ -102,7 +105,25 @@ withdraw` takes the same three.
 
 `./ob catalog sign --renew` signs the targets again as they are, to renew
 their dates. It reads no bundle and packs nothing, and is refused when a
-bundle is named or `--remove` is given.
+bundle is named or `--remove` is given. It signs `metadata/python.json`
+again too, when there is one: two touches.
+
+## Python packages
+
+The wheels `./ob wheels` builds for Dukovo (ADR 0915) are signed into a
+role of their own, `python`, which the targets delegate to the same keys
+(ADR 0916): `metadata/python.json` lists each wheel as
+`python/FILE.whl`, with its project, version, tags and the versions of
+Python it takes, and, for a package under a license of the GPL's family,
+the sdist it was built from as `python/sources/FILE`. `sign` signs the
+wheels `out/wheels/wheels.json` lists that the role does not, and their
+sdists from `target/wheels/sources/`. A wheel built again as other bytes
+is kept as signed, on a line that starts with `=`, as a bundle's version
+is; `--remove python/FILE` takes a wheel out. The plan of a batch that
+signs the role is of format 2 and lists the wheels in a `python` object;
+Dukovo Ops shows them in the review. The server serves each wheel by its
+name under `catalog/python/`, and bundled on each computer writes the
+index pip reads from the role, once its signatures check.
 
 A bundle whose ID and version the targets list already is never signed
 again as other bytes. Every port packs as other bytes after any commit, so
@@ -179,16 +200,18 @@ URL.
 
 `./ob catalog verify` runs the same check as step 1 on its own and prints
 one line, such as `catalog: root 1, targets version 2 signed by c81a7cbb…,
-9 bundles, good until 2027-05-20`. CI runs it on every pull request, and
-a pull request that changes only `metadata/targets.json` skips the code
-jobs. It fails once the targets or the root expire, which is what the
+9 bundles, good until 2027-05-20`, with the number of wheels after the
+bundles' once there are any. CI runs it on every pull request, and a pull
+request that changes only `metadata/targets.json` and
+`metadata/python.json` skips the code jobs. It fails once the targets or the root expire, which is what the
 warning in `./ob catalog status` a month ahead is for.
 
 ## Dukovo Ops
 
 Dukovo Ops runs this whole flow from its Catalog page: prepare (`sign
---preview`, no key), a review of the exact list, signing with one touch
-(`sign --expect`), deploy and `pr`. Each step is the command above.
+--preview`, no key), a review of the exact list, signing with one touch,
+or two for a batch with wheels (`sign --expect`), deploy and `pr`. Each
+step is the command above.
 
 ## Waves
 

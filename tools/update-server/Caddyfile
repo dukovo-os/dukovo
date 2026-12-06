@@ -32,8 +32,10 @@
 	# What a client asks for first, which changes: never kept stale.
 	@current path /catalog/metadata/timestamp.json /catalog/metadata/root.json /system/metadata/timestamp.json /system/metadata/root.json
 	header @current Cache-Control "no-cache"
-	# Everything else is named by its version or hash, so never changes.
-	@named path /catalog/metadata/*.*.json /catalog/targets/* /system/metadata/*.*.json /system/targets/* /system/files/*
+	# Everything else is named by its version or hash, so never changes;
+	# so do the Python packages pip fetches by name, as a name is never
+	# signed again as other bytes (ADR 0916).
+	@named path /catalog/metadata/*.*.json /catalog/targets/* /catalog/python/* /system/metadata/*.*.json /system/targets/* /system/files/*
 	header @named Cache-Control "public, max-age=31536000, immutable"
 
 	header Strict-Transport-Security "max-age=31536000"

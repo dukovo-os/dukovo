@@ -2245,6 +2245,23 @@ _target/userspace/_).
 	read and none taken out, to renew their expiry; it packs nothing, and
 	is refused when a bundle is named or *--remove* is given.
 
+	*sign* also signs the catalog's Python packages (ADR 0916): it builds
+	the wheels as *wheels* does, after the ports, and signs those
+	_out/wheels/wheels.json_ lists that the catalog does not, into the
+	targets role *python*, which the targets delegate to their own keys,
+	with the sdists in _target/wheels/sources/_ that a package under a
+	license of the GPL's family publishes beside its wheels. A batch that
+	changes them signs _catalog/metadata/python.json_ too, with the same
+	YubiKey: a second PIN and touch. A wheel built again as other bytes is
+	kept as signed, on a line that starts with *=*. *--remove*
+	_python/FILE_ takes a wheel out; an sdist leaves only with the wheels
+	built from it. *--renew* signs _python.json_ again too. The plan of a
+	batch that signs the role is of format 2, with a *python* object: the
+	role's version it follows and makes, each wheel or sdist added (its
+	project, version, tags, the versions of Python it takes, length and
+	SHA-256), taken out or built again, and whether it is renewed; the
+	digest covers it. Any other plan is of format 1.
+
 	*--preview* lists the change, writes the plan to
 	_out/catalog/plan.json_ and prints a line saying which targets
 	version would be signed and until when, then *Plan:* and the plan's
@@ -2309,9 +2326,11 @@ _target/userspace/_).
 	_releases/keys/online.json_ (see *release*), and fails if a different
 	one is there. It can run again, to update the server. *deploy* sends
 	_catalog/keys/_ and _catalog/metadata/_ whole, as one *tar* stream
-	that replaces the folders the server held, and the signed bundles in
-	_out/catalog/store/_ that the server does not hold yet, which it is
-	asked for by name, as another; the server publishes them with its
+	that replaces the folders the server held, and the signed bundles and
+	Python packages in _out/catalog/store/_ that the server does not hold
+	yet, which it is asked for by name, as others; the server serves each
+	Python package by its name too, under _python/_, where pip's links
+	point, and publishes them with its
 	online key, or keeps what it served and says why; then *deploy*
 	checks what the server serves. The server signs the timestamp again
 	every six hours, and the snapshot when it has two days left. Each day
@@ -2320,7 +2339,8 @@ _target/userspace/_).
 	to (ADR 0389); so *sign* needs _catalog/keys/online.json_. *check*
 	reads a catalog served at _url_, by default
 	_https://updates.dukovo.org/catalog/_, as a new computer would, from
-	the first root in _catalog/metadata/_, and fetches every bundle; the
+	the first root in _catalog/metadata/_, and fetches every bundle and
+	Python package; the
 	one that *deploy* ends with is the same, so none is needed after it.
 	*status* lists the roles' versions and expiry, the keys and the
 	bundles that *sign* would add; with *--json* it prints the same as
@@ -2329,17 +2349,22 @@ _target/userspace/_).
 	*rebuilt* (versions packed again as other bytes, each with *files*,
 	which is _[]_ when the files are the same, the files that differ, or
 	null when they were not compared, and *next*, the build
-	*--next-build* would give it), for Dukovo Ops. *served* of
+	*--next-build* would give it), *wheels* (the wheels and sdists of
+	_out/wheels/_ not yet signed) and *wheels_rebuilt*, for Dukovo Ops.
+	*served* of
 	catalog-repo, which *updates status* runs, reads what the server
 	serves without fetching the bundles.
 
 	*verify* checks _catalog/_ offline, as a computer checks what it is
 	served: every root from the first signed by its own keys and by the
 	one before, the targets signed by the newest root's keys and not
-	expired, and every target under the path its ID and version give. It
-	prints one line, such as _catalog: root 1, targets version 2 signed
-	by c81a7cbb…, 9 bundles, good until 2027-05-20_, and exits 1 with
-	the reason otherwise. CI runs it on every pull request (ADR 0594).
+	expired, and every target under the path its ID and version give;
+	and _python.json_, when the targets delegate the role, as they must
+	when there is one, signed as they delegate it, not expired, and each
+	wheel listed as its name says. It prints one line, such as _catalog:
+	root 1, targets version 2 signed by c81a7cbb…, 9 bundles, good until
+	2027-05-20_, with the number of wheels after the bundles' when there
+	are any, and exits 1 with the reason otherwise. CI runs it on every pull request (ADR 0594).
 	*since* of catalog-repo lists what the targets changed since those in
 	a file.
 

@@ -25,9 +25,14 @@ usage: catalog-repo --repo DIR [--yubikey-helper PROGRAM] [--key FILE]... COMMAN
        key new FILE NAME [ROLE]...       make an Ed25519 key, its secret in FILE
        root [--days N]                   sign the next root, from keys/
        sign [--days N] [--remove PATH]... [--verified ID]... [--renew]
+            [--wheels DIR] [--sources DIR]
             [--yes | --preview FILE | --expect DIGEST] [BUNDLE]...
                                          sign the next targets: one touch a batch,
                                          the bundles in --bundles DIR by default;
+                                         the wheels wheels.json in --wheels DIR
+                                         lists are signed into the python role, a
+                                         second touch, with the sdists in --sources
+                                         DIR that their licenses ask for;
                                          a bundle of an ID given with --verified is
                                          listed as one whose publisher the catalog
                                          vouches for; a version listed already as
@@ -63,7 +68,7 @@ usage: catalog-repo --repo DIR [--yubikey-helper PROGRAM] [--key FILE]... COMMAN
        check URL                         read what URL serves from the first root
        served [--json] URL               what URL serves, read from the first root as
                                          a computer does, without fetching the bundles
-       status [--json]                    the roles' versions, expiry and keys";
+       status [--json]                   the roles' versions, expiry and keys";
 
 struct Options {
     repo: Option<PathBuf>,
@@ -85,6 +90,8 @@ struct Options {
     store: Option<PathBuf>,
     out: Option<PathBuf>,
     bundles: Option<PathBuf>,
+    wheels: Option<PathBuf>,
+    sources: Option<PathBuf>,
     plan: Option<PathBuf>,
     canaries: Option<PathBuf>,
     reports: Option<PathBuf>,
@@ -114,6 +121,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         store: None,
         out: None,
         bundles: None,
+        wheels: None,
+        sources: None,
         plan: None,
         canaries: None,
         reports: None,
@@ -140,6 +149,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--store" => options.store = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--bundles" => options.bundles = Some(value()?.into()),
+            "--wheels" => options.wheels = Some(value()?.into()),
+            "--sources" => options.sources = Some(value()?.into()),
             "--plan" => options.plan = Some(value()?.into()),
             "--canaries" => options.canaries = Some(value()?.into()),
             "--reports" => options.reports = Some(value()?.into()),
@@ -271,9 +282,15 @@ fn run(options: &Options) -> Result<ExitCode, String> {
             );
         }
         ["check", url] => {
-            let count = repo.check_url(url)?;
+            let (bundles, python) = repo.check_url(url)?;
+            let python = if python == 0 {
+                String::new()
+            } else {
+                format!(" and all {python} Python packages")
+            };
             println!(
-                "{url}: the client reads it from the first root and fetches all {count} bundles."
+                "{url}: the client reads it from the first root and fetches all {bundles} \
+                 bundles{python}."
             );
         }
         ["served", url] => served(&repo, options, url)?,
@@ -312,6 +329,11 @@ fn settle(
     if plan.changes.is_empty() && plan.action != Action::Withdraw {
         println!("Nothing has changed; signing again renews targets' expiry.");
     }
+    if plan.changes.python.signs() {
+        println!(
+            "The batch signs the Python packages' role too: the YubiKey asks for a second touch."
+        );
+    }
     for line in plan.changes.lines() {
         println!("{line}");
     }
@@ -322,6 +344,9 @@ fn settle(
             written["targets"]["version"],
             written["targets"]["expires"].as_str().unwrap_or("?")
         );
+        if let Some(python) = written.get("python") {
+            println!("Python packages' version {} would be signed with it.", python["version"]);
+        }
         println!("Plan: {}", file.display());
         return Ok(false);
     }
@@ -341,8 +366,16 @@ fn settle(
     Ok(true)
 }
 
+/// `--remove`'s paths: those of the targets', and those of the `python`
+/// role's.
+fn removed(options: &Options) -> (Vec<String>, Vec<String>) {
+    options.remove.iter().cloned().partition(|path| !path.starts_with(dkv::wheels::PREFIX))
+}
+
 /// `sign [BUNDLE]...`: signs the next targets with the bundles named, or
-/// those in `--bundles`, or with none when `--renew`.
+/// those in `--bundles`, or with none when `--renew`, and the `python`
+/// role with the wheels in `--wheels`, unless `--renew` or bundles are
+/// named.
 fn sign(
     repo: &Repo,
     options: &Options,
@@ -359,9 +392,13 @@ fn sign(
         [] => bundles_in(options.bundles.as_deref()),
         named => named.iter().map(PathBuf::from).collect(),
     };
-    let changes =
-        repo.changes(&bundles, &options.remove, &options.verified, options.store.as_deref())?;
+    let (remove, remove_python) = removed(options);
+    let mut changes =
+        repo.changes(&bundles, &remove, &options.verified, options.store.as_deref())?;
     changes.rebuilds_say_why()?;
+    let wheels = options.wheels.as_deref().filter(|_| !options.renew && named.is_empty());
+    let sources = options.sources.as_deref();
+    changes.python = repo.python_changes(wheels, sources, &remove_python, options.renew)?;
     let action = if options.renew { Action::Renew } else { Action::Sign };
     let plan = repo.plan(action, changes)?;
     let days = options.days.unwrap_or(expires_days("targets"));
@@ -371,6 +408,16 @@ fn sign(
     let store = options.store.as_ref().ok_or("--store is needed")?;
     let version = repo.sign_targets(&plan.changes, &bundles, store, &signers()?, days)?;
     println!("Signed targets version {version}.");
+    say_python(repo, &plan.changes)
+}
+
+/// Says which version of the `python` role a batch that signed it made.
+fn say_python(repo: &Repo, changes: &Changes) -> Result<(), String> {
+    if changes.python.signs()
+        && let Some(python) = repo.python()?
+    {
+        println!("Signed the Python packages' role, version {}.", python.signed.version);
+    }
     Ok(())
 }
 
@@ -409,7 +456,8 @@ fn withdraw(
     let reason = needed(&options.reason, "--reason")?;
     let since = u64::try_from(options.now.unwrap_or_else(tuf::time::now))
         .map_err(|_| "--now takes seconds since 1970")?;
-    let changes = repo.withdraw(&id, &version, &kind, &reason, since)?;
+    let mut changes = repo.withdraw(&id, &version, &kind, &reason, since)?;
+    changes.python = repo.python_changes(None, None, &[], false)?;
     let plan = repo.plan(Action::Withdraw, changes)?;
     let days = options.days.unwrap_or(expires_days("targets"));
     if !settle(repo, options, &plan, days, "Sign this withdrawal into the catalog?")? {
@@ -418,7 +466,7 @@ fn withdraw(
     let store = options.store.as_ref().ok_or("--store is needed")?;
     let signed = repo.sign_targets(&plan.changes, &[], store, &signers()?, days)?;
     println!("Signed targets version {signed}.");
-    Ok(())
+    say_python(repo, &plan.changes)
 }
 
 /// The canaries that are not green, by their reports in `--reports` at
@@ -629,6 +677,13 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
             "role": "targets", "version": targets.signed.version, "expires": targets.signed.expires
         }));
     }
+    let mut wheels_listed = 0;
+    if let Some(python) = repo.python()? {
+        wheels_listed = python.signed.signed.targets.len();
+        roles.push(json!({
+            "role": "python", "version": python.signed.version, "expires": python.signed.expires
+        }));
+    }
     let keys: Vec<Value> = keys::read_all(&repo.keys_dir())?
         .iter()
         .map(|key| {
@@ -672,15 +727,32 @@ fn status_value(repo: &Repo, options: &Options) -> Result<Value, String> {
             })
         })
         .collect();
+    let python =
+        repo.python_changes(options.wheels.as_deref(), options.sources.as_deref(), &[], false)?;
+    let wheels: Vec<Value> = python
+        .added
+        .iter()
+        .map(|(path, info)| {
+            json!({
+                "path": path,
+                "project": info["custom"]["project"],
+                "version": info["custom"]["version"],
+            })
+        })
+        .collect();
+    let wheels_rebuilt: Vec<&String> = python.rebuilt.iter().map(|r| &r.path).collect();
     Ok(json!({
         "roles": roles,
         "bundles_listed": listed,
+        "wheels_listed": wheels_listed,
         "keys": keys,
         "unsigned": {
             "added": added,
             "removed": changes.removed,
             "verified": verified,
             "rebuilt": rebuilt,
+            "wheels": wheels,
+            "wheels_rebuilt": wheels_rebuilt,
         },
         "warn_days": WARN_DAYS,
     }))
@@ -712,6 +784,10 @@ fn status(repo: &Repo) -> Result<(), String> {
             println!("  {} bundles listed", targets.signed.signed.targets.len());
         }
         None => println!("targets: none yet"),
+    }
+    if let Some(python) = repo.python()? {
+        line("python", python.signed.version, python.signed.expires);
+        println!("  {} Python packages listed", python.signed.signed.targets.len());
     }
     for key in keys::read_all(&repo.keys_dir())? {
         let holder = key.yubikey.map_or("a file".to_string(), |serial| format!("YubiKey {serial}"));

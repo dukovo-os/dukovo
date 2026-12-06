@@ -322,6 +322,28 @@ impl Updater {
         self.trusted.targets(role).ok_or_else(|| Error::Url(format!("{role} did not load")))
     }
 
+    /// The targets role `role`, which `delegator`, a role already loaded,
+    /// delegates, whole: the kept one if it is still the one, or the
+    /// repository's, checked as a search for a target checks it (TUF 5.6).
+    /// A reader of every target a role lists, such as a package index,
+    /// takes only the paths the delegation gives the role: a role may list
+    /// others, which a search never finds in it. Refreshes first if that
+    /// has not been done.
+    ///
+    /// # Errors
+    ///
+    /// If `delegator` is not loaded or does not delegate `role`, the
+    /// snapshot does not list `role`, or it fails a check.
+    pub fn role(&mut self, role: &str, delegator: &str) -> Result<&Signed<Targets>, Error> {
+        if self.trusted.targets("targets").is_none() {
+            self.refresh()?;
+        }
+        if self.trusted.targets(delegator).is_none() {
+            return Err(Error::Url(format!("{delegator} is not loaded, so {role} cannot be")));
+        }
+        self.load_targets(role, delegator)
+    }
+
     /// The target `path`, found by searching the delegations depth first
     /// in their order (TUF 5.6.7): `None` if no role that may list it
     /// does. Refreshes first if that has not been done.

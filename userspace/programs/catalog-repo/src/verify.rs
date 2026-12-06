@@ -4,13 +4,15 @@
 //! The catalog in the source tree checked offline as a computer checks
 //! what it is served: the chain of roots from the first, the targets
 //! signed by the newest root's keys, nothing expired, and every bundle
-//! listed under the path its ID and version give. CI runs it on every
-//! change, so a pull request that records a signing is checked without a
-//! build (ADR 0594).
+//! listed under the path its ID and version give, and the Python
+//! packages, when there are any, signed as the targets delegate them and
+//! each listed as its name says (ADR 0916). CI runs it on every change, so
+//! a pull request that records a signing is checked without a build (ADR
+//! 0594).
 
-use tuf::metadata::{Root, Signed, Targets};
+use tuf::metadata::{Delegator as _, Root, Signed, Targets};
 
-use crate::Repo;
+use crate::{Repo, python};
 
 /// What a catalog that verifies holds.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub struct Verified {
     pub signed_by: Vec<String>,
     /// How many bundles the targets list.
     pub bundles: usize,
+    /// How many wheels the `python` role lists, if there is one.
+    pub wheels: Option<usize>,
     /// When the targets expire, in seconds since 1970; the root's expiry
     /// when no targets are signed yet.
     pub expires: i64,
@@ -43,8 +47,10 @@ impl Verified {
         }
         let keys: Vec<String> =
             self.signed_by.iter().map(|id| format!("{}…", id.get(..8).unwrap_or(id))).collect();
+        let wheels = self.wheels.map_or_else(String::new, |count| format!(", {count} wheels"));
         format!(
-            "catalog: root {}, targets version {} signed by {}, {} bundles, good until {date}",
+            "catalog: root {}, targets version {} signed by {}, {} bundles{wheels}, good until \
+             {date}",
             self.root,
             self.targets,
             keys.join(" and "),
@@ -60,7 +66,9 @@ impl Repo {
     /// newest of them, and has not expired; `targets.json`, if there is
     /// one, is signed by the newest root's targets keys, has not expired,
     /// and lists each bundle as `bundles/ID-VERSION.dkv` of its own ID,
-    /// less any line, and version.
+    /// less any line, and version; and `python.json`, if the targets
+    /// delegate it, as they must when there is one, is signed as they
+    /// delegate it, has not expired, and lists each wheel as its name says.
     ///
     /// # Errors
     ///
@@ -106,6 +114,7 @@ impl Repo {
                 targets: 0,
                 signed_by: Vec::new(),
                 bundles: 0,
+                wheels: None,
                 expires: root.expires,
             });
         };
@@ -124,6 +133,7 @@ impl Repo {
             ));
         }
         check_paths(&targets)?;
+        let wheels = self.verify_python(&targets.signed, now)?;
         let keyids = root.signed.roles.get("targets").map_or_default(|role| role.keyids.clone());
         let mut signed_by: Vec<String> =
             targets.signatures.keys().filter(|id| keyids.contains(id)).cloned().collect();
@@ -133,8 +143,49 @@ impl Repo {
             targets: targets.version,
             signed_by,
             bundles: targets.signed.targets.len(),
+            wheels,
             expires: targets.expires,
         })
+    }
+
+    /// Checks `python.json` against `targets` at `now` and gives how many
+    /// wheels it lists; none when the targets delegate no such role.
+    fn verify_python(&self, targets: &Targets, now: i64) -> Result<Option<usize>, String> {
+        let role = python::ROLE;
+        let delegated = targets.role(role).is_some();
+        let Some(python) = self.python()? else {
+            return if delegated {
+                Err(format!("the targets delegate {role} and there is no {role}.json"))
+            } else {
+                Ok(None)
+            };
+        };
+        if !delegated {
+            return Err(format!("there is a {role}.json and the targets do not delegate it"));
+        }
+        let python = python.signed;
+        python.verified_by(targets, role).map_err(|e| {
+            format!("{role}.json is not signed by the keys the targets delegate it to: {e}")
+        })?;
+        if python.expired(now) {
+            return Err(format!(
+                "{role} version {} expired at {}: sign it again with `sign --renew`",
+                python.version,
+                tuf::time::format(python.expires)
+            ));
+        }
+        for path in python.signed.targets.keys() {
+            if !targets
+                .delegations
+                .as_ref()
+                .is_some_and(|d| d.roles_for(path).iter().any(|(r, _)| r == role))
+            {
+                return Err(format!(
+                    "{role}.json lists {path}, which the targets do not delegate it"
+                ));
+            }
+        }
+        python::check_role(&python.signed).map(Some).map_err(|e| format!("{role}.json: {e}"))
     }
 }
 
