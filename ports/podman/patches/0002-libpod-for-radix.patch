@@ -16,6 +16,8 @@ for FreeBSD are copied to _radix.go with the changes Radix needs:
   libpod/runtimestats reads it, in a package that builds on every system
   so that its test runs where Podman is built;
 - podman top and pod top run ps in the container;
+- a container's oom_score_adj is its own, as Hull keeps it, and is not
+  clamped to a value Podman reads from /proc/self, which Radix has not;
 - the host's memory, uptime and processors come from /processes (info);
 - the disk usage of the graph root is read with statvfs;
 - the files named for FreeBSD alone take radix beside it, and the
@@ -238,7 +240,7 @@ index c14be24..e39a02e 100644
  	}
  	if err := c.relabel(secretFile, c.config.MountLabel, false); err != nil {
 diff --git a/libpod/container_internal_common.go b/libpod/container_internal_common.go
-index cfa2f64..c564ebc 100644
+index cfa2f64..177fc0b 100644
 --- a/libpod/container_internal_common.go
 +++ b/libpod/container_internal_common.go
 @@ -1,4 +1,4 @@
@@ -357,6 +359,18 @@ index cfa2f64..c564ebc 100644
  			return nil
  		}
  	}
+@@ -3276,6 +3283,11 @@ func (c *Container) umask() (uint32, error) {
+ }
+ 
+ func maybeClampOOMScoreAdj(oomScoreValue int) (int, error) {
++	// On Radix a container's score is its own: Hull keeps it and linuxd
++	// shows it, and nothing Podman inherits bounds it.
++	if runtime.GOOS == "radix" {
++		return oomScoreValue, nil
++	}
+ 	v, err := os.ReadFile("/proc/self/oom_score_adj")
+ 	if err != nil {
+ 		return oomScoreValue, err
 diff --git a/libpod/container_internal_radix.go b/libpod/container_internal_radix.go
 new file mode 100644
 index 0000000..e686639
