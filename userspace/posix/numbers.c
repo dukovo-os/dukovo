@@ -161,13 +161,19 @@ static void process_one(void) {
 	uint32_t child = start_inside();
 	uint64_t one = machine_of(child);
 	struct radix_number_space_info_results info;
-	// Its first line comes once it has adopted an orphan.
+	// It has adopted the orphan once the space holds two processes, the
+	// second numbered 3 or more: on the way there it holds process 1 and
+	// the child (2), then the grandchild too, then the child's end.
+	struct radix_number_pair settled[8];
+	struct radix_number_space_list_results seen_list;
 	for(int i = 0; i < 1000; i++) {
-		CHECK(radix_number_space_info(space_slot, &info) == 0);
-		if(info.count >= 2)
+		CHECK(radix_number_space_list(space_slot, settled, sizeof(settled), &seen_list) == 0);
+		if(seen_list.count == 2 && settled[1].number >= 3)
 			break;
 		usleep(10000);
 	}
+	CHECK(radix_number_space_info(space_slot, &info) == 0);
+	CHECK(info.count == 2);
 	CHECK(info.first == one);
 	CHECK(local_of(one) == 1);
 	// Its space, as a runtime that joins a running container takes it
