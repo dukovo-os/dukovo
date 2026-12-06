@@ -25,7 +25,8 @@ files of the systems that have the signal.
 
 The users of a root file system are read from its files through
 securejoin, with no chroot, which a person may not make
-(pkg/chrootuser).
+(pkg/chrootuser). A program on Radix does not chroot, so root's copier
+works in its own process, as a person's does (copier/syscall_unix.go).
 
 The owners and modes the copier gives the files it writes, and the files
 a step's container is given, go through storage's idtools (SafeChown,
@@ -77,7 +78,11 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/copier/hardlink_uint64.go b/go.podman.i
 diff -ruN a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
 --- a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
 +++ b/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go
-@@ -9,6 +9,7 @@
+@@ -6,13 +6,18 @@
+ 	"errors"
+ 	"fmt"
+ 	"os"
++	"runtime"
  	"syscall"
  	"time"
  
@@ -85,7 +90,15 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go b/go.podman.io_b
  	"golang.org/x/sys/unix"
  )
  
-@@ -46,12 +47,14 @@
+-var canChroot = os.Getuid() == 0
++// canChroot is whether root's copier works in a chroot of a subprocess. A
++// program on Radix does not chroot, so there root's copier works in its
++// own process, as a person's does everywhere.
++var canChroot = os.Getuid() == 0 && runtime.GOOS != "radix"
+ 
+ func chroot(root string) (bool, error) {
+ 	if canChroot {
+@@ -46,12 +51,14 @@
  	return unix.Mkfifo(path, mode)
  }
  
@@ -102,7 +115,7 @@ diff -ruN a/go.podman.io_buildah@v1.46.0/copier/syscall_unix.go b/go.podman.io_b
  	// if the kernel rejects the ID mapping, provide an actionable hint
  	if err != nil && errors.Is(err, syscall.EINVAL) {
  		return fmt.Errorf("%w: check that your subuid/subgid ranges are large enough to cover %d:%d", err, uid, gid)
-@@ -60,7 +63,7 @@
+@@ -60,7 +67,7 @@
  }
  
  func lchown(path string, uid, gid int) error {
