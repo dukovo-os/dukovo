@@ -38,9 +38,13 @@ monitor with status 1 and conmon's message on its standard error.
 
 Unless *--sync* is given, the monitor forks and its parent writes
 *--conmon-pidfile*, the child's number, and ends, so that Podman, which
-waits for its child, goes on. The child leads a session of its own, takes
-the pipes Podman made, and becomes the subreaper of its descendants, so
-that the end of the container's process is seen whoever its parent was.
+waits for its child, goes on. The child leads a session of its own, points
+its standard streams at _/dev/null_, as conmon's does, takes the pipes
+Podman made, and becomes the subreaper of its descendants, so that the end
+of the container's process is seen whoever its parent was. Podman reads
+the standard error of a container's monitor with a terminal until its end,
+which a child that kept it would hold back for as long as the container
+runs.
 
 The pipes are seqpacket pairs whose numbers the environment gives:
 
@@ -177,7 +181,9 @@ record loses it, where conmon keeps it waiting. *oom* is found by reading
 *--replace-listen-pid* and the seccomp notification options are read and
 do nothing, and *journald* is refused. The monitor does not set a log
 level beyond warnings: what it says goes to its standard error as
-*[conmon:e]:* and *[conmon:w]:* lines, not to the syslog.
+*[conmon:e]:* and *[conmon:w]:* lines, and once the child has let go of
+its streams, to the system log (_/devices/kmsg_, as *logger*(1) writes),
+with or without *--syslog*.
 
 # EXIT STATUS
 

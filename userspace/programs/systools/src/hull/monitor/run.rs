@@ -38,8 +38,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use sysapi::Pid;
+use sysapi::fd::{self, Standard};
 use sysapi::process::{self, Fork};
-use sysapi::{Pid, fd};
 
 use super::Stream;
 use super::args::{ArgsError, Invocation, Options, parse};
@@ -119,6 +120,9 @@ pub fn run(options: &Options) -> i32 {
             if let Err(failure) = process::new_session() {
                 warn(&format!("Failed to create a new session: {failure}"));
             }
+            if let Err(failure) = detach_streams() {
+                warn(&format!("Failed to let go of the standard streams: {failure}"));
+            }
             let status = supervise(options, numbers);
             let _ = io::stderr().flush();
             process::exit_now(status)
@@ -128,6 +132,22 @@ pub fn run(options: &Options) -> i32 {
             1
         }
     }
+}
+
+/// Points the monitor's standard streams at the null device, as conmon's
+/// child does, and sends what it says to the system log from then on.
+/// Podman reads a monitor's standard error into memory for a container
+/// with a terminal and waits for its end; the monitor that forked into the
+/// background, holding it as long as the container runs, would keep
+/// Podman from ever starting the container. Podman learns of a failure
+/// from the sync pipe and of the end from the exit file.
+fn detach_streams() -> io::Result<()> {
+    let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?;
+    for which in [Standard::Input, Standard::Output, Standard::Error] {
+        fd::redirect(which, &null)?;
+    }
+    super::DETACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// The numbers of the pipes in the environment: sync, start and attach (the

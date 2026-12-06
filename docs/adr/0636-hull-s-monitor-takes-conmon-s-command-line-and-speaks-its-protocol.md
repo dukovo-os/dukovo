@@ -64,7 +64,10 @@ JSON, the files and the socket formats.
 
 - **As conmon starts.** Unless `--sync` is given, the monitor forks, the
   parent writes `--conmon-pidfile` and ends, and the child leads a session
-  of its own. The child makes itself the subreaper of its descendants,
+  of its own and points its standard streams at `/dev/null`, as conmon's
+  does: Podman reads a terminal container's monitor's standard error until
+  its end, which the child would otherwise hold for as long as the
+  container runs. The child makes itself the subreaper of its descendants,
   so that the end of the container's process is seen whoever its parent
   was. The monitor is a Dukovo program, which the Linux table's `prctl`
   does not serve, so the process interface gains `adopt_orphans`
@@ -105,7 +108,7 @@ JSON, the files and the socket formats.
   before that; and for an exec session a last line `{"data": CODE}` with
   the command's exit status, or `-1` with `command timed out` when
   `--timeout` killed it. After the process number is told, a failure
-  goes to the monitor's standard error only, as there is no one to tell.
+  goes to the system log only, as there is no one to tell.
 - **The terminal.** With `-t` the monitor makes a socket named
   `conmon-term.PID` in the temporary folder (`TMPDIR`, else `/tmp`), as
   conmon does, gives it to the runtime as
@@ -195,8 +198,9 @@ JSON, the files and the socket formats.
   waiting.
 - An out-of-memory event is found by reading `memory.events` every
   second, not by an inotify watch.
-- The monitor logs only warnings and errors, to its standard error as
-  `[conmon:w]:` and `[conmon:e]:` lines, not to the syslog;
+- The monitor logs only warnings and errors, as `[conmon:w]:` and
+  `[conmon:e]:` lines, to its standard error until the child lets go of
+  it and to the system log (`/devices/kmsg`) after;
   `--log-level`, `--syslog` and `--log-tag` are read and do not change
   that.
 - The journald driver and the seccomp notification options are refused,
