@@ -647,6 +647,22 @@ impl Registry {
         self.installed.push(installed);
     }
 
+    /// Records `installed`, a line of an ID, in place of the bundle of that
+    /// ID with no line in its place (ADR 0917), which it returns: the ID's
+    /// bindings stay, and the version the bundle replaced goes with it,
+    /// since going back would swap two IDs. A bundle with no line is
+    /// recorded as [`Registry::record`] does.
+    pub fn move_to_line(
+        &mut self,
+        installed: Installed,
+        catalog: Option<&str>,
+    ) -> Option<Installed> {
+        let old =
+            installed.id.split_once('@').and_then(|(base, _)| self.forget(installed.place, base));
+        self.record(installed, catalog);
+        old
+    }
+
     /// Binds `id` to `key` from `since`, in `place` and for everyone,
     /// wherever it is bound to another key: [`Registry::trust`] said, as
     /// [`Trust::NewKey`] or [`Trust::Takes`], that each such binding moves
@@ -1014,6 +1030,49 @@ mod tests {
         assert!(Registry::read(&texts).is_err());
         texts[7] = "everyone\torg.nodejs.node\tv22\n".into();
         assert!(Registry::read(&texts).is_err());
+    }
+
+    #[test]
+    fn a_line_takes_the_place_of_the_bundle_with_no_line_and_keeps_its_bindings() {
+        let python = "org.python.python";
+        let mut registry = Registry::default();
+        registry.record(installed(Place::Everyone, python, 1), Some("dukovo"));
+        // A new version replaced the first one, which is kept to go back
+        // to; another place has the bundle too.
+        registry.record(
+            Installed { version: "1.1.0".into(), ..installed(Place::Everyone, python, 1) },
+            None,
+        );
+        registry.record(installed(Place::User(1000), python, 1), Some("dukovo"));
+        assert!(registry.previous(Place::Everyone, python).is_some());
+        let line = Installed {
+            version: "1.1.0".into(),
+            ..installed(Place::Everyone, "org.python.python@3.15", 1)
+        };
+        let old = registry.move_to_line(line, Some("dukovo")).expect("the bundle with no line");
+        assert_eq!((old.id.as_str(), old.version.as_str()), (python, "1.1.0"));
+        // The line is there in its place, and nothing of the old one is:
+        // not the version it kept, which would swap two IDs.
+        assert!(registry.installed(Place::Everyone, python).is_none());
+        assert!(registry.previous(Place::Everyone, python).is_none());
+        assert!(registry.installed(Place::Everyone, "org.python.python@3.15").is_some());
+        assert!(registry.previous(Place::Everyone, "org.python.python@3.15").is_none());
+        // Another place's bundle is its own.
+        assert!(registry.installed(Place::User(1000), python).is_some());
+        // The ID stays bound to its key and catalog, once.
+        assert_eq!(registry.bound.len(), 2);
+        assert_eq!(registry.catalog_bound.len(), 2);
+        assert_eq!(registry.catalog_bound(Place::Everyone, python).unwrap().catalog, "dukovo");
+        assert_eq!(Registry::read(&registry.texts()).unwrap().texts(), registry.texts());
+        // With nothing of the ID installed, or an ID with no line, it is a
+        // plain install.
+        assert!(
+            registry.move_to_line(installed(Place::Everyone, "org.example.tea", 1), None).is_none()
+        );
+        assert!(registry.installed(Place::Everyone, "org.example.tea").is_some());
+        let other = installed(Place::User(1001), "org.python.python@3.12", 1);
+        assert!(registry.move_to_line(other, None).is_none());
+        assert!(registry.installed(Place::User(1001), "org.python.python@3.12").is_some());
     }
 
     #[test]

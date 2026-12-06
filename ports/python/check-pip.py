@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+"""check-pip.py TREE: runs what the pip patches change, in TREE, pip's
+wheel unpacked and patched.
+
+build.sh runs it before it packs the wheel, so that a pip whose patch
+applied but does nothing, or does it for another system, fails the build.
+It needs nothing the build machine's Python may lack (pip itself needs
+zlib and ssl, as its console output and its network code import them),
+so it imports the one module of the tags that has no such import and
+runs the installer's class from its source.
+"""
+
+import __future__
+import ast
+import collections
+import os
+import platform
+import stat
+import sys
+import sysconfig
+import tempfile
+import types
+import unittest
+import unittest.mock
+import zipfile
+
+# The tree is packed after the checks: nothing of the checks may stay in it.
+sys.dont_write_bytecode = True
+
+
+def load_tags(tree):
+    sys.path.insert(0, tree)
+    try:
+        from pip._vendor.packaging import tags
+    finally:
+        sys.path.remove(tree)
+    return tags
+
+
+def load_names(path, wanted, namespace):
+    # Runs the definitions of the module that have the names wanted, and
+    # only them, so that the module's imports are not needed.
+    with open(path, encoding="utf-8") as file:
+        module = ast.parse(file.read(), path)
+    chosen = [node for node in module.body
+              if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted]
+    found = {node.name for node in chosen}
+    if found != set(wanted):
+        sys.exit(f"check-pip: {path} has no {sorted(set(wanted) - found)}")
+    code = compile(ast.Module(chosen, []), path, "exec",
+                   flags=__future__.annotations.compiler_flag)
+    exec(code, namespace)
+    return namespace
+
+
+class Tags(unittest.TestCase):
+    tree = None
+
+    def tags_of(self, system, release, machine="x86_64", generic="dukovo-1.0-x86_64"):
+        uname = os.uname_result(("Dukovo", "host", release, "#1", machine))
+        with unittest.mock.patch.object(platform, "system", lambda: system), \
+             unittest.mock.patch.object(os, "uname", lambda: uname), \
+             unittest.mock.patch.object(sysconfig, "get_platform", lambda: generic):
+            return list(self.module.platform_tags())
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_tags(cls.tree)
+
+    def test_every_release_down_to_the_first_of_the_major(self):
+        self.assertEqual(
+            self.tags_of("Dukovo", "1.3.2"),
+            ["dukovo_1_3_x86_64", "dukovo_1_2_x86_64", "dukovo_1_1_x86_64",
+             "dukovo_1_0_x86_64"])
+        self.assertEqual(self.tags_of("Dukovo", "1.0.0"), ["dukovo_1_0_x86_64"])
+
+    def test_the_major_of_the_release_is_the_wheels(self):
+        self.assertEqual(
+            self.tags_of("Dukovo", "2.1"),
+            ["dukovo_2_1_x86_64", "dukovo_2_0_x86_64", "dukovo_1_0_x86_64"])
+
+    def test_the_machine_is_the_systems(self):
+        self.assertEqual(self.tags_of("Dukovo", "1.1", machine="aarch64", generic="dukovo-1.0-aarch64"),
+                         ["dukovo_1_1_aarch64", "dukovo_1_0_aarch64"])
+
+    def test_a_release_that_is_not_numbers_gives_the_generic_tag(self):
+        for release in ("", "dev", "x.1", "1", "1.x"):
+            with self.subTest(release=release):
+                self.assertEqual(self.tags_of("Dukovo", release), ["dukovo_1_0_x86_64"])
+
+    def test_a_release_with_more_after_the_minor(self):
+        self.assertEqual(self.tags_of("Dukovo", "1.2.3-rc1+build.4"),
+                         ["dukovo_1_2_x86_64", "dukovo_1_1_x86_64", "dukovo_1_0_x86_64"])
+
+    def test_other_systems_have_the_generic_tag_alone(self):
+        self.assertEqual(self.tags_of("Plan9", "1.7"), ["dukovo_1_0_x86_64"])
+
+    def test_no_tag_twice(self):
+        tags = self.tags_of("Dukovo", "1.5")
+        self.assertEqual(len(tags), len(set(tags)))
+
+
+class SharedObjects(unittest.TestCase):
+    tree = None
+
+    @classmethod
+    def setUpClass(cls):
+        root = os.path.join(cls.tree, "pip", "_internal")
+        namespace = {"os": os, "shutil": __import__("shutil"), "stat": stat,
+                     "ZipFile": zipfile.ZipFile, "ZipInfo": zipfile.ZipInfo,
+                     "sys": types.SimpleNamespace(platform="radix"),
+                     "set_extracted_file_to_default_mode_plus_executable":
+                         lambda path: os.chmod(path, 0o755)}
+        load_names(os.path.join(root, "utils", "unpacking.py"),
+                   ["zip_item_is_executable"], namespace)
+        load_names(os.path.join(root, "operations", "install", "wheel.py"),
+                   ["ZipBackedFile"], namespace)
+        cls.namespace = namespace
+
+    def install(self, platform_name):
+        # Saves a wheel's files as the installer does, and gives their modes.
+        files = {"pkg/mod.so": 0o100644, "pkg/tool.so": 0o100755,
+                 "pkg/mod.py": 0o100644, "pkg/run.sh": 0o100755,
+                 "pkg/libx.so.1": 0o100644, "pkg/so": 0o100644}
+        self.namespace["sys"].platform = platform_name
+        with tempfile.TemporaryDirectory() as folder:
+            archive = os.path.join(folder, "pkg.whl")
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as wheel:
+                for name, mode in files.items():
+                    info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+                    info.external_attr = mode << 16
+                    wheel.writestr(info, b"data\n")
+            modes = collections.OrderedDict()
+            with zipfile.ZipFile(archive) as wheel:
+                for name in files:
+                    destination = os.path.join(folder, name.replace("/", "_"))
+                    # A file that is there already, as an upgrade finds it,
+                    # and one that cannot be written to.
+                    with open(destination, "wb") as old:
+                        old.write(b"old\n")
+                    os.chmod(destination, 0o444)
+                    self.namespace["ZipBackedFile"](name, destination, wheel).save()
+                    modes[name] = stat.S_IMODE(os.stat(destination).st_mode)
+                    with open(destination, "rb") as new:
+                        self.assertEqual(new.read(), b"data\n", name)
+        return modes
+
+    def test_shared_objects_cannot_be_written_to_on_radix(self):
+        modes = self.install("radix")
+        self.assertEqual(modes["pkg/mod.so"], 0o444)
+        self.assertEqual(modes["pkg/tool.so"], 0o555)
+
+    def test_other_files_are_as_they_were(self):
+        modes = self.install("radix")
+        self.assertNotEqual(modes["pkg/mod.py"], 0o444)
+        self.assertEqual(modes["pkg/run.sh"], 0o755)
+        # Only a name that ends in .so is a shared object here.
+        self.assertNotEqual(modes["pkg/libx.so.1"], 0o444)
+        self.assertNotEqual(modes["pkg/so"], 0o444)
+
+    def test_other_systems_are_as_they_were(self):
+        modes = self.install("linux")
+        self.assertNotEqual(modes["pkg/mod.so"], 0o444)
+        self.assertEqual(modes["pkg/tool.so"], 0o755)
+
+
+def main(argv):
+    if len(argv) != 2:
+        sys.exit(__doc__)
+    tree = os.path.abspath(argv[1])
+    Tags.tree = SharedObjects.tree = tree
+    suite = unittest.TestSuite()
+    loader = unittest.defaultTestLoader
+    suite.addTests(loader.loadTestsFromTestCase(Tags))
+    suite.addTests(loader.loadTestsFromTestCase(SharedObjects))
+    result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

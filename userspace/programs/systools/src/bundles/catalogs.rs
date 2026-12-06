@@ -307,6 +307,16 @@ pub struct Index {
     pub entries: Vec<Entry>,
 }
 
+/// What an index offers in place of an installed bundle ([`Index::offer`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// A newer version of the bundle itself.
+    Newer(Entry),
+    /// The newest line of its ID, for a bundle installed with no line (ADR
+    /// 0387): it moves there.
+    Line(Entry),
+}
+
 /// A field of the index: printable, without tabs.
 fn field(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
@@ -451,14 +461,53 @@ impl Index {
     /// 0387).
     #[must_use]
     pub fn newest(&self, id: &str) -> Option<&Entry> {
-        let newest = |of: &dyn Fn(&Entry) -> bool| {
-            self.entries
-                .iter()
-                .filter(|e| e.withdrawn.is_none() && of(e))
-                .max_by(|a, b| compare_versions(&a.version, &b.version))
-        };
-        newest(&|e| e.id == id)
-            .or_else(|| newest(&|e| e.id.split_once('@').is_some_and(|(base, _)| base == id)))
+        self.newest_of(id).or_else(|| self.newest_line(id))
+    }
+
+    /// The newest version it lists under the full ID `id` itself, and has
+    /// not withdrawn.
+    fn newest_of(&self, id: &str) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .filter(|e| e.withdrawn.is_none() && e.id == id)
+            .max_by(|a, b| compare_versions(&a.version, &b.version))
+    }
+
+    /// The newest version of the newest line it lists of the ID `id`,
+    /// which it lists as `ID@LINE`, and has not withdrawn. A line is newer
+    /// than another by its name as versions are: 3.15 is above 3.12, and
+    /// 3.12 above 3.9.
+    fn newest_line(&self, id: &str) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .filter(|e| e.withdrawn.is_none())
+            .filter_map(|e| {
+                e.id.split_once('@').filter(|(base, _)| *base == id).map(|(_, l)| (l, e))
+            })
+            .max_by(|(a_line, a), (b_line, b)| {
+                compare_versions(a_line, b_line)
+                    .then_with(|| compare_versions(&a.version, &b.version))
+            })
+            .map(|(_, entry)| entry)
+    }
+
+    /// What it offers in place of the bundle `id` installed at `version`:
+    /// a newer version listed under that very ID, or, for an installed
+    /// bundle with no line, the newest line it lists of its ID when it
+    /// lists no newer version with none and the line's newest version is
+    /// not older than the one installed (ADR 0917). A bundle installed as a
+    /// line is offered nothing of another line.
+    #[must_use]
+    pub fn offer(&self, id: &str, version: &str) -> Option<Offer> {
+        let newer = self.newest_of(id).filter(|e| compare_versions(&e.version, version).is_gt());
+        if let Some(entry) = newer {
+            return Some(Offer::Newer(entry.clone()));
+        }
+        if id.contains('@') {
+            return None;
+        }
+        let line = self.newest_line(id).filter(|e| compare_versions(&e.version, version).is_ge());
+        line.map(|entry| Offer::Line(entry.clone()))
     }
 
     /// Whether it vouches for the publisher of `id`, a bundle it lists
@@ -1070,6 +1119,93 @@ mod tests {
         assert!(index.newest("org.nodejs").is_none());
         assert_eq!(index.search(&["node".into()]).len(), 2);
         assert_eq!(Index::read(&index.text()).unwrap(), index);
+    }
+
+    fn index_of(entries: Vec<Entry>) -> Index {
+        Index { read: 1, expires: 2, version: 1, entries }
+    }
+
+    #[test]
+    fn a_bundle_with_no_line_is_offered_the_newest_line_of_its_id() {
+        let python = "org.python.python";
+        // Listed out of order, and 3.9 is the lowest line though its name
+        // is the highest as text.
+        let index = index_of(vec![
+            entry("org.python.python@3.9", "3.9.20", 'a'),
+            entry("org.python.python@3.15", "3.15.1", 'b'),
+            entry("org.python.python@3.15", "3.15.2", 'c'),
+            entry("org.python.python@3.12", "3.12.16", 'd'),
+        ]);
+        let Some(Offer::Line(line)) = index.offer(python, "3.15.2") else {
+            panic!("the bundle with no line moves");
+        };
+        assert_eq!((line.id.as_str(), line.version.as_str()), ("org.python.python@3.15", "3.15.2"));
+        // A version older than the line's newest moves too, whatever its
+        // number, and none of another ID does.
+        assert!(matches!(index.offer(python, "3.12.1"), Some(Offer::Line(_))));
+        assert_eq!(index.offer("org.python", "1.0.0"), None);
+        assert_eq!(index.offer("org.pythons.python", "1.0.0"), None);
+    }
+
+    #[test]
+    fn a_newer_version_with_no_line_is_a_plain_update_and_no_move() {
+        let lines = [
+            entry("org.python.python@3.15", "3.15.2", 'a'),
+            entry("org.python.python@3.12", "3.12.16", 'b'),
+        ];
+        let with = |unlined: &[(&str, char)]| {
+            let mut entries = lines.to_vec();
+            entries.extend(unlined.iter().map(|(v, sha)| entry("org.python.python", v, *sha)));
+            index_of(entries)
+        };
+        // The same version with no line listed too is no newer: it moves.
+        let same = with(&[("3.15.1", 'c'), ("3.15.2", 'd')]);
+        assert!(matches!(same.offer("org.python.python", "3.15.2"), Some(Offer::Line(_))));
+        // A newer one is an update of the bundle itself, however many
+        // lines are listed.
+        let newer = with(&[("3.15.2", 'c'), ("3.16.0", 'd')]);
+        let Some(Offer::Newer(update)) = newer.offer("org.python.python", "3.15.2") else {
+            panic!("the newer version with no line is the update");
+        };
+        assert_eq!((update.id.as_str(), update.version.as_str()), ("org.python.python", "3.16.0"));
+        // One the catalog withdrew is no newer version: the move stands.
+        let mut withdrawn = newer.clone();
+        withdrawn.entries[3].withdrawn =
+            Some(Withdrawal { kind: Kind::Broken, since: 1, reason: "it loses data".into() });
+        assert!(matches!(withdrawn.offer("org.python.python", "3.15.2"), Some(Offer::Line(_))));
+    }
+
+    #[test]
+    fn a_bundle_never_moves_to_an_older_version_or_to_a_withdrawn_line() {
+        let mut broken = entry("org.python.python@3.15", "3.15.2", 'a');
+        broken.withdrawn = Some(Withdrawal { kind: Kind::Broken, since: 1, reason: "x".into() });
+        let index = index_of(vec![broken, entry("org.python.python@3.12", "3.12.16", 'b')]);
+        // The newest line is the newest one not withdrawn.
+        let Some(Offer::Line(line)) = index.offer("org.python.python", "3.12.16") else {
+            panic!("the line not withdrawn is offered");
+        };
+        assert_eq!(line.id, "org.python.python@3.12");
+        // But not to a version older than the one installed.
+        assert_eq!(index.offer("org.python.python", "3.16.0"), None);
+        assert_eq!(index.offer("org.python.python", "3.12.17"), None);
+    }
+
+    #[test]
+    fn a_bundle_installed_as_a_line_is_never_offered_another_line() {
+        let index = index_of(vec![
+            entry("org.python.python@3.15", "3.15.2", 'a'),
+            entry("org.python.python@3.12", "3.12.15", 'b'),
+            entry("org.python.python@3.12", "3.12.16", 'c'),
+        ]);
+        // Updates stay in the line, and a line that is current has none.
+        let Some(Offer::Newer(update)) = index.offer("org.python.python@3.12", "3.12.15") else {
+            panic!("a newer version of the line is the update");
+        };
+        assert_eq!(update.version, "3.12.16");
+        assert_eq!(index.offer("org.python.python@3.12", "3.12.16"), None);
+        assert_eq!(index.offer("org.python.python@3.15", "3.15.2"), None);
+        // Not even a line that is not listed moves to another.
+        assert_eq!(index.offer("org.python.python@3.9", "3.9.1"), None);
     }
 
     #[test]

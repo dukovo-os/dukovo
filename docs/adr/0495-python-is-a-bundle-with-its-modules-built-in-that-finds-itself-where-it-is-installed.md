@@ -110,6 +110,7 @@ form.
   C library's gaps it found at first are closed (mlibc's patches 0071
   to 0074 and Python's patch 0004).
 - A package with code in C waits until Radix can load libraries, or
-  until it is built into a bundle of its own.
+  until it is built into a bundle of its own. (Python loads them since
+  ADR 0911, from wheels built for Dukovo, ADR 0913.)
 - The bundle takes 29 MB to download and about 100 MB installed, most
   of it the library and its test suite.

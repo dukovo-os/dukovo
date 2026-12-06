@@ -1,0 +1,88 @@
+SPDX-FileCopyrightText: 2008-present The pip developers
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+The platform tags of Dukovo and read-only shared objects
+
+A package built for Dukovo is a wheel tagged dukovo_M_m_ARCH
+(sysconfig's get_platform() gives dukovo-M.m-ARCH, patch 0009 of the
+interpreter): it runs on release M.m of the system and on every later
+release of the same major version. platform_tags() gives pip the tags
+that the running system accepts: those of its own release down to M.0,
+then the generic tag if that is not among them, so that a wheel for an
+older release of the system installs and one for a later release does
+not. A release that does not start with two numbers gives the generic
+tag alone.
+
+The installer writes a file whose name ends in .so without permission to
+write (mode 0555 for an executable file, 0444 for another) on Radix,
+which keeps the pages of a file that cannot change in memory once (ADR
+0563). A shared object that nothing can write to costs the memory once,
+however many programs map it.
+
+The patch applies to the files of pip 25.0.1's wheel (the one CPython 3.12
+carries), unpacked, with -p1.
+
+diff --git a/pip/_internal/operations/install/wheel.py b/pip/_internal/operations/install/wheel.py
+--- a/pip/_internal/operations/install/wheel.py
++++ b/pip/_internal/operations/install/wheel.py
+@@ -382,6 +382,14 @@ class ZipBackedFile:
+         if zip_item_is_executable(zipinfo):
+             set_extracted_file_to_default_mode_plus_executable(self.dest_path)
+ 
++        if sys.platform == "radix" and self.dest_path.endswith(".so"):
++            # Radix keeps the pages of a file that cannot change in memory
++            # once (ADR 0563), so a shared object that nothing can write to
++            # costs the memory once, however many programs map it.
++            os.chmod(
++                self.dest_path, 0o555 if zip_item_is_executable(zipinfo) else 0o444
++            )
++
+ 
+ class ScriptFile:
+     def __init__(self, file: "File") -> None:
+diff --git a/pip/_vendor/packaging/tags.py b/pip/_vendor/packaging/tags.py
+--- a/pip/_vendor/packaging/tags.py
++++ b/pip/_vendor/packaging/tags.py
+@@ -5,6 +5,7 @@
+ from __future__ import annotations
+ 
+ import logging
++import os
+ import platform
+ import re
+ import struct
+@@ -549,6 +550,24 @@ def _linux_platforms(is_32bit: bool = _32_BIT_INTERPRETER) -> Iterator[str]:
+         yield f"linux_{arch}"
+ 
+ 
++def _dukovo_platforms() -> Iterator[str]:
++    # A wheel tagged dukovo_M_m_ARCH runs on release M.m of Dukovo and on
++    # every later release of the same major version.
++    uname = os.uname()
++    release = re.match(r"([0-9]+)\.([0-9]+)", uname.release)
++    yielded = set()
++    if release:
++        major, minor = int(release[1]), int(release[2])
++        machine = _normalize_string(uname.machine)
++        for compat_minor in range(minor, -1, -1):
++            tag = f"dukovo_{major}_{compat_minor}_{machine}"
++            yielded.add(tag)
++            yield tag
++    for tag in _generic_platforms():
++        if tag not in yielded:
++            yield tag
++
++
+ def _generic_platforms() -> Iterator[str]:
+     yield _normalize_string(sysconfig.get_platform())
+ 
+@@ -563,6 +582,8 @@ def platform_tags() -> Iterator[str]:
+         return ios_platforms()
+     elif platform.system() == "Linux":
+         return _linux_platforms()
++    elif platform.system() == "Dukovo":
++        return _dukovo_platforms()
+     else:
+         return _generic_platforms()
+ 

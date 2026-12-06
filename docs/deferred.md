@@ -462,8 +462,9 @@ These come from finished work; the releases themselves are in the
 | `crypt(3)`, for nginx's `auth_basic` with `$5$` and `$6$` hashes (ADR 0491) | The C library has none; nginx's own schemes, `$apr1$` among them, work | A port that needs it, or upstream |
 | jemalloc for Valkey, with its active defragmentation: Valkey uses the C library's allocator (ADR 0492) | jemalloc has no port for Radix | A jemalloc port |
 | Valkey's own test suite (`runtest --host`) run against the machine from the lab PC; the lab test `services/valkey` stores and reads back keys with a client of its own meanwhile (ADR 0492) | Needs Tcl and Valkey's tests at the bundle's version on the lab PC; many of them need the `DEBUG` command, which Valkey keeps off unless its settings turn it on | A lab step that fetches them |
-| Python's modules that need a library Dukovo has no port of: `ctypes` (libffi), `dbm.gnu` and `dbm.ndbm` (GDBM, Berkeley DB), `readline` (GNU Readline or libedit; libedit is now ported, so this one waits only on Python's build), `uuid`'s C part (libuuid), `tkinter` and IDLE (Tk) (ADR 0495) | Each module is built into `python3` when its library is | A port of each library |
-| Python packages with code in C, from PyPI (ADR 0495) | Radix loads no library at run time; Python's own modules in C are built in | Loading libraries, or a bundle that builds a package in |
+| Python's modules that need a library Dukovo has no port of: `dbm.gnu` and `dbm.ndbm` (GDBM, Berkeley DB), `uuid`'s C part (libuuid), `tkinter` and IDLE (Tk) (ADR 0495; `ctypes` and `readline` are built, ADR 0911) | Each module is built into `python3` when its library is | A port of each library |
+| Python packages with code in C or Rust, installed by `pip` (ADRs 0495 and 0911) | Python loads them (ADR 0911), but PyPI has no wheels for Dukovo's platform (ADR 0913), and Dukovo has no compiler to build one from its source | Wheels built by the ports, and the catalog's index of them |
+| Dukovo's platform tag, `dukovo_1_0_x86_64`, in `packaging` upstream (ADR 0913) | pip vendors `packaging`, which knows no Dukovo, so each Python line patches pip | Upstream |
 | The kernel's gaps CPython's suite finds (ADR 0495, `lab/tests/services/python-skips.txt`): `mmap(2)` of tmpfs files; multiprocessing's three suites, which needed Unix-domain sockets passed with `SCM_RIGHTS` (ADR 0525 gives them) and wait for a run of them that passes; RFC 3542 IPv6 ancillary data, and urgent data sent with `MSG_OOB` (ftplib's `abort()`), which smoltcp does not carry (ADR 0496); `scandir` results | Found by the suite, not by a program that needs them yet | Kernel work, each removing its lines from the skip list |
 | PHP's extensions that need a library Dukovo has no port of: `gd` (libgd, with libpng, libjpeg-turbo, libwebp and FreeType), `intl` (ICU, which PostgreSQL's ICU collations need too, ADR 0521), `zip` (libzip), `sodium` (libsodium), `gmp` (GMP), `iconv` (the C library has no `iconv(3)`) and mbstring's regular expressions, `mb_ereg` (Oniguruma) (ADR 0499) | Each is built into `php` when its library is | A port of each library, and `iconv(3)` in the C library |
 | PHP's `sqlite3` and `pdo_sqlite` (ADR 0499) | They needed SQLite, which is now ported (ADR 0511); PHP's build does not turn them on yet | Ready to do: PHP's build |
@@ -474,7 +475,7 @@ These come from finished work; the releases themselves are in the
 | PHP-FPM's slow log, `request_slowlog_timeout` (ADR 0520) | It reads a worker's stack with `ptrace` or `/proc/PID/mem`, which Radix does not offer | `ptrace` or `/proc/PID/mem` |
 | Installing a service bundle's commands for one person, without its services: PHP's `php` and PostgreSQL's `psql` (ADR 0385, ADR 0520, ADR 0522) | A bundle with services installs only for everyone, so a person who is not an administrator cannot have PHP's command line or `psql` for themselves | A decision by the maintainers on how a bundle offers its commands alone |
 | PHP-FPM pools that run as different accounts (ADR 0520) | PHP-FPM must start as root to give a pool another account, and a bundle's service never runs as root (ADR 0385); every pool runs as `php` | A decision to let a service start as root and drop to accounts of its own |
-| PostgreSQL's PL/Perl, PL/Python and PL/Tcl (ADR 0521) | There is no Perl port, Python's is static and has no `libpython` to embed, and Tcl is ported but PostgreSQL is built `--without-tcl` | A Perl port, a Python that can be embedded, and PostgreSQL's build for PL/Tcl |
+| PostgreSQL's PL/Perl, PL/Python and PL/Tcl (ADR 0521) | There is no Perl port, Python's interpreter is linked into `python3` and no bundle ships a `libpython` beside its embedder (ADR 0911), and Tcl is ported but PostgreSQL is built `--without-tcl` | A Perl port, a PostgreSQL bundle that ships `libpython`, and PostgreSQL's build for PL/Tcl |
 | PostgreSQL's JIT compilation of queries, which uses LLVM (ADR 0521) | There is no port of LLVM's libraries | An LLVM port |
 | PostgreSQL's contrib modules `uuid-ossp` (libuuid), `xml2` (libxslt) and `sepgsql` (SELinux) (ADR 0521) | Each is built into the bundle when its library is; Dukovo has no SELinux | Ports of libuuid and libxslt |
 | PostgreSQL's `io_method = io_uring` (ADR 0521) | Radix has rings of its own, not Linux's `io_uring`; PostgreSQL reads asynchronously through its worker processes meanwhile | A decision to offer Linux's `io_uring`, or a PostgreSQL that uses Radix's rings |
@@ -484,7 +485,7 @@ These come from finished work; the releases themselves are in the
 | Ollama on a GPU: ggml's CUDA, ROCm and Vulkan backends, and Ollama's MLX engine (ADR 0902) | The bundle builds the CPU backends only: Radix has no compute drivers for GPUs | GPU compute drivers |
 | A folder for a service's cache, the manifest's `data.cache`, which backups and the copy an update keeps for going back leave out (ADR 0902) | The manifest takes `cache`, but nothing makes the folder, so Ollama keeps its models, which `ollama pull` downloads again, in its data folder, which both copy | A decision on where a service's cache lives |
 | A service's memory limit as programs see it, as Linux's cgroup `memory.max` (ADR 0902) | Ollama fits models to the machine's free memory, from `/processes/meminfo`; a limit in the service's file is not there for it to read | A place in `/processes` for a program's own limits |
-| Hollama's chats kept on the server, with accounts, documents and web search, as Open WebUI has them (ADR 0905) | Hollama keeps chats in each browser; Open WebUI is a Python server with compiled packages, which Dukovo's Python cannot load yet | Python that loads compiled packages, then an Open WebUI port |
+| Hollama's chats kept on the server, with accounts, documents and web search, as Open WebUI has them (ADR 0905) | Hollama keeps chats in each browser; Open WebUI is a Python server whose packages with compiled code have no wheels for Dukovo yet | Wheels of its packages, then an Open WebUI port |
 | A web page of a bundle behind the web console's sign-in, with Dukovo's accounts, instead of a password of its own (ADR 0906) | hollama-server asks for one password for everyone; admind serves only the console | A way for admind to put a bundle's page behind its sign-in |
 | A bundle's service naming the certificate it serves, as `certificates` in its manifest (ADR 0906) | The administrator adds `certificates = ["this-machine"]` with `service edit`, for Hollama as for nginx and Caddy | A manifest field, and a decision on which certificate a bundle may ask for |
 | ggml's NUMA placement on machines of two sockets, `llama-server --numa` (ADR 0902) | ggml reads the nodes from Linux's `/sys/devices/system/node`; Ollama does not ask for it on Linux either | Nodes in sysfs, and a measurement on a two-socket machine |
@@ -503,6 +504,9 @@ machine asks for them.
 
 | Item | Source |
 | --- | --- |
+| `dlclose(3)` unloading an object: it keeps every object loaded, as before | ADR 0910 |
+| `dlopen(3)` of a malformed file failing in every case: the dynamic linker still stops the program at entry sizes, version tables and relocations of shapes no linker writes | ADR 0910 |
+| `$ORIGIN` of the main program as the file it names, not `AT_EXECFN` as given, so that a program started through a symbolic link finds the libraries beside its file: needs the kernel to give a program its own file | ADR 0910 |
 | Spark's pet of the hardware watchdog came more than 10 s late while nginx served the lab PC's load on the OptiPlex 7040: what holds Spark's loop up (nginx's access log copied into the system's log is the first suspect) | Lab, services/nginx on the OptiPlex, 2026-11-13 |
 | Transparent huge pages for anonymous memory | ADR 0121 |
 | Idle states for Intel processors whose firmware gives no `_CST`, or a poor one, from the kernel's own table of each model's states | ADR 0795 |
@@ -652,6 +656,7 @@ machine asks for them.
 | Item | Source |
 | --- | --- |
 | An elevated command in the person's view; clearing a person's `/tmp` after their last session | ADR 0255 |
+| An app's entries in a person's keyring moved with it when bundled moves an unlined bundle to a line: they stay under the old ID, which bundled cannot rename without the person's unlocked keyring | ADR 0917 |
 | Sign-in records kept for a time; notices of a failed sign-in streak | ADRs 0253, 0254 |
 | The administrator set split into named areas for delegation | ADR 0219 |
 | A user's own services and their lines in their log; a group that reads the whole log | ADR 0252 |
@@ -697,6 +702,9 @@ give.
 | --- | --- |
 | A native OpenJDK port (Java and the JVM languages), with HotSpot's own operating-system layer for Dukovo and its JIT within W^X, for speed and DukUI integration. Until then the official Linux builds run through the Linux compatibility layer, once Phase 18 lets a program ask for JIT memory | Roadmap, not scheduled |
 | A native .NET port (C# and F#), with the runtime's platform layer and native shims for Dukovo and its JIT within W^X, for speed and DukUI integration. Until then the official Linux builds run through the Linux compatibility layer, once Phase 18 lets a program ask for JIT memory | Roadmap, not scheduled |
+| CPython built with profile-guided optimization, which needs the build to run the interpreter it makes, on Dukovo | ADR 0911 |
+| CPython's JIT (`--enable-experimental-jit`), which needs `memory.jit` for `python3` and every program that embeds it | ADR 0911 |
+| Python without the global interpreter lock (free-threaded, `python3.15t`) as a line of its own | ADR 0917 |
 
 #### Device classes
 

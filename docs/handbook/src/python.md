@@ -29,6 +29,34 @@ $ python3
 42
 ```
 
+## Python 3.15 and 3.12
+
+The catalog has two releases of Python, each a line of the bundle:
+3.15, the newest, which `bundle install org.python.python` installs,
+and 3.12, for projects and packages not yet tested on a newer one.
+Install 3.12 beside 3.15 by its line:
+
+```
+$ bundle install org.python.python@3.12
+```
+
+Each line's commands are also named by its release, `python3.15` and
+`pip3.15`, or `python3.12` and `pip3.12`, and those always run that
+line. `python3` runs the line a project asks for in a `.python-version`
+file, as pyenv's, in its folder or a folder above it; otherwise your
+default line (`bundle default`), then everyone's, then the newest line
+installed.
+
+```
+$ cd ~/projects/site && echo 3.12 > .python-version
+$ python3 --version
+Python 3.12.16
+```
+
+Python installed before it had lines becomes the 3.15 line at its next
+update, by itself. Packages you installed with `pip install --user` are
+kept for each release, so install them again for another line.
+
 `sys.platform` is `radix`, the name of Dukovo's kernel: a program that
 checks for `linux` to choose what to do takes another path on Dukovo.
 Programs that check for a POSIX system, with `os.name == 'posix'`, work
@@ -36,8 +64,8 @@ as they do on Linux.
 
 Ansible manages a Dukovo machine over SSH with this Python, from
 ansible-core 2.22 on, the first release whose modules run under Python
-3.15. Give it the path,
-`ansible_python_interpreter=/applications/org.python.python/bin/python3`,
+3.15. Give it the path of the line,
+`ansible_python_interpreter=/applications/org.python.python@3.15/bin/python3`,
 in its inventory, for Python installed for everyone. Run by its path,
 `python3` asks nothing; by its name, its first run asks at a console
 whether it may run with your access, and Ansible's SSH session has no
@@ -55,16 +83,34 @@ $ ~/projects/site/.venv/bin/pip install flask
 ```
 
 Packages written in Python alone install and work. A package with code
-in C, which pip builds or downloads as a library for Linux, does not:
-Dukovo links every program as a whole and loads no library at run time,
-so Python's own modules in C are part of `python3` itself.
+in C or Rust installs from a wheel built for Dukovo, whose platform tag
+is `dukovo_1_0_x86_64`, and Python loads its compiled modules as it
+does on Linux. pip never takes a wheel built for Linux, whose libraries
+do not load on Dukovo. PyPI has no wheels for Dukovo, and Dukovo has no
+C compiler for pip to build one from a package's source, so such a
+package does not install from PyPI yet: pip says that it could not
+build it.
+
+A compiled module that cannot load, because a library it needs is
+missing or lacks a symbol, fails its `import` with the reason, and the
+program goes on:
+
+```
+>>> import broken
+ImportError: libmissing.so: cannot open shared object file: No such file or directory
+```
 
 ## What it has and what it lacks
 
-The standard library is all there, with its modules in C built in:
+The standard library is all there, with its modules in C:
 `ssl` and `hashlib` with OpenSSL, `zlib`, `bz2`, `lzma` and
-`compression.zstd`, `decimal`, `curses`, `socket`, `select`,
-`multiprocessing`, `pyexpat`, `sqlite3` and the rest. TLS checks
+`compression.zstd` (3.15), `decimal`, `curses`, `socket`, `select`,
+`multiprocessing`, `pyexpat`, `sqlite3`, `ctypes`, `readline` and the
+rest. `ctypes` calls C functions of a library by name, and makes
+callbacks, such as a key for `qsort`; `ctypes.util.find_library` finds
+the system's libraries in `/system/libraries`. The interactive
+interpreter edits lines and keeps its history with `readline`, which is
+built on libedit. TLS checks
 certificates against the system's root certificates
 (dukovo-certificates(7)). `sqlite3` is built on the SQLite that Dukovo's
 own programs link, with its FTS5, R-Tree and JSON functions but no
@@ -76,9 +122,8 @@ connections through a shared writable mapping of a file, which Radix does
 not give yet (ADR 0511).
 
 These modules are missing, as Dukovo does not have the library each
-needs yet: `ctypes` (libffi), `dbm.gnu` and `dbm.ndbm`, `readline` (the
-interactive interpreter edits lines without it) and `tkinter`, with IDLE
-and `turtle`. `uuid` makes its identifiers in Python instead of with
+needs yet: `dbm.gnu` and `dbm.ndbm`, and `tkinter`, with IDLE and
+`turtle`. `uuid` makes its identifiers in Python instead of with
 libuuid.
 
 ## Its test suite

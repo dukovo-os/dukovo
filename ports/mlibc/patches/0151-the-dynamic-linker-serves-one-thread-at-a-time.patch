@@ -1,0 +1,338 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The dynamic linker serves one thread at a time (ADR 0910). dlopen(),
+dlsym(), the program's constructors and the destructors at exit hold a
+recursive lock; the list of loaded objects changes under a second one,
+which is all dl_iterate_phdr(), _dl_find_object() and dladdr() take, so
+the unwinder does not wait for constructors a dlopen() runs. dlerror()
+reports each thread its own failure, kept in the thread's TCB. fork()
+takes none of the dynamic linker's locks, as glibc's does not: the child
+has them free, but those the forking thread held, which it keeps under
+its new thread ID, so no lock order of the program's can deadlock it.
+
+diff --git a/options/internal/include/mlibc/dlapi.hpp b/options/internal/include/mlibc/dlapi.hpp
+index ca62b299..dea63cc6 100644
+--- a/options/internal/include/mlibc/dlapi.hpp
++++ b/options/internal/include/mlibc/dlapi.hpp
+@@ -21,6 +21,12 @@ void *__dlapi_vdsosym(const char *, const char *);
+ int __dlapi_reverse(const void *, __dlapi_symbol *);
+ int __dlapi_close(void *);
+ 
++// fork() takes the dynamic linker's locks after the pthread_atfork()
++// prepare handlers, and gives them back before the parent's or the
++// child's handlers: a child never inherits one another thread held.
++void __dlapi_fork_prepare();
++void __dlapi_fork_finish(bool child);
++
+ #if __MLIBC_GLIBC_OPTION
+ #include <dlfcn.h>
+ int __dlapi_find_object(void *__address, dl_find_object *__result);
+diff --git a/options/internal/include/mlibc/lock.hpp b/options/internal/include/mlibc/lock.hpp
+index ab446678..3d217ea8 100644
+--- a/options/internal/include/mlibc/lock.hpp
++++ b/options/internal/include/mlibc/lock.hpp
+@@ -99,6 +99,22 @@ struct alignas(4) FutexLockImpl {
+ 		return false;
+ 	}
+ 
++	// In the child of a fork(), which has only the thread that forked,
++	// whose thread ID in the parent was `forker`: a lock that thread held
++	// stays held, at the same recursion level, under its new thread ID, so
++	// that its unlock() finds it its own; a lock another thread held is
++	// free, as that thread is not in the child.
++	void reset_after_fork(unsigned int forker) {
++		auto state = __atomic_load_n(&_state, __ATOMIC_RELAXED);
++		if(state && (state & ownerMask) == forker) {
++			__atomic_store_n(&_state, mlibc::this_tid(), __ATOMIC_RELAXED);
++			return;
++		}
++		__atomic_store_n(&_state, 0, __ATOMIC_RELAXED);
++		if constexpr (Recursive)
++			_recursion = 0;
++	}
++
+ 	void unlock() {
+ 		// Decrement the recursion level and unlock if we hit zero.
+ 		if constexpr (Recursive) {
+diff --git a/options/internal/include/mlibc/tcb.hpp b/options/internal/include/mlibc/tcb.hpp
+index a27eb611..39d88c72 100644
+--- a/options/internal/include/mlibc/tcb.hpp
++++ b/options/internal/include/mlibc/tcb.hpp
+@@ -167,6 +167,12 @@ struct Tcb {
+ 	// the next pthread_create frees once its didExit is set.
+ 	Tcb *nextFinished;
+ 
++	// The failure dlerror() reports to this thread, which the dynamic
++	// linker formats and owns, and whether dlerror() has yet to report
++	// it: each thread has its own, as POSIX asks.
++	char *dlerrorText = nullptr;
++	bool dlerrorPending = false;
++
+ 	inline void invokeThreadFunc(void *entry, void *user_arg) {
+ 		if(returnValueType == TcbThreadReturnValue::Pointer) {
+ 			auto func = reinterpret_cast<void *(*)(void *)>(entry);
+diff --git a/options/posix/generic/pthread.cpp b/options/posix/generic/pthread.cpp
+index aef94f6f..5d96e1b9 100644
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -21,6 +21,7 @@
+ #include <mlibc/all-sysdeps.hpp>
+ #include <mlibc/allocator.hpp>
+ #include <mlibc/debug.hpp>
++#include <mlibc/dlapi.hpp>
+ #include <mlibc/thread.hpp>
+ #include <mlibc/tcb.hpp>
+ #include <mlibc/tid.hpp>
+@@ -790,10 +791,13 @@ void *fork_prepare() {
+ 	for (auto hand = last; hand; hand = hand->prev)
+ 		if (hand->prepare)
+ 			hand->prepare();
++	__dlapi_fork_prepare();
+ 	return last;
+ }
+ 
+ void fork_finish(void *last, bool child) {
++	__dlapi_fork_finish(child);
++
+ 	// A thread the child does not have may have held the lock.
+ 	if (child)
+ 		new (&atfork_lock) FutexLock{};
+diff --git a/options/rtld/generic/linker.cpp b/options/rtld/generic/linker.cpp
+index 79754a94..79b7605b 100644
+--- a/options/rtld/generic/linker.cpp
++++ b/options/rtld/generic/linker.cpp
+@@ -196,6 +196,9 @@ uintptr_t alignUp(uintptr_t address, size_t align) {
+ 
+ frg::string<MemoryAllocator> *linkFailure = nullptr;
+ 
++constinit RecursiveFutexLock rtldLock;
++constinit RecursiveFutexLock objectListLock;
++
+ void appendPart(frg::string<MemoryAllocator> &message, frg::string_view part) {
+ 	message += part;
+ }
+@@ -634,10 +637,14 @@ void ObjectRepository::discardObjectsSince(size_t loadedCount, size_t queueCount
+ 
+ 	// Newest first: the name map gives the newest object of a name.
+ 	while(loadedObjects.size() > loadedCount) {
+-		auto object = loadedObjects.pop();
+-		auto entry = _nameMap.get(object->name);
+-		if(entry && *entry == object)
+-			_nameMap.remove(object->name);
++		SharedObject *object;
++		{
++			frg::unique_lock lock{objectListLock};
++			object = loadedObjects.pop();
++			auto entry = _nameMap.get(object->name);
++			if(entry && *entry == object)
++				_nameMap.remove(object->name);
++		}
+ 		_destroyObject(object);
+ 	}
+ }
+@@ -1343,6 +1350,7 @@ void ObjectRepository::_discoverDependencies(SharedObject *object,
+ }
+ 
+ void ObjectRepository::_addLoadedObject(SharedObject *object) {
++	frg::unique_lock lock{objectListLock};
+ 	_nameMap.insert(object->name, object);
+ 	loadedObjects.push_back(object);
+ }
+@@ -1712,6 +1720,7 @@ void freeTcb(Tcb *tcb) {
+ 	}
+ 	getAllocator().free(tcb->dtvPointers);
+ 	getAllocator().free(tcb->localKeys);
++	getAllocator().free(tcb->dlerrorText);
+ 	getAllocator().free(tcb->allocation);
+ }
+ 
+diff --git a/options/rtld/generic/linker.hpp b/options/rtld/generic/linker.hpp
+index 177dd358..b5f821b9 100644
+--- a/options/rtld/generic/linker.hpp
++++ b/options/rtld/generic/linker.hpp
+@@ -407,6 +407,17 @@ struct RuntimeTlsMap {
+ };
+ 
+ extern frg::manual_box<FutexLock> runtimeTlsMapLock;
++
++// The dynamic linker serves one thread at a time: dlopen(), dlsym(),
++// dladdr(), dlclose() and the run of destructors at exit hold rtldLock.
++// The list of loaded objects changes with objectListLock held as well,
++// so dl_iterate_phdr() and _dl_find_object(), which the unwinder calls,
++// hold only that one and do not wait for constructors that a dlopen()
++// runs. Both are recursive: constructors and dl_iterate_phdr()
++// callbacks may call back in. Lock order: rtldLock, objectListLock,
++// runtimeTlsMapLock.
++extern RecursiveFutexLock rtldLock;
++extern RecursiveFutexLock objectListLock;
+ extern frg::manual_box<RuntimeTlsMap> runtimeTlsMap;
+ 
+ Tcb *allocateTcb();
+diff --git a/options/rtld/generic/main.cpp b/options/rtld/generic/main.cpp
+index b3587675..66f15adc 100644
+--- a/options/rtld/generic/main.cpp
++++ b/options/rtld/generic/main.cpp
+@@ -68,7 +68,8 @@ static SharedObject *executableSO;
+ 	frg::string<MemoryAllocator> line{getAllocator()};
+ 	line += frg::string_view{program};
+ 	line += frg::string_view{": error while loading shared libraries: "};
+-	line += frg::string_view{*failure};
++	if (failure)
++		line += frg::string_view{*failure};
+ 	line += '\n';
+ 	ssize_t written;
+ 	mlibc::sysdep<Write>(2, line.data(), line.size(), &written);
+@@ -731,7 +732,11 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 	globalDebugInterface.state = 0;
+ 	dl_debug_state();
+ 
+-	linker.initObjects(initialRepository.get());
++	// A constructor may start a thread that calls dlopen.
++	{
++		frg::unique_lock lock{rtldLock};
++		linker.initObjects(initialRepository.get());
++	}
+ 
+ 	if(rtldConfig.debug)
+ 		mlibc::infoLogger() << "Leaving ld.so, jump to "
+@@ -741,21 +746,23 @@ extern "C" void *interpreterMain(uintptr_t *entry_stack) {
+ 
+ namespace {
+ 
+-// What dlerror() gives next, and whether it is still to give it. The
+-// text stays readable until the next failure replaces it.
+-frg::string<MemoryAllocator> *errorText;
+-bool errorPending;
+-
+-// Makes `text` the failure dlerror() reports next; owns it.
++// Makes `text` the failure dlerror() reports next to this thread, and
++// takes it. The text it reported before stays readable until then.
+ void setError(frg::string<MemoryAllocator> *text) {
+-	if (errorText)
+-		frg::destruct(getAllocator(), errorText);
+-	errorText = text;
+-	errorPending = true;
+-}
++	if (!text)
++		text = frg::construct<frg::string<MemoryAllocator>>(getAllocator(),
++				frg::string_view{"the dynamic linker failed"}, getAllocator());
++	auto tcb = mlibc::get_current_tcb();
++	auto copy = static_cast<char *>(getAllocator().allocate(text->size() + 1));
++	if (copy) {
++		memcpy(copy, text->data(), text->size());
++		copy[text->size()] = 0;
++	}
++	frg::destruct(getAllocator(), text);
+ 
+-void setError(frg::string_view text) {
+-	setError(frg::construct<frg::string<MemoryAllocator>>(getAllocator(), text, getAllocator()));
++	getAllocator().free(tcb->dlerrorText);
++	tcb->dlerrorText = copy;
++	tcb->dlerrorPending = copy != nullptr;
+ }
+ 
+ } // namespace
+@@ -766,10 +773,11 @@ extern "C" [[ gnu::visibility("default") ]] uintptr_t *__dlapi_entrystack() {
+ 
+ extern "C" [[ gnu::visibility("default") ]]
+ const char *__dlapi_error() {
+-	if (!errorPending)
++	auto tcb = mlibc::get_current_tcb();
++	if (!tcb->dlerrorPending)
+ 		return nullptr;
+-	errorPending = false;
+-	return errorText->data();
++	tcb->dlerrorPending = false;
++	return tcb->dlerrorText;
+ }
+ 
+ extern "C" [[ gnu::visibility("default") ]]
+@@ -783,6 +791,7 @@ const mlibc::RtldConfig &__dlapi_get_config() {
+ }
+ 
+ extern "C" [[ gnu::visibility("default") ]] void __dlapi_exit() {
++	frg::unique_lock lock{rtldLock};
+ 	initialRepository->destructObjects();
+ }
+ 
+@@ -799,7 +808,7 @@ void *__dlapi_open(const char *file, int flags, void *returnAddress) {
+ 	if(!file)
+ 		return executableSO;
+ 
+-	// TODO: Thread-safety!
++	frg::unique_lock lock{rtldLock};
+ 	auto rts = rtsCounter++;
+ 
+ 	auto objectName = frg::string_view{file};
+@@ -895,6 +904,7 @@ void *__dlapi_resolve(void *handle, const char *string, void *returnAddress, con
+ 			<< (quote ? "\"" : "") << ", \"" << string << "\")" << frg::endlog;
+ 	}
+ 
++	frg::unique_lock lock{rtldLock};
+ 	frg::optional<ObjectSymbol> target;
+ 	frg::optional<SymbolVersion> targetVersion = frg::null_opt;
+ 
+@@ -913,7 +923,8 @@ void *__dlapi_resolve(void *handle, const char *string, void *returnAddress, con
+ 	} else if (handle == RTLD_NEXT) {
+ 		SharedObject *origin = initialRepository->findCaller(returnAddress);
+ 		if (!origin) {
+-			setError("RTLD_NEXT used in code not dynamically loaded");
++			failLink("RTLD_NEXT used in code not dynamically loaded");
++			setError(takeLinkFailure());
+ 			return nullptr;
+ 		}
+ 
+@@ -1059,6 +1070,10 @@ int __dlapi_reverse(const void *ptr, __dlapi_symbol *info) {
+ 	if (rtldConfig.debug)
+ 		mlibc::infoLogger() << "rtld: __dlapi_reverse(" << ptr << ")" << frg::endlog;
+ 
++	// The list of objects is all it reads, so it never waits for the
++	// constructors a dlopen on another thread runs.
++	frg::unique_lock lock{objectListLock};
++
+ 	for(size_t i = 0; i < initialRepository->loadedObjects.size(); i++) {
+ 		auto object = initialRepository->loadedObjects[i];
+ 		// A static program has no hash table, and no symbols to look
+@@ -1166,10 +1181,33 @@ int __dlapi_close(void *) {
+ 	return 0;
+ }
+ 
++// The thread that calls fork(), by its thread ID in the parent.
++static unsigned int forkingThread;
++
++// A child of fork() has the dynamic linker's locks free, as glibc's has,
++// but those the forking thread held, which it keeps: the parent takes
++// none of them for the fork, so a thread in a constructor that waits on a
++// lock a pthread_atfork handler holds, or a fork in a dl_iterate_phdr
++// callback, cannot deadlock it.
++extern "C" [[ gnu::visibility("default") ]]
++void __dlapi_fork_prepare() {
++	forkingThread = mlibc::this_tid();
++}
++
++extern "C" [[ gnu::visibility("default") ]]
++void __dlapi_fork_finish(bool child) {
++	if (!child)
++		return;
++	rtldLock.reset_after_fork(forkingThread);
++	objectListLock.reset_after_fork(forkingThread);
++	runtimeTlsMapLock->reset_after_fork(forkingThread);
++}
++
+ #endif
+ 
+ extern "C" [[ gnu::visibility("default") ]]
+ int __dlapi_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void*), void *data) {
++	frg::unique_lock lock{objectListLock};
+ 	int last_return = 0;
+ 	for (auto object : initialRepository->loadedObjects) {
+ 		struct dl_phdr_info info;
+@@ -1212,6 +1250,7 @@ void __dlapi_enter(uintptr_t *entry_stack) {
+ #if __MLIBC_GLIBC_OPTION
+ 
+ extern "C" [[gnu::visibility("default")]] int __dlapi_find_object(void *address, dl_find_object *result) {
++	frg::unique_lock lock{objectListLock};
+ 	for (const SharedObject *object : initialRepository->loadedObjects) {
+ 		bool found_address = false;
+ 		uintptr_t map_start = UINTPTR_MAX;

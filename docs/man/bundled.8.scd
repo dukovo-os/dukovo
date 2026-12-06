@@ -105,6 +105,15 @@ files a project chooses them with, and the asker's default line and
 everyone's, and *bundle*(1) chooses the line in the asker's working
 folder, which bundled cannot read, and asks again for it.
 
+A bundle installed with no line moves to its ID's newest line when its
+catalog lists lines of the ID and no newer version with none (ADR 0917):
+an update installs the line in the same place, switches its folder in
+under the registry's lock, records the line and forgets the old bundle in
+one write, then removes the old folders and gives the line the old
+bundle's grants and data folder, renamed, never written over. A held
+bundle, one that runs services and a move to an older version stay as
+they are. A move is not undone by a rollback.
+
 A line's add-ons (ADR 0388) are in _~/applications/add-ons/ID@LINE_,
 each person's own, and an administrator's in
 _/applications/add-ons/ID@LINE_. Asked by *bundle*(1) after a run that

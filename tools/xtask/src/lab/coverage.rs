@@ -496,9 +496,9 @@ mod tests {
     fn an_item_is_named_by_whole_words() {
         assert!(names("run = \"python3 -m pip --version\"", "python3"));
         assert!(!names("run = \"python3 -m pip --version\"", "python"));
-        assert!(names("/applications/org.python.python/bin/pip3 list", "pip3"));
+        assert!(names("/applications/org.python.python@3.15/bin/pip3 list", "pip3"));
         assert!(!names("services/nginx", "service"));
-        assert!(!names("/applications/org.python.python/bin/python3", "python"));
+        assert!(!names("/applications/org.python.python@3.15/bin/python3", "python"));
         assert!(names("service nginx explain", "service explain"));
         assert!(!names("valkey-cli", "valkey"));
     }

@@ -61,7 +61,8 @@ const READER = "wc-add-reader";
 // The apps of the test catalog that this test installs, the apps the setups
 // use, and an ID that no catalog has.
 const NGINX = "org.nginx.nginx";
-const PYTHON = "org.python.python";
+// A bundle of lines is told by its full ID, which is what the console lists.
+const PYTHON = "org.python.python@3.15";
 const PHP = "net.php.php";
 const POSTGRESQL = "org.postgresql.postgresql";
 const NOBODY = "org.example.nothing";

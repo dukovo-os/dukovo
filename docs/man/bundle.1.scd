@@ -300,14 +300,17 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	catalog it came from lists; see UPDATES. One that asks for no more
 	than the version it replaces updates without a question; one that
 	asks for more shows its sheet and asks, which *--yes* answers. A held
-	one is left as it is, and bundle says so. With no _id_, one whose
+	one is left as it is, and bundle says so. One with no line whose
+	catalog lists lines of its ID moves to the newest line (LINES). With
+	no _id_, one whose
 	catalog sends its newest version out in waves waits for this
 	computer's wave, and bundle says on which day it opens and why the
 	waves are held, if they are; one named is taken at once (WAVES). A
 	service bundle's new version that fails its health check goes back
 	by itself, with its data, and is held (*bundled*(8)). With *--check*,
 	it lists what would update, with the version installed, the newest
-	and the catalog, or *its own feed*, and, for each that waits for its
+	and the catalog, or *its own feed*, a move to a line in a line of its
+	own, and, for each that waits for its
 	wave, why and how to take it now, and changes nothing. A row whose
 	installed and newest versions differ only in build ends with
 	*(rebuild)*, and, when the catalog gave a reason, *rebuilt:* and the
@@ -471,6 +474,31 @@ its own, _id_*@*_line_ (ADR 0387): *org.nodejs.node@22* installs beside
 command, *bundle*, *info*, *update*, *rollback*, *hold* and *remove*,
 takes the full ID; *bundle install* _id_ from a catalog takes its newest
 line, and _id_*@*_line_ that line.
+
+A bundle installed with no line moves to its ID's newest line when the
+catalog it came from lists lines of the ID and no newer version with none:
+*bundle update*, and updating by themselves, replace *org.python.python*
+with *org.python.python@3.15* in the same place, for the same person or
+for everyone, and say so in one line:
+
+```
+$ bundle update
+org.python.python moved to its line 3.15 (org.python.python@3.15 3.15.2), for you
+1 updated, 0 not, 0 up to date
+```
+
+The newest line is the highest by its name as versions order: 3.15 is
+above 3.12, and 3.12 above 3.9. What you allowed the bundle, and its data
+in _~/app-data_, are the line's now, so that nothing is asked again, and
+its commands are the line's, so that no computer has both claiming the
+same one. A newer version with no line is an update, as before, and the
+move waits for it. *bundle history* writes the move as an update of the
+line, saying which bundle it moved from. A held bundle stays where it
+is, a move to a version older than the one installed is not made, and a
+bundle that runs services is not moved, since a line runs none yet. A
+move is not undone by *bundle rollback*: the old bundle is removed, and
+only a line's own earlier version is kept. A bundle installed as a line
+never moves to another line.
 
 Lines of one ID may add the same commands, and each line's commands are
 linked a second time as _name_*-*_line_: *node-22* always runs line 22.
